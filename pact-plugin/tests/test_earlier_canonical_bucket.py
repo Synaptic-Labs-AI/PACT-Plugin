@@ -876,6 +876,49 @@ def test_the_earlier_name_notice_counts_memories_no_session_wrote(tmp_path, monk
     ) in notes[0], notes
 
 
+def test_the_earlier_name_notice_counts_sessions_a_cut_ledger_may_have_dropped(tmp_path, monkeypatch, caplog):
+    """An earlier name with 1 memory written by a session here and 1 by a
+    session found in no record while a prune ledger is cut: that session may
+    have been recorded at another folder, so the notice keeps its hedge and
+    its counts add up. RED WHEN the notice says none came from sessions
+    recorded at another and drops the "no recorded session" clause."""
+    import shutil
+
+    import session_end
+    from fixtures.identity_git import seed_session_evidence
+    from shared.pact_context import PRUNE_LEDGER_NAME
+
+    assert_outside_repository(tmp_path)
+    repo = make_repo(tmp_path / "widget", remote="https://github.com/acme/gadget.git")
+    store = _session_store(tmp_path, [
+        ("m0", "github.com/acme/widget", "s-here"),
+        ("g0", "github.com/acme/widget", "s-gone"),
+    ])
+    config = tmp_path / "home" / ".claude"
+    seed_session_evidence(config, repo, "s-here")
+    # An unrelated folder's ledger, cut: its tail is past the part read.
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    context = seed_session_evidence(config, unrelated, "s-unrelated")
+    session_end._record_pruned_session(context.parent.parent, context.parent)
+    shutil.rmtree(context.parent)
+    filler = '{"session_id": "filler", "project_dir": "/nowhere", "started_at": "x"}\n'
+    with (context.parent.parent / PRUNE_LEDGER_NAME).open("a", encoding="utf-8") as handle:
+        handle.write(filler * (memory_api._PRUNE_LEDGER_TAIL_BYTES // len(filler) + 10))
+    _fresh(monkeypatch, repo)
+    with caplog.at_level(logging.WARNING):
+        memory = PACTMemory(session_id="s", db_path=store)
+        memory._read_project_scopes()
+    assert "github.com/acme/widget" in memory._earlier_canonical, memory._earlier_canonical
+    notes = [r.getMessage() for r in caplog.records if "may be an earlier name" in r.getMessage()]
+    assert len(notes) == 1, notes
+    assert "holds 2 memories, 1 written by sessions recorded at this checkout" in notes[0], notes
+    assert (
+        "1 of its memories came from no recorded session, so nothing shows "
+        "they are this repository's"
+    ) in notes[0], notes
+
+
 @pytest.mark.parametrize("unattributed", [0, 5], ids=["cross-saved only", "with unattributed rows"])
 def test_a_live_sibling_written_from_here_needs_the_flag_to_move(tmp_path, monkeypatch, caplog, capfd, unattributed):
     """A live sibling repository github.com/acme/other, checked out beside this

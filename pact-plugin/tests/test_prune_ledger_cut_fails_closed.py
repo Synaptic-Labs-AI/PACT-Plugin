@@ -1,34 +1,40 @@
-"""A bucket whose writing session may lie past the prune ledger's tail is not read.
+"""A bucket whose writing session may lie in a cut prune ledger is read, but not moved without approval.
 
-The ledger is read from its end only (`memory_api._PRUNE_LEDGER_TAIL_BYTES`).
-A named session found in no live record and in no ledger window, while some
-ledger under the sessions root is longer than that window, may be recorded
-at another folder in a line no read reaches. Catches such a session turning
-a bucket that another of its sessions places here from not read (recorded
-elsewhere) into read: `included_unverified`, or `verified` with a defaulted
-rekey that would move the other folder's memories into this repository.
+The ledger is read from its end only (`memory_api._PRUNE_LEDGER_TAIL_BYTES`),
+and a compaction drops its older lines, leaving a cut marker beside it
+(`session_end.PRUNE_LEDGER_CUT_NAME`). A named session found in no live
+record and in no ledger window, while some ledger is longer than that window
+or carries the marker, may have been recorded at another folder in a line no
+read reaches. Reads and moves are two switches: such a bucket is read as it
+would be without the cut, so it neither flaps nor hides, but it gets no
+defaulted rekey and no whole-bucket command, and a rekey without
+--from-another-repository is refused.
 """
 
 from __future__ import annotations
 
+import json
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+import session_end
 from fixtures.identity_git import assert_outside_repository, make_repo, seed_session_evidence
 
 from scripts import memory_api
+from scripts.cli import main
+from scripts.database import db_connection
 from scripts.memory_api import PACTMemory
 from shared.pact_context import PRUNE_LEDGER_NAME
 from test_identity_resolver import REMOTE, _config_root, _fresh_scope_state, _seed
+
+OWN = "github.com/o/proj"
 
 
 def _reap(context: Path) -> Path:
     """Record the session in its slug's prune ledger with the real writer,
     remove its folder as the reaper does, and return the ledger."""
-    import session_end
-
     session_end._record_pruned_session(context.parent.parent, context.parent)
     shutil.rmtree(context.parent)
     return context.parent.parent / PRUNE_LEDGER_NAME
@@ -38,13 +44,6 @@ def _pad_past_the_tail(ledger: Path) -> None:
     filler = '{"session_id": "filler", "project_dir": "/nowhere", "started_at": "x"}\n'
     with ledger.open("a", encoding="utf-8") as handle:
         handle.write(filler * (memory_api._PRUNE_LEDGER_TAIL_BYTES // len(filler) + 10))
-
-
-def _state(env: Path):
-    _fresh_scope_state()
-    memory = PACTMemory(session_id="s", db_path=env / "store.db")
-    scopes = memory._read_project_scopes()
-    return scopes, memory._legacy_scope_state
 
 
 def _bucket(env: Path, monkeypatch, contained: bool, foreign_recorded: bool):
@@ -82,18 +81,115 @@ def _bucket(env: Path, monkeypatch, contained: bool, foreign_recorded: bool):
     return _reap(context)
 
 
+def _memory(env: Path):
+    _fresh_scope_state()
+    memory = PACTMemory(session_id="s", db_path=env / "store.db")
+    scopes = memory._read_project_scopes()
+    return scopes, memory
+
+
+def _compact(ledger: Path) -> None:
+    """Grow the ledger past the writer's compaction size and append one line
+    with the real writer, which compacts it."""
+    filler = '{"session_id": "filler", "project_dir": "/nowhere", "started_at": "x"}\n'
+    with ledger.open("a", encoding="utf-8") as handle:
+        handle.write(filler * ((session_end._PRUNE_LEDGER_COMPACT_BYTES - ledger.stat().st_size) // len(filler) + 1))
+    assert session_end._append_ledger_line(
+        ledger.parent, '{"session_id": "late", "project_dir": "/nowhere", "started_at": "x"}',
+    )
+
+
+def _assert_read_and_gated(scopes, memory, state_name: str) -> None:
+    state, verdict = memory._legacy_scope_state, memory._legacy_verdict
+    assert "proj" in scopes and state[state_name], state
+    assert verdict.moves_gated and not verdict.rekey_default, verdict
+    assert state["unproven_reason"] is None, state
+    # No whole-bucket command: only the placed-only move, or none.
+    assert state["rekey"] is None or "--only-placed-here" in state["rekey"], state
+
+
 @pytest.mark.parametrize("contained", [False, True], ids=["session evidence", "file row"])
-def test_a_session_past_the_tail_keeps_the_bucket_out(tmp_path, monkeypatch, contained):
+def test_a_session_past_the_tail_reads_the_bucket_but_gates_its_moves(tmp_path, monkeypatch, contained):
+    """RED WHEN a session whose record lies past a ledger's tail hides the
+    bucket, or lets it be moved without approval."""
     ledger = _bucket(tmp_path, monkeypatch, contained, foreign_recorded=True)
-    scopes, before = _state(tmp_path)
+    scopes, memory = _memory(tmp_path)
     # control: inside the tail the foreign session keeps the bucket out
-    assert before["unproven_reason"] == "recorded_elsewhere" and "proj" not in scopes, before
+    assert memory._legacy_scope_state["unproven_reason"] == "recorded_elsewhere" and "proj" not in scopes
     _pad_past_the_tail(ledger)
-    scopes, after = _state(tmp_path)
-    assert after["sessions"]["elsewhere"] == 0, after  # control: the line is past the tail
-    assert "proj" not in scopes, after
-    assert (after["unproven"], after["verified"], after["included_unverified"]) == (True, False, False), after
-    assert after["unproven_reason"] == "ledger_cut", after
+    scopes, memory = _memory(tmp_path)
+    assert memory._legacy_scope_state["sessions"]["elsewhere"] == 0  # control: the line is past the tail
+    assert memory._legacy_scope_state["sessions"]["past_ledger_tail"] == 1
+    _assert_read_and_gated(scopes, memory, "verified" if contained else "included_unverified")
+
+
+@pytest.mark.parametrize("contained", [False, True], ids=["session evidence", "file row"])
+def test_a_compacted_ledger_keeps_the_bucket_move_gated(tmp_path, monkeypatch, contained):
+    """The foreign session's line is padded past the tail, then the ledger is
+    grown past the compaction size and compacted by the real writer, which
+    drops that line for good. RED WHEN the bucket then comes back with a
+    defaulted rekey (the dropped line is forgotten with the cut)."""
+    ledger = _bucket(tmp_path, monkeypatch, contained, foreign_recorded=True)
+    _pad_past_the_tail(ledger)
+    _compact(ledger)
+    assert ledger.stat().st_size <= memory_api._PRUNE_LEDGER_TAIL_BYTES  # control: compacted
+    assert (ledger.parent / session_end.PRUNE_LEDGER_CUT_NAME).is_file()
+    scopes, memory = _memory(tmp_path)
+    _assert_read_and_gated(scopes, memory, "verified" if contained else "included_unverified")
+
+
+def test_a_verified_bucket_stays_read_across_a_cut_and_a_compaction(tmp_path, monkeypatch):
+    """A bucket its file rows place here, with one session found nowhere,
+    while an unrelated folder's ledger grows past the tail and is then
+    compacted. RED WHEN the read flips with that ledger (it must stay read),
+    or the move stops being gated once the compaction shrinks the ledger."""
+    ledger = _bucket(tmp_path, monkeypatch, contained=True, foreign_recorded=False)
+    scopes, memory = _memory(tmp_path)
+    assert "proj" in scopes and memory._legacy_verdict.rekey_default  # control: no cut, no gate
+    _pad_past_the_tail(ledger)
+    scopes, memory = _memory(tmp_path)
+    _assert_read_and_gated(scopes, memory, "verified")
+    _compact(ledger)
+    scopes, memory = _memory(tmp_path)
+    _assert_read_and_gated(scopes, memory, "verified")
+
+
+def test_the_marker_alone_gates_a_short_ledger(tmp_path, monkeypatch):
+    """A ledger within the tail that carries the cut marker has lost lines.
+    RED WHEN only the size is asked."""
+    ledger = _bucket(tmp_path, monkeypatch, contained=True, foreign_recorded=False)
+    (ledger.parent / session_end.PRUNE_LEDGER_CUT_NAME).write_bytes(b"")
+    scopes, memory = _memory(tmp_path)
+    _assert_read_and_gated(scopes, memory, "verified")
+
+
+def test_a_compaction_that_cannot_leave_its_marker_drops_no_line(tmp_path, monkeypatch):
+    """The marker goes on disk before a line is dropped. RED WHEN a marker
+    that cannot be made lets the compaction drop lines anyway."""
+    ledger = _bucket(tmp_path, monkeypatch, contained=True, foreign_recorded=True)
+
+    def refused(_ledger):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(session_end, "_mark_ledger_cut", refused)
+    _compact(ledger)
+    assert ledger.stat().st_size > session_end._PRUNE_LEDGER_COMPACT_BYTES
+    assert b'"foreign-session"' in ledger.read_bytes()
+
+
+def test_an_entry_planted_at_the_markers_name_still_gates(tmp_path, monkeypatch):
+    """A symlink at the marker's name is not followed, and the compaction
+    goes ahead: the reader counts any entry by that name as a cut. RED WHEN
+    a planted entry stops the gate or sends the writer through the link."""
+    ledger = _bucket(tmp_path, monkeypatch, contained=True, foreign_recorded=True)
+    target = tmp_path / "elsewhere"
+    (ledger.parent / session_end.PRUNE_LEDGER_CUT_NAME).symlink_to(target)
+    _pad_past_the_tail(ledger)
+    _compact(ledger)
+    assert not target.exists()
+    assert ledger.stat().st_size <= memory_api._PRUNE_LEDGER_TAIL_BYTES
+    scopes, memory = _memory(tmp_path)
+    _assert_read_and_gated(scopes, memory, "verified")
 
 
 @pytest.mark.parametrize("contained", [False, True], ids=["session evidence", "file row"])
@@ -101,32 +197,77 @@ def test_an_unfound_session_with_no_cut_ledger_reads_as_before(tmp_path, monkeyp
     """Control: with every ledger read whole, a session found nowhere leaves
     its rows unattributed and the bucket is read as before, with its notice."""
     _bucket(tmp_path, monkeypatch, contained, foreign_recorded=False)
-    scopes, state = _state(tmp_path)
+    scopes, memory = _memory(tmp_path)
+    state = memory._legacy_scope_state
     assert "proj" in scopes, state
     assert state["sessions"]["unattributed"] == 1, state
     assert state["verified" if contained else "included_unverified"], state
+    assert not memory._legacy_verdict.moves_gated
 
 
-def test_rows_with_no_session_id_are_not_blocked_by_a_cut_ledger(tmp_path, monkeypatch):
+def test_rows_with_no_session_id_are_not_gated_by_a_cut_ledger(tmp_path, monkeypatch):
     """Rows no session id names cannot lie in any ledger: a cut ledger
-    leaves them unattributed and the bucket read with its notice."""
+    leaves them unattributed and the bucket's moves ungated."""
     _bucket(tmp_path, monkeypatch, contained=False, foreign_recorded=False)
-    from scripts.database import db_connection
-
     with db_connection(tmp_path / "store.db") as conn:
         conn.execute("UPDATE memories SET session_id = NULL WHERE id = 'foreign0001'")
         conn.commit()
     for ledger in (_config_root(tmp_path)).rglob(PRUNE_LEDGER_NAME):
         _pad_past_the_tail(ledger)
-    scopes, state = _state(tmp_path)
+    scopes, memory = _memory(tmp_path)
+    state = memory._legacy_scope_state
     assert "proj" in scopes and state["included_unverified"], state
     assert state["sessions"]["unattributed"] == 1, state
+    assert not memory._legacy_verdict.moves_gated
 
 
-def test_an_unfound_session_with_a_cut_ledger_elsewhere_keeps_the_bucket_out(tmp_path, monkeypatch):
-    """The session's own folder is unknown, so a cut ledger under any folder
-    of the sessions root leaves it possibly recorded elsewhere."""
+def _rekey(capfd, env: Path, *argv):
+    _fresh_scope_state()
+    with pytest.raises(SystemExit) as exit_info:
+        main(["project-id", "rekey", "--from=proj", *argv, "--db-path", str(env / "store.db")])
+    captured = capfd.readouterr()
+    return exit_info.value.code, json.loads(captured.out or captured.err)
+
+
+def _own_rows(env: Path) -> int:
+    with db_connection(env / "store.db") as conn:
+        return conn.execute("SELECT COUNT(*) FROM memories WHERE project_id = ?", (OWN,)).fetchone()[0]
+
+
+def test_a_gated_bucket_moves_only_with_the_flag(tmp_path, monkeypatch, capfd):
+    """A verified bucket whose moves are gated: a defaulted rekey, an
+    explicit --to and --apply are each refused with the
+    --from-another-repository remedy, in words that say the rows MAY be
+    another's; --only-placed-here moves the placed memory; the flag moves
+    the rest, and its note counts the session found nowhere. RED WHEN any
+    flagless whole-bucket move runs."""
+    ledger = _bucket(tmp_path, monkeypatch, contained=True, foreign_recorded=False)
+    _pad_past_the_tail(ledger)
+    for argv in ([], [f"--to={OWN}"], [f"--to={OWN}", "--apply"]):
+        code, refused = _rekey(capfd, tmp_path, *argv)
+        assert code == 1 and refused["error"] == "REKEY_REFUSED", (argv, refused)
+        assert "--from-another-repository" in refused["message"], refused
+        assert "may hold rows written at another folder" in refused["message"], refused
+        assert "may merge another repository's rows" in refused["message"], refused
+        assert _own_rows(tmp_path) == 0
+    code, placed = _rekey(capfd, tmp_path, f"--to={OWN}", "--only-placed-here", "--apply")
+    assert code == 0, placed
+    assert _own_rows(tmp_path) == 1
+    code, applied = _rekey(capfd, tmp_path, f"--to={OWN}", "--from-another-repository", "--apply")
+    assert code == 0, applied
+    assert _own_rows(tmp_path) == 2
+
+
+def test_the_census_sentence_counts_the_sessions_found_nowhere(tmp_path, monkeypatch, capfd):
+    """A bucket read on session evidence alone refuses a defaulted --to with
+    its census. RED WHEN the census leaves out the session found nowhere, so
+    its counts do not add up to the bucket's memories."""
     ledger = _bucket(tmp_path, monkeypatch, contained=False, foreign_recorded=False)
     _pad_past_the_tail(ledger)
-    scopes, state = _state(tmp_path)
-    assert "proj" not in scopes and state["unproven_reason"] == "ledger_cut", state
+    code, refused = _rekey(capfd, tmp_path)
+    assert code == 1 and refused["error"] == "REKEY_REFUSED", refused
+    assert (
+        "1 from sessions found in no record while a prune ledger has lost lines"
+        in refused["message"]
+    ), refused
+    assert "and 0 from no recorded session" in refused["message"], refused

@@ -478,10 +478,11 @@ def _suppressed_bucket_rows(store: str, bucket: Optional[str]) -> int:
 
 # The prune ledger is read from its end, at most this many bytes. A line is
 # about 200 bytes, so this covers roughly the last 5,000 pruned sessions of
-# one project. A session whose line lies past the tail is found nowhere: while
-# any ledger is longer than this, such a session keeps its bucket unproven
-# (`past_ledger_tail`, reason `ledger_cut`), the fail-closed direction, and
-# the unproven notice prints its remedy.
+# one project. A session whose line lies past the tail, or was dropped by a
+# compaction, is found nowhere: while any ledger is longer than this or has
+# lost lines (`session_end.PRUNE_LEDGER_CUT_NAME` beside it), such a session
+# counts `past_ledger_tail`. Its bucket is read as without it, but moves only
+# with approval (`BucketVerdict.moves_gated`).
 _PRUNE_LEDGER_TAIL_BYTES = 1024 * 1024
 
 
@@ -647,8 +648,9 @@ def _pruned_session_index(ledger: Path) -> Dict[str, List[dict]]:
 # event, so it cannot be dated against `description`), `unattributed`
 # (no session id, no record found, or a record whose directory no longer
 # exists), `past_ledger_tail` (a named session found in no record while some
-# prune ledger is longer than the part read, `_PRUNE_LEDGER_TAIL_BYTES`: its
-# line may lie past the tail and place it elsewhere). Every place but
+# prune ledger is longer than the part read, `_PRUNE_LEDGER_TAIL_BYTES`, or
+# has lost lines to a compaction: its line may have placed it elsewhere).
+# Every place but
 # `unattributed` and `past_ledger_tail` is a directory that exists.
 _SESSION_CENSUS_KEYS = (
     "here", "elsewhere", "subfolder", "description_newer", "undated", "unattributed",
@@ -727,8 +729,9 @@ def _legacy_session_census(
     anywhere (no session id, or a session older than session records). Such
     a row reads like this repository's own once another of the bucket's
     sessions counts here. A NAMED SESSION FOUND NOWHERE WHILE A LEDGER IS
-    CUT may instead have been pruned past that ledger's tail, at a folder no
-    read can name, so it counts `past_ledger_tail`, never `unattributed`. A row whose
+    CUT (longer than the part read, or marked as having lost lines) may
+    instead have been pruned at a folder no read can name, so it counts
+    `past_ledger_tail`, never `unattributed`. A row whose
     session IS recorded at another checkout keeps the whole bucket out of
     the read scope (its `elsewhere` count). A repository that has no
     origin keeps writing folder-name rows after the upgrade, so a bucket can
@@ -784,13 +787,24 @@ def _legacy_session_census(
 
     def ledger_cut() -> bool:
         """Whether any slug folder's prune ledger is longer than the part
-        `_pruned_session_records` reads; asked once per call. A ledger that
-        cannot be measured counts as cut."""
+        `_pruned_session_records` reads, or has lost lines to a compaction
+        (its cut marker, `session_end.PRUNE_LEDGER_CUT_NAME`); asked once per
+        call. A ledger that cannot be measured counts as cut."""
         if not cut:
             found = False
+            marker_name = PRUNE_LEDGER_NAME + ".cut"
             for slug, present in entries.items():
                 ledger = sessions_root / slug / PRUNE_LEDGER_NAME
                 try:
+                    # A MARKER IS FOR GOOD: the lines it records are gone, so
+                    # no later size makes the ledger whole again.
+                    if (
+                        marker_name in present
+                        if present is not None
+                        else os.path.lexists(sessions_root / slug / marker_name)
+                    ):
+                        found = True
+                        break
                     if present is not None and PRUNE_LEDGER_NAME not in present:
                         continue
                     status = os.lstat(ledger)
@@ -1061,12 +1075,6 @@ _UNPROVEN_CAUSES = {
         "no file row places it and no session launched at the root of this "
         "repository or of one of its linked worktrees wrote it"
     ),
-    "ledger_cut": (
-        "{past_ledger_tail} of its memories came from sessions found in no "
-        "session record while a prune ledger is longer than the part that is "
-        "read, and such a session may be recorded at another folder ({here} "
-        "by sessions recorded here)"
-    ),
 }
 
 # The clauses that differ when git names no repository for the session's
@@ -1165,6 +1173,9 @@ class BucketVerdict(NamedTuple):
     reason: Optional[str]
     counts: Dict[str, Any]
     sessions_counted: bool
+    # Moves need approval although the read is decided as without it: some
+    # memories came from sessions a cut prune ledger may have placed elsewhere.
+    moves_gated: bool = False
 
 
 def decide_bucket(
@@ -1200,9 +1211,20 @@ def decide_bucket(
     `excluded` always has foreign evidence: neutral rows (vanished,
     unresolvable, relative, outside any rival) never exclude.
 
+    MOVES ARE GATED APART FROM THE READ: `past_ledger_tail` (sessions found
+    in no record while a prune ledger is cut) takes no part in the order
+    above, so such rows read like `unattributed` ones. Any of them sets
+    `moves_gated`: no defaulted rekey (`rekey_default` False even when
+    `verified`), no whole-bucket command, and a rekey without
+    `--from-another-repository` is refused, since those sessions may have
+    been recorded at another folder.
+
     Returns a `BucketVerdict` (read, rekey_default, state, reason, counts,
-    sessions_counted): `state` is `verified`, `included_unverified`,
-    `unproven` or `excluded`; `reason` keys `_UNPROVEN_CAUSES`. Pure: no
+    sessions_counted, moves_gated): `read` is `state` being `verified` or
+    `included_unverified`; `rekey_default` is `verified` and not
+    `moves_gated`; `state` is `verified`, `included_unverified`,
+    `unproven` or `excluded`; `reason` keys `_UNPROVEN_CAUSES` (None
+    when read); `counts` holds the evidence and census counts. Pure: no
     I/O.
     """
     counts: Dict[str, Any] = {
@@ -1217,10 +1239,6 @@ def decide_bucket(
         own = contained or counts["here"]
         state = "unproven" if own else "excluded"
         reason = "recorded_elsewhere"
-    elif counts["past_ledger_tail"]:
-        # A SESSION THAT MAY LIE PAST A LEDGER'S TAIL may be recorded
-        # elsewhere: never read, never moved by a defaulted rekey.
-        state, reason = "unproven", "ledger_cut"
     elif contained:
         state, reason = "verified", None
     elif counts["here"]:
@@ -1238,9 +1256,13 @@ def decide_bucket(
     # place it here (`verified`). A bucket read on session evidence alone
     # (`included_unverified`) can carry many rows no session places, so it
     # moves only with an explicit --to the user has read.
-    rekey_default = state == "verified"
+    # READS AND MOVES ARE TWO SWITCHES: a session a cut ledger may have placed
+    # elsewhere leaves the read as it is (it reads like an unattributed row),
+    # but the bucket moves only with approval, never by default.
+    moves_gated = bool(counts["past_ledger_tail"])
+    rekey_default = state == "verified" and not moves_gated
     # Positional, in field order: read, rekey_default, state, reason, counts,
-    # sessions_counted.
+    # sessions_counted, moves_gated.
     return BucketVerdict(
         read,
         rekey_default,
@@ -1248,6 +1270,7 @@ def decide_bucket(
         reason,
         counts,
         sessions is not None,
+        moves_gated,
     )
 
 
@@ -1279,7 +1302,7 @@ PLACED_MEMORIES = (
 
 # The unproven reasons whose evidence places rows in another checkout too:
 # such a bucket is shared, so no surface offers a whole-bucket move.
-SHARED_BUCKET_REASONS = frozenset({"foreign_rows", "recorded_elsewhere", "ledger_cut"})
+SHARED_BUCKET_REASONS = frozenset({"foreign_rows", "recorded_elsewhere"})
 
 
 def _warn_legacy_unproven(
@@ -1293,6 +1316,7 @@ def _warn_legacy_unproven(
     placed_command: Optional[str] = None,
     unattributed: int = 0,
     repository: bool = True,
+    gated: int = 0,
 ) -> None:
     """Disclose an UNPROVEN legacy bucket, once per process per bucket, with
     the reason it was not read (`_unproven_cause`). A `shared` bucket
@@ -1300,9 +1324,12 @@ def _warn_legacy_unproven(
     every row, the other checkout's too; it gets `placed_command`, the move
     of only the memories placed here, when there is one. `unattributed`
     counts its memories no recorded session wrote, which another checkout
-    with the same folder name may have written. `repository` False (git
-    names no repository for the session's folder) says "this folder's"
-    where the text says "this repository's"."""
+    with the same folder name may have written. `gated` counts its
+    memories from sessions a cut prune ledger may have placed elsewhere
+    (`BucketVerdict.moves_gated`): such a bucket gets no whole-bucket
+    command either. `repository` False (git names no repository for the
+    session's folder) says "this folder's" where the text says "this
+    repository's"."""
     if _LEGACY_NOTICES_QUIET.get():
         return
     key = (store, candidate)
@@ -1338,6 +1365,10 @@ def _warn_legacy_unproven(
                 else ""
             )
             if shared
+            else _gated_move_clause(
+                gated, unattributed, whose, candidate, target, placed_command,
+            )
+            if gated
             else (
                 f" {unattributed} of its memories came from no recorded session "
                 "and may have been written by a different checkout with the same "
@@ -1350,6 +1381,68 @@ def _warn_legacy_unproven(
                 "If they are, preview the move with:", candidate, target,
                 runnable_rekey_command(candidate, target, db_path=store),
             )
+        ),
+    )
+
+
+def _gated_move_clause(
+    gated: int,
+    unattributed: int,
+    whose: str,
+    candidate: str,
+    target: str,
+    placed_command: Optional[str],
+) -> str:
+    """The sentence a notice ends with for a bucket whose moves are gated
+    (`BucketVerdict.moves_gated`): its rows MAY have been written elsewhere,
+    which nothing proves either way, so no whole-bucket command is offered."""
+    return (
+        f" {gated} of its memories came from sessions found in no session "
+        "record while a prune ledger has lost lines"
+        + (f", and {unattributed} from no recorded session" if unattributed else "")
+        + ", so they may have been written at another folder: no whole-bucket "
+        "move is offered, and a move of it takes --from-another-repository, "
+        f"only with the user's approval that every row is {whose}."
+        + (
+            _preview_clause(
+                f"To move only {PLACED_MEMORIES}, preview it with:",
+                candidate, target, placed_command,
+            )
+            if placed_command
+            else ""
+        )
+    )
+
+
+def _warn_legacy_gated_read(
+    store: str,
+    candidate: str,
+    target: str,
+    counts: Dict[str, Any],
+    placed_command: Optional[str] = None,
+) -> None:
+    """Disclose, once per process per bucket, a legacy bucket that is READ
+    (`verified` or `included_unverified`) but whose moves are gated
+    (`BucketVerdict.moves_gated`): the read is as it would be without the
+    cut ledger, and only the move needs approval."""
+    if _LEGACY_NOTICES_QUIET.get():
+        return
+    key = (store, candidate, "gated")
+    if key in _UNPROVEN_WARNED:
+        return
+    _UNPROVEN_WARNED.add(key)
+    where = "folder" if counts.get("no_repository") else "repository"
+    logger.warning(
+        "legacy project bucket %r is in this read scope (%s).%s",
+        candidate,
+        (
+            f"its file rows place it here, {counts['contained_rows']} under this {where}"
+            if counts.get("contained_rows")
+            else f"{counts['here']} of its memories came from sessions recorded here"
+        ),
+        _gated_move_clause(
+            counts["past_ledger_tail"], counts["unattributed"],
+            f"this {where}'s", candidate, target, placed_command,
         ),
     )
 
@@ -1465,7 +1558,7 @@ def _note_earlier_canonical(
     bucket gets no command. `by_sessions`, for a bucket named by sessions
     alone (`_may_be_earlier_name`), counts its memories written by sessions
     recorded at this checkout, and `unattributed` those no recorded session
-    wrote. `origin_named` is for the bucket this checkout's own origin names
+    wrote, a session a cut prune ledger may have dropped included. `origin_named` is for the bucket this checkout's own origin names
     while a pin gives the checkout another id and nothing places its rows
     here: it is named with no command. `pinned_over` is for that same
     origin-named bucket when file rows or sessions do place it here: it is
@@ -3118,27 +3211,31 @@ def detection_pass():
         _drop_held_answers()
 
 
-def _worktree_admin_stamp(common_dir: str) -> Optional[tuple]:
-    """What a worktree listing of `common_dir` depends on: its `worktrees`
-    folder and each admin folder's `gitdir` record, which a worktree added,
-    removed or moved changes. None when it cannot be read, and None never
-    matches. Never raises."""
+def _held_listing_current(common_dir: str, records: Any) -> bool:
+    """Whether the worktree listing `records` of `common_dir` still names
+    the linked worktrees its admin folders record now: each one's path as
+    `<common>/worktrees/<name>/gitdir` names it. Read when the listing is
+    used, so a worktree added, removed or moved at any time after git listed
+    them is seen. False when anything cannot be read or the two differ, so
+    the caller lists again. Never raises."""
     try:
         admin = Path(common_dir) / "worktrees"
         try:
-            folder = os.stat(admin)
+            names = os.listdir(admin)
         except FileNotFoundError:
-            return ("no worktrees",)
-        entries = []
-        for name in sorted(os.listdir(admin)):
-            try:
-                record = os.stat(admin / name / "gitdir")
-                entries.append((name, record.st_mtime_ns, record.st_size, record.st_ino))
-            except OSError:
-                entries.append((name, None))
-        return (folder.st_mtime_ns, folder.st_ino, tuple(entries))
+            names = []
+        recorded = set()
+        for name in names:
+            with open(admin / name / "gitdir", encoding="utf-8", errors="surrogateescape") as handle:
+                recorded.add(os.path.dirname(project_identity.worktree_admin_gitdir(handle.read(65536))))
+        listed = {
+            record[0][len("worktree "):]
+            for record in records[1:]
+            if record and record[0].startswith("worktree ")
+        }
+        return recorded == listed
     except Exception:
-        return None
+        return False
 
 
 def main_repo_common_dir(start: Optional[str] = None) -> Optional[Path]:
@@ -3957,11 +4054,6 @@ class PACTMemory:
             # so it takes from copies and the caller keeps its answers.
             self._detection_common_dirs = dict(memos["common_dirs"]) if joined else memos["common_dirs"]
             self._detection_listings = dict(memos["listings"]) if joined else memos["listings"]
-            # What each held listing depended on when it was taken: the first
-            # read uses a listing only while this still matches.
-            self._detection_listing_stamps = {
-                key: _worktree_admin_stamp(key) for key in self._detection_listings
-            }
             self._project_id = detected.project_id
             self._project_id_source = detected.source
             # The name the PRE-change resolver produced for this location.
@@ -5435,7 +5527,12 @@ class PACTMemory:
                                 else None
                             )
                             counts[bucket] = (memories, 0, 0)
-                            by_sessions[bucket] = (here, census["unattributed"])
+                            # A SESSION A CUT LEDGER MAY HAVE PLACED ELSEWHERE
+                            # is found in no record either: it is counted with
+                            # the unattributed ones, so the notice keeps its hedge.
+                            by_sessions[bucket] = (
+                                here, census["unattributed"] + census["past_ledger_tail"],
+                            )
                     # NOTHING PLACES THE ORIGIN-NAMED BUCKET HERE: another clone
                     # of the same origin may be using it, so it is disclosed
                     # with no command and stays behind the rekey flag.
@@ -5562,16 +5659,14 @@ class PACTMemory:
             # read; a later read lists again, answered from an open
             # pass's git results when it already listed that common
             # dir, and by git otherwise.
-            # A HELD LISTING IS USED ONLY WHILE THE WORKTREES IT LISTED ARE
-            # UNCHANGED (`_worktree_admin_stamp`): a worktree added, removed or
-            # moved since the construction is listed again.
+            # A HELD LISTING IS USED ONLY WHILE IT STILL NAMES THE WORKTREES
+            # THE ADMIN FOLDERS RECORD (`_held_listing_current`): a worktree
+            # added, removed or moved since git listed them is listed again.
             try:
                 listings = getattr(self, "_detection_listings", None) or {}
                 held = listings.pop(str(gate_common), None) if gate_common is not None else None
-                if held is not None:
-                    stamp = (getattr(self, "_detection_listing_stamps", None) or {}).get(str(gate_common))
-                    if stamp is None or stamp != _worktree_admin_stamp(str(gate_common)):
-                        held = None
+                if held is not None and not _held_listing_current(str(gate_common), held):
+                    held = None
                 gate_roots.extend(
                     str(root)
                     for root in project_identity.verified_worktree_roots(
@@ -5590,7 +5685,6 @@ class PACTMemory:
             for held_answers in (
                 getattr(self, "_detection_common_dirs", None),
                 getattr(self, "_detection_listings", None),
-                getattr(self, "_detection_listing_stamps", None),
             ):
                 if held_answers:
                     held_answers.clear()
@@ -5879,8 +5973,11 @@ class PACTMemory:
                 foreign_held = verdict.state == "excluded" or (
                     verdict.state == "unproven" and verdict.reason in SHARED_BUCKET_REASONS
                 )
+                # A GATED BUCKET (rows a cut ledger may have placed elsewhere)
+                # is offered the same placed-only move, read or not.
+                whole_move_held = foreign_held or verdict.moves_gated
                 placed_command = None
-                if foreign_held:
+                if whole_move_held:
                     from .database import placed_memory_split
 
                     gate_roots, gate_common = (
@@ -5913,7 +6010,7 @@ class PACTMemory:
                     # placed-only move, or None when no memory is placed here.
                     rekey=(
                         placed_command
-                        if foreign_held
+                        if whole_move_held
                         else runnable_rekey_command(candidate, scope, db_path=store)
                     ),
                     included=included,
@@ -5948,6 +6045,11 @@ class PACTMemory:
                         unattributed=verdict.counts.get("unattributed", 0)
                         if verdict.sessions_counted else 0,
                         repository=not verdict.counts.get("no_repository"),
+                        gated=verdict.counts["past_ledger_tail"] if verdict.moves_gated else 0,
+                    )
+                elif verdict.read and verdict.moves_gated:
+                    _warn_legacy_gated_read(
+                        store, candidate, scope, verdict.counts, placed_command,
                     )
                 elif state_name == "included_unverified" and verdict.counts["unattributed"]:
                     _warn_legacy_unattributed(store, candidate, scope, verdict.counts)

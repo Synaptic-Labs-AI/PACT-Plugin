@@ -740,6 +740,25 @@ def _pruned_session_line(entry: Path) -> str | None:
 _PRUNE_LEDGER_KEEP_BYTES = 1024 * 1024
 _PRUNE_LEDGER_COMPACT_BYTES = 2 * _PRUNE_LEDGER_KEEP_BYTES
 
+# A compaction drops lines a session's only record may lie in, so it first
+# leaves this marker beside the ledger, for good. The memory store reads it
+# (`memory_api._legacy_session_census`): while a marker exists, a session
+# found in no record keeps its bucket from being moved without approval.
+PRUNE_LEDGER_CUT_NAME = PRUNE_LEDGER_NAME + ".cut"
+
+
+def _mark_ledger_cut(ledger: Path) -> None:
+    """Leave the cut marker beside `ledger`, on disk, before any line is
+    dropped. An entry already at its name (an earlier marker, or anything
+    planted there, which O_EXCL does not follow) is left as it is: the reader
+    counts any entry by that name as a cut. Raises OSError when the marker
+    cannot be made, and the caller then drops no line."""
+    try:
+        os.close(os.open(ledger.parent / PRUNE_LEDGER_CUT_NAME, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
+        pass
+    _fsync_directory(ledger.parent)
+
 
 def _cut_back_file_pattern(ledger: Path) -> "re.Pattern[str]":
     """The exact name of a cut-back's new file: '.' + the ledger's name + '.'
@@ -800,6 +819,9 @@ def _compact_ledger(ledger: Path, fd: int, size: int) -> None:
     # No newline in the window: it holds one partial line only, so keep none.
     newline = tail.find(b"\n")
     tail = tail[newline + 1:] if newline >= 0 else b""
+    # The marker is on disk before a line is dropped: a crash between the two
+    # leaves the marker and every line, never lost lines and no marker.
+    _mark_ledger_cut(ledger)
     _remove_cut_back_leftovers(ledger)
     new_fd, new_path = _create_cut_back_file(ledger)
     try:

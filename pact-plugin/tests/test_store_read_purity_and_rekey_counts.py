@@ -1265,7 +1265,10 @@ class TestThePruneLedgerIsBounded:
         # The cut-back keeps every whole line the reader saw in its window
         # before it: the trigger line may push one out.
         assert len(final) >= len(seen[0]) - 1, (len(final), len(seen[0]))
-        assert [p.name for p in slug.iterdir()] == ["pruned-sessions.jsonl"]
+        # The compaction leaves its cut marker beside the ledger, and nothing else.
+        assert sorted(p.name for p in slug.iterdir()) == sorted(
+            ["pruned-sessions.jsonl", session_end.PRUNE_LEDGER_CUT_NAME]
+        )
         assert ledger.stat().st_mode & 0o777 == 0o600
 
     @staticmethod
@@ -1367,7 +1370,10 @@ class TestThePruneLedgerIsBounded:
             patch.setattr(os, "replace", refuse)
             session_end._append_ledger_line(slug, line("trigger"))
 
-        assert [p.name for p in slug.iterdir()] == ["pruned-sessions.jsonl"]
+        # The compaction leaves its cut marker beside the ledger, and nothing else.
+        assert sorted(p.name for p in slug.iterdir()) == sorted(
+            ["pruned-sessions.jsonl", session_end.PRUNE_LEDGER_CUT_NAME]
+        )
         ids = [json.loads(item)["session_id"] for item in ledger.read_bytes().splitlines()]
         assert ids[0] == "s000000"
         assert ids[-1] == "trigger"
@@ -1413,7 +1419,7 @@ class TestThePruneLedgerIsBounded:
         assert os.path.islink(slug / ".pruned-sessions.jsonl.feedface")
         assert outside.read_bytes() == b"target"
         assert sorted(p.name for p in slug.iterdir()) == sorted(
-            [*kept, "pruned-sessions.jsonl", "session-a",
+            [*kept, "pruned-sessions.jsonl", session_end.PRUNE_LEDGER_CUT_NAME, "session-a",
              ".pruned-sessions.jsonl.deadbeef", ".pruned-sessions.jsonl.feedface"]
         )
 
@@ -1485,4 +1491,7 @@ class TestThePruneLedgerIsBounded:
         assert ledger.stat().st_size <= session_end._PRUNE_LEDGER_KEEP_BYTES
         ids = [json.loads(item)["session_id"] for item in ledger.read_bytes().splitlines()]
         assert ids[-1] == "other"
-        assert [p.name for p in slug.iterdir()] == ["pruned-sessions.jsonl"]
+        # The compaction leaves its cut marker beside the ledger, and nothing else.
+        assert sorted(p.name for p in slug.iterdir()) == sorted(
+            ["pruned-sessions.jsonl", session_end.PRUNE_LEDGER_CUT_NAME]
+        )

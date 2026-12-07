@@ -1881,7 +1881,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         # Whether THIS read disclosed --from's unattributed memories itself.
         read_disclosed = any(
             len(key) == 3 and key[1] == from_id
-            and key[2] in ("unattributed", "verified_unattributed", "unproven_unattributed")
+            and key[2] in ("unattributed", "verified_unattributed", "unproven_unattributed", "gated")
             for key in set(_UNPROVEN_WARNED) - warned_before
         )
     except db_sqlite3.DatabaseError as exc:
@@ -1998,6 +1998,9 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             legacy_verdict is not None
             and bucket_verdict is not None
             and not bucket_verdict.rekey_default
+            # A VERIFIED BUCKET WHOSE MOVES ARE GATED is placed here; what it
+            # lacks is approval, which the refusal below names.
+            and not (bucket_verdict.moves_gated and bucket_verdict.state == "verified")
         ):
             # THE VERDICT REFUSES A DEFAULTED TARGET (`rekey_default`), as it
             # refuses the read. The cause and the counts are the verdict's own
@@ -2030,8 +2033,15 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                 + f"{sessions['undated']} from sessions recorded here with no "
                 "confirmed start, "
                 f"{sessions['elsewhere']} from sessions recorded at another "
-                f"existing folder, and {sessions['unattributed']} from no "
-                "recorded session."
+                "existing folder, "
+                + (
+                    f"{sessions['past_ledger_tail']} from sessions found in no "
+                    "record while a prune ledger has lost lines (they may have "
+                    "been recorded at another folder), "
+                    if sessions["past_ledger_tail"]
+                    else ""
+                )
+                + f"and {sessions['unattributed']} from no recorded session."
                 if sessions is not None
                 else ""
             )
@@ -2086,6 +2096,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             )
         placed_split = placed_split_of_the_bucket()
     foreign_source = None
+    maybe_foreign = False
     canonical_foreign = False
     undetected_earlier = ""
     try:
@@ -2116,6 +2127,19 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         elif legacy_verdict == "excluded":
             foreign_source = (
                 "was excluded for this checkout (" + _excluded_cause(state, from_id) + ")"
+            )
+        elif legacy_verdict is not None and getattr(
+            getattr(memory, "_legacy_verdict", None), "moves_gated", False
+        ):
+            # NOTHING PROVES THESE ROWS FOREIGN, nothing proves them this
+            # checkout's: the move waits for the user's approval.
+            maybe_foreign = True
+            foreign_source = (
+                "may hold rows written at another folder ("
+                f"{(state.get('sessions') or {}).get('past_ledger_tail', 0)} of "
+                "its memories came from sessions found in no session record "
+                "while a prune ledger has lost lines), and a rekey moves the "
+                "whole bucket, those rows with it"
             )
         elif (
             candidate is not None
@@ -2243,8 +2267,9 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             "REKEY_REFUSED",
             escape_for_envelope(
                 f"--from={from_id!r} {foreign_source}, so moving it into this "
-                f"checkout's id ({own_id!r}) would merge another repository's "
-                "rows here, and a rekey cannot be undone. Pass "
+                f"checkout's id ({own_id!r}) {'may' if maybe_foreign else 'would'} "
+                "merge another repository's rows here, and a rekey cannot be "
+                "undone. Pass "
                 "--from-another-repository only with the user's explicit "
                 "approval that these rows belong to this repository."
                 f"{undetected_earlier}{partial} Nothing was moved."
@@ -2385,8 +2410,11 @@ def _project_id_rekey(args, db_path) -> NoReturn:
     # A PARTIAL MOVE (--only-placed-here) MOVES ONLY MEMORIES PLACED HERE, by
     # their file rows or their recorded session, so the bucket-wide count of
     # memories no session wrote says nothing about what it moved: no note.
+    # A session a cut prune ledger may have dropped is found in no record
+    # either, so it counts here too.
     unattributed = (
         (state.get("sessions") or {}).get("unattributed", 0)
+        + (state.get("sessions") or {}).get("past_ledger_tail", 0)
         if legacy_verdict is not None and not noop and placed_split is None
         else 0
     )
