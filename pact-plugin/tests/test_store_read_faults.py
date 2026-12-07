@@ -113,6 +113,22 @@ def test_a_store_under_a_regular_file_has_no_schema_and_is_no_fault(tmp_path):
     assert memory_api._store_schema_present(str(blocker / "memory.db")) is False
 
 
+def test_a_store_path_through_a_symlink_loop_is_absent(tmp_path):
+    """A store path whose parent is a symlink loop names no store (ELOOP), as
+    `Path.exists` answered: absent, not a fault. RED WHEN ELOOP is read as a
+    fault and the presence check raises StoreFaultError."""
+    (tmp_path / "a").symlink_to(tmp_path / "b")
+    (tmp_path / "b").symlink_to(tmp_path / "a")
+    assert memory_api._store_present(str(tmp_path / "a" / "memory.db")) is False
+
+
+def test_a_store_path_with_an_embedded_nul_is_absent(tmp_path):
+    """A path holding a NUL byte names no file, as `Path.exists` answered:
+    absent, not an error. RED WHEN the ValueError the OS call raises escapes
+    the presence check."""
+    assert memory_api._store_present(str(tmp_path / "with\0nul.db")) is False
+
+
 def test_delete_removes_the_memory_when_the_vector_module_is_absent(tmp_path):
     store = tmp_path / "store" / "memory.db"
     store.parent.mkdir()
