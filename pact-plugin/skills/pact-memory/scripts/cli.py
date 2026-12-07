@@ -2192,8 +2192,28 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             # every row is this repository's, so it moves only with the flag.
             canonical_foreign = True
             maybe_foreign = True
+            # THE ID THIS CHECKOUT'S OWN ORIGIN NAMES, UNDER A PIN, is no
+            # earlier id: it loses its command to a submodule row or a cut
+            # prune ledger, never to sessions alone.
+            pinned_origin = (
+                memory._project_id_source == "override file"
+                and memory._project_identity_root is not None
+                and from_id == memory._origin_id_under_pin(
+                    memory._legacy_gate_roots(memory._project_identity_root)[1]
+                )
+            )
             foreign_source = (
-                "may be an earlier id of this repository, but nothing shows "
+                "is the id this checkout's own origin names, which the pin "
+                "overrides, but nothing shows all its rows are this "
+                "repository's (some of its memories came from sessions found "
+                "in no session record while a prune ledger is longer than the "
+                "part read or has lost lines, so they may have been written at "
+                "another folder; this gate applies to every project on this "
+                "machine and stays once a prune ledger has lost lines; or some "
+                "of its file rows lie in a submodule of this checkout), and "
+                "`project-id show` offers it no move"
+                if pinned_origin
+                else "may be an earlier id of this repository, but nothing shows "
                 "all its rows are this repository's (only sessions recorded "
                 "here place it, or some of its file rows lie in a submodule "
                 "of this checkout), and `project-id show` offers it no move"

@@ -119,3 +119,34 @@ def test_a_session_read_gated_bucket_refuses_a_flagless_move_to_an_explicit_targ
     code, applied = rekey("--from-another-repository", "--apply")
     assert code == 0, applied
     assert _own_rows(tmp_path) == 2
+
+
+@pytest.mark.requires_non_root
+def test_an_unreadable_sessions_root_counts_as_cut(tmp_path, monkeypatch):
+    """The sessions root cannot be listed, so no record and no ledger can be
+    read: a ledger there may hold the lines that place each named session. As
+    a ledger that cannot be measured counts as cut, every named session found
+    nowhere counts past the tail and the bucket's moves are gated. RED WHEN
+    the unreadable root is taken as absent, every session reads as
+    unattributed and the bucket can be moved without approval."""
+    ledger = _bucket(tmp_path, monkeypatch, contained=True, foreign_recorded=False)
+    root = ledger.parent.parent
+    root.chmod(0o000)
+    try:
+        _scopes, memory = _memory(tmp_path)
+    finally:
+        root.chmod(0o700)
+    sessions = memory._legacy_scope_state["sessions"]
+    assert (sessions["past_ledger_tail"], sessions["unattributed"]) == (2, 0), sessions
+    assert memory._legacy_verdict.moves_gated, memory._legacy_verdict
+
+
+def test_an_absent_sessions_root_is_no_cut(tmp_path, monkeypatch):
+    """Control: with no sessions root at all there is no ledger to cut, so a
+    session found nowhere stays unattributed and moves are not gated."""
+    ledger = _bucket(tmp_path, monkeypatch, contained=True, foreign_recorded=False)
+    shutil.rmtree(ledger.parent.parent)
+    _scopes, memory = _memory(tmp_path)
+    sessions = memory._legacy_scope_state["sessions"]
+    assert (sessions["past_ledger_tail"], sessions["unattributed"]) == (0, 2), sessions
+    assert not memory._legacy_verdict.moves_gated, memory._legacy_verdict

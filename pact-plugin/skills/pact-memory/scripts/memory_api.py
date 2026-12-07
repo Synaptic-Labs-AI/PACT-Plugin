@@ -766,6 +766,9 @@ def _legacy_session_census(
     ]
     counts["unattributed"] = sum(count for _, count in rows) - sum(c for _, c in named)
     sessions_root: Optional[Path] = None
+    # A SESSIONS ROOT THAT CANNOT BE LISTED counts as cut, as a ledger that
+    # cannot be measured does: a ledger under it may hold any session's line.
+    root_unreadable = False
     entries: Dict[str, Optional[set]] = {}
     if named:
         try:
@@ -781,6 +784,11 @@ def _legacy_session_census(
                     continue
                 except OSError:
                     entries[slug] = None
+        except (FileNotFoundError, NotADirectoryError):
+            sessions_root = None
+        except OSError:
+            sessions_root = None
+            root_unreadable = True
         except Exception:
             sessions_root = None
     ledgers: Dict[str, Dict[str, List[dict]]] = {}
@@ -915,7 +923,7 @@ def _legacy_session_census(
                     here_sessions.add(session_id)
                 break
         else:
-            if not places and sessions_root is not None and ledger_cut():
+            if not places and (root_unreadable or (sessions_root is not None and ledger_cut())):
                 counts["past_ledger_tail"] += count
             else:
                 counts["unattributed"] += count
@@ -1561,12 +1569,14 @@ def _note_earlier_canonical(
     bucket gets no command. `by_sessions`, for a bucket named by sessions
     alone (`_may_be_earlier_name`), counts its memories written by sessions
     recorded at this checkout, and `unattributed` those no recorded session
-    wrote, a session a cut prune ledger may have dropped included. `origin_named` is for the bucket this checkout's own origin names
-    while a pin gives the checkout another id and nothing places its rows
-    here: it is named with no command. `pinned_over` is for that same
-    origin-named bucket when file rows or sessions do place it here: it is
-    named as the id the pin overrides, with its command, never as an earlier
-    name. A bucket with no memories is not named."""
+    wrote, a session a cut prune ledger may have dropped included.
+    `origin_named` is for the bucket this checkout's own origin names while
+    a pin gives the checkout another id and nothing places its rows here: it
+    is named with no command. `pinned_over` is for that same origin-named
+    bucket when file rows or sessions do place it here: it is named as the id
+    the pin overrides, never as an earlier name, with its command unless a
+    cut prune ledger may have placed one of its sessions elsewhere. A bucket
+    with no memories is not named."""
     if _LEGACY_NOTICES_QUIET.get() or not memories:
         return
     key = (store, bucket, scope)
@@ -1637,7 +1647,14 @@ def _note_earlier_canonical(
                 "If its rows are this repository's, preview the move with:",
                 bucket, scope, command,
             ) if command is not None else (
-                " No rekey command is offered: sessions alone cannot tell a "
+                " No rekey command is offered: some of its memories came from "
+                "sessions found in no session record while a prune ledger is "
+                "longer than the part read or has lost lines, so they may have "
+                "been written at another folder, and moving it takes "
+                "`--from-another-repository`, only with the user's approval "
+                "that the rows are this repository's."
+                if pinned_over
+                else " No rekey command is offered: sessions alone cannot tell a "
                 "rename from a save into another repository, so moving it "
                 "takes `--from-another-repository`, only with the user's "
                 "approval that the rows are this repository's."
@@ -3220,7 +3237,7 @@ def _held_listing_current(common_dir: str, records: Any) -> bool:
     `<common>/worktrees/<name>/gitdir` names it. Read when the listing is
     used, so a worktree added, removed or moved at any time after git listed
     them is seen. False when anything cannot be read or the two differ, so
-    the caller lists again. Never raises."""
+    the caller lists again. Raises only on a programming error."""
     try:
         admin = Path(common_dir) / "worktrees"
         try:
@@ -3244,7 +3261,9 @@ def _held_listing_current(common_dir: str, records: Any) -> bool:
             if record and record[0].startswith("worktree ")
         }
         return recorded == listed
-    except Exception:
+    except (OSError, RuntimeError, ValueError):
+        # What the reads raise: `os.listdir`, `read_git_file`'s stat and open,
+        # `loopfree_resolve` (a link loop), and an embedded NUL in a path.
         return False
 
 
@@ -5530,10 +5549,12 @@ class PACTMemory:
                             # rename and a save into a live sibling leave the
                             # same session records, so moving it takes
                             # --from-another-repository. The id this checkout's
-                            # own origin names is no sibling and keeps its command.
+                            # own origin names is no sibling and keeps its command,
+                            # unless a session found nowhere while a prune ledger
+                            # is cut may have been recorded at another folder.
                             found[bucket] = (
                                 runnable_rekey_command(bucket, scope, db_path=store)
-                                if bucket == overridden
+                                if bucket == overridden and not census["past_ledger_tail"]
                                 else None
                             )
                             counts[bucket] = (memories, 0, 0)

@@ -968,6 +968,9 @@ def test_a_live_sibling_written_from_here_needs_the_flag_to_move(tmp_path, monke
         refused = json.loads(captured.out or captured.err)
         assert exit_info.value.code == 1 and refused["error"] == "REKEY_REFUSED", refused
         assert "--from-another-repository" in refused["message"], refused
+        # With no pin it is a possible earlier id, and the refusal says so.
+        assert "may be an earlier id of this repository" in refused["message"], refused
+        assert "own origin names" not in refused["message"], refused
         assert moved() == 0
     _fresh(monkeypatch, repo)
     with pytest.raises(SystemExit) as exit_info:
@@ -1045,3 +1048,63 @@ def test_the_origin_named_bucket_a_pin_overrides_is_not_called_an_earlier_name(
     assert listed.value.code == 0
     envelope = json.loads(capfd.readouterr().out)
     assert [entry["id"] for entry in envelope["earlier_ids"]] == [bucket], envelope
+
+
+@pytest.mark.parametrize("cut", [False, True], ids=["no cut ledger", "cut ledger"])
+def test_the_pinned_origin_bucket_loses_its_command_under_a_cut_ledger(tmp_path, monkeypatch, caplog, capfd, cut):
+    """Under a pin, the bucket this checkout's origin names holds one memory
+    by a session recorded here and one by a session found in no record. With
+    no ledger cut it keeps its rekey command and a flagless dry run plans the
+    move (control). With a ledger cut, that session may have been recorded at
+    another folder: the bucket gets no command and a flagless rekey is
+    refused. RED WHEN the origin-named bucket keeps its command while a
+    ledger is cut, so a whole-bucket move runs without approval."""
+    import shutil
+
+    import session_end
+    from fixtures.identity_git import seed_session_evidence, write_common_dir_override
+    from scripts.cli import main
+    from shared.pact_context import PRUNE_LEDGER_NAME
+
+    assert_outside_repository(tmp_path)
+    repo = make_repo(tmp_path / "widget", remote=f"https://{OLD}.git")
+    write_common_dir_override(repo, PINNED)
+    config = tmp_path / "home" / ".claude"
+    record = seed_session_evidence(config, repo, "s-here")
+    started = datetime.fromisoformat(json.loads(record.read_text(encoding="utf-8"))["started_at"])
+    store = _session_store(
+        tmp_path, [("m1", OLD, "s-here"), ("g1", OLD, "s-gone")],
+        stamp=(started + timedelta(seconds=1)).isoformat(),
+    )
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    context = seed_session_evidence(config, unrelated, "s-unrelated")
+    session_end._record_pruned_session(context.parent.parent, context.parent)
+    shutil.rmtree(context.parent)
+    if cut:
+        filler = '{"session_id": "filler", "project_dir": "/nowhere", "started_at": "x"}\n'
+        with (context.parent.parent / PRUNE_LEDGER_NAME).open("a", encoding="utf-8") as handle:
+            handle.write(filler * (memory_api._PRUNE_LEDGER_TAIL_BYTES // len(filler) + 10))
+    _fresh(monkeypatch, repo)
+    with caplog.at_level(logging.WARNING):
+        memory = PACTMemory(session_id="s", db_path=store)
+        assert memory._read_project_scopes() == (PINNED,)
+    assert OLD in memory._earlier_canonical, memory._earlier_canonical
+    assert (memory._earlier_canonical[OLD] is None) is cut, memory._earlier_canonical
+    (note,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith(f"project bucket {OLD!r}")]
+    assert ("while a prune ledger is longer than the part read" in note) is cut, note
+    _fresh(monkeypatch, repo)
+    with pytest.raises(SystemExit) as exit_info:
+        main(["project-id", "rekey", f"--from={OLD}", f"--to={PINNED}", "--db-path", str(store)])
+    captured = capfd.readouterr()
+    raw = (captured.out or captured.err).strip()
+    envelope = json.loads(raw[raw.rfind("\n{") + 1:])
+    if cut:
+        assert exit_info.value.code == 1 and envelope["error"] == "REKEY_REFUSED", envelope
+        assert "--from-another-repository" in envelope["message"], envelope
+        # The refusal names the bucket and the real cause, not an earlier id.
+        assert "is the id this checkout's own origin names, which the pin overrides" in envelope["message"], envelope
+        assert "while a prune ledger is longer than the part read" in envelope["message"], envelope
+        assert "may be an earlier id" not in envelope["message"], envelope
+    else:
+        assert exit_info.value.code == 0 and envelope["result"]["dry_run"], envelope
