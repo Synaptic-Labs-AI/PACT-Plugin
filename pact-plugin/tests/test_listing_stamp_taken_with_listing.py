@@ -122,3 +122,17 @@ def test_a_fifo_admin_record_is_not_current_and_does_not_block(tmp_path):
             # Release the blocked reader: a writer that opens and closes gives it EOF.
             os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
             worker.join(timeout=5)
+
+
+def test_a_programming_error_is_not_read_as_a_stale_listing(tmp_path):
+    """Only what the reads raise (OSError, RuntimeError, ValueError) reads as
+    "not current"; a TypeError, here a listing that is not a sequence, is a
+    programming error and propagates. RED WHEN the check catches every
+    exception, so such a bug silently re-lists on every read."""
+    import pytest
+
+    from scripts.memory_api import _held_listing_current
+
+    (tmp_path / "common" / "worktrees").mkdir(parents=True)
+    with pytest.raises(TypeError):
+        _held_listing_current(str(tmp_path / "common"), None)

@@ -2499,16 +2499,9 @@ def worktree_admin_gitdir(text: str) -> str:
 
 
 # The `DETECTION_ANSWERS` key under which a pass records that a git call ran
-# out of time.
+# out of time (`note_unkept_answer`), so `git_refuses_ownership` does not
+# wait on git again and no later timeout is asked again.
 _GIT_TIMED_OUT = ("git timed out",)
-
-
-def note_git_timeout() -> None:
-    """Record in the open detection pass that git did not answer in time, so
-    `git_refuses_ownership` does not wait on it a second time."""
-    answers = DETECTION_ANSWERS.get()
-    if answers is not None:
-        answers[_GIT_TIMED_OUT] = True
 
 
 def _git_dir_result(start) -> CompletedProcess:
@@ -2553,9 +2546,14 @@ def git_dir_answer(start) -> Optional[str]:
         result = _git_dir_result(start)
     except subprocess.TimeoutExpired:
         # NOT KEPT, as `answered_once` keeps no timeout: it measures how long
-        # this asker waited, so a later asker in the pass asks git again.
+        # this asker waited, so a later asker in the pass asks git again,
+        # unless the pass already asked again once (`note_unkept_answer`).
+        answers = DETECTION_ANSWERS.get()
+        asked_again = answers is not None and _GIT_TIMED_OUT in answers
         note_unkept_answer()
-        return None
+        if not asked_again:
+            return None
+        answer = None
     except OSError:
         # A FAILURE TO START GIT is not kept here either: `answered_once`
         # decides when one counts as git's answer (the second in a pass).
@@ -2665,7 +2663,16 @@ _UNKEPT_ASK: "contextvars.ContextVar[Optional[list]]" = contextvars.ContextVar(
 def note_unkept_answer() -> None:
     """Mark the answer now being asked as not to be kept for the pass: git
     ran out of time, which measures how long this asker waited, not what git
-    answers (`answered_once`), so the next asker runs git again."""
+    answers (`answered_once`), so the next asker runs git again.
+
+    ONE RE-ASK PER PASS: the first timeout also records `_GIT_TIMED_OUT`;
+    once it is recorded, a later timeout's answer is kept, so a git that
+    stays stuck costs each question at most two waits."""
+    answers = DETECTION_ANSWERS.get()
+    if answers is not None:
+        if answers.get(_GIT_TIMED_OUT):
+            return
+        answers[_GIT_TIMED_OUT] = True
     marks = _UNKEPT_ASK.get()
     if marks is not None:
         marks.append(True)

@@ -1050,15 +1050,22 @@ def test_the_origin_named_bucket_a_pin_overrides_is_not_called_an_earlier_name(
     assert [entry["id"] for entry in envelope["earlier_ids"]] == [bucket], envelope
 
 
-@pytest.mark.parametrize("cut", [False, True], ids=["no cut ledger", "cut ledger"])
-def test_the_pinned_origin_bucket_loses_its_command_under_a_cut_ledger(tmp_path, monkeypatch, caplog, capfd, cut):
+@pytest.mark.parametrize(("cut", "extra"), [
+    (False, []),
+    (True, []),
+    (True, ["--apply"]),
+], ids=["no cut ledger", "cut ledger, dry run", "cut ledger, --apply"])
+def test_the_pinned_origin_bucket_loses_its_command_under_a_cut_ledger(
+    tmp_path, monkeypatch, caplog, capfd, cut, extra
+):
     """Under a pin, the bucket this checkout's origin names holds one memory
     by a session recorded here and one by a session found in no record. With
     no ledger cut it keeps its rekey command and a flagless dry run plans the
     move (control). With a ledger cut, that session may have been recorded at
     another folder: the bucket gets no command and a flagless rekey is
-    refused. RED WHEN the origin-named bucket keeps its command while a
-    ledger is cut, so a whole-bucket move runs without approval."""
+    refused, the dry run and --apply alike, and --apply moves no row. RED
+    WHEN the origin-named bucket keeps its command while a ledger is cut, so
+    a whole-bucket move runs without approval."""
     import shutil
 
     import session_end
@@ -1095,16 +1102,20 @@ def test_the_pinned_origin_bucket_loses_its_command_under_a_cut_ledger(tmp_path,
     assert ("while a prune ledger is longer than the part read" in note) is cut, note
     _fresh(monkeypatch, repo)
     with pytest.raises(SystemExit) as exit_info:
-        main(["project-id", "rekey", f"--from={OLD}", f"--to={PINNED}", "--db-path", str(store)])
+        main(["project-id", "rekey", f"--from={OLD}", f"--to={PINNED}", *extra, "--db-path", str(store)])
     captured = capfd.readouterr()
     raw = (captured.out or captured.err).strip()
-    envelope = json.loads(raw[raw.rfind("\n{") + 1:])
-    if cut:
-        assert exit_info.value.code == 1 and envelope["error"] == "REKEY_REFUSED", envelope
-        assert "--from-another-repository" in envelope["message"], envelope
-        # The refusal names the bucket and the real cause, not an earlier id.
-        assert "is the id this checkout's own origin names, which the pin overrides" in envelope["message"], envelope
-        assert "while a prune ledger is longer than the part read" in envelope["message"], envelope
-        assert "may be an earlier id" not in envelope["message"], envelope
-    else:
-        assert exit_info.value.code == 0 and envelope["result"]["dry_run"], envelope
+    code, envelope = exit_info.value.code, json.loads(raw[raw.rfind("\n{") + 1:])
+    if not cut:
+        assert code == 0 and envelope["result"]["dry_run"], envelope
+        return
+    assert code == 1 and envelope["error"] == "REKEY_REFUSED", (extra, envelope)
+    assert "--from-another-repository" in envelope["message"], envelope
+    # The refusal names the bucket and the real cause, not an earlier id.
+    assert "is the id this checkout's own origin names, which the pin overrides" in envelope["message"], envelope
+    assert "while a prune ledger is longer than the part read" in envelope["message"], envelope
+    assert "may be an earlier id" not in envelope["message"], envelope
+    with db_connection(store) as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM memories WHERE project_id = ?", (PINNED,)
+        ).fetchone()[0] == 0, extra

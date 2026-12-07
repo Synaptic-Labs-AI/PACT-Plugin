@@ -574,9 +574,10 @@ class TestCanonicaliserSpellings:
             "and move the rows already under the earlier id with the row's printed "
             "rekey command, run with --apply only with the user's explicit approval. "
             "An other row, an earlier_id row with a file row in one of this "
-            "checkout's submodules, and an earlier_id row that only sessions "
-            "recorded at this checkout place (no file row here) have rekey null and "
-            "no safe move: do not build a rekey command for them. Tell the user; such "
+            "checkout's submodules, an earlier_id row that only sessions "
+            "recorded at this checkout place (no file row here), and an earlier_id "
+            "or case_variant row while the cut-ledger gate above holds for one of its "
+            "memories have rekey null and no safe move: do not build a rekey command for them. Tell the user; such "
             "a bucket moves only with --from-another-repository, passed only with the "
             "user's explicit approval that its rows are this repository's."
         ) in _body(SKILL)
@@ -776,8 +777,10 @@ class TestLegacyScopeStatesAreDocumented:
 
     def test_unproven_is_not_read_and_names_its_command(self):
         assert (
-            "unproven: it is not read, and its rekey command is printed once "
-            "per process, with the cause."
+            "unproven: it is not read, and it is named once per process with the "
+            "cause and its rekey: the whole-bucket command, or, when its rows include "
+            "another checkout's or the cut-ledger gate holds for it, the "
+            "--only-placed-here command, or null when that would move nothing."
         ) in _body(SKILL)
         assert (
             "That line goes to stderr; list, search and sync also put the bucket's "
@@ -999,7 +1002,7 @@ class TestRekeyRemediesNameTheirTarget:
         assert (
             "A move into this checkout's own id from a bucket excluded here, from "
             "a canonical id that is neither this checkout's nor an earlier id of "
-            "it, or from an earlier id whose rekey is null, is refused with "
+            "it, or from an earlier id or case variant whose rekey is null, is refused with "
             "REKEY_REFUSED, the dry run included, unless --from-another-repository "
             "is passed."
         ) in row

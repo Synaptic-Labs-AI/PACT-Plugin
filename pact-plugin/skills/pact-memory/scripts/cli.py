@@ -2144,6 +2144,22 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                 "stays once a prune ledger has lost lines), and a rekey moves "
                 "the whole bucket, those rows with it"
             )
+        elif from_id in (state.get("case_variant") or []) and (
+            dict(zip(state.get("case_variant") or [], state.get("case_variant_rekey") or []))
+            .get(from_id, "") is None
+        ):
+            # A GATED CASE VARIANT (`project-id show` offers it no command):
+            # the same cut-ledger gate as a legacy bucket's.
+            maybe_foreign = True
+            foreign_source = (
+                "differs only by case from this checkout's folder name and may "
+                "hold rows written at another folder (some of its memories came "
+                "from sessions found in no session record while a prune ledger "
+                "is longer than the part read or has lost lines; this gate "
+                "applies to every project on this machine and stays once a "
+                "prune ledger has lost lines), and a rekey moves the whole "
+                "bucket, those rows with it"
+            )
         elif (
             candidate is not None
             and state.get("excluded")
@@ -2192,31 +2208,37 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             # every row is this repository's, so it moves only with the flag.
             canonical_foreign = True
             maybe_foreign = True
-            # THE ID THIS CHECKOUT'S OWN ORIGIN NAMES, UNDER A PIN, is no
-            # earlier id: it loses its command to a submodule row or a cut
-            # prune ledger, never to sessions alone.
-            pinned_origin = (
-                memory._project_id_source == "override file"
-                and memory._project_identity_root is not None
-                and from_id == memory._origin_id_under_pin(
-                    memory._legacy_gate_roots(memory._project_identity_root)[1]
-                )
-            )
+            # THE READ'S OWN CAUSES (`_earlier_no_command_cause`) name what
+            # kind of bucket it is and why it has no command.
+            causes = (getattr(memory, "_earlier_no_command_cause", None) or {}).get(from_id, ())
+            reasons = [
+                text for cause, text in (
+                    ("sessions_alone", "only sessions recorded here place it"),
+                    ("submodule", "some of its file rows lie in a submodule of this checkout"),
+                    (
+                        "ledger_cut",
+                        "some of its memories came from sessions found in no "
+                        "session record while a prune ledger is longer than the "
+                        "part read or has lost lines, so they may have been "
+                        "written at another folder; this gate applies to every "
+                        "project on this machine and stays once a prune ledger "
+                        "has lost lines",
+                    ),
+                ) if cause in causes
+            ] or [
+                "only sessions recorded here place it, or some of its file "
+                "rows lie in a submodule of this checkout"
+            ]
             foreign_source = (
-                "is the id this checkout's own origin names, which the pin "
-                "overrides, but nothing shows all its rows are this "
-                "repository's (some of its memories came from sessions found "
-                "in no session record while a prune ledger is longer than the "
-                "part read or has lost lines, so they may have been written at "
-                "another folder; this gate applies to every project on this "
-                "machine and stays once a prune ledger has lost lines; or some "
-                "of its file rows lie in a submodule of this checkout), and "
-                "`project-id show` offers it no move"
-                if pinned_origin
-                else "may be an earlier id of this repository, but nothing shows "
-                "all its rows are this repository's (only sessions recorded "
-                "here place it, or some of its file rows lie in a submodule "
-                "of this checkout), and `project-id show` offers it no move"
+                (
+                    "is the id this checkout's own origin names, which the pin "
+                    "overrides"
+                    if "pinned_origin" in causes
+                    else "may be an earlier id of this repository"
+                )
+                + ", but nothing shows all its rows are this repository's ("
+                + "; and ".join(reasons)
+                + "), and `project-id show` offers it no move"
             )
         elif is_canonical(from_id) and from_id not in (
             getattr(memory, "_earlier_canonical", None) or {}

@@ -2,10 +2,11 @@
 
 `test_prune_ledger_cut_fails_closed.py` pins the read-but-gated contract on a
 padded or compacted ledger and the CLI refusals for a verified bucket. This
-module pins four edges of the same census: a ledger exactly as long as the
+module pins further edges of the same census: a ledger exactly as long as the
 part read is whole, one byte more is cut; a ledger that cannot be measured
-counts as cut; a session whose record names a folder that is gone stays
-unattributed even while a ledger is cut; and a bucket read on session
+counts as cut; a sessions root that cannot be listed counts as cut, and one
+that is absent is no cut; a session whose record names a folder that is gone
+stays unattributed even while a ledger is cut; and a bucket read on session
 evidence alone, whose moves are gated, refuses a flagless rekey to an
 explicit target.
 """

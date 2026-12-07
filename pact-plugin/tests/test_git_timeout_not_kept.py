@@ -70,6 +70,33 @@ def test_a_timed_out_question_is_asked_again_in_the_pass(tmp_path, monkeypatch, 
     assert (len(ran), third) == (asked_twice, second), ran
 
 
+def test_a_stuck_git_is_asked_again_once_per_pass(tmp_path, monkeypatch):
+    """Every git call times out. The pass's first timed-out question is asked
+    once more; after that a timeout is kept, so each question waits at most
+    twice and the whole pass makes one extra call. RED WHEN every asker of a
+    timed-out question runs git again, so a stuck git costs a wait per ask."""
+    assert_outside_repository(tmp_path)
+    repo = make_repo(tmp_path / "proj")
+    ran: list = []
+
+    def run(command, *args, **kwargs):
+        key = tuple(command) if isinstance(command, (list, tuple)) else (command,)
+        if key[:1] == ("git",):
+            ran.append(key)
+            raise subprocess.TimeoutExpired(command, kwargs.get("timeout", 5))
+        return subprocess.run.__wrapped__(command, *args, **kwargs)
+
+    run.__wrapped__ = subprocess.run
+    monkeypatch.setattr(subprocess, "run", run)
+    with memory_api.detection_pass():
+        for _ in range(3):
+            for ask in READERS.values():
+                ask(repo)
+    assert ran, ran  # control: the readers asked git
+    assert max(ran.count(key) for key in ran) <= 2, ran
+    assert len(ran) <= len(set(ran)) + 1, ran
+
+
 def test_a_timeout_under_a_kept_question_is_not_kept_either(tmp_path, monkeypatch):
     """A question whose answer is built from a timed-out one is not kept:
     the outer memo would otherwise hold the inner timeout's None."""
