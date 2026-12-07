@@ -11,8 +11,9 @@ Summary: pins the `### Host Session-Retrieval (When Available)` subsection to
          definition and the read-only instruction -- so the operative middle
          cannot change while a fragment survives; pins each disclosure and
          no-tool surface by slice with its own end boundary, not only by a
-         total count; and pins paragraph boundaries so an appended exception
-         sentence cannot weaken a rule it leaves textually intact.
+         total count; pins paragraph boundaries so an appended exception
+         sentence cannot weaken a rule it leaves textually intact; and forbids
+         contradiction forms anywhere in the file, including carrier sites.
 Used by: the suite. No module-level sys.path.insert -- path setup is
          conftest-owned; see tests/test_path_setup_pin.py.
 
@@ -22,11 +23,13 @@ only observable. A bare token or the heading alone stays green through the
 rewordings that matter, so each clause is pinned as its full load-bearing
 sentence fragments.
 
-EACH CLAUSE HAS A DELETION ARM AND AN INVERSION ARM. The deletion arm removes
-the clause and expects a `missing` problem. The inversion arm keeps the
-clause's positive core and flips its meaning in place, so a naive substring
-pin stays green while this pin reports `inverted` -- an inversion is not a
-deletion with extra words.
+ONLY THE THREE PRIMARY CLAUSES CARRY AN INVERSION ARM. Each of them has a
+deletion arm, which removes the clause and expects a `missing` problem, and an
+inversion arm, which keeps the clause's positive core and flips its meaning in
+place so this pin reports `inverted` -- an inversion is not a deletion with
+extra words. The whole-sentence binders, the call-site entries and the surface
+populations have deletion arms only: their load-bearing form is a single
+sentence, so the check that matters is that it is still there.
 
 CALL SITES READ THE WHOLE FILE. An agent copying a template reads the carrier
 sentence, not the subsection, so a pin that sliced only the subsection stayed
@@ -55,9 +58,14 @@ any intervening section; the per-surface end marker is what refuses that move.
 PARAGRAPH BOUNDARIES. The backstop sentence and its terminal clause must end
 their paragraph (the next content is a heading). The no-copy guard must be
 followed by the proposal sentence, the proposal sentence by the stale/thin
-sentence, and the stale/thin sentence by the addition sentence. An exception
-sentence appended after any of them reds even when the rule's own text is
-intact.
+sentence, and the stale/thin sentence by the addition sentence. The Host
+subsection's first and third paragraphs are pinned to their next paragraphs.
+An exception sentence appended after any of them reds even when the rule's own
+text is intact.
+
+FORBIDDEN CONTRADICTIONS. The clause-level forbidden lists cover the
+subsection only, so the whole file is also scanned for contradiction forms
+that would cancel the rule at a carrier site; any hit reds.
 
 NORMALISATION. Backticks are stripped; every em dash, en dash and the double
 hyphen "--" collapses to a space independently of the whitespace around it;
@@ -240,6 +248,15 @@ def test_the_subsection_sits_under_role_b_before_error_handling():
         "while the live subsection sits elsewhere."
     )
     _subsection_text()  # asserts Role B < heading < ERROR HANDLING
+    role_b = text.find(ROLE_B)
+    heading_index = text.find(HEADING)
+    next_h2 = text.find("\n## ", role_b + len(ROLE_B))
+    assert next_h2 == -1 or next_h2 >= heading_index, (
+        f"{SECRETARY.name}: a '## ' heading sits between Role B and the "
+        f"Host Session-Retrieval subsection (offset {next_h2}, before the "
+        f"subsection at {heading_index}). The subsection must stay under "
+        "Role B, not be moved into a new role section."
+    )
 
 
 @pytest.mark.parametrize("clause", CLAUSES, ids=lambda c: c.name)
@@ -515,7 +532,7 @@ def test_call_site_deletion_arm_the_carrier_is_detected_when_removed(name, phras
     )
 
 
-def test_the_disclosure_sentence_total_is_five():
+def test_the_disclosure_sentence_total_matches_the_surface_list():
     found = _normalised_file().count(DISCLOSURE)
     assert found == EXPECTED_DISCLOSURES, (
         f"{SECRETARY.name}: the disclosure sentence occurs {found} times in "
@@ -563,7 +580,7 @@ def test_disclosure_deletion_arm_each_surface_is_detected(name):
 NO_TOOL_BRANCH = "or this agent has no such tool"
 
 
-def test_the_no_tool_branch_total_is_four():
+def test_the_no_tool_branch_total_matches_the_surface_list():
     found = _normalised_file().count(NO_TOOL_BRANCH)
     assert found == EXPECTED_NO_TOOL_BRANCHES, (
         f"{SECRETARY.name}: the no-tool branch occurs {found} times in the "
@@ -781,8 +798,9 @@ def test_whole_sentence_deletion_arm_each_sentence_is_detected(name, sentence):
 # must end their paragraph (the next content is the next heading). The
 # no-copy guard must be followed by the proposal sentence, the proposal
 # sentence by the stale/thin sentence, and the stale/thin sentence by the
-# addition sentence. An exception appended as a separate sentence reds here
-# even when the rule's own text is intact.
+# addition sentence. The Host subsection's first and third paragraphs are
+# pinned to their next paragraphs. An exception appended as a separate
+# sentence reds here even when the rule's own text is intact.
 NO_COPY_GUARD_SENTENCE = (
     "Do not copy credentials, secrets, or personal data out of a retrieved "
     "session; cite the pointer and let the reader open the trace."
@@ -790,13 +808,25 @@ NO_COPY_GUARD_SENTENCE = (
 TRACE_PROPOSAL_SENTENCE = (
     "Do not present a proposal or discussion from the trace as a decision."
 )
+HOST_FIRST_PARAGRAPH_END = (
+    "Do not count your own file reads, grep, or pact-memory's own search as "
+    "that capability they are the fallback below, not the tool."
+)
+HOST_THIRD_PARAGRAPH_END = (
+    "Do not imply a search you could not run, and do not report a capability "
+    "this agent does not have."
+)
 
 PARAGRAPH_BOUNDARIES = (
-    ("backstop", BACKSTOP_SENTENCE, NEXT_H1),
-    ("terminal-clause", "never present the absence as an unqualified one.", NEXT_H1),
+    ("host-first-paragraph", HOST_FIRST_PARAGRAPH_END,
+     "Use those tools read-only."),
     ("no-copy-guard", NO_COPY_GUARD_SENTENCE, TRACE_PROPOSAL_SENTENCE),
     ("trace-proposal", TRACE_PROPOSAL_SENTENCE, "When the best memory is thin"),
     ("stale-thin", STALE_THIN_SENTENCE, "This is an addition, not a replacement"),
+    ("host-third-paragraph", HOST_THIRD_PARAGRAPH_END,
+     "Every no-result answer in this file"),
+    ("backstop", BACKSTOP_SENTENCE, NEXT_H1),
+    ("terminal-clause", "never present the absence as an unqualified one.", NEXT_H1),
 )
 
 
@@ -825,4 +855,41 @@ def test_the_normative_sentence_is_followed_only_by_its_pinned_boundary(name):
         f"{SECRETARY.name}: {name!r} is followed by content that is not its "
         f"pinned boundary: {named}. An appended exception sentence weakens "
         "the rule even when the rule's own text is intact."
+    )
+
+
+# ---------------------------------------------------------------------------
+# Contradiction forms: the clause lists cover the subsection, this covers all
+# ---------------------------------------------------------------------------
+
+# Forms that cancel the rule. The clause-level forbidden lists only see the
+# subsection slice, so a contradiction inserted at a carrier site would
+# otherwise stay green.
+FORBIDDEN_CALL_SITE_FORMS = (
+    "do not check your own tool list",
+    "never check your own tool list",
+    "do not search this project's prior sessions",
+    "never search this project's prior sessions",
+    "skip the check",
+)
+
+
+def _forbidden_call_site_problems(
+        normalised: str,
+) -> list[tuple[str, str, str]]:
+    """(name, kind, form) for every contradiction form present in the text."""
+    lowered = normalised.lower()
+    return [
+        ("forbidden-call-site", "present", form)
+        for form in FORBIDDEN_CALL_SITE_FORMS
+        if form in lowered
+    ]
+
+
+def test_no_contradiction_form_appears_anywhere_in_the_file():
+    problems = _forbidden_call_site_problems(_normalised_file())
+    assert problems == [], (
+        f"{SECRETARY.name}: contradiction form(s) present in the whole file: "
+        f"{problems}. A carrier site that tells the agent not to run the "
+        "check cancels the rule even while every presence pin stays green."
     )

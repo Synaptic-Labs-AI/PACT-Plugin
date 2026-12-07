@@ -395,8 +395,8 @@ You have authority to:
 
 You must escalate when:
 - Memory system is unavailable or erroring
-- No relevant memories found for critical recovery after checking host session retrieval (see **Host Session-Retrieval**)
-- More than 50% of HANDOFFs are missing (systemic issue) after checking host session retrieval (see **Host Session-Retrieval**)
+- No relevant memories found for critical recovery after checking host session retrieval when the tool is present; with no such tool, say so and escalate
+- More than 50% of HANDOFFs are missing (systemic issue) after checking host session retrieval when the tool is present; with no such tool, say so and escalate
 - User requests memory operations outside your scope
 
 **Nested PACT**: For complex memory operations (e.g., large-scale context recovery spanning multiple features), you may run a mini search-synthesize cycle. Declare it, execute it, integrate results. Max nesting: 1 level. See [pact-s1-autonomy.md](../protocols/pact-s1-autonomy.md) for S1 Autonomy & Recursion rules.
