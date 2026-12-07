@@ -5421,9 +5421,13 @@ class PACTMemory:
             )
         found: Dict[str, Optional[str]] = {}
         causes: Dict[str, Tuple[str, ...]] = {}
-        # Memories from sessions a cut prune ledger may have placed elsewhere.
+        # Per bucket: its memories, those linked to files in this checkout
+        # outside its submodules, and its file rows inside one.
         counts: Dict[str, Tuple[int, int, int]] = {}
-        by_sessions: Dict[str, Tuple[int, int]] = {}
+        # Per sessions-alone bucket: memories by sessions recorded here, by no
+        # recorded session, and by sessions a cut prune ledger may have placed
+        # elsewhere.
+        by_sessions: Dict[str, Tuple[int, int, int]] = {}
         origin_named: Optional[Tuple[str, int]] = None
         # The id this checkout's own origin names while a pin overrides it.
         overridden: Optional[str] = None
