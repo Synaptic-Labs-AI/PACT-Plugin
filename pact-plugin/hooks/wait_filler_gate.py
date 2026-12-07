@@ -215,9 +215,10 @@ OUTLET = {
         "resolver": "`lead`",
         "branches": [
             ("teammate_deliverable", "arm", (
-                "its completion notification re-invokes you; when the user "
-                "may be away, also schedule a recurring `CronCreate` check "
-                "keyed on the deliverable, not on whether a message arrived, "
+                "its completion notification re-invokes you only once that "
+                "turn has ended; do not call `Poll` while the background "
+                "watcher is pending; when the user may be away, also schedule "
+                "a recurring `CronCreate` check keyed on the deliverable, not on whether a message arrived, "
                 "and delete it when the wait resolves"
             )),
             ("own_write", "write_now", None),

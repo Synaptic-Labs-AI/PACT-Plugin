@@ -391,6 +391,19 @@ def test_advisory_and_arming_texts_share_the_launch_phrase():
         assert LAUNCH_FORMS in getattr(wait_filler_gate, name), name
 
 
+def test_lead_arm_texts_condition_wake_on_turn_end_and_forbid_poll():
+    """Both lead-facing producers condition the wake on turn end and reject
+    Poll during the background watch, while the shared arm action retains
+    its original no-further-call clause."""
+    _rule, message = _advisory()
+    lead_then = wait_filler_gate.OUTLET["lead"]["branches"][0][2]
+    assert "re-invokes you only after you end this turn with no further tool calls" in message
+    assert "re-invokes you only once that turn has ended" in lead_then
+    for text in (message, lead_then):
+        assert "do not call `Poll` while the background watcher is pending" in text
+    assert "then end your turn with no further tool calls" in wait_filler_gate._ACTIONS["arm"]
+
+
 def test_qa_engineer_dev_server_start_names_both_launch_forms():
     """The QA engineer's dev-server start carries the same two-form launch
     phrase as every arm instruction, bound to that sentence."""
@@ -417,9 +430,10 @@ def test_advisory_message_pinned_verbatim():
         "3000 ms) so it moves to the background:\n"
         f"python3 {wait_target.WATCHER_PATH} --team team-x "
         "--task 12 --predicate handoff --deadline 1800\n"
-        "Its completion notification re-invokes you: exit 0 deliverable "
-        "landed, 3 deadline expired with it absent, 4 could not watch at "
-        "all, 5 DUPLICATE. An already-delivered target exits 0 immediately, "
+        "Its completion notification re-invokes you only after you end this "
+        "turn with no further tool calls; do not call `Poll` while the "
+        "background watcher is pending: exit 0 deliverable landed, 3 deadline "
+        "expired with it absent, 4 could not watch at all, 5 DUPLICATE. An already-delivered target exits 0 immediately, "
         "even while another watcher holds it. A second arm "
         "while a watcher for the target is live exits 5 with DUPLICATE, "
         "its covered revision and, when readable, the holder's pid: if you "

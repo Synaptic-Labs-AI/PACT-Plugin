@@ -148,6 +148,12 @@ SECTION_PHRASE_PINS = [
     # fact that makes "end with NO tool call" non-negotiable.
     (WAIT_IN_SILENCE, "every tool result generates a new turn, so a filler call manufactures the next turn"),
     (WAIT_IN_SILENCE, "A tool call that produces no new information is a discipline violation"),
+    # --- §5: the blocking-wait variant; each operative sentence is pinned
+    # independently so deletion or inversion reddens its own arm ---
+    (WAIT_IN_SILENCE, "Teammate messages arrive as their own turns and cannot land while you are inside any tool call."),
+    (WAIT_IN_SILENCE, "After arming a teammate-deliverable watcher, end the turn with no further tool call."),
+    (WAIT_IN_SILENCE, "Do not call `Poll` while that background watcher is pending; `Poll` is for collecting a foreground script you started, not for waiting on a teammate deliverable."),
+    (WAIT_IN_SILENCE, "A single blocking call also fails this test when its awaited event requires the turn to end."),
     # --- §5: narration versus milestone (a SCOPE SEPARATION, not an
     # exception: narration stays suppressed and lies outside what silence
     # governs, so this rule adds no second exception beside the one

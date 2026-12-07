@@ -833,9 +833,10 @@ _TIER3_REASON_PIN = (
     "it completes; when the line names no command, follow its own "
     "instruction — and, for the watcher you "
     "armed, its "
-    "completion notification re-invokes you; when the user may be away, "
-    "also schedule a recurring `CronCreate` check keyed on the "
-    "deliverable, not on whether a message arrived, and delete it when "
+    "completion notification re-invokes you only once that turn has "
+    "ended; do not call `Poll` while the background watcher is pending; "
+    "when the user may be away, also schedule a recurring `CronCreate` "
+    "check keyed on the deliverable, not on whether a message arrived, and delete it when "
     "the wait resolves. If the event you await is "
     "something only YOU can write (your own notes or a summary), do "
     "NOT arm and do not wait: write it now, in this turn — nothing "
@@ -945,6 +946,24 @@ def test_outlet_reason_pinned_verbatim():
     import wait_filler_gate
 
     assert wait_filler_gate._TIER3_REASON == _TIER3_REASON_PIN
+
+
+def test_poll_prohibition_is_lead_only():
+    """The new background-watcher Poll prohibition and turn-end qualifier
+    belong only to the lead outlet; every non-lead role text stays free of
+    this lead-specific instruction."""
+    import wait_filler_gate
+
+    assert "re-invokes you only once that turn has ended" in wait_filler_gate._TIER3_REASON
+    prohibition = "do not call `Poll` while the background watcher is pending"
+    assert prohibition in wait_filler_gate._TIER3_REASON
+    for text in (
+        wait_filler_gate._TIER3_TEAMMATE_SEPARATE_PROCESS_REASON,
+        wait_filler_gate._TIER3_TEAMMATE_REASON,
+        wait_filler_gate._TIER3_SUBAGENT_REASON,
+        wait_filler_gate._TIER3_NO_TEAM_REASON,
+    ):
+        assert prohibition not in text
 
 
 # The IN-PROCESS TEAMMATE tier-3 outlet, verbatim — the role branch of the
@@ -1260,6 +1279,8 @@ def test_tier3_outlet_branches_on_role(tmp_path, monkeypatch, capsys):
     assert "pact_wait.py" in lead_reason
     assert "--team tm-team" in lead_reason
     assert "re-invokes you" in lead_reason
+    assert "re-invokes you only once that turn has ended" in lead_reason
+    assert "do not call `Poll` while the background watcher is pending" in lead_reason
     # The lead text names no intentional_wait (its own write is done now);
     # the mate discriminator is the wake-model phrasing.
     assert "metadata.intentional_wait" not in lead_reason
