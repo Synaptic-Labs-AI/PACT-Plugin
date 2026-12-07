@@ -1,11 +1,13 @@
-"""A held worktree listing is stamped when it is taken, not when the pass ends.
+"""A held worktree listing is reused only while it matches the worktree records.
 
-Catches a construction whose worktree listing is checked against a stamp of
-the worktrees taken after its detection pass ended: a worktree added in the
-pass after git listed them then matches that stamp, and the first legacy
-read reuses the stale listing, so its gate misses the new worktree. Also
-catches the opposite: relative admin records that never match git's printed
-paths, so a held listing is never reused.
+When the first legacy read uses the listing its construction held,
+`_held_listing_current` re-reads each `<common>/worktrees/*/gitdir` record
+and compares the worktrees they name with the listing; any difference, or a
+record it cannot read, makes the caller list again. Catches a worktree added
+inside the construction's detection pass after git listed them being missed
+by the first read; relative admin records that never match git's printed
+paths, so a held listing is never reused; and a FIFO record that blocks the
+read or is skipped rather than read as not current.
 """
 
 from __future__ import annotations
@@ -89,9 +91,13 @@ def test_a_listing_of_relative_worktree_records_is_reused(tmp_path, monkeypatch)
 
 def test_a_fifo_admin_record_is_not_current_and_does_not_block(tmp_path):
     """A FIFO at `<common>/worktrees/<name>/gitdir` is never opened: the held
-    listing reads as not current at once, so the caller lists again. RED WHEN
-    the record is opened with a blocking open, which waits for a writer that
-    never comes (the timeout turns that hang into a failure)."""
+    listing reads as not current at once, so the caller lists again. The
+    listing names only the main worktree, so a skipped record would leave
+    both sides empty and read as current: the False comes from the unreadable
+    record alone. RED WHEN the record is opened with a blocking open, which
+    waits for a writer that never comes (the timeout turns that hang into a
+    failure), or when an unreadable record is skipped rather than read as not
+    current."""
     import threading
 
     from scripts.memory_api import _held_listing_current
@@ -103,7 +109,7 @@ def test_a_fifo_admin_record_is_not_current_and_does_not_block(tmp_path):
     os.mkfifo(fifo)
     answer: list = []
     worker = threading.Thread(
-        target=lambda: answer.append(_held_listing_current(str(common), [["worktree /main"], ["worktree /wt1"]])),
+        target=lambda: answer.append(_held_listing_current(str(common), [["worktree /main"]])),
         daemon=True,
     )
     worker.start()
