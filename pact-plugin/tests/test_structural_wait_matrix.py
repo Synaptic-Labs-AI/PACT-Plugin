@@ -1022,9 +1022,15 @@ def test_outlet_checks_bite_on_bad_tables():
 
 
 # Every hook decides whether a blocker is closed through the one shared check,
-# shared/task_utils.open_blocker_ids. A function that reaches a task's status
-# from a blockedBy or addBlockedBy value (through any chain of assignments or
-# loops inside that function) and compares it is a private blocker check.
+# shared/task_utils.open_blocker_ids. The census flags, in each function of a
+# hooks module and at module level, a comparison that reads .get("status") or
+# ["status"] on a value reached from a blockedBy or addBlockedBy constant
+# (through assignments, for loops and comprehensions in that function), or
+# that names a variable assigned from such a read there; and a call, with such
+# a value as an argument, to a function of any hooks module that compares a
+# parameter's status in either way. It does not follow a value through a
+# function's return, through an attribute or container another function sets,
+# or into a helper that is reached only through another helper.
 _BLOCKER_KEYS = {"blockedBy", "addBlockedBy"}
 _SHARED_BLOCKER_CHECKS = {("shared/task_utils.py", "open_blocker_ids")}
 
@@ -1037,9 +1043,30 @@ def _keyed(node) -> bool:
     return any(isinstance(n, ast.Constant) and n.value in _BLOCKER_KEYS for n in ast.walk(node))
 
 
-def _blocker_status_compares(scope) -> list:
-    """The line of each comparison in scope that reads the status of a
-    value reached from a blockedBy or addBlockedBy value."""
+def _status_read_owner(node):
+    """The value whose status node reads (.get("status") or ["status"])."""
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "get" and node.args
+            and isinstance(node.args[0], ast.Constant) and node.args[0].value == "status"):
+        return node.func.value
+    if (isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant)
+            and node.slice.value == "status"):
+        return node.value
+    return None
+
+
+def _stored_names(target) -> set:
+    return {
+        n.id for n in ast.walk(target)
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+    }
+
+
+def _blocker_status_compares(scope, seeds=frozenset(), helpers=frozenset()) -> list:
+    """The line of each comparison in scope that reads the status of a value
+    reached from a blockedBy or addBlockedBy value, or from a name in seeds,
+    or names a variable holding such a status; and of each call to a name in
+    helpers that passes such a value."""
     flows = []
     for node in ast.walk(scope):
         if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
@@ -1048,37 +1075,65 @@ def _blocker_status_compares(scope) -> list:
             flows += [(node.value, target) for target in node.targets]
         elif isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)) and node.value is not None:
             flows.append((node.value, node.target))
-    tainted: set = set()
+
+    def reached(node) -> bool:
+        return _keyed(node) or bool(_names(node) & tainted)
+
+    def reads_status(node) -> bool:
+        return any(
+            (owner := _status_read_owner(part)) is not None and reached(owner)
+            for part in ast.walk(node)
+        )
+
+    tainted: set = set(seeds)
+    statuses: set = set()
     grew = True
     while grew:
         grew = False
         for value, target in flows:
-            if _keyed(value) or _names(value) & tainted:
-                new = _names(target) - tainted
+            new = set()
+            if reached(value):
+                new |= _names(target) - tainted
                 tainted |= new
-                grew = grew or bool(new)
+            if reads_status(value) or _names(value) & statuses:
+                held = _stored_names(target) - statuses
+                statuses |= held
+                new |= held
+            grew = grew or bool(new)
     lines = set()
     for node in ast.walk(scope):
-        if not isinstance(node, ast.Compare):
-            continue
-        for part in ast.walk(node):
-            owner = None
-            if (isinstance(part, ast.Call) and isinstance(part.func, ast.Attribute)
-                    and part.func.attr == "get" and part.args
-                    and isinstance(part.args[0], ast.Constant) and part.args[0].value == "status"):
-                owner = part.func.value
-            elif (isinstance(part, ast.Subscript) and isinstance(part.slice, ast.Constant)
-                    and part.slice.value == "status"):
-                owner = part.value
-            if owner is not None and (_keyed(owner) or _names(owner) & tainted):
-                lines.add(node.lineno)
+        if isinstance(node, ast.Compare) and (reads_status(node) or _names(node) & statuses):
+            lines.add(node.lineno)
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in helpers
+                and any(reached(arg) for arg in [*node.args, *(k.value for k in node.keywords)])):
+            lines.add(node.lineno)
     return sorted(lines)
 
 
+def _parameters(function) -> set:
+    return {node.arg for node in ast.walk(function.args) if isinstance(node, ast.arg)}
+
+
+def _status_helpers(trees) -> frozenset:
+    """Names of the functions that compare a parameter's status."""
+    return frozenset(
+        node.name
+        for tree in trees
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and _blocker_status_compares(node, seeds=_parameters(node))
+    )
+
+
 def _blocker_checks_under(hooks: Path) -> dict:
+    trees = {
+        path.relative_to(hooks).as_posix(): ast.parse(path.read_text(encoding="utf-8"))
+        for path in sorted(hooks.rglob("*.py"))
+    }
+    helpers = _status_helpers(trees.values())
     found = {}
-    for path in sorted(hooks.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+    for relative, tree in trees.items():
         module_level = ast.Module(body=[
             statement for statement in tree.body
             if not isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
@@ -1088,9 +1143,9 @@ def _blocker_checks_under(hooks: Path) -> dict:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         ]
         for name, scope in scopes:
-            lines = _blocker_status_compares(scope)
+            lines = _blocker_status_compares(scope, helpers=helpers)
             if lines:
-                found[(path.relative_to(hooks).as_posix(), name)] = lines
+                found[(relative, name)] = lines
     return found
 
 
@@ -1101,13 +1156,112 @@ def test_every_hook_decides_a_blocker_through_the_shared_check():
     assert set(found) == _SHARED_BLOCKER_CHECKS, found
 
 
-def test_the_blocker_census_finds_a_private_check():
-    tree = ast.parse(
-        "def unblocked(task, by_id):\n"
-        "    for bid in task.get('blockedBy') or []:\n"
-        "        blocker = by_id.get(str(bid))\n"
-        "        if blocker and blocker['status'] != 'completed':\n"
-        "            return False\n"
-        "    return all(t.get('status') == 'completed' for t in task['addBlockedBy'])\n"
+def _census_of(source: str) -> dict:
+    tree = ast.parse(source)
+    helpers = _status_helpers([tree])
+    return {
+        node.name: _blocker_status_compares(node, helpers=helpers)
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+    }
+
+
+@pytest.mark.parametrize(
+    "source, lines",
+    [
+        (
+            "def unblocked(task, by_id):\n"
+            "    for bid in task.get('blockedBy') or []:\n"
+            "        blocker = by_id.get(str(bid))\n"
+            "        if blocker and blocker['status'] != 'completed':\n"
+            "            return False\n"
+            "    return all(t.get('status') == 'completed' for t in task['addBlockedBy'])\n",
+            [4, 6],
+        ),
+        (
+            "def unblocked(task, lookup):\n"
+            "    for bid in task.get('blockedBy') or []:\n"
+            "        blocker = lookup(bid)\n"
+            "        status = blocker.get('status')\n"
+            "        if status not in ('completed', 'deleted'):\n"
+            "            return False\n"
+            "    return True\n",
+            [5],
+        ),
+        (
+            "def unblocked(task, by_id):\n"
+            "    for bid in task['blockedBy']:\n"
+            "        status = by_id[bid].get('status')\n"
+            "        kept = status\n"
+            "        if kept != 'completed':\n"
+            "            return False\n"
+            "    return True\n",
+            [5],
+        ),
+        (
+            "def unblocked(task, lookup):\n"
+            "    return all(_closed(lookup(bid)) for bid in task.get('blockedBy') or [])\n"
+            "\n"
+            "def _closed(blocker):\n"
+            "    return blocker is None or blocker.get('status') in ('completed', 'deleted')\n",
+            [2],
+        ),
+        (
+            "def unblocked(task, lookup):\n"
+            "    return all(_closed(blocker=lookup(bid)) for bid in task['addBlockedBy'])\n"
+            "\n"
+            "def _closed(blocker):\n"
+            "    status = blocker['status']\n"
+            "    return status == 'completed'\n",
+            [2],
+        ),
+    ],
+    ids=["direct-read", "status-variable", "status-alias", "helper", "helper-keyword"],
+)
+def test_the_blocker_census_finds_a_private_check(source, lines):
+    assert _census_of(source)["unblocked"] == lines
+
+
+def test_the_blocker_census_follows_a_helper_into_another_module(tmp_path):
+    hooks = tmp_path / "hooks"
+    (hooks / "shared").mkdir(parents=True)
+    (hooks / "shared" / "closed.py").write_text(
+        "def closed(*, blocker):\n"
+        "    return blocker.get('status') in ('completed', 'deleted')\n",
+        encoding="utf-8",
     )
-    assert _blocker_status_compares(tree.body[0]) == [4, 6]
+    (hooks / "gate.py").write_text(
+        "from shared.closed import closed\n"
+        "\n"
+        "def unblocked(task, lookup):\n"
+        "    return all(closed(blocker=lookup(bid)) for bid in task['blockedBy'])\n"
+        "\n"
+        "LEFT = [closed(blocker=t) for t in TASKS['addBlockedBy']]\n",
+        encoding="utf-8",
+    )
+    assert _blocker_checks_under(hooks) == {
+        ("gate.py", "unblocked"): [4],
+        ("gate.py", "<module>"): [6],
+    }
+
+
+def test_the_blocker_census_leaves_unrelated_status_reads_alone():
+    """A status read on a value no blocker reaches, and a helper called with
+    such a value, are no blocker check."""
+    found = _census_of(
+        "def signal(task, tasks):\n"
+        "    status = task.get('status')\n"
+        "    blockers = task.get('blockedBy')\n"
+        "    return status == 'completed' and _done(task) and all(_done(t) for t in tasks)\n"
+        "\n"
+        "def _done(task):\n"
+        "    return task.get('status') == 'completed'\n"
+        "\n"
+        "def labelled(task, by_label, lookup):\n"
+        "    for bid in task['blockedBy']:\n"
+        "        by_label[bid] = lookup(bid)['status']\n"
+        "        if bid != '':\n"
+        "            pass\n"
+    )
+    assert found["signal"] == []
+    assert found["labelled"] == []

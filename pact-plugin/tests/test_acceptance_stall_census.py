@@ -802,7 +802,9 @@ FIXED_PINS = {
     ("CL", "--git-completion-helper-all` prints for these commands"): "5c445886fba65c7e",
     ("CL", "`git remote` alone, `git branch` and `tag` listing"): "93c992f48d7fc340",
     ("CL", "prints for a `gh` read is in a table"): "0d0bafebd8dc30ea",
-    ("CL", "The claim gate decides each blocker through the same shared check"): "a2c2861463a5b4f4",
+    ("CL", "The claim gate decides each blocker through the same shared check"): "06baf30a2f7ff34e",
+    ("CL", "A teachback on a task the lead owns"): "94468ce9a0b27354",
+    ("CL", "or row in a teammate registry of at most 1 MiB"): "bbc0fced2dbdd030",
 }
 
 
@@ -812,6 +814,7 @@ def test_byte_bounds_the_changelog_names_are_the_gates():
     import acceptance_stall_gate as gate
 
     assert gate._STATE_READ_MAX_BYTES == 1 << 20
+    assert gate._REGISTRY_READ_MAX_BYTES == 1 << 20
     assert gate._TRANSCRIPT_TAIL_BYTES == 4 << 20
 
 
@@ -2578,8 +2581,9 @@ def test_each_flag_of_a_gh_read_has_the_verdict_its_table_gives(read):
 
 
 # A pflag flag line: "  -x, --name" or "      --name", then a boolean's
-# "[=true|false]" (pflag 1.1.0 and later) or a value word, then the usage.
-_GH_HELP_FLAG_START = re.compile(r"^(?:  -\w, |      )--")
+# "[=true|false]" (pflag 1.1.0 and later) or a value word, then the usage. Any
+# FLAGS line that starts with whitespace and "-" must read as one.
+_GH_HELP_FLAG_START = re.compile(r"^\s+-")
 _GH_HELP_FLAG = re.compile(
     r"^(?:  (-\w), |      )(--[\w-]+)(\[=true\|false\])?( [^\s\[]+)?(?:\[=\S*\])?(?:\s{2,}|$)"
 )
@@ -2591,7 +2595,7 @@ def _gh_help_text_flags(text: str) -> set:
     pattern cannot read fails, so a new help shape cannot drop a flag."""
     flags, in_section = set(), False
     for line in text.splitlines():
-        if not line.startswith(" "):
+        if not line[:1].isspace():
             in_section = line.strip() == "FLAGS"
             continue
         if not in_section or not _GH_HELP_FLAG_START.match(line):
@@ -2639,6 +2643,35 @@ def test_the_gh_help_reader_reads_every_flag_line_shape(boolean):
     }
     with pytest.raises(AssertionError, match="unread gh help flag line"):
         _gh_help_text_flags("FLAGS\n  -w, --web{true}  Open\n")
+
+
+@pytest.mark.parametrize("line", ["   -w, --web   Open", "\t--web   Open", " --web   Open"])
+def test_the_gh_help_reader_fails_on_a_flag_line_of_any_other_indent(line):
+    with pytest.raises(AssertionError, match="unread gh help flag line"):
+        _gh_help_text_flags(f"FLAGS\n{line}\n")
+
+
+# The FLAGS section of `gh auth status --help` as gh 2.106.0 prints it.
+_GH_2_106_AUTH_STATUS_HELP = (
+    "FLAGS\n"
+    "  -a, --active[=true|false]       Display the active account only\n"
+    "  -h, --hostname string           Check only a specific hostname's auth status\n"
+    "      --jq expression             Filter JSON output using a jq expression\n"
+    "      --json fields               Output JSON with the specified fields\n"
+    "      --no-refresh[=true|false]   Do not automatically refresh expired tokens\n"
+    "  -t, --show-token[=true|false]   Display the auth token\n"
+    "      --template string           Format JSON output using a Go template; "
+    "see \"gh help formatting\"\n"
+)
+
+
+def test_the_auth_status_row_holds_every_flag_gh_2_106_prints():
+    """Pinned on every installed gh: a row that loses --no-refresh fails here
+    even where the installed gh is older than the flag."""
+    reads, counted = _GH_FLAGS["auth status"]
+    printed = _gh_help_text_flags(_GH_2_106_AUTH_STATUS_HELP)
+    assert "--no-refresh" in printed
+    assert printed - set(reads.split()) - set(counted.split()) == set()
 
 
 @pytest.mark.parametrize("read", sorted(_GH_FLAGS))

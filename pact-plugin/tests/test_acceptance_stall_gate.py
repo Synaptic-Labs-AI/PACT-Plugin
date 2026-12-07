@@ -655,6 +655,36 @@ def test_wake_to_an_owner_stored_as_name_at_team_is_free(seam, recipient):
     _terminal(seam.invoke("SendMessage", wake), ended=False)  # counted: the third
     assert seam.stall()["count"] == 3
 
+@pytest.mark.parametrize("owner_team", [TEAM, LEAD_SESSION])
+@pytest.mark.parametrize("bare", [True, False], ids=["bare", "at-team"])
+def test_wake_credit_when_the_store_team_differs_from_the_session_team(
+    tmp_path, owner_team, bare
+):
+    """The store is the session-id dir while the session's team is TEAM. An
+    owner stored as name@TEAM or name@<store team> is credited, and the
+    recipient may carry either team: both the session's team and the store
+    team are stripped from the recipient and from the credited owner."""
+    recipient = "coder-1" if bare else f"coder-1@{owner_team}"
+    world = Seam(tmp_path)
+    for number in range(1, 6):
+        world.add_gate(number)
+    store = world.tasks_dir.parent / LEAD_SESSION
+    world.tasks_dir.rename(store)
+    world.tasks_dir = store
+    gate = world.pending_gates()[0]
+    gate["owner"] = f"coder-1@{owner_team}"
+    world.write_task(gate)
+    _allow(world.invoke("TaskUpdate", world.accept_input("101")))
+    world.land("101", status="completed")
+    near_miss = {"to": recipient, "message": "accepted, carry on"}
+    _noticed(world.invoke("SendMessage", near_miss), _notice("coder-1", "101"))
+    assert world.stall()["count"] == 1
+    wake = {"to": recipient, "message": "Task #101 resolution wake"}
+    _allow(world.invoke("SendMessage", wake))
+    _allow(world.invoke("SendMessage", wake))
+    assert world.stall()["count"] == 1
+
+
 def test_wake_is_bound_to_the_decision_task_across_two_pending_gates(seam):
     _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
     gate = seam.pending_gates()[0]
@@ -1074,6 +1104,34 @@ def test_exempt_and_unclaimed_gates_are_not_pending(seam, monkeypatch):
     assert [
         entry.task_id for entry in pending_teachbacks(TEAM, TEAM)
     ] == ["101", "102", "103", "104", "105"]
+
+
+@pytest.mark.parametrize(
+    "owner", ["team-lead", "main", f"team-lead@{TEAM}", f"main@{TEAM}", " team-lead "]
+)
+def test_a_teachback_the_lead_owns_never_starts_a_stall(seam, owner):
+    """A teachback task the lead owns is not pending: its accept, its delete
+    and a rejection on it are not counted, and no other call is either."""
+    for path in seam.tasks_dir.glob("10*.json"):
+        path.unlink()
+    seam.write_task({
+        "id": "109",
+        "subject": "team-lead: TEACHBACK for own work",
+        "status": "in_progress",
+        "owner": owner,
+        "metadata": {"teachback_submit": _submission()},
+    })
+    import acceptance_stall_gate
+
+    assert acceptance_stall_gate.pending_teachbacks(
+        TEAM, TEAM, tasks_base_dir=str(seam.config / "tasks")
+    ) == []
+    for _ in range(4):
+        _allow(seam.invoke())
+    _allow(seam.invoke("TaskUpdate", seam.reject_input("109")))
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("109")))
+    _allow(seam.invoke("TaskUpdate", seam.delete_input("109")))
+    assert seam.count() == 0
 
 
 def test_invalid_stall_section_is_reset_and_the_gate_keeps_working(seam):
@@ -2247,6 +2305,48 @@ def test_may_resolve_a_team_answers_true_on_every_doubt(seam, monkeypatch):
     assert gate.may_resolve_a_team({"session_id": other, "agent_id": "a@t"}) is False
     monkeypatch.setattr(gate, "_config_root", lambda: 1 / 0)
     assert gate.may_resolve_a_team({"session_id": other}) is True
+
+
+@pytest.mark.parametrize(
+    "size, named, found",
+    [(1 << 20, True, True), ((1 << 20) + 1, True, False), (1 << 20, False, False)],
+)
+def test_the_registry_is_read_up_to_one_mebibyte(seam, monkeypatch, size, named, found):
+    """A registry row is found in a registry of exactly 1 MiB; one byte more
+    and the registry reads as missing. A registry that does not name the
+    session resolves nothing, and the read itself stops one byte past 1 MiB."""
+    import acceptance_stall_gate as gate
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(seam.config))
+    other = "eeeeeeee-0000-4000-8000-000000000105"
+    row = json.dumps({"session_id": other, "name": "coder-1@" + TEAM}) + "\n"
+    if not named:
+        row = row.replace(other, "f" * len(other))
+    padding = "x" * (size - len(row) - 1) + "\n"
+    registry = seam.config / "pact-sessions" / ".teammate-registry.jsonl"
+    registry.write_text(padding + row, encoding="utf-8")
+    assert registry.stat().st_size == size
+    reads = []
+
+    class _Recorded:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.handle.close()
+
+        def read(self, limit=-1):
+            reads.append(limit)
+            return self.handle.read(limit)
+
+    monkeypatch.setattr(
+        gate, "open", lambda *a, **k: _Recorded(open(*a, **k)), raising=False
+    )
+    assert gate.may_resolve_a_team({"session_id": other}) is found
+    assert reads == [(1 << 20) + 1]
 
 
 # --- one uncounted read of each pending teachback's own task file -------------

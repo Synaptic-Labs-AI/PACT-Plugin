@@ -510,6 +510,9 @@ def _config_root() -> str:
     return raw
 
 
+_REGISTRY_READ_MAX_BYTES = 1 << 20
+
+
 def may_resolve_a_team(frame: dict) -> bool:
     """Standard-library superset of the routes by which the lead's own frame
     resolves a team (shared.background_work.frame_team_and_name): a session
@@ -531,9 +534,11 @@ def may_resolve_a_team(frame: dict) -> bool:
         sessions = os.path.join(_config_root(), "pact-sessions")
         try:
             registry_path = os.path.join(sessions, ".teammate-registry.jsonl")
-            with open(registry_path, encoding="utf-8") as registry:
-                if session_id in registry.read():
-                    return True
+            with open(registry_path, "rb") as registry:
+                rows = registry.read(_REGISTRY_READ_MAX_BYTES + 1)
+            # A registry over the bound is read as a missing one.
+            if len(rows) <= _REGISTRY_READ_MAX_BYTES and session_id.encode() in rows:
+                return True
         except FileNotFoundError:
             pass
         with os.scandir(sessions) as slugs:
@@ -1109,7 +1114,11 @@ def pending_teachbacks(
 
 
 def _pending_among(tasks, member_team: str) -> list[PendingTeachback]:
-    from shared import intentional_wait, task_utils, wait_target
+    """The teammates' valid teachback submissions awaiting the lead. A task
+    the lead owns (team-lead or main, also as name@team) is left out: the
+    lead's decisions on it are no teammate decisions, so it never starts a
+    stall."""
+    from shared import intentional_wait, pact_context, task_utils, wait_target
     from shared.teachback_schema import validate_teachback_submit
 
     pending = []
@@ -1120,6 +1129,7 @@ def _pending_among(tasks, member_team: str) -> list[PendingTeachback]:
             or not task_utils.is_teachback_subject(task.get("subject"))
             or not isinstance(owner, str)
             or not owner.strip()
+            or owner.strip().partition("@")[0] in pact_context.LEAD_ADDRESSES
             or intentional_wait.is_teachback_exempt(owner, member_team)
             or not wait_target.teachback_submit_present(task)
         ):
