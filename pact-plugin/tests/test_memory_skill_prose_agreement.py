@@ -2477,6 +2477,37 @@ class TestOverrideIsReadOnEveryRouteItIsSaidToBe:
         ) in _body(SKILL)
 
 
+class TestTheCutLedgerGateNamesItsScopeAndItsRead:
+    """The cut-ledger gate's read rule and its reach. RED WHEN SKILL.md again
+    says a hidden bucket stays hidden under the gate (a bucket held out only
+    because a session was recorded at another folder is read once that
+    session is past the ledger's tail), or widens the gate to every project
+    on the machine (it reaches the projects recorded under one Claude config
+    folder)."""
+
+    def test_the_session_records_folder_is_named(self):
+        assert (
+            "Session records sit in pact-sessions under the Claude config folder "
+            "(CLAUDE_CONFIG_DIR, or ~/.claude when it is unset)."
+        ) in _body(SKILL)
+
+    def test_a_bucket_held_out_by_an_unrecorded_session_is_read(self):
+        assert (
+            "a memory from a session found in no session record counts like one "
+            "with no recorded session when its bucket's read is decided: a bucket "
+            "held out only because that session was recorded at another folder is "
+            "read once the session is found in no session record."
+        ) in _body(SKILL)
+        assert "reads hide stays hidden" not in _body(SKILL)
+
+    def test_the_gate_reaches_the_config_folder_not_the_machine(self):
+        assert (
+            "This gate covers every project whose sessions are recorded under that "
+            "config folder, not only the one whose ledger was cut."
+        ) in _body(SKILL)
+        assert "every project on this machine" not in _body(SKILL)
+
+
 _KEPT_TEXT_PINS = {
     "TestNullOverridePathIsMeasured.test_the_decline_record_docstring_lists_the_always_null_causes": (
         "the docstring's null-cause sentence is the subject: the causes it lists are compared with the "

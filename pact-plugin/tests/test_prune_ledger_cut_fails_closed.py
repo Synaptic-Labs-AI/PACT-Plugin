@@ -6,10 +6,12 @@ and a compaction drops its older lines, leaving a cut marker beside it
 (`session_end.PRUNE_LEDGER_CUT_NAME`). A named session found in no live
 record and in no ledger window, while some ledger is longer than that window
 or carries the marker, may have been recorded at another folder in a line no
-read reaches. Reads and moves are two switches: such a bucket is read as it
-would be without the cut, so it neither flaps nor hides, but it gets no
-defaulted rekey and no whole-bucket command, and a rekey without
---from-another-repository is refused.
+read reaches. Reads and moves are two switches. For reading, such a session
+counts as found nowhere, so a bucket hidden only because that session was
+recorded at another folder is read once the session's ledger line lies past
+the part read or is compacted away. The bucket gets no defaulted rekey and no
+whole-bucket command, and a rekey without --from-another-repository is
+refused.
 """
 
 from __future__ import annotations
@@ -32,6 +34,9 @@ from shared.pact_context import PRUNE_LEDGER_NAME
 from test_identity_resolver import REMOTE, _config_root, _fresh_scope_state, _seed
 
 OWN = "github.com/o/proj"
+# The gate's reach: the session records the census reads sit under one Claude
+# config folder, so the words name that folder, not the machine.
+GATE_SCOPE = "every project with sessions recorded in this Claude config folder"
 
 
 def _reap(context: Path) -> Path:
@@ -236,6 +241,14 @@ def _own_rows(env: Path) -> int:
         return conn.execute("SELECT COUNT(*) FROM memories WHERE project_id = ?", (OWN,)).fetchone()[0]
 
 
+def test_the_gated_notice_names_the_config_folder_as_the_gate_reach():
+    """The read notice's sentence for a gated bucket says how far the gate
+    reaches. RED WHEN it names every project on the machine, wider than the
+    one Claude config folder whose session records the census reads."""
+    clause = memory_api._gated_move_clause(1, 0, "this repository's", "proj", OWN, None)
+    assert f"This gate applies to {GATE_SCOPE}" in clause and "machine" not in clause, clause
+
+
 def test_a_gated_bucket_moves_only_with_the_flag(tmp_path, monkeypatch, capfd):
     """A verified bucket whose moves are gated: a defaulted rekey, an
     explicit --to and --apply are each refused with the
@@ -251,6 +264,7 @@ def test_a_gated_bucket_moves_only_with_the_flag(tmp_path, monkeypatch, capfd):
         assert "--from-another-repository" in refused["message"], refused
         assert "may hold rows written at another folder" in refused["message"], refused
         assert "may merge another repository's rows" in refused["message"], refused
+        assert GATE_SCOPE in refused["message"] and "machine" not in refused["message"], refused
         assert _own_rows(tmp_path) == 0
     code, placed = _rekey(capfd, tmp_path, f"--to={OWN}", "--only-placed-here", "--apply")
     assert code == 0, placed

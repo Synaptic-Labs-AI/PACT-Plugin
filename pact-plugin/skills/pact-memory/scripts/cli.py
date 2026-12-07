@@ -2151,8 +2151,9 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                 f"{(state.get('sessions') or {}).get('past_ledger_tail', 0)} of "
                 "its memories came from sessions found in no session record "
                 "while a prune ledger is longer than the part read or has lost "
-                "lines; this gate applies to every project on this machine and "
-                "stays once a prune ledger has lost lines), and a rekey moves "
+                "lines; this gate applies to every project with sessions "
+                "recorded in this Claude config folder and stays once a prune "
+                "ledger has lost lines), and a rekey moves "
                 "the whole bucket, those rows with it"
             )
         elif from_id in (state.get("case_variant") or []) and (
@@ -2167,8 +2168,9 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                 "hold rows written at another folder (some of its memories came "
                 "from sessions found in no session record while a prune ledger "
                 "is longer than the part read or has lost lines; this gate "
-                "applies to every project on this machine and stays once a "
-                "prune ledger has lost lines), and a rekey moves the whole "
+                "applies to every project with sessions recorded in this Claude "
+                "config folder and stays once a prune ledger has lost lines), "
+                "and a rekey moves the whole "
                 "bucket, those rows with it"
             )
         elif (
@@ -2232,8 +2234,8 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                         "session record while a prune ledger is longer than the "
                         "part read or has lost lines, so they may have been "
                         "written at another folder; this gate applies to every "
-                        "project on this machine and stays once a prune ledger "
-                        "has lost lines",
+                        "project with sessions recorded in this Claude config "
+                        "folder and stays once a prune ledger has lost lines",
                     ),
                 ) if cause in causes
             ] or [

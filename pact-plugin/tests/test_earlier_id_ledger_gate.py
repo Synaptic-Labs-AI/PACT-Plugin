@@ -38,6 +38,7 @@ OLD = "github.com/acme/widget"
 NEW = "github.com/acme/renamed"
 PINNED = "example.org/team/pinned"
 LOST = 5
+GATE_SCOPE = "every project with sessions recorded in this Claude config folder"
 
 
 def _later() -> str:
@@ -132,10 +133,12 @@ def test_a_file_row_placed_bucket_is_move_gated_while_a_ledger_is_cut(
     assert (memory._earlier_canonical[OLD] is None) is cut, memory._earlier_canonical
     (note,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith(f"project bucket {OLD!r}")]
     assert ("while a prune ledger is longer than the part read" in note) is cut, note
+    assert (GATE_SCOPE in note) is cut and "machine" not in note, note
     code, envelope = _rekey(monkeypatch, capfd, repo, store, target)
     if cut:
         assert code == 1 and envelope["error"] == "REKEY_REFUSED", envelope
         assert "while a prune ledger is longer than the part read" in envelope["message"], envelope
+        assert GATE_SCOPE in envelope["message"] and "machine" not in envelope["message"], envelope
         assert "submodule" not in envelope["message"], envelope
         assert ("own origin names" in envelope["message"]) is pinned, envelope
         code, envelope = _rekey(monkeypatch, capfd, repo, store, target, "--from-another-repository")
@@ -165,6 +168,7 @@ def test_a_case_variant_is_move_gated_while_a_ledger_is_cut(tmp_path, monkeypatc
     if cut:
         assert code == 1 and envelope["error"] == "REKEY_REFUSED", envelope
         assert "while a prune ledger is longer than the part read" in envelope["message"], envelope
+        assert GATE_SCOPE in envelope["message"] and "machine" not in envelope["message"], envelope
         code, envelope = _rekey(
             monkeypatch, capfd, repo, store, OLD, f"--from={variant}", "--from-another-repository"
         )

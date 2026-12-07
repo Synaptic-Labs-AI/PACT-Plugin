@@ -882,9 +882,9 @@ def test_the_earlier_name_notice_counts_memories_no_session_wrote(tmp_path, monk
 def test_the_earlier_name_notice_counts_sessions_a_cut_ledger_may_have_dropped(tmp_path, monkeypatch, caplog):
     """An earlier name with 1 memory written by a session here and 1 by a
     session found in no record while a prune ledger is cut: that session may
-    have been recorded at another folder, so the notice keeps its hedge and
-    its counts add up. RED WHEN the notice says none came from sessions
-    recorded at another and drops the "no recorded session" clause."""
+    have been recorded at another folder, so the notice counts it apart,
+    names the cut ledger and keeps its hedge. RED WHEN the notice drops that
+    count, or counts it as from no recorded session."""
     import shutil
 
     import session_end
@@ -917,9 +917,11 @@ def test_the_earlier_name_notice_counts_sessions_a_cut_ledger_may_have_dropped(t
     assert len(notes) == 1, notes
     assert "holds 2 memories, 1 written by sessions recorded at this checkout" in notes[0], notes
     assert (
-        "1 of its memories came from no recorded session, so nothing shows "
-        "they are this repository's"
+        "; 1 of its memories came from sessions found in no session record "
+        "while a prune ledger is longer than the part read or has lost lines, "
+        "so they may have been recorded at another folder"
     ) in notes[0], notes
+    assert "no recorded session" not in notes[0], notes
 
 
 @pytest.mark.parametrize("unattributed", [0, 5], ids=["cross-saved only", "with unattributed rows"])

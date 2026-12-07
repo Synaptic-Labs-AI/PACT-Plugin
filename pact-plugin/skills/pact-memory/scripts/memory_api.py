@@ -1414,8 +1414,8 @@ _LEDGER_GATE_REASON = (
     " some of its memories came from sessions "
     "found in no session record while a prune ledger is longer than the part "
     "read or has lost lines, so they may have been written at another folder; "
-    "this gate applies to every project on this machine and stays once a "
-    "prune ledger has lost lines. Moving it takes `--from-another-repository`, "
+    "this gate applies to every project with sessions recorded in this Claude "
+    "config folder and stays once a prune ledger has lost lines. Moving it takes `--from-another-repository`, "
     "only with the user's approval that the rows are this repository's."
 )
 
@@ -1439,8 +1439,8 @@ def _gated_move_clause(
         + ", so they may have been written at another folder: no whole-bucket "
         "move is offered, and a move of it takes --from-another-repository, "
         f"only with the user's approval that every row is {whose}. This gate "
-        "applies to every project on this machine and stays once a prune "
-        "ledger has lost lines."
+        "applies to every project with sessions recorded in this Claude config "
+        "folder and stays once a prune ledger has lost lines."
         + (
             _preview_clause(
                 f"To move only {PLACED_MEMORIES}, preview it with:",
@@ -1587,7 +1587,7 @@ def _note_earlier_canonical(
     store: str, bucket: str, scope: str, memories: int, linked: int,
     command: Optional[str], in_submodules: int = 0, by_sessions: int = 0,
     unattributed: int = 0, origin_named: bool = False, pinned_over: bool = False,
-    causes: Tuple[str, ...] = (),
+    causes: Tuple[str, ...] = (), past_ledger_tail: int = 0,
 ) -> None:
     """Name, once per process, a canonical bucket that may be this repository
     under an earlier id (`PACTMemory._earlier_canonical_buckets`), with the
@@ -1596,8 +1596,9 @@ def _note_earlier_canonical(
     outside its submodules, `in_submodules` its file rows inside one; such a
     bucket gets no command. `by_sessions`, for a bucket named by sessions
     alone (`_may_be_earlier_name`), counts its memories written by sessions
-    recorded at this checkout, and `unattributed` those no recorded session
-    wrote, a session a cut prune ledger may have dropped included.
+    recorded at this checkout, `unattributed` those no recorded session
+    wrote, and `past_ledger_tail` those from sessions found in no session
+    record while a prune ledger is cut.
     `origin_named` is for the bucket this checkout's own origin names while
     a pin gives the checkout another id and nothing places its rows here: it
     is named with no command. `pinned_over` is for that same origin-named
@@ -1666,6 +1667,13 @@ def _note_earlier_canonical(
                 f"; {unattributed} of its memories came from no recorded session, "
                 "so nothing shows they are this repository's"
                 if unattributed else ""
+            )
+            + (
+                f"; {past_ledger_tail} of its memories came from sessions found "
+                "in no session record while a prune ledger is longer than the "
+                "part read or has lost lines, so they may have been recorded "
+                "at another folder"
+                if past_ledger_tail else ""
             ),
             ". " + pinned if pinned_over else (
                 ", and its name shares this checkout's host and its owner or "
@@ -5632,10 +5640,10 @@ class PACTMemory:
                                 causes[bucket] = ledger + ("pinned_origin",)
                             counts[bucket] = (memories, 0, 0)
                             # A SESSION A CUT LEDGER MAY HAVE PLACED ELSEWHERE
-                            # is found in no record either: it is counted with
-                            # the unattributed ones, so the notice keeps its hedge.
+                            # is counted apart from the unattributed ones, so
+                            # the notice names each count's own cause.
                             by_sessions[bucket] = (
-                                here, census["unattributed"] + census["past_ledger_tail"],
+                                here, census["unattributed"], census["past_ledger_tail"],
                             )
                     # NOTHING PLACES THE ORIGIN-NAMED BUCKET HERE: another clone
                     # of the same origin may be using it, so it is disclosed
@@ -5665,10 +5673,11 @@ class PACTMemory:
                 _UNPLACED_ORIGIN[key] = origin_named
         for bucket, command in found.items():
             memories, linked, in_submodules = counts.get(bucket, (0, 0, 0))
-            sessions_here, unattributed = by_sessions.get(bucket, (0, 0))
+            sessions_here, unattributed, past_tail = by_sessions.get(bucket, (0, 0, 0))
             _note_earlier_canonical(
                 store, bucket, scope, memories, linked, command, in_submodules,
                 sessions_here, unattributed, pinned_over=bucket == overridden,
+                past_ledger_tail=past_tail,
                 causes=causes.get(bucket, ()) if command is None else (),
             )
         if origin_named is not None:
