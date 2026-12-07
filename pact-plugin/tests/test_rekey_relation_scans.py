@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 
+from scripts.config import read_only_scope
 from scripts.database import db_connection, ensure_initialized, rekey_project, sqlite3
 
 TS = "2026-01-01T00:00:00+00:00"
@@ -131,6 +132,70 @@ def test_a_store_made_before_the_target_index_gains_it(tmp_path):
         assert conn.execute(
             "SELECT 1 FROM sqlite_master WHERE name = 'idx_file_relations_target'"
         ).fetchone() is not None
+
+
+def _drop_target_index(path):
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("DROP INDEX idx_file_relations_target")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _has_target_index(path):
+    conn = sqlite3.connect(path)
+    try:
+        return conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name = 'idx_file_relations_target'"
+        ).fetchone() is not None
+    finally:
+        conn.close()
+
+
+def test_a_move_on_a_store_without_the_target_index_creates_it_first(tmp_path):
+    """A store made before the index, never written since, is moved with the
+    index in place: it is created before the first relation statement."""
+    store = tmp_path / "store.db"
+    _store(store)
+    _drop_target_index(store)
+    assert not _has_target_index(store)  # control: the store lacks it
+    statements: list = []
+    _move(store, None, statements)
+    created = next(
+        i for i, s in enumerate(statements) if "idx_file_relations_target" in s
+    )
+    first_relation = next(i for i, s in enumerate(statements) if "file_relations" in s
+                          and "idx_file_relations_target" not in s
+                          and "sqlite_master" not in s)
+    assert created < first_relation, statements
+    assert _has_target_index(store)
+
+
+def test_a_dry_run_and_a_read_leave_a_store_without_the_index_unchanged(tmp_path):
+    store = tmp_path / "store.db"
+    _store(store)
+    _drop_target_index(store)
+    conn = sqlite3.connect(store)
+    conn.isolation_level = None
+    try:
+        rekey_project(conn, "old", TARGET, dry_run=True)
+    finally:
+        conn.close()
+    assert not _has_target_index(store)
+    with read_only_scope(), db_connection(store) as conn:
+        ensure_initialized(conn)
+    assert not _has_target_index(store)
+
+
+def test_a_store_without_file_relations_is_initialised_without_the_index(tmp_path):
+    store = tmp_path / "store.db"
+    with db_connection(store) as conn:
+        ensure_initialized(conn)
+        conn.execute("DROP TABLE file_relations")
+        conn.commit()
+        ensure_initialized(conn)  # control: raised before the index was guarded
+    assert not _has_target_index(store)
 
 
 @pytest.mark.parametrize("memory_ids", [None, ("m1",)], ids=["whole bucket", "one memory"])
