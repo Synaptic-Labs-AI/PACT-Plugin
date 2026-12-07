@@ -2,13 +2,13 @@
 
 `test_prune_ledger_cut_fails_closed.py` pins the read-but-gated contract on a
 padded or compacted ledger and the CLI refusals for a verified bucket. This
-module pins further edges of the same census: a ledger exactly as long as the
-part read is whole, one byte more is cut; a ledger that cannot be measured
-counts as cut; a sessions root that cannot be listed counts as cut, and one
-that is absent is no cut; a session whose record names a folder that is gone
-stays unattributed even while a ledger is cut; and a bucket read on session
-evidence alone, whose moves are gated, refuses a flagless rekey to an
-explicit target.
+module pins further edges of the same census: a ledger up to one byte longer
+than the window is read whole, two bytes longer is cut; a ledger that cannot
+be measured counts as cut; a sessions root that cannot be listed counts as
+cut, and one that is absent is no cut; a session whose record names a folder
+that is gone stays unattributed even while a ledger is cut; and a bucket read
+on session evidence alone, whose moves are gated, refuses a flagless rekey to
+an explicit target.
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ def _fill_to(ledger, size: int) -> None:
 @pytest.mark.parametrize(
     ("extra", "gated"),
     [(0, False), (1, False), (2, True)],
-    ids=["exactly the window", "the window and the byte before it", "one byte more"],
+    ids=["exactly the window", "the window and the byte before it", "two bytes more"],
 )
 def test_a_ledger_is_cut_only_past_the_part_read(tmp_path, monkeypatch, extra, gated):
     """The reader reads the last `_PRUNE_LEDGER_TAIL_BYTES` and the byte

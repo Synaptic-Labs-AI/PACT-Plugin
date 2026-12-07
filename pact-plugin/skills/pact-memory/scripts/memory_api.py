@@ -808,7 +808,9 @@ def _legacy_session_census(
         """Whether any slug folder's prune ledger is longer than the part
         `_pruned_session_records` reads, or has lost lines to a compaction
         (its cut marker, `pact_context.PRUNE_LEDGER_CUT_NAME`); asked once per
-        call. A ledger that cannot be measured counts as cut."""
+        call. A ledger that cannot be measured, or that is not a regular
+        file (a symlink, FIFO or directory, which the reader refuses), counts
+        as cut."""
         if not cut:
             found = False
             for slug, present in entries.items():
@@ -831,8 +833,9 @@ def _legacy_session_census(
                 except OSError:
                     found = True
                     break
-                # CUT EXACTLY WHEN THE READER STARTS PAST BYTE 0.
-                if stat.S_ISREG(status.st_mode) and _ledger_read_offset(status.st_size) > 0:
+                # CUT EXACTLY WHEN THE READER STARTS PAST BYTE 0, or when it
+                # reads nothing: it refuses any ledger that is not a regular file.
+                if not stat.S_ISREG(status.st_mode) or _ledger_read_offset(status.st_size) > 0:
                     found = True
                     break
             cut.append(found)

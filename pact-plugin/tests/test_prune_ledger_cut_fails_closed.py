@@ -1,6 +1,7 @@
 """A bucket whose writing session may lie in a cut prune ledger is read, but not moved without approval.
 
-The ledger is read from its end only (`memory_api._PRUNE_LEDGER_TAIL_BYTES`),
+The ledger is read from its end only (`memory_api._ledger_read_offset`: the last
+`memory_api._PRUNE_LEDGER_TAIL_BYTES` and the byte before them),
 and a compaction drops its older lines, leaving a cut marker beside it
 (`session_end.PRUNE_LEDGER_CUT_NAME`). A named session found in no live
 record and in no ledger window, while some ledger is longer than that window
@@ -309,3 +310,24 @@ def test_a_gated_bucket_with_no_unattributed_row_states_its_count_once(tmp_path,
     assert exit_info.value.code == 0, captured
     assert "found in no session record" in caplog.text, caplog.text  # control: the read disclosed it
     assert "note: " not in captured.err, captured.err
+
+
+@pytest.mark.parametrize("shape", ["regular", "symlink", "directory"])
+def test_a_ledger_that_is_not_a_regular_file_counts_as_cut(tmp_path, monkeypatch, shape):
+    """The reader refuses a ledger that is not a regular file and reads
+    nothing from it, so the gate counts it as cut: a session found nowhere
+    then counts `past_ledger_tail`. A short regular ledger is the control.
+    RED WHEN a ledger the reader cannot read reads as whole."""
+    ledger = _bucket(tmp_path, monkeypatch, contained=False, foreign_recorded=False)
+    if shape == "symlink":
+        target = ledger.with_name("elsewhere.jsonl")
+        ledger.rename(target)
+        ledger.symlink_to(target)
+    elif shape == "directory":
+        ledger.unlink()
+        ledger.mkdir()
+    _scopes, memory = _memory(tmp_path)
+    sessions = memory._legacy_scope_state["sessions"]
+    gated = shape != "regular"
+    assert (sessions["past_ledger_tail"], sessions["unattributed"]) == ((1, 0) if gated else (0, 1)), sessions
+    assert memory._legacy_verdict.moves_gated is gated, memory._legacy_verdict
