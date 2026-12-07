@@ -170,7 +170,7 @@ ARM_THEN = (
     "line names its pid when it can be read: if you armed that watcher, do not arm "
     "another, its exit notifies you; if you did not, run the command that "
     "line ends with as one tracked background task and re-arm when it "
-    "completes"
+    "completes; when the line names no command, follow its own instruction"
 )
 _TIER3_HEADER = (
     "FILLER-LOCK: this exact call has been denied {count} times this "

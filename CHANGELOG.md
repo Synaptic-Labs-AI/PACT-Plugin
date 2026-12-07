@@ -108,6 +108,7 @@ Adds a lead-only acceptance-stall circuit breaker, process-lifetime watcher excl
   - The command's builder refuses, rather than prints, a lock path over 4096 bytes, one holding a control character, or one that is not a watcher lock file.
   - The command exits 0 both when the holder lets go and when its bound passes.
   - When the builder refuses, the contender still prints `DUPLICATE` and exits 5; the line names the lock path, says no holder-wait command could be built, and tells a lead or a separate-process teammate to re-arm once the holder has ended.
+  - The orchestrator's and the teammate skill's `DUPLICATE` instructions, and the watcher advice the lifecycle and filler gates print, tell a reader whose `DUPLICATE` line names no command to follow that line's own instruction.
   - The turn-end gate treats that command, in the emitted shape and inside the same wrappers it admits for the watcher command, as its launcher's scheduled wake for the lead and a separate-process teammate, so ending the turn with it running is not refused; an in-process teammate's stays accountable.
   - A lock found held exclusively is tried once more after 0.2 s before the arm is refused, so the reaper's momentary hold on a stale lock file is not reported as a duplicate; a lock held only by holder waits (shared holders) is retried for up to 10 pauses of 0.2 s.
   - Each lock file records its holder's pid, lock time and deadline for that message only: the held flock is the sole exclusion authority and file content never refuses a watcher.

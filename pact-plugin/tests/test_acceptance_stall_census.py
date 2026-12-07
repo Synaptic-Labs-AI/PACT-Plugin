@@ -783,6 +783,8 @@ FIXED_PINS = {
     ("OR", "An already-delivered target exits 0 immediately"): "40d6fe5e892455b8",
     ("SK", "A `DUPLICATE` exit (exit code 5) means"): "a6ea9e927adb1e2d",
     ("SK", "A target whose deliverable is already present exits 0"): "d0073f1a05b6357f",
+    ("OR", "follow the line's own instruction"): "01c70b9a49c7d51e",
+    ("SK", "follow the line's own instruction"): "e9464c8cbb4d9b61",
     ("CL", "A contender exits 5 before polling"): "3743af4975acfd89",
     ("CL", "A re-arm on a target whose deliverable is already present exits 0"): "64ce28b9822a375b",
     ("CL", "returns one line instead"): "71bd7f3d622888f6",
@@ -805,6 +807,11 @@ FIXED_PINS = {
     ("CL", "The claim gate decides each blocker through the same shared check"): "6513cdc37868f103",
     ("CL", "A teachback on a task the lead owns"): "440664f5a5d7c5ca",
     ("CL", "or row in a teammate registry of at most 1 MiB"): "b28c7bd275abed59",
+    ("CL", "The command exits 0 both when the holder lets go and when its bound passes"): "3b7e3ee01cdfe201",
+    ("CL", "so a live holder's record never reads as empty while it is rewritten"): "7742f8bfd5d1195a",
+    ("CL", "so a directory swapped for a symlink after the containment check is refused rather than followed"): "9df4e69421507bb1",
+    ("CL", "When the builder refuses, the contender still prints `DUPLICATE` and exits 5"): "eb0fd8b63ce17aff",
+    ("CL", "tell a reader whose `DUPLICATE` line names no command to follow that line's own instruction"): "2874acd9914abc19",
 }
 
 

@@ -447,7 +447,8 @@ record can be read, the line names its pid and the time it took the lock. If
 you armed that watcher, do not arm another: its exit notifies you. If you did
 not, its exit does not notify you. As a separate-process teammate, run the
 command the line ends with, exactly as printed, as one tracked background
-task, end your turn, and re-arm when it completes. As an in-process teammate,
+task, end your turn, and re-arm when it completes; when the line names no
+command, follow the line's own instruction. As an in-process teammate,
 do not run that command: SET `intentional_wait` with `expected_resolver`
 naming the lead, `SendMessage` the team-lead that the target is already
 watched, and end the turn. Do not

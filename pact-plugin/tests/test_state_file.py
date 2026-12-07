@@ -973,6 +973,56 @@ def test_held_lock_refuses_a_parent_swapped_for_a_symlink_after_the_check(
     assert (outside / "watcher.lock").read_text(encoding="utf-8") == "outside"
 
 
+@pytest.mark.parametrize("create", [True, False])
+def test_held_lock_refuses_a_lock_leaf_that_is_a_symlink(tmp_path, create):
+    """The lock name is a symlink to a regular file inside the root: the
+    leaf open refuses it rather than following it, and the target is
+    neither locked nor changed."""
+    root = tmp_path / "root"
+    parent = root / "state"
+    parent.mkdir(parents=True)
+    real = parent / "real.lock"
+    real.write_text("inside", encoding="utf-8")
+    (parent / "watcher.lock").symlink_to(real)
+    with pytest.raises(OSError) as raised:
+        with state_file.hold_lock_nonblocking(parent / "watcher.lock", root, create=create):
+            pass
+    assert raised.value.errno == errno.ELOOP
+    assert real.read_text(encoding="utf-8") == "inside"
+    with open(real) as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@pytest.mark.parametrize("create", [True, False])
+def test_held_lock_opens_the_leaf_in_the_walked_directory(tmp_path, monkeypatch, create):
+    """After the walk hands back its directory, the parent is renamed and
+    its name replaced by a symlink out of the root: the lock is taken in the
+    walked (renamed) directory, and nothing outside is created or locked."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    root = tmp_path / "root"
+    parent = root / "state"
+    moved = root / "moved"
+    parent.mkdir(parents=True)
+    if not create:
+        (parent / "watcher.lock").write_text("inside", encoding="utf-8")
+    real_open = state_file.open_contained_directory
+
+    def swap_after_walk(path, root_dir):
+        dir_fd = real_open(path, root_dir)
+        parent.rename(moved)
+        parent.symlink_to(outside, target_is_directory=True)
+        return dir_fd
+
+    monkeypatch.setattr(state_file, "open_contained_directory", swap_after_walk)
+    with state_file.hold_lock_nonblocking(parent / "watcher.lock", root, create=create) as lock_fd:
+        assert os.fstat(lock_fd).st_ino == (moved / "watcher.lock").stat().st_ino
+        with open(moved / "watcher.lock") as handle:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    assert list(outside.iterdir()) == []
+
+
 def test_held_lock_nested_escape_writes_no_directory_outside_root(tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()
