@@ -42,13 +42,17 @@ def _fill_to(ledger, size: int) -> None:
 
 
 @pytest.mark.parametrize(
-    ("extra", "gated"), [(0, False), (1, True)], ids=["exactly the part read", "one byte more"],
+    ("extra", "gated"),
+    [(0, False), (1, False), (2, True)],
+    ids=["exactly the window", "the window and the byte before it", "one byte more"],
 )
 def test_a_ledger_is_cut_only_past_the_part_read(tmp_path, monkeypatch, extra, gated):
-    """A ledger of exactly `_PRUNE_LEDGER_TAIL_BYTES` is read whole, so a
-    session found nowhere is unattributed and the bucket's moves are not
-    gated; one byte more and it may lie past the tail. RED WHEN the size test
-    is `>=` (a whole ledger gates) or the bound moves."""
+    """The reader reads the last `_PRUNE_LEDGER_TAIL_BYTES` and the byte
+    before them, so a ledger of up to one byte more than the window is read
+    whole: a session found nowhere is unattributed and the bucket's moves are
+    not gated. Two bytes more and the reader drops a line, which may have
+    placed the session elsewhere. RED WHEN the gate and the reader disagree
+    on that size, either way."""
     ledger = _bucket(tmp_path, monkeypatch, contained=False, foreign_recorded=False)
     _fill_to(ledger, memory_api._PRUNE_LEDGER_TAIL_BYTES + extra)
     _scopes, memory = _memory(tmp_path)
@@ -101,7 +105,7 @@ def test_a_session_read_gated_bucket_refuses_a_flagless_move_to_an_explicit_targ
     RED WHEN the gate refuses only a verified bucket and an explicit target
     moves the rows of a session found nowhere."""
     ledger = _bucket(tmp_path, monkeypatch, contained=False, foreign_recorded=False)
-    _fill_to(ledger, memory_api._PRUNE_LEDGER_TAIL_BYTES + 1)
+    _fill_to(ledger, memory_api._PRUNE_LEDGER_TAIL_BYTES + 2)
     _scopes, memory = _memory(tmp_path)
     assert memory._legacy_scope_state["included_unverified"] and memory._legacy_verdict.moves_gated  # control
 
@@ -151,3 +155,17 @@ def test_an_absent_sessions_root_is_no_cut(tmp_path, monkeypatch):
     sessions = memory._legacy_scope_state["sessions"]
     assert (sessions["past_ledger_tail"], sessions["unattributed"]) == (0, 2), sessions
     assert not memory._legacy_verdict.moves_gated, memory._legacy_verdict
+
+
+@pytest.mark.parametrize("extra", [0, 1, 2])
+def test_the_gate_and_the_reader_agree_on_a_whole_read(tmp_path, extra):
+    """The first line of a ledger is read exactly when the gate calls the
+    ledger whole. RED WHEN the two size rules drift apart."""
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_text('{"session_id": "first", "project_dir": "/x"}\n', encoding="utf-8")
+    _fill_to(ledger, memory_api._PRUNE_LEDGER_TAIL_BYTES + extra)
+    first_read = any(
+        record.get("session_id") == "first"
+        for record in memory_api._pruned_session_records(ledger)
+    )
+    assert first_read is (memory_api._ledger_read_offset(ledger.stat().st_size) == 0) is (extra < 2)

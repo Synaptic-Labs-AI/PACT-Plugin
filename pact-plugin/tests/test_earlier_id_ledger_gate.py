@@ -169,3 +169,92 @@ def test_a_case_variant_is_move_gated_while_a_ledger_is_cut(tmp_path, monkeypatc
             monkeypatch, capfd, repo, store, OLD, f"--from={variant}", "--from-another-repository"
         )
     assert code == 0 and envelope["result"]["memories"] == 1 + LOST, envelope
+
+
+def test_a_missing_command_is_not_read_as_a_cut_ledger(caplog):
+    """A file-row earlier id named with no command and no recorded cause (the
+    id fails the write rule, so `runnable_rekey_command` gives none) gets no
+    cut-ledger sentence; with the ledger cause it does. RED WHEN a missing
+    command alone brings the ledger words."""
+    memory_api._EARLIER_CANONICAL_WARNED.clear()
+    with caplog.at_level(logging.WARNING):
+        memory_api._note_earlier_canonical("s.db", OLD, NEW, 3, 1, None)
+        memory_api._note_earlier_canonical("t.db", OLD, NEW, 3, 1, None, causes=("ledger_cut",))
+    plain, gated = [r.getMessage() for r in caplog.records]
+    assert "prune ledger" not in plain, plain
+    assert "fails the check every project id written to the store passes" in plain, plain
+    assert "No rekey command is offered: some of its memories came from sessions found" in gated, gated
+
+
+def _refusal(monkeypatch, capfd, repo, store, source, target):
+    _fresh(monkeypatch, repo)
+    with pytest.raises(SystemExit) as exit_info:
+        main(["project-id", "rekey", f"--from={source}", f"--to={target}", "--db-path", str(store)])
+    captured = capfd.readouterr()
+    raw = (captured.out or captured.err).strip()
+    return exit_info.value.code, json.loads(raw[raw.rfind("\n{") + 1:])
+
+
+@pytest.mark.parametrize("cut", [False, True], ids=["no cut ledger", "cut ledger"])
+def test_a_sessions_alone_earlier_id_names_the_cut_ledger_too(tmp_path, monkeypatch, caplog, capfd, cut):
+    """An earlier name placed by sessions recorded here alone, one of its
+    memories from a session found in no record: under a cut ledger its read
+    answer, notice and refusal name both causes. RED WHEN a sessions-alone
+    bucket records only that cause while the ledger is cut."""
+    from test_earlier_canonical_bucket import _session_store
+
+    repo = make_repo(tmp_path / "widget", remote=f"https://{NEW}.git")
+    store = _session_store(tmp_path, [("m0", OLD, "s-here"), ("g0", OLD, "s-gone")])
+    seed_session_evidence(tmp_path / "home" / ".claude", repo, "s-here")
+    _ledger(tmp_path, cut)
+    _fresh(monkeypatch, repo)
+    with caplog.at_level(logging.WARNING):
+        memory = PACTMemory(session_id="s", db_path=store)
+        assert memory._read_project_scopes() == (NEW,)
+    assert memory._earlier_no_command_cause[OLD] == (("sessions_alone", "ledger_cut") if cut else ("sessions_alone",))
+    (note,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith(f"project bucket {OLD!r}")]
+    assert "sessions alone cannot tell" in note, note  # control
+    assert ("Also, some of its memories came from sessions found in no session record" in note) is cut, note
+    code, envelope = _refusal(monkeypatch, capfd, repo, store, OLD, NEW)
+    assert code == 1 and "only sessions recorded here place it" in envelope["message"], envelope
+    assert ("while a prune ledger is longer than the part read" in envelope["message"]) is cut, envelope
+
+
+@pytest.mark.parametrize("cut", [False, True], ids=["no cut ledger", "cut ledger"])
+def test_a_submodule_bucket_notice_names_the_cut_ledger_too(tmp_path, monkeypatch, caplog, capfd, cut):
+    """A file-row earlier id with a row in a submodule and memories from a
+    session found in no record: under a cut ledger its notice names both
+    causes, as its refusal does. RED WHEN the notice states only the
+    submodule cause."""
+    assert_outside_repository(tmp_path)
+    upstream = make_repo(tmp_path / "libup", remote="https://github.com/acme/lib.git")
+    (upstream / "x.py").write_text("x\n", encoding="utf-8")
+    run_git("add", "x.py", cwd=upstream)
+    run_git("commit", "-qm", "x", cwd=upstream)
+    repo = make_repo(tmp_path / "widget", remote=f"https://{OLD}.git")
+    (repo / "src").mkdir()
+    (repo / "src" / "a.py").write_text("x\n", encoding="utf-8")
+    run_git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(upstream), "lib", cwd=repo)
+    store = _store(tmp_path, repo, OLD)
+    with db_connection(store) as conn:
+        stamp = _later()
+        conn.execute("INSERT INTO files (id, path, project_id) VALUES ('fx', ?, ?)", (str(repo / "lib" / "x.py"), OLD))
+        conn.execute(
+            "INSERT INTO memories (id, context, project_id, session_id, created_at, updated_at) "
+            "VALUES ('sub', 'c', ?, NULL, ?, ?)", (OLD, stamp, stamp),
+        )
+        conn.execute("INSERT INTO memory_files (memory_id, file_id) VALUES ('sub', 'fx')")
+        conn.commit()
+    _ledger(tmp_path, cut)
+    run_git("remote", "set-url", "origin", f"https://{NEW}.git", cwd=repo)
+    _fresh(monkeypatch, repo)
+    with caplog.at_level(logging.WARNING):
+        memory = PACTMemory(session_id="s", db_path=store)
+        assert memory._read_project_scopes() == (NEW,)
+    assert memory._earlier_no_command_cause[OLD] == (("submodule", "ledger_cut") if cut else ("submodule",))
+    (note,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith(f"project bucket {OLD!r}")]
+    assert "lies in a submodule of this checkout" in note, note  # control
+    assert ("Also, some of its memories came from sessions found in no session record" in note) is cut, note
+    code, envelope = _refusal(monkeypatch, capfd, repo, store, OLD, NEW)
+    assert code == 1 and "submodule" in envelope["message"], envelope
+    assert ("while a prune ledger is longer than the part read" in envelope["message"]) is cut, envelope

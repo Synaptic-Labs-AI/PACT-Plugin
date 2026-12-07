@@ -554,10 +554,20 @@ def _session_record_counts(
         return False
 
 
+def _ledger_read_offset(size: int) -> int:
+    """Where `_pruned_session_records` starts reading a ledger of `size`
+    bytes; 0 means the ledger is read whole. A cut read starts ONE BYTE
+    EARLY, so dropping through the first newline drops only a partial line:
+    a window that starts exactly on a line boundary keeps its first line."""
+    offset = max(0, size - _PRUNE_LEDGER_TAIL_BYTES)
+    return offset - 1 if offset > 0 else 0
+
+
 def _pruned_session_records(ledger: Path) -> List[dict]:
     """The parseable lines at the end of a prune ledger, newest last.
 
-    Reads at most `_PRUNE_LEDGER_TAIL_BYTES` from the end of a REGULAR file
+    Reads from `_ledger_read_offset` (the last `_PRUNE_LEDGER_TAIL_BYTES`
+    and the byte before them) to the end of a REGULAR file
     (a symlink or FIFO is refused, O_NONBLOCK keeps a FIFO from blocking the
     open), drops the partial first line of a cut read (never a whole one),
     and skips every line
@@ -577,12 +587,7 @@ def _pruned_session_records(ledger: Path) -> List[dict]:
         size = os.fstat(fd).st_size
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return []
-        offset = max(0, size - _PRUNE_LEDGER_TAIL_BYTES)
-        # A cut read starts ONE BYTE EARLY, so dropping through the first
-        # newline drops only a partial line: a window that starts exactly on
-        # a line boundary keeps its first line.
-        if offset > 0:
-            offset -= 1
+        offset = _ledger_read_offset(size)
         os.lseek(fd, offset, os.SEEK_SET)
         chunks = []
         remaining = size - offset
@@ -653,7 +658,7 @@ def _pruned_session_index(ledger: Path) -> Dict[str, List[dict]]:
 # event, so it cannot be dated against `description`), `unattributed`
 # (no session id, no record found, or a record whose directory no longer
 # exists), `past_ledger_tail` (a named session found in no record while some
-# prune ledger is longer than the part read, `_PRUNE_LEDGER_TAIL_BYTES`, or
+# prune ledger is longer than the part read (`_ledger_read_offset`), or
 # has lost lines to a compaction: its line may have placed it elsewhere).
 # Every place but
 # `unattributed` and `past_ledger_tail` is a directory that exists.
@@ -826,7 +831,8 @@ def _legacy_session_census(
                 except OSError:
                     found = True
                     break
-                if stat.S_ISREG(status.st_mode) and status.st_size > _PRUNE_LEDGER_TAIL_BYTES:
+                # CUT EXACTLY WHEN THE READER STARTS PAST BYTE 0.
+                if stat.S_ISREG(status.st_mode) and _ledger_read_offset(status.st_size) > 0:
                     found = True
                     break
             cut.append(found)
@@ -1398,8 +1404,8 @@ def _warn_legacy_unproven(
     )
 
 
-# How a notice ends for a bucket named with no rekey command because a cut
-# prune ledger may have placed some of its sessions elsewhere.
+# Why a bucket is named with no rekey command when a cut prune ledger may
+# have placed some of its sessions elsewhere; a notice puts its own lead first.
 _LEDGER_GATE_REASON = (
     " some of its memories came from sessions "
     "found in no session record while a prune ledger is longer than the part "
@@ -1408,7 +1414,6 @@ _LEDGER_GATE_REASON = (
     "prune ledger has lost lines. Moving it takes `--from-another-repository`, "
     "only with the user's approval that the rows are this repository's."
 )
-_LEDGER_NO_COMMAND = " No rekey command is offered:" + _LEDGER_GATE_REASON
 
 
 def _gated_move_clause(
@@ -1578,7 +1583,7 @@ def _note_earlier_canonical(
     store: str, bucket: str, scope: str, memories: int, linked: int,
     command: Optional[str], in_submodules: int = 0, by_sessions: int = 0,
     unattributed: int = 0, origin_named: bool = False, pinned_over: bool = False,
-    gated: int = 0,
+    causes: Tuple[str, ...] = (),
 ) -> None:
     """Name, once per process, a canonical bucket that may be this repository
     under an earlier id (`PACTMemory._earlier_canonical_buckets`), with the
@@ -1593,10 +1598,9 @@ def _note_earlier_canonical(
     a pin gives the checkout another id and nothing places its rows here: it
     is named with no command. `pinned_over` is for that same origin-named
     bucket when file rows or sessions do place it here: it is named as the id
-    the pin overrides, never as an earlier name. `gated`, for a bucket with
-    no command, counts its memories from sessions a cut prune ledger may have
-    placed elsewhere (`_LEDGER_NO_COMMAND`). A bucket with no memories is
-    not named."""
+    the pin overrides, never as an earlier name. `causes`, for a bucket with
+    no command, is why (`_EARLIER_NO_COMMAND_CAUSE`); the notice names each
+    that holds. A bucket with no memories is not named."""
     if _LEGACY_NOTICES_QUIET.get() or not memories:
         return
     key = (store, bucket, scope)
@@ -1631,7 +1635,7 @@ def _note_earlier_canonical(
             "checkout was cloned). %d of its file rows %s in a submodule of "
             "this checkout, so it may be that submodule's bucket, and a "
             "whole-bucket rekey would move those rows too, so no rekey command "
-            "is offered. %s, so it is NOT in this read scope.",
+            "is offered. %s, so it is NOT in this read scope.%s",
             bucket,
             memories,
             "y" if memories == 1 else "ies",
@@ -1642,6 +1646,7 @@ def _note_earlier_canonical(
                 "It may be this repository under an earlier id, but it is not "
                 f"this checkout's id {scope!r}"
             ),
+            " Also," + _LEDGER_GATE_REASON if "ledger_cut" in causes else "",
         )
         return
     if by_sessions and not linked:
@@ -1666,14 +1671,7 @@ def _note_earlier_canonical(
             _preview_clause(
                 "If its rows are this repository's, preview the move with:",
                 bucket, scope, command,
-            ) if command is not None else (
-                _LEDGER_NO_COMMAND
-                if gated
-                else " No rekey command is offered: sessions alone cannot tell a "
-                "rename from a save into another repository, so moving it "
-                "takes `--from-another-repository`, only with the user's "
-                "approval that the rows are this repository's."
-            ),
+            ) if command is not None else _no_command_clause(causes),
         )
         return
     logger.warning(
@@ -1692,7 +1690,26 @@ def _note_earlier_canonical(
         _preview_clause(
             "If its rows are this repository's, preview the move with:",
             bucket, scope, command,
-        ) if command is not None else _LEDGER_NO_COMMAND,
+        ) if command is not None else _no_command_clause(causes),
+    )
+
+
+def _no_command_clause(causes: Tuple[str, ...]) -> str:
+    """How an earlier-id notice ends when no command is offered: each cause
+    in `causes` that a notice states here (sessions alone, a cut ledger), or,
+    with neither, that the id fails the write rule (`runnable_rekey_command`)."""
+    text = (
+        " No rekey command is offered: sessions alone cannot tell a "
+        "rename from a save into another repository, so moving it "
+        "takes `--from-another-repository`, only with the user's "
+        "approval that the rows are this repository's."
+        if "sessions_alone" in causes else ""
+    )
+    if "ledger_cut" in causes:
+        text += (" Also," if text else " No rekey command is offered:") + _LEDGER_GATE_REASON
+    return text or (
+        " No rekey command is offered: its id fails the check every project id "
+        "written to the store passes, so a rekey of it cannot run."
     )
 
 
@@ -5393,7 +5410,6 @@ class PACTMemory:
         found: Dict[str, Optional[str]] = {}
         causes: Dict[str, Tuple[str, ...]] = {}
         # Memories from sessions a cut prune ledger may have placed elsewhere.
-        gated: Dict[str, int] = {}
         counts: Dict[str, Tuple[int, int, int]] = {}
         by_sessions: Dict[str, Tuple[int, int]] = {}
         origin_named: Optional[Tuple[str, int]] = None
@@ -5506,12 +5522,12 @@ class PACTMemory:
                             # command is offered for such a bucket. Nor while a
                             # session found nowhere and a cut prune ledger
                             # leave its other rows possibly another folder's.
-                            gated[bucket] = _legacy_session_census(
+                            gated = _legacy_session_census(
                                 connection, bucket, roots or [], common, own,
                             )["past_ledger_tail"]
                             why = (
                                 ("submodule",) if in_submodules else ()
-                            ) + (("ledger_cut",) if gated[bucket] else ())
+                            ) + (("ledger_cut",) if gated else ())
                             found[bucket] = (
                                 None if why
                                 else runnable_rekey_command(bucket, scope, db_path=store)
@@ -5605,11 +5621,11 @@ class PACTMemory:
                                 if bucket == overridden and not census["past_ledger_tail"]
                                 else None
                             )
+                            ledger = ("ledger_cut",) if census["past_ledger_tail"] else ()
                             if bucket != overridden:
-                                causes[bucket] = ("sessions_alone",)
-                            elif census["past_ledger_tail"]:
-                                gated[bucket] = census["past_ledger_tail"]
-                                causes[bucket] = ("ledger_cut", "pinned_origin")
+                                causes[bucket] = ("sessions_alone",) + ledger
+                            elif ledger:
+                                causes[bucket] = ledger + ("pinned_origin",)
                             counts[bucket] = (memories, 0, 0)
                             # A SESSION A CUT LEDGER MAY HAVE PLACED ELSEWHERE
                             # is found in no record either: it is counted with
@@ -5649,7 +5665,7 @@ class PACTMemory:
             _note_earlier_canonical(
                 store, bucket, scope, memories, linked, command, in_submodules,
                 sessions_here, unattributed, pinned_over=bucket == overridden,
-                gated=gated.get(bucket, 0) if command is None else 0,
+                causes=causes.get(bucket, ()) if command is None else (),
             )
         if origin_named is not None:
             _note_earlier_canonical(
