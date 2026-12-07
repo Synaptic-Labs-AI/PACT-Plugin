@@ -1661,12 +1661,24 @@ def _decision_uncontradicted(snapshot: Snapshot, task_id: str, credit: dict) -> 
     return not credit["owner"] or snapshot.tasks[stem].get("owner") == credit["owner"]
 
 
-def _sent_to(credit: object, team: str, recipient: str) -> bool:
+def _member_name(name: str, teams: tuple[str, ...]) -> str:
+    """name as a bare member name: "name@team" for one of this lead's own
+    team names is the same member."""
+    name = name.strip()
+    for team in teams:
+        if team and name.endswith("@" + team):
+            return name[: -len(team) - 1]
+    return name
+
+
+def _sent_to(
+    credit: object, team: str, recipient: str, teams: tuple[str, ...] = ()
+) -> bool:
     """True for a credit of this recipient whose wake was already sent."""
     return (
         _credit_shape(credit)
         and credit["team"] == team
-        and credit["owner"].strip() == recipient
+        and _member_name(credit["owner"], teams) == recipient
         and credit.get("message_sha256") is not None
     )
 
@@ -1679,6 +1691,7 @@ def _wake_owner(
     message: str,
     digest: str,
     snapshot: Snapshot,
+    teams: tuple[str, ...] = (),
 ) -> str | None:
     """Whom this message wakes for this credited task, or None when it is not
     its wake. It is when it goes to the task's owner, names the task
@@ -1686,7 +1699,9 @@ def _wake_owner(
     credit's wake is unsent or was this text, and sends are left. A task
     decided while its file could not be read has no recorded owner: its owner
     is whoever the store names now, and while nobody can be named no message
-    is its wake. credit is a usable one, as _credits returns them."""
+    is its wake. The owner and the recipient are compared as bare member
+    names (_member_name); the owner is returned as the store names it.
+    credit is a usable one, as _credits returns them."""
     if (
         credit["team"] != team
         or credit.get("message_sha256") not in (None, digest)
@@ -1700,7 +1715,7 @@ def _wake_owner(
         stem = snapshot.by_id.get(task_id)
         record = _teammate_record(snapshot.tasks[stem]) if stem is not None else None
         owner = record.owner.strip() if record is not None else ""
-    if not owner or owner != recipient:
+    if not owner or _member_name(owner, teams) != recipient:
         return None
     # A separator is required: "task101" or "task101.json" is not a wake.
     reference = rf"\btask(?:\s*#|\s+){re.escape(task_id)}\b"
@@ -1710,7 +1725,8 @@ def _wake_owner(
 
 
 def _settle_wakes(
-    team: str, tool_input: dict, credits: dict, snapshot: Snapshot
+    team: str, tool_input: dict, credits: dict, snapshot: Snapshot,
+    teams: tuple[str, ...] = (),
 ) -> dict | None:
     """The credits after this message, when it is a wake, else None. One
     message settles every credited task of its recipient that it names: each
@@ -1726,7 +1742,9 @@ def _settle_wakes(
     digest = _sha256(message.encode("utf-8"))
     woken = {}
     for task_id, credit in credits.items():
-        owner = _wake_owner(task_id, credit, team, recipient, message, digest, snapshot)
+        owner = _wake_owner(
+            task_id, credit, team, recipient, message, digest, snapshot, teams
+        )
         if owner is not None:
             woken[task_id] = owner
     if not woken:
@@ -1740,12 +1758,14 @@ def _settle_wakes(
                 owner=woken[task_id],
                 message_sha256=digest,
             )
-        elif not _sent_to(credit, team, recipient):
+        elif not _sent_to(credit, team, recipient, teams):
             settled[task_id] = credit
     return settled
 
 
-def _without_answered_credits(credits: dict, team: str, tool_input: dict) -> dict:
+def _without_answered_credits(
+    credits: dict, team: str, tool_input: dict, teams: tuple[str, ...] = ()
+) -> dict:
     """The credits left after a message that is not a credited wake: those of
     its recipient whose wake was already sent are retired, so that wake's text
     stops being free once the lead has moved on to another message. A credit
@@ -1756,7 +1776,7 @@ def _without_answered_credits(credits: dict, team: str, tool_input: dict) -> dic
     return {
         task_id: credit
         for task_id, credit in credits.items()
-        if not _sent_to(credit, team, recipient.strip())
+        if not _sent_to(credit, team, recipient.strip(), teams)
     }
 
 
@@ -1766,15 +1786,13 @@ def _recipient_name(tool_input: dict, teams: tuple[str, ...]) -> dict:
     recipient = tool_input.get("to")
     if not isinstance(recipient, str):
         return tool_input
-    name = recipient.strip()
-    for team in teams:
-        if name.endswith("@" + team):
-            return dict(tool_input, to=name[: -len(team) - 1])
-    return tool_input
+    name = _member_name(recipient, teams)
+    return dict(tool_input, to=name) if name != recipient.strip() else tool_input
 
 
 def _unsent_wakes(
-    credits: dict, team: str, tool_input: dict, snapshot: Snapshot
+    credits: dict, team: str, tool_input: dict, snapshot: Snapshot,
+    teams: tuple[str, ...] = (),
 ) -> list[str]:
     """The decided tasks of this message's recipient whose wake is unsent and
     whose owner has not yet drawn the near-miss notice: one notice per
@@ -1787,7 +1805,7 @@ def _unsent_wakes(
         for task_id, credit in credits.items()
         if _credit_shape(credit)
         and credit["team"] == team
-        and credit["owner"].strip() == recipient.strip()
+        and _member_name(credit["owner"], teams) == recipient.strip()
         and credit.get("message_sha256") is None
         and not credit.get("noticed")
         and _decision_uncontradicted(snapshot, task_id, credit)
@@ -2047,6 +2065,7 @@ def _advance_persisted(
     edit: str | None = None,
     message: str | None = None,
     prompt: str | None = None,
+    teams: tuple[str, ...] = (),
 ) -> tuple[str, list[str]]:
     """Count this call unless it is a credited wake. Returns "" for a call
     that runs, "deny" for one that is denied and "end" for one that also ends
@@ -2055,14 +2074,16 @@ def _advance_persisted(
     made this call, or None, and prompt the newest prompt the user typed
     (user_prompt). Both are read from the transcript by the caller before the
     state lock is taken: the lock is shared with wait_filler_gate, which
-    gives up after 2 seconds."""
+    gives up after 2 seconds. teams are this lead's team names, which a
+    member name may carry as "@team"; the store team is always one."""
     signature = _signature(pending)
+    teams = (team, *teams)
 
     def apply(data: dict, section: dict, agent_key: str):
         unsent: list[str] = []
         if wake_input is not None:
             credits = _credits(section)
-            settled = _settle_wakes(team, wake_input, credits, snapshot)
+            settled = _settle_wakes(team, wake_input, credits, snapshot, teams)
             if settled is not None:
                 return (
                     _with_section_key(
@@ -2071,7 +2092,7 @@ def _advance_persisted(
                     True,
                     ("", unsent),
                 )
-            kept = _without_answered_credits(credits, team, wake_input)
+            kept = _without_answered_credits(credits, team, wake_input, teams)
             if not pending:
                 if kept == credits:
                     return json.dumps(data), False, ("", unsent)
@@ -2080,7 +2101,7 @@ def _advance_persisted(
                     True,
                     ("", unsent),
                 )
-            unsent = _unsent_wakes(credits, team, wake_input, snapshot)
+            unsent = _unsent_wakes(credits, team, wake_input, snapshot, teams)
 
         current = section.get("acceptance_stall")
         new, denied = advance_stall(
@@ -2519,6 +2540,7 @@ def main() -> int:
         tail = _transcript_tail(frame) if pending else None
         terminal, unsent = _advance_persisted(
             frame, team, pending, snapshot, wake_input=wake_input, edit=edit,
+            teams=(identity.member_team,),
             message=_message_in(frame, tail),
             prompt=_prompt_in(tail),
         )

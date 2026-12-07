@@ -802,6 +802,7 @@ FIXED_PINS = {
     ("CL", "--git-completion-helper-all` prints for these commands"): "5c445886fba65c7e",
     ("CL", "`git remote` alone, `git branch` and `tag` listing"): "93c992f48d7fc340",
     ("CL", "prints for a `gh` read is in a table"): "0d0bafebd8dc30ea",
+    ("CL", "The claim gate decides each blocker through the same shared check"): "a2c2861463a5b4f4",
 }
 
 
@@ -2429,7 +2430,7 @@ _GH_FLAGS = {
         "",
     ),
     "auth status": (
-        "-a,--active -h,--hostname= --jq= --json= -t,--show-token --template=",
+        "-a,--active -h,--hostname= --jq= --json= --no-refresh -t,--show-token --template=",
         "",
     ),
     "workflow view": (
@@ -2576,23 +2577,68 @@ def test_each_flag_of_a_gh_read_has_the_verdict_its_table_gives(read):
     assert wrong == []
 
 
-_GH_HELP_FLAG = re.compile(r"^\s+(?:(-\w), )?(--[\w-]+)( \S+)?(?:\s{2,}|$)")
+# A pflag flag line: "  -x, --name" or "      --name", then a boolean's
+# "[=true|false]" (pflag 1.1.0 and later) or a value word, then the usage.
+_GH_HELP_FLAG_START = re.compile(r"^(?:  -\w, |      )--")
+_GH_HELP_FLAG = re.compile(
+    r"^(?:  (-\w), |      )(--[\w-]+)(\[=true\|false\])?( [^\s\[]+)?(?:\[=\S*\])?(?:\s{2,}|$)"
+)
 
 
-def _gh_help_flags(gh: str, read: str) -> set:
-    """The flags in the FLAGS section of `gh <read> --help`, written as
-    _GH_FLAGS writes them; inherited flags are left out."""
-    printed = subprocess.run([gh, *read.split(), "--help"], capture_output=True, text=True)
+def _gh_help_text_flags(text: str) -> set:
+    """The flags in the FLAGS section of a `gh <read> --help` text, written
+    as _GH_FLAGS writes them; inherited flags are left out. A flag line the
+    pattern cannot read fails, so a new help shape cannot drop a flag."""
     flags, in_section = set(), False
-    for line in printed.stdout.splitlines():
+    for line in text.splitlines():
         if not line.startswith(" "):
             in_section = line.strip() == "FLAGS"
             continue
-        match = _GH_HELP_FLAG.match(line) if in_section else None
-        if match:
-            short, name, value = match.groups()
-            flags.add((f"{short}," if short else "") + name + ("=" if value else ""))
+        if not in_section or not _GH_HELP_FLAG_START.match(line):
+            continue
+        match = _GH_HELP_FLAG.match(line)
+        assert match, f"unread gh help flag line: {line!r}"
+        short, name, _boolean, value = match.groups()
+        flags.add((f"{short}," if short else "") + name + ("=" if value else ""))
     return flags
+
+
+def _gh_help_flags(gh: str, read: str) -> set:
+    """The flags the installed `gh <read> --help` prints in its FLAGS section."""
+    printed = subprocess.run([gh, *read.split(), "--help"], capture_output=True, text=True)
+    return _gh_help_text_flags(printed.stdout)
+
+
+@pytest.mark.parametrize(
+    "boolean",
+    ["", "[=true|false]"],
+    ids=["pflag-1.0", "pflag-1.1"],
+)
+def test_the_gh_help_reader_reads_every_flag_line_shape(boolean):
+    """Both pflag help shapes read the same flags: a boolean bare or with
+    "[=true|false]", a value flag with its value word, a long-only flag, and
+    a wrapped usage line that is not a flag."""
+    text = (
+        "FLAGS\n"
+        f"  -c, --comments{boolean}          View comments\n"
+        "  -q, --jq expression     Filter JSON output\n"
+        "      --json fields       Output JSON\n"
+        "                          with the specified fields\n"
+        f"      --no-refresh{boolean}        Do not refresh\n"
+        f"  -w, --web{boolean}               Open in the browser\n"
+        "\n"
+        "INHERITED FLAGS\n"
+        "      --help              Show help for command\n"
+    )
+    assert _gh_help_text_flags(text) == {
+        "-c,--comments",
+        "-q,--jq=",
+        "--json=",
+        "--no-refresh",
+        "-w,--web",
+    }
+    with pytest.raises(AssertionError, match="unread gh help flag line"):
+        _gh_help_text_flags("FLAGS\n  -w, --web{true}  Open\n")
 
 
 @pytest.mark.parametrize("read", sorted(_GH_FLAGS))

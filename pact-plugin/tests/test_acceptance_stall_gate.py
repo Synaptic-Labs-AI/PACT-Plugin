@@ -632,6 +632,29 @@ def test_wake_follows_its_decision_and_supports_identical_retry(seam):
     _terminal(seam.invoke())
 
 
+@pytest.mark.parametrize("recipient", ["coder-1", f"coder-1@{TEAM}"])
+def test_wake_to_an_owner_stored_as_name_at_team_is_free(seam, recipient):
+    """The task store may name the owner as name@team; the credited owner and
+    the recipient are compared without the team on every wake path: the
+    near-miss notice names the unsent wake, the wake and its identical retry
+    are free, and another message to that owner retires the sent wake."""
+    gate = seam.pending_gates()[0]
+    gate["owner"] = f"coder-1@{TEAM}"
+    seam.write_task(gate)
+    _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
+    seam.land("101", status="completed")
+    near_miss = {"to": recipient, "message": "accepted, carry on"}
+    _noticed(seam.invoke("SendMessage", near_miss), _notice("coder-1", "101"))
+    assert seam.stall()["count"] == 1
+    wake = {"to": recipient, "message": "Task #101 resolution wake"}
+    _allow(seam.invoke("SendMessage", wake))
+    _allow(seam.invoke("SendMessage", wake))
+    assert seam.stall()["count"] == 1
+    _allow(seam.invoke("SendMessage", {"to": recipient, "message": "unrelated note"}))
+    assert seam.stall()["count"] == 2
+    _terminal(seam.invoke("SendMessage", wake), ended=False)  # counted: the third
+    assert seam.stall()["count"] == 3
+
 def test_wake_is_bound_to_the_decision_task_across_two_pending_gates(seam):
     _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
     gate = seam.pending_gates()[0]
