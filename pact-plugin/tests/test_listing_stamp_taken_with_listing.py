@@ -3,7 +3,9 @@
 Catches a construction whose worktree listing is checked against a stamp of
 the worktrees taken after its detection pass ended: a worktree added in the
 pass after git listed them then matches that stamp, and the first legacy
-read reuses the stale listing, so its gate misses the new worktree.
+read reuses the stale listing, so its gate misses the new worktree. Also
+catches the opposite: relative admin records that never match git's printed
+paths, so a held listing is never reused.
 """
 
 from __future__ import annotations
@@ -44,3 +46,73 @@ def test_a_worktree_added_inside_the_pass_after_the_listing_is_in_the_first_read
     memory._read_project_scopes()
     roots = sorted(os.path.realpath(root) for root in memory._verdict_gate[0])
     assert roots == sorted(os.path.realpath(tmp_path / name) for name in ("proj", "wt1", "wt2"))
+
+
+def test_a_listing_of_relative_worktree_records_is_reused(tmp_path, monkeypatch):
+    """git records a linked worktree's path relative to its admin folder under
+    `worktree.useRelativePaths`. The held listing still names that worktree,
+    so the first read reuses it and lists no worktrees itself. RED WHEN the
+    relative record is compared raw with git's printed path, never matches,
+    and every read lists again."""
+    import subprocess
+
+    from fixtures.identity_git import run_git
+
+    assert_outside_repository(tmp_path)
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    _fresh_scope_state()
+    main = make_repo(tmp_path / "proj", remote=REMOTE)
+    run_git("-c", "worktree.useRelativePaths=true", "worktree", "add", "-q", str(tmp_path / "wt1"), "-b", "wt1", cwd=main)
+    record = (main / ".git" / "worktrees" / "wt1" / "gitdir").read_text(encoding="utf-8").strip()
+    assert not os.path.isabs(record), record  # control: git wrote a relative record
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path / "wt1"))
+    store = tmp_path / "store.db"
+    _seed(store, "proj")
+    memory = PACTMemory(session_id="s", db_path=store)
+    assert memory._detection_listings, "control: the construction held a worktree listing"
+    real_run = subprocess.run
+    lists: list = []
+
+    def run(command, *args, **kwargs):
+        if isinstance(command, (list, tuple)) and "worktree" in command and "list" in command:
+            lists.append(tuple(command))
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    _fresh_scope_state()
+    memory._read_project_scopes()
+    roots = sorted(os.path.realpath(root) for root in memory._verdict_gate[0])
+    assert roots == sorted(os.path.realpath(tmp_path / name) for name in ("proj", "wt1"))
+    assert lists == [], lists
+
+
+def test_a_fifo_admin_record_is_not_current_and_does_not_block(tmp_path):
+    """A FIFO at `<common>/worktrees/<name>/gitdir` is never opened: the held
+    listing reads as not current at once, so the caller lists again. RED WHEN
+    the record is opened with a blocking open, which waits for a writer that
+    never comes (the timeout turns that hang into a failure)."""
+    import threading
+
+    from scripts.memory_api import _held_listing_current
+
+    common = tmp_path / "common"
+    admin = common / "worktrees" / "wt1"
+    admin.mkdir(parents=True)
+    fifo = admin / "gitdir"
+    os.mkfifo(fifo)
+    answer: list = []
+    worker = threading.Thread(
+        target=lambda: answer.append(_held_listing_current(str(common), [["worktree /main"], ["worktree /wt1"]])),
+        daemon=True,
+    )
+    worker.start()
+    worker.join(timeout=5)
+    try:
+        assert not worker.is_alive(), "the read blocked on the FIFO"
+        assert answer == [False], answer
+    finally:
+        if worker.is_alive():
+            # Release the blocked reader: a writer that opens and closes gives it EOF.
+            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+            worker.join(timeout=5)

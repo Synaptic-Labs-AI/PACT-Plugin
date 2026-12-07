@@ -2036,8 +2036,9 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                 "existing folder, "
                 + (
                     f"{sessions['past_ledger_tail']} from sessions found in no "
-                    "record while a prune ledger has lost lines (they may have "
-                    "been recorded at another folder), "
+                    "record while a prune ledger is longer than the part read or "
+                    "has lost lines (they may have been recorded at another "
+                    "folder), "
                     if sessions["past_ledger_tail"]
                     else ""
                 )
@@ -2138,8 +2139,10 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                 "may hold rows written at another folder ("
                 f"{(state.get('sessions') or {}).get('past_ledger_tail', 0)} of "
                 "its memories came from sessions found in no session record "
-                "while a prune ledger has lost lines), and a rekey moves the "
-                "whole bucket, those rows with it"
+                "while a prune ledger is longer than the part read or has lost "
+                "lines; this gate applies to every project on this machine and "
+                "stays once a prune ledger has lost lines), and a rekey moves "
+                "the whole bucket, those rows with it"
             )
         elif (
             candidate is not None
@@ -2188,6 +2191,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             # it, or some of its file rows lie in a submodule. Nothing shows
             # every row is this repository's, so it moves only with the flag.
             canonical_foreign = True
+            maybe_foreign = True
             foreign_source = (
                 "may be an earlier id of this repository, but nothing shows "
                 "all its rows are this repository's (only sessions recorded "

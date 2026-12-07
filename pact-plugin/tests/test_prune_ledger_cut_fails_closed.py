@@ -14,6 +14,7 @@ defaulted rekey and no whole-bucket command, and a rekey without
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
@@ -267,7 +268,44 @@ def test_the_census_sentence_counts_the_sessions_found_nowhere(tmp_path, monkeyp
     code, refused = _rekey(capfd, tmp_path)
     assert code == 1 and refused["error"] == "REKEY_REFUSED", refused
     assert (
-        "1 from sessions found in no record while a prune ledger has lost lines"
+        "1 from sessions found in no record while a prune ledger is longer than "
+        "the part read or has lost lines"
         in refused["message"]
     ), refused
     assert "and 0 from no recorded session" in refused["message"], refused
+
+
+def test_a_gated_bucket_with_no_unattributed_row_states_its_count_once(tmp_path, monkeypatch, capfd, caplog):
+    """An unproven bucket whose only memory came from a session found nowhere
+    while a ledger is cut: the read's notice states that count, so a dry run
+    with --from-another-repository prints no rekey note repeating it. RED WHEN
+    the notice records no disclosure key for a gated bucket with no
+    unattributed row, and the note is printed again."""
+    assert_outside_repository(tmp_path)
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    _fresh_scope_state()
+    repo = make_repo(tmp_path / "proj", remote=REMOTE)
+    monkeypatch.chdir(repo)
+    _seed(tmp_path / "store.db", "proj", session_id="lost-session", memory_id="lost0001", path="src/lost.py")
+    other = tmp_path / "other"
+    other.mkdir()
+    context = seed_session_evidence(
+        _config_root(tmp_path), other, "unrelated-session",
+        started_at=datetime.now(timezone.utc).isoformat(),
+    )
+    _pad_past_the_tail(_reap(context))
+    _scopes, memory = _memory(tmp_path)
+    state = memory._legacy_scope_state
+    assert state["unproven"] and memory._legacy_verdict.moves_gated, state  # control
+    assert (state["sessions"]["past_ledger_tail"], state["sessions"]["unattributed"]) == (1, 0), state  # control
+    _fresh_scope_state()
+    caplog.clear()
+    with caplog.at_level(logging.WARNING), pytest.raises(SystemExit) as exit_info:
+        main([
+            "project-id", "rekey", "--from=proj", f"--to={OWN}", "--from-another-repository",
+            "--db-path", str(tmp_path / "store.db"),
+        ])
+    captured = capfd.readouterr()
+    assert exit_info.value.code == 0, captured
+    assert "found in no session record" in caplog.text, caplog.text  # control: the read disclosed it
+    assert "note: " not in captured.err, captured.err

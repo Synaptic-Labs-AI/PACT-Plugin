@@ -499,6 +499,9 @@ def test_a_bucket_mostly_in_a_submodule_gets_no_rekey_command(tmp_path, monkeypa
         refused = json.loads(raw[raw.rfind("\n{") + 1:])
         assert exit_info.value.code == 1 and refused["error"] == "REKEY_REFUSED", refused
         assert "submodule" in refused["message"] and "--from-another-repository" in refused["message"], refused
+        # Nothing shows its rows are another repository's either: the
+        # refusal says a move MAY merge them. RED WHEN it says "would".
+        assert "may merge another repository's rows" in refused["message"], refused
     _fresh(monkeypatch, sup)
     with pytest.raises(SystemExit) as exit_info:
         main(argv + ["--from-another-repository", "--apply"])

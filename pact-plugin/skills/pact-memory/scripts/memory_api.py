@@ -1336,7 +1336,7 @@ def _warn_legacy_unproven(
     if key in _UNPROVEN_WARNED:
         return
     _UNPROVEN_WARNED.add(key)
-    if unattributed and not shared:
+    if (unattributed or gated) and not shared:
         # This warning states the count, so a rekey run's note does not again.
         _UNPROVEN_WARNED.add((store, candidate, "unproven_unattributed"))
     whose = "this repository's" if repository else "this folder's"
@@ -1398,11 +1398,14 @@ def _gated_move_clause(
     which nothing proves either way, so no whole-bucket command is offered."""
     return (
         f" {gated} of its memories came from sessions found in no session "
-        "record while a prune ledger has lost lines"
+        "record while a prune ledger is longer than the part read or has "
+        "lost lines"
         + (f", and {unattributed} from no recorded session" if unattributed else "")
         + ", so they may have been written at another folder: no whole-bucket "
         "move is offered, and a move of it takes --from-another-repository, "
-        f"only with the user's approval that every row is {whose}."
+        f"only with the user's approval that every row is {whose}. This gate "
+        "applies to every project on this machine and stays once a prune "
+        "ledger has lost lines."
         + (
             _preview_clause(
                 f"To move only {PLACED_MEMORIES}, preview it with:",
@@ -3226,10 +3229,17 @@ def _held_listing_current(common_dir: str, records: Any) -> bool:
             names = []
         recorded = set()
         for name in names:
-            with open(admin / name / "gitdir", encoding="utf-8", errors="surrogateescape") as handle:
-                recorded.add(os.path.dirname(project_identity.worktree_admin_gitdir(handle.read(65536))))
+            # THE SAFE READER: a FIFO or other non-regular record is never
+            # opened, so it cannot stall the read; it is "not current".
+            text = project_identity.read_git_file(admin / name / "gitdir")
+            if text is None:
+                return False
+            back = Path(project_identity.worktree_admin_gitdir(text))
+            # A RELATIVE RECORD (worktree.useRelativePaths) is relative to its
+            # admin folder, as `verified_worktree_roots` resolves it.
+            recorded.add(project_identity.loopfree_resolve(admin / name / back).parent)
         listed = {
-            record[0][len("worktree "):]
+            project_identity.loopfree_resolve(Path(record[0][len("worktree "):]))
             for record in records[1:]
             if record and record[0].startswith("worktree ")
         }
