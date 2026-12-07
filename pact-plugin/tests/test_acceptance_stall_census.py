@@ -345,7 +345,7 @@ CENSUS += [
     ("CA-32/git-c", "CA", "Every other `git` command is counted", "counted", "Bash",
      {"command": "git -c k=v log"}),
     ("CA-32/git-porcelain", "CA", "Every other `git` command is counted", "counted", "Bash",
-     {"command": "git worktree list --porcelain"}),
+     {"command": "git worktree add x"}),
     ("CA-32/gh-free", "CA", "The `gh` reads are", "uncounted", "Bash",
      {"command": "gh api repos/o/r/pulls/1/comments"}),
     ("CA-32/gh-method", "CA", "The `gh` reads are", "uncounted", "Bash", {"command": "gh api -X GET repos/o/r"}),
@@ -358,7 +358,7 @@ CENSUS += [
      {"command": "gh api graphql -f query='mutation { a }'"}),
     ("CA-32/gh-query-file", "CA", "The `gh` reads are", "counted", "Bash",
      {"command": "gh api graphql -F query=@q.graphql"}),
-    ("CA-32/gh-other", "CA", "The `gh` reads are", "counted", "Bash", {"command": "gh search prs x"}),
+    ("CA-32/gh-other", "CA", "The `gh` reads are", "counted", "Bash", {"command": "gh issue create"}),
     ("CA-32/gh-browse", "CA", "The `gh` reads are", "counted", "Bash", {"command": "gh browse"}),
     ("CA-32/wrapper", "CA", "A `REPL` or `Poll` wrapper call is not counted", "wrapper", "REPL", {}),
     ("CA-32/first-two", "CA", "The first two counted calls run.", "counted", "Edit", _EDIT),
@@ -775,7 +775,7 @@ FIXED_DOCS = {
 FIXED_PINS = {
     ("OR", "A `LOCK UNAVAILABLE` line means"): "f5b67bc5901a5758",
     ("SK", "A `LOCK UNAVAILABLE` line means"): "f5b67bc5901a5758",
-    ("CL", "a `git` read is counted only when the call itself asks for a program"): "542e40018e4cfa6c",
+    ("CL", "a `git` read is counted only when the call itself asks for a program"): "ecaa7dde8e943c43",
     ("CL", "The count persists across turns until the user types a new prompt"): "305e0514451968d0",
     ("CL", "The read of the gates the stall record keeps"): "0d0230a8a7673af8",
     ("CL", "registers the launcher beside the gate"): "98a4e7d1febbe8b5",
@@ -904,7 +904,12 @@ SHELL_COMMANDS = {
         "git diff --cached --stat": "read",
         "git -c": "counted",
         "git fetch": "counted",
-        "git worktree list --porcelain": "counted",
+        "git worktree add": "counted",
+        "git grep -O": "counted",
+        "git help": "counted",
+        "git ls-remote --upload-pack": "counted",
+        "git fsck --lost-found": "counted",
+        "gh status": "read",
         "gh api": "counted",  # as written it names no path; a GET with a path is read
         "gh api graphql": "counted",  # as written it carries no query
     },
@@ -917,6 +922,9 @@ SHELL_COMMANDS = {
         "gh browse": "counted",
         "gh api": "counted",  # as written it names no path; a GET with a path is read
         "gh api graphql": "counted",  # as written it carries no query
+        "git ls-remote --upload-pack": "counted",
+        "git fsck --lost-found": "counted",
+        "gh status": "read",
         "claude --agent PACT:pact-orchestrator": "counted",
         'python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" project-file': "read",
         "claude --resume": "counted",
@@ -948,8 +956,9 @@ SHELL_COMMANDS = {
 }
 NOT_SHELL = {
     "CA": frozenset({
-        "-X GET", "--method GET",  # options of the free gh api GET, not commands
         "config get", "config list", "remote get-url", "tag -n",  # free git subcommands
+        "repo list", "workflow view", "workflow list", "label list", "search issues", "search prs", "search repos", "search code", "search commits", "gist view", "gist list", "cache list", "variable get", "variable list", "secret list", "ruleset view", "ruleset list", "org list", "stash show",  # free git and gh subcommands
+        "project view", "project list", "codespace view", "codespace list", "extension list", "notes list", "notes show", "notes get-ref", "reflog show", "reflog list", "reflog exists", "var -l", "remote --verbose",  # free git and gh subcommands
         "ToolSearch \"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\"",
         "TaskUpdate(taskId, status=\"completed\")",
         "SendMessage(to=\"<teammate>\", \"[team-lead→<teammate>] Task #<id> accept…",
@@ -1027,6 +1036,8 @@ NOT_SHELL = {
     "OR": frozenset({
         "-X GET", "--method GET",  # options of the free gh api GET, not commands
         "config --get user.name", "config get user.name", "config list", "remote get-url origin", "tag -n",  # free git subcommands
+        "repo list", "label list", "search issues", "search prs", "search repos", "search code", "search commits", "cache list", "variable get", "variable list", "secret list", "org list", "stash show",  # free git and gh subcommands
+        "extension list", "notes list", "notes show", "reflog list", "reflog show", "symbolic-ref HEAD", "var -l",  # free git and gh subcommands
         "WITHOUT duplicate protection",
         "by path only",
         "Project memory file:",
@@ -1261,30 +1272,30 @@ PINS = {
     "OR-149/stop-text": "547f3ac8e8bf46ed",
     "OR-149/never-decides": "7784f61b2c87e94c",
     "CA-32/batch": "c6d2915ee0c9ba95",
-    "CA-32/git-program": "8452a39510708295",
-    "CA-32/git-config": "8452a39510708295",
-    "CA-32/gh-browse": "6ddcafa0187bbc7d",
-    "CA-32/git-output": "8452a39510708295",
-    "CA-32/git-free": "ca1ab8a18287938f",
-    "CA-32/git-list": "ca1ab8a18287938f",
-    "CA-32/git-other": "af2700fbf8f907b9",
-    "CA-32/git-c": "af2700fbf8f907b9",
-    "CA-32/git-porcelain": "af2700fbf8f907b9",
-    "CA-32/gh-free": "6ddcafa0187bbc7d",
-    "CA-32/gh-method": "6ddcafa0187bbc7d",
-    "CA-32/gh-method-long": "6ddcafa0187bbc7d",
-    "CA-32/gh-post": "6ddcafa0187bbc7d",
-    "CA-32/gh-field": "6ddcafa0187bbc7d",
-    "CA-32/gh-graphql": "6ddcafa0187bbc7d",
-    "CA-32/gh-mutation": "6ddcafa0187bbc7d",
-    "CA-32/gh-query-file": "6ddcafa0187bbc7d",
-    "CA-32/gh-other": "6ddcafa0187bbc7d",
-    "OR-149/git-free": "b8e0d0b6ae9759b4",
-    "OR-149/git-other": "b8e0d0b6ae9759b4",
-    "OR-149/gh-free": "b8e0d0b6ae9759b4",
-    "OR-149/gh-other": "b8e0d0b6ae9759b4",
-    "OR-149/git-program": "bc5c2336593bbc0a",
-    "OR-149/git-config": "bc5c2336593bbc0a",
+    "CA-32/git-program": "8991424b9b884605",
+    "CA-32/git-config": "8991424b9b884605",
+    "CA-32/gh-browse": "b2d5e742df713dff",
+    "CA-32/git-output": "8991424b9b884605",
+    "CA-32/git-free": "81cbf4191bc99580",
+    "CA-32/git-list": "81cbf4191bc99580",
+    "CA-32/git-other": "1dff6d38324237c4",
+    "CA-32/git-c": "1dff6d38324237c4",
+    "CA-32/git-porcelain": "1dff6d38324237c4",
+    "CA-32/gh-free": "b2d5e742df713dff",
+    "CA-32/gh-method": "b2d5e742df713dff",
+    "CA-32/gh-method-long": "b2d5e742df713dff",
+    "CA-32/gh-post": "b2d5e742df713dff",
+    "CA-32/gh-field": "b2d5e742df713dff",
+    "CA-32/gh-graphql": "b2d5e742df713dff",
+    "CA-32/gh-mutation": "b2d5e742df713dff",
+    "CA-32/gh-query-file": "b2d5e742df713dff",
+    "CA-32/gh-other": "b2d5e742df713dff",
+    "OR-149/git-free": "f62f4a983d4bdac1",
+    "OR-149/git-other": "f62f4a983d4bdac1",
+    "OR-149/gh-free": "f62f4a983d4bdac1",
+    "OR-149/gh-other": "f62f4a983d4bdac1",
+    "OR-149/git-program": "6a09beec982e2f48",
+    "OR-149/git-config": "6a09beec982e2f48",
     "OR-149/turn": "bcc5f5982eda921c",
     "OR-149/early-read": "3221dc3a00318a30",
     "CA-32/early-read": "3221dc3a00318a30",
@@ -2179,10 +2190,15 @@ def test_free_git_and_gh_forms_in_the_protocol_match_the_gate():
     verbs, prefixes = git[0].split("also after")
     assert set(_spans(verbs)) - {"git"} == set(gate._GIT_READS)
     assert set(_spans(prefixes)) == {"-C <dir>", "--no-pager"}
-    assert _spans(git[1]) == ["worktree list", "stash list"]
+    worktree = {option.rstrip("=") for option in gate._GIT_OPTIONS["worktree list"][0] if not option.startswith("--no-")}
+    worktree |= {f"-{letter}" for letter in gate._GIT_SHORTS["worktree list"]}
+    assert _spans(git[1]) == ["worktree list", *sorted(worktree, key=git[1].index), "stash list", "stash show"]
     modes, options = git[2].split("(", 1)
     assert _spans(modes) == ["config", *sorted(gate._GIT_CONFIG_MODES, key=modes.index), "config get", "config list"]
     assert set(_spans(options)) == gate._GIT_CONFIG_FLAGS | gate._GIT_CONFIG_VALUES
+    for sub in ("config get", "config list"):
+        named = {option.rstrip("=") for option in gate._GIT_OPTIONS[sub][0] if not option.startswith("--no-")}
+        assert named <= gate._GIT_CONFIG_FLAGS | gate._GIT_CONFIG_VALUES, sub
     flags, filters, rest = git[3].split("(")
     assert _spans(flags) == ["branch", "tag"]
     named = _spans(filters.split(")")[0])
@@ -2190,13 +2206,26 @@ def test_free_git_and_gh_forms_in_the_protocol_match_the_gate():
     assert set(named[1:named.index("tag -l")]) == gate._GIT_LIST_FLAGS["branch"]
     assert {span.split()[1] for span in named[named.index("tag -l"):]} == gate._GIT_LIST_FLAGS["tag"]
     assert set(_spans(rest.split(")")[0])) == gate._GIT_FILTERS
-    assert _spans(git[4]) == ["remote -v"]
-    assert _spans(git[5].split(".")[0]) == ["remote get-url", "--push", "--all"]
+    assert _spans(git[4]) == ["remote -v", "remote --verbose"]
+    assert _spans(git[5]) == ["remote get-url", "--push", "--all"]
+    ruled = [span for part in git[6:] for span in _spans(part.split(". Every other")[0])]
+    assert ruled == [
+        "ls-remote", "notes", "--ref", "--no-ref", "notes list", "notes show", "notes get-ref",
+        "reflog", "reflog show", "reflog list", "reflog exists", "symbolic-ref", "-q", "--quiet",
+        "--short", "--recurse", "--delete", "fsck", "var -l", "var",
+    ]
+    for form in ("ls-remote", "notes --ref x list", "notes --no-ref show", "notes get-ref", "reflog exists HEAD",
+                 "reflog HEAD", "symbolic-ref -q --quiet --short --recurse --no-delete HEAD", "fsck", "var -l",
+                 "var GIT_EDITOR", "remote --verbose"):
+        assert gate.read_only_command(f"git {form}"), form
 
     gh = _git_forms("CA", "The `gh` reads are")
     pairs = {tuple(span.split()) for span in _spans(gh.split("`gh api`")[0]) if span != "gh"}
     assert pairs == {(group, verb) for group, verbs in gate._GH_READS.items() for verb in verbs}
     assert _gh_api_clause(gh) == _GH_API_OPTIONS
+    assert "`gh status` is a read too" in gh and gate.read_only_command("gh status")
+    aliases = _spans(gh.split("gh's own aliases")[1].split(";")[0])
+    assert aliases == ["ls", "list", *gate._GH_GROUP_ALIASES]
 
 
 def test_free_git_and_gh_forms_in_the_orchestrator_match_the_gate():
@@ -2209,12 +2238,13 @@ def test_free_git_and_gh_forms_in_the_orchestrator_match_the_gate():
     git_part, gh_part = sentence.split("the free `gh` forms are")
     git = _spans(git_part)
     assert {span.split()[0] for span in git if not span.startswith("-")} - {"git"} == (
-        set(gate._GIT_READS) | set(gate._GIT_LIST_FLAGS) | {"worktree", "stash", "config", "remote"}
+        set(gate._GIT_READS) | set(gate._GIT_LIST_FLAGS)
+        | {"worktree", "stash", "config", "remote", "ls-remote", "notes", "reflog", "symbolic-ref", "fsck", "var"}
     )
     config = [span for span in git if span.startswith("config") or span in gate._GIT_CONFIG_MODES]
     assert {span.split()[1] if " " in span else span for span in config} <= gate._GIT_CONFIG_MODES | {"get", "list"}
     for span in git:
-        if " " in span or span in gate._GIT_READS or span in gate._GIT_LIST_FLAGS:
+        if not span.startswith("-") and span != "git":
             assert gate.read_only_command(f"git {span}"), span
 
     listed = gh_part.split("`gh api`")[0]
@@ -2225,6 +2255,7 @@ def test_free_git_and_gh_forms_in_the_orchestrator_match_the_gate():
     pairs |= {(group, verb) for group in groups for verb in verbs}
     assert pairs == {(group, verb) for group, names in gate._GH_READS.items() for verb in names}
     assert _gh_api_clause(gh_part) == _GH_API_OPTIONS
+    assert "and `gh status`, are free too" in gh_part and gate.read_only_command("gh status")
 
 
 @pytest.mark.parametrize("option", sorted(_GH_API_OPTIONS))
@@ -2240,3 +2271,298 @@ def test_a_gh_api_option_the_lead_files_do_not_name_stays_a_read(option):
     from acceptance_stall_gate import read_only_command
 
     assert read_only_command(f"gh api repos/o/r {option}") is True
+
+
+# Each command whose options the gate reads from _GIT_OPTIONS, with a form
+# that puts one of its options, or one of its subcommands, where that word
+# alone decides the verdict.
+_GIT_OPTION_FORMS = {
+    "ls-remote": "git ls-remote {} .", "notes": "git notes {} list",
+    "symbolic-ref": "git symbolic-ref {} HEAD", "worktree list": "git worktree list {}",
+    "stash show": "git stash show {}", "config get": "git config get {} user.name",
+    "config list": "git config list {}", "branch": "git branch --list {}",
+    "tag": "git tag -l {}", "remote": "git remote {}",
+    "remote get-url": "git remote get-url {} origin", "range-diff": "git range-diff {} a...b",
+}
+_GIT_SUBCOMMAND_FORMS = {
+    "notes": "git notes {}", "reflog": "git reflog {}", "config": "git config {} user.name",
+    "remote": "git remote {} origin",
+}
+
+
+def _git_option_cases(command: str, reads: frozenset, counted: frozenset):
+    """(command line, verdict) for each option of command: whole, with its
+    value attached and as the next word, and each abbreviation git takes,
+    which is counted when it could name a counted option."""
+    form = _GIT_OPTION_FORMS.get(command, f"git {command} {{}}")
+    longs = sorted(option for option in reads | counted if option.startswith("--"))
+    for option in longs:
+        name = option.rstrip("=")
+        yield form.format(name + "=v" if option.endswith("=") else name), option in reads
+        if option.endswith("="):
+            yield form.format(name + " v"), option in reads
+        for end in range(3, len(name)):
+            prefix = name[:end]
+            found = [other for other in longs if other.startswith(prefix)]
+            if any(other.rstrip("=") == prefix for other in found):
+                continue
+            value = "=v" if all(other.endswith("=") for other in found) else ""
+            yield form.format(prefix + value), not any(other in counted for other in found)
+    for word in sorted(word for word in reads | counted if not word.startswith("-")):
+        line = "git config list" if (command, word) == ("config", "list") else _GIT_SUBCOMMAND_FORMS[command].format(word)
+        yield line, word in reads
+
+
+def _gate_options():
+    import acceptance_stall_gate as gate
+
+    return gate._GIT_OPTIONS
+
+
+@pytest.mark.parametrize("command", sorted(_gate_options()))
+def test_every_option_the_git_completion_helper_prints_is_classified(command, tmp_path):
+    """Every long option and subcommand that `git <command>
+    --git-completion-helper-all` prints is a read or counted in the gate's
+    table, and the gate gives each one, and each abbreviation git takes,
+    that verdict."""
+    import shutil
+
+    import acceptance_stall_gate as gate
+
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("git is absent")
+    subprocess.run([git, "init", "-q", str(tmp_path)], check=True)
+    printed = subprocess.run(
+        [git, "-C", str(tmp_path), *command.split(), "--git-completion-helper-all"],
+        capture_output=True, text=True,
+    )
+    if printed.returncode != 0 or not printed.stdout.split():
+        pytest.skip(f"git {command} has no completion helper")
+    reads, counted = gate._GIT_OPTIONS[command]
+    assert not reads & counted
+    assert set(printed.stdout.split()) - {"--"} - reads - counted == set()
+    wrong = [line for line, verdict in _git_option_cases(command, reads, counted)
+             if gate.read_only_command(line) is not verdict]
+    assert wrong == []
+
+
+# The flags that `gh <group> <subcommand> --help` prints (gh 2.100.0) for
+# each gh read, as (reads, counted): a short name before the comma, "=" for
+# a flag that takes a value.
+_GH_FLAGS = {
+    "status": (
+        "-e,--exclude= -o,--org=",
+        "",
+    ),
+    "pr view": (
+        "-c,--comments -q,--jq= --json= -t,--template=",
+        "-w,--web",
+    ),
+    "pr list": (
+        "--app= -a,--assignee= -A,--author= -B,--base= -d,--draft -H,--head= "
+        "-q,--jq= --json= -l,--label= -L,--limit= -S,--search= -s,--state= "
+        "-t,--template=",
+        "-w,--web",
+    ),
+    "pr checks": (
+        "--fail-fast -i,--interval= -q,--jq= --json= --required -t,--template=",
+        "--watch -w,--web",
+    ),
+    "pr diff": (
+        "--allow-escape-sequences --color= -e,--exclude= --name-only --patch",
+        "-w,--web",
+    ),
+    "pr status": (
+        "-c,--conflict-status -q,--jq= --json= -t,--template=",
+        "",
+    ),
+    "issue view": (
+        "-c,--comments -q,--jq= --json= -t,--template=",
+        "-w,--web",
+    ),
+    "issue list": (
+        "--app= -a,--assignee= -A,--author= -q,--jq= --json= -l,--label= "
+        "-L,--limit= --mention= -m,--milestone= -S,--search= -s,--state= "
+        "-t,--template= --type=",
+        "-w,--web",
+    ),
+    "issue status": (
+        "-q,--jq= --json= -t,--template=",
+        "",
+    ),
+    "run view": (
+        "-a,--attempt= --exit-status -j,--job= -q,--jq= --json= --log "
+        "--log-failed -t,--template= -v,--verbose",
+        "-w,--web",
+    ),
+    "run list": (
+        "-a,--all -b,--branch= -c,--commit= --created= -e,--event= -q,--jq= "
+        "--json= -L,--limit= -s,--status= -t,--template= -u,--user= "
+        "-w,--workflow=",
+        "",
+    ),
+    "release view": (
+        "-q,--jq= --json= -t,--template=",
+        "-w,--web",
+    ),
+    "release list": (
+        "--exclude-drafts --exclude-pre-releases -q,--jq= --json= -L,--limit= "
+        "-O,--order= -t,--template=",
+        "",
+    ),
+    "repo view": (
+        "-b,--branch= -q,--jq= --json= -t,--template=",
+        "-w,--web",
+    ),
+    "repo list": (
+        "--archived --fork -q,--jq= --json= -l,--language= -L,--limit= "
+        "--no-archived --source -t,--template= --topic= --visibility=",
+        "",
+    ),
+    "auth status": (
+        "-a,--active -h,--hostname= --jq= --json= -t,--show-token --template=",
+        "",
+    ),
+    "workflow view": (
+        "-r,--ref= -y,--yaml",
+        "-w,--web",
+    ),
+    "workflow list": (
+        "-a,--all -q,--jq= --json= -L,--limit= -t,--template=",
+        "",
+    ),
+    "label list": (
+        "-q,--jq= --json= -L,--limit= --order= -S,--search= --sort= "
+        "-t,--template=",
+        "-w,--web",
+    ),
+    "search issues": (
+        "--app= --archived --assignee= --author= --closed= --commenter= "
+        "--comments= --created= --include-prs --interactions= --involves= "
+        "-q,--jq= --json= --label= --language= -L,--limit= --locked --match= "
+        "--mentions= --milestone= --no-assignee --no-label --no-milestone "
+        "--no-project --order= --owner= --project= --reactions= -R,--repo= "
+        "--search-type= --sort= --state= --team-mentions= -t,--template= "
+        "--updated= --visibility=",
+        "-w,--web",
+    ),
+    "search prs": (
+        "--app= --archived --assignee= --author= -B,--base= --checks= "
+        "--closed= --commenter= --comments= --created= --draft -H,--head= "
+        "--interactions= --involves= -q,--jq= --json= --label= --language= "
+        "-L,--limit= --locked --match= --mentions= --merged --merged-at= "
+        "--milestone= --no-assignee --no-label --no-milestone --no-project "
+        "--order= --owner= --project= --reactions= -R,--repo= --review= "
+        "--review-requested= --reviewed-by= --sort= --state= --team-mentions= "
+        "-t,--template= --updated= --visibility=",
+        "-w,--web",
+    ),
+    "search repos": (
+        "--archived --created= --followers= --forks= --good-first-issues= "
+        "--help-wanted-issues= --include-forks= -q,--jq= --json= --language= "
+        "--license= -L,--limit= --match= --number-topics= --order= --owner= "
+        "--size= --sort= --stars= -t,--template= --topic= --updated= "
+        "--visibility=",
+        "-w,--web",
+    ),
+    "search code": (
+        "--extension= --filename= -q,--jq= --json= --language= -L,--limit= "
+        "--match= --owner= -R,--repo= --size= -t,--template=",
+        "-w,--web",
+    ),
+    "search commits": (
+        "--author= --author-date= --author-email= --author-name= --committer= "
+        "--committer-date= --committer-email= --committer-name= --hash= "
+        "-q,--jq= --json= -L,--limit= --merge --order= --owner= --parent= "
+        "-R,--repo= --sort= -t,--template= --tree= --visibility=",
+        "-w,--web",
+    ),
+    "gist view": (
+        "--allow-escape-sequences -f,--filename= --files -r,--raw",
+        "-w,--web",
+    ),
+    "gist list": (
+        "--filter= --include-content -L,--limit= --public --secret",
+        "",
+    ),
+    "cache list": (
+        "-q,--jq= --json= -k,--key= -L,--limit= -O,--order= -r,--ref= "
+        "-S,--sort= -t,--template=",
+        "",
+    ),
+    "variable get": (
+        "-e,--env= -q,--jq= --json= -o,--org= -t,--template=",
+        "",
+    ),
+    "variable list": (
+        "-e,--env= -q,--jq= --json= -o,--org= -t,--template=",
+        "",
+    ),
+    "secret list": (
+        "-a,--app= -e,--env= -q,--jq= --json= -o,--org= -t,--template= "
+        "-u,--user",
+        "",
+    ),
+    "ruleset view": (
+        "-o,--org= -p,--parents",
+        "-w,--web",
+    ),
+    "ruleset list": (
+        "-L,--limit= -o,--org= -p,--parents",
+        "-w,--web",
+    ),
+    "org list": (
+        "-L,--limit=",
+        "",
+    ),
+    "project view": (
+        "--format= -q,--jq= --owner= -t,--template=",
+        "-w,--web",
+    ),
+    "project list": (
+        "--closed --format= -q,--jq= -L,--limit= --owner= -t,--template=",
+        "-w,--web",
+    ),
+    "codespace view": (
+        "-c,--codespace= -q,--jq= --json= -R,--repo= --repo-owner= "
+        "-t,--template=",
+        "",
+    ),
+    "codespace list": (
+        "-q,--jq= --json= -L,--limit= -o,--org= -R,--repo= -t,--template= "
+        "-u,--user=",
+        "-w,--web",
+    ),
+    "extension list": (
+        "",
+        "",
+    ),
+}
+
+
+def test_the_gh_flag_table_names_every_gh_read():
+    import acceptance_stall_gate as gate
+
+    assert set(_GH_FLAGS) == {"status"} | {
+        f"{group} {verb}" for group, verbs in gate._GH_READS.items() for verb in verbs
+    }
+
+
+@pytest.mark.parametrize("read", sorted(_GH_FLAGS))
+def test_each_flag_of_a_gh_read_has_the_verdict_its_table_gives(read):
+    """Each flag, long and short, with its value, keeps a gh read free, and
+    each counted flag is counted."""
+    from acceptance_stall_gate import read_only_command
+
+    reads, counted = _GH_FLAGS[read]
+    cases = [(flag, True) for flag in reads.split()] + [(flag, False) for flag in counted.split()]
+    wrong = []
+    for flag, verdict in cases:
+        names, value = flag.rstrip("="), " x" if flag.endswith("=") else ""
+        for name in names.split(","):
+            line = f"gh {read} {name}{value}"
+            if read_only_command(line) is not verdict:
+                wrong.append(line)
+    assert read_only_command(f"gh {read}") is True
+    assert wrong == []

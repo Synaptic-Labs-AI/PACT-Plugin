@@ -180,8 +180,211 @@ _FIND_WRITES = frozenset({
 _SED_PRINT = re.compile(r"(?:\d+|\$)(?:,(?:\d+|\$))?p")
 _GIT_READS = frozenset({
     "status", "log", "diff", "show", "rev-parse", "ls-files", "ls-tree",
-    "blame", "describe", "merge-base", "rev-list", "cat-file",
+    "blame", "describe", "merge-base", "rev-list", "cat-file", "grep",
+    "show-ref", "for-each-ref", "shortlog", "name-rev", "check-ignore",
+    "count-objects", "cherry", "range-diff", "version",
 })
+# Each long option and subcommand that `git <command>
+# --git-completion-helper-all` prints (git 2.56.1), as it prints them ("="
+# marks an option that takes a value): (reads, counted). The census test
+# checks every printed option against this split.
+_GIT_OPTIONS = {
+    command: (frozenset(reads.split()), frozenset(counted.split()))
+    for command, (reads, counted) in {
+        "ls-remote": (
+            "--quiet --tags --branches --heads --refs --get-url --sort= "
+            "--exit-code --symref --server-option= --no-quiet --no-upload-pack "
+            "--no-exec --no-tags --no-branches --no-heads --no-refs --no-get-url "
+            "--no-sort --no-exit-code --no-symref --no-server-option",
+            "--upload-pack= --exec=",
+        ),
+        "notes": (
+            "--ref= list show get-ref --no-ref",
+            "add copy append edit merge remove prune",
+        ),
+        "reflog": (
+            "show list exists",
+            "write delete drop expire",
+        ),
+        "symbolic-ref": (
+            "--quiet --short --recurse --no-quiet --no-delete --no-short "
+            "--no-recurse",
+            "--delete",
+        ),
+        "fsck": (
+            "--verbose --unreachable --dangling --tags --root --cache --reflogs "
+            "--full --connectivity-only --strict --progress --name-objects "
+            "--references --no-verbose --no-unreachable --no-dangling --no-tags "
+            "--no-root --no-cache --no-reflogs --no-full --no-connectivity-only "
+            "--no-strict --no-lost-found --no-progress --no-name-objects "
+            "--no-references",
+            "--lost-found",
+        ),
+        "grep": (
+            "--cached --no-index --untracked --exclude-standard "
+            "--recurse-submodules --invert-match --ignore-case --word-regexp "
+            "--text --recursive --max-depth= --extended-regexp --basic-regexp "
+            "--fixed-strings --perl-regexp --line-number --column --full-name "
+            "--files-with-matches --name-only --files-without-match --null "
+            "--only-matching --count --color --break --heading --context= "
+            "--before-context= --after-context= --threads= --show-function "
+            "--function-context --and --or --not --quiet --all-match --ext-grep "
+            "--max-count= --index --no-cached --no-untracked --no-exclude-standard "
+            "--no-recurse-submodules --no-invert-match --no-ignore-case "
+            "--no-word-regexp --no-text --no-textconv --no-recursive "
+            "--no-extended-regexp --no-basic-regexp --no-fixed-strings "
+            "--no-perl-regexp --no-line-number --no-column --no-full-name "
+            "--no-files-with-matches --no-name-only --no-files-without-match "
+            "--no-null --no-only-matching --no-count --no-color --no-break "
+            "--no-heading --no-context --no-threads --no-show-function "
+            "--no-function-context --no-quiet --no-all-match "
+            "--no-open-files-in-pager --no-ext-grep --no-max-count",
+            "--textconv --open-files-in-pager",
+        ),
+        "show-ref": (
+            "--tags --branches --heads --exists --verify --head --dereference "
+            "--hash --abbrev --quiet --exclude-existing --no-tags --no-branches "
+            "--no-heads --no-exists --no-verify --no-head --no-dereference "
+            "--no-hash --no-abbrev --no-quiet",
+            "",
+        ),
+        "for-each-ref": (
+            "--shell --perl --python --tcl --omit-empty --count= --format= "
+            "--start-after= --color --exclude= --sort= --points-at= --merged "
+            "--no-merged --contains --no-contains --ignore-case --stdin "
+            "--include-root-refs --no-shell --no-perl --no-python --no-tcl "
+            "--no-omit-empty --no-count --no-format --no-start-after --no-color "
+            "--no-exclude --no-sort --no-points-at --no-ignore-case --no-stdin "
+            "--no-include-root-refs",
+            "",
+        ),
+        "shortlog": (
+            "--committer --numbered --summary --email --group= --no-committer "
+            "--no-numbered --no-summary --no-email --no-group",
+            "",
+        ),
+        "name-rev": (
+            "--name-only --tags --refs= --exclude= --all --stdin --annotate-stdin "
+            "--undefined --always --peel-tag --no-name-only --no-tags --no-refs "
+            "--no-exclude --no-all --no-stdin --no-annotate-stdin --no-undefined "
+            "--no-always --no-peel-tag",
+            "",
+        ),
+        "check-ignore": (
+            "--quiet --verbose --stdin --non-matching --no-index --index "
+            "--no-quiet --no-verbose --no-stdin --no-non-matching",
+            "",
+        ),
+        "count-objects": (
+            "--verbose --human-readable --no-verbose --no-human-readable",
+            "",
+        ),
+        "cherry": (
+            "--abbrev --verbose --no-abbrev --no-verbose",
+            "",
+        ),
+        "range-diff": (
+            "--creation-factor= --no-dual-color --notes --diff-merges= "
+            "--max-memory= --remerge-diff --left-only --right-only --patch "
+            "--no-patch --unified --function-context --raw --patch-with-raw "
+            "--patch-with-stat --numstat --shortstat --dirstat --cumulative "
+            "--dirstat-by-file --check --summary --name-only --name-status --stat "
+            "--stat-width= --stat-name-width= --stat-graph-width= --stat-count= "
+            "--compact-summary --binary --full-index --color --ws-error-highlight= "
+            "--abbrev --src-prefix= --dst-prefix= --line-prefix= --no-prefix "
+            "--default-prefix --inter-hunk-context= --output-indicator-new= "
+            "--output-indicator-old= --output-indicator-context= --break-rewrites "
+            "--find-renames --irreversible-delete --find-copies "
+            "--find-copies-harder --no-renames --rename-empty --follow --minimal "
+            "--ignore-all-space --ignore-space-change --ignore-space-at-eol "
+            "--ignore-cr-at-eol --ignore-blank-lines --ignore-matching-lines= "
+            "--indent-heuristic --patience --histogram --diff-algorithm= "
+            "--anchored= --word-diff --word-diff-regex= --color-words "
+            "--color-moved --color-moved-ws= --relative --text --exit-code --quiet "
+            "--ignore-submodules --submodule --ita-invisible-in-index "
+            "--ita-visible-in-index --pickaxe-all --pickaxe-regex --rotate-to= "
+            "--skip-to= --find-object= --diff-filter= --max-depth= --dual-color "
+            "--patch --no-creation-factor --no-notes --no-diff-merges "
+            "--no-max-memory --no-remerge-diff --no-left-only --no-right-only "
+            "--no-function-context --no-compact-summary --no-full-index --no-color "
+            "--no-abbrev --no-find-copies-harder --no-rename-empty --no-follow "
+            "--no-ignore-matching-lines --no-indent-heuristic --no-color-moved "
+            "--no-color-moved-ws --no-relative --no-text --no-exit-code --no-quiet "
+            "--no-ext-diff --no-textconv",
+            "--ext-diff --textconv --output=",
+        ),
+        "worktree list": (
+            "--porcelain --verbose --expire= --no-porcelain --no-verbose "
+            "--no-expire",
+            "",
+        ),
+        "stash show": (
+            "--include-untracked --only-untracked --no-include-untracked",
+            "",
+        ),
+        "config": (
+            "list get",
+            "set unset rename-section remove-section edit",
+        ),
+        "config get": (
+            "--global --system --local --worktree --file= --blob= --all --regexp "
+            "--value= --fixed-value --url= --null --name-only --show-origin "
+            "--show-scope --show-names --type= --bool --int --bool-or-int "
+            "--bool-or-str --path --expiry-date --includes --default= --no-global "
+            "--no-system --no-local --no-worktree --no-file --no-blob --no-all "
+            "--no-regexp --no-value --no-fixed-value --no-url --no-null "
+            "--no-name-only --no-show-origin --no-show-scope --no-show-names "
+            "--no-type --no-includes --no-default",
+            "",
+        ),
+        "config list": (
+            "--global --system --local --worktree --file= --blob= --null "
+            "--name-only --show-origin --show-scope --show-names --type= --bool "
+            "--int --bool-or-int --bool-or-str --path --expiry-date --includes "
+            "--no-global --no-system --no-local --no-worktree --no-file --no-blob "
+            "--no-null --no-name-only --no-show-origin --no-show-scope "
+            "--no-show-names --no-type --no-includes",
+            "",
+        ),
+        "branch": (
+            "--verbose --quiet --track --color --remotes --contains --no-contains "
+            "--with --without --abbrev --all --omit-empty --list --show-current "
+            "--create-reflog --dry-run --force --merged --no-merged --forked= "
+            "--column --sort= --points-at= --ignore-case --recurse-submodules "
+            "--format= --no-verbose --no-quiet --no-track --no-set-upstream "
+            "--no-set-upstream-to --no-unset-upstream --no-color --no-abbrev "
+            "--no-delete --no-move --no-omit-empty --no-copy --no-show-current "
+            "--no-create-reflog --no-edit-description --no-dry-run --no-force "
+            "--no-column --no-sort --no-ignore-case --no-recurse-submodules "
+            "--no-format",
+            "--set-upstream --set-upstream-to= --unset-upstream --delete --move "
+            "--copy --edit-description --delete-merged= --no-list --no-points-at",
+        ),
+        "tag": (
+            "--list --annotate --message= --file= --trailer= --edit --sign "
+            "--cleanup= --local-user= --force --create-reflog --column --contains "
+            "--no-contains --with --without --merged --no-merged --omit-empty "
+            "--sort= --points-at --format= --color --ignore-case --no-annotate "
+            "--no-file --no-trailer --no-edit --no-sign --no-cleanup "
+            "--no-local-user --no-force --no-create-reflog --no-column "
+            "--no-omit-empty --no-sort --no-format --no-color --no-ignore-case",
+            "--delete --verify --no-points-at",
+        ),
+        "remote": (
+            "--verbose get-url --no-verbose",
+            "add rename rm remove set-head set-branches set-url show prune update",
+        ),
+        "remote get-url": (
+            "--push --all --no-push --no-all",
+            "",
+        ),
+    }.items()
+}
+# The short options allowed on the commands that read only the options
+# _GIT_OPTIONS lists; a long option it does not list is counted there too.
+_GIT_SHORTS = {"symbolic-ref": "q", "notes": "", "worktree list": "vz", "remote": "v", "remote get-url": ""}
+# A sort key by signature: git checks the signature, which runs gpg.
+_SIGNATURE_SORT = re.compile(r"-?(?:v(?:ersion)?:)?signature(?::.*)?")
 _GIT_LIST_FLAGS = {
     "branch": frozenset({
         "-a", "-r", "-v", "-vv", "-l", "--list", "--all", "--remotes",
@@ -191,14 +394,15 @@ _GIT_LIST_FLAGS = {
 }
 # A filter makes git branch and tag list, so a word beside it is a pattern.
 _GIT_FILTERS = frozenset({
-    "--contains", "--no-contains", "--merged", "--no-merged", "--points-at",
+    "--contains", "--no-contains", "--with", "--without", "--merged",
+    "--no-merged", "--points-at", "--forked",
 })
 _GIT_CONFIG_MODES = frozenset({"--get", "--get-all", "--get-regexp", "--list", "-l"})
 _GIT_CONFIG_FLAGS = frozenset({
     "--global", "--system", "--local", "--worktree", "--show-origin",
     "--show-scope", "--name-only", "-z", "--null", "--includes",
     "--no-includes", "--all", "--regexp", "--fixed-value", "--bool", "--int",
-    "--bool-or-int", "--path", "--expiry-date",
+    "--bool-or-int", "--bool-or-str", "--path", "--expiry-date", "--show-names",
 })
 _GIT_CONFIG_VALUES = frozenset({
     "--file", "-f", "--blob", "--type", "--default", "--value", "--url",
@@ -220,9 +424,22 @@ _GH_READS = {
     "issue": frozenset({"view", "list", "status"}),
     "run": frozenset({"view", "list"}),
     "release": frozenset({"view", "list"}),
-    "repo": frozenset({"view"}),
+    "repo": frozenset({"view", "list"}),
     "auth": frozenset({"status"}),
+    "workflow": frozenset({"view", "list"}),
+    "label": frozenset({"list"}),
+    "search": frozenset({"issues", "prs", "repos", "code", "commits"}),
+    "gist": frozenset({"view", "list"}),
+    "cache": frozenset({"list"}),
+    "variable": frozenset({"get", "list"}),
+    "secret": frozenset({"list"}),
+    "ruleset": frozenset({"view", "list"}),
+    "org": frozenset({"list"}),
+    "project": frozenset({"view", "list"}),
+    "codespace": frozenset({"view", "list"}),
+    "extension": frozenset({"list"}),
 }
+_GH_GROUP_ALIASES = {"rs": "ruleset", "cs": "codespace", "ext": "extension", "extensions": "extension"}
 # The plugin's own helper commands that only read and that the lead's
 # instructions give as a shell command: (script under the plugin root,
 # arguments). python3 is otherwise no reader.
@@ -416,31 +633,152 @@ def _git_reads(args: list) -> bool:
     if not args or any(arg.split("=", 1)[0] == "--output" for arg in args):
         return False
     verb, rest = args[0], args[1:]
-    if verb in _GIT_READS:
-        return not any(_git_runs_a_program(verb, arg) for arg in rest)
-    if verb in ("worktree", "stash"):
-        return rest == ["list"]
+    if verb == "stash" and rest[:1] == ["show"]:
+        verb, rest = "stash show", rest[1:]
+    if verb in _GIT_READS or verb == "stash show" or (verb == "stash" and rest[:1] == ["list"]):
+        return not any(_git_runs_a_program(verb, arg) for arg in rest) and (
+            _git_grep_reads(rest)
+            if verb == "grep"
+            else verb not in _GIT_OPTIONS or _git_words(verb, rest) is not None
+        )
+    if verb == "worktree":
+        return rest[:1] == ["list"] and _git_words("worktree list", rest[1:]) == []
+    if verb == "reflog":
+        # Any first word but a writing subcommand is a read one or a ref.
+        return (not rest or rest[0] not in _GIT_OPTIONS["reflog"][1]) and not any(
+            _git_runs_a_program(verb, arg) for arg in rest
+        )
+    if verb == "notes":
+        words = _git_words(verb, rest, subcommand=True)
+        return words is not None and (not words or words[0] in _GIT_OPTIONS["notes"][0])
+    if verb == "ls-remote":
+        # Older git also took -u for --upload-pack.
+        return _git_words(verb, rest) is not None and not any(
+            not arg.startswith("--") and arg.startswith("-") and "u" in arg for arg in rest
+        )
+    if verb == "symbolic-ref":
+        words = _git_words(verb, rest)
+        return words is not None and len(words) == 1
+    if verb == "fsck":
+        return _git_words(verb, rest) is not None
+    if verb == "var":
+        return rest == ["-l"] or (len(rest) == 1 and not rest[0].startswith("-"))
     if verb == "config":
         return _git_config_reads(rest)
-    if verb == "remote" and rest[:1] == ["get-url"]:
-        names = [arg for arg in rest[1:] if arg not in ("--push", "--all")]
-        return len(names) == 1 and not names[0].startswith("-")
     if verb in ("branch", "tag"):
         return _git_list_reads(verb, rest)
-    return verb == "remote" and all(arg == "-v" for arg in rest)
+    if verb == "remote":
+        words = _git_words(verb, rest, subcommand=True)
+        if not words:
+            return words is not None
+        names = _git_words("remote get-url", words[1:]) if words[0] in _GIT_OPTIONS[verb][0] else None
+        return names is not None and len(names) == 1
+    return False
+
+
+def _git_option(command: str, arg: str) -> tuple[bool | None, str | None, bool]:
+    """Read a long option of git <command> as git parses it: its whole name,
+    or a prefix of the options _GIT_OPTIONS lists. Returns whether it reads
+    (None for an option not listed; False when the option, or any option the
+    prefix could name, is counted), the option's name when only one matches,
+    and whether every match takes a value."""
+    reads, counted = _GIT_OPTIONS[command]
+    name = arg.partition("=")[0]
+    options = [option for option in reads | counted if option.startswith("--")]
+    found = [option for option in options if option.rstrip("=") == name] or [
+        option for option in options if len(name) > 2 and option.startswith(name)
+    ]
+    if not found:
+        return None, None, False
+    return (
+        not any(option in counted for option in found),
+        found[0].rstrip("=") if len(found) == 1 else None,
+        all(option.endswith("=") for option in found),
+    )
+
+
+def _git_long(command: str, arg: str, stream) -> tuple[bool | None, str | None]:
+    """_git_option's verdict and name for one long option, taking its value
+    from stream when it takes one and has none attached. A %(signature)
+    format and a sort by signature are counted: git checks the signature."""
+    reads, name, takes_value = _git_option(command, arg)
+    value = arg.partition("=")[2] if "=" in arg else (next(stream, "") if takes_value else "")
+    if (name == "--format" and "%(signature" in value) or (
+        name == "--sort" and _SIGNATURE_SORT.fullmatch(value)
+    ):
+        return False, name
+    return reads, name
+
+
+def _git_words(command: str, args: list, subcommand: bool = False) -> list | None:
+    """The words of git <command> that are no option, or None when an option
+    is counted. On a command _GIT_SHORTS names, a long option _GIT_OPTIONS
+    does not list, and a short option outside the allowed letters, is counted
+    too. Each word after -- is a word. With subcommand, the first word and
+    every word after it are returned unread, and a word after -- is counted:
+    git then takes no subcommand."""
+    shorts = _GIT_SHORTS.get(command)
+    words: list = []
+    stream = iter(args)
+    for arg in stream:
+        if arg == "--":
+            rest = list(stream)
+            return None if subcommand and rest else words + rest
+        if arg.startswith("--"):
+            reads, _ = _git_long(command, arg, stream)
+            if reads is False or (reads is None and shorts is not None):
+                return None
+        elif arg.startswith("-") and len(arg) > 1:
+            if shorts is not None and not set(arg[1:]) <= set(shorts):
+                return None
+        elif subcommand:
+            return [arg, *stream]
+        else:
+            words.append(arg)
+    return words
+
+
+def _git_grep_reads(args: list) -> bool:
+    """False for git grep given -O, or a long option that is counted or that
+    could name a counted one (from --op, --open-files-in-pager, which runs a
+    pager on the matching files). A value option takes the rest of its
+    cluster or the next word, so a pattern such as -e -O is not read as an
+    option."""
+    stream = iter(args)
+    for arg in stream:
+        if arg == "--":
+            return True
+        if arg.startswith("--"):
+            if _git_long("grep", arg, stream)[0] is False:
+                return False
+        elif arg.startswith("-") and len(arg) > 1:
+            for index, letter in enumerate(arg[1:], 1):
+                if letter == "O":
+                    return False
+                if letter in "CBAfem":
+                    if index == len(arg) - 1:
+                        next(stream, None)
+                    break
+    return True
 
 
 def _git_config_reads(args: list) -> bool:
     """True for git config that prints values: a get or list mode, or the
     subcommands get and list, with read options only, or one key alone. A
     value, a write option, a second mode or a word with no "." (git config
-    edit) is counted."""
-    mode = args[0] if args[:1] in (["get"], ["list"]) else None
+    edit) is counted. The subcommands take the long options _GIT_OPTIONS
+    lists for them."""
+    sub = args[0] if args[:1] in (["get"], ["list"]) else None
+    mode = sub
     keys: list[str] = []
     stream = iter(args[1:] if mode else args)
     for arg in stream:
         name, attached, _ = arg.partition("=")
-        if name in _GIT_CONFIG_VALUES:
+        if sub and arg.startswith("--"):
+            reads, _, takes_value = _git_option("config " + sub, arg)
+            if not reads or (takes_value and not attached and next(stream, None) is None):
+                return False
+        elif name in _GIT_CONFIG_VALUES:
             if not attached and next(stream, None) is None:
                 return False
         elif arg in _GIT_CONFIG_MODES and mode is None:
@@ -458,26 +796,26 @@ def _git_config_reads(args: list) -> bool:
 
 
 def _git_list_reads(verb: str, args: list) -> bool:
-    """True for git branch or tag that lists: listing flags, a filter option
-    or --sort, and a pattern only beside -l/--list, a filter or tag -n. A
-    name with no such option creates a branch or tag. --sort written without
-    "=" takes the next word as its value, as git does; a filter needs no such
-    reading, since any filter makes the command list. --format is counted:
-    its %(signature) atom runs gpg."""
+    """True for git branch or tag that lists: no option that writes, cancels
+    listing or checks a signature, and a name only beside -l/--list, a filter
+    or tag -n, where it is a pattern. A name with no such option creates a
+    branch or tag. A value option written without "=" takes the next word,
+    as git does."""
     listing, named = False, False
     stream = iter(args)
     for arg in stream:
-        name = arg.split("=", 1)[0]
-        if name in _GIT_FILTERS or (verb == "tag" and re.fullmatch(r"-n\d*", arg)):
+        if arg.startswith("--") and len(arg) > 2:
+            reads, name = _git_long(verb, arg, stream)
+            if not reads:
+                return False
+            listing = listing or name in _GIT_FILTERS or name == "--list"
+        elif verb == "tag" and re.fullmatch(r"-n\d*", arg):
             listing = True
         elif arg in _GIT_LIST_FLAGS[verb]:
-            listing = listing or arg in ("-l", "--list")
-        elif arg == "--sort":
-            if next(stream, None) is None:
-                return False
-        elif name != "--sort":
-            if arg.startswith("-"):
-                return False
+            listing = listing or arg == "-l"
+        elif arg.startswith("-"):
+            return False
+        else:
             named = True
     return listing or not named
 
@@ -507,8 +845,11 @@ def _git_runs_a_program(verb: str, arg: str) -> bool:
     name = arg.split("=", 1)[0]
     if name in ("--ext-diff", "--textconv", "--show-signature") or name.startswith("--exec"):
         return True
-    # %G asks git to check a commit's signature, which runs gpg.
+    # %G asks git to check a commit's signature, which runs gpg, and so does
+    # for-each-ref's %(signature), whose format may be a separate word.
     if name in ("--format", "--pretty") and "%G" in arg:
+        return True
+    if verb == "for-each-ref" and "%(signature" in arg:
         return True
     # cat-file completes any prefix of --textconv, --text included; the other
     # read verbs complete no counted option.
@@ -518,22 +859,31 @@ def _git_runs_a_program(verb: str, arg: str) -> bool:
 
 
 def _gh_reads(args: list) -> bool:
-    # --web opens a browser, as -w does alone or among other short flags.
-    if any(arg.split("=", 1)[0] == "--web" or re.fullmatch(r"-[A-Za-z]*w[A-Za-z]*", arg) for arg in args):
+    # --web opens a browser, as -w does alone or among other short flags,
+    # except on gh run list, where -w is --workflow.
+    web = r"-[A-Za-z]*w[A-Za-z]*" if args[:2] not in (["run", "list"], ["run", "ls"]) else "--web"
+    if any(arg.split("=", 1)[0] == "--web" or re.fullmatch(web, arg) for arg in args):
         return False
     if args[:1] == ["api"]:
         return _gh_api_reads(args[1:])
-    return len(args) > 1 and args[1] in _GH_READS.get(args[0], ())
+    if args[:1] == ["status"]:
+        return True
+    # gh's own aliases: a short group name, and ls for list.
+    return len(args) > 1 and ("list" if args[1] == "ls" else args[1]) in _GH_READS.get(
+        _GH_GROUP_ALIASES.get(args[0], args[0]), ()
+    )
 
 
 def _gh_api_reads(args: list) -> bool:
-    """True for a gh api request that changes nothing: a GET, with or
-    without query fields, or a graphql query. A field without -X GET makes
-    gh send a POST, and --input sends a body. gh completes no option prefix,
-    so each option is matched by its whole name."""
+    """True for a gh api request that changes nothing: a GET or HEAD, in any
+    case (gh sends the method upper-cased), with or without query fields or a
+    body, or a graphql query, whatever the method. A field or --input without
+    a read method makes gh send a POST. gh completes no option prefix, so each
+    option is matched by its whole name."""
     endpoints: list[str] = []
     method = None
     fields: list[str] = []
+    body = False
     stream = iter(args)
     for arg in stream:
         if arg.startswith("--"):
@@ -549,26 +899,28 @@ def _gh_api_reads(args: list) -> bool:
         else:
             endpoints.append(arg)
             continue
-        if value is None or name == "--input":
+        if value is None:
             return False
+        body = body or name == "--input"
         if name in ("-X", "--method"):
-            method = value
+            method = value.upper()
         elif name in ("-f", "-F", "--field", "--raw-field"):
             fields.append(value)
     if len(endpoints) != 1:
         return False
     if endpoints[0] == "graphql":
         queries = [field[len("query="):] for field in fields if field.startswith("query=")]
-        return method is None and len(queries) == 1 and _graphql_reads(queries[0])
-    return method == "GET" or (method is None and not fields)
+        return not body and len(queries) == 1 and _graphql_reads(queries[0])
+    return method in ("GET", "HEAD") or (method is None and not fields and not body)
 
 
 def _graphql_reads(document: str) -> bool:
-    """True for a GraphQL document that is a query: it opens with "{" or
-    "query" and names no mutation or subscription anywhere. A value gh reads
-    from a file ("@path") cannot be told, so it is counted."""
+    """True for a GraphQL document that is a query: after any comment lines it
+    opens with "{" or "query", and it names no mutation or subscription
+    anywhere, comments included. A value gh reads from a file ("@path") cannot
+    be told, so it is counted."""
     return (
-        re.match(r"\s*(?:\{|query\b)", document) is not None
+        re.match(r"(?:\s|#[^\n]*\n)*(?:\{|query\b)", document) is not None
         and re.search(r"\b(?:mutation|subscription)\b", document) is None
     )
 
