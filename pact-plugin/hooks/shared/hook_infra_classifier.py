@@ -85,6 +85,10 @@ SEAM_DEPENDENT_HOOKS: frozenset[str] = frozenset({
     # and locked filler-state writes all cross integration seams. Its terminal
     # output and notification drain also require a real-session probe.
     "acceptance_stall_gate",
+    # acceptance_stall_launcher: the process hooks.json runs; it replaces the
+    # shared package with a bare module before importing the gate, so an edit
+    # to it alone can break every seam the gate crosses.
+    "acceptance_stall_launcher",
     # wait_filler_gate: the background-launch advisory reads team config and the
     # session registry to tell a teammate from an Agent-tool subagent. That path
     # never denies and fails open, so it is L2-only.
@@ -152,7 +156,7 @@ L3_LIVE_PROBE_HOOKS: frozenset[str] = frozenset({
     "missed_wake_scan", "teammate_idle", "agent_handoff_emitter",
     "task_lifecycle_gate", "stop_background_gate", "validate_handoff",
     "session_init", "postcompact_archive", "bootstrap_gate",
-    "acceptance_stall_gate",
+    "acceptance_stall_gate", "acceptance_stall_launcher",
 })
 
 # Seam-dependent hooks ASSESSED in the CODE-phase fails-silent check and HELD at
@@ -478,6 +482,16 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
         "wait_target",  # the tier-3 arm-command builder (lazy import)
     }),
     "acceptance_stall_gate": frozenset({
+        "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
+        "subagent_meta",  # background_work's module-level edge
+        "background_launch", "background_work", "constants", "intentional_wait",
+        "pact_context", "paths", "session_journal", "session_registry",
+        "session_state", "state_file", "task_utils", "teachback_schema",
+        "variety_scorer", "actor_identity", "cloud_roster", "wait_target",
+    }),
+    # The launcher imports the gate and nothing else, so it reaches what the
+    # gate reaches.
+    "acceptance_stall_launcher": frozenset({
         "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
         "subagent_meta",  # background_work's module-level edge
         "background_launch", "background_work", "constants", "intentional_wait",

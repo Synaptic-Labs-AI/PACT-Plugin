@@ -412,6 +412,8 @@ COVERED_L2 = {
     # The acceptance-stall test runs the real hook against real team/task/state
     # files, including role exclusion and the full resolution/revision sequence.
     "acceptance_stall_gate": "test_acceptance_stall_gate.py",
+    # The same test runs every frame through the launcher hooks.json runs.
+    "acceptance_stall_launcher": "test_acceptance_stall_gate.py",
     # stop_background_gate joined SEAM_DEPENDENT_HOOKS with the Stop turn-end
     # gate. Its non-mocked L2 test drives the production hook against a real
     # team config, task store, background-work registry and session registry.
@@ -627,6 +629,18 @@ class TestClassifierQuietAndLoud:
         c = classify_diff(["pact-plugin/hooks/missed_wake_scan.py"])
         assert c.primary and c.secondary
         assert "missed_wake_scan" in c.seam_hooks
+
+    def test_the_acceptance_stall_launcher_classifies_as_the_gate_does(self):
+        """hooks.json runs the launcher, not the gate: an edit to the launcher
+        alone needs the gate's L2 test and live probe."""
+        gate = classify_diff(["pact-plugin/hooks/acceptance_stall_gate.py"])
+        launcher = classify_diff(["pact-plugin/hooks/acceptance_stall_launcher.py"])
+        assert (launcher.primary, launcher.secondary, launcher.waiver_required) == (
+            gate.primary, gate.secondary, gate.waiver_required) == (True, True, False)
+        assert launcher.seam_hooks == {"acceptance_stall_launcher"}
+        assert "acceptance_stall_launcher" in L3_LIVE_PROBE_HOOKS
+        assert _SEAM_HOOK_HELPER_CLOSURE["acceptance_stall_launcher"] == (
+            _SEAM_HOOK_HELPER_CLOSURE["acceptance_stall_gate"])
 
     def test_l3_set_is_subset_of_seam_set(self):
         assert L3_LIVE_PROBE_HOOKS <= SEAM_DEPENDENT_HOOKS

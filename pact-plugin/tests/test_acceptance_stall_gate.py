@@ -3020,6 +3020,34 @@ def test_recorded_gate_is_kept_only_while_its_file_is_there_and_unreadable(
     assert gate._with_kept(frame, TEAM, pending[1:], gone) == pending[1:]
 
 
+@pytest.mark.parametrize("shape", ["oversized", "symlink"])
+def test_kept_gate_read_refuses_an_oversized_or_swapped_state_file(seam, monkeypatch, shape):
+    """The kept-gate read is bounded and confined like every other state read:
+    a state file past the bound, or one behind a symlink, keeps nothing and
+    the call goes on with the pending set the walk read."""
+    import acceptance_stall_gate as gate
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(seam.config))
+    seam.seed_stopped()
+    frame = {"session_id": LEAD_SESSION, "agent_type": LEAD_TYPE}
+    snapshot = gate.take_snapshot(TEAM)
+    pending = gate._pending_among(snapshot.tasks.values(), TEAM)
+    (seam.tasks_dir / "101.json").write_bytes(b"{")
+    torn = gate.take_snapshot(TEAM)
+    kept = [pending[0]._replace(owner="")] + pending[1:]
+    assert gate._with_kept(frame, TEAM, pending[1:], torn) == kept
+    state = json.loads(seam.state_path.read_text(encoding="utf-8"))
+    if shape == "oversized":
+        state["pad"] = "x" * gate._STATE_READ_MAX_BYTES
+        seam.state_path.write_text(json.dumps(state), encoding="utf-8")
+    else:
+        elsewhere = seam.root / "elsewhere.json"
+        elsewhere.write_text(json.dumps(state), encoding="utf-8")
+        seam.state_path.unlink()
+        seam.state_path.symlink_to(elsewhere)
+    assert gate._with_kept(frame, TEAM, pending[1:], torn) == pending[1:]
+
+
 def test_near_miss_notice_marks_only_the_recipients_decisions(seam):
     _allow(seam.invoke("TaskUpdate", seam.accept_input("101")))
     _allow(seam.invoke("TaskUpdate", seam.accept_input("102")))

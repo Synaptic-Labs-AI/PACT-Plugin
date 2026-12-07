@@ -1317,17 +1317,26 @@ def near_miss_notice(recipient: object, task_ids: list[str]) -> str:
     )
 
 
+# The kept-gate read is outside the state lock, so it is bounded on its own.
+_STATE_READ_MAX_BYTES = 1 << 20
+
+
 def _with_kept(
     frame: dict, team: str, pending: list[PendingTeachback], snapshot: Snapshot
 ) -> list[PendingTeachback]:
     """The pending set, with each gate the stall record names whose file
     cannot be read now kept as recorded. Only a change of target, revision or
-    content starts a new episode; a read that fails is none of those."""
+    content starts a new episode; a read that fails is none of those. A state
+    file past the bound, behind a symlink or outside the config root keeps
+    nothing."""
+    from shared import state_file
     from shared.paths import get_claude_config_dir
 
     try:
-        path = get_claude_config_dir() / "pact-filler-state" / f"{frame['session_id']}.json"
-        stall = json.loads(path.read_text(encoding="utf-8"))[_agent_key(frame)][
+        root = get_claude_config_dir()
+        path = root / "pact-filler-state" / f"{frame['session_id']}.json"
+        text = state_file.read_text(path, root, max_bytes=_STATE_READ_MAX_BYTES)
+        stall = json.loads(text)[_agent_key(frame)][
             "acceptance_stall"
         ]
         if not _valid_stall(stall) or stall["team"] != team:
