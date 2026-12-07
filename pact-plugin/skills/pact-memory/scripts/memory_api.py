@@ -480,7 +480,7 @@ def _suppressed_bucket_rows(store: str, bucket: Optional[str]) -> int:
 # about 200 bytes, so this covers roughly the last 5,000 pruned sessions of
 # one project. A session whose line lies past the tail, or was dropped by a
 # compaction, is found nowhere: while any ledger is longer than this or has
-# lost lines (`session_end.PRUNE_LEDGER_CUT_NAME` beside it), such a session
+# lost lines (`pact_context.PRUNE_LEDGER_CUT_NAME` beside it), such a session
 # counts `past_ledger_tail`. Its bucket is read as without it, but moves only
 # with approval (`BucketVerdict.moves_gated`).
 _PRUNE_LEDGER_TAIL_BYTES = 1024 * 1024
@@ -738,6 +738,7 @@ def _legacy_session_census(
     gain rows of either kind at any time.
     """
     from shared.pact_context import (
+        PRUNE_LEDGER_CUT_NAME,
         PRUNE_LEDGER_NAME,
         _UNSAFE_SLUG_CHARS_RE,
         read_session_record,
@@ -788,20 +789,19 @@ def _legacy_session_census(
     def ledger_cut() -> bool:
         """Whether any slug folder's prune ledger is longer than the part
         `_pruned_session_records` reads, or has lost lines to a compaction
-        (its cut marker, `session_end.PRUNE_LEDGER_CUT_NAME`); asked once per
+        (its cut marker, `pact_context.PRUNE_LEDGER_CUT_NAME`); asked once per
         call. A ledger that cannot be measured counts as cut."""
         if not cut:
             found = False
-            marker_name = PRUNE_LEDGER_NAME + ".cut"
             for slug, present in entries.items():
                 ledger = sessions_root / slug / PRUNE_LEDGER_NAME
                 try:
                     # A MARKER IS FOR GOOD: the lines it records are gone, so
                     # no later size makes the ledger whole again.
                     if (
-                        marker_name in present
+                        PRUNE_LEDGER_CUT_NAME in present
                         if present is not None
-                        else os.path.lexists(sessions_root / slug / marker_name)
+                        else os.path.lexists(sessions_root / slug / PRUNE_LEDGER_CUT_NAME)
                     ):
                         found = True
                         break

@@ -2529,6 +2529,9 @@ class TestEveryRouteEntryConditionIsARoute:
         ("call", "<name imported from a project module memory_api: PRUNE_LEDGER_NAME>"): (
             "the prune ledger's file name, a constant" + _AFTER_DETECTION
         ),
+        ("call", "<name imported from a project module memory_api: PRUNE_LEDGER_CUT_NAME>"): (
+            "the prune ledger's cut-marker file name, a constant" + _AFTER_DETECTION
+        ),
         ("call", "<name imported from a project module memory_api: SQLITE_EXTENSIONS_ENABLED>"): (
             "whether this Python's sqlite3 can load extensions, a constant" + _AFTER_DETECTION
         ),

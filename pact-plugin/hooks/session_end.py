@@ -40,6 +40,7 @@ from shared.error_output import hook_error_json
 from shared import check_pr_state
 import shared.pact_context as pact_context
 from shared.pact_context import (
+    PRUNE_LEDGER_CUT_NAME,
     PRUNE_LEDGER_NAME,
     _UNSAFE_SLUG_CHARS_RE,
     prune_ledger_fault_path,
@@ -739,12 +740,6 @@ def _pruned_session_line(entry: Path) -> str | None:
 # test_prune_ledger_window_bound holds the writer's keep at least the reader's.
 _PRUNE_LEDGER_KEEP_BYTES = 1024 * 1024
 _PRUNE_LEDGER_COMPACT_BYTES = 2 * _PRUNE_LEDGER_KEEP_BYTES
-
-# A compaction drops lines a session's only record may lie in, so it first
-# leaves this marker beside the ledger, for good. The memory store reads it
-# (`memory_api._legacy_session_census`): while a marker exists, a session
-# found in no record keeps its bucket from being moved without approval.
-PRUNE_LEDGER_CUT_NAME = PRUNE_LEDGER_NAME + ".cut"
 
 
 def _mark_ledger_cut(ledger: Path) -> None:
