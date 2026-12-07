@@ -18,7 +18,7 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
-## v4.9.1: contain acceptance stalls and deduplicate watchers
+## v4.9.2: contain acceptance stalls and deduplicate watchers
 
 ### Summary
 
@@ -38,6 +38,21 @@ Adds a lead-only acceptance-stall circuit breaker, process-lifetime watcher excl
 ### Why
 
 Exact bare-filler matching could not contain varied no-information tool calls, and duplicate watchers multiplied notifications or waited on downstream HANDOFFs that were still blocked. Ending the turn lets queued teammate notifications arrive, and one holder per target per launching session keeps one poller for each session that waits. The trade-off is deliberate: while a valid teachback is pending, the gate denies every call to a counted tool from the third on, useful or not, and the lead then decides from the delivered payload; a lead that only reads is not stopped, and a tool the list does not name is never counted even when it writes.
+
+## v4.9.1: search prior sessions before the secretary declares evidence lost
+
+### Summary
+
+The secretary's Research Assistant role now checks for a host session-retrieval tool before it tells an asker that evidence is lost, and cites a hit as a session and event rather than as a saved memory. PACT memory holds what was saved, not everything a session saw, so a no-result answer taken from the store alone can deny evidence the host still holds. The capability is recognised by a tool's stated purpose in the agent's own tool list, not by the DSH tool names that serve only as an example; on a host without such a tool the secretary says this agent has none and falls back to pact-memory and the session journal. A normative backstop makes every no-result answer in the file run the check first, the remaining no-result sites now carry a one-clause imperative, and a no-copy guard keeps credentials, secrets and personal data out of a retrieved-session answer. A hit is a pointer to a session or event, not proof that a proposal was adopted.
+
+### What landed
+
+- `agents/pact-secretary.md`: the new Host Session-Retrieval subsection defines the capability by the tool's stated purpose in the agent's own tool list, scopes the search to this project and states whether the current session is covered, prescribes the citation shape (session identifier plus event identifier, or the query that surfaced a search hit), reports a failed search as a gap rather than an absence, and adds a bounded stale/thin clause so a superseded memory is not presented as current. A normative backstop makes every no-result answer in the file — no memories, no matches, no patterns, no evidence, a missing HANDOFF or a memory-only escalation — run the check first and say so alongside the answer when the tool is absent or fails, never presenting the absence as unqualified. The precondition now sits at the session briefing, Orchestrator Queries step 4, the Specialist Queries numbered step and its post-template rule, the S4 no-pattern fallback, the Specialist Response Format no-results line, the single-missing-HANDOFF, multiple-missing and task-file-gone ERROR HANDLING rows, the unknown-topic row, the ALERT META-BLOCK trigger, the two escalation clauses in the AUTONOMY CHARTER, and the DOMAIN-SPECIFIC BLOCKERS no-memories bullet; the session-hit shape is prescribed in prose after the session briefing and after the Specialist Queries, S4 and Specialist Response Format templates rather than inside them, and the Specialist Queries bullet carries a `Session hits:` line, step 4 carries the check itself, and the specialist total-miss response is unified. A no-copy guard keeps credentials, secrets and personal data out of a retrieved-session answer and cites the pointer instead. Both specialist surfaces carry the no-tool disclosure, and a clause keeps a proposal or discussion from the trace from being reported as a decision.
+- `.claude-plugin/marketplace.json`, `pact-plugin/.claude-plugin/plugin.json`, `pact-plugin/README.md` and `README.md`: version bumped to 4.9.1.
+
+### Why
+
+A secretary that answers "no memories found" from the store alone reports an absence it did not test: the host may still hold the session that produced the evidence, and the stored memory may be stale or silent on it. Naming the capability by what it does keeps the guidance working on a host that does not use the DSH names, and keeping the pointer/not-a-memory distinction stops a retrieved event from being reported as a settled record.
 
 ## v4.9.0: key project memory by repository identity, not folder name
 
