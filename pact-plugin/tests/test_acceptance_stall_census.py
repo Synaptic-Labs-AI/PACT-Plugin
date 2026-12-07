@@ -799,6 +799,9 @@ FIXED_PINS = {
     ("CL", "and a matcher that selects only the counted tools"): "901bb9722bfdaedd",
     ("CL", "instead of compiling the gate on every call it matches"): "05d6d6008958cfbb",
     ("CL", "names no inner call until after it has run"): "ee726132e423160a",
+    ("CL", "--git-completion-helper-all` prints for these commands"): "5c445886fba65c7e",
+    ("CL", "`git remote` alone, `git branch` and `tag` listing"): "93c992f48d7fc340",
+    ("CL", "prints for a `gh` read is in a table"): "0d0bafebd8dc30ea",
 }
 
 
@@ -1276,8 +1279,8 @@ PINS = {
     "CA-32/git-config": "8991424b9b884605",
     "CA-32/gh-browse": "b2d5e742df713dff",
     "CA-32/git-output": "8991424b9b884605",
-    "CA-32/git-free": "81cbf4191bc99580",
-    "CA-32/git-list": "81cbf4191bc99580",
+    "CA-32/git-free": "25cc9e2434b950b7",
+    "CA-32/git-list": "25cc9e2434b950b7",
     "CA-32/git-other": "1dff6d38324237c4",
     "CA-32/git-c": "1dff6d38324237c4",
     "CA-32/git-porcelain": "1dff6d38324237c4",
@@ -1290,10 +1293,10 @@ PINS = {
     "CA-32/gh-mutation": "b2d5e742df713dff",
     "CA-32/gh-query-file": "b2d5e742df713dff",
     "CA-32/gh-other": "b2d5e742df713dff",
-    "OR-149/git-free": "f62f4a983d4bdac1",
-    "OR-149/git-other": "f62f4a983d4bdac1",
-    "OR-149/gh-free": "f62f4a983d4bdac1",
-    "OR-149/gh-other": "f62f4a983d4bdac1",
+    "OR-149/git-free": "104e810d5540ab81",
+    "OR-149/git-other": "104e810d5540ab81",
+    "OR-149/gh-free": "104e810d5540ab81",
+    "OR-149/gh-other": "104e810d5540ab81",
     "OR-149/git-program": "6a09beec982e2f48",
     "OR-149/git-config": "6a09beec982e2f48",
     "OR-149/turn": "bcc5f5982eda921c",
@@ -2206,7 +2209,10 @@ def test_free_git_and_gh_forms_in_the_protocol_match_the_gate():
     assert set(named[1:named.index("tag -l")]) == gate._GIT_LIST_FLAGS["branch"]
     assert {span.split()[1] for span in named[named.index("tag -l"):]} == gate._GIT_LIST_FLAGS["tag"]
     assert set(_spans(rest.split(")")[0])) == gate._GIT_FILTERS
-    assert _spans(git[4]) == ["remote -v", "remote --verbose"]
+    assert _spans(git[4]) == ["remote", "remote -v", "remote --verbose"]
+    assert "`remote` alone" in git[4] and "`branch` and `tag` alone or with listing flags" in git[3]
+    for bare in ("branch", "tag", "remote"):
+        assert gate.read_only_command(f"git {bare}"), bare
     assert _spans(git[5]) == ["remote get-url", "--push", "--all"]
     ruled = [span for part in git[6:] for span in _spans(part.split(". Every other")[0])]
     assert ruled == [
@@ -2241,8 +2247,10 @@ def test_free_git_and_gh_forms_in_the_orchestrator_match_the_gate():
         set(gate._GIT_READS) | set(gate._GIT_LIST_FLAGS)
         | {"worktree", "stash", "config", "remote", "ls-remote", "notes", "reflog", "symbolic-ref", "fsck", "var"}
     )
-    config = [span for span in git if span.startswith("config") or span in gate._GIT_CONFIG_MODES]
-    assert {span.split()[1] if " " in span else span for span in config} <= gate._GIT_CONFIG_MODES | {"get", "list"}
+    config_part = git_part[git_part.index("`config --get"):git_part.index("`config list`") + len("`config list`")]
+    config = _spans(config_part)
+    assert {span.split()[1] if " " in span else span for span in config} == gate._GIT_CONFIG_MODES | {"get", "list"}
+    assert "`branch`, `tag` and `remote` alone" in git_part
     for span in git:
         if not span.startswith("-") and span != "git":
             assert gate.read_only_command(f"git {span}"), span
@@ -2566,3 +2574,37 @@ def test_each_flag_of_a_gh_read_has_the_verdict_its_table_gives(read):
                 wrong.append(line)
     assert read_only_command(f"gh {read}") is True
     assert wrong == []
+
+
+_GH_HELP_FLAG = re.compile(r"^\s+(?:(-\w), )?(--[\w-]+)( \S+)?(?:\s{2,}|$)")
+
+
+def _gh_help_flags(gh: str, read: str) -> set:
+    """The flags in the FLAGS section of `gh <read> --help`, written as
+    _GH_FLAGS writes them; inherited flags are left out."""
+    printed = subprocess.run([gh, *read.split(), "--help"], capture_output=True, text=True)
+    flags, in_section = set(), False
+    for line in printed.stdout.splitlines():
+        if not line.startswith(" "):
+            in_section = line.strip() == "FLAGS"
+            continue
+        match = _GH_HELP_FLAG.match(line) if in_section else None
+        if match:
+            short, name, value = match.groups()
+            flags.add((f"{short}," if short else "") + name + ("=" if value else ""))
+    return flags
+
+
+@pytest.mark.parametrize("read", sorted(_GH_FLAGS))
+def test_every_flag_the_installed_gh_prints_for_a_read_is_in_the_flag_table(read):
+    """Each flag that the installed `gh <read> --help` prints is in the
+    read's row of _GH_FLAGS, so a gh that adds a flag, or a row that loses
+    one, fails here."""
+    import shutil
+
+    gh = shutil.which("gh")
+    if gh is None:
+        pytest.skip("gh is absent")
+    reads, counted = _GH_FLAGS[read]
+    assert _gh_help_flags(gh, "pr view") >= {"-w,--web", "--json="}
+    assert _gh_help_flags(gh, read) - set(reads.split()) - set(counted.split()) == set()

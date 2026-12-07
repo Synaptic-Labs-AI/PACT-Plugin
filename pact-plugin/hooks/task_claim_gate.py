@@ -157,7 +157,7 @@ _NUDGE_PREFIX = "PACT task_claim_gate: "
 _GENERIC_CLAIM_NUDGE = (
     _NUDGE_PREFIX
     + "If you have a pre-assigned Task B that is still `pending` AND unblocked "
-    "— every id in its `blockedBy` resolves to a `completed` task — claim it "
+    "— every id in its `blockedBy` is a `completed` or `deleted` task, or has no task file — claim it "
     "first — `TaskUpdate(<id>, status=in_progress)` — before implementation "
     "work, so the lead's work-started signal stays accurate."
 )
@@ -228,7 +228,7 @@ def _stdin_team(stdin: dict) -> str:
 
 def _is_unblocked(task: dict, by_id: dict) -> bool:
     """§7 CORRECTED unblocked predicate: every ``blockedBy`` id resolves to a
-    ``completed`` task.
+    ``completed`` or ``deleted`` task, as ``open_blocker_ids`` reads a blocker.
 
     NOT "blockedBy empty" — the platform RETAINS completed-blocker ids in the
     raw ``blockedBy`` list, and this hook reads raw JSON. Under a literal
@@ -246,7 +246,7 @@ def _is_unblocked(task: dict, by_id: dict) -> bool:
         blocker = by_id.get(str(bid))
         if blocker is None:
             continue  # unresolvable/deleted blocker → treated as resolved (§7)
-        if blocker.get("status") != "completed":
+        if blocker.get("status") not in ("completed", "deleted"):
             return False  # an open dependency remains
     return True
 

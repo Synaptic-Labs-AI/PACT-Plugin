@@ -477,6 +477,20 @@ def test_T6_completed_blocker_eligible(tmp_path, monkeypatch):
     assert _read_task(tmp_path, "B")["status"] == "in_progress"
 
 
+def test_T6_deleted_status_blocker_eligible(tmp_path, monkeypatch):
+    """A blocker whose record has status "deleted" is closed, as
+    open_blocker_ids reads it, so B is unblocked and M2 flips it."""
+    _seed_config(tmp_path)
+    _mock_registry(monkeypatch, f"{DEVOPS}@{TEAM}")
+    _seed_task(tmp_path, "A", subject="devops: TEACHBACK for x", owner=DEVOPS,
+               status="deleted")
+    _seed_task(tmp_path, "B", subject="devops: implement", owner=DEVOPS,
+               status="pending", blockedBy=["A"])
+    advisory = gate._evaluate(_payload(session_id=TMUX_SID, agent_type=DEVOPS))
+    assert advisory is not None and "#B" in advisory
+    assert _read_task(tmp_path, "B")["status"] == "in_progress"
+
+
 def test_T6_open_blocker_blocked_no_op(tmp_path, monkeypatch):
     _seed_config(tmp_path)
     _mock_registry(monkeypatch, f"{DEVOPS}@{TEAM}")
