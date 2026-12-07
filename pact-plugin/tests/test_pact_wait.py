@@ -1752,7 +1752,9 @@ def test_a_task_blocked_by_itself_is_reported_blocked_and_the_line_says_so(
     err = capsys.readouterr().err
     assert f"open_ids={open_ids}" in err
     assert ("task 7 lists itself in blockedBy" in err) is says_self
-    assert ("remove the self-reference" in err) is says_self
+    assert ("create a replacement task with the correct blockers and delete this one"
+            in err) is says_self
+    assert "remove the self-reference" not in err
 
 
 def test_a_blocker_in_another_file_is_not_called_a_self_reference(

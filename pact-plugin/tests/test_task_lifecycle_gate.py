@@ -5140,15 +5140,16 @@ def test_no_wiring_arm_while_a_blocker_is_open(
     assert arms == []
 
 
-def test_no_wiring_arm_when_the_added_blocker_is_missing(
+def test_wiring_arms_when_the_added_blocker_is_missing(
     tmp_path, monkeypatch, pact_context
 ):
-    """An explicitly added missing blocker is reachability-unknown and holds
-    the arm; an existing pending blocker holds it too."""
+    """An explicitly added blocker with no task file is closed, as it is for
+    the watcher, so wiring arms; an existing pending blocker holds the arm."""
     arms = _wire_work_task(
         tmp_path, monkeypatch, pact_context, [], addBlockedBy=["A"]
     )
-    assert arms == []
+    assert len(arms) == 1
+    assert "--predicate handoff" in arms[0] and "--task B" in arms[0]
     _seed_task_a(
         tmp_path, "test-team", "A",
         subject="backend-coder: TEACHBACK for hook core", status="pending",
@@ -6445,7 +6446,9 @@ def test_unreadable_blocker_withholds_the_arm_and_names_the_blocker(
     context = _wiring_context(tmp_path, blocker_body)
     assert "--task B --predicate handoff" not in context, context
     assert _WITHHELD in context, context
-    assert "blocker record(s) X could not be read" in context, context
+    assert "blocker record(s) X could not be read: the file exists" in context, context
+    assert "Fix or read those records; once each is completed, arm" in context, context
+    assert "removed from blockedBy" not in context, context
 
 
 def test_readable_blockers_never_produce_the_withheld_advisory(tmp_path):
@@ -6540,7 +6543,8 @@ def test_self_blocked_task_withholds_the_arm_and_names_the_self_reference(
     assert f"--task B --predicate {predicate}" not in context, context
     assert _WITHHELD in context, context
     assert _SELF_BLOCKED in context, context
-    assert "Remove the self-reference from blockedBy" in context, context
+    assert "Create a replacement task with the correct blockers and delete this one" in context, context
+    assert "Remove the self-reference" not in context, context
     assert "could not be read" not in context, context
     assert context.count(_WITHHELD) == 1, context
 
@@ -6652,7 +6656,9 @@ def test_rejected_handoff_behind_an_open_blocker_explains_the_withheld_arm(
     assert context.count(_WITHHELD) == 1, context
     assert "blocker task(s) X " + _OPEN_BLOCKED in context, context
     assert "its HANDOFF was rejected" in context, context
-    assert "could not be read (missing" not in context, context
+    assert "if you delete one instead, arm the watcher for this task yourself" in context, context
+    assert "from blockedBy instead" not in context, context
+    assert "could not be read: the file exists" not in context, context
     assert _SELF_BLOCKED not in context, context
 
 

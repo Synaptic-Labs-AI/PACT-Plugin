@@ -341,15 +341,23 @@ CENSUS += [
     ("CA-32/git-list", "CA", "The `git` reads are", "uncounted", "Bash",
      {"command": "git branch --show-current"}),
     ("CA-32/git-other", "CA", "Every other `git` command is counted", "counted", "Bash",
-     {"command": "git remote get-url origin"}),
+     {"command": "git branch nb1"}),
     ("CA-32/git-c", "CA", "Every other `git` command is counted", "counted", "Bash",
      {"command": "git -c k=v log"}),
     ("CA-32/git-porcelain", "CA", "Every other `git` command is counted", "counted", "Bash",
      {"command": "git worktree list --porcelain"}),
     ("CA-32/gh-free", "CA", "The `gh` reads are", "uncounted", "Bash",
      {"command": "gh api repos/o/r/pulls/1/comments"}),
-    ("CA-32/gh-method", "CA", "The `gh` reads are", "counted", "Bash", {"command": "gh api -X GET repos/o/r"}),
-    ("CA-32/gh-method-long", "CA", "The `gh` reads are", "counted", "Bash", {"command": "gh api --method GET repos/o/r"}),
+    ("CA-32/gh-method", "CA", "The `gh` reads are", "uncounted", "Bash", {"command": "gh api -X GET repos/o/r"}),
+    ("CA-32/gh-method-long", "CA", "The `gh` reads are", "uncounted", "Bash", {"command": "gh api --method GET repos/o/r"}),
+    ("CA-32/gh-post", "CA", "The `gh` reads are", "counted", "Bash", {"command": "gh api -X POST repos/o/r"}),
+    ("CA-32/gh-field", "CA", "The `gh` reads are", "counted", "Bash", {"command": "gh api repos/o/r -f a=b"}),
+    ("CA-32/gh-graphql", "CA", "The `gh` reads are", "uncounted", "Bash",
+     {"command": "gh api graphql -f query='{ viewer { login } }'"}),
+    ("CA-32/gh-mutation", "CA", "The `gh` reads are", "counted", "Bash",
+     {"command": "gh api graphql -f query='mutation { a }'"}),
+    ("CA-32/gh-query-file", "CA", "The `gh` reads are", "counted", "Bash",
+     {"command": "gh api graphql -F query=@q.graphql"}),
     ("CA-32/gh-other", "CA", "The `gh` reads are", "counted", "Bash", {"command": "gh search prs x"}),
     ("CA-32/gh-browse", "CA", "The `gh` reads are", "counted", "Bash", {"command": "gh browse"}),
     ("CA-32/wrapper", "CA", "A `REPL` or `Poll` wrapper call is not counted", "wrapper", "REPL", {}),
@@ -551,7 +559,7 @@ COVERED = {
 _TOOL = re.compile("`(" + "|".join(sorted(COUNTED_TOOLS)) + r")\b")
 BOUNDED = ("free", "wake", "once")
 # The entries per kind. Every "free", "wake" and "once" entry has a bound arm.
-KINDS = {"free": 11, "wake": 7, "once": 31, "counted": 67, "uncounted": 61, "wrapper": 5}
+KINDS = {"free": 11, "wake": 7, "once": 31, "counted": 69, "uncounted": 64, "wrapper": 5}
 
 
 def _entry(entry: tuple) -> dict:
@@ -767,7 +775,7 @@ FIXED_DOCS = {
 FIXED_PINS = {
     ("OR", "A `LOCK UNAVAILABLE` line means"): "f5b67bc5901a5758",
     ("SK", "A `LOCK UNAVAILABLE` line means"): "f5b67bc5901a5758",
-    ("CL", "a `git` read is counted only when the call itself asks for a program"): "d10d1c52ce4c6d01",
+    ("CL", "a `git` read is counted only when the call itself asks for a program"): "542e40018e4cfa6c",
     ("CL", "The count persists across turns until the user types a new prompt"): "305e0514451968d0",
     ("CL", "The read of the gates the stall record keeps"): "0d0230a8a7673af8",
     ("CL", "registers the launcher beside the gate"): "98a4e7d1febbe8b5",
@@ -896,9 +904,9 @@ SHELL_COMMANDS = {
         "git diff --cached --stat": "read",
         "git -c": "counted",
         "git fetch": "counted",
-        "git remote get-url": "counted",
         "git worktree list --porcelain": "counted",
         "gh api": "counted",  # as written it names no path; a GET with a path is read
+        "gh api graphql": "counted",  # as written it carries no query
     },
     "OR": {
         "git diff": "read",
@@ -908,6 +916,7 @@ SHELL_COMMANDS = {
         "git cat-file --filters": "counted",
         "gh browse": "counted",
         "gh api": "counted",  # as written it names no path; a GET with a path is read
+        "gh api graphql": "counted",  # as written it carries no query
         "claude --agent PACT:pact-orchestrator": "counted",
         'python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" project-file': "read",
         "claude --resume": "counted",
@@ -939,6 +948,8 @@ SHELL_COMMANDS = {
 }
 NOT_SHELL = {
     "CA": frozenset({
+        "-X GET", "--method GET",  # options of the free gh api GET, not commands
+        "config get", "config list", "remote get-url", "tag -n",  # free git subcommands
         "ToolSearch \"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\"",
         "TaskUpdate(taskId, status=\"completed\")",
         "SendMessage(to=\"<teammate>\", \"[team-lead→<teammate>] Task #<id> accept…",
@@ -1014,6 +1025,8 @@ NOT_SHELL = {
         "auth status",
     }),
     "OR": frozenset({
+        "-X GET", "--method GET",  # options of the free gh api GET, not commands
+        "config --get user.name", "config get user.name", "config list", "remote get-url origin", "tag -n",  # free git subcommands
         "WITHOUT duplicate protection",
         "by path only",
         "Project memory file:",
@@ -1078,9 +1091,7 @@ NOT_SHELL = {
         # Subcommands named after `git` or `gh` in the free-form lists.
         "worktree list",
         "stash list",
-        "config --get",
         "remote -v",
-        "tag -l",
         "pr checks",
         "pr diff",
         "pr status",
@@ -1252,21 +1263,26 @@ PINS = {
     "CA-32/batch": "c6d2915ee0c9ba95",
     "CA-32/git-program": "8452a39510708295",
     "CA-32/git-config": "8452a39510708295",
-    "CA-32/gh-browse": "35b66c21d95577a6",
+    "CA-32/gh-browse": "6ddcafa0187bbc7d",
     "CA-32/git-output": "8452a39510708295",
-    "CA-32/git-free": "e92dcb867307723a",
-    "CA-32/git-list": "e92dcb867307723a",
-    "CA-32/git-other": "015b21f62a252d8a",
-    "CA-32/git-c": "015b21f62a252d8a",
-    "CA-32/git-porcelain": "015b21f62a252d8a",
-    "CA-32/gh-free": "35b66c21d95577a6",
-    "CA-32/gh-method": "35b66c21d95577a6",
-    "CA-32/gh-method-long": "35b66c21d95577a6",
-    "CA-32/gh-other": "35b66c21d95577a6",
-    "OR-149/git-free": "3897835b1f9b65d3",
-    "OR-149/git-other": "3897835b1f9b65d3",
-    "OR-149/gh-free": "3897835b1f9b65d3",
-    "OR-149/gh-other": "3897835b1f9b65d3",
+    "CA-32/git-free": "ca1ab8a18287938f",
+    "CA-32/git-list": "ca1ab8a18287938f",
+    "CA-32/git-other": "af2700fbf8f907b9",
+    "CA-32/git-c": "af2700fbf8f907b9",
+    "CA-32/git-porcelain": "af2700fbf8f907b9",
+    "CA-32/gh-free": "6ddcafa0187bbc7d",
+    "CA-32/gh-method": "6ddcafa0187bbc7d",
+    "CA-32/gh-method-long": "6ddcafa0187bbc7d",
+    "CA-32/gh-post": "6ddcafa0187bbc7d",
+    "CA-32/gh-field": "6ddcafa0187bbc7d",
+    "CA-32/gh-graphql": "6ddcafa0187bbc7d",
+    "CA-32/gh-mutation": "6ddcafa0187bbc7d",
+    "CA-32/gh-query-file": "6ddcafa0187bbc7d",
+    "CA-32/gh-other": "6ddcafa0187bbc7d",
+    "OR-149/git-free": "b8e0d0b6ae9759b4",
+    "OR-149/git-other": "b8e0d0b6ae9759b4",
+    "OR-149/gh-free": "b8e0d0b6ae9759b4",
+    "OR-149/gh-other": "b8e0d0b6ae9759b4",
     "OR-149/git-program": "bc5c2336593bbc0a",
     "OR-149/git-config": "bc5c2336593bbc0a",
     "OR-149/turn": "bcc5f5982eda921c",
@@ -2164,21 +2180,18 @@ def test_free_git_and_gh_forms_in_the_protocol_match_the_gate():
     assert set(_spans(verbs)) - {"git"} == set(gate._GIT_READS)
     assert set(_spans(prefixes)) == {"-C <dir>", "--no-pager"}
     assert _spans(git[1]) == ["worktree list", "stash list"]
-    assert _spans(git[2])[0] == "config"
-    assert set(_spans(git[2])[1:]) == set(gate._GIT_CONFIG_READS)
-    listing = git[3]
-    assert _spans(listing.split("(")[0]) == sorted(gate._GIT_LIST_FLAGS, key=["branch", "remote", "tag"].index)
-    named = _spans(listing.split("(", 1)[1])
+    modes, options = git[2].split("(", 1)
+    assert _spans(modes) == ["config", *sorted(gate._GIT_CONFIG_MODES, key=modes.index), "config get", "config list"]
+    assert set(_spans(options)) == gate._GIT_CONFIG_FLAGS | gate._GIT_CONFIG_VALUES
+    flags, filters, rest = git[3].split("(")
+    assert _spans(flags) == ["branch", "tag"]
+    named = _spans(filters.split(")")[0])
     assert named[0] == "branch"
-    branch = []
-    for span in named[1:]:
-        if span.split()[0] in ("remote", "tag"):
-            break
-        branch.append(span)
-    assert set(branch) == set(gate._GIT_LIST_FLAGS["branch"])
-    others = [span.split() for span in named[1 + len(branch):]]
-    for verb in ("remote", "tag"):
-        assert {words[1] for words in others if words[0] == verb} == set(gate._GIT_LIST_FLAGS[verb])
+    assert set(named[1:named.index("tag -l")]) == gate._GIT_LIST_FLAGS["branch"]
+    assert {span.split()[1] for span in named[named.index("tag -l"):]} == gate._GIT_LIST_FLAGS["tag"]
+    assert set(_spans(rest.split(")")[0])) == gate._GIT_FILTERS
+    assert _spans(git[4]) == ["remote -v"]
+    assert _spans(git[5].split(".")[0]) == ["remote get-url", "--push", "--all"]
 
     gh = _git_forms("CA", "The `gh` reads are")
     pairs = {tuple(span.split()) for span in _spans(gh.split("`gh api`")[0]) if span != "gh"}
@@ -2196,10 +2209,10 @@ def test_free_git_and_gh_forms_in_the_orchestrator_match_the_gate():
     git_part, gh_part = sentence.split("the free `gh` forms are")
     git = _spans(git_part)
     assert {span.split()[0] for span in git if not span.startswith("-")} - {"git"} == (
-        set(gate._GIT_READS) | set(gate._GIT_LIST_FLAGS) | {"worktree", "stash", "config"}
+        set(gate._GIT_READS) | set(gate._GIT_LIST_FLAGS) | {"worktree", "stash", "config", "remote"}
     )
-    config = [span for span in git if span.startswith("config") or span.startswith("--")]
-    assert {span.split()[-1] for span in config} <= set(gate._GIT_CONFIG_READS)
+    config = [span for span in git if span.startswith("config") or span in gate._GIT_CONFIG_MODES]
+    assert {span.split()[1] if " " in span else span for span in config} <= gate._GIT_CONFIG_MODES | {"get", "list"}
     for span in git:
         if " " in span or span in gate._GIT_READS or span in gate._GIT_LIST_FLAGS:
             assert gate.read_only_command(f"git {span}"), span

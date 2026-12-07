@@ -910,6 +910,57 @@ def test_third_call_state_fault_fails_open_without_a_terminal_claim(
     assert seam.state_path.read_bytes() == before
 
 
+@pytest.mark.parametrize("tool_name", ["TaskCreate", "REPL"], ids=["counted", "wrapper"])
+def test_the_transcript_is_read_before_the_state_lock_is_taken(
+    seam, monkeypatch, capsys, tool_name
+):
+    """The state lock is shared with wait_filler_gate, which gives up after 2
+    seconds: the transcript is read before the lock is taken, never under it,
+    for a denied counted call (prompt and message) and a wrapper call under a
+    stop (prompt)."""
+    ids = _ids("a", 3)
+    path = _transcript(seam, [("msg_A", ids)])
+    typed = {"type": "user", "uuid": "u-1", "origin": {"kind": "human"}, "message": {"content": "go"}}
+    path.write_text(json.dumps(typed) + "\n" + path.read_text(encoding="utf-8"), encoding="utf-8")
+    for tool_use_id in ids[:2]:
+        seam.invoke(extra={"tool_use_id": tool_use_id, "transcript_path": str(path)})
+    if tool_name == "REPL":
+        # A stop that records a prompt, so the wrapper call compares one.
+        seam.invoke(extra={"tool_use_id": ids[2], "transcript_path": str(path)})
+        assert seam.stall()["stopped"] and seam.stall()["prompt"] == "u-1"
+    monkeypatch.setenv("HOME", str(seam.root))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(seam.config))
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(seam.project))
+    import acceptance_stall_gate as gate
+    import shared.state_file
+
+    held, reads = [], []
+    real_update, real_tail = shared.state_file.locked_update, gate._transcript_tail
+
+    def update(*args, **kwargs):
+        held.append(True)
+        try:
+            return real_update(*args, **kwargs)
+        finally:
+            held.pop()
+
+    def tail(frame):
+        reads.append(bool(held))
+        return real_tail(frame)
+
+    monkeypatch.setattr(shared.state_file, "locked_update", update)
+    monkeypatch.setattr(gate, "_transcript_tail", tail)
+    frame = seam.frame(
+        tool_name, {"subject": "unrelated work"} if tool_name == "TaskCreate" else {},
+        extra={"tool_use_id": ids[2], "transcript_path": str(path)},
+    )
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(frame)))
+    assert gate.main() == 0
+    output = json.loads(capsys.readouterr().out)
+    assert "hookSpecificOutput" in output
+    assert reads and not any(reads), reads
+
+
 @pytest.mark.parametrize(
     "state",
     ["{not json", '["not", "an", "object"]', json.dumps({LEAD_TYPE: "not an object", "other-agent": {"total": 2}})],
@@ -3172,6 +3223,43 @@ READ_ONLY_COMMANDS = [
     "git diff --dirstat", "git diff --stat=80", "git show --stat", "git show --name-only",
     "git diff --no-ext-diff --no-textconv HEAD~1 HEAD", "git log -p -1 --no-ext-diff --no-textconv",
     "git branch", "git stash list", "git worktree list",
+    # options that share the start of a counted one: --output is matched by
+    # its whole name, sort --c by "--co", rg names by their whole name
+    "git diff --ours", "git diff --ours -- a.txt", "git diff --output-indicator-new=+",
+    "git log -p --output-indicator-old=- -1", "sort --check f", "sort --check=quiet f",
+    "rg --pre-glob '*.pdf' foo", "rg --pretty foo",
+    # gh api: a GET, with or without query fields, and a graphql query
+    "gh api -X GET repos/o/r", "gh api --method GET repos/o/r -f per_page=5",
+    "gh api -XGET repos/o/r", "gh api --method=GET repos/o/r -F per_page=5",
+    "gh api -i repos/o/r",
+    "gh api graphql -f query='{ viewer { login } }'",
+    "gh api graphql -f query='query($o: String!) { user(login: $o) { id } }' -f o=x",
+    "gh api graphql --raw-field 'query=query { viewer { login } }' -F n=5",
+    "gh api graphql -F query='{ viewer { login } }' --jq .data",
+    # git config reads: a get or list mode, the get and list subcommands, or
+    # one key, with read options only
+    "git config --get user.name", "git config --get-all remote.origin.fetch",
+    "git config --get-regexp '^user'", "git config --get core.bare true",
+    "git config --global --get user.name", "git config --file f --get a.b",
+    "git config -f f --list", "git config --type=bool --get core.bare",
+    "git config --type bool --get core.bare", "git config --show-origin -l --name-only",
+    "git config -z --list", "git config get user.name",
+    "git config get --all --show-origin user.name", "git config list --show-scope",
+    "git config user.name", "git config --default x a.b", "git config -f f a.b",
+    # git branch and tag listing: a filter, -l/--list or tag -n beside a pattern
+    "git branch --contains", "git branch --contains main", "git branch --merged main nb2",
+    "git branch --no-merged=main", "git branch --no-contains HEAD",
+    "git branch --points-at=HEAD", "git branch -l 'ma*'", "git branch --list 'x*' -v",
+    "git branch --sort=-committerdate", "git branch --sort refname", "git tag --sort refname",
+    "git branch -l --sort refname 'x*'", "git tag -n", "git tag -n5", "git tag -n t1",
+    "git tag --contains main t2", "git tag --points-at HEAD t3", "git tag -l 'v*'",
+    "git tag --merged", "git tag --sort=-v:refname -l",
+    "git remote get-url origin", "git remote get-url --push origin",
+    "git remote get-url --all origin", "git remote",
+    # sed -n with a line-range print and read options only
+    "sed -nE 1p f", "sed -n -E 2,5p f", "sed --quiet 1p f", "sed --silent 1p f",
+    "sed -n 1p -s a b", "sed -n -z 1p f", "sed --posix -n '$p' f", "sed -n 1p f -u",
+    "sed --debug -n 1p f", "sed -n --regexp-extended 1p f",
 ]
 COUNTED_COMMANDS = [
     # a git read given an option that itself asks for a program: an external
@@ -3212,12 +3300,49 @@ COUNTED_COMMANDS = [
     "sed", "sed -n", "sed -e 1p f", "sed -s 2p f",
     "sed 10,20p f", "sed -i s/a/b/ f", "sed -n w/out f", "sed -n 1p -i f",
     "sed -n -e 1p f", "sort -o out in", "sort --output=out in", "sort --out=o in",
-    "sort -uo out in", "sort --compress-program=x in", "date -s now",
+    "sort -uo out in", "sort --compress-program=x in", "sort --co=x in",
+    "sort --compress=x in", "date -s now",
     "date --set=now", "date -us now", "date -Rus now", "date --s=now",
-    "rg --pre cat x", "rg --hostname-bin x y",
+    "rg --pre cat x", "rg --pre=cat x", "rg --hostname-bin x y", "rg --hostname-bin=x y",
+    # rg -z runs the decompressors it names (gzip, xz and others)
+    "rg -z x", "rg -iz x", "rg --search-zip x",
+    # gh api: a field without -X GET is a POST; a mutation, a query gh reads
+    # from a file, or a request the parser cannot place is counted
+    "gh api repos/o/r -f a=b", "gh api -X POST repos/o/r", "gh api --method=PATCH repos/o/r",
+    "gh api -X GET repos/o/r --input f", "gh api repos/o/r -iX GET", "gh api a b",
+    "gh api repos/o/r -f", "gh api repos/o/r -X", "gh api repos/o/r -iXPOST",
+    "gh api graphql", "gh api graphql -f owner=x",
+    "gh api graphql -f query='mutation { x }'", "gh api graphql -F query=@q.graphql",
+    "gh api graphql -f query='{ a } mutation { b }'", "gh api graphql -f query='subscription { a }'",
+    "gh api graphql -f query='{ a } subscription { b }'",
+    "gh api graphql -X GET -f query='{ a }'", "gh api graphql -f query='{ a }' -f query='{ b }'",
+    "gh api graphql -f query='# c\n{ a }'",
+    # git config with a value, a write option or subcommand, a second mode, or
+    # no key
+    "git config user.name x", "git config --global user.name x", "git config --unset a.b",
+    "git config --add a.b c", "git config --replace-all a.b c", "git config -e",
+    "git config edit", "git config set a.b c", "git config unset a.b",
+    "git config --get a.b c d", "git config --list a.b", "git config --get --list a.b",
+    "git config get", "git config --get", "git config --file", "git config --comment c a.b v",
+    "git config --global=x --get a.b", "git config --get a.b --file", "git config --list --get a.b",
+    "git config get core",
+    # git branch or tag given a name and no listing option creates it
+    "git branch -v nb1", "git branch --sort=refname nb7", "git branch --format=%(refname) nb8",
+    "git branch --format=%(refname)", "git branch nb", "git branch --sort refname nb1",
+    "git tag --sort refname t1", "git branch --sort", "git tag --format '%(refname)' tf",
+    "git tag --sort=refname t5", "git tag --sort=refname nb1",
+    "git branch --sort=refname nb1", "git tag t1", "git tag -v t1", "git tag -d t1",
+    "git tag -a t1 -m x", "git tag -nx t1", "git branch -n x", "git tag -l -d t1",
+    "git branch --list --format=%(refname)",
+    "git remote get-url", "git remote get-url a b", "git remote set-url origin x",
+    "git remote get-url --bad origin", "git remote get-url --bad", "git remote add x y", "git remote -v x",
+    # sed that writes, runs a script it reads, or prints without -n
+    "sed -n -i 1p f", "sed -ni 1p f", "sed --in-place -n 1p f", "sed 1p f",
+    "sed -n 1w out f", "sed -n -e 1p f", "sed -n 1p --follow-symlinks f",
+    "sed -n -f s f", "sed --unbuffered 1p f", "sed -n",
     # git and gh subcommands that write
     "git commit -m x", "git push", "git branch -D x", "git branch new",
-    "git diff --output=x", "git diff --outp=x", "git -c core.pager=x log",
+    "git diff --output=x", "git diff --output x", "git -c core.pager=x log",
     "git stash", "git stash pop", "git tag v1", "git config a.b c",
     "git config --get a --unset", "git checkout .", "git worktree add x",
     "git remote add o u", "git", "git -C /repo", "git config",
@@ -4324,9 +4449,9 @@ def test_later_message_after_the_warning_denials_ends_the_turn_at_five(seam):
     "tool_use_id",
     [
         "repl_a1c58601-bb71-4866-bfef-f070c87fe898", "srvtoolu_01V8xsGos8bwd6aNLs2hUFn2",
-        "toolu_0123456", "toolu_" + "a" * 81, "toolu_01V8xsGos8bwd6aNLs2hUFn2\n",
+        "toolu_0123456", "toolu_" + "a" * 81, "toolu_01V8xsGos8bwd6-NLs2hUFn2",
     ],
-    ids=["wrapper", "server-tool", "too-short", "too-long", "trailing-newline"],
+    ids=["wrapper", "server-tool", "too-short", "too-long", "hyphen"],
 )
 def test_an_id_without_the_toolu_prefix_is_never_placed(seam, tool_use_id):
     import acceptance_stall_gate as gate

@@ -116,27 +116,41 @@ def _best_time(fn, arg, k=_K):
     return best
 
 
+def _paired_sample(fn, arg, reference_fn=str.split):
+    """One target time and the reference time measured right after it."""
+    t0 = time.process_time()
+    fn(arg)
+    target = time.process_time() - t0
+    t0 = time.process_time()
+    reference_fn(arg)
+    return target, time.process_time() - t0
+
+
+def _aggregate_pairs(pairs, target_aggregate):
+    """Aggregate target, best reference, and best per-pair normalized cost."""
+    return (
+        target_aggregate([target for target, _ in pairs]),
+        min(reference for _, reference in pairs),
+        min(target / reference for target, reference in pairs),
+    )
+
+
 def _best_paired_times(fn, arg, k=_K, reference_fn=str.split, target_aggregate=min):
     """Aggregate target, best reference, and best per-pair normalized cost."""
-    targets = []
-    best_reference = best_normalized = float("inf")
-    for _ in range(k):
-        t0 = time.process_time()
-        fn(arg)
-        target = time.process_time() - t0
-        t0 = time.process_time()
-        reference_fn(arg)
-        reference = time.process_time() - t0
-        targets.append(target)
-        best_reference = min(best_reference, reference)
-        best_normalized = min(best_normalized, target / reference)
-    return target_aggregate(targets), best_reference, best_normalized
+    return _aggregate_pairs(
+        [_paired_sample(fn, arg, reference_fn) for _ in range(k)], target_aggregate)
 
 
-def _measure_paired_scaling(fn, build, sizes):
-    """Measure target/reference adjacently at each size, avoiding block bias."""
+def _measure_paired_scaling(fn, build, sizes, k=_K):
+    """Measure target/reference adjacently at each size, avoiding block bias,
+    the sizes alternating in each of k rounds."""
     fn(build(100))
-    return tuple(_best_paired_times(fn, build(n), target_aggregate=median) for n in sizes)
+    args = [build(n) for n in sizes]
+    pairs = [[] for _ in args]
+    for _ in range(k):
+        for index, arg in enumerate(args):
+            pairs[index].append(_paired_sample(fn, arg))
+    return tuple(_aggregate_pairs(sampled, median) for sampled in pairs)
 
 
 # MEDIAN-OF-LADDERS. Measured flake at 460c8726 (binding matrix run
@@ -152,6 +166,8 @@ def _measure_paired_scaling(fn, build, sizes):
 # regression inflates EVERY ladder systematically, so the median stays at/above
 # the ceiling and the arm stays red. Further ladders are measured only after a
 # ratio reads at/above the ceiling, so a green quiet run pays nothing extra.
+# Each ladder also alternates its sizes in every round (see _measure_scaling),
+# so a burst no longer falls on one size's block of samples alone.
 _RATIO_LADDERS = 3
 
 
@@ -201,6 +217,46 @@ def test_measure_paired_scaling_uses_paired_median_samples(monkeypatch):
     assert normalized == pytest.approx(1 / 3)
 
 
+def _burst_clock(monkeypatch, slow_calls):
+    """A synthetic clock and target: each target call costs one millisecond per
+    character of its argument, 1.6 times that on the calls in slow_calls (the
+    warm-up is call 1), and every clock read adds a microsecond so a reference
+    call is never free."""
+    state = {"now": 0.0, "calls": 0}
+
+    def process_time():
+        state["now"] += 0.000001
+        return state["now"]
+
+    def target(arg):
+        state["calls"] += 1
+        factor = 1.6 if state["calls"] in slow_calls else 1.0
+        state["now"] += 0.001 * len(arg) * factor
+
+    monkeypatch.setattr(time, "process_time", process_time)
+    return target
+
+
+def test_best_time_sampler_alternates_its_sizes(monkeypatch):
+    """A slowdown over calls 7-11 covers every repetition of the larger size
+    when the sizes are timed one after the other (ratio 3.2); in alternating
+    rounds it covers both sizes alike and the best times keep ratio 2.0."""
+    target = _burst_clock(monkeypatch, range(7, 12))
+    small, large = _measure_scaling(target, lambda n: "x" * n, sizes=(1, 2))
+    assert large / small == pytest.approx(2.0, rel=1e-3)
+
+
+def test_paired_sampler_alternates_its_sizes(monkeypatch):
+    """A slowdown over calls 7-10 covers four of the larger size's five
+    repetitions when the sizes are timed one after the other (median ratio
+    3.2); in alternating rounds it covers two of each and the medians keep
+    ratio 2.0."""
+    target = _burst_clock(monkeypatch, range(7, 11))
+    (small, _, _), (large, _, _) = _measure_paired_scaling(
+        target, lambda n: "x" * n, sizes=(1, 2))
+    assert large / small == pytest.approx(2.0, rel=1e-3)
+
+
 # Push-flag-walk is a single-anchor linear witness. Keep its absolute CPU-time
 # ceiling; restoring an unbounded global prefix does not make this case
 # quadratic, so its non-vacuity lives in TestFlagTokenBoundary instead.
@@ -227,11 +283,26 @@ _CEIL_PUSHWALK = 1.0
 # because the larger arm never returns.
 
 
-def _measure_scaling(fn, build, sizes=(N_SMALL, N_LARGE)):
-    """Return best-of-K CPU times for ``fn(build(N))`` at each requested size."""
+# Every helper below times each size once per round, the sizes alternating, so
+# a slowdown lands on all sizes alike instead of on one size's block of
+# repetitions. Timed one size after the other, such a slowdown once read 3.14
+# on the linear privileged-flag scanner in CI.
+_K_SCANNER = 15
+
+
+def _measure_scaling(fn, build, sizes=(N_SMALL, N_LARGE), k=_K):
+    """Return the best CPU time of ``fn(build(N))`` per size, the sizes
+    alternating in each of k rounds."""
     # Warm up once (regex objects are compiled at import; this primes caches).
     fn(build(100))
-    return tuple(_best_time(fn, build(n)) for n in sizes)
+    args = [build(n) for n in sizes]
+    best = [float("inf")] * len(args)
+    for _ in range(k):
+        for index, arg in enumerate(args):
+            t0 = time.process_time()
+            fn(arg)
+            best[index] = min(best[index], time.process_time() - t0)
+    return tuple(best)
 
 
 # (id, function, witness builder build(N)->str, normalized absolute budget or
@@ -274,7 +345,11 @@ def test_global_flag_prefix_scaling_is_subquadratic(fn, build, abs_ceiling, rati
 
     sizes = (N_MULTI_SMALL, N_SMALL, N_LARGE)
     ladders = [_ratio_ladder(fn, build, sizes)]
-    if any(ratio >= ratio_ceiling for ratio in ladders[0][3]):
+    # More ladders cannot rescue a first ladder over the absolute ceiling, which
+    # is judged on that ladder alone; skipping them keeps a quadratic regression
+    # from running three slow ladders before it fails.
+    if ladders[0][2][-1] < abs_ceiling and any(
+            ratio >= ratio_ceiling for ratio in ladders[0][3]):
         while len(ladders) < _RATIO_LADDERS:
             ladders.append(_ratio_ladder(fn, build, sizes))
     times, reference_times, normalized, _ = ladders[0]
@@ -521,7 +596,7 @@ class TestPrivilegedFlagScannerLinearity:
     ], ids=["merge_short_cluster_walk", "force_push_abbreviation_scan"])
     def test_scanner_scales_linearly(self, op, build):
         fn = lambda cmd: extract_privileged_flags(cmd, op)  # noqa: E731
-        t_small, t_large = _measure_scaling(fn, build)
+        t_small, t_large = _measure_scaling(fn, build, k=_K_SCANNER)
         ratio = (t_large / t_small) if t_small > 0 else float("inf")
 
         # PRIMARY: generous absolute ceiling (linear measures ~25-28 ms of CPU

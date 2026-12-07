@@ -1416,10 +1416,10 @@ def _wait_arm_withheld_advisory(task_id: str, blocker_ids: list) -> tuple[str, s
     return "wait_arm_withheld_unreadable_blockers", (
         f"PACT task_lifecycle_gate: no wait-watcher arm command is supplied "
         f"for Task {task_id}: its blocker record(s) {', '.join(blocker_ids)} "
-        "could not be read (missing, unreadable, or not a task object), so "
-        "whether the task can start is unknown. Read those blocker tasks; "
-        "once each is readable and completed (or removed from blockedBy), "
-        "arm the watcher for this task yourself before you wait on it."
+        "could not be read: the file exists but is unreadable or not a task "
+        "object, so whether the task can start is unknown. Fix or read those "
+        "records; once each is completed, arm the watcher for this task "
+        "yourself before you wait on it."
     )
 
 
@@ -1430,9 +1430,10 @@ def _wait_arm_self_blocked_advisory(task_id: str) -> tuple[str, str]:
     return "wait_arm_withheld_self_blocker", (
         f"PACT task_lifecycle_gate: no wait-watcher arm command is supplied "
         f"for Task {task_id}: it lists itself in blockedBy, which no other "
-        "task's completion clears, so it cannot become ready. Remove the "
-        "self-reference from blockedBy, then arm the watcher for this task "
-        "yourself before you wait on it."
+        "task's completion clears and TaskUpdate cannot remove, so it can "
+        "never become ready. Create a replacement task with the correct "
+        "blockers and delete this one; the replacement is armed like any "
+        "other task."
     )
 
 
@@ -1445,8 +1446,8 @@ def _wait_arm_open_blockers_advisory(task_id: str, blocker_ids: list) -> tuple[s
         f"for Task {task_id}: its HANDOFF was rejected and blocker task(s) "
         f"{', '.join(blocker_ids)} are open or could not be read, so a watcher "
         "armed now would exit as blocked. An arm command is supplied when the "
-        "last of them completes; if you remove one from blockedBy instead, "
-        "arm the watcher for this task yourself before you wait on it."
+        "last of them completes; if you delete one instead, arm the watcher "
+        "for this task yourself once none is open."
     )
 
 
@@ -1778,7 +1779,8 @@ def arm_candidates(
     HANDOFF not yet present. E4 a rejection in this write's
     metadata: the written task, live only, predicate by rejection kind.
     Adding a blocker (addBlockedBy alone) can only make a task not ready;
-    an addBlockedBy carried by an E1 or E2 write counts as open for it.
+    an addBlockedBy carried by an E1 or E2 write counts as open for it
+    unless its record is completed or deleted, or has no file at all.
     A repeated arm line is safe: a second watcher from the same session
     exits 5 with DUPLICATE and leaves the first running, and a watcher
     fast-exits when the deliverable is present and holds a rejected one

@@ -192,7 +192,7 @@ def test_every_emitted_predicate_names_a_live_registry_entry():
 
 
 def _drive_lifecycle_arm(
-    tmp_path, monkeypatch, pact_context, payload, seed=None, completed_blocker=False
+    tmp_path, monkeypatch, pact_context, payload, seed=None
 ):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     pact_context(team_name="test-team", session_id="test-session")
@@ -200,11 +200,6 @@ def _drive_lifecycle_arm(
         _seed_task(
             tmp_path, "test-team", seed[0],
             subject=seed[1], status=seed[2], owner=seed[3],
-        )
-    if completed_blocker:
-        _seed_task(
-            tmp_path, "test-team", "A",
-            subject="blocker", status="completed", owner="backend-coder",
         )
     monkeypatch.setattr(tlg, "is_pact_specialist_owner", lambda *_a, **_k: True)
     advisories = tlg.evaluate_lifecycle(payload)
@@ -254,16 +249,30 @@ def test_wiring_shape_emits_a_live_predicate(tmp_path, monkeypatch, pact_context
     arms = _drive_lifecycle_arm(
         tmp_path, monkeypatch, pact_context, payload,
         seed=("B", "implement hook core", "pending", "backend-coder"),
-        completed_blocker=True,
     )
     assert len(arms) == 1, f"expected one arm advisory, got: {arms}"
     for token in re.findall(r"--predicate\s+(\S+)", arms[0]):
         assert token in wait_target.PREDICATES, token
 
 
-def test_wiring_with_an_added_missing_blocker_does_not_arm(
-    tmp_path, monkeypatch, pact_context
+@pytest.mark.parametrize(
+    "blocker_body, ready",
+    [
+        (None, True),  # no A.json: closed on every path
+        (json.dumps({"id": "A", "status": "pending"}), False),
+        ("{torn", False),
+    ],
+    ids=["missing", "open", "unreadable"],
+)
+def test_wiring_with_an_added_blocker_gate_and_watcher_agree(
+    tmp_path, monkeypatch, pact_context, blocker_body, ready
 ):
+    """TaskUpdate(B, owner=..., addBlockedBy=["A"]): the lifecycle gate arms
+    exactly when the watcher it would start reads B as ready to wait on."""
+    tasks_dir = tmp_path / ".claude" / "tasks" / "test-team"
+    if blocker_body is not None:
+        tasks_dir.mkdir(parents=True, exist_ok=True)
+        (tasks_dir / "A.json").write_text(blocker_body, encoding="utf-8")
     payload = {
         "tool_name": "TaskUpdate",
         "tool_input": {
@@ -277,7 +286,14 @@ def test_wiring_with_an_added_missing_blocker_does_not_arm(
         tmp_path, monkeypatch, pact_context, payload,
         seed=("B", "implement hook core", "pending", "backend-coder"),
     )
-    assert arms == []
+    # The disk state after the write: B lists A in blockedBy.
+    _seed_task(tmp_path, "test-team", "B", subject="implement hook core",
+               status="pending", owner="backend-coder", blockedBy=["A"])
+    outcome = wait_target.evaluate_target(
+        "test-team", "B", "handoff", tasks_base_dir=str(tmp_path / ".claude" / "tasks")
+    )
+    assert (len(arms) == 1) is ready, arms
+    assert (outcome == wait_target.EVAL_NOT_PRESENT) is ready, outcome
 
 
 def _complete_blocker(tmp_path, monkeypatch, pact_context, held, extra_blocker=False):

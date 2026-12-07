@@ -867,13 +867,19 @@ def test_blockers_distinguish_open_completed_and_drained_missing(tmp_path):
     assert result.unknown_ids == ()
 
 
-def test_added_missing_blocker_is_unknown_but_done_closes_it(tmp_path):
-    (tmp_path / "team-a").mkdir()
+def test_added_missing_blocker_is_closed_like_an_existing_one(tmp_path):
+    """A blocker with no task file is closed whether it came through
+    addBlockedBy or was already in blockedBy, so the lifecycle gate (which
+    passes the added list) and the watcher (which does not) agree."""
+    team = tmp_path / "team-a"
+    team.mkdir()
+    for task, added in (({}, ["9"]), ({"blockedBy": ["9"]}, None)):
+        result = _evaluate_blockers(task, tmp_path, added=added)
+        assert result.open_ids == ()
+        assert result.unknown_ids == ()
+    (team / "9.json").write_text("{torn", encoding="utf-8")
     result = _evaluate_blockers({}, tmp_path, added=["9"])
-    assert result.open_ids == ()
     assert result.unknown_ids == ("9",)
-    result = _evaluate_blockers({}, tmp_path, added=["9"], done=frozenset({"9"}))
-    assert result.unknown_ids == ()
 
 
 def test_corrupt_or_non_object_existing_blocker_is_unknown(tmp_path):

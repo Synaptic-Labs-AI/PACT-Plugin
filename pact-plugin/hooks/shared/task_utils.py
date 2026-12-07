@@ -890,9 +890,8 @@ def open_blocker_ids(
             continue
         status, record = _read_blocker_record(team_dir / f"{sanitized}.json")
         if status == "missing":
-            if task_id in added_ids:
-                unknown_ids.append(task_id)
-        elif status != "ok":
+            continue  # no file is closed on every path, added ids included
+        if status != "ok":
             unknown_ids.append(task_id)
         elif record.get("status") not in ("completed", "deleted"):
             open_ids.append(task_id)

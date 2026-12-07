@@ -306,7 +306,8 @@ def _reachability_details(evaluation, task_id) -> str:
     if task_id in evaluation.open_ids:
         details += (
             f"; task {task_id} lists itself in blockedBy, which no other task's "
-            "completion clears — remove the self-reference"
+            "completion clears and TaskUpdate cannot remove — create a "
+            "replacement task with the correct blockers and delete this one"
         )
     return details
 

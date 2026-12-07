@@ -187,10 +187,34 @@ _GIT_LIST_FLAGS = {
         "-a", "-r", "-v", "-vv", "-l", "--list", "--all", "--remotes",
         "--show-current",
     }),
-    "remote": frozenset({"-v"}),
     "tag": frozenset({"-l", "--list"}),
 }
-_GIT_CONFIG_READS = frozenset({"--get", "--get-all", "--list", "-l"})
+# A filter makes git branch and tag list, so a word beside it is a pattern.
+_GIT_FILTERS = frozenset({
+    "--contains", "--no-contains", "--merged", "--no-merged", "--points-at",
+})
+_GIT_CONFIG_MODES = frozenset({"--get", "--get-all", "--get-regexp", "--list", "-l"})
+_GIT_CONFIG_FLAGS = frozenset({
+    "--global", "--system", "--local", "--worktree", "--show-origin",
+    "--show-scope", "--name-only", "-z", "--null", "--includes",
+    "--no-includes", "--all", "--regexp", "--fixed-value", "--bool", "--int",
+    "--bool-or-int", "--path", "--expiry-date",
+})
+_GIT_CONFIG_VALUES = frozenset({
+    "--file", "-f", "--blob", "--type", "--default", "--value", "--url",
+})
+# sed options that change only how it reads and prints.
+_SED_READ_OPTIONS = frozenset({
+    "--quiet", "--silent", "--regexp-extended", "--separate", "--null-data",
+    "--unbuffered", "--posix", "--debug",
+})
+# gh api options that take a value; any other short option but -i is not
+# known to read.
+_GH_API_SHORT_VALUES = frozenset("fFXHqtp")
+_GH_API_LONG_VALUES = frozenset({
+    "--method", "--field", "--raw-field", "--input", "--header", "--jq",
+    "--template", "--preview", "--hostname", "--cache",
+})
 _GH_READS = {
     "pr": frozenset({"view", "list", "checks", "diff", "status"}),
     "issue": frozenset({"view", "list", "status"}),
@@ -387,8 +411,9 @@ def _git_reads(args: list) -> bool:
     args = list(args)
     while args and args[0] in ("-C", "--no-pager"):
         del args[: 2 if args[0] == "-C" else 1]
-    # --output writes a file, under any spelling git completes to it.
-    if not args or any(arg.startswith("--ou") for arg in args):
+    # --output writes a file. The read verbs that take it complete no prefix
+    # of a long option, and --ours and --output-indicator-* are reads.
+    if not args or any(arg.split("=", 1)[0] == "--output" for arg in args):
         return False
     verb, rest = args[0], args[1:]
     if verb in _GIT_READS:
@@ -396,13 +421,79 @@ def _git_reads(args: list) -> bool:
     if verb in ("worktree", "stash"):
         return rest == ["list"]
     if verb == "config":
-        return (
-            bool(rest)
-            and rest[0] in _GIT_CONFIG_READS
-            and not any(arg.startswith("-") for arg in rest[1:])
-        )
-    flags = _GIT_LIST_FLAGS.get(verb)
-    return flags is not None and all(arg in flags for arg in rest)
+        return _git_config_reads(rest)
+    if verb == "remote" and rest[:1] == ["get-url"]:
+        names = [arg for arg in rest[1:] if arg not in ("--push", "--all")]
+        return len(names) == 1 and not names[0].startswith("-")
+    if verb in ("branch", "tag"):
+        return _git_list_reads(verb, rest)
+    return verb == "remote" and all(arg == "-v" for arg in rest)
+
+
+def _git_config_reads(args: list) -> bool:
+    """True for git config that prints values: a get or list mode, or the
+    subcommands get and list, with read options only, or one key alone. A
+    value, a write option, a second mode or a word with no "." (git config
+    edit) is counted."""
+    mode = args[0] if args[:1] in (["get"], ["list"]) else None
+    keys: list[str] = []
+    stream = iter(args[1:] if mode else args)
+    for arg in stream:
+        name, attached, _ = arg.partition("=")
+        if name in _GIT_CONFIG_VALUES:
+            if not attached and next(stream, None) is None:
+                return False
+        elif arg in _GIT_CONFIG_MODES and mode is None:
+            mode = arg
+        elif arg.startswith("-"):
+            if arg not in _GIT_CONFIG_FLAGS:
+                return False
+        else:
+            keys.append(arg)
+    if mode in ("list", "--list", "-l"):
+        return not keys
+    if mode in ("--get", "--get-all", "--get-regexp"):
+        return 1 <= len(keys) <= 2
+    return len(keys) == 1 and "." in keys[0]
+
+
+def _git_list_reads(verb: str, args: list) -> bool:
+    """True for git branch or tag that lists: listing flags, a filter option
+    or --sort, and a pattern only beside -l/--list, a filter or tag -n. A
+    name with no such option creates a branch or tag. --sort written without
+    "=" takes the next word as its value, as git does; a filter needs no such
+    reading, since any filter makes the command list. --format is counted:
+    its %(signature) atom runs gpg."""
+    listing, named = False, False
+    stream = iter(args)
+    for arg in stream:
+        name = arg.split("=", 1)[0]
+        if name in _GIT_FILTERS or (verb == "tag" and re.fullmatch(r"-n\d*", arg)):
+            listing = True
+        elif arg in _GIT_LIST_FLAGS[verb]:
+            listing = listing or arg in ("-l", "--list")
+        elif arg == "--sort":
+            if next(stream, None) is None:
+                return False
+        elif name != "--sort":
+            if arg.startswith("-"):
+                return False
+            named = True
+    return listing or not named
+
+
+def _sed_reads(args: list) -> bool:
+    """True for sed -n whose script, the first word that is no option, is a
+    line-range print, with read options only. -i, -e, -f and any other
+    option are counted."""
+    words = [arg for arg in args if not arg.startswith("-")]
+    quiet = False
+    for arg in args:
+        if arg in _SED_READ_OPTIONS or re.fullmatch(r"-[nErsuz]+", arg):
+            quiet = quiet or arg in ("--quiet", "--silent") or (arg[1] != "-" and "n" in arg)
+        elif arg.startswith("-"):
+            return False
+    return quiet and bool(words) and _SED_PRINT.fullmatch(words[0]) is not None
 
 
 def _git_runs_a_program(verb: str, arg: str) -> bool:
@@ -431,13 +522,55 @@ def _gh_reads(args: list) -> bool:
     if any(arg.split("=", 1)[0] == "--web" or re.fullmatch(r"-[A-Za-z]*w[A-Za-z]*", arg) for arg in args):
         return False
     if args[:1] == ["api"]:
-        # A method or a field makes the request something other than a GET.
-        return len(args) > 1 and not any(
-            arg.startswith(("--method", "--field", "--raw-field", "--input"))
-            or re.match(r"-[A-Za-z]*[fFX]", arg)
-            for arg in args[1:]
-        )
+        return _gh_api_reads(args[1:])
     return len(args) > 1 and args[1] in _GH_READS.get(args[0], ())
+
+
+def _gh_api_reads(args: list) -> bool:
+    """True for a gh api request that changes nothing: a GET, with or
+    without query fields, or a graphql query. A field without -X GET makes
+    gh send a POST, and --input sends a body. gh completes no option prefix,
+    so each option is matched by its whole name."""
+    endpoints: list[str] = []
+    method = None
+    fields: list[str] = []
+    stream = iter(args)
+    for arg in stream:
+        if arg.startswith("--"):
+            name, attached, value = arg.partition("=")
+            if name in _GH_API_LONG_VALUES and not attached:
+                value = next(stream, None)
+        elif arg.startswith("-") and len(arg) > 1:
+            name, value = arg[:2], arg[2:]
+            if name[1] in _GH_API_SHORT_VALUES:
+                value = value or next(stream, None)
+            elif arg != "-i":
+                return False
+        else:
+            endpoints.append(arg)
+            continue
+        if value is None or name == "--input":
+            return False
+        if name in ("-X", "--method"):
+            method = value
+        elif name in ("-f", "-F", "--field", "--raw-field"):
+            fields.append(value)
+    if len(endpoints) != 1:
+        return False
+    if endpoints[0] == "graphql":
+        queries = [field[len("query="):] for field in fields if field.startswith("query=")]
+        return method is None and len(queries) == 1 and _graphql_reads(queries[0])
+    return method == "GET" or (method is None and not fields)
+
+
+def _graphql_reads(document: str) -> bool:
+    """True for a GraphQL document that is a query: it opens with "{" or
+    "query" and names no mutation or subscription anywhere. A value gh reads
+    from a file ("@path") cannot be told, so it is counted."""
+    return (
+        re.match(r"\s*(?:\{|query\b)", document) is not None
+        and re.search(r"\b(?:mutation|subscription)\b", document) is None
+    )
 
 
 def _plugin_helper_reads(args: list, cwd: str | None) -> bool:
@@ -504,10 +637,18 @@ def _segment_reads(words: list, cwd: str | None = None, piped: bool = False) -> 
             arg.startswith("--f") or re.match(r"-[^-]*[fF]", arg) for arg in args
         )
     if name == "rg":
-        return not any(arg.startswith(("--pre", "--hostname-bin")) for arg in args)
+        # Each runs a program: a preprocessor, a hostname command, and the
+        # decompressors -z/--search-zip starts. rg completes no prefix.
+        return not any(
+            arg.split("=", 1)[0] in ("--pre", "--hostname-bin", "--search-zip")
+            or re.match(r"-[A-Za-z]*z", arg)
+            for arg in args
+        )
     if name == "sort":
         return not any(
-            arg.startswith(("--o", "--c")) or re.match(r"-[A-Za-z]*o", arg)
+            # --output writes a file and --compress-program runs one; sort
+            # completes a prefix, and "--co" is the shortest of the second.
+            arg.startswith(("--o", "--co")) or re.match(r"-[A-Za-z]*o", arg)
             for arg in args
         )
     if name == "date":
@@ -515,12 +656,7 @@ def _segment_reads(words: list, cwd: str | None = None, piped: bool = False) -> 
     if name == "find":
         return not any(arg in _FIND_WRITES for arg in args)
     if name == "sed":
-        return (
-            len(args) >= 2
-            and args[0] == "-n"
-            and _SED_PRINT.fullmatch(args[1]) is not None
-            and not any(arg.startswith("-") for arg in args[2:])
-        )
+        return _sed_reads(args)
     if name == "git":
         return _git_reads(args)
     if name == "gh":
@@ -1462,7 +1598,11 @@ def user_prompt(frame: dict) -> str | None:
     counts (see _origin_less_prompt). The end
     read only moves forward, so a prompt first seen after a read that held
     none was typed after that read."""
-    tail = _transcript_tail(frame)
+    return _prompt_in(_transcript_tail(frame))
+
+
+def _prompt_in(tail: bytes | None) -> str | None:
+    """user_prompt, read from a transcript tail already read."""
     if tail is None:
         return None
     for entry in _entries_carrying(tail, b'"human"'):
@@ -1518,10 +1658,14 @@ def assistant_message(frame: dict) -> str | None:
     end of the transcript, or None when it cannot be told: a call made inside
     a wrapper (its id is not the model's), no readable transcript, or a call
     not found near its end."""
+    return _message_in(frame, _transcript_tail(frame))
+
+
+def _message_in(frame: dict, tail: bytes | None) -> str | None:
+    """assistant_message, read from a transcript tail already read."""
     tool_use_id = frame.get("tool_use_id")
     if not isinstance(tool_use_id, str) or not _TOP_LEVEL_TOOL_USE_ID.fullmatch(tool_use_id):
         return None
-    tail = _transcript_tail(frame)
     if tail is None:
         return None
     for entry in _entries_carrying(tail, f'"{tool_use_id}"'.encode()):
@@ -1549,14 +1693,17 @@ def _advance_persisted(
     snapshot: Snapshot,
     wake_input: dict | None = None,
     edit: str | None = None,
-    message=lambda: None,
-    prompt=lambda: None,
+    message: str | None = None,
+    prompt: str | None = None,
 ) -> tuple[str, list[str]]:
     """Count this call unless it is a credited wake. Returns "" for a call
     that runs, "deny" for one that is denied and "end" for one that also ends
     the turn, and for a counted message the recipient's decided tasks whose
-    wake is still unsent. message gives the id of the assistant message that
-    made this call, or None; it is asked only for a denied call."""
+    wake is still unsent. message is the id of the assistant message that
+    made this call, or None, and prompt the newest prompt the user typed
+    (user_prompt). Both are read from the transcript by the caller before the
+    state lock is taken: the lock is shared with wait_filler_gate, which
+    gives up after 2 seconds."""
     signature = _signature(pending)
 
     def apply(data: dict, section: dict, agent_key: str):
@@ -1590,11 +1737,11 @@ def _advance_persisted(
             signature=signature,
             owners={entry.task_id: entry.owner for entry in pending},
             edit=edit,
-            prompt=prompt(),
+            prompt=prompt,
         )
         terminal = ""
         if denied:
-            made_in = message()
+            made_in = message
             terminal = "end" if ends_turn(new, made_in) else "deny"
             new = note_denial(new, made_in)
         new_section = dict(section, acceptance_stall=new)
@@ -1619,16 +1766,16 @@ def _advance_persisted(
 
 
 def _wrapper_call(
-    frame: dict, team: str, pending: list[PendingTeachback], prompt=lambda: None
+    frame: dict, team: str, pending: list[PendingTeachback], prompt: str | None = None
 ) -> tuple[str, bool]:
     """What a wrapper call is told, and whether it was told so before: "stopped"
     while the stop is in force, "undecided" from the third wrapper call under
     one pending set, else "". The full notice of each kind is given once per
     pending set; the tally records which kind was given. It feeds only this
-    notice, never the stop. prompt gives the newest prompt the user typed, as
-    for a counted call; it is read only for a stop that records a prompt, and
-    after a new one the stop is not in force, as the next counted call starts
-    the count again."""
+    notice, never the stop. prompt is the newest prompt the user typed, read
+    before the state lock is taken, as for a counted call; it matters only for
+    a stop that records a prompt, and after a new one the stop is not in
+    force, as the next counted call starts the count again."""
     signature = _signature(pending)
 
     def apply(data: dict, section: dict, agent_key: str):
@@ -1642,7 +1789,7 @@ def _wrapper_call(
         if (
             _current_stall(stall, team, signature)
             and stall["stopped"]
-            and not (stall.get("prompt") is not None and prompt_resets(stall, prompt()))
+            and not (stall.get("prompt") is not None and prompt_resets(stall, prompt))
         ):
             kind = "stopped"
         elif count >= _SILENT_WRAPPER_CALLS:
@@ -1978,7 +2125,7 @@ def main() -> int:
         )
         if wrapper:
             told, repeat = (
-                _wrapper_call(frame, team, pending, prompt=lambda: user_prompt(frame))
+                _wrapper_call(frame, team, pending, prompt=user_prompt(frame))
                 if pending
                 else ("", False)
             )
@@ -2015,10 +2162,13 @@ def main() -> int:
             in {entry.task_id for entry in pending}
         ):
             edit = edited_signature(tool_input, snapshot, pending, identity.member_team)
+        # Read once, before the state lock is taken; with nothing pending only
+        # a wake's credits are settled, which reads neither value.
+        tail = _transcript_tail(frame) if pending else None
         terminal, unsent = _advance_persisted(
             frame, team, pending, snapshot, wake_input=wake_input, edit=edit,
-            message=lambda: assistant_message(frame),
-            prompt=lambda: user_prompt(frame),
+            message=_message_in(frame, tail),
+            prompt=_prompt_in(tail),
         )
         notice = near_miss_notice(wake_input.get("to"), unsent) if unsent else ""
         if write is not None and write.decision:
