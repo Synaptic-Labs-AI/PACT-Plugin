@@ -22,9 +22,11 @@ Thread-safety: Uses threading.Lock for the session-scoped initialization flag.
 from __future__ import annotations
 
 import atexit
+import glob
 import hashlib
 import logging
 import os
+import re
 import uuid
 import struct
 import subprocess
@@ -92,6 +94,20 @@ logger = logging.getLogger(__name__)
 #    specifically, persists across process restarts within the same session
 _init_lock = threading.Lock()
 _initialized = False
+# The stores (resolved paths, `_store_key`) whose embedding migration a read
+# postponed: initialization ran inside a read scope and skipped it. The first
+# call outside a read scope ON THAT STORE runs it.
+_migration_deferred: "set[str]" = set()
+# The stores whose embedding catch-up a read postponed because it could not do
+# its work there (no vector table, or a migration due). The first call outside
+# a read scope on that store runs it after the migration. A postponed sweep
+# does not touch the session marker, so the marker is not spent.
+_catchup_deferred: "set[str]" = set()
+
+# (store, read scope) pairs whose read-time catch-up already ran in this
+# process: a later read with another scope (after a by-id `get`, whose scope
+# is empty, for one) still runs its own.
+_read_caught_up: "set[tuple]" = set()
 
 # Outcome of this session's embedding catch-up, kept so a STATUS READER can see
 # it. `_ensure_ready()` discards `ensure_memory_ready()`'s return value, and an
@@ -245,6 +261,67 @@ def check_and_install_dependencies() -> dict:
     return {'status': status, 'installed': installed, 'failed': failed}
 
 
+_DECLARED_DIMENSION = re.compile(r"\bembedding\s+float\[(\d+)\]", re.IGNORECASE)
+
+
+def _stored_vector_dimension(conn) -> "tuple[bool, int | None]":
+    """Whether `conn`'s store has a vector table, and its dimension.
+
+    The dimension is the one the table's own definition declares, so an empty
+    table left at an older dimension reads as that dimension rather than as
+    "nothing stored". Without a declaration this can parse, it is the size of
+    one stored vector; with neither, None, which callers treat as a migration
+    being due. sqlite-vec must be loaded on `conn`. Reads only."""
+    found = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='vec_memories'"
+    ).fetchone()
+    if found is None:
+        return False, None
+    declared = _DECLARED_DIMENSION.search(found[0] or "")
+    if declared:
+        return True, int(declared[1])
+    row = conn.execute("SELECT embedding FROM vec_memories LIMIT 1").fetchone()
+    return True, (None if row is None else len(row[0]) // 4)  # 4 bytes per float
+
+
+def _read_can_catch_up() -> bool:
+    """Whether the embedding catch-up can do its work inside a read scope.
+
+    Under the read scope no vector table is created and no migration runs, so
+    the catch-up can only add vectors to a table that already exists at the
+    current dimension. With no table, or with a migration due (a table declared
+    at another dimension, empty or not, or one whose dimension cannot be read),
+    it is postponed to the first call outside the scope. A store this cannot inspect is
+    postponed too, which writes nothing. Without sqlite-vec the catch-up writes
+    nothing and reports why, so it runs; so it does when sqlite-vec is installed
+    but will not load and a vector table exists, since its query then fails the
+    same way and reports that.
+    """
+    try:
+        import sqlite_vec  # noqa: F401  # availability probe
+        from .database import get_connection, load_sqlite_vec
+        from .embeddings import EMBEDDING_DIM
+    except ImportError:
+        return True
+    try:
+        conn = get_connection()
+    except Exception:  # noqa: BLE001
+        return False
+    try:
+        try:
+            load_sqlite_vec(conn)
+        except Exception:  # noqa: BLE001
+            return conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name = 'vec_memories'"
+            ).fetchone() is not None
+        exists, dim = _stored_vector_dimension(conn)
+    except Exception:  # noqa: BLE001
+        return False
+    finally:
+        conn.close()
+    return exists and dim == EMBEDDING_DIM
+
+
 def maybe_migrate_embeddings() -> dict:
     """
     Check if embeddings need migration due to dimension change.
@@ -264,8 +341,8 @@ def maybe_migrate_embeddings() -> dict:
         # Import required modules - we're inside the scripts package now
         try:
             import pysqlite3 as sqlite3  # noqa: F401  # availability probe: absence must route to skipped_deps
-            import sqlite_vec
-            from .database import get_connection
+            import sqlite_vec  # noqa: F401  # availability probe: absence must route to skipped_deps
+            from .database import get_connection, load_sqlite_vec
             from .embeddings import get_embedding_service, generate_embedding_text, EMBEDDING_DIM
         except ImportError:
             # Distinct status to differentiate from "nothing to migrate"
@@ -276,39 +353,23 @@ def maybe_migrate_embeddings() -> dict:
 
         # Connect to database
         conn = get_connection()
-        sqlite_vec.load(conn)
+        load_sqlite_vec(conn)
 
-        # Check if vec_memories table exists
-        cursor = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='vec_memories'"
-        )
-        if cursor.fetchone() is None:
-            conn.close()
-            return result  # No table, nothing to migrate
-
-        # Check actual dimension via byte-length of a stored embedding.
-        # Uses len(blob)//4 (not MATCH probe) because we need the actual old
-        # dimension value for the diagnostic message below.
-        # Note: database.py:_check_and_migrate_vector_table uses a MATCH probe
-        # instead — it only needs binary match/mismatch, not the old value.
+        # The table's dimension (`_stored_vector_dimension`): the one its
+        # definition declares, else one stored vector's size. The value itself
+        # is needed for the diagnostic message below.
         try:
-            row = conn.execute("SELECT embedding FROM vec_memories LIMIT 1").fetchone()
-            if row is None:
-                conn.close()
-                return result  # Empty table, nothing to migrate
-
-            actual_dim = len(row[0]) // 4  # 4 bytes per float
-            if actual_dim == expected_dim:
-                conn.close()
-                return result  # Dimensions match, no migration needed
-
+            exists, actual_dim = _stored_vector_dimension(conn)
         except Exception:
             conn.close()
             return result
+        if not exists or actual_dim == expected_dim:
+            conn.close()
+            return result  # No table, or one at the current dimension
 
         # Dimension mismatch detected - need to migrate
         result["status"] = "migrating"
-        result["message"] = f"Migrating embeddings: {actual_dim}-dim -> {expected_dim}-dim"
+        result["message"] = f"Migrating embeddings: {actual_dim or 'unknown'}-dim -> {expected_dim}-dim"
 
         # Drop old table
         conn.execute("DROP TABLE IF EXISTS vec_memories")
@@ -371,6 +432,15 @@ try:
     from .pact_session import get_session_id_from_context_file
 except ImportError:
     from pact_session import get_session_id_from_context_file
+try:
+    from .config import catchup_projects_bound, read_only_scope_active, resolve_db_path
+except ImportError:
+    from config import catchup_projects_bound, read_only_scope_active, resolve_db_path
+
+
+def _store_key() -> str:
+    """The store this call is bound to, resolved, as the postponement key."""
+    return os.path.realpath(resolve_db_path())
 
 
 # Fallback marker name for when the session id cannot be resolved. Process-
@@ -382,6 +452,33 @@ except ImportError:
 # for every later session permanently. A process-unique name is fail-SAFE — the
 # worst case is that a sweep runs more than once.
 _PROCESS_MARKER_TOKEN = f"process-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+
+# Where the session markers live. A test harness relocates them with this
+# variable, read once at import, as it relocates the store
+# (`config.MEMORY_DIR_ENV`); production leaves it unset. It stays in shipped
+# code because the CLI tests run this module in child processes, which a
+# test-side patch cannot reach and an environment variable does; set, it only
+# moves the markers to another directory.
+MARKER_DIR_ENV = "PACT_TEST_MARKER_DIR"
+
+
+def _marker_dir(value: str | None) -> Path:
+    """The marker directory for the variable's `value`: that path when it is
+    absolute, else `/tmp`. Markers are created and unlinked by pattern in this
+    directory, so a relative value, which would follow the process's working
+    directory, is read as unset.
+
+    NOT REFUSED, unlike a relative `config.MEMORY_DIR_ENV`: that variable
+    falls back to the user's store, which a test must never open, so it
+    raises. This one falls back to the directory production always uses,
+    where a marker only records that one session's catch-up ran, and it is
+    read at import, where raising would fail every importer."""
+    if value and os.path.isabs(value):
+        return Path(value)
+    return Path("/tmp")
+
+
+_MARKER_DIR = _marker_dir(os.environ.get(MARKER_DIR_ENV))
 
 # Upper bound for the session-derived part of the /tmp marker filename. 64
 # keeps the whole name far below NAME_MAX (255 on the usual filesystems) while
@@ -408,12 +505,37 @@ def _remove_process_marker() -> None:
     never runs atexit handlers and leaves its marker behind. Those markers are
     empty and unmatchable rather than harmful, so nothing recovers them.
     """
-    try:
-        (Path("/tmp") / f"pact_embedding_attempted_{_PROCESS_MARKER_TOKEN}").unlink(
-            missing_ok=True
-        )
-    except OSError:
-        pass
+    base = _MARKER_DIR / f"pact_embedding_attempted_{_PROCESS_MARKER_TOKEN}"
+    # BY NAME, not by listing: this runs at the exit of every process that
+    # imported the module, and the directory is `/tmp` in production. Only
+    # this process can have written a marker under its own token, so the
+    # read-attempt markers it recorded are all there are.
+    for marker in (base, *sorted(_process_read_markers)):
+        try:
+            os.unlink(marker)
+        except OSError:  # absent included: there is nothing to remove
+            pass
+
+
+# The read-attempt markers this process wrote under its own fallback token,
+# for `_remove_process_marker`.
+_process_read_markers: set = set()
+
+
+def _unlink_marker(base: Path) -> None:
+    """Remove the attempt marker `base` and every read-attempt marker beside
+    it (`_read_attempt_path`, one per read scope). Raises what unlink raises.
+
+    It lists the marker directory, because another process of the same
+    session may have written a read-attempt marker; only an explicit clear
+    calls it, never the exit hook."""
+    base.unlink(missing_ok=True)
+    # EXACTLY `_read_attempt_path`'s names: a looser `<name>_read_*` glob also
+    # matches another session's marker whose id starts with `<id>_read_`.
+    own = re.compile(re.escape(base.name) + r"_read_[0-9a-f]{%d}" % _READ_DIGEST_LENGTH)
+    for read_marker in base.parent.glob(f"{glob.escape(base.name)}_read_*"):
+        if own.fullmatch(read_marker.name):
+            read_marker.unlink(missing_ok=True)
 
 
 # Registered unconditionally: it is a no-op when no fallback marker was created,
@@ -446,7 +568,21 @@ def _get_embedding_attempted_path() -> Path:
     if len(slug) > _MAX_MARKER_SLUG_CHARS:
         digest = hashlib.sha256(slug.encode("utf-8")).hexdigest()[:16]
         slug = f"{slug[:_MAX_MARKER_SLUG_CHARS - 17]}-{digest}"
-    return Path("/tmp") / f"pact_embedding_attempted_{slug}"
+    return _MARKER_DIR / f"pact_embedding_attempted_{slug}"
+
+
+# The hex digits of a read-attempt marker's scope digest (`_unlink_marker`).
+_READ_DIGEST_LENGTH = 16
+
+
+def _read_attempt_path(marker_path: Path, scope) -> Path:
+    """The marker a read's catch-up writes for this session and `scope` (its
+    project ids), beside the session marker, which only a store-wide sweep
+    writes. It keeps that marker's predictable name under /tmp on purpose:
+    the name holds no secret, and a planted or missing marker only skips or
+    repeats one catch-up attempt, as it does for the session marker."""
+    digest = hashlib.sha256("\0".join(sorted(scope)).encode("utf-8")).hexdigest()[:_READ_DIGEST_LENGTH]
+    return marker_path.with_name(f"{marker_path.name}_read_{digest}")
 
 
 def maybe_embed_pending() -> dict:
@@ -475,9 +611,22 @@ def maybe_embed_pending() -> dict:
     # file may exist and be unreadable; telling the caller creation failed
     # sends them to the wrong remedy (permissions or the path, not a write
     # that was never attempted). Both skip the sweep.
+    # A READ'S CATCH-UP IS LIMITED TO ITS SCOPE (`catchup_projects`), so it
+    # does not spend the session marker: the store-wide sweep stays due, and
+    # `ensure_memory_ready` postpones it to the first call outside the read
+    # scope. It honours that marker, and records its own attempt in a marker
+    # for the session and that scope (`_read_attempt_path`), so a memory
+    # whose embedding keeps failing is tried once per session by reads, not by
+    # every read.
+    scope = catchup_projects_bound()
+    if scope is not None and not scope:
+        # AN EMPTY SCOPE (a `get` by full id) EMBEDS NOTHING, so it spends
+        # no marker and starts no pass.
+        return result
     marker_path = _get_embedding_attempted_path()
+    attempt_path = marker_path if scope is None else _read_attempt_path(marker_path, scope)
     try:
-        already_attempted = marker_path.exists()
+        already_attempted = marker_path.exists() or attempt_path.exists()
     except OSError:
         result["message"] = "Could not check session marker"
         return result
@@ -485,10 +634,12 @@ def maybe_embed_pending() -> dict:
         result["message"] = "Already attempted this session"
         return result
     try:
-        marker_path.touch()
+        attempt_path.touch()
     except OSError:
         result["message"] = "Could not create session marker"
         return result
+    if scope is not None and _PROCESS_MARKER_TOKEN in marker_path.name:
+        _process_read_markers.add(attempt_path)
 
     try:
         # Import the embedding catch-up function from sibling module
@@ -535,9 +686,12 @@ def maybe_embed_pending() -> dict:
             result["status"] = "error" if unknown == "query_failed" else "degraded"
             result["unembedded_unknown"] = unknown
             result["message"] = (
-                f"Outstanding embedding work is UNKNOWN ({unknown}) -- the sweep "
-                f"could not query the vector table, so this is not a report of "
-                f"zero work."
+                "There is no vector table and none can be created here, so no "
+                "memory was embedded; this is not a report of zero work."
+                if unknown == "vector_table_missing"
+                else f"Outstanding embedding work is UNKNOWN ({unknown}) -- the "
+                f"sweep could not query the vector table, so this is not a "
+                f"report of zero work."
             )
             return result
 
@@ -550,6 +704,16 @@ def maybe_embed_pending() -> dict:
         result["status"] = "error"
         result["message"] = str(e)[:50]
         return result
+
+
+def _postponed_work_due() -> bool:
+    """Whether a migration or a store-wide catch-up a read postponed is due
+    on this call's store: each runs on the first call outside a read scope,
+    the catch-up whether or not a migration was postponed with it."""
+    if not (_migration_deferred or _catchup_deferred) or read_only_scope_active():
+        return False
+    store = _store_key()
+    return store in _migration_deferred or store in _catchup_deferred
 
 
 def ensure_memory_ready() -> dict:
@@ -571,15 +735,39 @@ def ensure_memory_ready() -> dict:
             - migration: dict - Migration result
             - embedding: dict - Embedding catch-up result
     """
-    global _initialized
+    global _initialized, _last_catchup_result, _last_ready_result
 
-    # Fast path: already initialized this session
-    if _initialized:
+    # Fast path: already initialized this session, and nothing a read
+    # postponed is due on this call's store.
+    if _initialized and not _postponed_work_due() and not _read_catchup_due():
         return {"already_initialized": True}
 
     with _init_lock:
         # Double-check after acquiring lock
         if _initialized:
+            store = _store_key()
+            if _postponed_work_due():
+                deferred: dict = {"already_initialized": True}
+                if store in _migration_deferred:
+                    _migration_deferred.discard(store)
+                    deferred["migration"] = maybe_migrate_embeddings()
+                if store in _catchup_deferred:
+                    # After the migration, which may have rebuilt the table.
+                    _catchup_deferred.discard(store)
+                    swept = maybe_embed_pending()
+                    # A SKIP IS NOT AN OUTCOME here either: a sweep that skips
+                    # looked at nothing, so it does not replace what an
+                    # earlier sweep found. It does replace a postponement
+                    # (what `_read_catchup` records), which this call has
+                    # now taken up.
+                    postponed = {"status": "deferred", "message": None}
+                    found_earlier = _last_catchup_result not in (None, postponed)
+                    if swept.get("status") != "skipped" or not found_earlier:
+                        _last_catchup_result = swept
+                    deferred["embedding"] = swept
+                return deferred
+            if _read_catchup_due():
+                return {"already_initialized": True, "embedding": _read_catchup()}
             return {"already_initialized": True}
 
         result = {
@@ -598,25 +786,46 @@ def ensure_memory_ready() -> dict:
         if deps_result.get("failed"):
             logger.warning(f"Failed to install: {', '.join(deps_result['failed'])}")
 
-        # 2. Migrate embeddings if dimension changed
-        migration_result = maybe_migrate_embeddings()
+        # 2. Migrate embeddings if dimension changed. A READ RUNS NO MIGRATION:
+        # the migration drops and recreates the vector table, so inside a read
+        # scope it waits for the first call outside one.
+        if read_only_scope_active():
+            _migration_deferred.add(_store_key())
+            migration_result = {"status": "deferred", "message": None}
+        else:
+            migration_result = maybe_migrate_embeddings()
         result["migration"] = migration_result
 
         if migration_result.get("message"):
             logger.info(f"Migration: {migration_result['message']}")
 
-        # 3. Process any unembedded memories
-        embedding_result = maybe_embed_pending()
+        # 3. Process any unembedded memories. THE ONE WRITE A READ MAY MAKE:
+        # under the read scope the catch-up runs only when a vector table
+        # exists at the current dimension, and then it writes vector rows
+        # only, for the read's projects: it adds one for a memory not yet
+        # embedded, moves one left under another project id to its memory's
+        # id with the same stored values, and removes one whose memory is
+        # gone. No memory, file or schema changes. Without that
+        # table, or with a migration due, it cannot work there, so it is
+        # postponed without spending the session marker and runs after the
+        # migration on the first call outside the scope. Until then a read's
+        # search still returns those memories: with no vector table, search
+        # falls back to keyword matching. Running it whenever a table exists
+        # matters because search falls back to keywords only when vector search
+        # returns nothing, so an unembedded memory beside embedded ones would
+        # not be found.
+        if read_only_scope_active():
+            embedding_result = _read_catchup()
+        else:
+            embedding_result = maybe_embed_pending()
+            # Record it for `get_embedding_catchup_status()`. Assigned here
+            # rather than inside `maybe_embed_pending` so there is ONE write
+            # site instead of one per early return.
+            _last_catchup_result = embedding_result
         result["embedding"] = embedding_result
-        # Record it for `get_embedding_catchup_status()`. Assigned here rather
-        # than inside `maybe_embed_pending` so there is ONE write site instead
-        # of one per early return.
-        global _last_catchup_result
-        _last_catchup_result = embedding_result
         # The one write site for `get_memory_init_status()`: `result` carries
         # `deps` (including the interpreter refusal), `migration` and
-        # `embedding`. The fast-path return above is deliberately outside it.
-        global _last_ready_result
+        # `embedding`. The fast-path returns above are deliberately outside it.
         _last_ready_result = result
 
         if embedding_result.get("message") and embedding_result.get("status") == "ok":
@@ -629,11 +838,50 @@ def ensure_memory_ready() -> dict:
         return result
 
 
+def _read_catchup_due() -> bool:
+    """Whether this read's scope has a catch-up this process has not run."""
+    if not read_only_scope_active():
+        return False
+    scope = catchup_projects_bound()
+    return bool(scope) and (_store_key(), scope) not in _read_caught_up
+
+
+def _read_catchup() -> dict:
+    """The catch-up a read runs for its own scope, or postpones when it
+    cannot work in a read (`_read_can_catch_up`). Caller holds `_init_lock`."""
+    global _last_catchup_result
+    scope = catchup_projects_bound()
+    if not _read_can_catch_up():
+        _catchup_deferred.add(_store_key())
+        # The outcome is recorded too, so a later read of the same scope does
+        # not probe again; the store-wide sweep outside a read takes it up.
+        if scope:
+            _read_caught_up.add((_store_key(), scope))
+        # A STATUS READER SEES THE POSTPONEMENT, not an older outcome.
+        postponed = {"status": "deferred", "message": None}
+        _last_catchup_result = postponed
+        return postponed
+    swept = maybe_embed_pending()
+    # A SKIP IS NOT AN OUTCOME: a read that skips (the session's sweep already
+    # ran, an empty scope, a marker fault) looked at nothing, so it does not
+    # replace what an earlier sweep found. A status reader keeps that.
+    if _last_catchup_result is None or swept.get("status") != "skipped":
+        _last_catchup_result = swept
+    if scope is not None:
+        # A read's scoped catch-up leaves the store-wide sweep due.
+        _catchup_deferred.add(_store_key())
+    if scope:
+        _read_caught_up.add((_store_key(), scope))
+    return swept
+
+
 def get_embedding_catchup_status() -> "dict | None":
     """This session's embedding catch-up outcome, for a status reader.
 
-    None means the catch-up has not run in this process yet. Otherwise the dict
-    `maybe_embed_pending()` returned, whose `status` distinguishes a sweep that
+    None means the catch-up has not run in this process yet; `deferred` means
+    the last call postponed it (a read that could not do it). Otherwise the dict
+    `maybe_embed_pending()` returned, kept while later catch-ups skip (a skip
+    looked at nothing), whose `status` distinguishes a sweep that
     LOOKED and found nothing (`ok`) from one that COULD NOT LOOK (`degraded`, or
     `error` when the query raised despite both dependencies being present).
 
@@ -683,19 +931,22 @@ def reset_initialization() -> None:
     global _initialized, _last_ready_result, _last_catchup_result
     with _init_lock:
         _initialized = False
+        _migration_deferred.clear()
+        _catchup_deferred.clear()
+        _read_caught_up.clear()
         _last_ready_result = None
         _last_catchup_result = None
 
 
 def clear_embedding_marker() -> None:
     """
-    Delete the embedding attempt marker so maybe_embed_pending() can run again.
+    Delete the embedding attempt marker, and the session's read-attempt
+    markers, so maybe_embed_pending() can run again for a write and a read.
 
     Separated from reset_initialization() so that resetting the in-memory flag
     cannot remove a marker belonging to another process.
     """
-    marker_path = _get_embedding_attempted_path()
-    marker_path.unlink(missing_ok=True)
+    _unlink_marker(_get_embedding_attempted_path())
 
 
 def is_initialized() -> bool:

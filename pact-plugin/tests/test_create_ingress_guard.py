@@ -39,10 +39,7 @@ import pytest
 
 from helpers import create_test_schema
 
-try:
-    import pysqlite3 as sqlite3
-except ImportError:
-    import sqlite3
+from scripts.database import sqlite3
 
 from memory_repair import shred_detect  # noqa: E402
 from scripts.database import (  # noqa: E402
@@ -220,6 +217,9 @@ class TestTheDetectorFindsNothingAfterAGuardedSave:
         for field in sorted(LIST_FIELDS):
             create_memory(db_conn, {"context": "control", field: healthy_value(field)})
         db_conn.commit()
+        # The detector opens the standard sqlite3: no store-code connection
+        # may be open on the file meanwhile (fixtures/sqlite_copy_probe.py).
+        db_conn.close()
 
         report = shred_detect.scan_database(str(db_path))
 
@@ -238,10 +238,14 @@ class TestTheDetectorFindsNothingAfterAGuardedSave:
         """
         shredded = json.dumps(sorted({c.strip() for c in PROSE}))
         db_conn.execute(
-            "INSERT INTO memories (id, context, reasoning_chains) VALUES (?, ?, ?)",
+            # `created_at` and `updated_at` are given: the store's schema
+            # has no default for them.
+            "INSERT INTO memories (id, context, reasoning_chains, created_at, updated_at) "
+            "VALUES (?, ?, ?, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')",
             ("damaged", "control", shredded),
         )
         db_conn.commit()
+        db_conn.close()  # as above: no store-code connection beside the detector's
 
         report = shred_detect.scan_database(str(db_path))
 

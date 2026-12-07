@@ -226,6 +226,7 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
          # a function. pin_credit reached via claude_md_drift's write record,
          # imported inside a function.
     "teammate_idle": frozenset({
+        "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
         "subagent_meta",  # background_work's module-level edge
         "background_launch", "background_work",
         "constants", "error_output", "intentional_wait",
@@ -254,6 +255,7 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
          # reached by the post-merge reminder job; a classifier change in
          # merge_guard_common now changes this hook's reminder.
     "agent_handoff_emitter": frozenset({
+        "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
         "agent_handoff_marker", "canonical_json", "constants",
         "pact_context", "paths",
         "session_journal", "session_registry", "session_state", "state_file",
@@ -299,12 +301,14 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
          # That import runs on the compact branch only, with its output
          # captured, and a failure to load reads as no marker.
     "session_end": frozenset({
+        "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
         "constants", "error_output", "gh_helpers", "pact_context", "paths",
         "session_journal", "session_registry", "session_state", "state_file",
         "task_utils",
     }),  # gh_helpers reached via `from shared import check_pr_state`, a name
          # the package re-exports from it.
     "postcompact_archive": frozenset({
+        "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
         "compaction_owner", "constants", "error_output", "pact_context", "paths",
         "session_journal", "session_registry", "session_state",
     }),  # compaction_owner reached via staging and settling the summary;
@@ -342,6 +346,7 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
          # inside a function); background_launch, intentional_wait and
          # state_file are its transitive edges.
     "task_lifecycle_gate": frozenset({
+        "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
         "agent_handoff_marker", "canonical_json", "constants",
         "dispatch_helpers", "handoff_schema",
         "intentional_wait", "pact_context", "paths", "session_journal",
@@ -363,6 +368,7 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
          # + completion-time); it is a pure stdlib-free leaf, so it adds no
          # further transitive edges.
     "bootstrap_gate": frozenset({
+        "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
         "compaction_owner", "constants", "marker_schema", "pact_context",
         "paths", "session_journal", "session_registry",
         "session_state",
@@ -409,6 +415,7 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
          # is the SOURCE edge that also grows bootstrap_gate's closure (which
          # imports bootstrap_marker_writer).
     "file_tracker": frozenset({
+        "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
         "subagent_meta",  # background_work's module-level edge
         "background_launch", "background_work", "constants", "intentional_wait",
         "pact_context", "paths", "session_journal", "session_registry",
@@ -416,6 +423,7 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
         "actor_identity", "cloud_roster",  # cloud roster (#1670): intentional_wait's owner fallback
     }),
     "peer_inject": frozenset({
+        "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
         "subagent_meta",  # background_work's module-level edge
         "background_launch", "background_work", "constants", "intentional_wait",
         "pact_context", "paths", "peer_context", "plugin_manifest",
@@ -424,6 +432,7 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
         "actor_identity", "cloud_roster",  # cloud roster (#1670): intentional_wait's owner fallback
     }),
     "validate_handoff": frozenset({
+        "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
         "subagent_meta",  # background_work's module-level edge
         "background_launch", "background_work", "constants", "error_output",
         "intentional_wait", "pact_context", "paths", "session_journal",
@@ -435,6 +444,7 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
          # check imports turn_end_gate, which reaches background_work and
          # state_file and their helpers.
     "stop_background_gate": frozenset({
+        "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
         "subagent_meta",  # background_work's module-level edge
         "background_launch", "background_work", "constants", "intentional_wait",
         "pact_context", "paths", "session_journal", "session_registry",
@@ -444,12 +454,14 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
         "wait_target",  # turn_end_gate's watcher-shape import
     }),  # regenerated from the live derivation.
     "merge_guard_pre": frozenset({
+        "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
         "constants", "merge_guard_common", "pact_context", "paths",
         "session_journal", "session_registry", "session_state",
     }),  # both merge guards reach merge_guard_common (the shared token SSOT)
          # + the path/session helper spine; regenerated from the live AST
          # derivation (test_hook_infra_classifier oracle), KD-10.
     "merge_guard_post": frozenset({
+        "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
         "constants", "error_output", "gh_helpers", "merge_guard_common",
         "pact_context", "paths", "session_journal", "session_registry",
         "session_state", "tool_response",
@@ -457,6 +469,7 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
          # tool_response (the canonical-envelope extractor) and gh_helpers
          # (the PR state check that confirms a merge or close).
     "wait_filler_gate": frozenset({
+        "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
         "subagent_meta",  # background_work's module-level edge
         "background_launch", "background_work", "constants", "intentional_wait",
         "pact_context", "paths", "session_journal", "session_registry",
@@ -465,6 +478,7 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
         "wait_target",  # the tier-3 arm-command builder (lazy import)
     }),
     "acceptance_stall_gate": frozenset({
+        "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
         "subagent_meta",  # background_work's module-level edge
         "background_launch", "background_work", "constants", "intentional_wait",
         "pact_context", "paths", "session_journal", "session_registry",
@@ -484,6 +498,7 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
          # (edit_simulation), the decision (pin_growth) and the chain credit
          # (pin_credit, with claude_md_drift's record key and hash).
     "task_claim_gate": frozenset({
+        "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
         "agent_handoff_marker", "canonical_json", "constants",
         "intentional_wait",
         "pact_context", "paths", "session_journal", "session_registry",
@@ -493,6 +508,7 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
         "actor_identity", "cloud_roster", "state_file", "subagent_meta",
     }),  # from the live derivation.
     "handoff_ordering_gate": frozenset({
+        "git_helpers",  # loopfree_resolve, a symlink-loop-aware resolve
         "constants", "dispatch_helpers", "intentional_wait", "pact_config",
         "pact_context", "paths", "session_journal", "session_registry",
         "session_state", "task_utils", "teachback_schema", "variety_scorer",

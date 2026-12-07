@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from .failure_cause import failure_cause
 from .paths import get_claude_config_dir
+from .git_helpers import loopfree_resolve
 
 # The finder is imported inside the functions that use it: shared/__init__.py
 # imports this module, so a module-level import would load it in every hook.
@@ -126,7 +127,7 @@ def file_lock(target_file: Path):
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
-                    # S8 (security-engineer-review): emit a stderr
+                    # Emit a stderr
                     # warning before raising. Callers fail-open on
                     # TimeoutError (skip the cleanup pass), so without
                     # this warning a stuck holder would silently defer
@@ -192,7 +193,7 @@ MEMORY_END_MARKER = "<!-- PACT_MEMORY_END -->"
 # `tests/test_managed_comment_mirror.py` holds this copy to that definition.
 # `## Pinned Context` carries no comment in the template, so it gets none here.
 RETRIEVED_CONTEXT_COMMENT = "<!-- Auto-managed by pact-memory skill. Last 3 retrieved memories shown. -->"
-WORKING_MEMORY_COMMENT = "<!-- Auto-managed by pact-memory skill. Full history searchable via pact-memory skill. Keyed by folder name, so another checkout with the same name shares this section. -->"
+WORKING_MEMORY_COMMENT = "<!-- Auto-managed by pact-memory skill. Full history searchable via pact-memory skill. The memory skill's `project-id show` reports this section's key. When the identity declines, nothing is written to this section. -->"
 
 # Declared START boundary of the `## Pinned Context` section. The pinned
 # region's extent was INFERRED before this pair existed -- every reader guessed
@@ -377,9 +378,16 @@ _STALE_ORCHESTRATOR_LINE_RE = re.compile(
     r"^The global PACT Orchestrator is loaded from `~/\.claude/CLAUDE\.md`\.?\s*$",
 )
 
+# The prefix of a memory section's own comment, in this and every earlier
+# release. A migration drops each row that is one such comment INSIDE A MEMORY
+# SECTION (`_in_memory_section`), found by the finder as a marker line, and
+# the rebuilt section gets the current comment, so an earlier release's
+# wording is never kept beside it. A copy in a user's section stays.
+_SECTION_COMMENT_PREFIX = "<!-- Auto-managed by pact-memory skill."
+
 
 class ContainmentError(OSError):
-    """A CLAUDE.md write target escaped its project containment boundary (#1247).
+    """A CLAUDE.md write target escaped its project containment boundary.
 
     Subclasses OSError so a caller that does not name it explicitly still
     catches it via `except OSError`. Callers convert it to an OPAQUE skip
@@ -503,7 +511,7 @@ def _read_replaced(path: Path) -> str:
 
 def _atomic_write_text(target: Path, content: str, project_root: Path) -> None:
     """Replace `target`'s contents with `content` atomically, iff the directory
-    the write will bind into is contained within `project_root` (#1247).
+    the write will bind into is contained within `project_root`.
 
     `Path.write_text` truncates the file and THEN writes, so a crash, a full
     disk, or a kill between those two steps leaves a TRUNCATED CLAUDE.md. That
@@ -579,7 +587,7 @@ def _atomic_write_text(target: Path, content: str, project_root: Path) -> None:
     check and the act agree, which it does, on the WRONG side, by making the
     write follow the leaf; (2) replacing temp-plus-rename with an open/truncate
     on the target. MEASURED, so the guarantee is stated at its real strength:
-    with either rewrite spliced in, `TestR6InProjectRedirectResidualDocumented`
+    with either rewrite spliced in, the in-project redirect residual test
     turns RED on its victim-untouched assertion, so the in-project half of this
     coupling IS pinned by an executing test today. The out-of-project half is
     pinned separately, and could not be pinned at all before this predicate,
@@ -605,7 +613,7 @@ def _atomic_write_text(target: Path, content: str, project_root: Path) -> None:
     `hooks/shared/` (separate package). This twin IS drift-gated by
     TestAtomicWriteTwinCopyDrift (mirroring TestFileLockTwinCopyDrift): the
     containment CHECK is a security invariant that must not silently diverge
-    between the hook and skill copies (#1118-class hazard). That gate compares
+    between the hook and skill copies (a twin-copy drift hazard). That gate compares
     only THIS function's body, which is why the check is inlined here rather
     than extracted -- a named helper would have to be twinned too, and would
     sit outside every drift gate in the repo.
@@ -639,7 +647,7 @@ def _atomic_write_text(target: Path, content: str, project_root: Path) -> None:
             "refusing write: no containment anchor was supplied"
         )
 
-    # #1247 CONTAINMENT, fail-CLOSED, BEFORE anything is created: kernel object
+    # CONTAINMENT, fail-CLOSED, BEFORE anything is created: kernel object
     # ancestry on a pinned directory descriptor. No Path.resolve(), no
     # os.path.realpath, no string comparison takes part in this decision.
     try:
@@ -648,7 +656,7 @@ def _atomic_write_text(target: Path, content: str, project_root: Path) -> None:
         # FOLLOWS symlinks, deliberately: this is exactly how the kernel will
         # traverse the parent chain for the write. O_NOFOLLOW here would refuse
         # any symlinked final component of the parent path -- including a benign
-        # in-project `.claude` -> `<project>/config/claude`, which the pre-#1247
+        # in-project `.claude` -> `<project>/config/claude`, which the earlier
         # code allowed -- a NEW over-block on an axis that is not containment.
         # It would also add nothing: the ancestry test below runs ON this
         # descriptor, so there is no check-then-open gap for it to close.
@@ -845,7 +853,7 @@ def _atomic_write_text(target: Path, content: str, project_root: Path) -> None:
 
 def _legacy_spans_after_cuts(doc: Document, cuts: list[tuple[int, int]],
                              header_end: int) -> list[tuple[int, int]]:
-    """The stale loader lines the ORIGINAL file `doc` reads as visible prose,
+    """The stale lines (`_legacy_line_spans`) the ORIGINAL file `doc` reads,
     as spans in the text left after dropping `cuts` from `doc.text` and then
     its first `header_end` characters. Parsing that text instead would decide
     on a text the cuts have changed: a cut session block that closes an HTML
@@ -858,14 +866,41 @@ def _legacy_spans_after_cuts(doc: Document, cuts: list[tuple[int, int]],
 
 
 def _legacy_line_spans(doc: Document) -> list[tuple[int, int]]:
-    """The (start, end) span in `doc.text` of each stale loader line the
-    parser reads as visible prose (`find_lines` rows whose `in_html` is
-    False), with its line break. A copy inside an HTML block that hides it,
-    such as a comment, is the user's text and stays. A leading U+FEFF is not
-    part of row 0's span, so it stays at byte 0."""
-    return [(doc.row_start(row), doc.lines[row].end)
-            for row in doc.find_lines(_STALE_ORCHESTRATOR_LINE_RE)
-            if not doc.lines[row].in_html]
+    """The (start, end) span in `doc.text`, with its line break, of each stale
+    line: a loader line the parser reads as visible prose (`find_lines` rows
+    whose `in_html` is False), and a memory-section comment of any release
+    that the finder reads as a marker line. A copy inside an HTML block that
+    hides it, in a fence, or sharing its line is the user's text and stays. A
+    leading U+FEFF is not part of row 0's span, so it stays at byte 0."""
+    loader_rows = [row for row in doc.find_lines(_STALE_ORCHESTRATOR_LINE_RE)
+                   if not doc.lines[row].in_html]
+    # FOUND, DUPLICATE and a stray's MALFORMED all carry the clean comment
+    # rows as spans; an UNKNOWN reading carries none, and drops nothing. ONLY
+    # a comment inside a memory section is the section's own, at any row of
+    # the section, the middle of an entry included: a copy in a
+    # user's section is the user's text and stays, and so is one in
+    # `## Pinned Context`, which the plugin never writes the comment into: a
+    # whole-line pin that starts like the comment is the user's pin.
+    comment = doc.find_marker(_SECTION_COMMENT_PREFIX)
+    boundaries = [row for row in doc.find_lines(_SECTION_BOUNDARY_RE) if not doc.lines[row].in_html]
+    memory_headings = {
+        row for pattern in _COMMENTED_HEADING_RES for row in doc.find_lines(pattern)
+        if not doc.lines[row].in_html
+    }
+    comment_rows = [
+        first for first, _ in comment.spans
+        if _in_memory_section(first, boundaries, memory_headings)
+    ]
+    rows = sorted({*loader_rows, *comment_rows})
+    return [(doc.row_start(row), doc.lines[row].end) for row in rows]
+
+
+def _in_memory_section(row: int, boundaries: list[int], memory_headings: set[int]) -> bool:
+    """Whether `row` lies in a memory section: the nearest visible `# ` or
+    `## ` heading above it (`boundaries`, from the finder) is one of
+    `memory_headings`, the memory headings that carry the section comment."""
+    above = [heading for heading in boundaries if heading < row]
+    return bool(above) and above[-1] in memory_headings
 
 
 
@@ -1522,6 +1557,11 @@ _MEMORY_HEADING_RES = {
     heading: re.compile(re.escape(heading) + r"\s*$")
     for heading in ("## Retrieved Context", "## Pinned Context", "## Working Memory")
 }
+# The memory headings the plugin writes the section comment under.
+_COMMENTED_HEADING_RES = (
+    _MEMORY_HEADING_RES["## Retrieved Context"],
+    _MEMORY_HEADING_RES["## Working Memory"],
+)
 # Any `# ` or `## ` heading, indent-tolerant (see the boundary note in
 # _plan_migration).
 _SECTION_BOUNDARY_RE = re.compile(r"\s*#{1,2} +\S")
@@ -1774,20 +1814,12 @@ def _plan_migration(content: str) -> tuple[str | None, str | None]:
         pieces = memory_sections[heading]
         comment = heading_comments.get(heading)
         parts.append(f"\n{heading}\n" if index else f"{heading}\n")
-        # ADD THE COMMENT ONLY WHEN THE SECTION ARRIVES WITHOUT ONE, and test
-        # for it on EVERY ROW OF THE BODY rather than at the start.
-        #
-        # A PREFIX TEST GIVES A DUPLICATE ON THREE SHAPES A DOCUMENT REALLY
-        # HAS: the comment after a blank line, the comment indented, and a
-        # different comment first. Each one reads as absent to `startswith`,
-        # so each one gains a second copy.
-        #
-        # A row that holds only the comment counts. A quote of it inside a
-        # fence, in inline code or mid-line does not, so that body gains the
-        # comment.
-        if comment and not any(
-                rows.find_marker(comment, (section_line.row, section_line.row)).state is State.FOUND
-                for section_lines, _ in pieces for section_line in section_lines):
+        # THE SECTION ARRIVES WITHOUT ITS OWN COMMENT: every row of it that
+        # was one, of this or an earlier release, was dropped above
+        # (`_legacy_line_spans`), wherever it sat in the body. So the comment
+        # is written here once, with no test for a copy. A quote of it inside
+        # a fence or sharing its line is the user's text and stays in the body.
+        if comment:
             parts.append(f"{comment}\n")
         for number, (lines, text) in enumerate(pieces):
             if number:
@@ -1920,8 +1952,8 @@ def match_project_claude_md(file_path_str: str) -> Path | None:
             if not project_dir:
                 return None
             target_path = Path(project_dir) / target_path
-        target = target_path.resolve()
-        canonical = project_md.resolve()
+        target = loopfree_resolve(target_path)
+        canonical = loopfree_resolve(project_md)
     except (OSError, RuntimeError):
         return None
 
