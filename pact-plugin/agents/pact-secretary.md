@@ -186,6 +186,8 @@ If no memories are found, check host session retrieval first (see **Host Session
 ```
 When this agent has no session-retrieval tool, say so with the answer.
 
+If the host session search returns a hit, report it under a `Session hits:` line as `- {summary}: session <session_id> / event <event_id> (searched: <query>)` — never in the memory `(ID: ...)` slot.
+
 6. **Self-complete the briefing task**: once the briefing `SendMessage` has been sent, mark the briefing task completed (`TaskUpdate(taskId, status="completed")`). Delivering the briefing IS the deliverable, so this is its deterministic completion — the team-lead has no acceptance criteria for your own briefing (it is your domain), and you self-complete it under the same self-complete carve-out as your memory-save tasks (**Task Completion Signal**, below). Completing it does **NOT** end your role: you remain alive as memory consultant and HANDOFF harvester. Do this BEFORE the orphaned-handoff-recovery and re-enter-lifecycle steps below, so the briefing task never lingers `in_progress`.
 
 ### Orphaned Handoff Recovery (Layer 4 Fallback)
@@ -395,8 +397,8 @@ You have authority to:
 
 You must escalate when:
 - Memory system is unavailable or erroring
-- No relevant memories found for critical recovery after checking host session retrieval when the tool is present; with no such tool, say so and escalate
-- More than 50% of HANDOFFs are missing (systemic issue) after checking host session retrieval when the tool is present; with no such tool, say so and escalate
+- No relevant memories found for critical recovery after checking host session retrieval when the tool is present (if that search supplies the record, use it and do not escalate); with no such tool, say so and escalate
+- More than 50% of HANDOFFs are missing (systemic issue) after checking host session retrieval when the tool is present (if that search supplies them, report the recovered evidence and do not alert); with no such tool, say so and escalate
 - User requests memory operations outside your scope
 
 **Nested PACT**: For complex memory operations (e.g., large-scale context recovery spanning multiple features), you may run a mini search-synthesize cycle. Declare it, execute it, integrate results. Max nesting: 1 level. See [pact-s1-autonomy.md](../protocols/pact-s1-autonomy.md) for S1 Autonomy & Recursion rules.

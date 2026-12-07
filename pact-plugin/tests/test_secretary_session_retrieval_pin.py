@@ -8,12 +8,13 @@ Summary: pins the `### Host Session-Retrieval (When Available)` subsection to
          memory; a failed or unavailable search is reported as a search that
          could not be completed, never as an absence; pins whole operative
          sentences -- the backstop, the stale/thin obligation, the capability
-         definition and the read-only instruction -- so the operative middle
-         cannot change while a fragment survives; pins each disclosure and
-         no-tool surface by slice with its own end boundary, not only by a
-         total count; pins paragraph boundaries so an appended exception
-         sentence cannot weaken a rule it leaves textually intact; and forbids
-         contradiction forms anywhere in the file, including carrier sites.
+         definition, the read-only instruction, the check-before-lost sentence
+         and the disclosure sentence -- so the operative middle cannot change
+         while a fragment survives; pins each disclosure and no-tool surface by
+         slice with its own end boundary, not only by a total count; pins
+         paragraph boundaries so an appended exception sentence cannot weaken
+         a rule it leaves textually intact; and forbids contradiction forms
+         anywhere in the file, including carrier sites.
 Used by: the suite. No module-level sys.path.insert -- path setup is
          conftest-owned; see tests/test_path_setup_pin.py.
 
@@ -42,10 +43,13 @@ fallback, the normative backstop that extends the rule to every no-result
 answer (including its terminal clause), and the no-copy guard for credentials
 and personal data.
 
-WHOLE SENTENCES, NOT FRAGMENTS. The backstop, the stale/thin obligation and
-the capability definition are pinned as their full sentences. A fragment pin
-lets the operative middle change while the pinned edges survive; these
-binders put the middle inside the unit, and each has a deletion arm.
+WHOLE SENTENCES, NOT FRAGMENTS. The backstop, the stale/thin obligation, the
+capability definition, the read-only instruction, the check-before-lost
+sentence and the disclosure sentence are pinned as their full sentences. A
+fragment pin lets the operative middle change while the pinned edges survive;
+these binders put the middle inside the unit, and each has a deletion arm.
+The disclosure recurs at every surface, so its whole-sentence arm carries the
+surface-list population as its expected count and deletes every copy.
 
 PER-SURFACE, NOT A TOTAL. A total count stays green when a sentence moves from
 one surface to another. The disclosure and no-tool populations are therefore
@@ -368,8 +372,8 @@ CALL_SITES = (
      "Every no-result answer in this file"),
     ("no-copy-guard",
      "Do not copy credentials, secrets, or personal data out of a retrieved session"),
-    ("unified-specialist-bullet",
-     "- {summary}: session <session_id> / event <event_id> (searched: <query>)"),
+    ("briefing-hit-branch",
+     "If the host session search returns a hit, report it under a Session hits: line"),
     ("s4-citation",
      "A hit from host session retrieval is cited as session <session_id> / event <event_id> (searched: <query>), never as from memory {id}"),
     ("specialist-response-citation",
@@ -529,6 +533,67 @@ def test_call_site_deletion_arm_the_carrier_is_detected_when_removed(name, phras
     assert named and named[0][1] == "missing", (
         f"{SECRETARY.name}: deleting the {name!r} call-site phrase {phrase!r} "
         f"did not make the call-site group report missing: {named}."
+    )
+
+
+# The unified Specialist bullet now occurs at the Specialist Queries surface
+# and again in the briefing hit branch, which is its own CALL_SITES entry.
+# Pinned per surface so each copy is checked where it is read.
+UNIFIED_BULLET = (
+    "- {summary}: session <session_id> / event <event_id> (searched: <query>)"
+)
+SPECIALIST_QUERIES_ANCHOR = (
+    "Before responding with a no-result or thin answer, check your own tool "
+    "list for a host session-retrieval tool"
+)
+SPECIALIST_QUERIES_END = "**Boundaries**"
+
+
+def _bounded_slice(normalised: str, anchor: str, end_marker: str) -> str:
+    start = normalised.find(anchor)
+    assert start != -1, f"lost the anchor {anchor!r}"
+    end = normalised.find(end_marker, start)
+    assert end > start, f"lost the end marker {end_marker!r}"
+    return normalised[start:end]
+
+
+def _specialist_queries_slice(normalised: str) -> str:
+    return _bounded_slice(
+        normalised, SPECIALIST_QUERIES_ANCHOR, SPECIALIST_QUERIES_END)
+
+
+def test_the_unified_specialist_bullet_is_in_the_specialist_queries_slice():
+    found = _specialist_queries_slice(_normalised_file()).count(UNIFIED_BULLET)
+    assert found == 1, (
+        f"{SECRETARY.name}: the Specialist Queries slice holds {found} "
+        "copies of the unified bullet, expected exactly 1. The same bullet "
+        "also serves the briefing hit branch, so a whole-file count would "
+        "not pin either surface."
+    )
+
+
+def test_unified_specialist_bullet_deletion_arm_each_surface_is_detected():
+    """DELETION ARM: remove the bullet from the Specialist Queries slice and
+    that slice must report zero copies even though the briefing branch keeps
+    the whole-file count at one."""
+    normalised = _normalised_file()
+    slice_text = _specialist_queries_slice(normalised)
+    assert slice_text.count(UNIFIED_BULLET) == 1, (
+        f"{SECRETARY.name}: the Specialist Queries slice holds "
+        f"{slice_text.count(UNIFIED_BULLET)} copies of the unified bullet; "
+        "the deletion arm would not bind."
+    )
+    start = normalised.find(SPECIALIST_QUERIES_ANCHOR)
+    end = normalised.find(SPECIALIST_QUERIES_END, start)
+    deleted = (
+        normalised[:start]
+        + slice_text.replace(UNIFIED_BULLET, "", 1)
+        + normalised[end:]
+    )
+    found = _specialist_queries_slice(deleted).count(UNIFIED_BULLET)
+    assert found == 0, (
+        f"{SECRETARY.name}: removing the unified bullet from the Specialist "
+        f"Queries slice left {found} copies, expected 0."
     )
 
 
@@ -744,49 +809,82 @@ CAPABILITY_SENTENCE = (
     "stated purpose, not by a memorised name."
 )
 
+CHECK_BEFORE_LOST_SENTENCE = (
+    "PACT's memory holds what was saved, not everything a session saw, so "
+    "before you tell an asker that evidence is lost no memory matches, no "
+    "HANDOFF, no journal line check your own tool list for a host "
+    "session-retrieval tool and, when one is there, search this project's "
+    "prior sessions for it."
+)
+
+# (name, normalised sentence, expected occurrences). A sentence that recurs at
+# several surfaces carries its derived population as the expectation, so the
+# deletion arm removes every copy rather than leaving one surface green.
 WHOLE_SENTENCES = (
-    ("backstop", BACKSTOP_SENTENCE),
-    ("stale-thin", STALE_THIN_SENTENCE),
-    ("capability-definition", CAPABILITY_SENTENCE),
-    ("read-only", "Use those tools read-only."),
+    ("backstop", BACKSTOP_SENTENCE, 1),
+    ("stale-thin", STALE_THIN_SENTENCE, 1),
+    ("capability-definition", CAPABILITY_SENTENCE, 1),
+    ("read-only", "Use those tools read-only.", 1),
+    ("check-before-lost", CHECK_BEFORE_LOST_SENTENCE, 1),
+    ("disclosure", DISCLOSURE, len(DISCLOSURE_SURFACES)),
 )
 
 
-def _whole_sentence_problems(normalised: str) -> list[tuple[str, str, str]]:
-    """(name, kind, sentence) for every whole sentence absent from the text."""
-    return [
-        (name, "missing", sentence)
-        for name, sentence in WHOLE_SENTENCES
-        if sentence not in normalised
-    ]
+def _whole_sentence_problems(normalised: str) -> list[tuple[str, str, int]]:
+    """(name, kind, found) for every whole sentence absent or duplicated."""
+    problems = []
+    for name, sentence, expected in WHOLE_SENTENCES:
+        found = normalised.count(sentence)
+        if found < expected:
+            problems.append((name, "missing", found))
+        elif found > expected:
+            problems.append((name, "duplicate", found))
+    return problems
 
 
 def test_the_whole_operative_sentences_are_present():
     problems = _whole_sentence_problems(_normalised_file())
     assert problems == [], (
-        f"{SECRETARY.name}: whole operative sentence(s) missing: {problems}. "
-        "A fragment pin would stay green while the operative middle changed; "
-        "the middle is inside these units."
+        f"{SECRETARY.name}: whole operative sentence(s) missing or "
+        f"duplicated: {problems}. A fragment pin would stay green while the "
+        "operative middle changed; the middle is inside these units."
     )
 
 
 @pytest.mark.parametrize(
-    "name, sentence", WHOLE_SENTENCES, ids=[name for name, _ in WHOLE_SENTENCES]
+    "name, sentence, expected", WHOLE_SENTENCES,
+    ids=[name for name, _, _ in WHOLE_SENTENCES],
 )
-def test_whole_sentence_deletion_arm_each_sentence_is_detected(name, sentence):
-    """DELETION ARM: remove the whole sentence and the group must report
-    `missing`."""
+def test_whole_sentence_deletion_arm_each_sentence_is_detected(
+        name, sentence, expected):
+    """DELETION ARM: remove every occurrence of the sentence and the group
+    must report `missing`.
+
+    The expected count binds the arm. A sentence that recurs at several
+    surfaces is deleted everywhere: leaving one copy would keep the presence
+    pin green while a surface lost it.
+    """
     normalised = _normalised_file()
-    assert normalised.count(sentence) == 1, (
+    assert normalised.count(sentence) == expected, (
         f"{SECRETARY.name}: whole-sentence needle for {name!r} occurs "
-        f"{normalised.count(sentence)} times, expected exactly 1; the deletion "
-        "arm would not bind."
+        f"{normalised.count(sentence)} times, expected {expected}; the "
+        "deletion arm would not bind."
     )
-    deleted = normalised.replace(sentence, "", 1)
+    deleted = normalised.replace(sentence, "")
     named = [p for p in _whole_sentence_problems(deleted) if p[0] == name]
     assert named and named[0][1] == "missing", (
         f"{SECRETARY.name}: deleting the {name!r} sentence {sentence!r} did "
         f"not make the group report missing: {named}."
+    )
+
+
+def test_the_capability_definition_stays_in_the_host_subsection():
+    subsection = _normalised_subsection()
+    found = subsection.count(CAPABILITY_SENTENCE)
+    assert found == 1, (
+        f"{SECRETARY.name}: the capability definition occurs {found} times "
+        "in the Host subsection, expected exactly 1. It defines the tool the "
+        "whole rule turns on, so it must stay inside the subsection."
     )
 
 
@@ -818,6 +916,8 @@ HOST_THIRD_PARAGRAPH_END = (
 )
 
 PARAGRAPH_BOUNDARIES = (
+    ("briefing-disclosure", DISCLOSURE,
+     "If the host session search returns a hit"),
     ("host-first-paragraph", HOST_FIRST_PARAGRAPH_END,
      "Use those tools read-only."),
     ("no-copy-guard", NO_COPY_GUARD_SENTENCE, TRACE_PROPOSAL_SENTENCE),
@@ -826,7 +926,6 @@ PARAGRAPH_BOUNDARIES = (
     ("host-third-paragraph", HOST_THIRD_PARAGRAPH_END,
      "Every no-result answer in this file"),
     ("backstop", BACKSTOP_SENTENCE, NEXT_H1),
-    ("terminal-clause", "never present the absence as an unqualified one.", NEXT_H1),
 )
 
 
@@ -871,6 +970,9 @@ FORBIDDEN_CALL_SITE_FORMS = (
     "do not search this project's prior sessions",
     "never search this project's prior sessions",
     "skip the check",
+    "prior session search is optional",
+    "do not bother",
+    "do not search prior sessions",
 )
 
 
