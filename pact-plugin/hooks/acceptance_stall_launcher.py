@@ -2,10 +2,10 @@
 """Run the acceptance-stall gate as a PreToolUse hook.
 
 Location: pact-plugin/hooks/acceptance_stall_launcher.py
-Used by: hooks.json as the all-tool PreToolUse entry. It imports
-acceptance_stall_gate.py and calls its main(), so Python reuses that module's
-cached bytecode; a script run directly is compiled again on every call, and
-this hook runs on every tool call.
+Used by: hooks.json as the PreToolUse entry whose matcher names the counted
+and wrapper tools. It imports acceptance_stall_gate.py and calls its main(),
+so Python reuses that module's cached bytecode; a script run directly is
+compiled again on every call, and this hook runs on every call it matches.
 """
 
 import os

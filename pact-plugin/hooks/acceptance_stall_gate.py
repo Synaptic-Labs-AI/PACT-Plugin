@@ -2,8 +2,8 @@
 """Contain lead turns that make no progress on valid pending teachbacks.
 
 Location: pact-plugin/hooks/acceptance_stall_gate.py
-Used by: acceptance_stall_launcher.py, the all-tool PreToolUse entry in
-hooks.json, which imports this module and calls main(); the state shares
+Used by: acceptance_stall_launcher.py, the PreToolUse entry in hooks.json
+whose matcher names the counted and wrapper tools, which imports this module and calls main(); the state shares
 wait_filler_gate.py's locked per-session file. Acceptance and rejection remain
 lead actions; this hook only counts non-resolution calls and stops the turn.
 
@@ -51,8 +51,9 @@ payload can decide in the same turn; the fifth and every later one are denied
 and end the turn, once a denial was returned in an earlier assistant message.
 Calls of the message that made the first denial (several calls sent together)
 are denied and leave the turn running. A call is placed in its message by its
-tool_use_id in the transcript; a call made inside a wrapper, or one not found
-there, cannot be placed, and it, or any call after such a call's denial, ends
+tool_use_id in the transcript; a call made inside a wrapper (the transcript
+names no inner call until after it has run), or one not found there, cannot
+be placed, and it, or any call after such a call's denial, ends
 the turn from the fifth counted call as before. The first counted call after
 a new prompt the user typed starts the count again; a prompt is a user line
 of the transcript whose origin is human, and when none can be found the
@@ -64,8 +65,8 @@ Each task file is read once per call, into one snapshot every rule uses, so a
 file cannot be unreadable for one check and readable for the next. A pending
 task file that cannot be read is not a change of the pending set.
 
-The hook runs on every tool call of every session, so a frame of another
-event, a tool that is not counted, a read-only shell command, a frame whose
+The hook runs on every counted or wrapper call of every session, so a frame
+of another event, a tool that is not counted, a read-only shell command, a frame whose
 agent_type is not a lead spelling, or a frame with no agent_type in a session
 that can resolve no team exits before the shared package is imported. A frame
 the hook cannot use (no JSON object, no usable session id, no tool_input
@@ -167,7 +168,9 @@ _SEGMENT_OPERATORS = frozenset({"|", "&&", "||", ";"})
 _LINE_BREAK = (";", True)
 # date options that take the next argument as their value, each with the
 # length of its shortest prefix GNU date completes.
-_DATE_VALUE_OPTIONS = (("--date", 4), ("--reference", 4), ("--file", 3))
+_DATE_VALUE_OPTIONS = (
+    ("--date", 4), ("--reference", 4), ("--file", 3), ("--rfc-3339", 7),
+)
 # A redirection that writes no file, with whitespace before it.
 _NULL_REDIRECT = re.compile(r"(?<=\s)(?:2>&1|[12&]?>\s?/dev/null)(?=\s|[|;&]|\Z)")
 _FIND_WRITES = frozenset({
@@ -2028,7 +2031,7 @@ def main() -> int:
         else:
             print(_ALLOW_OUTPUT)
         return 0
-    except Exception as error:  # noqa: BLE001 — an all-tool gate must fail open
+    except Exception as error:  # noqa: BLE001 — a gate on every session must fail open
         _fail_open("containment", error)
         return 0
 

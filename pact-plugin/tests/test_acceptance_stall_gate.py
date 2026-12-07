@@ -3131,6 +3131,7 @@ READ_ONLY_COMMANDS = [
     "date --dat yesterday", "date --da yesterday", "date --reference f",
     "date --ref f +%s", "date --re f", "date --file f", "date --fi f", "date --f f", "date -ud yesterday", "date -Rr f",
     "date -f dates", "date --iso-8601=seconds", "date --rfc-email", "date -",
+    "date --rfc-3339 seconds", "date --rfc-3 date", "date --rfc-3339=seconds",
     # a ";" that ends the command, also before a comment
     "cat F;", "git status;", "cat x ; # c", "ls ;", "ls ;\n", "ls;#c",
     # git and gh reads whose options run nothing and open nothing
@@ -3258,6 +3259,7 @@ COUNTED_COMMANDS = [
     "date --date x --set y", "date -d x -s y", "date --refe f 0101",
     "date --fil f 0101", "date --re=f 0101", "date -ds now", "date --r f",
     "date --f=x 0101", "date +%s 0101", "date -snow", "date -us12:00",
+    "date --rfc- seconds", "date --rfc-3339 seconds 0101", "date --rfc-3339=date 0101",
     # an escaped character inside double quotes, a "#" inside a word
     'sort "-\\o" out in', "cat a#b; rm x",
     # shapes a looser pattern would take for a read
@@ -4318,13 +4320,20 @@ def test_later_message_after_the_warning_denials_ends_the_turn_at_five(seam):
     )
 
 
-def test_a_wrapper_id_is_never_placed_even_when_the_transcript_names_it(seam):
+@pytest.mark.parametrize(
+    "tool_use_id",
+    [
+        "repl_a1c58601-bb71-4866-bfef-f070c87fe898", "srvtoolu_01V8xsGos8bwd6aNLs2hUFn2",
+        "toolu_0123456", "toolu_" + "a" * 81, "toolu_01V8xsGos8bwd6aNLs2hUFn2\n",
+    ],
+    ids=["wrapper", "server-tool", "too-short", "too-long", "trailing-newline"],
+)
+def test_an_id_without_the_toolu_prefix_is_never_placed(seam, tool_use_id):
     import acceptance_stall_gate as gate
 
-    wrapper = "repl_a1c58601-bb71-4866-bfef-f070c87fe898"
-    path = _transcript(seam, [("msg_A", [wrapper])])
+    path = _transcript(seam, [("msg_A", [tool_use_id])])
     assert gate.assistant_message(
-        {"tool_use_id": wrapper, "transcript_path": str(path)}
+        {"tool_use_id": tool_use_id, "transcript_path": str(path)}
     ) is None
 
 

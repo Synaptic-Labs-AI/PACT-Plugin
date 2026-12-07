@@ -75,6 +75,7 @@
     ],
     "PreToolUse": [
       {
+        "matcher": "^(Agent|Bash|CronCreate|CronDelete|Edit|EnterWorktree|ExitWorktree|KillShell|MultiEdit|NotebookEdit|Poll|PushNotification|REPL|RemoteTrigger|SendMessage|Task|TaskCreate|TaskStop|TaskUpdate|Workflow|Write)$",
         "hooks": [
           {
             "type": "command",

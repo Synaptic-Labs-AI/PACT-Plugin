@@ -788,6 +788,9 @@ FIXED_PINS = {
     ("CL", "whose HANDOFF has not arrived"): "302024c43631d83e",
     ("CL", "fails when either list and the gate"): "c8e7c9216a607cc5",
     ("CL", "ids Bedrock and Vertex give"): "f9439f89fbcc4eaa",
+    ("CL", "and a matcher that selects only the counted tools"): "901bb9722bfdaedd",
+    ("CL", "instead of compiling the gate on every call it matches"): "05d6d6008958cfbb",
+    ("CL", "names no inner call until after it has run"): "ee726132e423160a",
 }
 
 

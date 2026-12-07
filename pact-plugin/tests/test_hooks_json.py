@@ -124,9 +124,11 @@ class TestHooksJsonStructure:
 
 
 class TestAcceptanceStallRegistration:
-    def test_gate_is_an_all_tool_pretooluse_entry_with_a_time_bound(self, hooks_config):
-        """Matching hooks run in parallel, so position carries no meaning; the
-        entry must match every tool and must not run unbounded."""
+    def test_gate_entry_matches_exactly_the_tools_the_gate_reads(self, hooks_config):
+        """Matching hooks run in parallel, so position carries no meaning. The
+        gate allows every other tool without looking, so the entry matches
+        exactly the counted and wrapper tools, anchored so that one name does
+        not select a longer one, and it must not run unbounded."""
         registered = [
             (entry, hook)
             for entry in hooks_config["hooks"]["PreToolUse"]
@@ -135,7 +137,15 @@ class TestAcceptanceStallRegistration:
         ]
         assert len(registered) == 1, registered
         entry, hook = registered[0]
-        assert "matcher" not in entry
+        import acceptance_stall_gate as gate
+
+        names = sorted(gate._COUNTED_TOOLS | gate._WRAPPER_TOOLS)
+        assert entry.get("matcher") == "^(" + "|".join(names) + ")$"
+        for name in names:
+            assert re.search(entry["matcher"], name), name
+        for name in ("Read", "Grep", "TaskList", "TaskGet", "TaskOutput", "WebFetch",
+                     "mcp__srv__Write", "TaskCreateX", "XEdit", "SendMessages"):
+            assert not re.search(entry["matcher"], name), name
         assert hook.get("timeout") == 15
 
 
