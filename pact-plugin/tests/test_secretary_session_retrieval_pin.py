@@ -51,11 +51,12 @@ the next anchor, and the sentence must occur once inside that slice. Each
 surface also has a deletion arm, so removing or moving one occurrence reds the
 surface that lost it.
 
-PARAGRAPH BOUNDARIES. The backstop sentence, its terminal clause and the
-no-copy guard are checked against what follows them: the backstop and the
-terminal clause must end their paragraph (the next content is a heading), and
-the guard may only be followed by its known next sentence. An exception
-sentence appended after a rule reds even when the rule's own text is intact.
+PARAGRAPH BOUNDARIES. The backstop sentence and its terminal clause must end
+their paragraph (the next content is a heading). The no-copy guard must be
+followed by the proposal sentence, the proposal sentence by the stale/thin
+sentence, and the stale/thin sentence by the addition sentence. An exception
+sentence appended after any of them reds even when the rule's own text is
+intact.
 
 NORMALISATION. Backticks are stripped, every em dash collapses to a space
 independently of the whitespace around it, and whitespace runs collapse, so a
@@ -109,7 +110,7 @@ CLAUSES = (
     Clause(
         name="check-before-lost",
         required=(
-            "Before you tell an asker that evidence is lost",
+            "so before you tell an asker that evidence is lost",
             "check your own tool list for a host session-retrieval tool",
             "search this project's prior sessions",
         ),
@@ -358,12 +359,11 @@ CALL_SITES = (
      "never present the absence as an unqualified one"),
 )
 
-# The disclosure sentence appears once at each of five named surfaces. The
-# total count is kept as an extra assertion, but the per-surface slices below
-# are what refuse a move: a total count is unchanged when one surface loses
-# the sentence and another gains it.
+# The disclosure sentence appears once at each named surface. The total count
+# is kept as an extra assertion, but the per-surface slices below are what
+# refuse a move: a total count is unchanged when one surface loses the
+# sentence and another gains it.
 DISCLOSURE = "When this agent has no session-retrieval tool, say so with the answer."
-EXPECTED_DISCLOSURES = 5
 
 # Surface anchors in document order. Each anchor is unique; a slice runs from
 # its own anchor to the next one, and the last runs to the end boundary.
@@ -379,6 +379,9 @@ DISCLOSURE_SURFACES = (
     ("specialist-response-format",
      "A hit from host session retrieval is cited in the same shape"),
 )
+# The population IS the surface list: a count cannot be bumped without the
+# surface that carries it.
+EXPECTED_DISCLOSURES = len(DISCLOSURE_SURFACES)
 
 NO_TOOL_SURFACES = (
     ("session-briefing",
@@ -390,6 +393,7 @@ NO_TOOL_SURFACES = (
     ("specialist-response-format",
      "{If no results: check host session retrieval first"),
 )
+EXPECTED_NO_TOOL_BRANCHES = len(NO_TOOL_SURFACES)
 
 SURFACES_END = "# AUTONOMY CHARTER"
 
@@ -543,9 +547,8 @@ def test_disclosure_deletion_arm_each_surface_is_detected(name):
 # ---------------------------------------------------------------------------
 
 # The no-tool branch of a no-result answer, pinned per surface for the same
-# reason as the disclosure sentence. MEASURED: four surfaces.
+# reason as the disclosure sentence.
 NO_TOOL_BRANCH = "or this agent has no such tool"
-EXPECTED_NO_TOOL_BRANCHES = 4
 
 
 def test_the_no_tool_branch_total_is_four():
@@ -762,20 +765,25 @@ def test_whole_sentence_deletion_arm_each_sentence_is_detected(name, sentence):
 # ---------------------------------------------------------------------------
 
 # What follows each normative sentence. The backstop and its terminal clause
-# must end their paragraph (the next content is the next heading); the
-# no-copy guard may only be followed by its known next sentence. An exception
-# appended as a separate sentence reds here even when the rule's own text is
-# intact.
+# must end their paragraph (the next content is the next heading). The
+# no-copy guard must be followed by the proposal sentence, the proposal
+# sentence by the stale/thin sentence, and the stale/thin sentence by the
+# addition sentence. An exception appended as a separate sentence reds here
+# even when the rule's own text is intact.
 NO_COPY_GUARD_SENTENCE = (
     "Do not copy credentials, secrets, or personal data out of a retrieved "
     "session; cite the pointer and let the reader open the trace."
+)
+TRACE_PROPOSAL_SENTENCE = (
+    "Do not present a proposal or discussion from the trace as a decision."
 )
 
 PARAGRAPH_BOUNDARIES = (
     ("backstop", BACKSTOP_SENTENCE, NEXT_H1),
     ("terminal-clause", "never present the absence as an unqualified one.", NEXT_H1),
-    ("no-copy-guard", NO_COPY_GUARD_SENTENCE,
-     "Do not present a proposal or discussion from the trace as a decision."),
+    ("no-copy-guard", NO_COPY_GUARD_SENTENCE, TRACE_PROPOSAL_SENTENCE),
+    ("trace-proposal", TRACE_PROPOSAL_SENTENCE, "When the best memory is thin"),
+    ("stale-thin", STALE_THIN_SENTENCE, "This is an addition, not a replacement"),
 )
 
 
