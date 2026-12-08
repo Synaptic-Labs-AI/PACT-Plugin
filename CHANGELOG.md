@@ -18,6 +18,21 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
+## v4.9.4: tests for four unexercised branches and two unpinned guards
+
+### Summary
+
+Adds six tests (eight collected cases) for the error handling of the acceptance-stall gate and the shared blocker reader: four for branches no test exercised, and two for transcript-reader guards that existing tests reach but do not pin. Test-only change; no production code changed.
+
+### What landed
+
+- `test_acceptance_stall_gate.py`: a transcript path that cannot be opened reads as no tail (`None`), and a transcript line that carries the searched text and parses as JSON but is not an object (a list or string) is skipped while the object lines on either side of it are still returned, newest first. Two more pin the transcript reader's guards: a relative transcript path is refused even when it names a readable file, and a transcript path that is no regular file (the null device) reads as `None` rather than as an empty tail.
+- `test_task_utils.py`: a `blockedBy` id made only of separators and `..` segments sanitizes to nothing and is reported as unknown, and a blocker whose task file is a directory is reported as unknown rather than missing or readable.
+
+### Why
+
+A coverage run after v4.9.3 showed the four branches unexercised; a mutation check during review found that removing the transcript reader's absolute-path or regular-file guard failed no test in the eight test modules that reference the gate or the blocker reader, although existing tests reach both (a relative transcript path reaches the first, a FIFO the second). Each new test was checked by breaking the line it covers and confirming the test fails for that reason, then restoring the line.
+
 ## v4.9.3: contain acceptance stalls and deduplicate watchers
 
 ### Summary
