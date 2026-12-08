@@ -947,6 +947,26 @@ def test_oversized_blocker_is_unknown(tmp_path, monkeypatch):
     assert result.unknown_ids == ("1",)
 
 
+def test_blocker_id_with_no_safe_characters_is_unknown(tmp_path):
+    """An id made only of path characters sanitizes to nothing, so no file
+    can be looked up for it: it is unknown, never read as drained-missing."""
+    (tmp_path / "team-a").mkdir()
+    result = _evaluate_blockers({"blockedBy": [".."]}, tmp_path)
+    assert result.open_ids == ()
+    assert result.unknown_ids == ("..",)
+
+
+def test_blocker_path_that_is_a_directory_is_unknown(tmp_path):
+    """A directory where the blocker file should be is no regular file: it
+    is unknown, neither missing (closed) nor a readable record."""
+    team = tmp_path / "team-a"
+    team.mkdir()
+    (team / "1.json").mkdir()
+    result = _evaluate_blockers({"blockedBy": ["1"]}, tmp_path)
+    assert result.open_ids == ()
+    assert result.unknown_ids == ("1",)
+
+
 @pytest.mark.parametrize(
     "status,open_ids",
     [("deleted", ()), ("completed", ()), ("pending", ("1",)), ("in_progress", ("1",))],

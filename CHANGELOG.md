@@ -18,6 +18,21 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
+## v4.9.4: tests for four uncovered error paths
+
+### Summary
+
+Adds four tests for error-handling branches of the acceptance-stall gate and the shared blocker reader that no test reached. Test-only change; no production code changed.
+
+### What landed
+
+- `test_acceptance_stall_gate.py`: a transcript path that cannot be opened reads as no tail (`None`), and a transcript line that carries the searched text and parses as JSON but is not an object (a list, string or number) is skipped while the object lines on either side of it are still returned, newest first.
+- `test_task_utils.py`: a `blockedBy` id made only of path characters (`..`) sanitizes to nothing and is reported as unknown, and a blocker whose task file is a directory is reported as unknown rather than missing or readable.
+
+### Why
+
+A coverage run after v4.9.3 showed these four branches unexercised. Each new test was checked by breaking the line it covers and confirming the test fails for that reason, then restoring the line.
+
 ## v4.9.3: contain acceptance stalls and deduplicate watchers
 
 ### Summary

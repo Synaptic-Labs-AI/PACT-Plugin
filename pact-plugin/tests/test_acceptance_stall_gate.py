@@ -2201,6 +2201,22 @@ def test_advance_stall_starts_over_from_a_record_it_cannot_use(record):
     assert terminal is False
 
 
+def test_transcript_that_cannot_be_opened_reads_as_none(tmp_path):
+    from acceptance_stall_gate import _transcript_tail
+
+    missing = tmp_path / "no-such-transcript.jsonl"
+    assert _transcript_tail({"transcript_path": str(missing)}) is None
+
+
+def test_needle_lines_that_are_json_but_not_objects_are_skipped():
+    """A list, string or number carrying the needle parses but is no entry;
+    the object lines on either side of it are still yielded, newest first."""
+    from acceptance_stall_gate import _entries_carrying
+
+    tail = b'{"old": "N"}\n["N"]\n"N"\n{"new": "N"}\n[1, "N"]\n'
+    assert list(_entries_carrying(tail, b"N")) == [{"new": "N"}, {"old": "N"}]
+
+
 def test_wake_credits_are_capped_and_drop_the_oldest(seam):
     credit = dict(_GOOD_CREDIT, owner="coder-9")
     seam.write_state({
