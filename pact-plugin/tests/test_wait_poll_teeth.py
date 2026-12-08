@@ -14,18 +14,18 @@ constant: an assertion computed from the pinned constant is self-confirming
 assertion binds behavior to the declared constant, so the module cannot
 drift from its own headline value.
 
-Robustness: no wall-clock upper bound is asserted anywhere, and the
-delivery is written from the recorder itself on the first sleep request,
-between two polls, so machine load cannot change what any poll reads.
+Robustness: the watcher's clock is driven by its own sleeps (time passes
+only by the seconds it asks to sleep), and the delivery is written inside
+the first sleep, between two polls, so machine load can change neither
+what a poll reads nor how long the watcher believes it has left.
 """
 import json
-import time
 from pathlib import Path
 
 import pytest
 
 import pact_wait
-from test_pact_wait import _atomic_write
+from test_pact_wait import _atomic_write, _drive_clock
 
 
 def _write_task(tasks_base: Path, team: str, task_id: str, payload: dict) -> Path:
@@ -40,28 +40,6 @@ def _handoff_task(produced) -> dict:
     return {"metadata": {"handoff": {"produced": produced, "decisions": "d"}}}
 
 
-_REAL_SLEEP = time.sleep  # captured BEFORE any patching: the recorder
-# replaces time.sleep on the shared module, so it must not call it.
-
-
-class _SleepRecorder:
-    """Stands in for time.sleep: records each requested duration, runs an
-    optional step once on the first request (a file write between two
-    polls), then sleeps a token 1ms for real so the poll loop does not
-    spin hot."""
-
-    def __init__(self, on_first_sleep=None):
-        self.requested = []
-        self._on_first_sleep = on_first_sleep
-
-    def __call__(self, seconds: float) -> None:
-        self.requested.append(seconds)
-        if self._on_first_sleep is not None:
-            step, self._on_first_sleep = self._on_first_sleep, None
-            step()
-        _REAL_SLEEP(0.001)
-
-
 def test_poll_interval_is_the_documented_five_seconds(tmp_path, monkeypatch):
     """The poll loop's real cadence is the documented 5.0s: the first sleep
     request of a default-interval watch (deadline 12 > interval, delivery
@@ -71,41 +49,37 @@ def test_poll_interval_is_the_documented_five_seconds(tmp_path, monkeypatch):
     cannot drift apart."""
     assert pact_wait.POLL_INTERVAL_SECONDS == 5.0
     task_file = _write_task(tmp_path, "team-a", "7", {"metadata": {}})
-    recorder = _SleepRecorder(
-        on_first_sleep=lambda: _atomic_write(
+    sleeps = _drive_clock(
+        monkeypatch,
+        lambda _seconds: _atomic_write(
             task_file, json.dumps(_handoff_task("delivered late"))
-        )
+        ),
     )
-    monkeypatch.setattr(pact_wait.time, "sleep", recorder)
     rc = pact_wait.wait_for_deliverable(
         "team-a", "7", "handoff", deadline=12,
         tasks_base_dir=str(tmp_path),
     )
     assert rc == pact_wait.EXIT_FIRED
-    assert len(recorder.requested) == 1
-    assert recorder.requested, "the watch never slept — poll loop broken"
-    assert recorder.requested[0] == 5.0
-    assert recorder.requested[0] == pact_wait.POLL_INTERVAL_SECONDS
+    assert sleeps == [5.0]
+    assert sleeps[0] == pact_wait.POLL_INTERVAL_SECONDS
 
 
 def test_final_sleep_is_truncated_to_the_remaining_deadline(tmp_path, monkeypatch):
     """The exit contract bounds total watch time at the deadline: every
     sleep request must be min(poll_interval, remaining), so with a 0.3s
-    deadline and a 5.0s interval no request exceeds the deadline and the
-    first one actually advances toward it. Removes the min() and the 5.0
-    request reds the bound; shrinks the interval to 0.1 and the 0.25 floor
-    reds; zeroes the sleep and the floor catches that too."""
+    deadline and a 5.0s interval the watch sleeps exactly once, for exactly
+    the 0.3s it has left, on a clock only its own sleeps move. Removes the
+    min() and the single request is 5.0; shrinks the interval to 0.1 and
+    there are three requests; zeroes the sleep and the loop never reaches
+    its deadline, which the driven clock's own guard reds."""
     _write_task(tmp_path, "team-a", "7", {"metadata": {}})
-    recorder = _SleepRecorder()
-    monkeypatch.setattr(pact_wait.time, "sleep", recorder)
+    sleeps = _drive_clock(monkeypatch)
     rc = pact_wait.wait_for_deliverable(
         "team-a", "7", "handoff", deadline=0.3,
         tasks_base_dir=str(tmp_path),
     )
     assert rc == pact_wait.EXIT_EXPIRED
-    assert recorder.requested, "the watch never slept — poll loop broken"
-    assert all(d <= 0.3 for d in recorder.requested)
-    assert recorder.requested[0] > 0.25
+    assert sleeps == [0.3]
 
 
 # --- S1-test-side (review cycle 1): the live-probed immortal-watcher class --
@@ -141,13 +115,17 @@ def test_non_finite_deadline_exits_2_before_any_watching(text):
     assert excinfo.value.code == 2
 
 
-def test_finite_deadline_control_still_runs_the_watch_contract(tmp_path):
+def test_finite_deadline_control_still_runs_the_watch_contract(
+    tmp_path, monkeypatch
+):
     """Finite control for the S1 rejection: a sane deadline parses, the
     watch RUNS, and the exit comes through the watch contract (TERMINAL on
-    the target missing on two consecutive reads) — the rejection must not
-    over-block finite values."""
+    the target missing on two consecutive reads, one sleep apart) — the
+    rejection must not over-block finite values."""
+    sleeps = _drive_clock(monkeypatch)
     rc = pact_wait.main([
         "--team", "team-a", "--task", "7", "--predicate", "handoff",
         "--deadline", "1", "--tasks-base-dir", str(tmp_path),
     ])
     assert rc == pact_wait.EXIT_TERMINAL
+    assert sleeps == [1.0]

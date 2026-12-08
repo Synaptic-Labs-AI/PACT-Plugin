@@ -287,7 +287,7 @@ def _team_member_names(team_name: str) -> set[str]:
     cfg_path = get_claude_config_dir() / "teams" / team_name / "config.json"
     try:
         data = json.loads(cfg_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return set()
     members = data.get("members") if isinstance(data, dict) else None
     if not isinstance(members, list):
@@ -973,7 +973,7 @@ def _record_roster_spawn(decision: str, tool_input: dict, input_data: dict) -> N
 def main() -> None:
     try:
         input_data = json.load(sys.stdin)
-    except (json.JSONDecodeError, ValueError):
+    except (json.JSONDecodeError, ValueError, RecursionError):
         # Malformed stdin → fail-OPEN (input-side failure is the harness's
         # domain; cannot DENY meaningfully without parsed input). Mirrors
         # bootstrap_gate.py and the other PreToolUse gates.

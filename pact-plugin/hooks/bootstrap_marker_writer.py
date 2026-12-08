@@ -347,7 +347,7 @@ def _read_plugin_version(plugin_root: str) -> str:
         return json.loads(
             plugin_json_path.read_text(encoding="utf-8")
         ).get("version", "")
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return ""
 
 
@@ -726,7 +726,7 @@ def _try_write_marker(input_data: dict) -> str | None:
 def main() -> None:
     try:
         input_data = json.load(sys.stdin)
-    except (json.JSONDecodeError, ValueError):
+    except (json.JSONDecodeError, ValueError, RecursionError):
         # Malformed stdin → fail-OPEN (input-side failure is harness's domain).
         # No parsed frame, so the firing event is unknown → safe default. This
         # is the only emit path where the actual event is unrecoverable.

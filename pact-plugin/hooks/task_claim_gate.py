@@ -131,6 +131,7 @@ try:
     from shared.task_utils import (
         iter_team_task_jsons,
         is_teachback_subject,
+        open_blocker_ids,
         read_task_json,
         task_dir_for,
     )
@@ -157,7 +158,7 @@ _NUDGE_PREFIX = "PACT task_claim_gate: "
 _GENERIC_CLAIM_NUDGE = (
     _NUDGE_PREFIX
     + "If you have a pre-assigned Task B that is still `pending` AND unblocked "
-    "— every id in its `blockedBy` resolves to a `completed` task — claim it "
+    "— every id in its `blockedBy` is a `completed` or `deleted` task, or has no task file, and none is a task file that cannot be read — claim it "
     "first — `TaskUpdate(<id>, status=in_progress)` — before implementation "
     "work, so the lead's work-started signal stays accurate."
 )
@@ -226,9 +227,12 @@ def _stdin_team(stdin: dict) -> str:
 # ─── claim-candidate predicates ──────────────────────────────────────────────
 
 
-def _is_unblocked(task: dict, by_id: dict) -> bool:
-    """§7 CORRECTED unblocked predicate: every ``blockedBy`` id resolves to a
-    ``completed`` task.
+def _is_unblocked(task: dict, team_name: str) -> bool:
+    """§7 CORRECTED unblocked predicate, decided by the shared blocker check
+    ``open_blocker_ids``: every ``blockedBy`` id is a ``completed`` or
+    ``deleted`` task or has no task file, and none is a file that exists but
+    cannot be read, so the watcher, the lifecycle gate and this gate read a
+    blocker the same way.
 
     NOT "blockedBy empty" — the platform RETAINS completed-blocker ids in the
     raw ``blockedBy`` list, and this hook reads raw JSON. Under a literal
@@ -237,21 +241,16 @@ def _is_unblocked(task: dict, by_id: dict) -> bool:
     misclassified as blocked, making the gate a silent no-op on its own target
     scenario.
 
-    An unresolvable blocker (id with no matching task in ``by_id`` — deleted or
-    cross-team) is treated as RESOLVED (no live dependency): permissive per the
-    spec, bounded by the single-candidate + owned + pending conjunction at the
-    call site.
+    A blocker with no task file is RESOLVED (no live dependency). One whose
+    file exists but cannot be read, or is not a task object, is NOT: an
+    unknown dependency keeps the task out of the claim candidates, so it is
+    never auto-claimed.
     """
-    for bid in (task.get("blockedBy") or []):
-        blocker = by_id.get(str(bid))
-        if blocker is None:
-            continue  # unresolvable/deleted blocker → treated as resolved (§7)
-        if blocker.get("status") != "completed":
-            return False  # an open dependency remains
-    return True
+    blockers = open_blocker_ids(task, team_name)
+    return not blockers.open_ids and not blockers.unknown_ids
 
 
-def _any_unclaimed_claim_candidate(tasks: list, by_id: dict, team_name: str) -> bool:
+def _any_unclaimed_claim_candidate(tasks: list, team_name: str) -> bool:
     """F3 relevance-guard for the attribution-free generic advisory.
 
     The in-process and identity-unconfident branches cannot attribute a specific
@@ -266,7 +265,7 @@ def _any_unclaimed_claim_candidate(tasks: list, by_id: dict, team_name: str) -> 
             continue  # must be a pre-assigned (owned) task
         if task.get("status") != "pending":
             continue
-        if not _is_unblocked(task, by_id):
+        if not _is_unblocked(task, team_name):
             continue
         if is_teachback_subject(task.get("subject") or ""):
             continue
@@ -460,14 +459,13 @@ def _evaluate(stdin: dict) -> str | None:
         stdin, team_name, lead_session_id=lead_session_id
     )
 
-    # ── Step 4: load the team task set ONCE (also feeds the unblocked predicate) ─
+    # ── Step 4: load the team task set ONCE (blockers: open_blocker_ids) ─────────
     tasks = list(iter_team_task_jsons(team_name))
-    by_id = {str(t.get("id")): t for t in tasks if t.get("id") is not None}
 
     if in_process:
         # IN-PROCESS: identity collapsed → generic non-mutating advisory only,
         # F3 relevance-guarded. NEVER auto-flip.
-        if _any_unclaimed_claim_candidate(tasks, by_id, team_name):
+        if _any_unclaimed_claim_candidate(tasks, team_name):
             return _GENERIC_CLAIM_NUDGE
         return None
 
@@ -475,11 +473,11 @@ def _evaluate(stdin: dict) -> str | None:
     if not confident_name:
         # Identity UNCONFIDENT (registry miss / unregistered teammate). NEVER
         # guess a typed owner; fall back to the generic, attribution-free nudge.
-        if _any_unclaimed_claim_candidate(tasks, by_id, team_name):
+        if _any_unclaimed_claim_candidate(tasks, team_name):
             return _GENERIC_CLAIM_NUDGE
         return None
 
-    mine = _owned_claimable(tasks, by_id, confident_name, team_name)
+    mine = _owned_claimable(tasks, confident_name, team_name)
 
     # F1 idempotency: nothing claimable → NO-OP. After a flip the task is
     # in_progress (not pending) → never re-nagged, never re-flipped.
@@ -500,7 +498,7 @@ def _evaluate(stdin: dict) -> str | None:
     return _claim_nudge_multi([str(t.get("id")) for t in mine])
 
 
-def _owned_claimable(tasks: list, by_id: dict, name: str, team_name: str) -> list:
+def _owned_claimable(tasks: list, name: str, team_name: str) -> list:
     """Tasks owned by `name` that are `pending`, unblocked (§7), not a
     teachback task and not self-complete-exempt: the claim candidates."""
     return [
@@ -508,7 +506,7 @@ def _owned_claimable(tasks: list, by_id: dict, name: str, team_name: str) -> lis
         for t in tasks
         if t.get("owner") == name
         and t.get("status") == "pending"
-        and _is_unblocked(t, by_id)  # §7 — all blockers completed
+        and _is_unblocked(t, team_name)  # §7 — every blocker closed
         and not is_teachback_subject(t.get("subject") or "")
         and not is_self_complete_exempt(t, team_name)
     ]
@@ -542,16 +540,15 @@ def _evaluate_cloud(stdin: dict, team_name: str) -> str | None:
     if not subagent_meta.subagent_launcher_id(stdin):
         return None
     tasks = list(iter_team_task_jsons(team_name))
-    by_id = {str(t.get("id")): t for t in tasks if t.get("id") is not None}
     actor = resolve_actor(stdin, team_name)
     if actor.source in _ROSTER_BACKED_SOURCES and actor.name:
-        mine = _owned_claimable(tasks, by_id, actor.name, team_name)
+        mine = _owned_claimable(tasks, actor.name, team_name)
         if not mine:
             return None
         if len(mine) == 1:
             return _claim_nudge_single(str(mine[0].get("id")))
         return _claim_nudge_multi([str(t.get("id")) for t in mine])
-    if _any_unclaimed_claim_candidate(tasks, by_id, team_name):
+    if _any_unclaimed_claim_candidate(tasks, team_name):
         return _GENERIC_CLAIM_NUDGE
     return None
 
@@ -561,7 +558,7 @@ def main() -> None:
     # suppresses + exits 0 (never blocks the tool call).
     try:
         stdin = json.loads(sys.stdin.read(_STDIN_READ_MAX))
-    except (json.JSONDecodeError, ValueError):
+    except (json.JSONDecodeError, ValueError, RecursionError):
         print(_SUPPRESS_OUTPUT)
         sys.exit(0)
 

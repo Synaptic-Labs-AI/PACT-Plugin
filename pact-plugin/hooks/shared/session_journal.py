@@ -2247,7 +2247,7 @@ def main() -> int:
 
         try:
             extra = json.loads(raw)
-        except (json.JSONDecodeError, ValueError) as exc:
+        except (json.JSONDecodeError, ValueError, RecursionError) as exc:
             print(f"session_journal: invalid {data_source} JSON: {exc}",
                   file=sys.stderr)
             return 1

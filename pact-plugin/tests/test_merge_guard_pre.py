@@ -504,3 +504,33 @@ class TestExtractPrNumberFlagFormAsymmetry:
                 f"claim explains why hand-picked corpora missed the defect. "
                 f"If one token now suffices, the explanation is wrong."
             )
+
+
+# ---------------------------------------------------------------------------
+# Malformed stdin: a torn frame and a frame nested past the parser's depth
+# ---------------------------------------------------------------------------
+
+import json as _json  # noqa: E402
+import os as _os  # noqa: E402
+import subprocess as _subprocess  # noqa: E402
+from helpers import CHILD_PYTHON  # noqa: E402
+from pathlib import Path as _Path  # noqa: E402
+
+_HOOK = _Path(__file__).parent.parent / "hooks" / "merge_guard_pre.py"
+_TOO_DEEP = '{"a":' * 100_000 + "1" + "}" * 100_000
+
+
+@pytest.mark.parametrize("frame", ["{torn", _TOO_DEEP], ids=["torn", "too-deep"])
+def test_unparseable_stdin_is_allowed_quietly(frame, tmp_path):
+    """A frame the parser refuses is not a command, so the guard steps aside:
+    exit 0 with suppressed output, never the internal-error deny. A frame
+    nested too deep takes the torn frame's path."""
+    env = {k: v for k, v in _os.environ.items() if not k.startswith(("CLAUDE_", "PACT_"))}
+    env.update(HOME=str(tmp_path), CLAUDE_CONFIG_DIR=str(tmp_path / "config"))
+    done = _subprocess.run(
+        [CHILD_PYTHON, str(_HOOK)], input=frame, capture_output=True,
+        text=True, timeout=60, env=env, cwd=str(tmp_path),
+    )
+    assert done.returncode == 0, (done.returncode, done.stdout, done.stderr)
+    assert _json.loads(done.stdout) == {"suppressOutput": True}
+    assert "permissionDecision" not in done.stdout

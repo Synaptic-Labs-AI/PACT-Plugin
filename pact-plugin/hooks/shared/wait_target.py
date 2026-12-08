@@ -26,6 +26,10 @@ Public surface:
     EVAL_TARGET_MISSING     task file absent
     EVAL_TARGET_UNREADABLE  task file exists but cannot be read (OSError)
     EVAL_TARGET_CORRUPT     task file read but not a JSON object
+    EVAL_TARGET_BLOCKED     absent HANDOFF with confirmed-open blockers
+    EVAL_TARGET_REACHABILITY_UNKNOWN  absent HANDOFF with unreadable blockers
+                            (each is one read; the CLI ends the watch when
+                            either persists to the second)
     EVAL_UNKNOWN_PREDICATE  predicate_name not in PREDICATES
 - handoff_present(task) — `handoff` predicate: metadata.handoff with a
   non-empty `produced` string, or a list holding one, not the one a
@@ -35,12 +39,17 @@ Public surface:
 - PREDICATES — name -> predicate mapping (the registry).
 - revision_number(value) — the ONE parser of a revision number; the
   lifecycle gate's revision advisories read through it.
-- evaluate_target(team_name, task_id, predicate_name, tasks_base_dir=None)
-  — ONE pass: resolve, read, parse, evaluate.
+- covered_revision(task, predicate_name) and covered_revision_for_target(...)
+  — the revision currently awaited, for duplicate diagnostics only.
+- evaluate_target(team_name, task_id, predicate_name, tasks_base_dir=None,
+  seen=None) — ONE pass: resolve, read, parse, evaluate.
 - WATCHER_PATH, TASK_ID_PLACEHOLDER, arm_command(...) —
   the ONE builder of the watcher arm command every emitter uses.
 - is_wait_watcher_command(command) — the ONE classifier of a running
   watcher's command text; it accepts every form arm_command emits.
+- holder_wait_command(lock_path, seconds), is_holder_wait_command(command) — the
+  builder and the classifier of the command a DUPLICATE line gives a reader
+  who did not arm the running watcher.
 - wait_identity(input_data) — the ONE source of an arm command's store
   team (and the membership team and member name beside it).
 """
@@ -51,24 +60,34 @@ import json
 import os
 import re
 import shlex
-import stat
 from typing import Any, Callable, NamedTuple
 
-from shared.task_utils import sanitize_task_id, task_dir_for
+from shared.task_utils import (
+    TASK_FILE_MAX_BYTES,
+    open_blocker_ids,
+    read_regular_file,
+    sanitize_task_id,
+    task_dir_for,
+)
 from shared.paths import get_claude_config_dir
 
 
 # Outcome constants (plain strings, not an Enum, matching the house style of
 # intentional_wait's vocabulary constants). How the CLI treats them: PRESENT
-# fires and NOT_PRESENT keeps polling; MISSING, UNREADABLE and CORRUPT are
-# tolerated for one read (a rewrite in flight) and end the watch on the
-# second consecutive one; INVALID and UNKNOWN_PREDICATE end it at once.
+# fires and NOT_PRESENT keeps polling; MISSING, UNREADABLE, CORRUPT and
+# REACHABILITY_UNKNOWN are tolerated for one read (a rewrite in flight) and
+# end the watch on the second consecutive one of them; BLOCKED is tolerated
+# for one read (a blocker's completion in flight) and ends the watch on the
+# second consecutive BLOCKED read, counted apart from the others; INVALID
+# and UNKNOWN_PREDICATE end it at once.
 EVAL_PRESENT = "present"
 EVAL_NOT_PRESENT = "not_present"
 EVAL_TARGET_INVALID = "target_invalid"
 EVAL_TARGET_MISSING = "target_missing"
 EVAL_TARGET_UNREADABLE = "target_unreadable"
 EVAL_TARGET_CORRUPT = "target_corrupt"
+EVAL_TARGET_BLOCKED = "target_blocked"
+EVAL_TARGET_REACHABILITY_UNKNOWN = "target_reachability_unknown"
 EVAL_UNKNOWN_PREDICATE = "unknown_predicate"
 
 
@@ -78,6 +97,53 @@ def revision_number(value: Any) -> int:
     if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
         return value
     return 1
+
+
+def covered_revision(task: dict, predicate_name: str) -> int:
+    """Revision the dynamic predicate currently awaits, for diagnostics."""
+    metadata = task.get("metadata") if isinstance(task, dict) else None
+    metadata = metadata if isinstance(metadata, dict) else {}
+    current = revision_number(metadata.get("revision_number"))
+    rejection_key = {
+        "handoff": "handoff_rejection",
+        "teachback_submit": "teachback_rejection",
+    }.get(predicate_name)
+    rejection = metadata.get(rejection_key) if rejection_key else None
+    if isinstance(rejection, dict):
+        return max(current, revision_number(rejection.get("revision_number")) + 1)
+    return current
+
+
+def _read_target_for_diagnostic(
+    team_name: str, task_id: str, tasks_base_dir: str | None
+) -> dict | None:
+    """Read the raw target used by evaluate_target, without folded siblings."""
+    team_dir = task_dir_for(team_name, tasks_base_dir=tasks_base_dir)
+    sanitized = sanitize_task_id(task_id) if isinstance(task_id, str) else ""
+    if team_dir is None or not sanitized:
+        return None
+    path = team_dir / f"{sanitized}.json"
+    try:
+        if not path.exists():
+            return None
+        raw = read_regular_file(
+            path, team_dir.parent, max_bytes=TASK_FILE_MAX_BYTES
+        )
+        task = json.loads(raw) if raw is not None else None
+    except (OSError, ValueError, RecursionError):
+        return None
+    return task if isinstance(task, dict) else None
+
+
+def covered_revision_for_target(
+    team_name: str,
+    task_id: str,
+    predicate_name: str,
+    tasks_base_dir: str | None = None,
+) -> int | None:
+    """Current covered revision from the raw store, or None when unreadable."""
+    task = _read_target_for_diagnostic(team_name, task_id, tasks_base_dir)
+    return covered_revision(task, predicate_name) if task is not None else None
 
 
 def _awaiting_revision(metadata: dict[str, Any], rejection_key: str) -> bool:
@@ -163,34 +229,12 @@ PREDICATES: dict[str, Callable[[dict[str, Any]], bool]] = {
 }
 
 
-def _read_regular_file(path) -> "str | None":
-    """The file's UTF-8 text, or None when the path is not a regular file.
-
-    Only a regular file is read: a FIFO blocks a reader until a writer
-    appears and a device such as /dev/zero never ends, either of which
-    would hold the watcher past its deadline. The check runs on the opened
-    descriptor (open non-blocking, then fstat), so the file read is the
-    file checked even if the path is replaced in between. Raises OSError
-    and ValueError (UnicodeDecodeError) for the caller to map."""
-    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
-    fd = os.open(path, flags)
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None
-        os.set_blocking(fd, True)
-        with os.fdopen(fd, "r", encoding="utf-8") as handle:
-            fd = -1
-            return handle.read()
-    finally:
-        if fd >= 0:
-            os.close(fd)
-
-
 def evaluate_target(
     team_name: str,
     task_id: str,
     predicate_name: str,
     tasks_base_dir: str | None = None,
+    seen: dict | None = None,
 ) -> str:
     """ONE evaluation pass of the watched deliverable; returns an EVAL_*
     outcome. Polling (when to call this again) is the CLI's concern.
@@ -210,6 +254,9 @@ def evaluate_target(
         predicate_name: A PREDICATES key; anything else resolves to
             EVAL_UNKNOWN_PREDICATE (never raises).
         tasks_base_dir: Override for the tasks base dir (testing only).
+        seen: Out-parameter. When a dict is passed and this pass evaluated
+            blockers, the BlockerEvaluation it decided on is stored under
+            "reachability", so a caller reports what this read saw.
     """
     check = PREDICATES.get(predicate_name) if isinstance(predicate_name, str) else None
     if check is None:
@@ -225,6 +272,7 @@ def evaluate_target(
     #                             with no home, a symlink loop) -> INVALID
     #   exists() / open / read:   OSError, incl. PermissionError -> UNREADABLE
     #   not a regular file:       a FIFO, device, socket or directory -> UNREADABLE
+    #   over-limit read:          ValueError -> UNREADABLE
     #   read decode:              UnicodeDecodeError (a ValueError) -> CORRUPT
     #   json.loads():             JSONDecodeError and the int-digit limit
     #                             (both ValueError), RecursionError -> CORRUPT
@@ -241,11 +289,15 @@ def evaluate_target(
     try:
         if not task_file.exists():
             return EVAL_TARGET_MISSING
-        raw = _read_regular_file(task_file)
+        raw = read_regular_file(
+            task_file, team_dir.parent, max_bytes=TASK_FILE_MAX_BYTES
+        )
     except OSError:
         return EVAL_TARGET_UNREADABLE
-    except ValueError:
+    except UnicodeDecodeError:
         return EVAL_TARGET_CORRUPT
+    except ValueError:
+        return EVAL_TARGET_UNREADABLE
     if raw is None:
         return EVAL_TARGET_UNREADABLE
     try:
@@ -254,7 +306,20 @@ def evaluate_target(
         return EVAL_TARGET_CORRUPT
     if not isinstance(task, dict):
         return EVAL_TARGET_CORRUPT
-    return EVAL_PRESENT if check(task) else EVAL_NOT_PRESENT
+    if check(task):
+        return EVAL_PRESENT
+    if predicate_name != "handoff":
+        return EVAL_NOT_PRESENT
+    reachability = open_blocker_ids(
+        task, team_name, tasks_base_dir=tasks_base_dir
+    )
+    if seen is not None:
+        seen["reachability"] = reachability
+    if reachability.open_ids:
+        return EVAL_TARGET_BLOCKED
+    if reachability.unknown_ids:
+        return EVAL_TARGET_REACHABILITY_UNKNOWN
+    return EVAL_NOT_PRESENT
 
 
 # --- the arm command: one builder, one classifier ---------------------------
@@ -311,15 +376,23 @@ def arm_command(
 _BARE = r"[A-Za-z0-9_@%+=:,./-]"
 _PIECE = rf"""(?:{_BARE}|'[^']*'|"[^"$`\\]*")"""
 _WORD = rf"{_PIECE}+"
-_PACT_WAIT_SHAPE = re.compile(
-    r"\A\s*"
-    rf"(?:cd[ \t]+{_WORD}[ \t]*&&[ \t]*)?"
+# The wrapper every classified command may carry around its core: before, an
+# optional `cd <dir> &&` and env assignments, then python3 bare or by path;
+# after, an optional `2>&1`. Shared, so the classifiers cannot differ on
+# the forms a recorded command takes.
+_LEAD_IN = (
+    rf"\A\s*(?:cd[ \t]+{_WORD}[ \t]*&&[ \t]*)?"
     rf"(?:[A-Za-z_][A-Za-z0-9_]*=(?:{_WORD})?[ \t]+)*"
-    rf"(?:(?:{_BARE}*/)?python3(?:\.\d+)?[ \t]+)?"
+)
+_PYTHON = rf"(?:{_BARE}*/)?python3(?:\.\d+)?[ \t]+"
+_LEAD_OUT = r"(?:[ \t]+2>&1)?\s*\Z"
+_PACT_WAIT_SHAPE = re.compile(
+    _LEAD_IN
+    + rf"(?:{_PYTHON})?"
     rf"(?P<script>{_WORD})[ \t]+"
     rf"--team[ \t]+{_WORD}[ \t]+--task[ \t]+{_WORD}[ \t]+"
     rf"--predicate[ \t]+{_WORD}[ \t]+--deadline[ \t]+{_WORD}"
-    r"(?:[ \t]+2>&1)?\s*\Z",
+    + _LEAD_OUT,
     re.ASCII,
 )
 
@@ -338,6 +411,81 @@ def is_wait_watcher_command(command: Any) -> bool:
     except ValueError:
         return False
     return len(script) == 1 and os.path.basename(script[0]) == "pact_wait.py"
+
+
+# --- the holder wait: one builder, one classifier ---------------------------
+
+# Blocks until the lock on the named file is released or the given number
+# of seconds passes, then exits 0 either way.
+_HOLDER_WAIT_CODE = (
+    "import fcntl,os,signal,sys;signal.signal(signal.SIGALRM,lambda*_:os._exit(0));"
+    "signal.alarm(int(sys.argv[2]));fcntl.flock(open(sys.argv[1]),fcntl.LOCK_SH)"
+)
+HOLDER_WAIT_MAX_SECONDS = 86400
+_HOLDER_WAIT_SHAPE = re.compile(
+    _LEAD_IN + _PYTHON
+    + rf"-c[ \t]+(?P<code>{_WORD})[ \t]+(?P<lock>{_WORD})[ \t]+(?P<bound>{_WORD})"
+    + _LEAD_OUT,
+    re.ASCII,
+)
+_HOLDER_WAIT_BOUND = re.compile(r"[1-9][0-9]{0,4}\Z", re.ASCII)
+_WATCHER_LOCK_NAME = re.compile(r"wait-[0-9a-f]{64}\.lock\Z")
+_HOLDER_WAIT_PATH_MAX_BYTES = 4096
+
+
+def holder_wait_command(lock_path: object, seconds: int) -> str:
+    """A command that returns when the watcher holding `lock_path` exits,
+    or after `seconds` (1 to HOLDER_WAIT_MAX_SECONDS), whichever is first.
+    Run as a tracked background task it gives its launcher the wake the
+    holder's own exit gives only to the agent that armed the holder. It
+    waits on the held lock itself, so it works when the holder's pid
+    cannot be read; the bound stops it following a later watcher that
+    takes the lock after the holder exits.
+
+    Raises ValueError rather than emit a command is_holder_wait_command
+    would not accept: a bound that is not an int in range, a lock path
+    longer than _HOLDER_WAIT_PATH_MAX_BYTES or holding a control character,
+    or one that is not a watcher lock file in a shell-inert word."""
+    if (
+        not isinstance(seconds, int)
+        or isinstance(seconds, bool)
+        or not 1 <= seconds <= HOLDER_WAIT_MAX_SECONDS
+    ):
+        raise ValueError(f"holder wait bound out of range: {seconds!r}")
+    path = str(lock_path)
+    if len(path.encode("utf-8", "surrogateescape")) > _HOLDER_WAIT_PATH_MAX_BYTES:
+        raise ValueError("holder wait lock path too long")
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in path):
+        raise ValueError(f"holder wait lock path holds a control character: {path!r}")
+    command = f"python3 -c {_arg(_HOLDER_WAIT_CODE)} {_arg(path)} {seconds}"
+    if not is_holder_wait_command(command):
+        raise ValueError(f"holder wait lock path not a watcher lock: {path!r}")
+    return command
+
+
+def is_holder_wait_command(command: Any) -> bool:
+    """True iff `command` IS the holder wait holder_wait_command builds:
+    python3 running exactly that code on one watcher lock file with a
+    decimal bound of 1 to HOLDER_WAIT_MAX_SECONDS seconds, each of the three
+    values one shell-inert word, inside the same wrapper the watcher shape
+    admits and nothing else."""
+    if not isinstance(command, str):
+        return False
+    match = _HOLDER_WAIT_SHAPE.match(command)
+    if match is None:
+        return False
+    try:
+        code, lock = shlex.split(match.group("code")), shlex.split(match.group("lock"))
+    except ValueError:
+        return False
+    bound = match.group("bound")
+    return (
+        code == [_HOLDER_WAIT_CODE]
+        and len(lock) == 1
+        and _WATCHER_LOCK_NAME.match(os.path.basename(lock[0])) is not None
+        and _HOLDER_WAIT_BOUND.match(bound) is not None
+        and int(bound) <= HOLDER_WAIT_MAX_SECONDS
+    )
 
 
 # --- one identity source for both arm-command producers --------------------

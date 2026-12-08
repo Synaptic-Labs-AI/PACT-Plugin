@@ -162,6 +162,7 @@ from fixtures.sqlite_copy_probe import allowed_module as _sqlite_copy_allowed_mo
 from fixtures.sqlite_copy_probe import STDLIB_SQLITE3 as _STDLIB_SQLITE3  # noqa: E402
 from fixtures.sqlite_copy_probe import ACTIVE as _ACTIVE_COPY_PROBES  # noqa: E402
 from fixtures.sqlite_copy_probe import ModuleProbe as _ModuleProbe  # noqa: E402
+from fixtures.watcher_clock import DrivenWatcherClock  # noqa: E402
 
 # These copy names from shared modules at first import; loading them here keeps a test patch from being copied.
 # tests/test_conftest_import_guard.py derives which modules need a line here.
@@ -215,6 +216,24 @@ def _no_real_grace_sleep(monkeypatch):
     )
     yield slept
     assert not slept, f"a test reached the real grace sleep: {slept}"
+
+
+@pytest.fixture(autouse=True)
+def _watcher_clock(monkeypatch):
+    """Run every in-process watcher on a clock only its own sleeps move.
+
+    pact_wait's `time` name is replaced for each test, so no in-process
+    watcher reads the real clock or really sleeps, and a poll loop that never
+    sleeps or never ends fails the test instead of hanging the run. The
+    teardown assertion reports a fault the code under test swallowed. A
+    watcher run as a subprocess is out of reach by design.
+    """
+    import pact_wait
+
+    clock = DrivenWatcherClock()
+    monkeypatch.setattr(pact_wait, "time", clock)
+    yield clock
+    clock.assert_no_fault()
 
 
 # Name of the environment variable that relocates the PACT memory store.

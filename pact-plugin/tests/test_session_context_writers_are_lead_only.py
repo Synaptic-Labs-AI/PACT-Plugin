@@ -149,6 +149,7 @@ KNOWN_MODULE_PATH_USES = Counter({
 # text), so a docstring edit that names the file changes a count here, by
 # design: the count is edited with it.
 KNOWN_NAME_SITES = Counter({
+    ("hooks/acceptance_stall_gate.py", "may_resolve_a_team"): 1,  # existence read
     ("hooks/dispatch_gate.py", "<module>"): 2,                   # message text
     ("hooks/dispatch_gate.py", "evaluate_dispatch"): 3,          # message text
     ("hooks/bootstrap_gate.py", "is_marker_set"): 1,             # docstring

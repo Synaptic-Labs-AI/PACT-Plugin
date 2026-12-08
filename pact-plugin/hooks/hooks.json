@@ -75,6 +75,16 @@
     ],
     "PreToolUse": [
       {
+        "matcher": "^(Agent|Bash|CronCreate|CronDelete|Edit|EnterWorktree|ExitWorktree|KillShell|MultiEdit|NotebookEdit|Poll|PushNotification|REPL|RemoteTrigger|SendMessage|Task|TaskCreate|TaskStop|TaskUpdate|Workflow|Write)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/acceptance_stall_launcher.py\"",
+            "timeout": 15
+          }
+        ]
+      },
+      {
         "hooks": [
           {
             "type": "command",

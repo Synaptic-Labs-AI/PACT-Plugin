@@ -25,6 +25,7 @@ Functions:
     iter_team_task_jsons: Yield parsed task JSONs from a team dir (path-traversal safe)
     read_task_json: Read the raw task JSON by id + team_name (path-traversal safe)
     is_teachback_subject: True iff a subject matches the canonical Teachback shape
+    open_blocker_ids: Classify confirmed-open and unreadable HANDOFF blockers
 """
 
 from __future__ import annotations
@@ -32,13 +33,15 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, NamedTuple
 
 from shared.pact_context import get_session_id, get_team_name
 import shared.pact_context as _pact_context_module
 from shared.session_state import is_safe_path_component
 from shared.paths import get_claude_config_dir
+from shared.state_file import open_contained_directory
 
 
 def get_task_list(tasks_base_dir: str | None = None) -> list[dict[str, Any]] | None:
@@ -150,7 +153,9 @@ def get_task_list(tasks_base_dir: str | None = None) -> list[dict[str, Any]] | N
                 if not isinstance(task, dict):
                     continue
                 tasks.append(task)
-            except (IOError, json.JSONDecodeError):
+            # ValueError covers a JSON error and bytes that are not UTF-8;
+            # JSON nested too deep to parse raises RecursionError.
+            except (OSError, ValueError, RecursionError):
                 continue
     except Exception:
         return None
@@ -546,6 +551,66 @@ def resolve_task_dir(tasks_base_dir: str | Path | None = None) -> Path | None:
         return None
 
 
+def iter_team_task_files(
+    team_name: str,
+    tasks_base_dir: str | None = None,
+) -> Iterator[tuple[str, bytes | None]]:
+    """Yield (file stem, raw bytes) for each task file of one team, each
+    file opened and read exactly once per iteration.
+
+    Addresses exactly tasks/{team_name}/ through task_dir_for, so the same
+    containment holds as for iter_team_task_jsons. Dotfile names and
+    symlinks are not yielded: the platform writes neither, and a symlink
+    could resolve outside the store.
+
+    A file that is gone by the time it is read is not yielded (a deleted
+    task). Any other error reading it yields (stem, None), and so does a
+    name that is no regular file (a FIFO is never opened for reading, so it
+    cannot hold the caller) and a file over TASK_FILE_MAX_BYTES: the task is
+    present and cannot be read, which a caller must be able to tell from
+    absent. Never raises; an error on the directory itself ends the
+    iteration.
+    """
+    team_dir = task_dir_for(team_name, tasks_base_dir=tasks_base_dir)
+    if team_dir is None or not team_dir.is_dir():
+        return
+    try:
+        for task_file in team_dir.glob("*.json"):
+            if task_file.name.startswith("."):
+                continue
+            try:
+                if task_file.is_symlink():
+                    continue
+            except OSError:
+                continue
+            try:
+                raw = read_regular_bytes(
+                    task_file, team_dir.parent, max_bytes=TASK_FILE_MAX_BYTES
+                )
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError):
+                raw = None
+            yield task_file.stem, raw
+    except OSError:
+        return
+
+
+def parse_task_bytes(raw: bytes | None) -> dict | None:
+    """The task object in `raw`, or None when there is none to read: None
+    itself, bytes that are not UTF-8, invalid JSON, JSON that is not an
+    object, or JSON nested too deep to parse. Never raises."""
+    if raw is None:
+        return None
+    try:
+        task = json.loads(raw.decode("utf-8"))
+    # ValueError covers a JSON error and bytes that are not UTF-8; JSON
+    # nested too deep to parse raises RecursionError.
+    except (ValueError, RecursionError):
+        return None
+    return task if isinstance(task, dict) else None
+
+
 def iter_team_task_jsons(
     team_name: str,
     tasks_base_dir: str | None = None,
@@ -581,36 +646,10 @@ def iter_team_task_jsons(
     Yields:
         dict per successfully-parsed task JSON file.
     """
-    team_dir = task_dir_for(team_name, tasks_base_dir=tasks_base_dir)
-    if team_dir is None or not team_dir.is_dir():
-        return
-    try:
-        for task_file in team_dir.glob("*.json"):
-            # Exclude dotfile-prefixed JSON files: pathlib glob includes
-            # them, but the platform's task system never writes them.
-            # An attacker dropping one into the team's tasks dir could
-            # otherwise inflate the active-task count.
-            if task_file.name.startswith("."):
-                continue
-            # Per-file symlink defense: glob() returns symlink entries
-            # as their raw paths. Even though resolved_team_dir is
-            # asserted under tasks_root, a symlink inside it could
-            # resolve outside. Skip symlinks silently — the platform
-            # task system writes only regular files.
-            try:
-                if task_file.is_symlink():
-                    continue
-            except OSError:
-                continue
-            try:
-                content = task_file.read_text(encoding="utf-8")
-                task = json.loads(content)
-            except (IOError, OSError, json.JSONDecodeError):
-                continue
-            if isinstance(task, dict):
-                yield task
-    except (IOError, OSError):
-        return
+    for _stem, raw in iter_team_task_files(team_name, tasks_base_dir):
+        task = parse_task_bytes(raw)
+        if task is not None:
+            yield task
 
 
 def fold_team_name(team_name: object) -> str:
@@ -727,10 +766,136 @@ def read_task_json(
                 task = json.loads(task_file.read_text(encoding="utf-8"))
                 # A list or scalar file is no task: callers .get() the result.
                 return task if isinstance(task, dict) else {}
-        except (json.JSONDecodeError, IOError, ValueError):
+        # RecursionError: JSON nested too deep to parse is a malformed file.
+        except (OSError, ValueError, RecursionError):
             return {}
 
     return {}
+
+
+class BlockerEvaluation(NamedTuple):
+    open_ids: tuple[str, ...]
+    unknown_ids: tuple[str, ...]
+
+
+def normalize_task_id(value: object) -> str:
+    """A task id as the store compares it: an int (not bool) or a non-empty
+    string becomes its stripped string form; anything else names no task
+    and becomes "". The store mixes id types, so ids are compared only in
+    this form."""
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, int):
+        return str(value)
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _blocker_ids(source: object) -> list[str]:
+    if not isinstance(source, list):
+        return []
+    return list(dict.fromkeys(
+        value for item in source if (value := normalize_task_id(item))
+    ))
+
+
+# Bounds one read of a polled task file. Far above any task the platform
+# writes, so a large but valid task stays readable.
+TASK_FILE_MAX_BYTES = 64 * 1024 * 1024
+
+
+def read_regular_file(
+    path: Path, root: Path, *, max_bytes: int | None = None
+) -> str | None:
+    """read_regular_bytes, decoded as UTF-8 (ValueError when it is not)."""
+    raw = read_regular_bytes(path, root, max_bytes=max_bytes)
+    return None if raw is None else raw.decode("utf-8")
+
+
+def read_regular_bytes(
+    path: Path, root: Path, *, max_bytes: int | None = None
+) -> bytes | None:
+    """Read a regular file below root without following the final symlink;
+    None for a name that is no regular file.
+
+    The parent walk and final open share one descriptor-relative operation. A
+    bounded read uses max_bytes + 1 bytes and raises ValueError on overflow.
+    """
+    path = Path(path)
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC
+    directory = open_contained_directory(path, Path(root))
+    try:
+        descriptor = os.open(path.name, flags, dir_fd=directory)
+    finally:
+        os.close(directory)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            return None
+        os.set_blocking(descriptor, True)
+        with os.fdopen(descriptor, "rb") as handle:
+            descriptor = -1
+            raw = handle.read() if max_bytes is None else handle.read(max_bytes + 1)
+        if max_bytes is not None and len(raw) > max_bytes:
+            raise ValueError(f"over {max_bytes} bytes")
+        return raw
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+
+
+def _read_blocker_record(path: Path) -> tuple[str, dict]:
+    """Read one raw-store blocker without collapsing missing and corrupt."""
+    try:
+        raw = read_regular_file(
+            path, path.parent.parent, max_bytes=TASK_FILE_MAX_BYTES
+        )
+    except FileNotFoundError:
+        return "missing", {}
+    except (OSError, ValueError):
+        return "unknown", {}
+    if raw is None:
+        return "unknown", {}
+    try:
+        task = json.loads(raw)
+        return ("ok", task) if isinstance(task, dict) else ("unknown", {})
+    except (ValueError, RecursionError):
+        return "unknown", {}
+
+
+def open_blocker_ids(
+    task: dict,
+    store_team: str,
+    *,
+    added: object = None,
+    done: frozenset[str] = frozenset(),
+    tasks_base_dir: str | None = None,
+) -> BlockerEvaluation:
+    """Classify blockers by readiness, preserving drained-missing semantics."""
+    existing = _blocker_ids(task.get("blockedBy")) if isinstance(task, dict) else []
+    added_ids = _blocker_ids(added)
+    ids = list(dict.fromkeys(existing + added_ids))
+    done_ids = {
+        value for item in done if (value := normalize_task_id(item))
+    } if isinstance(done, (set, frozenset, list, tuple)) else set()
+    ids = [task_id for task_id in ids if task_id not in done_ids]
+    team_dir = task_dir_for(store_team, tasks_base_dir=tasks_base_dir)
+    open_ids = []
+    unknown_ids = []
+    for task_id in ids:
+        if team_dir is None:
+            unknown_ids.append(task_id)
+            continue
+        sanitized = sanitize_task_id(task_id)
+        if not sanitized:
+            unknown_ids.append(task_id)
+            continue
+        status, record = _read_blocker_record(team_dir / f"{sanitized}.json")
+        if status == "missing":
+            continue  # no file is closed on every path, added ids included
+        if status != "ok":
+            unknown_ids.append(task_id)
+        elif record.get("status") not in ("completed", "deleted"):
+            open_ids.append(task_id)
+    return BlockerEvaluation(tuple(open_ids), tuple(unknown_ids))
 
 
 # Canonical Teachback Task subject pattern: `<teammate-name>: TEACHBACK

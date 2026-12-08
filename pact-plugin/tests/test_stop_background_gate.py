@@ -851,3 +851,16 @@ def test_block_text_lists_at_most_five_jobs_each_capped():
     assert len(labels) == 6
     assert all(len(label) <= turn_end_gate.JOB_LABEL_MAX_CHARS for label in labels[:-1])
     assert "\n" not in text
+
+
+def test_a_told_record_nested_too_deep_to_parse_reads_as_empty():
+    """A told-once file whose JSON nests past the parser's depth is read
+    like any unparseable one: no ids, no exception."""
+    from shared import turn_end_gate
+
+    too_deep = '{"a":' * 100_000 + "1" + "}" * 100_000
+    with pytest.raises(RecursionError):
+        json.loads(too_deep)
+    assert turn_end_gate._parse_told(too_deep) == []
+    assert turn_end_gate._parse_told("{torn") == []
+    assert turn_end_gate._parse_told('{"ids": ["b1", 2]}') == ["b1"]

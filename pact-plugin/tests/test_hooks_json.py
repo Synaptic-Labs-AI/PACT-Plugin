@@ -49,6 +49,7 @@ MUST_BE_SYNC = {
     "agent_handoff_emitter.py",  # Writes agent_handoff journal event on TaskCompleted
     "git_commit_check.py",  # Checks git commit conventions
     "wait_filler_gate.py",  # Denies bare true/sleep filler commands
+    "acceptance_stall_launcher.py",  # Stops acceptance-blocked non-resolution turns
     "track_files.py",     # Tracks file edits (PostToolUse, non-async)
     "precompact_state_reminder.py",  # Emits state snapshot before compaction
     "postcompact_archive.py",  # Archives compact_summary to disk for session_init + secretary
@@ -120,6 +121,32 @@ class TestHooksJsonStructure:
                         assert "command" in hook, (
                             f"Command hook under {event_type} missing 'command' field"
                         )
+
+
+class TestAcceptanceStallRegistration:
+    def test_gate_entry_matches_exactly_the_tools_the_gate_reads(self, hooks_config):
+        """Matching hooks run in parallel, so position carries no meaning. The
+        gate allows every other tool without looking, so the entry matches
+        exactly the counted and wrapper tools, anchored so that one name does
+        not select a longer one, and it must not run unbounded."""
+        registered = [
+            (entry, hook)
+            for entry in hooks_config["hooks"]["PreToolUse"]
+            for hook in entry["hooks"]
+            if hook.get("command", "").endswith('/hooks/acceptance_stall_launcher.py"')
+        ]
+        assert len(registered) == 1, registered
+        entry, hook = registered[0]
+        import acceptance_stall_gate as gate
+
+        names = sorted(gate._COUNTED_TOOLS | gate._WRAPPER_TOOLS)
+        assert entry.get("matcher") == "^(" + "|".join(names) + ")$"
+        for name in names:
+            assert re.search(entry["matcher"], name), name
+        for name in ("Read", "Grep", "TaskList", "TaskGet", "TaskOutput", "WebFetch",
+                     "mcp__srv__Write", "TaskCreateX", "XEdit", "SendMessages"):
+            assert not re.search(entry["matcher"], name), name
+        assert hook.get("timeout") == 15
 
 
 class TestReferencedScriptsExist:

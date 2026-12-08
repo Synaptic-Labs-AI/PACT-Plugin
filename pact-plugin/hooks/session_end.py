@@ -37,7 +37,7 @@ if str(_hooks_dir) not in sys.path:
     sys.path.insert(0, str(_hooks_dir))
 
 from shared.error_output import hook_error_json
-from shared import check_pr_state
+from shared import check_pr_state, state_file
 import shared.pact_context as pact_context
 from shared.pact_context import (
     PRUNE_LEDGER_CUT_NAME,
@@ -260,14 +260,22 @@ _SESSION_MAX_AGE_DAYS = 30
 # past this threshold.
 _PAUSED_SESSION_MAX_AGE_DAYS = 180
 
-# TTL for the filler-gradient counter files (issue #1657). Separate
-# constant from _SESSION_MAX_AGE_DAYS (same split rationale as the
+# TTL for filler-gradient counters and acceptance-stall state, and the upper
+# bound on the watcher-lock TTL below.
+# Separate constant from _SESSION_MAX_AGE_DAYS (same split rationale as the
 # teams/tasks TTL fields): the counter state is bounded by session count
 # and a file is a few hundred bytes, but 30 days still caps the
-# accumulation. The dirname is owned by hooks/wait_filler_gate.py; held
-# locally here because session_end must not import a PreToolUse hook
-# module to learn a string.
+# accumulation. The dirname is shared by wait_filler_gate.py,
+# acceptance_stall_gate.py, and pact_wait.py; held locally here because
+# session_end must not import a PreToolUse hook module to learn a string.
 _FILLER_STATE_MAX_AGE_DAYS = 30
+
+# TTL for an unheld watcher lock. A watcher holds its lock for the whole watch
+# and a held lock is never reaped, so an unheld one belongs to a watch that has
+# ended. The day counts from when a watcher last took the lock (taking it
+# rewrites the holder record and so the mtime), not from when the watch ended:
+# a lock whose watch ran over a day can be removed as soon as that watch ends.
+_WATCHER_LOCK_MAX_AGE_DAYS = 1
 _FILLER_STATE_DIRNAME = "pact-filler-state"
 
 
@@ -416,7 +424,7 @@ def _journal_carries_unharvested_handoffs(session_dir: str) -> bool | None:
                 # PARSED `type` field and on nothing else.
                 try:
                     event = json.loads(line)
-                except (json.JSONDecodeError, ValueError):
+                except (json.JSONDecodeError, ValueError, RecursionError):
                     # A torn line is NOT an absent event. The writer takes
                     # an exclusive lock and does no fsync, so a crash mid
                     # write leaves a partial line, and that is the crashed
@@ -1361,12 +1369,12 @@ def cleanup_old_filler_state(
     max_age_days: int = _FILLER_STATE_MAX_AGE_DAYS,
 ) -> tuple[int, int]:
     """
-    Remove stale per-session filler-gradient counter files under
-    <config>/pact-filler-state/ (issue #1657).
+    Remove stale filler-gradient, acceptance-stall, and watcher-lock files under
+    <config>/pact-filler-state/.
 
-    The root is PACT-OWNED — only wait_filler_gate.py's state writes
-    create files there — so unlike cleanup_old_teams there is NO
-    name-pattern gate: every regular file in the root is a counter file.
+    The root is PACT-OWNED — wait_filler_gate.py, acceptance_stall_gate.py,
+    and pact_wait.py create files there — so unlike cleanup_old_teams there is
+    NO name-pattern gate: every regular file in the root is covered state.
     What stays guarded:
     - Symlinks are skipped (lstat semantics via `entry.is_symlink()`):
       a planted link is never followed and never unlinked.
@@ -1376,17 +1384,31 @@ def cleanup_old_filler_state(
     - Age probe is the FILE's own mtime: state_file writes replace the
       file atomically on every update, so mtime tracks the last touch
       exactly — no child-mtime walk is needed (unlike the teams reaper).
+    - Watcher locks (`wait-*.lock`) have their own, shorter TTL: the smaller
+      of `max_age_days` and `_WATCHER_LOCK_MAX_AGE_DAYS`. One younger than
+      that is left alone without being opened or locked, so this reaper
+      never makes a watcher arming at the same moment see its lock as held.
+      One past the TTL is
+      reaped only while holding its own inode's nonblocking flock. A live
+      holder skips cleanup; after acquiring, the reaper rechecks that the
+      pathname still names the same regular file and that it is still past
+      the TTL before unlinking. This prevents a stale pathname from being
+      removed beneath a live watcher and recreated for a second lock.
 
     Best-effort: never raises. Swallows OSError per-entry and outer.
 
     Args:
         state_base_dir: Override for the base directory (testing).
             Defaults to <config>/pact-filler-state.
-        max_age_days: TTL in days (default: 30).
+        max_age_days: TTL in days (default: 30); watcher locks use the
+            smaller of this and one day.
 
     Returns:
         (reaped, skipped) — `reaped` counts attempted unlinks,
-        `skipped` counts entries whose age probe (stat) raised OSError.
+        `skipped` counts live watcher locks, watcher-lock names that are no
+        regular file (a directory or a symlink, also one found so under
+        the lock), and regular files whose lock, identity, or age probe
+        failed.
     """
     if state_base_dir is None:
         state_base_dir = os.path.join(
@@ -1398,13 +1420,50 @@ def cleanup_old_filler_state(
 
     reaped = 0
     skipped = 0
+    lock_max_age_days = min(max_age_days, _WATCHER_LOCK_MAX_AGE_DAYS)
     try:
         for entry in base.iterdir():
             # Skip symlinks (live or dangling) — same lstat-first
             # discipline as cleanup_old_teams; see its comment.
-            if entry.is_symlink():
+            is_watcher_lock = (
+                entry.name.startswith("wait-") and entry.name.endswith(".lock")
+            )
+            if entry.is_symlink() or not entry.is_file():
+                # A watcher lock name that is no regular file is left alone
+                # and counted; any other such entry is left alone silently.
+                skipped += is_watcher_lock
                 continue
-            if not entry.is_file():
+            if is_watcher_lock:
+                try:
+                    unlocked_age_days = (
+                        time.time() - entry.stat(follow_symlinks=False).st_mtime
+                    ) / 86400
+                    if unlocked_age_days <= lock_max_age_days:
+                        continue
+                    with state_file.hold_lock_nonblocking(
+                        entry, base, create=False
+                    ) as lock_fd:
+                        locked = os.fstat(lock_fd)
+                        current = entry.stat(follow_symlinks=False)
+                        if not stat.S_ISREG(locked.st_mode) or not stat.S_ISREG(
+                            current.st_mode
+                        ):
+                            skipped += 1
+                            continue
+                        if (locked.st_dev, locked.st_ino) != (
+                            current.st_dev,
+                            current.st_ino,
+                        ):
+                            skipped += 1
+                            continue
+                        age_days = (time.time() - locked.st_mtime) / 86400
+                        if age_days > lock_max_age_days:
+                            entry.unlink()
+                            reaped += 1
+                except state_file.AlreadyLocked:
+                    skipped += 1
+                except OSError:
+                    skipped += 1
                 continue
             try:
                 age_days = (time.time() - entry.stat().st_mtime) / 86400
@@ -1683,7 +1742,7 @@ def main():
     try:
         try:
             input_data = json.load(sys.stdin)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             input_data = {}
 
         pact_context.init(input_data)

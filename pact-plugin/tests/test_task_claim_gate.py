@@ -477,6 +477,20 @@ def test_T6_completed_blocker_eligible(tmp_path, monkeypatch):
     assert _read_task(tmp_path, "B")["status"] == "in_progress"
 
 
+def test_T6_deleted_status_blocker_eligible(tmp_path, monkeypatch):
+    """A blocker whose record has status "deleted" is closed, as
+    open_blocker_ids reads it, so B is unblocked and M2 flips it."""
+    _seed_config(tmp_path)
+    _mock_registry(monkeypatch, f"{DEVOPS}@{TEAM}")
+    _seed_task(tmp_path, "A", subject="devops: TEACHBACK for x", owner=DEVOPS,
+               status="deleted")
+    _seed_task(tmp_path, "B", subject="devops: implement", owner=DEVOPS,
+               status="pending", blockedBy=["A"])
+    advisory = gate._evaluate(_payload(session_id=TMUX_SID, agent_type=DEVOPS))
+    assert advisory is not None and "#B" in advisory
+    assert _read_task(tmp_path, "B")["status"] == "in_progress"
+
+
 def test_T6_open_blocker_blocked_no_op(tmp_path, monkeypatch):
     _seed_config(tmp_path)
     _mock_registry(monkeypatch, f"{DEVOPS}@{TEAM}")
@@ -836,7 +850,7 @@ def test_T11_swap_unblocked_for_blockedby_empty_inverts_section7(tmp_path, monke
     # re-seed + neuter: blockedBy-empty swap → B (blockedBy=[A]) misread as blocked
     _seed_task(tmp_path, "B", subject="devops: implement", owner=DEVOPS,
                status="pending", blockedBy=["A"])
-    monkeypatch.setattr(gate, "_is_unblocked", lambda task, by_id: not (task.get("blockedBy") or []))
+    monkeypatch.setattr(gate, "_is_unblocked", lambda task, team_name: not (task.get("blockedBy") or []))
     assert gate._evaluate(frame) is None                       # INVERTS to NO-OP
     assert _read_task(tmp_path, "B")["status"] == "pending"
 
@@ -913,20 +927,19 @@ def test_T13a_deleted_blocker_treated_unblocked(tmp_path, monkeypatch):
     assert _read_task(tmp_path, "B")["status"] == "in_progress"
 
 
-def test_T13b_corrupt_blocker_json_no_wrong_flip(tmp_path, monkeypatch):
-    """(b) Blocker X is a corrupt/unparseable task file → skipped by the iterator
-    → X absent from by_id → permissive-unblocked. The permissive path must never
-    produce a WRONG flip: here B is legitimately the actor's single owned task,
-    so it flips (correct). The guard is that a corrupt blocker does not CRASH and
-    does not flip anything OTHER than the actor's single owned candidate."""
+@pytest.mark.parametrize("raw", ["{ corrupt blocker ]", "[1, 2]"])
+def test_T13b_unreadable_blocker_is_not_unblocked(tmp_path, monkeypatch, raw):
+    """(b) Blocker X is a task file that exists but cannot be read as a task
+    (unparseable, or not an object). The shared blocker check reads it as
+    unknown, as the watcher and the lifecycle gate do, so B is not a claim
+    candidate: no crash, no advisory, and no auto-claim."""
     _seed_config(tmp_path)
     _mock_registry(monkeypatch, f"{DEVOPS}@{TEAM}")
-    _seed_raw_task_file(tmp_path, "X", "{ corrupt blocker ]")
+    _seed_raw_task_file(tmp_path, "X", raw)
     _seed_task(tmp_path, "B", subject="devops: implement", owner=DEVOPS,
                status="pending", blockedBy=["X"])
-    advisory = gate._evaluate(_payload(session_id=TMUX_SID, agent_type=DEVOPS))
-    assert advisory is not None and "#B" in advisory          # no crash; bounded
-    assert _read_task(tmp_path, "B")["status"] == "in_progress"
+    assert gate._evaluate(_payload(session_id=TMUX_SID, agent_type=DEVOPS)) is None
+    assert _read_task(tmp_path, "B")["status"] == "pending"
 
 
 def test_T13c_permissive_unblock_multi_candidate_blocks_flip(tmp_path, monkeypatch):

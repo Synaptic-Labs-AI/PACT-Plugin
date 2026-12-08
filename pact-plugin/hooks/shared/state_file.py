@@ -52,8 +52,9 @@ import errno
 import fcntl  # Unix-only; PACT supports macOS/Linux.
 import os
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, Tuple
+from typing import Any, BinaryIO, Callable, Iterator, Tuple
 
 FILE_MODE = 0o600
 DIR_MODE = 0o700
@@ -84,6 +85,10 @@ class Refused(FileNotFoundError):
     refusal from a file that is simply absent. Chained from the cause."""
 
 
+class AlreadyLocked(BlockingIOError):
+    """A nonblocking held lock already has a live owner."""
+
+
 def _resolve(path: Path, root: Path) -> tuple[str, str]:
     """The resolved root and the resolved directory of `path`; _Refused if the
     directory leaves the root. The directory may equal the root."""
@@ -99,7 +104,7 @@ def _contained_directory(path: Path, root: Path) -> Path:
     return Path(_resolve(path, root)[1])
 
 
-def _open_contained_directory(path: Path, root: Path) -> int:
+def open_contained_directory(path: Path, root: Path) -> int:
     """A descriptor on `path`'s resolved directory, walked from the resolved root.
 
     Each component below the root is opened with O_NOFOLLOW relative to the one
@@ -173,7 +178,7 @@ def read_text(
     """
     path = Path(path)
     try:
-        dir_fd = _open_contained_directory(path, root)
+        dir_fd = open_contained_directory(path, root)
     except _Refused as refused:
         raise Refused(str(refused)) from refused
     try:
@@ -239,6 +244,40 @@ def _acquire(lock_fd: int, timeout: float | None) -> None:
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"state file lock not acquired within {timeout} s") from None
             time.sleep(_LOCK_POLL_SECONDS)
+
+
+@contextmanager
+def hold_lock_nonblocking(
+    path: Path, root: Path, *, create: bool = True
+) -> Iterator[int]:
+    """Hold one contained stable-file lock, yielding its descriptor.
+
+    Containment is resolved before any directory is created, and the file is
+    opened through open_contained_directory's walk, so a directory swapped
+    for a symlink after the check is refused rather than followed. With
+    ``create=False``, a missing file or directory is an error, never created.
+    """
+    path = Path(path)
+    target = _contained_directory(path, root) / path.name
+    if create:
+        target.parent.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
+    flags = _LOCK_FLAGS if create else _LOCK_FLAGS & ~os.O_CREAT
+    dir_fd = open_contained_directory(path, root)
+    try:
+        lock_fd = os.open(path.name, flags, FILE_MODE, dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
+    try:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise AlreadyLocked(f"held lock is already owned: {target}") from None
+        try:
+            yield lock_fd
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    finally:
+        os.close(lock_fd)
 
 
 def locked_update(
@@ -324,7 +363,7 @@ def append_line(path: Path, data: bytes, root: Path, *, max_file_bytes: int) -> 
     directory must already exist. A new file is created with mode 0o600.
     """
     path = Path(path)
-    dir_fd = _open_contained_directory(path, root)
+    dir_fd = open_contained_directory(path, root)
     try:
         fd = os.open(path.name, _APPEND_FLAGS, FILE_MODE, dir_fd=dir_fd)
     finally:

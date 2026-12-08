@@ -607,7 +607,7 @@ def _read_team_members(
                     if sanitized:
                         names.append(sanitized)
         return names
-    except (OSError, json.JSONDecodeError, ValueError, TypeError):
+    except (OSError, json.JSONDecodeError, ValueError, TypeError, RecursionError):
         return []
 
 
@@ -671,7 +671,7 @@ def _read_task_counts(
                 data = json.loads(
                     task_file.read_text(encoding="utf-8", errors="replace")
                 )
-            except (json.JSONDecodeError, OSError, ValueError):
+            except (json.JSONDecodeError, OSError, ValueError, RecursionError):
                 continue
             if not isinstance(data, dict):
                 continue
@@ -739,7 +739,7 @@ def _read_feature_subject_from_disk(
         if isinstance(subject, str) and subject:
             return subject
         return None
-    except (OSError, json.JSONDecodeError, ValueError, TypeError):
+    except (OSError, json.JSONDecodeError, ValueError, TypeError, RecursionError):
         return None
 
 

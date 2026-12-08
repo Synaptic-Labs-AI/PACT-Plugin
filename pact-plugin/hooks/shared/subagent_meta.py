@@ -229,7 +229,7 @@ def subagent_metadata(input_data: dict) -> dict:
             continue
         try:
             data = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         return data if isinstance(data, dict) else {}
     return {}
