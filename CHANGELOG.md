@@ -18,11 +18,11 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
-## v4.9.4: tests for six uncovered error paths
+## v4.9.4: tests for four unexercised branches and two unpinned guards
 
 ### Summary
 
-Adds six tests for error-handling branches of the acceptance-stall gate and the shared blocker reader that no test reached. Test-only change; no production code changed.
+Adds six tests (eight collected cases) for the error handling of the acceptance-stall gate and the shared blocker reader: four for branches no test exercised, and two for transcript-reader guards that existing tests reach but do not pin. Test-only change; no production code changed.
 
 ### What landed
 
@@ -31,7 +31,7 @@ Adds six tests for error-handling branches of the acceptance-stall gate and the 
 
 ### Why
 
-A coverage run after v4.9.3 showed four of these branches unexercised; a mutation check during review found the transcript reader's absolute-path and regular-file guards unpinned as well. Each new test was checked by breaking the line it covers and confirming the test fails for that reason, then restoring the line.
+A coverage run after v4.9.3 showed the four branches unexercised; a mutation check during review found that removing the transcript reader's absolute-path or regular-file guard failed no test in the eight test modules that reference the gate or the blocker reader, although existing tests reach both (a relative transcript path reaches the first, a FIFO the second). Each new test was checked by breaking the line it covers and confirming the test fails for that reason, then restoring the line.
 
 ## v4.9.3: contain acceptance stalls and deduplicate watchers
 

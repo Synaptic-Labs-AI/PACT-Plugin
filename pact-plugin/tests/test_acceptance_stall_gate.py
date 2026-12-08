@@ -2219,8 +2219,8 @@ def test_relative_transcript_path_reads_as_none(tmp_path, monkeypatch):
 
 
 def test_transcript_that_is_no_regular_file_reads_as_none():
-    """A seekable device such as the null device opens and reads as empty;
-    only the regular-file check makes it None rather than b''."""
+    """The null device opens, seeks and reads as empty; only the
+    regular-file check makes it None rather than b''."""
     from acceptance_stall_gate import _transcript_tail
 
     assert _transcript_tail({"transcript_path": os.devnull}) is None

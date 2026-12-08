@@ -960,7 +960,7 @@ def test_blocker_id_that_sanitizes_to_empty_is_unknown(tmp_path, blocker_id):
 
 def test_blocker_path_that_is_a_directory_is_unknown(tmp_path):
     """The reader returns no bytes for a directory where the blocker file
-    should be, and no bytes is unknown, never drained-missing (closed)."""
+    should be, and no bytes is unknown, never read as drained-missing."""
     team = tmp_path / "team-a"
     team.mkdir()
     (team / "1.json").mkdir()
