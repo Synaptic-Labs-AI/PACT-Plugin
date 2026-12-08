@@ -254,6 +254,7 @@ def create_test_schema(conn):
     conn.execute("CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(created_at)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_files_project ON files(project_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_memory_files_file ON memory_files(file_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_file_relations_target ON file_relations(target_file)")
     conn.commit()
 
 

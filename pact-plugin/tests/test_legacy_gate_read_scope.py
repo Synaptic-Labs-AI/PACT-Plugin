@@ -360,10 +360,13 @@ def test_ledger_compaction_keeps_a_whole_first_line_on_a_boundary(
 
 @pytest.mark.parametrize("dir_fsync_fails", [False, True])
 def test_ledger_compaction_flushes_its_folder_after_the_rename(tmp_path, monkeypatch, dir_fsync_fails):
-    """After the cut-back file is renamed over the ledger, the ledger's
-    folder is fsynced, so the rename survives a crash; a folder fsync that
-    fails leaves the trim done. RED WHEN the folder is not fsynced, or its
-    failure breaks the trim."""
+    """Before any line is dropped, the cut marker is made and its folder
+    fsynced, so a crash after the drop cannot leave a cut ledger with no
+    marker; after the cut-back file is renamed over the ledger, the folder is
+    fsynced again, so the rename survives a crash. A folder fsync that fails
+    leaves the marker and the trim done. RED WHEN the marker's folder flush
+    is dropped or comes after the rename, the folder is not fsynced after the
+    rename, or a failed flush breaks the trim."""
     data = _lines(4)
     line = len(data) // 4
     ledger = tmp_path / "ledger.jsonl"
@@ -392,7 +395,8 @@ def test_ledger_compaction_flushes_its_folder_after_the_rename(tmp_path, monkeyp
         session_end._compact_ledger(ledger, fd, len(data))
     finally:
         os.close(fd)
-    assert synced == ["file", "replace", "dir"], synced
+    assert synced == ["dir", "file", "replace", "dir"], synced
+    assert (tmp_path / session_end.PRUNE_LEDGER_CUT_NAME).exists()
     assert ledger.read_bytes() == data[2 * line:]
 
 

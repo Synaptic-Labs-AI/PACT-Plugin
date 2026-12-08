@@ -573,9 +573,13 @@ class TestCanonicaliserSpellings:
             "two ids, suggest the pin to the user, which joins them for later reads, "
             "and move the rows already under the earlier id with the row's printed "
             "rekey command, run with --apply only with the user's explicit approval. "
-            "An other row, and an earlier_id row with a file row in one of this "
-            "checkout's submodules, has rekey null and no safe move: do not build a "
-            "rekey command for it."
+            "An other row, an earlier_id row with a file row in one of this "
+            "checkout's submodules, an earlier_id row that only sessions "
+            "recorded at this checkout place (no file row here), and an earlier_id "
+            "or case_variant row while the cut-ledger gate above holds for one of its "
+            "memories have rekey null and no safe move: do not build a rekey command for them. Tell the user; such "
+            "a bucket moves only with --from-another-repository, passed only with the "
+            "user's explicit approval that its rows are this repository's."
         ) in _body(SKILL)
 
     def test_the_canonicaliser_limit_notes_are_not_in_the_skill(self):
@@ -773,8 +777,10 @@ class TestLegacyScopeStatesAreDocumented:
 
     def test_unproven_is_not_read_and_names_its_command(self):
         assert (
-            "unproven: it is not read, and its rekey command is printed once "
-            "per process, with the cause."
+            "unproven: it is not read, and it is named once per process with the "
+            "cause and its rekey: the whole-bucket command, or, when its rows include "
+            "another checkout's or the cut-ledger gate holds for it, the "
+            "--only-placed-here command, or null when that would move nothing."
         ) in _body(SKILL)
         assert (
             "That line goes to stderr; list, search and sync also put the bucket's "
@@ -994,10 +1000,11 @@ class TestRekeyRemediesNameTheirTarget:
     def test_the_row_names_the_foreign_source_refusal(self):
         row = _rekey_rules()
         assert (
-            "A move into this checkout's own id from a bucket excluded here, or "
-            "from a canonical id that is neither this checkout's nor an earlier "
-            "id of it, is refused with REKEY_REFUSED, the dry run included, "
-            "unless --from-another-repository is passed."
+            "A move into this checkout's own id from a bucket excluded here, from "
+            "a canonical id that is neither this checkout's nor an earlier id of "
+            "it, or from an earlier id or case variant whose rekey is null, is refused with "
+            "REKEY_REFUSED, the dry run included, unless --from-another-repository "
+            "is passed."
         ) in row
 
     def test_each_documented_envelope_field_is_one_the_cli_emits(self, tmp_path, monkeypatch, capfd):
@@ -2468,6 +2475,37 @@ class TestOverrideIsReadOnEveryRouteItIsSaidToBe:
             "an unusable file is reported as override_ignored and resolution "
             "continues without it."
         ) in _body(SKILL)
+
+
+class TestTheCutLedgerGateNamesItsScopeAndItsRead:
+    """The cut-ledger gate's read rule and its reach. RED WHEN SKILL.md again
+    says a hidden bucket stays hidden under the gate (a bucket held out only
+    because a session was recorded at another folder is read once that
+    session is past the ledger's tail), or widens the gate to every project
+    on the machine (it reaches the projects recorded under one Claude config
+    folder)."""
+
+    def test_the_session_records_folder_is_named(self):
+        assert (
+            "Session records sit in pact-sessions under the Claude config folder "
+            "(CLAUDE_CONFIG_DIR, or ~/.claude when it is unset)."
+        ) in _body(SKILL)
+
+    def test_a_bucket_held_out_by_an_unrecorded_session_is_read(self):
+        assert (
+            "a memory from a session found in no session record counts like one "
+            "with no recorded session when its bucket's read is decided: a bucket "
+            "held out only because that session was recorded at another folder is "
+            "read once the session is found in no session record."
+        ) in _body(SKILL)
+        assert "reads hide stays hidden" not in _body(SKILL)
+
+    def test_the_gate_reaches_the_config_folder_not_the_machine(self):
+        assert (
+            "This gate covers every project whose sessions are recorded under that "
+            "config folder, not only the one whose ledger was cut."
+        ) in _body(SKILL)
+        assert "every project on this machine" not in _body(SKILL)
 
 
 _KEPT_TEXT_PINS = {
