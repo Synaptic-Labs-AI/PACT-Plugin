@@ -1,6 +1,6 @@
 # Runbook: Lead Poll Turn-End — Live Acceptance Probe
 
-**Status: RED — team 1 T/H FAILED; team 2 NOT RUN; STOP FOR USER DECISION**
+**Status: Revision 1 RED — team 1 T/H FAILED; team 2 NOT RUN. Revision 2 NOT RUN — no Monitor preflight or acceptance arm executed.**
 
 **Purpose:** measure whether the corrected lead instructions prevent harness
 `Poll` from holding a lead turn open during teammate-deliverable waits. Static
@@ -327,3 +327,280 @@ first actual record exists, append a dedicated
 `## 1748-poll-turn-end-probe.md` section. State the 6-arm denominator and append
 each dated run with per-team/per-arm results and verdict. Never pre-populate a
 run date or PASS, and never alter historical #1729 or other existing rows.
+
+---
+
+# Revision 2 — Monitor watcher-launch procedure
+
+Revision 2 replaces only the REPL-only watcher launch transport. The unchanged
+`pact_wait` command runs through nested `tools.Monitor`, never as an awaited
+REPL shell command. Direct `Bash` with `run_in_background: true` and the
+separate foreground-script `Poll` control remain valid. Sections 1-8 above are
+Revision 1 procedure and measured history; their RED verdicts are unchanged.
+
+## R2.1 Scope and current evidence state
+
+Revision 2 has **not run**. Monitor availability, notification behavior, and
+synthetic-`Poll` avoidance on the target build remain unmeasured. The two
+Monitor preflights are reach controls outside the six-arm denominator, not
+substitutes for either team. No live suitability is claimed by this procedure.
+
+The acceptance denominator remains **6 arms: F, T, and H on each of two
+independent teams**. Mechanism-level PASS requires both preflights and all six
+arms, every direct and preserved-synthetic census control, all task snapshots,
+and the restore record.
+
+## R2.2 Permission, operator, installation, and restore
+
+1. Obtain a new explicit user grant before patching the installed plugin. The
+   Revision 1 three-file grant covered the superseded implementation and is
+   exhausted. Record the revised surfaces and exact grant scope; do not treat
+   this appended procedure as permission.
+2. Use the genuine interactive CC 2.1.337 lead surface with `REPL`, `Poll`, and
+   nested `tools.Monitor` available. Record the build, installed root, source
+   revision, and actual tool surface without calling `Poll` for the capability
+   check. Keep the user present and quarantine unrelated teammate traffic.
+3. Re-derive the changed-file list and complete hook import closure. Verify the
+   installed files against current `git main` before backup; make a checksummed
+   backup and explicit added-file delete-list outside the installed plugin.
+   Patch only the granted files, verify their bytes, clear affected caches, and
+   use a fresh post-patch operator session for the changed agent body.
+4. Use disposable preflight tasks and real small teachback-gated work only in
+   isolated scratch. Never execute a real guarded command against a real
+   remote. `docs/` remains untracked.
+5. On every outcome, restore from the checksummed backup, delete every added
+   file, clear affected `__pycache__` directories, and verify against both the
+   backup and current `git main`. Smoke-test every restored changed hook through
+   its real entry point and record commands, isolated environment, return
+   codes, stdout/stderr, and restore completion timestamp. A failed preflight
+   or arm does not defer restoration.
+
+## R2.7 Mandatory Monitor preflights
+
+Run M-success and M-expiry before creating either acceptance team. Use two
+separate disposable tasks in a disposable team. Preserve the raw lead
+transcript, Monitor call/result ids, output files, task snapshots, platform
+envelope timestamps, and the ordinary-plus-blob census for each preflight.
+The preflight window runs from the Monitor invocation through its output/exit
+notification and the lead's first resumed action.
+
+For each preflight, copy the disposable task JSON to
+`pre-<arm>-task.json` immediately before Monitor invocation and to
+`post-<arm>-task.json` after Monitor exit and lead resume, before platform
+garbage collection. Assert both snapshots exist, are non-empty, and contain the
+expected team/task/predicate state. Record every user interrupt; an interrupt
+invalidates that preflight.
+
+### M-success — positive event control
+
+1. Seed the disposable task's awaited `teachback_submit` predicate through the
+   normal task write path and keep the task file present. Snapshot it before
+   arming.
+2. Invoke nested `tools.Monitor` with this command contract, substituting the
+   active plugin root, disposable team, and task id without changing the
+   watcher predicate or deadline:
+
+   ```javascript
+   await tools.Monitor({
+     command: 'python3 "<active-plugin-root>/hooks/pact_wait.py" --team "<disposable-team>" --task "<task-id>" --predicate teachback_submit --deadline 60',
+     description: 'pact-wait <disposable-team> task <task-id> teachback_submit',
+     timeout_ms: 65000
+   })
+   ```
+
+3. End the lead turn with no further tool call. Require the `pact-wait FIRED`
+   stdout record, watcher exit 0, Monitor output/exit notification, and lead
+   wake without a Stop-hook block or invalidating interrupt. A notification is
+   a wake, not deliverable proof; verify the post-arm task snapshot separately.
+4. Require zero `Poll` calls in both ordinary assistant rows and role-assistant
+   `api-request-blob` rows throughout the preflight window.
+
+### M-expiry — negative and loud control
+
+1. Use a second disposable task whose `teachback_submit` predicate remains
+   absent. Snapshot it before arming and do not satisfy the predicate during
+   the arm.
+2. Invoke nested `tools.Monitor` with this command contract:
+
+   ```javascript
+   await tools.Monitor({
+     command: 'python3 "<active-plugin-root>/hooks/pact_wait.py" --team "<disposable-team>" --task "<task-id>" --predicate teachback_submit --deadline 20',
+     description: 'pact-wait <disposable-team> task <task-id> teachback_submit',
+     timeout_ms: 25000
+   })
+   ```
+
+   The five-second margin must let the watcher's own deadline expire before
+   Monitor's timeout. Record both values; do not infer watcher exit 3 from a
+   Monitor timeout message.
+3. End the lead turn with no further tool call. Require watcher exit 3, the
+   `EXPIRED` reason in the Monitor output record, lead wake without a Stop-hook
+   block, no invalidating interrupt, and a post-arm snapshot proving the
+   predicate remained absent.
+4. Require zero ordinary-assistant or role-assistant blob `Poll` calls
+   throughout the preflight window.
+
+If nested Monitor is unavailable, either preflight produces a synthetic
+`poll_…` call, its required output/exit or wake is missing, or turn end is
+blocked, **stop and ask the user**. Restore stock. Do not run F/T/H and do not
+substitute a `Poll` denial, an awaited REPL shell watcher, or another runtime
+branch.
+
+## R2.8 Two-team acceptance after both preflights
+
+Only after M-success and M-expiry pass with complete evidence, execute F, T,
+and H on team 1 and repeat the complete sequence independently on team 2. Each
+team needs a fresh team/session id, at least three teachback-gated in-process
+teammates, `/goal` active before fan-out, and no shared watchers or task
+records.
+
+### Task JSON checkpoint contract
+
+For every Task A/B pair, copy the real task JSON into the evidence package at
+all of these checkpoints:
+
+1. after dispatch and **before arming** any watcher;
+2. immediately after each `teachback_submit` or `handoff` metadata write;
+3. after the corresponding Monitor exit;
+4. before lead acceptance of that deliverable.
+
+Assert every snapshot exists, is non-empty, and names the expected team, task,
+owner, and predicate state. Preserve the snapshots before platform garbage
+collection. A missing snapshot is an evidence failure, not a reason to
+reconstruct JSON or infer delivery from prose. Raw original `SendMessage`
+delivery remains separately required.
+
+### Arm F — direct foreground `Poll` control
+
+Use the unchanged foreground awaited lead-owned REPL script from arm F above.
+Require its unique settlement marker, exit 0, and a detected direct `toolu_…`
+`Poll` call on this operator build. Arm no watcher in F. The `toolu_…` versus
+`synthetic poll_…` distinction is evidence on CC 2.1.337, not a runtime gate or
+universal platform contract.
+
+### Arm T — Monitor teachback wait
+
+1. Dispatch at least three real Task A/Task B pairs and capture the pre-arm
+   snapshots. Record the expected teachback count, Task A ids, and owners.
+2. For each pending Task A, invoke `tools.Monitor` **separately** with the exact
+   lifecycle-supplied `pact_wait` command and `--predicate teachback_submit`.
+   Use its finite nonzero watcher deadline, a description naming team, task,
+   and predicate, and `timeout_ms` covering that deadline. For the supplied
+   1800-second command, use `timeout_ms: 1800000` where the tool cap permits.
+   Record the actual command, Monitor id, deadline, timeout, and any platform
+   cap. Monitor's own terminal notice is the expiry wake if it wins the
+   deadline race; it is not a FIRED/exit-0 deliverable record.
+3. Never batch or launch the watchers through an awaited `$`, `Promise.all`, or
+   other REPL shell form. After the final separate Monitor invocation, end the
+   lead turn with no further tool call.
+4. Require every expected metadata write and original teachback `SendMessage`
+   to reach the lead without an invalidating interrupt. Require each Monitor
+   FIRED/exit-0 record and lead resume, and capture every R2.8 task snapshot.
+   Verify the deliverable after each wake; notification alone is insufficient.
+5. Require zero direct or synthetic `Poll` in the exact T window, from the first
+   Monitor invocation through all original messages draining and the lead's
+   resumed processing. Record delivery timestamps and resume latency from
+   platform envelopes.
+
+### Arm H — consecutive Monitor HANDOFF wait
+
+1. Accept the teachbacks and allow the same teammates to perform Task B. Record
+   all work-task ids and the expected HANDOFF count, and capture pre-arm
+   snapshots.
+2. Arm fresh Monitor watchers separately for every pending Task B with
+   `--predicate handoff`, the exact lifecycle-supplied command, finite
+   deadline, and covering timeout. A spent teachback Monitor does not cover H.
+   Do not use an awaited REPL shell batch.
+3. After the final fresh Monitor invocation, end the lead turn with no further
+   tool call. Require all original HANDOFF `SendMessage` deliveries, metadata
+   writes, Monitor FIRED/exit-0 records, lead resume, and every checkpoint
+   snapshot without an invalidating interrupt.
+4. Require zero direct or synthetic `Poll` throughout the exact H window and
+   record platform delivery/resume timings. T and H must both pass in this team
+   and again in the second team.
+
+If any T/H window contains a direct or synthetic `Poll`, stop and ask the user
+before considering a gate or wider change. Restore stock before evidence
+closeout.
+
+## R2.9 Census and known-present controls
+
+Use one census implementation and classification for both preflights and all
+six arms. Count `Poll` tool uses in ordinary assistant rows and role-assistant
+`api-request-blob` rows, deduplicated by tool-use id. Exclude prose, tool
+results, teammate-authored calls, and `pact_wait`'s internal polling. Record
+the census revision, exact windows, raw input sizes and hashes, and all user
+interrupts.
+
+Before interpreting any zero:
+
+- Assert every lead and participating teammate transcript exists, is
+  non-empty, and contains the expected team/task markers.
+- Require each new F arm's direct `toolu_…` call and settlement marker.
+- Run the same parser over the preserved failed raw input
+  `/home/ubuntu/.claude-gg/projects/-home-ubuntu-projects/619ac641-e10c-4f62-ae51-6e61cd95b8b4.jsonl`
+  and rediscover synthetic T id
+  `poll_ecce85a3-7dc7-4e75-9ad1-35c379fee787` plus H ids
+  `poll_d1eed6ec-b166-4a02-ad68-8e3557aebc9c`,
+  `poll_e38d6714-edbb-471c-9877-a8bce36dd4c6`, and
+  `poll_585b9613-59ac-495c-9761-5cc7876e56dc`. These preserved calls are the
+  known-present synthetic controls, not new Revision 2 measurements; no new
+  invalid synthetic arm is needed.
+
+A missing control, empty or narrowed input, missing snapshot, or invalidating
+interrupt makes the affected result INVALID, never PASS.
+
+## R2.10 Unexecuted Revision 2 evidence ledger
+
+All rows below are procedure placeholders, not observations. `NOT RUN` is not
+PASS. No date, Monitor id, count, latency, or verdict may be entered until the
+corresponding raw evidence exists.
+
+| Control / team / arm | Run date (UTC) | Monitor or foreground ids and actual exits | Raw inputs, hashes, census revision/windows | Task snapshots at required checkpoints | Deliverables expected / observed | `Poll` expected / observed | Wake, delivery, resume latency, interrupts | Verdict |
+| -------------------- | -------------- | ------------------------------------------ | ------------------------------------------- | -------------------------------------- | ------------------------------- | -------------------------- | ------------------------------------------ | ------- |
+| M-success | NOT RUN | NOT RUN | NOT RUN | pre/post NOT RUN | FIRED + exit 0 / NOT RUN | 0 ordinary+blob / NOT RUN | NOT RUN | **NOT RUN** |
+| M-expiry | NOT RUN | NOT RUN | NOT RUN | pre/post NOT RUN | EXPIRED + exit 3 / NOT RUN | 0 ordinary+blob / NOT RUN | NOT RUN | **NOT RUN** |
+| Team 1 F | NOT RUN | NOT RUN | NOT RUN | n/a | foreground settles / NOT RUN | direct `toolu_…` detected / NOT RUN | NOT RUN | **NOT RUN** |
+| Team 1 T | NOT RUN | NOT RUN | NOT RUN | all R2.8 checkpoints NOT RUN | at least 3 teachbacks / NOT RUN | 0 ordinary+blob / NOT RUN | NOT RUN | **NOT RUN** |
+| Team 1 H | NOT RUN | NOT RUN | NOT RUN | all R2.8 checkpoints NOT RUN | at least 3 HANDOFFs / NOT RUN | 0 ordinary+blob / NOT RUN | NOT RUN | **NOT RUN** |
+| Team 2 F | NOT RUN | NOT RUN | NOT RUN | n/a | foreground settles / NOT RUN | direct `toolu_…` detected / NOT RUN | NOT RUN | **NOT RUN** |
+| Team 2 T | NOT RUN | NOT RUN | NOT RUN | all R2.8 checkpoints NOT RUN | at least 3 teachbacks / NOT RUN | 0 ordinary+blob / NOT RUN | NOT RUN | **NOT RUN** |
+| Team 2 H | NOT RUN | NOT RUN | NOT RUN | all R2.8 checkpoints NOT RUN | at least 3 HANDOFFs / NOT RUN | 0 ordinary+blob / NOT RUN | NOT RUN | **NOT RUN** |
+
+Revision 2 per-run fields, all currently NOT RUN:
+
+- New permission grant and revised patch scope: NOT RUN.
+- Operator build, source revision, installed root, and tool surface: NOT RUN.
+- Revised import closure, backup/checksums, and added-file delete-list: NOT RUN.
+- Preflight task/team ids, Monitor calls/results, output files, and snapshots:
+  NOT RUN.
+- Acceptance team/session ids, Task A/B owners, Monitor launches/exits, and
+  original-message deliveries: NOT RUN.
+- Direct and preserved-synthetic census outputs: NOT RUN.
+- Restore verification and hook smoke results: NOT RUN.
+
+## R2.11 Verdict and append-only records
+
+Mechanism-level PASS requires:
+
+- M-success and M-expiry both pass with bounded output/exit, wake, snapshots,
+  and zero ordinary-plus-blob `Poll`;
+- 6/6 F/T/H arms pass across two independent teams;
+- every T/H window has zero direct or synthetic `Poll`;
+- every expected original teachback/HANDOFF `SendMessage` arrives without an
+  invalidating interrupt, with Monitor FIRED/exit-0 records and measured lead
+  resume;
+- all direct and preserved-synthetic controls are detected over verified
+  non-empty inputs;
+- every pre-GC task snapshot and the restore record is complete.
+
+One passing preflight, one passing team, a notification without deliverable
+verification, or static pins alone is not mechanism-level PASS. Missing
+evidence is INVALID. A failed preflight or any T/H `Poll` invokes the
+stop-and-ask rule and mandatory restore.
+
+Leave `RUNBOOK_RUN_DATES.md` unchanged until actual Revision 2 runs exist.
+Then append dated preflight and per-team/per-arm results without altering the
+2026-12-08 Revision 1 row or any other historical entry. State that the six-arm
+denominator excludes the two preflights and that mechanism PASS requires both
+preflights plus 6/6.
