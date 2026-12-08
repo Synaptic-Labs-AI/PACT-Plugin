@@ -395,18 +395,25 @@ def test_advisory_and_arming_texts_share_the_launch_phrase():
             assert guard in getattr(wait_filler_gate, name), (name, guard)
 
 
-def test_retired_repl_launch_is_absent_only_from_watcher_surfaces():
-    """The awaited-REPL transport is retired from watcher instructions and
+def test_retired_nested_and_awaited_repl_launches_absent_from_watchers():
+    """Both retired transports are absent from watcher instructions and
     renders; QA's independent dev-server sentence is outside this census."""
     retired = "the same command awaited with a short timeout"
+    nested = "one `Monitor` call whose `command` is the same watcher command"
     _rule, advisory = _advisory()
     assert retired not in advisory
+    assert nested not in advisory
     for name in _ARMING_TIER3:
-        assert retired not in getattr(wait_filler_gate, name), name
+        text = getattr(wait_filler_gate, name)
+        assert retired not in text, name
+        assert nested not in text, name
     persona = (PLUGIN / "agents" / "pact-orchestrator.md").read_text(encoding="utf-8")
     wait_section = persona.split("### Wait in Silence", 1)[1].split("\n## ", 1)[0]
     assert retired not in wait_section
-    assert retired not in _self_started_section()
+    assert nested not in wait_section
+    skill_section = _self_started_section()
+    assert retired not in skill_section
+    assert _normalized(nested) not in skill_section
 
 
 def test_lead_arm_texts_condition_wake_on_turn_end_and_forbid_poll():
@@ -451,11 +458,15 @@ def test_advisory_message_pinned_verbatim():
         "BEFORE you end this turn, as one background task the harness "
         "tracks: one `Bash` call with `run_in_background: true`, or, "
         "where `Bash` is reached only through a REPL that refuses that "
-        "flag, one `Monitor` call whose `command` is the same watcher "
-        "command, whose `description` names the team, task and predicate, "
-        "and whose finite `timeout_ms` covers the watcher deadline. Never "
-        "arm a teammate-deliverable watcher as an awaited REPL shell "
-        "command. On a REPL-only lead surface, set `timeout_ms` greater "
+        "flag, one direct `Monitor` tool call (load `Monitor` with "
+        "`ToolSearch` first if it is deferred) whose `command` is the same "
+        "watcher command, whose `description` names the team, task and "
+        "predicate, and whose finite `timeout_ms` covers the watcher "
+        "deadline. Never arm a teammate-deliverable watcher as an awaited "
+        "REPL shell command, and never route the `Monitor` call itself "
+        "through `REPL` as nested `tools.Monitor`. If direct `Monitor` is "
+        "unavailable, stop and ask the user rather than using the nested "
+        "form. On a `REPL`-plus-`Poll` surface, set `timeout_ms` greater "
         "than the watcher deadline where the tool cap permits, and treat "
         "Monitor's own terminal notice as the expiry wake if it wins the "
         "race. Use this command:\n"
@@ -655,13 +666,17 @@ ROLE_WAIT_CLAUSES = [
     "placeholder, and with --predicate teachback_submit when the awaited "
     "deliverable is a teachback, as one background task the harness "
     "tracks: one Bash call with run_in_background: true, or, where Bash is "
-    "reached only through a REPL that refuses that flag, one Monitor call "
-    "whose command is the same watcher command, whose description names the "
-    "team, task and predicate, and whose finite timeout_ms covers the "
-    "watcher deadline. Never arm a teammate-deliverable watcher as an "
-    "awaited REPL shell command. Set timeout_ms greater than the watcher "
-    "deadline where the tool cap permits, and treat Monitor's own terminal "
-    "notice as the expiry wake if it wins the race. Then it ends the turn.",
+    "reached only through a REPL that refuses that flag, one direct Monitor "
+    "tool call (load Monitor with ToolSearch first if it is deferred) whose "
+    "command is the same watcher command, whose description names the team, "
+    "task and predicate, and whose finite timeout_ms covers the watcher "
+    "deadline. Never arm a teammate-deliverable watcher as an awaited REPL "
+    "shell command, and never route the Monitor call itself through REPL as "
+    "nested tools.Monitor. If direct Monitor is unavailable, stop and ask "
+    "the user rather than using the nested form. On a REPL-plus-Poll "
+    "surface, set timeout_ms greater than the watcher deadline where the "
+    "tool cap permits, and treat Monitor's own terminal notice as the "
+    "expiry wake if it wins the race. Then it ends the turn.",
     "Without that command, it SETs intentional_wait with expected_resolver "
     "naming the lead and ends the turn.",
     "An in-process teammate does not arm a watcher: it SETs intentional_wait "
@@ -958,15 +973,20 @@ def _check_r_own(table):
 LAUNCH_FORMS = (
     "as one background task the harness tracks: one `Bash` call with "
     "`run_in_background: true`, or, where `Bash` is reached only through a "
-    "REPL that refuses that flag, one `Monitor` call whose `command` is the "
-    "same watcher command, whose `description` names the team, task and "
-    "predicate, and whose finite `timeout_ms` covers the watcher deadline"
+    "REPL that refuses that flag, one direct `Monitor` tool call (load "
+    "`Monitor` with `ToolSearch` first if it is deferred) whose `command` "
+    "is the same watcher command, whose `description` names the team, task "
+    "and predicate, and whose finite `timeout_ms` covers the watcher deadline"
 )
 MONITOR_LAUNCH_GUARDS = (
-    "Never arm a teammate-deliverable watcher as an awaited REPL shell command.",
-    "On a REPL-only lead surface, set `timeout_ms` greater than the watcher "
-    "deadline where the tool cap permits, and treat Monitor's own terminal "
-    "notice as the expiry wake if it wins the race.",
+    "Never arm a teammate-deliverable watcher as an awaited REPL shell "
+    "command, and never route the `Monitor` call itself through `REPL` as "
+    "nested `tools.Monitor`.",
+    "If direct `Monitor` is unavailable, stop and ask the user rather than "
+    "using the nested form.",
+    "On a `REPL`-plus-`Poll` surface, set `timeout_ms` greater than the "
+    "watcher deadline where the tool cap permits, and treat Monitor's own "
+    "terminal notice as the expiry wake if it wins the race.",
 )
 
 
