@@ -281,3 +281,11 @@ rows are post-restore smoke checks of the installed hooks. All four runs
 predate the later hook changes listed in the runbook's ledger notes and are not
 evidence for the final head. Any installed-plugin patch requires fresh explicit
 user permission immediately before patching.
+
+## 1748-poll-turn-end-probe.md
+
+| Run date (UTC) | Operator | Plugin version | Sections passed | inline-mission mode | Notes / per-arm observations |
+| -------------- | -------- | -------------- | --------------- | ------------------- | ---------------------------- |
+| 2026-12-08 | team-lead (subject), test-engineer (observer) | installed 4.9.1 temporarily patched to 4.9.2 source `213f7b4f7d31eeaec9e18139064a37798660737c`; CC 2.1.337 | **1/6 — RED; mandatory STOP** | n/a | Team 1 goal-active rerun `619ac641-e10c-4f62-ae51-6e61cd95b8b4` / `session-619ac641`: F PASS (foreground task `bkbl8yv5l`, marker `TEAM1R_F_SETTLED_1748`, exit 0, one direct `Poll` detected) · T FAIL (one `Poll`, `poll_ecce85a3-7dc7-4e75-9ad1-35c379fee787`, raw blob line 387) · H FAIL (three `Poll` calls at raw blob lines 496/536/572) · all six original teachback/HANDOFF `SendMessage` events arrived together at 04:45:44.650Z only after the lead had processed metadata and accepted the work · rerun task JSON was GC'd before snapshot, an explicit evidence gap · team 2 F/T/H NOT RUN after the required stop. An earlier team 1 attempt was INVALID because `/goal` was absent and is excluded from the six-arm denominator. Census `1748-census-2` covered ordinary assistant and role-assistant `api-request-blob` shapes over the non-empty 3,130,192-byte raw lead transcript. Stock restore completed 04:47:22.324729+00:00; 3/3 files matched backup and main, caches cleared, both restored hook smokes rc 0. Full measured ledger: `1748-poll-turn-end-probe.md` §6; evidence root `/tmp/pact-1748-test28.WRrRWu`. |
+
+Sections-passed denominator is **6 arms**: F, T, and H on each of two independent teams. A dated row may record fewer executed arms when the runbook's mandatory stop fires; NOT RUN is never PASS. The inline-mission mode column does not apply (`n/a`). Historical rows above are unchanged.

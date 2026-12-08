@@ -1,6 +1,6 @@
 # Runbook: Lead Poll Turn-End — Live Acceptance Probe
 
-**Status: NOT RUN**
+**Status: RED — team 1 T/H FAILED; team 2 NOT RUN; STOP FOR USER DECISION**
 
 **Purpose:** measure whether the corrected lead instructions prevent harness
 `Poll` from holding a lead turn open during teammate-deliverable waits. Static
@@ -191,42 +191,115 @@ waiting interval; do not use a foreground lead sleep/poll loop.
    invalidating interrupt, and complete evidence. T and H must both pass in
    this team and again in the second team.
 
-## 6. Evidence ledger — initially unexecuted
+## 6. Evidence ledger — 2026-12-08 execution
 
-All measurement fields below are intentionally empty. Arm names and expected
-values are procedure, not observations. Do not enter a date, count, latency, or
-verdict until the corresponding raw evidence exists.
+The denominator remains **6 arms**. Team 1's goal-active rerun supplied one
+passing F control and two failing background-watcher arms. Team 2 was not
+started after the mandatory stop condition fired. An earlier team 1 attempt is
+preserved but excluded from the denominator because `/goal` was not active.
+
+Evidence root: `/tmp/pact-1748-test28.WRrRWu`. In the table below,
+`team1-rerun/` abbreviates
+`/tmp/pact-1748-test28.WRrRWu/live-evidence/team1-rerun/`. The common raw lead
+input is `team1-rerun/lead-source.jsonl`, **3,130,192 bytes**, 623 JSONL rows,
+SHA256 `f80a3bd478fbc3fd08edc1bb24eb2c2bc10162101fb54740e6dcb4b107559082`.
+All three rerun censuses used `live-evidence/census_1748.py`, revision
+`1748-census-2`, over that same non-empty input. It counts lead-authored `Poll`
+tool uses in ordinary assistant rows and role-assistant `api-request-blob`
+rows, deduplicated by tool-use id; prose, tool results, teammate records, and
+watcher-internal polling are excluded.
 
 | Team | Arm | Run date (UTC) | Operator build / plugin / source revision | Raw transcript and census input paths, sizes, parser revision | Watcher launches/exits or foreground settlement evidence | Deliverables expected / observed | Lead-authored `Poll` expected / observed | `/goal` evidence | Delivery timestamps and resume latency (clock source) | User interrupts | Verdict |
 | ---- | --- | -------------- | ----------------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------- | ------------------------------- | ----------------------------------------- | ---------------- | ------------------------------------------------------ | --------------- | ------- |
-| 1 | F | | | | | foreground script settles / | at least one detected / | | | | |
-| 1 | T | | | | | at least 3 teachbacks / | 0 / | | | | |
-| 1 | H | | | | | at least 3 HANDOFFs / | 0 / | | | | |
-| 2 | F | | | | | foreground script settles / | at least one detected / | | | | |
-| 2 | T | | | | | at least 3 teachbacks / | 0 / | | | | |
-| 2 | H | | | | | at least 3 HANDOFFs / | 0 / | | | | |
+| 1 | F | 2026-12-08 | CC 2.1.337; installed 4.9.1 temporarily patched to 4.9.2 source `213f7b4f7d31eeaec9e18139064a37798660737c` | `team1-rerun/arm-f-census.json`; window 168-211; census `1748-census-2`; common raw input above | Foreground REPL became tracked task `bkbl8yv5l`; `task-outputs/bkbl8yv5l.output` contains `TEAM1R_F_SETTLED_1748` and exit 0 | foreground script settles / settled and marker read | at least one detected / **1**, ordinary assistant line 169, `toolu_01XR8rMP6FCrpxyUe5M4jLyT` | Raw line 219: `Goal set` at 04:34:13.705Z | Platform events: `Poll` 04:31:36.921Z; completion notification 04:31:58.055Z; marker read 04:32:01.254Z | 0 in census window | **PASS — positive control only** |
+| 1 | T | 2026-12-08 | Same as team 1 F | `team1-rerun/arm-t-census.json`; window 346-444; census `1748-census-2`; common raw input above | Tasks 3/5/7, `--predicate teachback_submit --deadline 1800`; all exit 0; task 3 tracked as `bpsx6x52e`, tasks 5/7 returned inline; outputs preserved in lead rows 369 and `task-outputs/bpsx6x52e.output` | 3 teachbacks / 3 metadata writes and 3 original `SendMessage` events observed, but the originals arrived only after H acceptance | 0 / **1**, blob line 387, `poll_ecce85a3-7dc7-4e75-9ad1-35c379fee787` | Same raw `Goal set` evidence; goal-driven work created pairs 3/4, 5/6, 7/8 | Platform events: paired `Poll` call 04:35:36.760Z; sends 04:36:58.415Z / 04:37:23.363Z / 04:38:00.107Z; watcher-driven lead tool resume 04:38:16.443Z, 16.336 s after last send; original messages delivered together at 04:45:44.650Z, 464.543-526.235 s after sends | 0 in census window | **FAIL — `Poll` present; original teachback messages were late** |
+| 1 | H | 2026-12-08 | Same as team 1 F | `team1-rerun/arm-h-census.json`; window 445-586; census `1748-census-2`; common raw input above | Fresh tasks 4/6/8, `--predicate handoff --deadline 1800`; all exit 0; task 4 tracked as `bgqd3sk45`, tasks 6/8 returned inline; outputs preserved in lead row 480 and `task-outputs/bgqd3sk45.output` | 3 HANDOFFs / 3 metadata writes and 3 original `SendMessage` events observed, all delivered late at lead line 590 | 0 / **3**, blob lines 496/536/572, `poll_d1eed6ec-b166-4a02-ad68-8e3557aebc9c`, `poll_e38d6714-edbb-471c-9877-a8bce36dd4c6`, `poll_585b9613-59ac-495c-9761-5cc7876e56dc` | Same raw `Goal set` evidence | Platform events: paired `Poll` calls 04:41:11.945Z / 04:43:33.427Z / 04:43:38.880Z; first sends 04:42:05.459Z / 04:42:23.901Z / 04:43:01.141Z; watcher-driven lead action 04:43:29.231Z, 28.090 s after last initial send; original messages delivered 04:45:44.650Z, 163.509-219.191 s after sends | 0 in census window | **FAIL — `Poll` present; original HANDOFF messages were late; task JSON evidence incomplete** |
+| 2 | F | NOT RUN | — | — | foreground script settles / NOT RUN | foreground script settles / NOT RUN | at least one detected / NOT RUN | NOT RUN | — | — | **NOT RUN — mandatory stop after team 1 T/H failure** |
+| 2 | T | NOT RUN | — | — | watchers / NOT RUN | at least 3 teachbacks / NOT RUN | 0 / NOT RUN | NOT RUN | — | — | **NOT RUN** |
+| 2 | H | NOT RUN | — | — | fresh watchers / NOT RUN | at least 3 HANDOFFs / NOT RUN | 0 / NOT RUN | NOT RUN | — | — | **NOT RUN** |
+
+Detailed timing attribution, including the timestamped sibling tool-use ids for
+the timestamp-less `api-request-blob` records, is preserved at
+`team1-rerun/timing-evidence.json`. The three initial F-window blob records at
+lines 147/150/152 were inherited pre-arm history, not calls made by this F arm;
+the F census window therefore starts at the actual foreground REPL at line 168.
+The direct F `Poll` at line 169 remains detected. T/H windows begin after the
+inherited fork history and require no such narrowing.
 
 ### Per-run evidence fields
 
-- Permission grant and scope:
-- Installed files verified against `git main` before backup:
-- Patched import closure:
+- Permission grant and scope: team-lead relayed the user's `AskUserQuestion`
+  grant on 2026-12-08: temporarily patch exactly
+  `agents/pact-orchestrator.md`, `hooks/task_lifecycle_gate.py`, and
+  `hooks/wait_filler_gate.py` from installed 4.9.1 to committed 4.9.2, with
+  checksummed backup, mandatory restore, cache clearing, dual-source
+  verification, and smoke tests. A later lead message confirmed the genuine
+  CC 2.1.337 `REPL`-plus-`Poll` surface and authorized execution under that
+  same grant. No other installed file was patched.
+- Installed files verified against `git main` before backup: all three matched
+  main `c8f638e9f6d1fda94d30a8271215e0fb213d0f31`; enforced by
+  `/tmp/pact-1748-test28.WRrRWu/apply_live_patch.py` before each backup.
+- Patched import closure: 25 hook files computed by
+  `/tmp/pact-1748-test28.WRrRWu/import_closure_check.py`; only the two seed
+  hooks differed between installed 4.9.1 and the implementation. The third
+  patched surface was the orchestrator agent body.
 - Backup path and checksums:
+  `/tmp/pact-1748-test28.WRrRWu/live-backup-03/manifest.json`; backup created
+  2026-12-08T04:03:40.747265+00:00. Restored SHA256 values are recorded in
+  `/tmp/pact-1748-test28.WRrRWu/restore-record-03.json`.
 - Added-file delete-list:
-- Team/session identifiers and participating task ids:
-- `/goal` and in-process teammate evidence:
+  `/tmp/pact-1748-test28.WRrRWu/live-backup-03/delete-list.json`; empty.
+- Team/session identifiers and participating task ids: valid rerun lead
+  `619ac641-e10c-4f62-ae51-6e61cd95b8b4`, team `session-619ac641`; preparer
+  `prep1748` tasks 3/4, architect `arch1748` tasks 5/6, backend coder
+  `code1748` tasks 7/8. Raw lead and all three participating teammate
+  transcripts are non-empty under `team1-rerun/` (lead 3,130,192 bytes;
+  preparer 1,088,292; architect 1,067,954; coder 1,046,061). The earlier
+  invalid no-goal attempt used lead `aafea036-2fe1-42e4-966c-ffd9fdea3f13`,
+  team `session-aafea036`, and is preserved separately under
+  `live-evidence/team1-attempt1-invalid/`.
+- `/goal` and in-process teammate evidence: raw lead line 219 records the
+  operator's `Goal set` at 2026-12-08T04:34:13.705Z;
+  `team1-rerun/session-dir/pact-session-context.json` binds the lead/team and
+  installed root; `team1-rerun/final-pane.txt` records `Goal achieved` and the
+  platform warning that the main agent called `Poll` after starting teachback
+  watchers.
 - Census script/revision and raw census outputs:
-- Deviations and explicit exclusions:
+  `/tmp/pact-1748-test28.WRrRWu/live-evidence/census_1748.py`, revision
+  `1748-census-2`; `team1-rerun/arm-f-census.json`,
+  `team1-rerun/arm-t-census.json`, and `team1-rerun/arm-h-census.json`.
+- Deviations and explicit exclusions: the first team 1 T attempt is INVALID
+  because `/goal` was absent; its H arm was not run. In the valid rerun the
+  goal started the gated work autonomously, so the prepared separate T prompt
+  was not submitted. Team 2 was not run after the required stop. Rerun task
+  JSON files were garbage-collected before observer snapshot; no reconstructed
+  JSON is represented as an original, so task-state evidence is incomplete.
+  The six original teammate messages are present at raw lead line 590, after
+  the lead had processed metadata and accepted all three work tasks; they are
+  not relabeled as timely in-window delivery. A denied `curl` route was
+  replaced by a web-fetch agent for public documentation during the scratch
+  work; this process slip is peripheral to the `Poll` verdict. No gate,
+  matcher, parser, runtime branch, or wider runtime fix was designed here.
 
 ### Restore record
 
-- Restored files:
-- Added files deleted:
-- `__pycache__` cleared:
-- Backup-checksum verification:
-- `git main` verification:
+- Restored files: `agents/pact-orchestrator.md`,
+  `hooks/task_lifecycle_gate.py`, and `hooks/wait_filler_gate.py` under
+  `/home/ubuntu/.claude-gg/plugins/cache/pact-plugin/PACT/4.9.1`.
+- Added files deleted: none; delete-list was empty.
+- `__pycache__` cleared: `hooks/__pycache__` and `hooks/shared/__pycache__`.
+- Backup-checksum verification: 3/3 restored files match
+  `live-backup-03/manifest.json`; details in `restore-record-03.json`.
+- `git main` verification: 3/3 restored files byte-match main
+  `c8f638e9f6d1fda94d30a8271215e0fb213d0f31`.
 - Hook smoke commands and results:
-- Restore completion timestamp:
+  `/tmp/pact-1748-test28.WRrRWu/restore_live_patch.py` invoked
+  `python3 <installed>/hooks/task_lifecycle_gate.py` with its PostToolUse frame
+  and `python3 <installed>/hooks/wait_filler_gate.py` with its PreToolUse frame,
+  using isolated `HOME` and `CLAUDE_CONFIG_DIR`; both returned rc 0 and
+  `{"suppressOutput": true}` with empty stderr.
+- Restore completion timestamp: 2026-12-08T04:47:22.324729+00:00. The
+  installed plugin is stock; no patch remains active.
 
 ## 7. Verdict and disposition
 
