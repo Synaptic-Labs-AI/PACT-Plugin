@@ -57,7 +57,7 @@
       "extra_reads": []
     },
     "tests/helpers.py": {
-      "sha256": "416045d52834cc476eebe4d742dc3e41278e6d231c900cc6fd8fcb31e92ab8a4",
+      "sha256": "3c52e77923cdf014378e128e1e8a1e1c923eac1443982f8fef6907721c99b76d",
       "reason": "Every flagged site operates on a caller-supplied path. point_resolver_at sets CLAUDE_PROJECT_DIR and chdirs to the project_dir every caller passes (tmp_path); doc_at reads CLAUDE_PROJECT_DIR as its base and resolves the project document under it; doc_for stats the explicit CLAUDE.md path the caller names; symlink_loop creates the folder its caller passes (a tmp_path child) and two symlinks inside it that name each other. No fixed path is read and no checkout file is touched.",
       "extra_reads": []
     },

@@ -1881,7 +1881,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         # Whether THIS read disclosed --from's unattributed memories itself.
         read_disclosed = any(
             len(key) == 3 and key[1] == from_id
-            and key[2] in ("unattributed", "verified_unattributed", "unproven_unattributed")
+            and key[2] in ("unattributed", "verified_unattributed", "unproven_unattributed", "gated")
             for key in set(_UNPROVEN_WARNED) - warned_before
         )
     except db_sqlite3.DatabaseError as exc:
@@ -1895,6 +1895,16 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             else "unproven" if state.get("unproven")
             else "unverified"
         )
+    # THE EXPLICIT-TARGET GATE below refuses to move the legacy bucket into
+    # this checkout's id without --from-another-repository in these cases, so
+    # a defaulted-target refusal names the flag in exactly these.
+    shared_legacy = (
+        legacy_verdict == "unproven" and state.get("unproven_reason") in SHARED_BUCKET_REASONS
+    )
+    gated_legacy = legacy_verdict is not None and getattr(
+        getattr(memory, "_legacy_verdict", None), "moves_gated", False
+    )
+    legacy_needs_flag = shared_legacy or legacy_verdict == "excluded" or gated_legacy
     if target_defaulted:
         if not to_id or not is_canonical(to_id):
             # No canonical identity resolves, so there is no defensible target:
@@ -1998,6 +2008,9 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             legacy_verdict is not None
             and bucket_verdict is not None
             and not bucket_verdict.rekey_default
+            # A VERIFIED BUCKET WHOSE MOVES ARE GATED is placed here; what it
+            # lacks is approval, which the refusal below names.
+            and not (bucket_verdict.moves_gated and bucket_verdict.state == "verified")
         ):
             # THE VERDICT REFUSES A DEFAULTED TARGET (`rekey_default`), as it
             # refuses the read. The cause and the counts are the verdict's own
@@ -2030,10 +2043,25 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                 + f"{sessions['undated']} from sessions recorded here with no "
                 "confirmed start, "
                 f"{sessions['elsewhere']} from sessions recorded at another "
-                f"existing folder, and {sessions['unattributed']} from no "
-                "recorded session."
+                "existing folder, "
+                + (
+                    f"{sessions['past_ledger_tail']} from sessions found in no "
+                    "record while a prune ledger is longer than the part read or "
+                    "has lost lines (they may have been recorded at another "
+                    "folder), "
+                    if sessions["past_ledger_tail"]
+                    else ""
+                )
+                + f"and {sessions['unattributed']} from no recorded session."
                 if sessions is not None
                 else ""
+            )
+            next_step = (
+                " Pass --to explicitly with --from-another-repository after "
+                "confirming the rows belong here. Nothing was moved."
+                if legacy_needs_flag
+                else " Pass --to explicitly after confirming the rows belong "
+                "here. Nothing was moved."
             )
             if cause is None:
                 # READ HERE, BUT NOT PLACED WHOLE: admitted on session evidence
@@ -2045,9 +2073,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                     escape_for_envelope(
                         f"--from={from_id!r} is read here on session evidence "
                         "alone: no file row places it here, so a defaulted --to "
-                        f"cannot claim the whole bucket.{census} "
-                        "Pass --to explicitly after confirming the rows belong "
-                        "here. Nothing was moved."
+                        f"cannot claim the whole bucket.{census}{next_step}"
                     ),
                 )
             reading = (
@@ -2057,9 +2083,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
                 "REKEY_REFUSED",
                 escape_for_envelope(
                     f"--from={from_id!r} {reading}: {cause}, so it is not "
-                    f"read here and a defaulted --to cannot claim it.{census} "
-                    "Pass --to explicitly after confirming the rows belong "
-                    "here. Nothing was moved."
+                    f"read here and a defaulted --to cannot claim it.{census}{next_step}"
                 ),
             )
 
@@ -2086,6 +2110,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             )
         placed_split = placed_split_of_the_bucket()
     foreign_source = None
+    maybe_foreign = False
     canonical_foreign = False
     undetected_earlier = ""
     try:
@@ -2102,7 +2127,7 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         and from_as_id != own_id
     ):
         candidate = state.get("candidate")
-        if legacy_verdict == "unproven" and state.get("unproven_reason") in SHARED_BUCKET_REASONS:
+        if shared_legacy:
             foreign_source = (
                 "holds rows placed in another checkout too ("
                 + _unproven_cause(
@@ -2116,6 +2141,37 @@ def _project_id_rekey(args, db_path) -> NoReturn:
         elif legacy_verdict == "excluded":
             foreign_source = (
                 "was excluded for this checkout (" + _excluded_cause(state, from_id) + ")"
+            )
+        elif gated_legacy:
+            # NOTHING PROVES THESE ROWS FOREIGN, nothing proves them this
+            # checkout's: the move waits for the user's approval.
+            maybe_foreign = True
+            foreign_source = (
+                "may hold rows written at another folder ("
+                f"{(state.get('sessions') or {}).get('past_ledger_tail', 0)} of "
+                "its memories came from sessions found in no session record "
+                "while a prune ledger is longer than the part read or has lost "
+                "lines; this gate applies to every project with sessions "
+                "recorded in this Claude config folder and stays once a prune "
+                "ledger has lost lines), and a rekey moves "
+                "the whole bucket, those rows with it"
+            )
+        elif from_id in (state.get("case_variant") or []) and (
+            dict(zip(state.get("case_variant") or [], state.get("case_variant_rekey") or []))
+            .get(from_id, "") is None
+        ):
+            # A GATED CASE VARIANT (`project-id show` offers it no command):
+            # the same cut-ledger gate as a legacy bucket's.
+            maybe_foreign = True
+            foreign_source = (
+                "differs only by case from this checkout's folder name and may "
+                "hold rows written at another folder (some of its memories came "
+                "from sessions found in no session record while a prune ledger "
+                "is longer than the part read or has lost lines; this gate "
+                "applies to every project with sessions recorded in this Claude "
+                "config folder and stays once a prune ledger has lost lines), "
+                "and a rekey moves the whole "
+                "bucket, those rows with it"
             )
         elif (
             candidate is not None
@@ -2156,6 +2212,46 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             undetected_earlier = (
                 " It is also how to move this repository's own bucket under a "
                 "folder name it no longer has, such as a renamed folder's."
+            )
+        elif is_canonical(from_id) and from_id in (
+            getattr(memory, "_earlier_canonical", None) or {}
+        ) and memory._earlier_canonical[from_id] is None:
+            # A POSSIBLE EARLIER ID OFFERED WITH NO COMMAND: only sessions place
+            # it, or some of its file rows lie in a submodule. Nothing shows
+            # every row is this repository's, so it moves only with the flag.
+            canonical_foreign = True
+            maybe_foreign = True
+            # THE READ'S OWN CAUSES (`_earlier_no_command_cause`) name what
+            # kind of bucket it is and why it has no command.
+            causes = (getattr(memory, "_earlier_no_command_cause", None) or {}).get(from_id, ())
+            reasons = [
+                text for cause, text in (
+                    ("sessions_alone", "only sessions recorded here place it"),
+                    ("submodule", "some of its file rows lie in a submodule of this checkout"),
+                    (
+                        "ledger_cut",
+                        "some of its memories came from sessions found in no "
+                        "session record while a prune ledger is longer than the "
+                        "part read or has lost lines, so they may have been "
+                        "written at another folder; this gate applies to every "
+                        "project with sessions recorded in this Claude config "
+                        "folder and stays once a prune ledger has lost lines",
+                    ),
+                ) if cause in causes
+            ] or [
+                "only sessions recorded here place it, or some of its file "
+                "rows lie in a submodule of this checkout"
+            ]
+            foreign_source = (
+                (
+                    "is the id this checkout's own origin names, which the pin "
+                    "overrides"
+                    if "pinned_origin" in causes
+                    else "may be an earlier id of this repository"
+                )
+                + ", but nothing shows all its rows are this repository's ("
+                + "; and ".join(reasons)
+                + "), and `project-id show` offers it no move"
             )
         elif is_canonical(from_id) and from_id not in (
             getattr(memory, "_earlier_canonical", None) or {}
@@ -2230,8 +2326,9 @@ def _project_id_rekey(args, db_path) -> NoReturn:
             "REKEY_REFUSED",
             escape_for_envelope(
                 f"--from={from_id!r} {foreign_source}, so moving it into this "
-                f"checkout's id ({own_id!r}) would merge another repository's "
-                "rows here, and a rekey cannot be undone. Pass "
+                f"checkout's id ({own_id!r}) {'may' if maybe_foreign else 'would'} "
+                "merge another repository's rows here, and a rekey cannot be "
+                "undone. Pass "
                 "--from-another-repository only with the user's explicit "
                 "approval that these rows belong to this repository."
                 f"{undetected_earlier}{partial} Nothing was moved."
@@ -2372,26 +2469,39 @@ def _project_id_rekey(args, db_path) -> NoReturn:
     # A PARTIAL MOVE (--only-placed-here) MOVES ONLY MEMORIES PLACED HERE, by
     # their file rows or their recorded session, so the bucket-wide count of
     # memories no session wrote says nothing about what it moved: no note.
-    unattributed = (
-        (state.get("sessions") or {}).get("unattributed", 0)
-        if legacy_verdict is not None and not noop and placed_split is None
-        else 0
-    )
+    # A session a cut prune ledger may have dropped is found in no record
+    # either; it is counted apart, because its cause is the cut ledger.
+    noted = legacy_verdict is not None and not noop and placed_split is None
+    unattributed = (state.get("sessions") or {}).get("unattributed", 0) if noted else 0
+    past_tail = (state.get("sessions") or {}).get("past_ledger_tail", 0) if noted else 0
     unattributed_note = None
-    if unattributed and not counters.get("from_bucket_empty"):
+    if (unattributed or past_tail) and not counters.get("from_bucket_empty"):
         # A MOVE OF ROWS NO RECORDED SESSION WROTE IS IN `warnings` ON EVERY
         # RUN, a plan included, and SAID EXACTLY ONCE on stderr: the read's
         # disclosure is quiet during --apply, so the rekey prints it then; a
         # dry run prints it only when its read did not.
+        of_bucket = f"of the memories in {shlex.quote('--from=' + from_id)} "
         unattributed_note = (
-            f"{unattributed} of the memories in "
-            f"{shlex.quote('--from=' + from_id)} "
-            "came from no recorded session"
-            # Only an unproven bucket's rows lack every sign of this owner.
+            (
+                f"{unattributed} {of_bucket}"
+                + "came from no recorded session"
+                # Only an unproven bucket's rows lack every sign of this owner.
+                + (
+                    ", so a different checkout with the same folder name may "
+                    "have written them"
+                    if legacy_verdict == "unproven"
+                    else ""
+                )
+                if unattributed
+                else ""
+            )
+            + ("; " if unattributed and past_tail else "")
             + (
-                ", so a different checkout with the same folder name may "
-                "have written them"
-                if legacy_verdict == "unproven"
+                f"{past_tail} {'' if unattributed else of_bucket}came from "
+                "sessions found in no session record while a prune ledger is "
+                "longer than the part read or has lost lines, so they may have "
+                "been recorded at another folder"
+                if past_tail
                 else ""
             )
             + "; this rekey "

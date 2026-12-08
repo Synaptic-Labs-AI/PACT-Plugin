@@ -40,6 +40,7 @@ from shared.error_output import hook_error_json
 from shared import check_pr_state, state_file
 import shared.pact_context as pact_context
 from shared.pact_context import (
+    PRUNE_LEDGER_CUT_NAME,
     PRUNE_LEDGER_NAME,
     _UNSAFE_SLUG_CHARS_RE,
     prune_ledger_fault_path,
@@ -749,6 +750,19 @@ _PRUNE_LEDGER_KEEP_BYTES = 1024 * 1024
 _PRUNE_LEDGER_COMPACT_BYTES = 2 * _PRUNE_LEDGER_KEEP_BYTES
 
 
+def _mark_ledger_cut(ledger: Path) -> None:
+    """Leave the cut marker beside `ledger`, on disk, before any line is
+    dropped. An entry already at its name (an earlier marker, or anything
+    planted there, which O_EXCL does not follow) is left as it is: the reader
+    counts any entry by that name as a cut. Raises OSError when the marker
+    cannot be made, and the caller then drops no line."""
+    try:
+        os.close(os.open(ledger.parent / PRUNE_LEDGER_CUT_NAME, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
+        pass
+    _fsync_directory(ledger.parent)
+
+
 def _cut_back_file_pattern(ledger: Path) -> "re.Pattern[str]":
     """The exact name of a cut-back's new file: '.' + the ledger's name + '.'
     + 8 lowercase hex digits, as `_create_cut_back_file` makes it."""
@@ -808,6 +822,9 @@ def _compact_ledger(ledger: Path, fd: int, size: int) -> None:
     # No newline in the window: it holds one partial line only, so keep none.
     newline = tail.find(b"\n")
     tail = tail[newline + 1:] if newline >= 0 else b""
+    # The marker is on disk before a line is dropped: a crash between the two
+    # leaves the marker and every line, never lost lines and no marker.
+    _mark_ledger_cut(ledger)
     _remove_cut_back_leftovers(ledger)
     new_fd, new_path = _create_cut_back_file(ledger)
     try:

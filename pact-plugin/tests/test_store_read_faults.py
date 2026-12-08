@@ -76,6 +76,59 @@ def test_a_directory_that_cannot_be_searched_is_a_fault(tmp_path):
     assert "traverse its parent directory" in str(raised.value)
 
 
+@pytest.mark.requires_non_root
+def test_an_unsearchable_directory_is_a_fault_where_path_exists_answers_false(tmp_path, monkeypatch):
+    """Python 3.14 made Path.exists answer False for a path whose parent
+    cannot be searched, where 3.12 and 3.13 raise PermissionError. The
+    store's presence is judged by the OS error, so the remedy is the same on
+    every version. RED WHEN the check trusts Path.exists and the store reads
+    as absent."""
+    from pathlib import Path
+
+    from scripts.database import db_connection, ensure_initialized
+
+    store = tmp_path / "locked" / "memory.db"
+    store.parent.mkdir()
+    with db_connection(store) as conn:
+        ensure_initialized(conn)
+    monkeypatch.setattr(Path, "exists", lambda self, *args, **kwargs: False)
+    store.parent.chmod(0)
+    try:
+        with pytest.raises(StoreFaultError) as raised:
+            memory_api._store_present(store)
+    finally:
+        store.parent.chmod(0o700)
+    assert "traverse its parent directory" in str(raised.value)
+    assert memory_api._store_present(store) is True  # control: searchable again
+    assert memory_api._store_present(tmp_path / "absent" / "memory.db") is False
+
+
+def test_a_store_under_a_regular_file_has_no_schema_and_is_no_fault(tmp_path):
+    """A store path whose parent is a regular file names no store (ENOTDIR),
+    as `Path.exists` answered before presence was judged by the OS error:
+    the schema check answers False and raises nothing. RED WHEN ENOTDIR is
+    read as a fault and the check raises StoreFaultError."""
+    blocker = tmp_path / "not-a-folder"
+    blocker.write_text("x")
+    assert memory_api._store_schema_present(str(blocker / "memory.db")) is False
+
+
+def test_a_store_path_through_a_symlink_loop_is_absent(tmp_path):
+    """A store path whose parent is a symlink loop names no store (ELOOP), as
+    `Path.exists` answered: absent, not a fault. RED WHEN ELOOP is read as a
+    fault and the presence check raises StoreFaultError."""
+    (tmp_path / "a").symlink_to(tmp_path / "b")
+    (tmp_path / "b").symlink_to(tmp_path / "a")
+    assert memory_api._store_present(str(tmp_path / "a" / "memory.db")) is False
+
+
+def test_a_store_path_with_an_embedded_nul_is_absent(tmp_path):
+    """A path holding a NUL byte names no file, as `Path.exists` answered:
+    absent, not an error. RED WHEN the ValueError the OS call raises escapes
+    the presence check."""
+    assert memory_api._store_present(str(tmp_path / "with\0nul.db")) is False
+
+
 def test_delete_removes_the_memory_when_the_vector_module_is_absent(tmp_path):
     store = tmp_path / "store" / "memory.db"
     store.parent.mkdir()

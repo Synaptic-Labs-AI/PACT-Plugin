@@ -439,7 +439,7 @@ def test_a_submodule_row_does_not_hide_a_superprojects_earlier_id(tmp_path, monk
     assert "github.com/acme/oldsuper" in memory._earlier_canonical
 
 
-def test_a_bucket_mostly_in_a_submodule_gets_no_rekey_command(tmp_path, monkeypatch, caplog, capsys):
+def test_a_bucket_mostly_in_a_submodule_gets_no_rekey_command(tmp_path, monkeypatch, caplog, capfd):
     """Five memories link a file in the submodule and one links the
     superproject's README, all after the clone: the bucket is still named,
     but its submodule rows are left out of the linked count, the notice says
@@ -483,8 +483,30 @@ def test_a_bucket_mostly_in_a_submodule_gets_no_rekey_command(tmp_path, monkeypa
     with pytest.raises(SystemExit) as exit_info:
         main(["project-id", "show", "--db-path", str(store)])
     assert exit_info.value.code == 0
-    rows = {row["id"]: row for row in json.loads(capsys.readouterr().out)["result"]["candidates"]}
+    rows = {row["id"]: row for row in json.loads(capfd.readouterr().out)["result"]["candidates"]}
     assert (rows[bucket]["relation"], rows[bucket]["rekey"]) == ("earlier_id", None), rows
+    # NO COMMAND IS SHOWN, SO NONE IS ACCEPTED: a flagless rekey, dry run and
+    # --apply alike, is refused, and --from-another-repository moves it. RED
+    # WHEN the rekey moves a bucket show offers no move without the flag.
+    argv = ["project-id", "rekey", f"--from={bucket}", "--to=github.com/acme/super", "--db-path", str(store)]
+    for extra in ([], ["--apply"]):
+        _fresh(monkeypatch, sup)
+        with pytest.raises(SystemExit) as exit_info:
+            main(argv + extra)
+        captured = capfd.readouterr()
+        # The envelope starts a line; the read's notice may precede it.
+        raw = (captured.out or captured.err).strip()
+        refused = json.loads(raw[raw.rfind("\n{") + 1:])
+        assert exit_info.value.code == 1 and refused["error"] == "REKEY_REFUSED", refused
+        assert "submodule" in refused["message"] and "--from-another-repository" in refused["message"], refused
+        # Nothing shows its rows are another repository's either: the
+        # refusal says a move MAY merge them. RED WHEN it says "would".
+        assert "may merge another repository's rows" in refused["message"], refused
+    _fresh(monkeypatch, sup)
+    with pytest.raises(SystemExit) as exit_info:
+        main(argv + ["--from-another-repository", "--apply"])
+    applied = json.loads(capfd.readouterr().out)
+    assert exit_info.value.code == 0 and applied["result"]["memories"] == 6, applied
 
 
 def test_many_submodule_rows_do_not_hide_the_notice(tmp_path, monkeypatch):
@@ -693,17 +715,27 @@ def test_an_earlier_name_written_by_sessions_here_is_named(tmp_path, monkeypatch
         memory = PACTMemory(session_id="s", db_path=store)
         assert memory._read_project_scopes() == (new,)
     notes = [r.getMessage() for r in caplog.records if "may be an earlier name of this repository" in r.getMessage()]
-    assert len(notes) == 1 and repr(old) in notes[0] and "project-id rekey" in notes[0], notes
-    assert old in memory._earlier_canonical, memory._earlier_canonical
+    assert len(notes) == 1 and repr(old) in notes[0], notes
+    # Sessions alone cannot tell a rename from a save into another live
+    # repository, so no flagless command is printed.
+    assert "--from=" not in notes[0] and "--from-another-repository" in notes[0], notes
+    assert old in memory._earlier_canonical and memory._earlier_canonical[old] is None, memory._earlier_canonical
     _fresh(monkeypatch, repo)
     with pytest.raises(SystemExit) as listed:
         main(["list", "--db-path", str(store)])
     assert listed.value.code == 0
     envelope = json.loads(capfd.readouterr().out)
-    assert [entry["id"] for entry in envelope["earlier_ids"]] == [old], envelope
+    assert envelope["earlier_ids"] == [{"id": old, "rekey": None}], envelope
     _fresh(monkeypatch, repo)
     with pytest.raises(SystemExit) as exit_info:
         main(["project-id", "rekey", f"--from={old}", f"--to={new}", "--db-path", str(store)])
+    captured = capfd.readouterr()
+    refused = json.loads(captured.out or captured.err)
+    assert exit_info.value.code == 1 and refused["error"] == "REKEY_REFUSED", refused
+    _fresh(monkeypatch, repo)
+    with pytest.raises(SystemExit) as exit_info:
+        main(["project-id", "rekey", f"--from={old}", f"--to={new}", "--from-another-repository",
+              "--db-path", str(store)])
     plan = json.loads(capfd.readouterr().out)
     assert exit_info.value.code == 0 and plan["result"]["memories"] == 2, plan
 
@@ -847,6 +879,109 @@ def test_the_earlier_name_notice_counts_memories_no_session_wrote(tmp_path, monk
     ) in notes[0], notes
 
 
+def test_the_earlier_name_notice_counts_sessions_a_cut_ledger_may_have_dropped(tmp_path, monkeypatch, caplog):
+    """An earlier name with 1 memory written by a session here and 1 by a
+    session found in no record while a prune ledger is cut: that session may
+    have been recorded at another folder, so the notice counts it apart,
+    names the cut ledger and keeps its hedge. RED WHEN the notice drops that
+    count, or counts it as from no recorded session."""
+    import shutil
+
+    import session_end
+    from fixtures.identity_git import seed_session_evidence
+    from shared.pact_context import PRUNE_LEDGER_NAME
+
+    assert_outside_repository(tmp_path)
+    repo = make_repo(tmp_path / "widget", remote="https://github.com/acme/gadget.git")
+    store = _session_store(tmp_path, [
+        ("m0", "github.com/acme/widget", "s-here"),
+        ("g0", "github.com/acme/widget", "s-gone"),
+    ])
+    config = tmp_path / "home" / ".claude"
+    seed_session_evidence(config, repo, "s-here")
+    # An unrelated folder's ledger, cut: its tail is past the part read.
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    context = seed_session_evidence(config, unrelated, "s-unrelated")
+    session_end._record_pruned_session(context.parent.parent, context.parent)
+    shutil.rmtree(context.parent)
+    filler = '{"session_id": "filler", "project_dir": "/nowhere", "started_at": "x"}\n'
+    with (context.parent.parent / PRUNE_LEDGER_NAME).open("a", encoding="utf-8") as handle:
+        handle.write(filler * (memory_api._PRUNE_LEDGER_TAIL_BYTES // len(filler) + 10))
+    _fresh(monkeypatch, repo)
+    with caplog.at_level(logging.WARNING):
+        memory = PACTMemory(session_id="s", db_path=store)
+        memory._read_project_scopes()
+    assert "github.com/acme/widget" in memory._earlier_canonical, memory._earlier_canonical
+    notes = [r.getMessage() for r in caplog.records if "may be an earlier name" in r.getMessage()]
+    assert len(notes) == 1, notes
+    assert "holds 2 memories, 1 written by sessions recorded at this checkout" in notes[0], notes
+    assert (
+        "; 1 of its memories came from sessions found in no session record "
+        "while a prune ledger is longer than the part read or has lost lines, "
+        "so they may have been recorded at another folder"
+    ) in notes[0], notes
+    assert "no recorded session" not in notes[0], notes
+
+
+@pytest.mark.parametrize("unattributed", [0, 5], ids=["cross-saved only", "with unattributed rows"])
+def test_a_live_sibling_written_from_here_needs_the_flag_to_move(tmp_path, monkeypatch, caplog, capfd, unattributed):
+    """A live sibling repository github.com/acme/other, checked out beside this
+    one, whose bucket a session recorded here wrote into (and never into this
+    checkout's own id), with no file row; in one arm 5 more of its memories
+    came from no recorded session. Sessions alone cannot tell that from a
+    rename, so the read names it with no command, and the rekey refuses a
+    flagless move, the dry run and --apply alike, while
+    --from-another-repository moves every row. RED WHEN the sibling is
+    offered a flagless rekey, or a flagless --apply moves its rows."""
+    from fixtures.identity_git import seed_session_evidence
+    from scripts.cli import main
+
+    assert_outside_repository(tmp_path)
+    repo = make_repo(tmp_path / "widget", remote="https://github.com/acme/widget.git")
+    make_repo(tmp_path / "other", remote="https://github.com/acme/other.git")
+    sibling = "github.com/acme/other"
+    record = seed_session_evidence(tmp_path / "home" / ".claude", repo, "s-here")
+    started = datetime.fromisoformat(json.loads(record.read_text(encoding="utf-8"))["started_at"])
+    written = (started + timedelta(seconds=1)).isoformat()
+    rows = [("x1", sibling, "s-here")] + [(f"u{index}", sibling, None) for index in range(unattributed)]
+    store = _session_store(tmp_path, rows, stamp=written)
+    _fresh(monkeypatch, repo)
+    with caplog.at_level(logging.WARNING):
+        memory = PACTMemory(session_id="s", db_path=store)
+        memory._read_project_scopes()
+    assert memory._earlier_canonical == {sibling: None}, memory._earlier_canonical
+    notes = [r.getMessage() for r in caplog.records if "may be an earlier name" in r.getMessage()]
+    assert len(notes) == 1, notes
+    assert "--from=" not in notes[0] and "--from-another-repository" in notes[0], notes
+
+    def moved():
+        with db_connection(store) as conn:
+            return conn.execute(
+                "SELECT COUNT(*) FROM memories WHERE project_id = 'github.com/acme/widget'"
+            ).fetchone()[0]
+
+    argv = ["project-id", "rekey", f"--from={sibling}", "--to=github.com/acme/widget", "--db-path", str(store)]
+    for extra in ([], ["--apply"]):
+        _fresh(monkeypatch, repo)
+        with pytest.raises(SystemExit) as exit_info:
+            main(argv + extra)
+        captured = capfd.readouterr()
+        refused = json.loads(captured.out or captured.err)
+        assert exit_info.value.code == 1 and refused["error"] == "REKEY_REFUSED", refused
+        assert "--from-another-repository" in refused["message"], refused
+        # With no pin it is a possible earlier id, and the refusal says so.
+        assert "may be an earlier id of this repository" in refused["message"], refused
+        assert "own origin names" not in refused["message"], refused
+        assert moved() == 0
+    _fresh(monkeypatch, repo)
+    with pytest.raises(SystemExit) as exit_info:
+        main(argv + ["--from-another-repository", "--apply"])
+    applied = json.loads(capfd.readouterr().out)
+    assert exit_info.value.code == 0, applied
+    assert moved() == 1 + unattributed
+
+
 # ---------------------------------------------------------------------------
 # The bucket this checkout's own origin names, when a pin gives another id
 # ---------------------------------------------------------------------------
@@ -915,3 +1050,74 @@ def test_the_origin_named_bucket_a_pin_overrides_is_not_called_an_earlier_name(
     assert listed.value.code == 0
     envelope = json.loads(capfd.readouterr().out)
     assert [entry["id"] for entry in envelope["earlier_ids"]] == [bucket], envelope
+
+
+@pytest.mark.parametrize(("cut", "extra"), [
+    (False, []),
+    (True, []),
+    (True, ["--apply"]),
+], ids=["no cut ledger", "cut ledger, dry run", "cut ledger, --apply"])
+def test_the_pinned_origin_bucket_loses_its_command_under_a_cut_ledger(
+    tmp_path, monkeypatch, caplog, capfd, cut, extra
+):
+    """Under a pin, the bucket this checkout's origin names holds one memory
+    by a session recorded here and one by a session found in no record. With
+    no ledger cut it keeps its rekey command and a flagless dry run plans the
+    move (control). With a ledger cut, that session may have been recorded at
+    another folder: the bucket gets no command and a flagless rekey is
+    refused, the dry run and --apply alike, and --apply moves no row. RED
+    WHEN the origin-named bucket keeps its command while a ledger is cut, so
+    a whole-bucket move runs without approval."""
+    import shutil
+
+    import session_end
+    from fixtures.identity_git import seed_session_evidence, write_common_dir_override
+    from scripts.cli import main
+    from shared.pact_context import PRUNE_LEDGER_NAME
+
+    assert_outside_repository(tmp_path)
+    repo = make_repo(tmp_path / "widget", remote=f"https://{OLD}.git")
+    write_common_dir_override(repo, PINNED)
+    config = tmp_path / "home" / ".claude"
+    record = seed_session_evidence(config, repo, "s-here")
+    started = datetime.fromisoformat(json.loads(record.read_text(encoding="utf-8"))["started_at"])
+    store = _session_store(
+        tmp_path, [("m1", OLD, "s-here"), ("g1", OLD, "s-gone")],
+        stamp=(started + timedelta(seconds=1)).isoformat(),
+    )
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    context = seed_session_evidence(config, unrelated, "s-unrelated")
+    session_end._record_pruned_session(context.parent.parent, context.parent)
+    shutil.rmtree(context.parent)
+    if cut:
+        filler = '{"session_id": "filler", "project_dir": "/nowhere", "started_at": "x"}\n'
+        with (context.parent.parent / PRUNE_LEDGER_NAME).open("a", encoding="utf-8") as handle:
+            handle.write(filler * (memory_api._PRUNE_LEDGER_TAIL_BYTES // len(filler) + 10))
+    _fresh(monkeypatch, repo)
+    with caplog.at_level(logging.WARNING):
+        memory = PACTMemory(session_id="s", db_path=store)
+        assert memory._read_project_scopes() == (PINNED,)
+    assert OLD in memory._earlier_canonical, memory._earlier_canonical
+    assert (memory._earlier_canonical[OLD] is None) is cut, memory._earlier_canonical
+    (note,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith(f"project bucket {OLD!r}")]
+    assert ("while a prune ledger is longer than the part read" in note) is cut, note
+    _fresh(monkeypatch, repo)
+    with pytest.raises(SystemExit) as exit_info:
+        main(["project-id", "rekey", f"--from={OLD}", f"--to={PINNED}", *extra, "--db-path", str(store)])
+    captured = capfd.readouterr()
+    raw = (captured.out or captured.err).strip()
+    code, envelope = exit_info.value.code, json.loads(raw[raw.rfind("\n{") + 1:])
+    if not cut:
+        assert code == 0 and envelope["result"]["dry_run"], envelope
+        return
+    assert code == 1 and envelope["error"] == "REKEY_REFUSED", (extra, envelope)
+    assert "--from-another-repository" in envelope["message"], envelope
+    # The refusal names the bucket and the real cause, not an earlier id.
+    assert "is the id this checkout's own origin names, which the pin overrides" in envelope["message"], envelope
+    assert "while a prune ledger is longer than the part read" in envelope["message"], envelope
+    assert "may be an earlier id" not in envelope["message"], envelope
+    with db_connection(store) as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM memories WHERE project_id = ?", (PINNED,)
+        ).fetchone()[0] == 0, extra

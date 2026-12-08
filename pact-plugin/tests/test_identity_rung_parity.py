@@ -1811,7 +1811,11 @@ NAMED_LAYOUT_FORMS = {
     ('find_git_marker', 'binds', 'a call to _git_ceiling_directories'): 'assigns a call to `_git_ceiling_directories` (not a predicate) to a local in `find_git_marker` (not a predicate)',
     ('find_git_marker', 'binds', 'a call to _git_env_bool'): 'assigns a call to `_git_env_bool` (predicate) to a local in `find_git_marker` (not a predicate)',
     ('find_git_marker', 'uses', 'an `if` or `elif` test: a call to _is_git_directory'): 'uses a call to `_is_git_directory` (predicate) in an `if` or `elif` test in `find_git_marker` (not a predicate)',
+    ('git_dir_answer', 'calls', 'DETECTION_ANSWERS.get'): 'calls a method on `DETECTION_ANSWERS`, a module-level assignment of a `contextvars.ContextVar(...)` call, in `git_dir_answer` (not a predicate)',
     ('git_dir_answer', 'calls', 'DETECTION_GIT_DIRS.get'): 'calls a method on `DETECTION_GIT_DIRS`, a module-level assignment of a `contextvars.ContextVar(...)` call, in `git_dir_answer` (not a predicate)',
+    ('git_dir_answer', 'uses', 'an expression statement, its value discarded: a call to note_unkept_answer'): 'uses a call to `note_unkept_answer` (not a predicate) in an expression statement, its value discarded in `git_dir_answer` (not a predicate)',
+    ('note_unkept_answer', 'calls', 'DETECTION_ANSWERS.get'): 'calls a method on `DETECTION_ANSWERS`, a module-level assignment of a `contextvars.ContextVar(...)` call, in `note_unkept_answer` (not a predicate)',
+    ('note_unkept_answer', 'calls', '_UNKEPT_ASK.get'): 'calls a method on `_UNKEPT_ASK`, a module-level assignment of a `contextvars.ContextVar(...)` call, in `note_unkept_answer` (not a predicate)',
     ('_redirect_target_refusal', 'uses', 'an `if` or `elif` test: a call to _submodule_admin_dir'): 'uses a call to `_submodule_admin_dir` (predicate) in an `if` or `elif` test in `_redirect_target_refusal` (refusal)',
     ('_submodule_checkout', 'uses', 'an `if` or `elif` test: a call to _submodule_admin_dir'): 'uses a call to `_submodule_admin_dir` (predicate) in an `if` or `elif` test in `_submodule_checkout` (predicate)',
 }

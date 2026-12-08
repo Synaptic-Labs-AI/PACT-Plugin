@@ -388,6 +388,25 @@ def db_connection(db_path: Optional[Path] = None):
             conn.close()
 
 
+# `file_relations` is keyed (source_file, target_file, relationship), which
+# serves a lookup by source only; this index serves the lookup by target.
+_RELATION_TARGET_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_file_relations_target ON file_relations(target_file)"
+)
+
+
+def _ensure_relation_target_index(conn: sqlite3.Connection) -> None:
+    """Create `idx_file_relations_target` when `file_relations` exists.
+
+    A store holding `memories` without `file_relations` has nothing for the
+    index to serve, so it is skipped rather than failing the caller.
+    """
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='file_relations'"
+    ).fetchone() is not None:
+        conn.execute(_RELATION_TARGET_INDEX)
+
+
 def init_schema(conn: sqlite3.Connection) -> None:
     """
     Initialize the database schema.
@@ -506,6 +525,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(created_at)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_files_project ON files(project_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_memory_files_file ON memory_files(file_id)")
+    conn.execute(_RELATION_TARGET_INDEX)
 
     # Attempt to create vector table for semantic search
     _init_vector_table(conn)
@@ -734,6 +754,9 @@ def ensure_initialized(conn: sqlite3.Connection) -> None:
             # read of an existing store must emit neither.
             return
         _migrate_ct_fields(conn)
+        # A store made before this index existed gains it on a write here;
+        # `rekey_project` creates it too, since it never calls this.
+        _ensure_relation_target_index(conn)
         _init_vector_table(conn)
 
 
@@ -3317,6 +3340,11 @@ def rekey_project(
         conn.execute("BEGIN IMMEDIATE")
 
     try:
+        # BEFORE ANY RELATION STATEMENT: a store made before this index has
+        # it only after a write ran `ensure_initialized`, and without it each
+        # moved file's `WHERE target_file = ?` scans the table. Inside the
+        # transaction, so a dry run's rollback takes it away again.
+        _ensure_relation_target_index(conn)
         # INSIDE THE TRANSACTION, as every other counter: read before BEGIN,
         # a row saved into `from` in between would move while the result
         # still called the bucket empty.
@@ -3469,7 +3497,8 @@ def rekey_project(
                     (target_id, target_file, relationship)
                     for target_file, relationship in conn.execute(
                         "SELECT target_file, relationship FROM file_relations "
-                        "WHERE source_file = ? AND target_file IN (SELECT id FROM files)",
+                        "WHERE source_file = ? AND EXISTS "
+                        "(SELECT 1 FROM files f WHERE f.id = file_relations.target_file)",
                         (old_id,),
                     ).fetchall()
                     if target_file not in staying
@@ -3486,7 +3515,8 @@ def rekey_project(
                     (source_file, target_id, relationship)
                     for source_file, relationship in conn.execute(
                         "SELECT source_file, relationship FROM file_relations "
-                        "WHERE target_file = ? AND source_file IN (SELECT id FROM files)",
+                        "WHERE target_file = ? AND EXISTS "
+                        "(SELECT 1 FROM files f WHERE f.id = file_relations.source_file)",
                         (old_id,),
                     ).fetchall()
                     if source_file not in staying

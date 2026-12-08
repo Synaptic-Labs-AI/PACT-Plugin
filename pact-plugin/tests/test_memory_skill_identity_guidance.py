@@ -469,11 +469,13 @@ class TestADeclinedIdentityIsReportedOnStdout:
     def test_the_rekey_rules_name_the_no_recorded_session_warning(self):
         source = (SKILL_DIR / "scripts" / "cli.py").read_text(encoding="utf-8")
         assert '"came from no recorded session"' in source
+        assert '"sessions found in no session record while a prune ledger is "' in source
         assert "warnings.append(unattributed_note)" in source
         rules = _between(SKILL, "`project-id rekey` rules:", "Decline remedies.")
         assert (
             "When the rekey says that memories in --from came from no recorded "
-            "session, that sentence is in warnings too"
+            "session, or came from sessions found in no session record while a "
+            "prune ledger is cut, that sentence is in warnings too"
         ) in rules
 
     def test_the_rekey_rules_name_the_warnings_list(self):

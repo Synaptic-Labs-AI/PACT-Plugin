@@ -1584,6 +1584,14 @@ def get_session_dir() -> str:
 # both name the file through this constant.
 PRUNE_LEDGER_NAME = "pruned-sessions.jsonl"
 
+# A compaction drops lines a session's only record may lie in, so it first
+# leaves this marker beside the ledger, for good. The writer
+# (`session_end._mark_ledger_cut`) and the memory store's reader
+# (`memory_api._legacy_session_census`) both name it through this constant:
+# while a marker exists, a session found in no record keeps its bucket from
+# being moved without approval.
+PRUNE_LEDGER_CUT_NAME = PRUNE_LEDGER_NAME + ".cut"
+
 # A slug whose prune ledger cannot be written keeps every session folder past
 # its age, since each is kept until its evidence line lands. The reaper then
 # records the cause in `<config root>/pact-sessions/PRUNE_LEDGER_FAULT_PREFIX

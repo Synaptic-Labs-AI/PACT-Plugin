@@ -390,10 +390,10 @@ Addressing mode, not the verb name, decides scope: `list`, `search` and `search_
 
 `project-id rekey` rules:
 
-- An omitted `--to` is accepted only when `--from` is this checkout's own legacy candidate and the bucket is verified (a file row places it here); any other bucket needs an explicit `--to`, or the move is refused with `REKEY_REFUSED`.
-- A move into this checkout's own id from a bucket excluded here, or from a canonical id that is neither this checkout's nor an earlier id of it, is refused with `REKEY_REFUSED`, the dry run included, unless `--from-another-repository` is passed. So is a move from a folder-name bucket `project-id show` lists as `other` with no move, such as a renamed folder's old bucket. Other moves the CLI cannot place in this repository are refused the same way, with the cause and the remedy in the message.
+- An omitted `--to` is accepted only when `--from` is this checkout's own legacy candidate and the bucket is verified (a file row places it here); any other bucket needs an explicit `--to`, or the move is refused with `REKEY_REFUSED`. A verified bucket under the cut-ledger gate (below) is refused an omitted `--to` too, unless `--from-another-repository` is passed.
+- A move into this checkout's own id from a bucket excluded here, from a canonical id that is neither this checkout's nor an earlier id of it, or from an earlier id or case variant whose `rekey` is `null`, is refused with `REKEY_REFUSED`, the dry run included, unless `--from-another-repository` is passed. So is a move from a folder-name bucket `project-id show` lists as `other` with no move, such as a renamed folder's old bucket. Other moves the CLI cannot place in this repository are refused the same way, with the cause and the remedy in the message.
 - `--only-placed-here`, with `--to` naming this checkout's own id, moves only the memories of `--from` placed in this checkout: every file row in it, or written by a session recorded here with no file row elsewhere; the others stay. `project-id show` and the shared-bucket warning print this command when it would move a memory.
-- `vectors_pending` counts the moved memories whose search vector stayed under the old id. When `vectors_unread` is true the vector table could not be opened and the count is an upper bound: some of those memories may never have had a vector. The CLI prints a warning, also in the result's `warnings` list, when the count is above 0. The result has no `warnings` key when there is no warning. When the rekey says that memories in `--from` came from no recorded session, that sentence is in `warnings` too; review those memories with the user. Semantic search does not find those memories until the next memory command that can open the vector table, which moves the stored vectors. Do not run the rekey again for it.
+- `vectors_pending` counts the moved memories whose search vector stayed under the old id. When `vectors_unread` is true the vector table could not be opened and the count is an upper bound: some of those memories may never have had a vector. The CLI prints a warning, also in the result's `warnings` list, when the count is above 0. The result has no `warnings` key when there is no warning. When the rekey says that memories in `--from` came from no recorded session, or came from sessions found in no session record while a prune ledger is cut, that sentence is in `warnings` too; review those memories with the user. Semantic search does not find those memories until the next memory command that can open the vector table, which moves the stored vectors. Do not run the rekey again for it.
 - `--candidates` lists the buckets as `show` does and takes no other option.
 - Exit codes: 0 clean plan or applied move, 1 refused (`REKEY_REFUSED`; `PROJECT_IDENTITY_UNRESOLVED` when no canonical identity resolves; `DB_PATH_NOT_FOUND` when `--db-path` names a store that is not present, and nothing is created), 2 bad input (`INVALID_INPUT`, such as a `--to` that is not a canonical id), 3 operational failure (nothing moved). An `--apply` whose canonical `--to` is not this checkout's own id is refused (`REKEY_REFUSED`, exit 1); a dry run still plans it.
 
@@ -409,7 +409,7 @@ command exactly as printed. Run that command with
 `--apply` ONLY with the user's explicit approval, and NEVER for an excluded
 bucket or for another repository's canonical id. Before asking to move an `unproven` bucket, tell the user that a different checkout with the same folder name may have written its memories from no recorded session, and that such a checkout gets no notice of the move (the warning shows only in this checkout): its next read finds its folder-name bucket empty and says nothing. The CLI refuses an `--apply`
 into another repository's id unless `--into-another-repository` is passed,
-which an agent passes only with the user's explicit approval. It refuses a move into this checkout's own id from an excluded bucket or another repository's canonical id unless `--from-another-repository` is passed, which an agent passes only with the user's explicit approval that the rows belong to this repository. An `update` whose payload `project_id` names another repository's canonical id does move that one row there; only a whole-bucket rekey needs `--into-another-repository`. An `update` that changes `project_id` on a row of a bucket this checkout's reads hide is refused (`LEGACY_BUCKET_WRITE_REFUSED`). The refusal prints a `project-id rekey` dry run only when the update's target is this checkout's own id, and then only the move `project-id show` offers for that bucket; for any other target it prints none, because a rekey moves the whole bucket. The dry run, the default, does not write the store. When the dry run cannot write its temporary copy of the store (no usable temporary folder, or a full one), it fails as `REKEY_FAILED` (exit 3) naming the folder; set `TMPDIR` to a writable folder with room for a copy of the store and run it again. An empty result
+which an agent passes only with the user's explicit approval. It refuses a move into this checkout's own id from an excluded bucket, another repository's canonical id, or an earlier id whose `rekey` is `null` unless `--from-another-repository` is passed, which an agent passes only with the user's explicit approval that the rows belong to this repository. Session records sit in `pact-sessions` under the Claude config folder (`CLAUDE_CONFIG_DIR`, or `~/.claude` when it is unset). Once a `pruned-sessions.jsonl.cut` marker sits beside any prune ledger there, any prune ledger there is longer than the part that is read, or that folder cannot be listed, a memory from a session found in no session record counts like one with no recorded session when its bucket's read is decided: a bucket held out only because that session was recorded at another folder is read once the session is found in no session record. A bucket holding such memories gets no defaulted and no whole-bucket move. Before asking to move such a bucket, tell the user its rows may have been written at another folder. This gate covers every project whose sessions are recorded under that config folder, not only the one whose ledger was cut. A marker keeps it set for good; the other two triggers set it only while they hold. Move it only with `--from-another-repository`, on that approval, or move only the rows placed here with `--only-placed-here`. An `update` whose payload `project_id` names another repository's canonical id does move that one row there; only a whole-bucket rekey needs `--into-another-repository`. An `update` that changes `project_id` on a row of a bucket this checkout's reads hide is refused (`LEGACY_BUCKET_WRITE_REFUSED`). The refusal prints a `project-id rekey` dry run only when the update's target is this checkout's own id, and then only the move `project-id show` offers for that bucket; for any other target it prints none, because a rekey moves the whole bucket. The dry run, the default, does not write the store. When the dry run cannot write its temporary copy of the store (no usable temporary folder, or a full one), it fails as `REKEY_FAILED` (exit 3) naming the folder; set `TMPDIR` to a writable folder with room for a copy of the store and run it again. An empty result
 never means that records outside this session's read scope do not exist. A full id still
 resolves by id, so `get <id>` is a way to check one record when you know it.
 
@@ -432,13 +432,17 @@ set, exactly one of `included`, `excluded` and `unproven` is true:
   (`session_evidence` is `true`). A bucket holding memories no recorded
   session wrote (`sessions.unattributed`) is read with a warning
   (`included_unverified`) or an informational line (`verified`), once per
-  process. `list`, `search` and `sync` put the `legacy_scope` record of an
+  process. Memories from sessions found in no session record while the
+  cut-ledger gate holds count in `sessions.past_ledger_tail`; such a bucket is
+  read with a warning and offered no whole-bucket move. `list`, `search` and `sync` put the `legacy_scope` record of an
   `included_unverified` bucket on stdout, beside `result`; a `verified`
   bucket adds no key.
 - `excluded`: evidence places it elsewhere and nothing places it here. It is
   not read and no rekey command is printed anywhere.
-- `unproven`: it is not read, and its `rekey` command is printed once per
-  process, with the cause. That line goes to stderr; `list`, `search` and `sync` also put
+- `unproven`: it is not read, and it is named once per process with the
+  cause and its `rekey`: the whole-bucket command, or, when its rows include
+  another checkout's or the cut-ledger gate holds for it, the
+  `--only-placed-here` command, or `null` when that would move nothing. That line goes to stderr; `list`, `search` and `sync` also put
   the bucket's `legacy_scope` record on stdout, beside `result`, whenever a
   bucket is left out, and an `earlier_ids` list (`id`, `rekey`) for a bucket
   of this repository under an earlier canonical id. An `update` that changes `project_id` prints none of these lines. A `save` prints none of these lines; its envelope carries the record in `project_scope.legacy_scope`. Its rows move only with that command and `--apply`,
@@ -489,15 +493,24 @@ into this checkout's id, when it can place the bucket here; any other is an
 `other` row with no command. When one repository shows under two ids,
 suggest the pin to the user, which joins them for later reads, and move the
 rows already under the earlier id with the row's printed rekey command, run
-with `--apply` only with the user's explicit approval. An `other` row, and
-an `earlier_id` row with a file row in one of this checkout's submodules,
-has `rekey` `null` and no safe move: do not build a rekey command for it.
+with `--apply` only with the user's explicit approval. An `other` row, an
+`earlier_id` row with a file row in one of this checkout's submodules, an
+`earlier_id` row that only sessions recorded at this checkout place (no file
+row here), and an `earlier_id` or `case_variant` row while the cut-ledger gate
+above holds for one of its memories have `rekey` `null` and no safe move: do not build a rekey command
+for them. Tell the user; such a bucket moves only with
+`--from-another-repository`, passed only with the user's explicit approval
+that its rows are this repository's.
 
 A pin that gives this checkout an id other than the one its own origin names
 leaves the bucket under the origin's id out of the read scope. When a file
 row here or a session recorded at this checkout places that bucket, a read
 lists it as an `earlier_id` with its rekey command; run that command with
-`--apply` only with the user's explicit approval. When nothing places it, a
+`--apply` only with the user's explicit approval. When one of its memories
+came from a session found in no session record while the cut-ledger gate above
+is set, its `rekey` is `null`: do not build a rekey command for it, and pass
+`--from-another-repository` only on the user's explicit approval that the
+rows are this repository's. When nothing places it, a
 notice names it with no command and `project-id show` lists it as `other`
 with `rekey` `null`; `list`, `search` and `sync` carry it on stdout as
 `pin_hidden_origin`: `{id, memory_count}`. Another clone of the same origin

@@ -604,14 +604,14 @@ class TestTheRefusalMessageStatesWhatItObserved:
         self, tmp_path, monkeypatch, capfd
     ):
         store = _make_store(tmp_path / "present.db")
-        real_exists = Path.exists
+        real_present = cli._store_present
 
-        def _blind_to_one_path(self):
-            if self == store:
+        def _blind_to_one_path(path):
+            if Path(path) == store:
                 return False
-            return real_exists(self)
+            return real_present(path)
 
-        monkeypatch.setattr(Path, "exists", _blind_to_one_path)
+        monkeypatch.setattr(cli, "_store_present", _blind_to_one_path)
 
         with pytest.raises(SystemExit):
             cli.main(["list", "--db-path", str(store)])
