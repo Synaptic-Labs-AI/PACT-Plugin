@@ -303,15 +303,17 @@ CENSUS += [
 
 # The sentences of the two paragraphs that state what the gate counts, frees
 # or stops, one row per call each sentence names.
-_CA_READ = "A `Bash` call is not counted when it is a read-only shell command"
+_CA_READ = "A `Bash` call is not counted when it is a foreground command made only of read-only commands"
+_CA_SHELL = "Any other shell command is counted, including a `git` or `gh` command"
 _CA_FREE = "These stay available throughout and are not counted"
 _CA_WAIT = "including work described here for another teammate"
 _CA_HALT = "A HALT and a blocker report do not wait"
-_OR_READ = "and a read-only shell command, is never counted"
-_OR_PAIR = "with the normal `TaskUpdate`-then-`SendMessage` pair"
-_OR_WAIT = "a redundant confirm, a nudge, a dispatch, and arming a watcher all wait"
-_OR_HALT = "a HALT or a blocker report does not wait"
-_OR_FREE = "The calls that stay uncounted while stopped"
+_OR_READ = "Reads, including read-only `git` and `gh` shell commands, are never counted."
+_OR_COUNTS = "The acceptance-stall gate counts your calls to the tools that change something"
+_OR_PAIR = "The decision with its paired wake"
+_OR_WAIT = "accept or reject it before any other counted call"
+_OR_HALT = "a HALT or blocker report with its signal task, stay uncounted"
+_OR_FREE = "lists the counted tools and every uncounted call"
 _NUDGE = _message("Are you still running?")
 _DISPATCH = {"subagent_type": "pact-backend-coder", "name": "coder-6", "prompt": "the next dispatch"}
 _WATCH = {"command": "python3 pact_wait.py --task 205", "run_in_background": True}
@@ -331,35 +333,35 @@ CENSUS += [
      {"command": 'cat "$(ls TASKS)"'}),
     ("CA-32/background", "CA", _CA_READ, "counted", "Bash",
      {"command": 'cat "TASKS/205.json"', "run_in_background": True}),
-    ("CA-32/git-program", "CA", "A `git` read is counted when it asks for a program itself",
+    ("CA-32/git-program", "CA", _CA_SHELL,
      "counted", "Bash", {"command": "git log --show-signature"}),
-    ("CA-32/git-config", "CA", "A `git` read is counted when it asks for a program itself",
+    ("CA-32/git-config", "CA", _CA_READ,
      "uncounted", "Bash", {"command": "git log -p"}),
-    ("CA-32/git-output", "CA", "A `git` read is counted when it asks for a program itself",
+    ("CA-32/git-output", "CA", _CA_SHELL,
      "counted", "Bash", {"command": "git diff --output=x.patch"}),
-    ("CA-32/git-free", "CA", "The `git` reads are", "uncounted", "Bash", {"command": "git worktree list"}),
-    ("CA-32/git-list", "CA", "The `git` reads are", "uncounted", "Bash",
+    ("CA-32/git-free", "CA", _CA_READ, "uncounted", "Bash", {"command": "git worktree list"}),
+    ("CA-32/git-list", "CA", _CA_READ, "uncounted", "Bash",
      {"command": "git branch --show-current"}),
-    ("CA-32/git-other", "CA", "Every other `git` command is counted", "counted", "Bash",
+    ("CA-32/git-other", "CA", _CA_SHELL, "counted", "Bash",
      {"command": "git branch nb1"}),
-    ("CA-32/git-c", "CA", "Every other `git` command is counted", "counted", "Bash",
+    ("CA-32/git-c", "CA", _CA_SHELL, "counted", "Bash",
      {"command": "git -c k=v log"}),
-    ("CA-32/git-porcelain", "CA", "Every other `git` command is counted", "counted", "Bash",
+    ("CA-32/git-porcelain", "CA", _CA_SHELL, "counted", "Bash",
      {"command": "git worktree add x"}),
-    ("CA-32/gh-free", "CA", "The `gh` reads are", "uncounted", "Bash",
+    ("CA-32/gh-free", "CA", _CA_READ, "uncounted", "Bash",
      {"command": "gh api repos/o/r/pulls/1/comments"}),
-    ("CA-32/gh-method", "CA", "The `gh` reads are", "uncounted", "Bash", {"command": "gh api -X GET repos/o/r"}),
-    ("CA-32/gh-method-long", "CA", "The `gh` reads are", "uncounted", "Bash", {"command": "gh api --method GET repos/o/r"}),
-    ("CA-32/gh-post", "CA", "The `gh` reads are", "counted", "Bash", {"command": "gh api -X POST repos/o/r"}),
-    ("CA-32/gh-field", "CA", "The `gh` reads are", "counted", "Bash", {"command": "gh api repos/o/r -f a=b"}),
-    ("CA-32/gh-graphql", "CA", "The `gh` reads are", "uncounted", "Bash",
+    ("CA-32/gh-method", "CA", _CA_READ, "uncounted", "Bash", {"command": "gh api -X GET repos/o/r"}),
+    ("CA-32/gh-method-long", "CA", _CA_READ, "uncounted", "Bash", {"command": "gh api --method GET repos/o/r"}),
+    ("CA-32/gh-post", "CA", _CA_SHELL, "counted", "Bash", {"command": "gh api -X POST repos/o/r"}),
+    ("CA-32/gh-field", "CA", _CA_SHELL, "counted", "Bash", {"command": "gh api repos/o/r -f a=b"}),
+    ("CA-32/gh-graphql", "CA", _CA_READ, "uncounted", "Bash",
      {"command": "gh api graphql -f query='{ viewer { login } }'"}),
-    ("CA-32/gh-mutation", "CA", "The `gh` reads are", "counted", "Bash",
+    ("CA-32/gh-mutation", "CA", _CA_SHELL, "counted", "Bash",
      {"command": "gh api graphql -f query='mutation { a }'"}),
-    ("CA-32/gh-query-file", "CA", "The `gh` reads are", "counted", "Bash",
+    ("CA-32/gh-query-file", "CA", _CA_SHELL, "counted", "Bash",
      {"command": "gh api graphql -F query=@q.graphql"}),
-    ("CA-32/gh-other", "CA", "The `gh` reads are", "counted", "Bash", {"command": "gh issue create"}),
-    ("CA-32/gh-browse", "CA", "The `gh` reads are", "counted", "Bash", {"command": "gh browse"}),
+    ("CA-32/gh-other", "CA", _CA_SHELL, "counted", "Bash", {"command": "gh issue create"}),
+    ("CA-32/gh-browse", "CA", _CA_SHELL, "counted", "Bash", {"command": "gh browse"}),
     ("CA-32/wrapper", "CA", "A `REPL` or `Poll` wrapper call is not counted", "wrapper", "REPL", {}),
     ("CA-32/first-two", "CA", "The first two counted calls run.", "counted", "Edit", _EDIT),
     ("CA-32/graded", "CA", "The third and fourth are denied and the turn goes on", "counted",
@@ -413,25 +415,25 @@ CENSUS += [
     # The decision on a pending gate whose file cannot be read leaves it pending.
     ("CA-32/unreadable", "CA", "A pending task whose file cannot be read stays pending", "counted",
      "Edit", _EDIT, [("damage", "101", None), ("call", "TaskUpdate", {"taskId": "101", "status": "completed"})]),
-    ("OR-149/turn", "OR", "the fifth and each later one are denied and end it", "counted", "Edit", _EDIT),
-    ("OR-149/early-read", "OR", "A denial can name a task before its teammate's notify message",
+    ("OR-149/turn", "OR", "the fifth and each later one are denied and end the turn", "counted", "Edit", _EDIT),
+    ("OR-149/early-read", "OR", "A denial can name a task before its teammate's notify reaches you",
      "uncounted", "Read", _read("101")),
     ("CA-32/early-read", "CA", "A denial can name a task before its teammate's notify message",
      "uncounted", "Bash", _cat("101", ".metadata.teachback_submit")),
     ("OR-149/read", "OR", _OR_READ, "uncounted", "Bash", _cat("205", ".status")),
     ("OR-149/other", "OR", _OR_READ, "uncounted", "Read", _read("205")),
-    ("OR-149/git-program", "OR", "are read-only even where the repository configures a program",
+    ("OR-149/git-program", "OR", _OR_COUNTS,
      "counted", "Bash", {"command": "git diff --ext-diff"}),
-    ("OR-149/git-free", "OR", "The free `git` forms are", "uncounted", "Bash", {"command": "git stash list"}),
-    ("OR-149/git-other", "OR", "The free `git` forms are", "counted", "Bash", {"command": "git fetch"}),
-    ("OR-149/gh-free", "OR", "The free `git` forms are", "uncounted", "Bash", {"command": "gh pr checks 1"}),
-    ("OR-149/gh-other", "OR", "The free `git` forms are", "counted", "Bash", {"command": "gh api -X POST repos/o/r/issues"}),
-    ("OR-149/git-config", "OR", "are read-only even where the repository configures a program",
+    ("OR-149/git-free", "OR", _OR_READ, "uncounted", "Bash", {"command": "git stash list"}),
+    ("OR-149/git-other", "OR", _OR_COUNTS, "counted", "Bash", {"command": "git fetch"}),
+    ("OR-149/gh-free", "OR", _OR_READ, "uncounted", "Bash", {"command": "gh pr checks 1"}),
+    ("OR-149/gh-other", "OR", _OR_COUNTS, "counted", "Bash", {"command": "gh api -X POST repos/o/r/issues"}),
+    ("OR-149/git-config", "OR", _OR_READ,
      "uncounted", "Bash", {"command": "git show HEAD"}),
     ("OR-149/decide", "OR", _OR_PAIR, "free", "TaskUpdate", {"taskId": "205", "status": "completed"},
      [], ("205", {"status": "completed"})),
     ("OR-149/wake", "OR", _OR_PAIR, "wake", "SendMessage", WAKE_205, [ACCEPT_205]),
-    ("OR-149/notice", "OR", "When a `REPL` or `Poll` call returns an acceptance-stall notice",
+    ("OR-149/notice", "OR", _OR_WAIT,
      "wrapper", "REPL", {}),
     ("OR-149/confirm", "OR", _OR_WAIT, "counted", "SendMessage",
      _message("Task #205 is completed in the store; confirm you saw it.")),
@@ -449,9 +451,9 @@ CENSUS += [
     # (_names_each_pending_gate); these rows tie the sentences that say so.
     ("CA-32/never-decides", "CA", "An acceptance-stall stop never accepts, rejects, or sends a wake",
      "counted", "Edit", _EDIT),
-    ("CA-32/stop-text", "CA", "its stop text names each pending task and its owner", "counted",
+    ("CA-32/stop-text", "CA", "its stop text names the denied call, each pending task and its owner", "counted",
      "Write", {"file_path": "TASKS/notes.md", "content": "x"}),
-    ("OR-149/stop-text", "OR", "Its stop text names each pending task and its owner", "counted",
+    ("OR-149/stop-text", "OR", "The stop text names the denied call, each pending task and its owner", "counted",
      "Edit", _EDIT),
     ("OR-149/never-decides", "OR", "The gate never accepts, rejects, or wakes for you.", "counted",
      "SendMessage", _message("Task #101 accepted.", "coder-1")),
@@ -478,7 +480,6 @@ COVERED = {
         "The lead corrects `Task(...)`": None,
         "**Stop on messaging failure.**": None,
         "### Acceptance — two-call atomic pair": "CA-27",
-        "An acceptance-stall stop never accepts": None,
         "### Rejection — two-call atomic pair": "CA-36",
         "the ordering matches Acceptance": "CA-37",
         "The canonical predicate": None,
@@ -773,18 +774,18 @@ FIXED_DOCS = {
     "RB": PLUGIN / "tests" / "runbooks" / "1738-acceptance-stall-live-probe.md",
 }
 FIXED_PINS = {
-    ("OR", "A `LOCK UNAVAILABLE` line means"): "f5b67bc5901a5758",
-    ("SK", "A `LOCK UNAVAILABLE` line means"): "f5b67bc5901a5758",
+    ("OR", "A `LOCK UNAVAILABLE` line means"): "6683751cefbf89c0",
+    ("SK", "A `LOCK UNAVAILABLE` line means"): "6683751cefbf89c0",
     ("CL", "a `git` read is counted only when the call itself asks for a program"): "c4808b29603ff982",
     ("CL", "The count persists across turns until the user types a new prompt"): "908b7de452186293",
     ("CL", "The read of the gates the stall record keeps"): "9f907cf0e7e82183",
     ("CL", "registers the launcher beside the gate"): "66020ce8870b110e",
-    ("OR", "already covers exits 5 with `DUPLICATE`"): "c6c73b6083052f04",
-    ("OR", "An already-delivered target exits 0 immediately"): "40d6fe5e892455b8",
-    ("SK", "A `DUPLICATE` exit (exit code 5) means"): "a6ea9e927adb1e2d",
-    ("SK", "A target whose deliverable is already present exits 0"): "d0073f1a05b6357f",
-    ("OR", "follow the line's own instruction"): "01c70b9a49c7d51e",
-    ("SK", "follow the line's own instruction"): "e9464c8cbb4d9b61",
+    ("OR", "already covers exits 5 with `DUPLICATE`"): "f5c83af749f284b6",
+    ("OR", "An already-delivered target exits 0 immediately"): "a2df73b5669b5c5a",
+    ("SK", "A `DUPLICATE` exit (exit code 5) means"): "5f82ed93be79d1d2",
+    ("SK", "A target whose deliverable is already present exits 0"): "e21022e7e11892da",
+    ("OR", "follow the line's own instruction"): "43f8b19379ae511a",
+    ("SK", "follow the line's own instruction"): "19b54011578073fc",
     ("CL", "A contender exits 5 before polling"): "3743af4975acfd89",
     ("CL", "A re-arm on a target whose deliverable is already present exits 0"): "64ce28b9822a375b",
     ("CL", "returns one line instead"): "71bd7f3d622888f6",
@@ -796,7 +797,7 @@ FIXED_PINS = {
     ("RB", "must say that two non-resolution calls were already allowed"): "25fa604dd327878e",
     ("RB", "call is not told the stop;"): "a0d5b92678e1d3ab",
     ("CL", "whose HANDOFF has not arrived"): "643aef0e3160869d",
-    ("CL", "fails when either list and the gate"): "a1f43977b8cbe415",
+    ("CL", "fails when that table and the gate"): "dc8bfc5c4992be8f",
     ("CL", "ids Bedrock and Vertex give"): "ed96195e00e9cf50",
     ("CL", "and a matcher that selects only the counted tools"): "68b74a8c2937e8e4",
     ("CL", "instead of compiling the gate on every call it matches"): "728891eba317fde0",
@@ -907,38 +908,16 @@ _TASK_FILE = '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/'
 SHELL_COMMANDS = {
     "CA": {
         "git diff": "read",
-        "git log -p": "read",
         "git status": "read",
-        "git cat-file --filters": "counted",
-        "gh browse": "counted",
+        "git log": "read",
+        "gh pr view": "read",
         "date -u +%Y-%m-%dT%H:%M:%S+00:00": "read",
         "cat " + _TASK_FILE + '{team_name}/{taskId}.json" | jq .metadata.handoff': "read",
         "cat " + _TASK_FILE + '{team_name}/{A_id}.json" | jq .metadata.teachback_submit': "read",
         "cat ... | jq .metadata.handoff": "read",
         "git diff --cached --stat": "read",
-        "git -c": "counted",
-        "git fetch": "counted",
-        "git worktree add": "counted",
-        "git grep -O": "counted",
-        "git help": "counted",
-        "git ls-remote --upload-pack": "counted",
-        "git fsck --lost-found": "counted",
-        "gh status": "read",
-        "gh api": "counted",  # as written it names no path; a GET with a path is read
-        "gh api graphql": "counted",  # as written it carries no query
     },
     "OR": {
-        "git diff": "read",
-        "git show": "read",
-        "git log -p": "read",
-        "git blame": "read",
-        "git cat-file --filters": "counted",
-        "gh browse": "counted",
-        "gh api": "counted",  # as written it names no path; a GET with a path is read
-        "gh api graphql": "counted",  # as written it carries no query
-        "git ls-remote --upload-pack": "counted",
-        "git fsck --lost-found": "counted",
-        "gh status": "read",
         "claude --agent PACT:pact-orchestrator": "counted",
         'python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" project-file': "read",
         "claude --resume": "counted",
@@ -968,11 +947,28 @@ SHELL_COMMANDS = {
         "echo \"TIMED OUT after 30 minutes — still pending:\"; printf '%s\\n' \"$OUT\"; exit 1": "counted",
     },
 }
+# Commands the lead files named before their git and gh lists moved into
+# the gate and its tests; each keeps its verdict through the hook.
+RETIRED_COMMANDS = {
+    "gh api graphql": "counted",
+    "gh api": "counted",
+    "gh browse": "counted",
+    "gh status": "read",
+    "git -c": "counted",
+    "git blame": "read",
+    "git cat-file --filters": "counted",
+    "git diff": "read",
+    "git fetch": "counted",
+    "git fsck --lost-found": "counted",
+    "git grep -O": "counted",
+    "git help": "counted",
+    "git log -p": "read",
+    "git ls-remote --upload-pack": "counted",
+    "git show": "read",
+    "git worktree add": "counted",
+}
 NOT_SHELL = {
     "CA": frozenset({
-        "config get", "config list", "remote get-url", "tag -n",  # free git subcommands
-        "repo list", "workflow view", "workflow list", "label list", "search issues", "search prs", "search repos", "search code", "search commits", "gist view", "gist list", "cache list", "variable get", "variable list", "secret list", "ruleset view", "ruleset list", "org list", "stash show",  # free git and gh subcommands
-        "project view", "project list", "codespace view", "codespace list", "extension list", "notes list", "notes show", "notes get-ref", "reflog show", "reflog list", "reflog exists", "var -l", "remote --verbose",  # free git and gh subcommands
         "ToolSearch \"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\"",
         "TaskUpdate(taskId, status=\"completed\")",
         "SendMessage(to=\"<teammate>\", \"[team-lead→<teammate>] Task #<id> accept…",
@@ -1026,32 +1022,8 @@ NOT_SHELL = {
         "\"The payload is a verbatim copy of metadata.handoff_rejection. Revise.\"",
         "summary=\"HANDOFF rejected; revise\"",
         # Subcommands named after `git` or `gh` in the free-form lists.
-        "-C <dir>",
-        "worktree list",
-        "stash list",
-        "remote -v",
-        "tag -l",
-        "tag --list",
-        "pr view",
-        "pr list",
-        "pr checks",
-        "pr diff",
-        "pr status",
-        "issue view",
-        "issue list",
-        "issue status",
-        "run view",
-        "run list",
-        "release view",
-        "release list",
-        "repo view",
-        "auth status",
     }),
     "OR": frozenset({
-        "-X GET", "--method GET",  # options of the free gh api GET, not commands
-        "config --get user.name", "config get user.name", "config list", "remote get-url origin", "tag -n",  # free git subcommands
-        "repo list", "label list", "search issues", "search prs", "search repos", "search code", "search commits", "cache list", "variable get", "variable list", "secret list", "org list", "stash show",  # free git and gh subcommands
-        "extension list", "notes list", "notes show", "reflog list", "reflog show", "symbolic-ref HEAD", "var -l",  # free git and gh subcommands
         "WITHOUT duplicate protection",
         "by path only",
         "Project memory file:",
@@ -1114,15 +1086,6 @@ NOT_SHELL = {
         "Then propagate the store into the Working Memory block.",
         "SendMessage(to=\"secretary\", message=\"[team-lead→secretary] Save: {what…",
         # Subcommands named after `git` or `gh` in the free-form lists.
-        "worktree list",
-        "stash list",
-        "remote -v",
-        "pr checks",
-        "pr diff",
-        "pr status",
-        "issue status",
-        "repo view",
-        "auth status",
     }),
 }
 PINS = {
@@ -1165,8 +1128,8 @@ PINS = {
     "OR-145/shell": "b2ff4514942324f2",
     "OR-145/sleep": "b2ff4514942324f2",
     "OR-145/poll": "b2ff4514942324f2",
-    "OR-wrap/REPL": "d03d90434e0cfa1d",
-    "OR-wrap/Poll": "d03d90434e0cfa1d",
+    "OR-wrap/REPL": "b0eccc28a0ee0874",
+    "OR-wrap/Poll": "b0eccc28a0ee0874",
     "OR-151/arm": "bc068ca405b07cbf",
     "OR-179": "9c53006aca1f3fd6",
     "OR-177": "04183930d5e86eb2",
@@ -1229,10 +1192,10 @@ PINS = {
     "CA-32/unlisted/mcp__github__get_issue": "ade585391fd9ef2c",
     "CA-32/unlisted/mcp__github__create_issue": "ade585391fd9ef2c",
     "CA-32/unlisted/ToolNobodyHasHeardOf": "ade585391fd9ef2c",
-    "CA-32/read": "b2c6947a78e78bfa",
-    "CA-32/redirect": "b2c6947a78e78bfa",
-    "CA-32/substitution": "b2c6947a78e78bfa",
-    "CA-32/background": "b2c6947a78e78bfa",
+    "CA-32/read": "025fcebafada5bf6",
+    "CA-32/redirect": "025fcebafada5bf6",
+    "CA-32/substitution": "025fcebafada5bf6",
+    "CA-32/background": "025fcebafada5bf6",
     "CA-32/wrapper": "c30c75ad564d0e70",
     "CA-32/first-two": "07d181d597628e48",
     "CA-32/graded": "770226cae695ff0c",
@@ -1262,56 +1225,56 @@ PINS = {
     "CA-32/read-file": "b4651e3379db71cf",
     "CA-32/latch": "c37844ffad0aa5c7",
     "CA-32/unreadable": "8fcb8e5eff0b9308",
-    "OR-149/read": "91ec34146d03b10b",
-    "OR-149/other": "91ec34146d03b10b",
-    "OR-149/decide": "3f9b1940dd24bb09",
-    "OR-149/wake": "3f9b1940dd24bb09",
-    "OR-149/notice": "43fb7dc746af1fb6",
-    "OR-149/confirm": "84339ddabe6645cb",
-    "OR-149/nudge": "84339ddabe6645cb",
-    "OR-149/dispatch": "84339ddabe6645cb",
-    "OR-149/watcher": "84339ddabe6645cb",
-    "OR-149/halt": "84339ddabe6645cb",
-    "OR-149/signal": "84339ddabe6645cb",
-    "OR-149/edge": "84339ddabe6645cb",
-    "OR-149/close": "84339ddabe6645cb",
-    "OR-149/metadata": "225ef55c7a0e5cb2",
-    "OR-149/stop": "225ef55c7a0e5cb2",
+    "OR-149/read": "fe3986ed4b70f8be",
+    "OR-149/other": "fe3986ed4b70f8be",
+    "OR-149/decide": "412c6effeeaf61e6",
+    "OR-149/wake": "412c6effeeaf61e6",
+    "OR-149/notice": "b0eccc28a0ee0874",
+    "OR-149/confirm": "b0eccc28a0ee0874",
+    "OR-149/nudge": "b0eccc28a0ee0874",
+    "OR-149/dispatch": "b0eccc28a0ee0874",
+    "OR-149/watcher": "b0eccc28a0ee0874",
+    "OR-149/halt": "412c6effeeaf61e6",
+    "OR-149/signal": "412c6effeeaf61e6",
+    "OR-149/edge": "412c6effeeaf61e6",
+    "OR-149/close": "412c6effeeaf61e6",
+    "OR-149/metadata": "d10402d973ace67f",
+    "OR-149/stop": "d10402d973ace67f",
     "CA-106": "9c946415fce7fb5a",
     "CA-158/read": "645c3fd51816c250",
     "CA-158/cat": "645c3fd51816c250",
     "OR-642": "ae58616d3b869ce9",
-    "CA-32/never-decides": "8e2c6b7f847df9d2",
-    "CA-32/stop-text": "8e2c6b7f847df9d2",
-    "OR-149/stop-text": "547f3ac8e8bf46ed",
+    "CA-32/never-decides": "b57bc4234ddcab90",
+    "CA-32/stop-text": "b57bc4234ddcab90",
+    "OR-149/stop-text": "08d1fa4296c1b569",
     "OR-149/never-decides": "7784f61b2c87e94c",
     "CA-32/batch": "c6d2915ee0c9ba95",
-    "CA-32/git-program": "8991424b9b884605",
-    "CA-32/git-config": "8991424b9b884605",
-    "CA-32/gh-browse": "b2d5e742df713dff",
-    "CA-32/git-output": "8991424b9b884605",
-    "CA-32/git-free": "25cc9e2434b950b7",
-    "CA-32/git-list": "25cc9e2434b950b7",
-    "CA-32/git-other": "1dff6d38324237c4",
-    "CA-32/git-c": "1dff6d38324237c4",
-    "CA-32/git-porcelain": "1dff6d38324237c4",
-    "CA-32/gh-free": "b2d5e742df713dff",
-    "CA-32/gh-method": "b2d5e742df713dff",
-    "CA-32/gh-method-long": "b2d5e742df713dff",
-    "CA-32/gh-post": "b2d5e742df713dff",
-    "CA-32/gh-field": "b2d5e742df713dff",
-    "CA-32/gh-graphql": "b2d5e742df713dff",
-    "CA-32/gh-mutation": "b2d5e742df713dff",
-    "CA-32/gh-query-file": "b2d5e742df713dff",
-    "CA-32/gh-other": "b2d5e742df713dff",
-    "OR-149/git-free": "104e810d5540ab81",
-    "OR-149/git-other": "104e810d5540ab81",
-    "OR-149/gh-free": "104e810d5540ab81",
-    "OR-149/gh-other": "104e810d5540ab81",
-    "OR-149/git-program": "6a09beec982e2f48",
-    "OR-149/git-config": "6a09beec982e2f48",
-    "OR-149/turn": "bcc5f5982eda921c",
-    "OR-149/early-read": "3221dc3a00318a30",
+    "CA-32/git-program": "64965b1315fbdee9",
+    "CA-32/git-config": "025fcebafada5bf6",
+    "CA-32/gh-browse": "64965b1315fbdee9",
+    "CA-32/git-output": "64965b1315fbdee9",
+    "CA-32/git-free": "025fcebafada5bf6",
+    "CA-32/git-list": "025fcebafada5bf6",
+    "CA-32/git-other": "64965b1315fbdee9",
+    "CA-32/git-c": "64965b1315fbdee9",
+    "CA-32/git-porcelain": "64965b1315fbdee9",
+    "CA-32/gh-free": "025fcebafada5bf6",
+    "CA-32/gh-method": "025fcebafada5bf6",
+    "CA-32/gh-method-long": "025fcebafada5bf6",
+    "CA-32/gh-post": "64965b1315fbdee9",
+    "CA-32/gh-field": "64965b1315fbdee9",
+    "CA-32/gh-graphql": "025fcebafada5bf6",
+    "CA-32/gh-mutation": "64965b1315fbdee9",
+    "CA-32/gh-query-file": "64965b1315fbdee9",
+    "CA-32/gh-other": "64965b1315fbdee9",
+    "OR-149/git-free": "fe3986ed4b70f8be",
+    "OR-149/git-other": "41fbc84a09abbb67",
+    "OR-149/gh-free": "fe3986ed4b70f8be",
+    "OR-149/gh-other": "41fbc84a09abbb67",
+    "OR-149/git-program": "41fbc84a09abbb67",
+    "OR-149/git-config": "fe3986ed4b70f8be",
+    "OR-149/turn": "41fbc84a09abbb67",
+    "OR-149/early-read": "432890c6fde6ea6c",
     "CA-32/early-read": "3221dc3a00318a30",
 }
 _FILLED = {
@@ -1394,14 +1357,17 @@ def test_every_piece_of_code_the_lead_files_show_has_a_verdict(document):
     )
 
 
+VERDICTS = {**SHELL_COMMANDS, "retired": RETIRED_COMMANDS}
+
+
 @pytest.mark.parametrize(
     "document, command",
-    [(document, command) for document in SHELL_COMMANDS for command in SHELL_COMMANDS[document]],
+    [(document, command) for document in VERDICTS for command in VERDICTS[document]],
 )
 def test_read_only_command_the_lead_files_show_is_never_counted(seam, document, command):
     from acceptance_stall_gate import read_only_command
 
-    reads = SHELL_COMMANDS[document][command] == "read"
+    reads = VERDICTS[document][command] == "read"
     assert read_only_command(_filled(command)) is reads
     # Through the hook itself, pending and under the stop.
     base._allow(seam.invoke("Bash", {"command": _filled(command)}))
@@ -2170,19 +2136,41 @@ def test_untyped_frame_resolves_no_team_without_a_sessions_directory(tmp_path, m
     assert may_resolve_a_team(frame) is False
 
 
-# The free git and gh forms are written out twice: in short form in the
-# orchestrator and in full in the completion-authority protocol. Each list is
-# read from its sentence and compared, both ways, with the gate's own tables,
-# so a form the gate gains or drops, or one a file gains or drops, fails here.
-def _spans(text: str) -> list:
-    return re.findall(r"`([^`]+)`", text)
-
-
-def _git_forms(document: str, phrase: str) -> str:
-    text = DOCS[document].read_text(encoding="utf-8")
-    return _sentence(text, phrase)
-
-
+# The free git and gh forms live in the gate's tables and are written out
+# once more here, so a form the gate gains or drops fails until this list is
+# changed with it; each form is also run through read_only_command. The lead
+# files name only examples and the rule.
+_GIT_READS = {
+    "blame", "cat-file", "check-ignore", "cherry", "count-objects", "describe", "diff",
+    "for-each-ref", "grep", "log", "ls-files", "ls-tree", "merge-base", "name-rev",
+    "range-diff", "rev-list", "rev-parse", "shortlog", "show", "show-ref", "status", "version",
+}
+_GIT_LIST_FLAGS = {
+    "branch": {"--all", "--list", "--remotes", "--show-current", "-a", "-l", "-r", "-v", "-vv"},
+    "tag": {"--list", "-l"},
+}
+_GIT_FILTERS = {
+    "--contains", "--forked", "--merged", "--no-contains", "--no-merged", "--points-at",
+    "--with", "--without",
+}
+_GIT_CONFIG_MODES = {"--get", "--get-all", "--get-regexp", "--list", "-l"}
+_GIT_CONFIG_FLAGS = {
+    "--all", "--bool", "--bool-or-int", "--bool-or-str", "--expiry-date", "--fixed-value",
+    "--global", "--includes", "--int", "--local", "--name-only", "--no-includes", "--null",
+    "--path", "--regexp", "--show-names", "--show-origin", "--show-scope", "--system",
+    "--worktree", "-z",
+}
+_GIT_CONFIG_VALUES = {"--blob", "--default", "--file", "--type", "--url", "--value", "-f"}
+_GH_READS = {
+    "auth": {"status"}, "cache": {"list"}, "codespace": {"list", "view"},
+    "extension": {"list"}, "gist": {"list", "view"}, "issue": {"list", "status", "view"},
+    "label": {"list"}, "org": {"list"}, "pr": {"checks", "diff", "list", "status", "view"},
+    "project": {"list", "view"}, "release": {"list", "view"}, "repo": {"list", "view"},
+    "ruleset": {"list", "view"}, "run": {"list", "view"},
+    "search": {"code", "commits", "issues", "prs", "repos"}, "secret": {"list"},
+    "variable": {"get", "list"}, "workflow": {"list", "view"},
+}
+_GH_GROUP_ALIASES = {"cs": "codespace", "ext": "extension", "extensions": "extension", "rs": "ruleset"}
 _GH_API_OPTIONS = {"-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"}
 # gh api options that change no method and send no body: each stays a read.
 _GH_API_READ_OPTIONS = (
@@ -2192,89 +2180,55 @@ _GH_API_READ_OPTIONS = (
 )
 
 
-def _gh_api_clause(sentence: str) -> set:
-    clause = sentence[sentence.index("`gh api` with none of"):]
-    return set(_spans(clause.split(";")[0])) - {"gh api"}
-
-
-def test_free_git_and_gh_forms_in_the_protocol_match_the_gate():
+def test_free_git_and_gh_forms_match_the_gate():
     import acceptance_stall_gate as gate
 
-    git = _git_forms("CA", "The `git` reads are").split(";")
-    verbs, prefixes = git[0].split("also after")
-    assert set(_spans(verbs)) - {"git"} == set(gate._GIT_READS)
-    assert set(_spans(prefixes)) == {"-C <dir>", "--no-pager"}
-    worktree = {option.rstrip("=") for option in gate._GIT_OPTIONS["worktree list"][0] if not option.startswith("--no-")}
-    worktree |= {f"-{letter}" for letter in gate._GIT_SHORTS["worktree list"]}
-    assert _spans(git[1]) == ["worktree list", *sorted(worktree, key=git[1].index), "stash list", "stash show"]
-    modes, options = git[2].split("(", 1)
-    assert _spans(modes) == ["config", *sorted(gate._GIT_CONFIG_MODES, key=modes.index), "config get", "config list"]
-    assert set(_spans(options)) == gate._GIT_CONFIG_FLAGS | gate._GIT_CONFIG_VALUES
+    assert set(gate._GIT_READS) == _GIT_READS
+    assert {k: set(v) for k, v in gate._GIT_LIST_FLAGS.items()} == _GIT_LIST_FLAGS
+    assert set(gate._GIT_FILTERS) == _GIT_FILTERS
+    assert set(gate._GIT_CONFIG_MODES) == _GIT_CONFIG_MODES
+    assert set(gate._GIT_CONFIG_FLAGS) == _GIT_CONFIG_FLAGS
+    assert set(gate._GIT_CONFIG_VALUES) == _GIT_CONFIG_VALUES
+    assert {k: set(v) for k, v in gate._GH_READS.items()} == _GH_READS
+    assert dict(gate._GH_GROUP_ALIASES) == _GH_GROUP_ALIASES
     for sub in ("config get", "config list"):
         named = {option.rstrip("=") for option in gate._GIT_OPTIONS[sub][0] if not option.startswith("--no-")}
-        assert named <= gate._GIT_CONFIG_FLAGS | gate._GIT_CONFIG_VALUES, sub
-    flags, filters, rest = git[3].split("(")
-    assert _spans(flags) == ["branch", "tag"]
-    named = _spans(filters.split(")")[0])
-    assert named[0] == "branch"
-    assert set(named[1:named.index("tag -l")]) == gate._GIT_LIST_FLAGS["branch"]
-    assert {span.split()[1] for span in named[named.index("tag -l"):]} == gate._GIT_LIST_FLAGS["tag"]
-    assert set(_spans(rest.split(")")[0])) == gate._GIT_FILTERS
-    assert _spans(git[4]) == ["remote", "remote -v", "remote --verbose"]
-    assert "`remote` alone" in git[4] and "`branch` and `tag` alone or with listing flags" in git[3]
-    for bare in ("branch", "tag", "remote"):
-        assert gate.read_only_command(f"git {bare}"), bare
-    assert _spans(git[5]) == ["remote get-url", "--push", "--all"]
-    ruled = [span for part in git[6:] for span in _spans(part.split(". Every other")[0])]
-    assert ruled == [
-        "ls-remote", "notes", "--ref", "--no-ref", "notes list", "notes show", "notes get-ref",
-        "reflog", "reflog show", "reflog list", "reflog exists", "symbolic-ref", "-q", "--quiet",
-        "--short", "--recurse", "--delete", "fsck", "var -l", "var",
-    ]
-    for form in ("ls-remote", "notes --ref x list", "notes --no-ref show", "notes get-ref", "reflog exists HEAD",
-                 "reflog HEAD", "symbolic-ref -q --quiet --short --recurse --no-delete HEAD", "fsck", "var -l",
-                 "var GIT_EDITOR", "remote --verbose"):
+        assert named <= _GIT_CONFIG_FLAGS | _GIT_CONFIG_VALUES, sub
+    for verb in sorted(_GIT_READS):
+        for prefix in ("", "-C dir ", "--no-pager "):
+            assert gate.read_only_command(f"git {prefix}{verb}"), (prefix, verb)
+    for command, flags in _GIT_LIST_FLAGS.items():
+        for flag in sorted(flags):
+            assert gate.read_only_command(f"git {command} {flag}"), (command, flag)
+        for flag in sorted(_GIT_FILTERS - ({"--forked"} if command == "tag" else set())):
+            assert gate.read_only_command(f"git {command} {flag} HEAD"), (command, flag)
+    for mode in sorted(_GIT_CONFIG_MODES):
+        key = " user.name" if mode.startswith("--get") else ""
+        assert gate.read_only_command(f"git config {mode}{key}"), mode
+    for form in ("branch", "tag", "remote", "remote -v", "remote --verbose", "remote get-url origin",
+                 "remote get-url --push origin", "remote get-url --all origin", "worktree list",
+                 "worktree list --porcelain", "stash list", "stash show", "config get user.name",
+                 "config list", "tag -n", "ls-remote", "notes --ref x list", "notes --no-ref show",
+                 "notes get-ref", "reflog show", "reflog list", "reflog exists HEAD", "reflog HEAD",
+                 "symbolic-ref HEAD", "symbolic-ref -q --quiet --short --recurse --no-delete HEAD",
+                 "fsck", "var -l", "var GIT_EDITOR"):
         assert gate.read_only_command(f"git {form}"), form
-
-    gh = _git_forms("CA", "The `gh` reads are")
-    pairs = {tuple(span.split()) for span in _spans(gh.split("`gh api`")[0]) if span != "gh"}
-    assert pairs == {(group, verb) for group, verbs in gate._GH_READS.items() for verb in verbs}
-    assert _gh_api_clause(gh) == _GH_API_OPTIONS
-    assert "`gh status` is a read too" in gh and gate.read_only_command("gh status")
-    aliases = _spans(gh.split("gh's own aliases")[1].split(";")[0])
-    assert aliases == ["ls", "list", *gate._GH_GROUP_ALIASES]
-
-
-def test_free_git_and_gh_forms_in_the_orchestrator_match_the_gate():
-    """The orchestrator names each free subcommand in short form: every
-    name it gives is a read the gate makes free, and every subcommand the
-    gate makes free is named; the per-flag detail is the protocol's."""
-    import acceptance_stall_gate as gate
-
-    sentence = _git_forms("OR", "The free `git` forms are")
-    git_part, gh_part = sentence.split("the free `gh` forms are")
-    git = _spans(git_part)
-    assert {span.split()[0] for span in git if not span.startswith("-")} - {"git"} == (
-        set(gate._GIT_READS) | set(gate._GIT_LIST_FLAGS)
-        | {"worktree", "stash", "config", "remote", "ls-remote", "notes", "reflog", "symbolic-ref", "fsck", "var"}
-    )
-    config_part = git_part[git_part.index("`config --get"):git_part.index("`config list`") + len("`config list`")]
-    config = _spans(config_part)
-    assert {span.split()[1] if " " in span else span for span in config} == gate._GIT_CONFIG_MODES | {"get", "list"}
-    assert "`branch`, `tag` and `remote` alone" in git_part
-    for span in git:
-        if not span.startswith("-") and span != "git":
-            assert gate.read_only_command(f"git {span}"), span
-
-    listed = gh_part.split("`gh api`")[0]
-    spans = _spans(listed)
-    groups = [span for span in spans if span in gate._GH_READS]
-    verbs = [span for span in spans if " " not in span and span not in gate._GH_READS]
-    pairs = {tuple(span.split()) for span in spans if " " in span}
-    pairs |= {(group, verb) for group in groups for verb in verbs}
-    assert pairs == {(group, verb) for group, names in gate._GH_READS.items() for verb in names}
-    assert _gh_api_clause(gh_part) == _GH_API_OPTIONS
-    assert "and `gh status`, are free too" in gh_part and gate.read_only_command("gh status")
+    for group, verbs in _GH_READS.items():
+        for verb in sorted(verbs):
+            assert gate.read_only_command(f"gh {group} {verb}"), (group, verb)
+            assert not gate.read_only_command(f"gh {group} {verb} --web"), (group, verb)
+    for alias, group in _GH_GROUP_ALIASES.items():
+        verb = sorted(_GH_READS[group])[0]
+        assert gate.read_only_command(f"gh {alias} {verb}"), alias
+    assert gate.read_only_command("gh status")
+    for form in ("gh api repos/o/r", "gh api -X GET repos/o/r", "gh api --method get repos/o/r",
+                 "gh api -X HEAD repos/o/r", "gh api graphql -f query='{ viewer { login } }'"):
+        assert gate.read_only_command(form), form
+    for form in ("gh browse", "gh issue create", "gh api graphql -f query='mutation { a }'",
+                 "git fetch", "git -c k=v log", "git diff --ext-diff", "git log --show-signature",
+                 "git diff --output=x.patch", "git fsck --lost-found", "git cat-file --filters",
+                 "git ls-remote --upload-pack x", "git grep -O x"):
+        assert not gate.read_only_command(form), form
 
 
 @pytest.mark.parametrize("option", sorted(_GH_API_OPTIONS))

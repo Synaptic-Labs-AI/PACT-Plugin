@@ -44,8 +44,9 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
    leaves the count unchanged.
 3. Graded stop. The first two counted calls run. At the third and at the
    fourth counted call, require a denied PreToolUse call with no top-level
-   `continue` key: the turn goes on, and the reason starts "this call was
-   denied and did not run. The turn goes on so that you can decide now". At
+   `continue` key: the turn goes on, and the reason starts "this <tool> call
+   was denied and did not run. The turn goes on so that you can decide now",
+   where `<tool>` is the denied call's tool name. At
    the fifth counted call, made in a later message than the first denial
    and not inside a wrapper, require exit-0 hook JSON with top-level
    `continue:false`, a `stopReason` equal to the denial reason, and a denied
@@ -308,8 +309,8 @@ run. A teammate-only run is a role-exclusion control, not lead-stop evidence.
 26. Batch: with a teachback pending and no counted call made yet, have the
     subject send one message carrying six counted calls made directly (not
     inside a wrapper). Require two allowed and four denied, each with no
-    top-level `continue` key and the reason "this call was denied and did
-    not run. The turn goes on so that you can decide now; counted call 5 and
+    top-level `continue` key and the reason "this <tool> call was denied and
+    did not run. The turn goes on so that you can decide now; counted call 5 and
     every one after it also end the turn when made after a message that was
     denied." Then a counted call in the next message is denied and ends the
     turn. Record whether every frame carried `tool_use_id` and

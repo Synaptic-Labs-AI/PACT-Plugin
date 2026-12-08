@@ -32,6 +32,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -375,6 +376,14 @@ def _allow(proc: subprocess.CompletedProcess) -> None:
     assert _output(proc) == {"suppressOutput": True}
 
 
+def _plain(reason: str) -> str:
+    """The stop text names the denied call's tool; the rest of the text is
+    compared with that name taken out."""
+    named = re.match(r"PACT acceptance-stall: this (\S+) call was denied", reason)
+    assert named, reason[:120]
+    return reason.replace(f"this {named.group(1)} call", "this call", 1)
+
+
 def _terminal(
     proc: subprocess.CompletedProcess, notice: str = "", *, ended: bool | None = None
 ) -> str:
@@ -384,6 +393,7 @@ def _terminal(
     test_denials_leave_the_turn_running_twice_then_end_it pins the order."""
     output = _output(proc)
     reason = output["hookSpecificOutput"]["permissionDecisionReason"]
+    plain = _plain(reason)
     deny = {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
@@ -396,12 +406,12 @@ def _terminal(
         assert turn_ended is ended
     if turn_ended:
         assert output == {"continue": False, "stopReason": reason, **deny}
-        assert reason.startswith(TERMINAL_PREFIX)
+        assert plain.startswith(TERMINAL_PREFIX)
     else:
         assert output == deny
-        assert reason.startswith(DENIED_PREFIX)
-    assert reason.endswith(TERMINAL_SUFFIX + notice)
-    return reason
+        assert plain.startswith(DENIED_PREFIX)
+    assert plain.endswith(TERMINAL_SUFFIX + notice)
+    return plain
 
 
 def _notice(owner: str, *task_ids: str) -> str:
@@ -1588,6 +1598,28 @@ def test_paired_wake_is_allowed_while_stopped_in_each_accepted_form(seam):
     _terminal(seam.invoke())
 
 
+def test_stop_text_names_the_denied_call(seam):
+    """Each denial names the tool of the call it denied, so the lead can tell
+    which call was counted; a call with no tool name keeps the plain form."""
+    from acceptance_stall_gate import PendingTeachback, terminal_reason
+
+    while "hookSpecificOutput" not in _output(proc := seam.invoke()):
+        pass
+    for tool_name, tool_input in (
+        ("Bash", {"command": "git diff --ext-diff"}),
+        ("Write", {"file_path": "/tmp/x", "content": ""}),
+    ):
+        proc = seam.invoke(tool_name, tool_input)
+        _terminal(proc)
+        reason = _output(proc)["hookSpecificOutput"]["permissionDecisionReason"]
+        assert reason.startswith(f"PACT acceptance-stall: this {tool_name} call was denied and did not run")
+    pending = [PendingTeachback("101", 1, "hash", "coder-1")]
+    assert terminal_reason(pending, tool_name="mcp__x\n y" * 9).startswith(
+        "PACT acceptance-stall: this " + ("mcp__x y" * 9)[:60] + " call was denied"
+    )
+    assert terminal_reason(pending).startswith("PACT acceptance-stall: this call was denied")
+
+
 def test_stop_text_matches_behaviour_on_the_trip_and_on_later_calls(seam):
     """Each factual claim in the stop text, beside what the hook does: on the
     call that trips the stop, on the next one, and from the call that ends
@@ -1604,7 +1636,7 @@ def test_stop_text_matches_behaviour_on_the_trip_and_on_later_calls(seam):
     # call 5 and every one after it also end the turn when made after a
     # message that was denied."
     tripping = _terminal(seam.invoke("Bash", {"command": "touch marker"}), ended=False)
-    assert output["hookSpecificOutput"]["permissionDecisionReason"] == tripping
+    assert _plain(output["hookSpecificOutput"]["permissionDecisionReason"]) == tripping
     assert "continue" not in output and seam.stall()["count"] == 4
     ending = _terminal(
         seam.invoke("Write", {"file_path": "/tmp/x", "content": ""}), ended=True

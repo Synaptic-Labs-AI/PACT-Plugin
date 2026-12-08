@@ -2239,14 +2239,15 @@ def _stop_account(pending: list[PendingTeachback]) -> str:
     )
 
 
-def terminal_reason(pending: list[PendingTeachback], ended: bool = True) -> str:
-    """The stop text, naming the gates the lead has to decide. A denial that
-    leaves the turn running says so first."""
+def terminal_reason(pending: list[PendingTeachback], ended: bool = True, tool_name: str = "") -> str:
+    """The stop text, naming the denied call's tool and the gates the lead has
+    to decide. A denial that leaves the turn running says so first."""
+    call = f"this {' '.join(str(tool_name).split())[:60]} call" if tool_name else "this call"
     if ended:
-        head = "this call was denied and did not run, and this turn is ended. "
+        head = f"{call} was denied and did not run, and this turn is ended. "
     else:
         head = (
-            "this call was denied and did not run. The turn goes on so that "
+            f"{call} was denied and did not run. The turn goes on so that "
             f"you can decide now; counted call {_END_TURN_AT} and every one "
             "after it also end the turn when made after a message that was "
             "denied. "
@@ -2300,8 +2301,8 @@ def _allow_with_context(text: str) -> None:
     }))
 
 
-def _deny(pending: list[PendingTeachback], ended: bool, notice: str = "") -> None:
-    reason = terminal_reason(pending, ended) + (f" {notice}" if notice else "")
+def _deny(pending: list[PendingTeachback], ended: bool, notice: str = "", tool_name: str = "") -> None:
+    reason = terminal_reason(pending, ended, tool_name) + (f" {notice}" if notice else "")
     output: dict = {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
@@ -2564,7 +2565,7 @@ def main() -> int:
             # A decision reaches here only with its free attempts used up.
             notice = spent_notice(write)
         if terminal:
-            _deny(pending, terminal == "end", notice)
+            _deny(pending, terminal == "end", notice, tool_name)
         elif notice:
             _allow_with_context(notice)
         else:
