@@ -2209,7 +2209,7 @@ def test_transcript_that_cannot_be_opened_reads_as_none(tmp_path):
 
 
 def test_needle_lines_that_are_json_but_not_objects_are_skipped():
-    """A list, string or number carrying the needle parses but is no entry;
+    """A list or string carrying the needle parses but is no entry;
     the object lines on either side of it are still yielded, newest first."""
     from acceptance_stall_gate import _entries_carrying
 

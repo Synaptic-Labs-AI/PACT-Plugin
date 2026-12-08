@@ -26,7 +26,7 @@ Adds four tests for error-handling branches of the acceptance-stall gate and the
 
 ### What landed
 
-- `test_acceptance_stall_gate.py`: a transcript path that cannot be opened reads as no tail (`None`), and a transcript line that carries the searched text and parses as JSON but is not an object (a list, string or number) is skipped while the object lines on either side of it are still returned, newest first.
+- `test_acceptance_stall_gate.py`: a transcript path that cannot be opened reads as no tail (`None`), and a transcript line that carries the searched text and parses as JSON but is not an object (a list or string) is skipped while the object lines on either side of it are still returned, newest first.
 - `test_task_utils.py`: a `blockedBy` id made only of path characters (`..`) sanitizes to nothing and is reported as unknown, and a blocker whose task file is a directory is reported as unknown rather than missing or readable.
 
 ### Why
