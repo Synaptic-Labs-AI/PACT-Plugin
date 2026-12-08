@@ -18,6 +18,23 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
+## v4.9.4: use Monitor for REPL-only watcher launches
+
+### Summary
+
+Updates the four teammate-deliverable watcher instruction surfaces to launch through `Monitor` when a REPL cannot pass `run_in_background` to `Bash`. Direct background `Bash`, explicit foreground-script `Poll`, watcher predicates and deadlines, exit 0/3/4/5 behavior, holder waits, and QA's dev-server launch remain unchanged.
+
+### What landed
+
+- The orchestrator, lifecycle advisory, shared wait-filler arm action, and agent-teams skill now specify one `Monitor` call carrying the existing watcher command, a description naming the team, task and predicate, and a finite timeout covering the watcher deadline. They prohibit an awaited REPL shell command for this watcher and explain the Monitor terminal-notice/deadline race.
+- Reapplies the lead turn-end qualification and prohibition on `Poll` while a background teammate-deliverable watcher is pending, alongside the current duplicate-watcher, holder-wait, blocked-HANDOFF, and cron guidance.
+- Updates the focused pins and adds separate-process Monitor exact-watcher and compound-command turn-end controls. QA's dev-server wording is byte-identical and now has an independent test literal.
+- Static focused and current-main regression evidence only: Monitor behavior on the target Claude Code build remains unmeasured. The prescribed Monitor success/expiry preflights and two-team, six-arm live acceptance are still required.
+
+### Why
+
+The awaited short-timeout REPL fallback produced synthetic `Poll` attachments while a teammate-deliverable watcher was pending, so wording alone did not end the lead's wait stall. Monitor is the PACT-layer transport substitution for that REPL-only path; it does not change the watcher process, its predicates, or any runtime gate.
+
 ## v4.9.3: contain acceptance stalls and deduplicate watchers
 
 ### Summary

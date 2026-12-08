@@ -47,10 +47,10 @@ def _arm_command(
     return arm_command(TEAM, task_id, "handoff", 1800, watcher=watcher_path)
 
 
-def job(job_id: str, command: str) -> dict:
+def job(job_id: str, command: str, job_type: str = "shell") -> dict:
     return {
         "id": job_id,
-        "type": "shell",
+        "type": job_type,
         "status": "running",
         "description": f"background job {job_id}",
         "command": command,
@@ -239,6 +239,27 @@ def test_watcher_does_not_block_separate_process_teammate_turn_end(tmp_path):
     world.register_teammate(MATE_SID, MATE)
     frame = teammate_stop_frame(jobs=[job("mw1", _arm_command())])
     assert world.output(world.run(frame)) == SUPPRESS
+
+
+def test_monitor_watcher_does_not_block_separate_process_teammate_turn_end(tmp_path):
+    """A Monitor transport carrying the exact watcher command retains the
+    separate-process teammate carve-out."""
+    world = World(tmp_path)
+    world.register_teammate(MATE_SID, MATE)
+    frame = teammate_stop_frame(jobs=[job("mm1", _arm_command(), "monitor")])
+    assert world.output(world.run(frame)) == SUPPRESS
+
+
+def test_monitor_lookalike_still_counts_for_separate_process_teammate(tmp_path):
+    """A compound Monitor command is not the exact watcher and still blocks."""
+    world = World(tmp_path)
+    world.register_teammate(MATE_SID, MATE)
+    frame = teammate_stop_frame(jobs=[
+        job("mm2", _arm_command() + " && true", "monitor")
+    ])
+    out = world.output(world.run(frame))
+    assert out["decision"] == "block"
+    assert "`mm2`" in out["reason"]
 
 
 def test_in_process_teammate_watcher_still_counts(tmp_path, monkeypatch):

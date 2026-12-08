@@ -384,11 +384,29 @@ def test_emitted_flag_set_is_accepted_by_the_watcher_cli(tmp_path):
 
 def test_advisory_and_arming_texts_share_the_launch_phrase():
     """The lifecycle advisory and both arming tier-3 texts carry the same
-    two-form launch phrase word for word."""
+    Monitor launch phrase and its deadline/race safeguards word for word."""
     _rule, message = _advisory()
     assert LAUNCH_FORMS in message
+    for guard in MONITOR_LAUNCH_GUARDS:
+        assert guard in message
     for name in _ARMING_TIER3:
         assert LAUNCH_FORMS in getattr(wait_filler_gate, name), name
+        for guard in MONITOR_LAUNCH_GUARDS:
+            assert guard in getattr(wait_filler_gate, name), (name, guard)
+
+
+def test_retired_repl_launch_is_absent_only_from_watcher_surfaces():
+    """The awaited-REPL transport is retired from watcher instructions and
+    renders; QA's independent dev-server sentence is outside this census."""
+    retired = "the same command awaited with a short timeout"
+    _rule, advisory = _advisory()
+    assert retired not in advisory
+    for name in _ARMING_TIER3:
+        assert retired not in getattr(wait_filler_gate, name), name
+    persona = (PLUGIN / "agents" / "pact-orchestrator.md").read_text(encoding="utf-8")
+    wait_section = persona.split("### Wait in Silence", 1)[1].split("\n## ", 1)[0]
+    assert retired not in wait_section
+    assert retired not in _self_started_section()
 
 
 def test_lead_arm_texts_condition_wake_on_turn_end_and_forbid_poll():
@@ -404,11 +422,18 @@ def test_lead_arm_texts_condition_wake_on_turn_end_and_forbid_poll():
     assert "then end your turn with no further tool calls" in wait_filler_gate._ACTIONS["arm"]
 
 
-def test_qa_engineer_dev_server_start_names_both_launch_forms():
-    """The QA engineer's dev-server start carries the same two-form launch
-    phrase as every arm instruction, bound to that sentence."""
+QA_DEV_SERVER_START = (
+    "Start the server as one background task the harness tracks: one `Bash` call with "
+    "`run_in_background: true`, or, where `Bash` is reached only through a "
+    "REPL that refuses that flag, the same command awaited with a short "
+    "timeout (for example 3000 ms) so it moves to the background."
+)
+
+
+def test_qa_engineer_dev_server_start_preserves_independent_launch_mechanism():
+    """Pin QA's dev-server launch independently of teammate-watcher wording."""
     text = (PLUGIN / "agents" / "pact-qa-engineer.md").read_text(encoding="utf-8")
-    assert "Start the server " + LAUNCH_FORMS in text
+    assert QA_DEV_SERVER_START in text
 
 
 def test_advisory_message_pinned_verbatim():
@@ -426,8 +451,14 @@ def test_advisory_message_pinned_verbatim():
         "BEFORE you end this turn, as one background task the harness "
         "tracks: one `Bash` call with `run_in_background: true`, or, "
         "where `Bash` is reached only through a REPL that refuses that "
-        "flag, the same command awaited with a short timeout (for example "
-        "3000 ms) so it moves to the background:\n"
+        "flag, one `Monitor` call whose `command` is the same watcher "
+        "command, whose `description` names the team, task and predicate, "
+        "and whose finite `timeout_ms` covers the watcher deadline. Never "
+        "arm a teammate-deliverable watcher as an awaited REPL shell "
+        "command. On a REPL-only lead surface, set `timeout_ms` greater "
+        "than the watcher deadline where the tool cap permits, and treat "
+        "Monitor's own terminal notice as the expiry wake if it wins the "
+        "race. Use this command:\n"
         f"python3 {wait_target.WATCHER_PATH} --team team-x "
         "--task 12 --predicate handoff --deadline 1800\n"
         "Its completion notification re-invokes you only after you end this "
@@ -624,9 +655,13 @@ ROLE_WAIT_CLAUSES = [
     "placeholder, and with --predicate teachback_submit when the awaited "
     "deliverable is a teachback, as one background task the harness "
     "tracks: one Bash call with run_in_background: true, or, where Bash is "
-    "reached only through a REPL that refuses that flag, the same command "
-    "awaited with a short timeout (for example 3000 ms) so it moves to the "
-    "background. Then it ends the turn.",
+    "reached only through a REPL that refuses that flag, one Monitor call "
+    "whose command is the same watcher command, whose description names the "
+    "team, task and predicate, and whose finite timeout_ms covers the "
+    "watcher deadline. Never arm a teammate-deliverable watcher as an "
+    "awaited REPL shell command. Set timeout_ms greater than the watcher "
+    "deadline where the tool cap permits, and treat Monitor's own terminal "
+    "notice as the expiry wake if it wins the race. Then it ends the turn.",
     "Without that command, it SETs intentional_wait with expected_resolver "
     "naming the lead and ends the turn.",
     "An in-process teammate does not arm a watcher: it SETs intentional_wait "
@@ -923,8 +958,15 @@ def _check_r_own(table):
 LAUNCH_FORMS = (
     "as one background task the harness tracks: one `Bash` call with "
     "`run_in_background: true`, or, where `Bash` is reached only through a "
-    "REPL that refuses that flag, the same command awaited with a short "
-    "timeout (for example 3000 ms) so it moves to the background"
+    "REPL that refuses that flag, one `Monitor` call whose `command` is the "
+    "same watcher command, whose `description` names the team, task and "
+    "predicate, and whose finite `timeout_ms` covers the watcher deadline"
+)
+MONITOR_LAUNCH_GUARDS = (
+    "Never arm a teammate-deliverable watcher as an awaited REPL shell command.",
+    "On a REPL-only lead surface, set `timeout_ms` greater than the watcher "
+    "deadline where the tool cap permits, and treat Monitor's own terminal "
+    "notice as the expiry wake if it wins the race.",
 )
 
 
