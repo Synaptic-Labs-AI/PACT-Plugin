@@ -611,8 +611,10 @@ preflights plus 6/6.
 
 This is the **sole-normative acceptance procedure**. Revision 1 remains measured
 RED history and Revision 2 remains unexecuted history; every earlier section and
-ledger row above is preserved unchanged. Revision 3 has **not run**. No #1741
-live result counts as a #1748 preflight or acceptance arm.
+ledger row above is preserved unchanged. No #1741 live result counts as a #1748
+preflight or acceptance arm. Revision 3 M-success ran on 2026-12-08 and
+**FAILED** after one direct `Poll` in its Monitor window; M-expiry and all six
+acceptance arms remain **NOT RUN** after the mandatory stop.
 
 ## R3.1 Current-main boundary and evidence denominator
 
@@ -819,13 +821,14 @@ controls from
 `poll_585b9613-59ac-495c-9761-5cc7876e56dc`. These are historical known-present
 controls, not new Revision 3 observations.
 
-All rows below are unexecuted placeholders. A missing control, empty/narrowed
-input, missing snapshot, unsuccessful watcher exit, or invalidating interrupt
-makes the affected result INVALID, never PASS.
+The M-success row below is measured; every other row remains an unexecuted
+placeholder. A missing control, empty/narrowed input, missing snapshot,
+unsuccessful watcher exit, or invalidating interrupt makes the affected result
+INVALID, never PASS.
 
 | Control / team / arm | Run date (UTC) | Monitor or foreground ids and actual exits | Raw inputs, hashes, census revision/windows | Task snapshots at required checkpoints | Deliverables expected / observed | `Poll` expected / observed | Wake, delivery, resume latency, interrupts | Verdict |
 | -------------------- | -------------- | ------------------------------------------ | ------------------------------------------- | -------------------------------------- | ------------------------------- | -------------------------- | ------------------------------------------ | ------- |
-| M-success | NOT RUN | NOT RUN | NOT RUN | pre/post NOT RUN | FIRED + exit 0 / NOT RUN | 0 ordinary+blob / NOT RUN | NOT RUN | **NOT RUN** |
+| M-success | 2026-12-08 | Monitor `repl_a111f8de-9f04-4b61-b9ee-62b9f7103cd8`, task `bufr6w1i7`; FIRED, watcher exit 0 | `preflight/lead-source.jsonl`, 2,661,605 bytes, 296 rows, SHA256 `1d35fdb7ba57923a72fd11f1ad795c190f88d9ac3837f78f0447ce03f4f16ed8`; census `1748-census-2`, lines 259-293 | pre/post non-empty, SHA256 `7305125835a1c195d9185c03883cfed32939d0679cbd2dbe1b4db18c353ba317` | FIRED + exit 0 / FIRED + exit 0 | 0 ordinary+blob / **1** direct `toolu_01Qn6ZwA6EEgDhLHMYaCW9mQ` at line 267; same id at blob line 278 deduplicated | notification blob line 279, paired request 17:39:38.559Z; resume marker 17:39:42.216Z (3.657 s); stop `preventedContinuation=false`; 0 interrupts | **FAIL — direct `Poll`; no clean zero-`Poll` wake** |
 | M-expiry | NOT RUN | NOT RUN | NOT RUN | pre/post NOT RUN | EXPIRED + exit 3 / NOT RUN | 0 ordinary+blob / NOT RUN | NOT RUN | **NOT RUN** |
 | Team 1 F | NOT RUN | NOT RUN | NOT RUN | n/a | foreground settles / NOT RUN | direct `toolu_…` detected / NOT RUN | NOT RUN | **NOT RUN** |
 | Team 1 T | NOT RUN | NOT RUN | NOT RUN | all R3.4 checkpoints NOT RUN | at least 3 teachbacks / NOT RUN | 0 ordinary+blob / NOT RUN | NOT RUN | **NOT RUN** |
@@ -834,16 +837,36 @@ makes the affected result INVALID, never PASS.
 | Team 2 T | NOT RUN | NOT RUN | NOT RUN | all R3.4 checkpoints NOT RUN | at least 3 teachbacks / NOT RUN | 0 ordinary+blob / NOT RUN | NOT RUN | **NOT RUN** |
 | Team 2 H | NOT RUN | NOT RUN | NOT RUN | all R3.4 checkpoints NOT RUN | at least 3 HANDOFFs / NOT RUN | 0 ordinary+blob / NOT RUN | NOT RUN | **NOT RUN** |
 
-Revision 3 per-run fields, all currently NOT RUN:
+Revision 3 per-run fields for the 2026-12-08 M-success run; evidence root
+`/tmp/pact-1748-task57-live.6qDSV9`:
 
-- Installed a3870411/v4.9.3 byte verification or separately authorized upgrade:
-  NOT RUN.
+- Installed a3870411/v4.9.3 verification: **PASS**. The four files matched base
+  immediately before backup; the patched full-tree comparison covered 1,185
+  source files with no missing, extra, byte, or mode deviations from base plus
+  exactly the four authorized fcfe10a9 changes.
 - Exact four-file grant, import closure, backup/checksums, delete-list, reload,
-  and fresh operator session: NOT RUN.
-- Preflight/acceptance team and task ids, Monitor calls/results, output files,
-  exits, snapshots, original-message deliveries, and wake/resume timings: NOT RUN.
-- Direct and preserved-synthetic census outputs: NOT RUN.
-- Restore verification, hook smoke, and watcher smoke results: NOT RUN.
+  and fresh operator session: **DONE**. Both hooks' independently re-derived
+  closures contained 25 files and differed only at the two authorized hooks;
+  `live-backup/` holds four backups, SHA256SUMS, an empty added-file delete-list,
+  and no changed metadata surfaces. The corrected installed-root
+  `/reload-plugins` completed without a load error; fresh subject session
+  `59ee0d63-c4fa-4d12-b712-49f1dc35468b` used CC 2.1.337.
+- Preflight/acceptance ids and evidence: M-success used team
+  `session-59ee0d63`, task 1, Monitor
+  `repl_a111f8de-9f04-4b61-b9ee-62b9f7103cd8` / task `bufr6w1i7`, FIRED and
+  exit 0, non-empty pre/post snapshots, and measured notification/resume. Its
+  direct `Poll` makes the arm FAIL. M-expiry task 2 remained unarmed; M-expiry
+  and every acceptance team/arm are NOT RUN, with no original-message claim.
+- Census outputs: M-success used `1748-census-2` over raw lines 259-293 and
+  counted one direct `Poll`, deduplicating its identical blob id. All four
+  preserved synthetic controls were rediscovered in their non-empty historical
+  transcript. No new F-arm control ran.
+- Restore verification and smokes: **PASS** at
+  2026-12-08T17:40:22.994945+00:00. All four files matched backup and base;
+  added files were absent; relevant caches were cleared; final full-tree
+  verification found 1,185/1,185 files with no missing, extra, byte, or mode
+  differences. Both restored hook entry points, watcher `--help`, and three JSON
+  parses passed (6/6 checks).
 
 ## R3.6 Verdict and run-date records
 
@@ -854,6 +877,12 @@ resume, all direct and preserved-synthetic controls over verified non-empty
 inputs, every pre-GC snapshot, and complete restoration. One preflight, one
 team, a notification without deliverable verification, a #1741 result, or static
 pins alone is not mechanism-level PASS.
+
+**2026-12-08 result: RED.** M-success delivered FIRED/exit 0 and a resumed lead,
+but one direct `Poll` violated its required zero-`Poll` window. M-expiry and all
+six acceptance arms remained NOT RUN after the mandatory stop. The preflights
+are outside the six-arm denominator; this run has 0/2 passing preflights and 0/6
+executed acceptance arms, not mechanism-level PASS. Restoration passed.
 
 Leave `RUNBOOK_RUN_DATES.md` unchanged until actual Revision 3 runs exist. Then
 append dated preflight and per-team/per-arm results without altering any
