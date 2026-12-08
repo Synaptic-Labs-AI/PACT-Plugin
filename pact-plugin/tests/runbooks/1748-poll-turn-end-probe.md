@@ -1139,18 +1139,42 @@ invalidating interrupt makes the affected result INVALID, never PASS.
 | Team 2 T | NOT RUN | NOT RUN | NOT RUN | all R4.4 checkpoints NOT RUN | at least 3 teachbacks / NOT RUN | 0 ordinary+blob / NOT RUN | NOT RUN | **NOT RUN** |
 | Team 2 H | NOT RUN | NOT RUN | NOT RUN | all R4.4 checkpoints NOT RUN | at least 3 HANDOFFs / NOT RUN | 0 ordinary+blob / NOT RUN | NOT RUN | **NOT RUN** |
 
-Revision 4 per-run fields, all currently NOT RUN:
+Revision 4 per-run fields. The 2026-12-08 capability attempt is measured below;
+both preflights and all six acceptance arms remain NOT RUN:
 
-- New explicit four-file patch/live grant and exact scope: NOT RUN.
-- Read-only `ToolSearch` direct-Monitor schema and genuine target surface: NOT RUN.
+- New explicit four-file patch/live grant and exact scope: GRANTED 2026-12-08
+  for only the four R4 instruction files from 59358fcf, reload, and this
+  acceptance procedure. The capability gate stopped the run before any patch.
+- Read-only `ToolSearch` direct-Monitor schema and genuine target surface:
+  **STOP — UNAVAILABLE** on 2026-12-08. Genuine CC 2.1.337 code-mode session
+  `073c6aaf-ec84-43ae-afb3-edc0572c1281` exposed only top-level `REPL` and
+  `Poll`; top-level `ToolSearch` and direct `Monitor` were unavailable. The
+  subject made no tool call after the capability prompt and created no team,
+  task, or watcher. Nested `tools.Monitor` was not used as a substitute.
 - Installed baseline, import closure, backup/checksums, delete-list, reload, and
-  fresh operator session: NOT RUN.
+  fresh operator session: stock a3870411/v4.9.3 baseline VERIFIED; import
+  closure, backup, delete-list, patch, reload, and patched operator session NOT
+  RUN because the capability gate preceded installed mutation.
 - Preflight task/team ids, direct Monitor calls/results, output files, exits,
-  snapshots, notifications, wakes, and resume timings: NOT RUN.
+  snapshots, notifications, wakes, and resume timings: NOT RUN (0/2 preflights).
 - Acceptance team/session ids, Task A/B owners, direct Monitor launches/exits,
-  original-message deliveries, and all pre-GC snapshots: NOT RUN.
-- Direct F and preserved-synthetic census outputs: NOT RUN.
-- Full-tree restore verification and 6/6 restored smokes: NOT RUN.
+  original-message deliveries, and all pre-GC snapshots: NOT RUN (0/6 arms).
+- Direct F and preserved-synthetic census outputs: NOT RUN. The capability
+  window had no tool call and is not a substitute for either census control.
+- Full-tree restore verification and 6/6 restored smokes: no installed mutation
+  occurred, so no restoration is claimed. The untouched stock tree was
+  reverified as 1,185/1,185 files with no missing, extra, byte, or mode
+  differences, and all six stock smokes returned exit 0.
+
+Capability evidence root: `/tmp/pact-1748-task71-live.AQIH24`.
+`capability-result.json` SHA-256
+`f630b41cf4db72fb78c4e09bb8a0a30452eeefb5eb0c15eadb8f55446bf95e1f`;
+raw transcript SHA-256
+`e755cc87449dd5275af6572c9e9c7a547ddb41afa4a0818cbecb0f7ce4489469`;
+stock-tree verification SHA-256
+`14f9c6bc341b365911cdc1a63a213489ac152d557223fdf0915b72d7dc2663b1`;
+six-smoke record SHA-256
+`0fcb99740ca658b51967a110056a59087df1741b652947824f71b3e46dfba28f`.
 
 ## R4.6 Verdict and run-date records
 
@@ -1171,3 +1195,14 @@ append dated preflight and per-team/per-arm results without altering any
 Revision 1, Revision 2, Revision 3, #1741, or other historical entry. State that
 the two preflights sit outside the six-arm denominator and that mechanism PASS
 requires both preflights plus 6/6 and every control.
+
+**2026-12-08 measured capability-gate outcome: STOP.** Direct `Monitor` and
+top-level `ToolSearch` were unavailable on the genuine CC 2.1.337
+`REPL`-plus-`Poll` target, so no direct schema could be recorded and no watcher
+was armed. M-success, M-expiry, and all six F/T/H rows above remain NOT RUN.
+No installed file was patched and no plugin reload occurred; the stock baseline
+and six stock smokes passed. This is neither mechanism PASS nor a measured
+watcher-delivery failure: direct-Monitor delivery, expiry, turn-end, and
+zero-`Poll` behavior remain unmeasured. The required disposition is restore if
+needed (no mutation occurred here), stop, and ask the user before another
+design cycle.
