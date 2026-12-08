@@ -948,8 +948,9 @@ def test_oversized_blocker_is_unknown(tmp_path, monkeypatch):
 
 
 def test_blocker_id_that_sanitizes_to_empty_is_unknown(tmp_path):
-    """An id made only of path characters sanitizes to nothing, so no file
-    can be looked up for it: it is unknown, never read as drained-missing."""
+    """An id made only of separators and ".." segments sanitizes to nothing,
+    so no file can be looked up for it: it is unknown, never read as
+    drained-missing."""
     (tmp_path / "team-a").mkdir()
     result = _evaluate_blockers({"blockedBy": [".."]}, tmp_path)
     assert result.open_ids == ()
