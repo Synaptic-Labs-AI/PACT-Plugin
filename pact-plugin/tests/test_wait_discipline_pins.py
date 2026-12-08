@@ -207,10 +207,17 @@ SECTION_PHRASE_PINS = [
     # Teammate-deliverable waits are armed with the structural watcher before
     # the turn ends. Pinned as the whole sentence so deleting it, or inverting
     # "join"/"BEFORE", reddens; a token count of the launch flag cannot.
-    (WAIT_IN_SILENCE, "Teammate-deliverable waits join the watcher scope: arm the bounded background watcher BEFORE ending the turn, as one background task the harness tracks: one `Bash` call with `run_in_background: true`, or, where `Bash` is reached only through a REPL that refuses that flag, one direct `Monitor` tool call (load `Monitor` with `ToolSearch` first if it is deferred) whose `command` is the same watcher command, whose `description` names the team, task and predicate, and whose finite `timeout_ms` covers the watcher deadline."),
-    (WAIT_IN_SILENCE, "Never arm a teammate-deliverable watcher as an awaited REPL shell command, and never route the `Monitor` call itself through `REPL` as nested `tools.Monitor`."),
-    (WAIT_IN_SILENCE, "If direct `Monitor` is unavailable, stop and ask the user rather than using the nested form."),
-    (WAIT_IN_SILENCE, "On a `REPL`-plus-`Poll` surface, set `timeout_ms` greater than the watcher deadline where the tool cap permits, and treat Monitor's own terminal notice as the expiry wake if it wins the race."),
+    (WAIT_IN_SILENCE, "Teammate-deliverable waits join the wait scope: normally arm the bounded background watcher BEFORE ending the turn, as one background task the harness tracks: one `Bash` call with `run_in_background: true`."),
+    (WAIT_IN_SILENCE, "On a lead `REPL`-plus-`Poll`-only surface, do not launch `pact_wait`: read the raw task first and process an already-present predicate without creating a job; otherwise use the supplied command's finite timeout as the logical deadline."),
+    (WAIT_IN_SILENCE, "Success is the teammate's original `SendMessage` plus the named predicate present in the raw task JSON."),
+    (WAIT_IN_SILENCE, "Before any counted `CronCreate` or `CronDelete`, accept or reject every valid pending teachback."),
+    (WAIT_IN_SILENCE, "Arm exactly one finite expiry: use nested `tools.CronList` to reuse the live job keyed `PACT-WAIT-EXPIRY team=<team> task=<id> predicate=<predicate>`, or create it with nested `tools.CronCreate` with `recurring: false` and `durable: false`, at the first pinned five-field local-time minute no earlier than the logical deadline, with a prompt carrying that key, ISO deadline, raw task location and expiry procedure."),
+    (WAIT_IN_SILENCE, "Create and verify any earlier-deadline replacement before deleting the old job."),
+    (WAIT_IN_SILENCE, "Require the returned job id and actual `nextFireAt`; scheduling failure is a blocker, never a reason for `Monitor`, `ToolSearch`, awaited REPL, `Promise.all`, `RemoteTrigger` or `Poll`."),
+    (WAIT_IN_SILENCE, "End the turn immediately."),
+    (WAIT_IN_SILENCE, "On the original message, re-read the raw task and process only a present predicate, then call nested `tools.CronDelete` for the recorded id once completion decisions permit; leave every other job armed."),
+    (WAIT_IN_SILENCE, "At `schedule_wakeup`, re-read the raw task: before the ISO deadline, reschedule the remaining interval without reporting EXPIRED; at or after it, predicate present is late success and absent is EXPIRED."),
+    (WAIT_IN_SILENCE, "A message, cron fire or successful `CronDelete` alone is never delivery evidence."),
     # The in-process exception: its background completion does not wake it.
     (WAIT_IN_SILENCE, "so an in-process teammate must not background a watch and end the turn"),
     (WAIT_IN_SILENCE, "the timeout is not optional"),
@@ -241,7 +248,8 @@ SECTION_PHRASE_PINS = [
     (WAIT_IN_SILENCE, "That terminating condition must BE the awaited event, never a correlate of it."),
     (WAIT_IN_SILENCE, "If the awaited event cannot be tested directly, poll until it can be"),
     # --- §5: what makes a watcher's exit re-invoke the lead ---
-    (WAIT_IN_SILENCE, "Launch it as one background task the harness tracks: one `Bash` call with `run_in_background: true`, or, where `Bash` is reached only through a REPL that refuses that flag, one direct `Monitor` tool call (load `Monitor` with `ToolSearch` first if it is deferred) whose `command` is the same watcher command, whose `description` names the team, task and predicate, and whose finite `timeout_ms` covers the watcher deadline."),
+    (WAIT_IN_SILENCE, "Launch it as one background task the harness tracks: one `Bash` call with `run_in_background: true`."),
+    (WAIT_IN_SILENCE, "If a non-teammate job has no harness-tracked launch surface, stop and ask the user rather than using awaited REPL or `Poll`."),
     (WAIT_IN_SILENCE, "Never background it with a shell `&` inside a foreground call instead"),
     # --- §5: a watcher that fires is spent; retiring one ---
     (WAIT_IN_SILENCE, "A watcher that FIRES is spent, and firing does not re-arm it."),

@@ -383,49 +383,50 @@ def test_emitted_flag_set_is_accepted_by_the_watcher_cli(tmp_path):
 
 
 def test_advisory_and_arming_texts_share_the_launch_phrase():
-    """The lifecycle advisory and both arming tier-3 texts carry the same
-    Monitor launch phrase and its deadline/race safeguards word for word."""
+    """All arming texts share direct Bash; only the lead-facing producers
+    carry the full no-handle contract."""
     _rule, message = _advisory()
-    assert LAUNCH_FORMS in message
-    for guard in MONITOR_LAUNCH_GUARDS:
-        assert guard in message
+    assert DIRECT_BASH_LAUNCH in message
+    assert LEAD_NO_HANDLE_CONTRACT in message
     for name in _ARMING_TIER3:
-        assert LAUNCH_FORMS in getattr(wait_filler_gate, name), name
-        for guard in MONITOR_LAUNCH_GUARDS:
-            assert guard in getattr(wait_filler_gate, name), (name, guard)
+        assert DIRECT_BASH_LAUNCH in getattr(wait_filler_gate, name), name
+    assert LEAD_NO_HANDLE_CONTRACT in wait_filler_gate._TIER3_REASON
+    assert "tools.CronCreate" not in wait_filler_gate._TIER3_TEAMMATE_SEPARATE_PROCESS_REASON
 
 
-def test_retired_nested_and_awaited_repl_launches_absent_from_watchers():
-    """Both retired transports are absent from watcher instructions and
-    renders; QA's independent dev-server sentence is outside this census."""
-    retired = "the same command awaited with a short timeout"
-    nested = "one `Monitor` call whose `command` is the same watcher command"
+def test_retired_monitor_and_awaited_repl_launches_absent_from_watchers():
+    """No R1/R3/R4 launch survives; QA's independent dev-server sentence is
+    outside this census. Negative stop-and-ask mentions are not launch forms."""
+    retired = (
+        "the same command awaited with a short timeout",
+        "one direct `Monitor` tool call",
+        "load `Monitor` with `ToolSearch` first",
+        "one `Monitor` call whose `command` is the same watcher command",
+    )
     _rule, advisory = _advisory()
-    assert retired not in advisory
-    assert nested not in advisory
-    for name in _ARMING_TIER3:
-        text = getattr(wait_filler_gate, name)
-        assert retired not in text, name
-        assert nested not in text, name
+    surfaces = [advisory]
+    surfaces.extend(getattr(wait_filler_gate, name) for name in _ARMING_TIER3)
     persona = (PLUGIN / "agents" / "pact-orchestrator.md").read_text(encoding="utf-8")
-    wait_section = persona.split("### Wait in Silence", 1)[1].split("\n## ", 1)[0]
-    assert retired not in wait_section
-    assert nested not in wait_section
-    skill_section = _self_started_section()
-    assert retired not in skill_section
-    assert _normalized(nested) not in skill_section
+    surfaces.append(persona.split("### Wait in Silence", 1)[1].split("\n## ", 1)[0])
+    surfaces.append(_self_started_section())
+    for text in surfaces:
+        normalized = _normalized(text)
+        for phrase in retired:
+            assert _normalized(phrase) not in normalized, phrase
 
 
 def test_lead_arm_texts_condition_wake_on_turn_end_and_forbid_poll():
-    """Both lead-facing producers condition the wake on turn end and reject
-    Poll during the background watch, while the shared arm action retains
-    its original no-further-call clause."""
+    """Lead texts distinguish direct-Bash process wakes from no-handle
+    original-message success and one-shot expiry, with zero Poll."""
     _rule, message = _advisory()
     lead_then = wait_filler_gate.OUTLET["lead"]["branches"][0][2]
     assert "re-invokes you only after you end this turn with no further tool calls" in message
     assert "re-invokes you only once that turn has ended" in lead_then
     for text in (message, lead_then):
         assert "do not call `Poll` while the background watcher is pending" in text
+    assert LEAD_NO_HANDLE_CONTRACT in lead_then
+    assert "Arm exactly one finite expiry" in lead_then
+    assert "End the turn immediately" in message
     assert "then end your turn with no further tool calls" in wait_filler_gate._ACTIONS["arm"]
 
 
@@ -454,40 +455,29 @@ def test_advisory_message_pinned_verbatim():
     quoted instead)."""
     expected = (
         "PACT task_lifecycle_gate: teachback accepted — you are about to "
-        "wait on a teammate deliverable. Arm the structural wait watcher "
-        "BEFORE you end this turn, as one background task the harness "
-        "tracks: one `Bash` call with `run_in_background: true`, or, "
-        "where `Bash` is reached only through a REPL that refuses that "
-        "flag, one direct `Monitor` tool call (load `Monitor` with "
-        "`ToolSearch` first if it is deferred) whose `command` is the same "
-        "watcher command, whose `description` names the team, task and "
-        "predicate, and whose finite `timeout_ms` covers the watcher "
-        "deadline. Never arm a teammate-deliverable watcher as an awaited "
-        "REPL shell command, and never route the `Monitor` call itself "
-        "through `REPL` as nested `tools.Monitor`. If direct `Monitor` is "
-        "unavailable, stop and ask the user rather than using the nested "
-        "form. On a `REPL`-plus-`Poll` surface, set `timeout_ms` greater "
-        "than the watcher deadline where the tool cap permits, and treat "
-        "Monitor's own terminal notice as the expiry wake if it wins the "
-        "race. Use this command:\n"
+        "wait on a teammate deliverable. Arm the structural wait BEFORE "
+        "you end this turn, normally " + DIRECT_BASH_LAUNCH + ". "
+        + LEAD_NO_HANDLE_CONTRACT
+        + " Use this command for direct `Bash`:\n"
         f"python3 {wait_target.WATCHER_PATH} --team team-x "
         "--task 12 --predicate handoff --deadline 1800\n"
-        "Its completion notification re-invokes you only after you end this "
-        "turn with no further tool calls; do not call `Poll` while the "
-        "background watcher is pending: exit 0 deliverable landed, 3 deadline "
-        "expired with it absent, 4 could not watch at all, 5 DUPLICATE. An already-delivered target exits 0 immediately, "
-        "even while another watcher holds it. A second arm "
-        "while a watcher for the target is live exits 5 with DUPLICATE, "
+        "For that direct-`Bash` watcher, its completion notification "
+        "re-invokes you only after you end this turn with no further tool "
+        "calls; do not call `Poll` while the background watcher is pending: "
+        "exit 0 deliverable landed, 3 deadline expired with it absent, 4 "
+        "could not watch at all, 5 DUPLICATE. An already-delivered target "
+        "exits 0 immediately, even while another watcher holds it. A second "
+        "arm while a watcher for the target is live exits 5 with DUPLICATE, "
         "its covered revision and, when readable, the holder's pid: if you "
         "armed that watcher, do not retry, its exit notifies you; if you "
         "did not, run the command that line ends with as one tracked "
         "background task and re-arm when it completes; when the line names "
-        "no command, follow its own instruction. An absent "
-        "HANDOFF exits 4 on the second read when a blocker is open or its "
-        "record is unreadable. When the user may be away, also "
-        "schedule a recurring `CronCreate` check keyed on the deliverable, "
-        "not on whether a message arrived, and delete it when the wait "
-        "resolves."
+        "no command, follow its own instruction. An absent HANDOFF exits 4 "
+        "on the second read when a blocker is open or its record is "
+        "unreadable. For a direct-`Bash` wait when the user may be away, "
+        "also schedule a recurring `CronCreate` check keyed on the "
+        "deliverable, not on whether a message arrived, and delete it when "
+        "the wait resolves."
     )
     _rule, message = _advisory()
     assert message == expected
@@ -665,18 +655,11 @@ ROLE_WAIT_CLAUSES = [
     "it runs that command with the awaited task's id in place of its "
     "placeholder, and with --predicate teachback_submit when the awaited "
     "deliverable is a teachback, as one background task the harness "
-    "tracks: one Bash call with run_in_background: true, or, where Bash is "
-    "reached only through a REPL that refuses that flag, one direct Monitor "
-    "tool call (load Monitor with ToolSearch first if it is deferred) whose "
-    "command is the same watcher command, whose description names the team, "
-    "task and predicate, and whose finite timeout_ms covers the watcher "
-    "deadline. Never arm a teammate-deliverable watcher as an awaited REPL "
-    "shell command, and never route the Monitor call itself through REPL as "
-    "nested tools.Monitor. If direct Monitor is unavailable, stop and ask "
-    "the user rather than using the nested form. On a REPL-plus-Poll "
-    "surface, set timeout_ms greater than the watcher deadline where the "
-    "tool cap permits, and treat Monitor's own terminal notice as the "
-    "expiry wake if it wins the race. Then it ends the turn.",
+    "tracks: one Bash call with run_in_background: true. Never arm a "
+    "teammate-deliverable watcher as an awaited REPL shell command or poll "
+    "for the deliverable. If that tracked launch is unavailable, use the "
+    "no-command intentional_wait and lead escalation below; no-handle "
+    "waiting is lead-only. Then it ends the turn.",
     "Without that command, it SETs intentional_wait with expected_resolver "
     "naming the lead and ends the turn.",
     "An in-process teammate does not arm a watcher: it SETs intentional_wait "
@@ -970,35 +953,46 @@ def _check_r_own(table):
         assert own == ["write_now"], role
 
 
-LAUNCH_FORMS = (
+DIRECT_BASH_LAUNCH = (
     "as one background task the harness tracks: one `Bash` call with "
-    "`run_in_background: true`, or, where `Bash` is reached only through a "
-    "REPL that refuses that flag, one direct `Monitor` tool call (load "
-    "`Monitor` with `ToolSearch` first if it is deferred) whose `command` "
-    "is the same watcher command, whose `description` names the team, task "
-    "and predicate, and whose finite `timeout_ms` covers the watcher deadline"
+    "`run_in_background: true`"
 )
-MONITOR_LAUNCH_GUARDS = (
-    "Never arm a teammate-deliverable watcher as an awaited REPL shell "
-    "command, and never route the `Monitor` call itself through `REPL` as "
-    "nested `tools.Monitor`.",
-    "If direct `Monitor` is unavailable, stop and ask the user rather than "
-    "using the nested form.",
-    "On a `REPL`-plus-`Poll` surface, set `timeout_ms` greater than the "
-    "watcher deadline where the tool cap permits, and treat Monitor's own "
-    "terminal notice as the expiry wake if it wins the race.",
+LEAD_NO_HANDLE_CONTRACT = (
+    "On a lead `REPL`-plus-`Poll`-only surface, do not launch `pact_wait`: "
+    "read the raw task first and process an already-present predicate "
+    "without creating a job; otherwise use the supplied command's finite "
+    "timeout as the logical deadline. Success is the teammate's original "
+    "`SendMessage` plus the named predicate present in the raw task JSON. "
+    "Before any counted `CronCreate` or `CronDelete`, accept or reject every "
+    "valid pending teachback. Arm exactly one finite expiry: use nested "
+    "`tools.CronList` to reuse the live job keyed `PACT-WAIT-EXPIRY "
+    "team=<team> task=<id> predicate=<predicate>`, or create it with nested "
+    "`tools.CronCreate` with `recurring: false` and `durable: false`, at the "
+    "first pinned five-field local-time minute no earlier than the logical "
+    "deadline, with a prompt carrying that key, ISO deadline, raw task "
+    "location and expiry procedure. Create and verify any earlier-deadline "
+    "replacement before deleting the old job. Require the returned job id "
+    "and actual `nextFireAt`; scheduling failure is a blocker, never a "
+    "reason for `Monitor`, `ToolSearch`, awaited REPL, `Promise.all`, "
+    "`RemoteTrigger` or `Poll`. End the turn immediately. On the original "
+    "message, re-read the raw task and process only a present predicate, "
+    "then call nested `tools.CronDelete` for the recorded id once completion "
+    "decisions permit; leave every other job armed. At `schedule_wakeup`, "
+    "re-read the raw task: before the ISO deadline, reschedule the remaining "
+    "interval without reporting EXPIRED; at or after it, predicate present "
+    "is late success and absent is EXPIRED. A message, cron fire or "
+    "successful `CronDelete` alone is never delivery evidence."
 )
 
 
 def _check_r_launch(table, actions=None):
-    """R-LAUNCH: every arming branch names both launch forms, so a frame
-    whose only shell is a REPL that refuses run_in_background can still
-    arm."""
+    """R-LAUNCH: every shared arming action retains direct Bash; the full
+    no-handle contract lives only in the lead THEN."""
     actions = actions or wait_filler_gate._ACTIONS
     for role in _ARMING_ROLES:
         for kind, action, _then in table[role]["branches"]:
             if action == "arm":
-                assert LAUNCH_FORMS in actions[action], (role, kind)
+                assert DIRECT_BASH_LAUNCH in actions[action], (role, kind)
 
 
 def _check_catch_all(table):
@@ -1022,6 +1016,8 @@ def test_outlet_table_satisfies_r_arm_r_then_r_role():
     _check_r_lead(table)
     _check_r_own(table)
     _check_r_launch(table)
+    assert LEAD_NO_HANDLE_CONTRACT in table["lead"]["branches"][0][2]
+    assert "tools.CronCreate" not in table["separate_process"]["branches"][0][2]
 
 
 def test_rendered_texts_are_the_table_render():
@@ -1085,7 +1081,7 @@ def test_outlet_checks_bite_on_bad_tables():
             _check_r_own(own_wait)
     # An arm action that names only the run_in_background form fails R-LAUNCH.
     one_form = dict(wait_filler_gate._ACTIONS)
-    one_form["arm"] = one_form["arm"].replace(LAUNCH_FORMS, "with ONE `Bash` call")
+    one_form["arm"] = one_form["arm"].replace(DIRECT_BASH_LAUNCH, "with ONE `Bash` call")
     with pytest.raises(AssertionError):
         _check_r_launch(wait_filler_gate.OUTLET, one_form)
     # A role with no catch-all branch fails the catch-all check.

@@ -431,18 +431,10 @@ only with the arm command a `wait_filler_gate` denial gives it: it runs that
 command with the awaited task's id in place of its placeholder, and with
 `--predicate teachback_submit` when the awaited deliverable is a teachback,
 as one background task the harness tracks: one `Bash` call with
-`run_in_background: true`, or, where `Bash` is reached only through a REPL
-that refuses that flag, one direct `Monitor` tool call (load `Monitor` with
-`ToolSearch` first if it is deferred) whose `command` is the same watcher
-command, whose `description` names the team, task and predicate, and whose
-finite `timeout_ms` covers the watcher deadline. Never arm a
-teammate-deliverable watcher as an awaited REPL shell command, and never
-route the `Monitor` call itself through `REPL` as nested `tools.Monitor`.
-If direct `Monitor` is unavailable, stop and ask the user rather than using
-the nested form. On a `REPL`-plus-`Poll` surface, set `timeout_ms` greater
-than the watcher deadline where the tool cap permits, and treat Monitor's
-own terminal notice as the expiry wake if it wins the race. Then it ends
-the turn.
+`run_in_background: true`. Never arm a teammate-deliverable watcher as an
+awaited REPL shell command or poll for the deliverable. If that tracked
+launch is unavailable, use the no-command `intentional_wait` and lead
+escalation below; no-handle waiting is lead-only. Then it ends the turn.
 Without that command, it SETs `intentional_wait` with
 `expected_resolver` naming the lead and ends the turn. An
 in-process teammate does not arm a watcher: it SETs `intentional_wait`

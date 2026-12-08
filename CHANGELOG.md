@@ -18,23 +18,23 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
-## v4.9.4: use direct Monitor for REPL-only watcher launches
+## v4.9.4: remove lead watcher on REPL-only surfaces
 
 ### Summary
 
-Updates the four teammate-deliverable watcher instruction surfaces to use one direct top-level `Monitor` tool call when a REPL cannot pass `run_in_background` to `Bash`. Direct background `Bash`, explicit foreground-script `Poll`, watcher predicates and deadlines, exit 0/3/4/5 behavior, holder waits, and QA's dev-server launch remain unchanged.
+Keeps direct background `Bash` as the normal teammate-deliverable watcher, but removes the lead-owned watcher on a REPL-plus-`Poll`-only surface. There, the teammate's original `SendMessage` plus the raw task predicate reports success and one session-only, one-shot cron supplies the finite expiry wake. Separate-process teammates retain direct `Bash` and the existing no-command intentional-wait/lead-escalation fallback; explicit foreground-script `Poll`, direct-`Bash` watcher predicates, deadlines, exits 0/3/4/5, holder waits, and QA's dev-server launch remain unchanged.
 
 ### What landed
 
-- The orchestrator, lifecycle advisory, shared wait-filler arm action, and agent-teams skill now require loading deferred `Monitor` with `ToolSearch` and invoking it directly with the existing watcher command, a description naming the team, task and predicate, and a finite timeout covering the watcher deadline.
-- They prohibit both an awaited REPL shell watcher and routing `Monitor` itself through `REPL` as nested `tools.Monitor`. If direct `Monitor` is unavailable, the instruction is to stop and ask the user rather than use the nested form. The Monitor terminal-notice/deadline race remains explicit.
-- Reapplies the lead turn-end qualification and prohibition on `Poll` while a background teammate-deliverable watcher is pending, alongside the current duplicate-watcher, holder-wait, blocked-HANDOFF, and cron guidance.
-- Updates focused direct-versus-nested pins and retains separate-process Monitor exact-watcher and compound-command turn-end controls. QA's dev-server wording is byte-identical with an independent test literal.
-- The nested-Monitor M-success live preflight delivered the watcher result but produced one direct model-authored `Poll`, so it failed; M-expiry and all six acceptance arms remained unexecuted. Revision 4 has static focused and current-main regression evidence only. Direct-tool availability and the prescribed success/expiry preflights plus two-team, six-arm live acceptance remain required.
+- The orchestrator, lifecycle advisory, and lead wait-filler outlet now require an initial raw-task predicate check, a finite logical deadline, `CronList` dedup by stable team/task/predicate key, and one nested `CronCreate` with `recurring: false` and `durable: false`. They require the returned job id and actual `nextFireAt`, immediate turn end, and no `Poll` in the scheduling, waiting, cancellation, or expiry windows.
+- Valid pending teachbacks must be accepted or rejected before counted cron scheduling or cleanup. On the original message, the lead rechecks the raw predicate before processing success and deleting only the matching expiry job. An early cron fire reschedules the remaining interval; at or after the deadline, a present predicate is late success and an absent predicate is EXPIRED. A message, cron fire, or successful `CronDelete` alone is never delivery evidence.
+- A non-teammate job without a harness-tracked launch surface stops and asks rather than using awaited REPL or `Poll`. The no-handle protocol is lead-only: separate-process teammates do not inherit cron-only success waiting, and no R4 `Monitor`/`ToolSearch` launch form remains.
+- Reapplies the lead turn-end qualification and prohibition on `Poll` while a direct-`Bash` teammate-deliverable watcher is pending, alongside the current duplicate-watcher, holder-wait, blocked-HANDOFF, and direct-`Bash` recurring-backup guidance. QA's dev-server wording is byte-identical with an independent test literal.
+- The nested-Monitor M-success live preflight delivered the watcher result but produced one direct model-authored `Poll`, so it failed. Direct `Monitor` and `ToolSearch` were then unavailable on the genuine CC 2.1.337 target, so R4 ran neither preflight nor any acceptance arm. R5 has static design and test evidence only; nested-cron capability, success, expiry, and two-team six-arm live acceptance remain required.
 
 ### Why
 
-The awaited short-timeout REPL fallback produced synthetic `Poll` attachments. Replacing it with nested Monitor removed that attachment shape but retained the outer REPL, after which the live preflight produced a separate direct `Poll`. Direct Monitor removes the common REPL wrapper without changing the watcher process, its predicates, or any runtime gate; it is not a claimed live cure.
+Awaited REPL and nested-Monitor watcher launches retained a lead-owned background handle and were falsified by `Poll` in the live wait path; direct Monitor was unavailable on the required target. R5 removes that handle instead of changing its transport: the original teammate message supplies prompt success, while a bounded one-shot cron covers silence. Raw task predicates remain the delivery authority, and no runtime gate or watcher implementation changes.
 
 ## v4.9.3: contain acceptance stalls and deduplicate watchers
 
