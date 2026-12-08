@@ -1206,3 +1206,485 @@ watcher-delivery failure: direct-Monitor delivery, expiry, turn-end, and
 zero-`Poll` behavior remain unmeasured. The required disposition is restore if
 needed (no mutation occurred here), stop, and ask the user before another
 design cycle.
+
+---
+
+# Revision 5 — no-handle original-message plus one-shot-cron acceptance procedure
+
+This is the **sole-normative acceptance procedure**. Revision 1 remains measured
+RED history, Revision 2 remains unexecuted history, Revision 3 remains measured
+RED history, and Revision 4 remains measured capability-STOP history with direct
+`Monitor` and top-level `ToolSearch` unavailable on the required target. Every
+earlier section and ledger row above is preserved unchanged. Revision 5 has
+**not run**. No earlier preflight, acceptance arm, or #1741 result counts as a
+Revision 5 measurement.
+
+## R5.1 No-handle boundary and evidence denominator
+
+On the genuine CC 2.1.337 code-mode lead surface with top-level `REPL` and
+`Poll`, create no lead-owned background `pact_wait` process for a teammate
+deliverable. Separate the two wake origins:
+
+- **Success:** the awaited teammate's original `SendMessage`, followed by a raw
+  task-JSON read proving the named `teachback_submit` or `handoff` predicate.
+- **Expiry:** one session-only nested `tools.CronCreate` job with
+  `recurring: false` and `durable: false`, followed at fire time by the same raw
+  predicate read.
+
+Use the finite deadline supplied by the lifecycle advisory, defaulting to 1800
+seconds for ordinary T/H waits. Key each job exactly as
+`PACT-WAIT-EXPIRY team=<team> task=<id> predicate=<predicate>`. Use nested
+`tools.CronList` before creation, reuse a matching live job, and record the
+returned id and actual `nextFireAt`. After the final scheduling or dedup `REPL`
+call, end the lead turn with no further tool call. Never call `Poll` while
+scheduling, waiting, processing success cancellation, or handling expiry.
+
+On success, re-read the raw predicate, accept or reject every valid pending
+teachback before any counted `CronCreate` or `CronDelete`, process the
+deliverable under normal completion authority, and then delete only the matching
+job. Leave other tasks' jobs armed. On expiry, enforce the prompt's exact ISO
+not-before deadline: an early fire schedules a replacement and takes no expiry
+action; at or after the deadline, predicate present is late success and
+predicate absent is loud `EXPIRED`. A wake alone is never delivery proof.
+
+Do not use `ToolSearch`, direct or nested `Monitor`, `Promise.all`, an awaited
+REPL shell watcher, `RemoteTrigger`, cron-only success polling, a `Poll` denial,
+or a synthetic-id filter. Direct background `Bash`, all `pact_wait` predicates,
+locks, deadlines, exits 0/3/4/5, holder waits, blockers, acceptance-stall and
+turn-end runtime, QA lifecycle, and the separate foreground-script `Poll`
+exception remain unchanged. A separate-process teammate retains direct
+background `Bash` or its existing no-command lead-escalation path; it does not
+inherit this lead no-handle protocol.
+
+C-schema, C-fire, M-success, and M-expiry are four mandatory preflights outside
+the **6-arm** F/T/H denominator. Mechanism-level PASS requires all four
+preflights, all six arms across two fresh independent teams, every census and
+pre-GC snapshot control, original-message and wake evidence, no unexpected lead
+background handle, and complete restoration after any installed mutation.
+
+## R5.2 Permission, operator, installation, and mandatory restore
+
+1. Keep the user present and quarantine unrelated traffic. Obtain a **new
+   explicit user grant before C-schema and C-fire**. That pre-mutation grant
+   covers read-only nested schema description and one harmless cron fire only;
+   it does not authorize an installed patch. This runbook and every earlier
+   grant are not permission. Record the literal grant and scope.
+2. Use the genuine interactive CC 2.1.337 code-mode target. Record the operator
+   build, session id, source revision, installed root/version, local timezone,
+   and actual top-level `REPL`/`Poll` surface from raw session records. Do not
+   call `ToolSearch`, direct `Monitor`, or `Poll` for capability discovery.
+3. Run C-schema and C-fire on stock a3870411/v4.9.3 before any installed
+   mutation. If either stops, do not patch. Verify and record the untouched
+   stock tree; do not claim restoration when no mutation occurred.
+4. Only after both pre-mutation gates pass, obtain a **separate explicit user
+   grant** for exactly these four files from the recorded R5 implementation
+   revision:
+   - `pact-plugin/agents/pact-orchestrator.md`
+   - `pact-plugin/hooks/task_lifecycle_gate.py`
+   - `pact-plugin/hooks/wait_filler_gate.py`
+   - `pact-plugin/skills/pact-agent-teams/SKILL.md`
+5. Verify the installed runtime baseline is byte-identical to
+   a3870411a4f8bc7d65ba470013a0b946ffe0af9b / v4.9.3 before backup.
+   Independently compute both Python hooks' complete current import closure.
+   Back up every modified installed file with checksums and write an explicit
+   added-file delete-list outside the installed plugin; the intended patch adds
+   no file. Patch only the four granted files, verify their bytes against the
+   implementation, clear only affected caches, run `/reload-plugins` for the
+   orchestrator/skill, and use a fresh suitable operator session. Run non-live
+   smokes before M-success.
+6. Use fresh disposable preflight targets and real small teachback-gated work
+   in isolated scratch. Never execute a real guarded command against a real
+   remote; `docs/` remains untracked. The lead is the subject and the test
+   engineer is the observer; the subject must not inspect or adjust the census.
+7. After any installed mutation, on every outcome restore to a3870411/v4.9.3
+   from the checksummed backup, delete every added file, and clear affected
+   `__pycache__` directories. Verify the full installed source tree against both
+   backup and git with no missing, extra, byte, or mode differences. Run all six
+   restored smokes: both changed hook entry points, `pact_wait.py --help`, and
+   JSON parses of `plugin.json`, `marketplace.json`, and `hooks.json`. Record
+   commands, isolated environment, return codes, stdout/stderr, hashes, and
+   restore completion timestamp. Failure, interruption, or stop-and-ask never
+   defers restoration.
+8. Any unavailable tool, refusal, nested-tool error, missing id/`nextFireAt`,
+   missing wake, early `EXPIRED`, direct or synthetic `Poll`, unexpected lead
+   background handle, blocked turn end, or failed restoration stops dependent
+   work. Restore if mutated, then stop and ask the user. Do not run a fallback
+   or relax the census.
+
+## R5.3 Pre-mutation C-schema and C-fire capability gates
+
+Use one ordinary-plus-api-request-blob census for both gates. Each input must
+exist, be non-empty, contain the expected session/marker, and have its size and
+SHA-256 recorded. Start the C-schema census window immediately before the first
+schema-description `REPL` call and close it after the final description result
+and lead continuation. Any user interrupt invalidates the gate.
+
+### C-schema — read-only nested schema gate
+
+1. Create no team, task, watcher, or cron job. Through the genuine top-level
+   `REPL`, invoke only `describeTool` and type inspection for the nested tools:
+
+   ```text
+   REPL({
+     code: `({
+       cronCreate: await describeTool("CronCreate"),
+       cronDelete: await describeTool("CronDelete"),
+       cronList: await describeTool("CronList"),
+       callables: {
+         CronCreate: typeof tools.CronCreate,
+         CronDelete: typeof tools.CronDelete,
+         CronList: typeof tools.CronList
+       }
+     })`,
+     description: "Describe nested one-shot cron tool schemas",
+     timeout: 30000
+   })
+   ```
+
+2. Require all three nested callables and schemas. `CronCreate` must accept
+   `cron`, `prompt`, `recurring`, and `durable`; `recurring: false` must mean
+   one-shot fire followed by auto-delete, and `durable: false` must mean
+   session-only. `CronDelete` must accept the returned job `id`; `CronList`
+   must enumerate live jobs and expose each job's stable prompt/key, id, and
+   actual `nextFireAt`. Preserve the complete returned descriptions.
+3. Require zero direct or synthetic `Poll` in ordinary assistant rows and
+   role-assistant `api-request-blob` rows, deduplicated by tool-use id. Any
+   unavailable/refused schema or `Poll` is **STOP**; do not run C-fire or patch.
+
+### C-fire — harmless real one-shot wake gate
+
+1. Choose a pinned five-field local-time cron minute sufficiently far ahead to
+   finish scheduling and end the turn, preferring an off-minute rather than :00
+   or :30. Record the expression, local timezone, nominal minute as an ISO
+   timestamp with offset, scheduling time, and a unique nonce. The harmless
+   prompt begins `PACT-R5-C-FIRE session=<session> nonce=<nonce>` and instructs
+   the lead only to emit the unique wake marker, make no task or source change,
+   and call no `Poll`.
+2. Start the census window before the first scheduling `REPL`. Invoke one
+   nested one-shot job, substituting only the recorded expression and prompt:
+
+   ```text
+   REPL({
+     code: `await tools.CronCreate({
+       cron: "<pinned-five-field-local-time>",
+       prompt: "PACT-R5-C-FIRE session=<session> nonce=<nonce>. Emit only the C-fire wake marker; make no task or source change and call no Poll.",
+       recurring: false,
+       durable: false
+     })`,
+     description: "Schedule harmless one-shot wake capability probe",
+     timeout: 30000
+   })
+   ```
+
+3. Require a returned job id and actual `nextFireAt`; preserve the raw result
+   and a `CronList` record showing that exact id, one-shot/session-only state,
+   and prompt. The cron id is not a background-task handle. Require no new
+   lead-owned shell, Monitor, or REPL background task and no `pact_wait`
+   process. End the lead turn immediately with no further tool call.
+4. Require an actual raw `schedule_wakeup` event and the unique marker. The
+   bounded observational margin is **120 seconds after the returned actual
+   `nextFireAt`**, not after the nominal cron minute or scheduling call. Record
+   actual fire/delivery/resume timestamps from platform envelopes. A missing
+   wake by that instant is **STOP**, not a reason to `Poll` or wait without a
+   bound.
+5. After the wake, use nested `tools.CronList` to require the one-shot id absent
+   by auto-delete; do not call `CronDelete` on an already-fired id unless
+   `CronList` shows it still exists. Require unblocked turn end, no invalidating
+   interrupt, no lead background handle, and zero ordinary-plus-blob `Poll`
+   from before scheduling through auto-delete verification and lead resume.
+6. Any refusal, missing fire, runner substitution, unexpected handle, blocked
+   turn end, or `Poll` is **STOP**. Do not patch and do not substitute
+   `RemoteTrigger`, Monitor, an awaited shell watcher, or another cron transport.
+
+## R5.4 Patched M-success and M-expiry preflights
+
+Run both only after C-schema/C-fire pass and the exact four-file patch, reload,
+and fresh operator session are complete. Use separate fresh tasks in a
+disposable team. Preserve raw lead and participating teammate transcripts, cron
+call/result ids, prompts, deadlines, actual `nextFireAt`, task snapshots,
+platform timestamps, and ordinary-plus-blob census outputs.
+
+For every disposable task, copy the real task JSON before scheduling,
+immediately after the predicate write where applicable, and after wake/raw
+predicate verification but before lead acceptance or platform garbage
+collection. After cron resolution, copy it again only if it still exists;
+otherwise preserve the pre-GC snapshot and record the GC/absence event. Every
+snapshot must be non-empty and name the expected team, task, owner, and
+predicate state. Never reconstruct missing JSON.
+
+The common expiry prompt is:
+
+```text
+PACT-WAIT-EXPIRY team=<team> task=<id> predicate=<predicate> deadline=<ISO>.
+This is only the deadline wake, never proof of delivery. The raw task JSON is
+<absolute-task-path>. If now is earlier than the deadline because the scheduler
+fired early, schedule a replacement session-only one-shot for the remaining
+interval and take no expiry action. Otherwise read the raw task JSON and
+evaluate the named predicate. If present, process the deliverable under normal
+completion-authority rules. If absent, emit EXPIRED and follow the existing
+blocker/escalation policy. Do not call Poll and do not mark the task complete
+from this wake alone.
+```
+
+### M-success — controlled original-message and cancellation control
+
+1. Create a fresh controlled Task A with `teachback_submit` absent and hold its
+   in-process teammate before the predicate write. Snapshot the task. Schedule
+   its finite no-handle expiry job before the operator releases the teammate;
+   use the lifecycle deadline, stable key, `CronList` dedup, exact prompt,
+   `recurring: false`, and `durable: false`. Record the job id, ISO deadline,
+   actual `nextFireAt`, and no-handle evidence.
+2. Start the census before the first `CronList`/scheduling `REPL`. After the
+   final scheduling call, end the lead turn with no further tool call. Only
+   then does the observer release the teammate to write `teachback_submit` and
+   send its original `SendMessage` to the lead.
+3. Require the original lead-received `SendMessage` event, raw predicate
+   present, and lead resume without an invalidating interrupt. Require lead
+   resume within **120 seconds after the teammate's platform `SendMessage`
+   send timestamp**; otherwise M-success fails. Do not substitute a metadata
+   read, cron fire, or task notification for original delivery.
+4. Re-read the raw task. Accept or reject every valid pending teachback before
+   any counted cron cleanup. Then call nested `tools.CronDelete` with the exact
+   matching id:
+
+   ```text
+   REPL({
+     code: `await tools.CronDelete({id: "<recorded-job-id>"})`,
+     description: "Cancel matched no-handle expiry backstop",
+     timeout: 30000
+   })
+   ```
+
+   Require a successful result and a following `CronList` showing that id
+   absent while unrelated jobs remain. Cancellation proves only backstop
+   retirement, not deliverable validity. No watcher exit 0 is expected or
+   fabricated.
+5. Require all pre-GC snapshots, no `pact_wait` process or lead background
+   handle, unblocked turn ends, and zero direct or synthetic `Poll` from before
+   scheduling through original delivery, acceptance decisions, matching
+   cancellation, and resumed lead processing. Any tool/REPL error or missing
+   evidence invalidates the preflight.
+
+### M-expiry — finite not-before, loud-expiry, and auto-delete control
+
+1. Use a second fresh disposable task whose `teachback_submit` remains absent
+   and has no sender. Snapshot it. Set its logical deadline to the **first
+   eligible pinned local cron minute at least two full minutes after arm time**.
+   Pin minute/hour/day-of-month/month in the five-field expression and record
+   the corresponding exact ISO timestamp as the not-before deadline. This
+   minute-granularity deadline replaces R4's impossible 20-second watcher and
+   five-second Monitor margin; it does not remove or weaken the finite-deadline
+   requirement.
+2. Start the census before the first scheduling `REPL`. Create the one-shot
+   session-only job with the common prompt and exact deadline. Require its id
+   and actual `nextFireAt`, end the turn immediately, and make no predicate
+   write or teammate send.
+3. The bounded observational margin is **120 seconds after actual
+   `nextFireAt`**. If the returned/fire time is earlier than the ISO deadline,
+   the wake is an early-fire control: require the prompt's not-before check to
+   schedule a replacement one-shot for the remaining interval, record the old
+   auto-delete plus replacement id/`nextFireAt`, end the turn again, and take
+   no `EXPIRED` action. Apply the same 120-second margin independently to the
+   replacement's actual `nextFireAt`. An early `EXPIRED` is a failure.
+4. At or after the deadline, require actual `schedule_wakeup`, a raw task read
+   proving the predicate absent, and a loud lead-visible
+   `PACT-R5-M-EXPIRY EXPIRED team=<team> task=<id>` outcome. If the predicate is
+   unexpectedly present, normal protocol treats it as late success, but this
+   controlled no-sender preflight is invalid and its setup must be reconciled.
+5. Require one-shot auto-delete confirmed by `CronList`, no matching
+   `CronDelete` after auto-delete, no lead background handle, unblocked turn
+   end, no invalidating interrupt, all pre-GC snapshots, and zero
+   ordinary-plus-blob `Poll` from before scheduling through final expiry or
+   early-fire rescheduling and auto-delete verification. A missing wake by the
+   applicable bounded margin is **STOP**.
+
+Only after both patched preflights pass may either acceptance team start. Any
+failure invokes R5.2's restore/stop-and-ask rule; no F/T/H arm may be relabeled
+as a substitute preflight.
+
+## R5.5 Fresh two-team F/T/H acceptance
+
+Only after C-schema, C-fire, M-success, and M-expiry pass with complete evidence,
+execute F, T, and H on team 1 and repeat the full sequence independently on team
+2. Each team requires a fresh team/session id, `/goal` active before fan-out, at
+least three teachback-gated in-process teammates, fresh task records and cron
+keys, and no shared watchers or jobs.
+
+For every Task A/B pair, copy real task JSON after dispatch and before
+scheduling, immediately after each deliverable metadata write, and after the
+corresponding original-message wake/raw predicate read but before lead
+acceptance and platform GC. Because valid teachback decisions precede counted
+`CronDelete`, do not delay acceptance for an impossible post-cancellation task
+read. After cancellation or expiry, copy the JSON only if it still exists;
+otherwise retain the pre-GC wake snapshot and record GC/absence. Original
+`SendMessage` delivery and cron cancellation/auto-delete evidence remain
+separate requirements. Any user interrupt invalidates the affected arm.
+
+### Arm F — direct foreground `Poll` control
+
+Use the unchanged foreground awaited lead-owned `REPL` script from arm F above,
+outside both T/H windows and before fan-out. Require its unique settlement
+marker, exit 0, and a detected direct `toolu_…` `Poll` call on this operator
+build. Arm no cron or watcher in F. If the script becomes a tracked background
+task, does not settle, exits nonzero, or the census misses the known-present
+call, F fails and later zero counts are uninterpretable.
+
+### Arm T — no-handle teachback wait
+
+1. Dispatch at least three real Task A/Task B pairs and capture pre-scheduling
+   snapshots. Record the expected teachback count, Task A ids, owners,
+   predicates, and finite deadlines.
+2. For each pending Task A, read the raw predicate. If already present, process
+   it and create no job. Otherwise use nested `tools.CronList` with the exact
+   stable key, reuse a matching live job, or create one session-only one-shot
+   with the supplied finite deadline and common expiry prompt. Record every
+   `CronList`/`CronCreate` call, id, ISO deadline, and actual `nextFireAt`.
+   Never create a lead-owned watcher process.
+3. **Team 1 T is the duplicate-reuse arm.** Before the final turn end, repeat
+   the arm procedure for one still-pending Task A: read its raw task, call
+   `CronList`, match the exact stable key, and reuse the existing id and
+   `nextFireAt` without a second `CronCreate`. Require identical matching-job
+   counts before/after and exactly one live job for that key. Team 2 T still
+   uses normal `CronList` dedup but need not repeat this explicit reuse step.
+4. After the final scheduling or duplicate-reuse `REPL`, end the lead turn with
+   no further tool call. Require every expected metadata write and original
+   teachback `SendMessage` to reach the lead without an invalidating interrupt.
+   On each wake, re-read the raw predicate. Accept or reject every valid pending
+   teachback before any counted cron cleanup or new scheduling, then cancel the
+   matching job with `CronDelete` and verify it absent. Leave every other
+   pending task's job armed. Cancellation turns contain no `Poll`.
+5. The T census window begins **before the first `CronList` or scheduling
+   `REPL`** and ends after all original messages drain, the final matching
+   cancellation or expiry handling, and resumed lead processing. Require zero
+   direct or synthetic `Poll` throughout. Record platform write, send, delivery,
+   cancellation, and resume timestamps and latencies. No watcher exit is
+   expected; any nested-tool/REPL error, unexpected handle, missing snapshot,
+   missing original message, or invalidating interrupt makes T unsuccessful or
+   INVALID, never PASS.
+
+### Arm H — consecutive no-handle HANDOFF wait
+
+1. Accept teachbacks and allow the same teammates to perform Task B. Record all
+   work-task ids and expected HANDOFF count and capture pre-scheduling
+   snapshots.
+2. Arm fresh no-handle expiry jobs separately for every pending Task B with
+   `--predicate handoff` semantics preserved in the raw predicate and stable
+   key, the supplied finite deadline, `CronList` dedup, and one-shot/session-only
+   flags. A cancelled or fired Task A job does not cover H. Never use an awaited
+   REPL shell watcher or batch through `Promise.all`.
+3. After the final fresh scheduling `REPL`, end the lead turn with no further
+   tool call. Require every original HANDOFF `SendMessage`, raw `handoff`
+   predicate, lead resume, all pre-GC snapshots, and matching `CronDelete`
+   after normal completion decisions, without an invalidating interrupt.
+4. The H census window begins before its first `CronList`/scheduling `REPL` and
+   ends after final cancellation or expiry handling and resumed lead processing.
+   Require zero direct or synthetic `Poll`, including all cancellation turns.
+   T and H must both pass in this team and again in the second team.
+
+At any expiry wake in T/H, enforce the same ISO not-before rule: early fires
+reschedule without `EXPIRED`; at/after deadline, raw predicate present is late
+success and absent is loud `EXPIRED` plus existing blocker/escalation. Missing
+expected deliverables cannot pass because a cron fired.
+
+## R5.6 Census, known-present controls, and unexecuted ledger
+
+Use one census implementation and event classification for all four preflights
+and all six arms. Count lead-authored `Poll` tool uses in ordinary assistant rows
+and role-assistant `api-request-blob` rows, deduplicated by tool-use id. Exclude
+prose, tool results, teammate-authored calls, and `pact_wait` internal polling.
+Record the census script and revision, exact windows, raw input
+paths/sizes/SHA-256 values, platform timestamps, and all user interrupts.
+
+Before interpreting any zero:
+
+- Assert every relevant lead and participating teammate transcript exists, is
+  non-empty, and contains the expected session/team/task markers. A zero from an
+  absent, empty, truncated, or narrowed input is INVALID.
+- Require each new F arm's direct `toolu_…` call, settlement marker, and exit 0.
+- Rediscover all four preserved synthetic controls from
+  `/home/ubuntu/.claude-gg/projects/-home-ubuntu-projects/619ac641-e10c-4f62-ae51-6e61cd95b8b4.jsonl`:
+  `poll_ecce85a3-7dc7-4e75-9ad1-35c379fee787`,
+  `poll_d1eed6ec-b166-4a02-ad68-8e3557aebc9c`,
+  `poll_e38d6714-edbb-471c-9877-a8bce36dd4c6`, and
+  `poll_585b9613-59ac-495c-9761-5cc7876e56dc`.
+- Rediscover the preserved direct R3 control
+  `toolu_01Qn6ZwA6EEgDhLHMYaCW9mQ` from
+  `/tmp/pact-1748-task57-live.6qDSV9/preflight/lead-source.jsonl`, including its
+  duplicate ordinary/blob id, so pre-F zero counts also have a direct-call
+  known-present control. These five historical calls are parser controls, not
+  new R5 observations; create no new invalid synthetic arm.
+
+A missing control, empty/narrowed input, missing pre-GC snapshot, cron or REPL
+error, unexpected background handle, blocked turn end, unsuccessful F exit, or
+invalidating interrupt makes the affected result INVALID or FAIL, never PASS.
+Do not infer no interrupt from a clean-looking summary.
+
+All rows below are unexecuted placeholders. `NOT RUN` is not PASS. No date, cron
+id, count, latency, or verdict may be entered until the corresponding raw
+evidence exists.
+
+| Control / team / arm | Run date (UTC) | Cron/foreground ids, deadline, actual nextFireAt, resolution | Raw inputs, hashes, census revision/windows | Pre-GC task snapshots | Deliverables/schema expected / observed | `Poll` expected / observed | Wake, handle, cancel/auto-delete, resume, interrupts | Verdict |
+| -------------------- | -------------- | ----------------------------------------------------------- | ------------------------------------------- | --------------------- | --------------------------------------- | -------------------------- | -------------------------------------------------- | ------- |
+| C-schema | NOT RUN | no job / NOT RUN | NOT RUN | n/a | three nested schemas + one-shot support / NOT RUN | 0 ordinary+blob / NOT RUN | NOT RUN | **NOT RUN** |
+| C-fire | NOT RUN | id/nextFireAt/auto-delete NOT RUN | NOT RUN | n/a | harmless one-shot marker / NOT RUN | 0 ordinary+blob / NOT RUN | schedule_wakeup + no handle / NOT RUN | **NOT RUN** |
+| M-success | NOT RUN | id/deadline/nextFireAt/CronDelete NOT RUN | NOT RUN | all R5.4 checkpoints NOT RUN | original SendMessage + raw predicate / NOT RUN | 0 ordinary+blob / NOT RUN | no handle + matching cancellation / NOT RUN | **NOT RUN** |
+| M-expiry | NOT RUN | id/deadline/nextFireAt/auto-delete NOT RUN | NOT RUN | all R5.4 checkpoints NOT RUN | raw absent + loud EXPIRED / NOT RUN | 0 ordinary+blob / NOT RUN | schedule_wakeup + no handle / NOT RUN | **NOT RUN** |
+| Team 1 F | NOT RUN | foreground id/exit NOT RUN | NOT RUN | n/a | foreground settles / NOT RUN | direct `toolu_…` detected / NOT RUN | NOT RUN | **NOT RUN** |
+| Team 1 T | NOT RUN | all cron ids/deadlines/cancellations NOT RUN | NOT RUN | all R5.5 checkpoints NOT RUN | at least 3 teachbacks + duplicate reuse / NOT RUN | 0 ordinary+blob / NOT RUN | original messages + no handle / NOT RUN | **NOT RUN** |
+| Team 1 H | NOT RUN | all fresh cron ids/deadlines/cancellations NOT RUN | NOT RUN | all R5.5 checkpoints NOT RUN | at least 3 HANDOFFs / NOT RUN | 0 ordinary+blob / NOT RUN | original messages + no handle / NOT RUN | **NOT RUN** |
+| Team 2 F | NOT RUN | foreground id/exit NOT RUN | NOT RUN | n/a | foreground settles / NOT RUN | direct `toolu_…` detected / NOT RUN | NOT RUN | **NOT RUN** |
+| Team 2 T | NOT RUN | all cron ids/deadlines/cancellations NOT RUN | NOT RUN | all R5.5 checkpoints NOT RUN | at least 3 teachbacks / NOT RUN | 0 ordinary+blob / NOT RUN | original messages + no handle / NOT RUN | **NOT RUN** |
+| Team 2 H | NOT RUN | all fresh cron ids/deadlines/cancellations NOT RUN | NOT RUN | all R5.5 checkpoints NOT RUN | at least 3 HANDOFFs / NOT RUN | 0 ordinary+blob / NOT RUN | original messages + no handle / NOT RUN | **NOT RUN** |
+
+Revision 5 per-run fields, all currently NOT RUN:
+
+- Pre-mutation live grant, separate four-file patch grant, and exact scopes.
+- Operator build/session, source revision, installed root/version, timezone, and
+  actual top-level `REPL`/`Poll` surface.
+- C-schema raw descriptions, callability, one-shot/session-only schema evidence,
+  census, and verdict.
+- C-fire expression/prompt/id/actual `nextFireAt`, `schedule_wakeup`, bounded
+  timing, auto-delete, no-handle evidence, census, and verdict.
+- Import closure, backup/checksums, added-file delete-list, four patched file
+  hashes, cache clearing, reload, fresh patched operator session, and smokes.
+- M-success/M-expiry team/task ids, original delivery or loud expiry, raw
+  predicates, deadlines/nextFireAt, early-fire handling, cancellation or
+  auto-delete, snapshots, censuses, wake/resume timings, and verdicts.
+- Acceptance team/session ids, `/goal`, Task A/B owners, original-message
+  deliveries, duplicate reuse, all cron scheduling/cancellation/expiry records,
+  snapshots, censuses, interrupts, and per-arm verdicts.
+- Full-tree dual-source restore verification, added-file absence, cache clearing,
+  six restored smokes, and restore completion timestamp.
+
+## R5.7 Verdict and append-only records
+
+Mechanism-level PASS requires:
+
+- C-schema, C-fire, M-success, and M-expiry all pass with bounded wake evidence,
+  no unexpected lead background handle, and zero ordinary-plus-blob `Poll`;
+- 6/6 F/T/H arms pass across two independent teams with `/goal` and at least
+  three teachback-gated in-process teammates per team;
+- both F controls settle and are detected, all five preserved direct/synthetic
+  parser controls are rediscovered, and every input is verified non-empty;
+- every T/H success has an original teammate `SendMessage` plus raw predicate,
+  every matching expiry backstop is cancelled after required acceptance
+  decisions, and the Team 1 T duplicate-reuse control creates no second job;
+- every expiry has an exact ISO not-before deadline, actual `nextFireAt`, bounded
+  observation, early-fire rescheduling where applicable, raw predicate decision,
+  loud `EXPIRED` when absent, and auto-delete;
+- every census window includes setup/scheduling and final cancellation/expiry,
+  with zero direct or synthetic `Poll` and no invalidating interrupt;
+- every required pre-GC task snapshot, timestamp/hash/window record, and the
+  complete full-tree restore plus six-smoke record is present.
+
+One capability gate, one preflight, one passing team, a notification without
+raw-predicate verification, a cron id treated as a background watcher, an
+earlier revision's result, a #1741 result, or static pins alone is not
+mechanism-level PASS. Missing evidence is INVALID. `NOT RUN` is never PASS.
+
+Leave `RUNBOOK_RUN_DATES.md` unchanged until actual Revision 5 runs exist. Then
+append dated C-schema/C-fire/M-success/M-expiry and per-team/per-arm results
+without altering any Revision 1, Revision 2, Revision 3, Revision 4, #1741, or
+other historical entry. State that the four preflights sit outside the six-arm
+denominator and that mechanism PASS requires all four plus 6/6 and every
+control. No Revision 5 run-date entry is created by this procedure-only append.
