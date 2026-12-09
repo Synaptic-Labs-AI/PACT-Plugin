@@ -1586,7 +1586,7 @@ reschedule without `EXPIRED`; at/after deadline, raw predicate present is late
 success and absent is loud `EXPIRED` plus existing blocker/escalation. Missing
 expected deliverables cannot pass because a cron fired.
 
-## R5.6 Census, known-present controls, and unexecuted ledger
+## R5.6 Census, known-present controls, and execution ledger
 
 Use one census implementation and event classification for all four preflights
 and all six arms. Count lead-authored `Poll` tool uses in ordinary assistant rows
@@ -1619,14 +1619,14 @@ error, unexpected background handle, blocked turn end, unsuccessful F exit, or
 invalidating interrupt makes the affected result INVALID or FAIL, never PASS.
 Do not infer no interrupt from a clean-looking summary.
 
-All rows below are unexecuted placeholders. `NOT RUN` is not PASS. No date, cron
-id, count, latency, or verdict may be entered until the corresponding raw
-evidence exists.
+C-schema and C-fire below are measured; the other eight rows remain `NOT RUN`.
+`NOT RUN` is not PASS. No date, cron id, count, latency, or verdict may be
+entered until the corresponding raw evidence exists.
 
 | Control / team / arm | Run date (UTC) | Cron/foreground ids, deadline, actual nextFireAt, resolution | Raw inputs, hashes, census revision/windows | Pre-GC task snapshots | Deliverables/schema expected / observed | `Poll` expected / observed | Wake, handle, cancel/auto-delete, resume, interrupts | Verdict |
 | -------------------- | -------------- | ----------------------------------------------------------- | ------------------------------------------- | --------------------- | --------------------------------------- | -------------------------- | -------------------------------------------------- | ------- |
-| C-schema | NOT RUN | no job / NOT RUN | NOT RUN | n/a | three nested schemas + one-shot support / NOT RUN | 0 ordinary+blob / NOT RUN | NOT RUN | **NOT RUN** |
-| C-fire | NOT RUN | id/nextFireAt/auto-delete NOT RUN | NOT RUN | n/a | harmless one-shot marker / NOT RUN | 0 ordinary+blob / NOT RUN | schedule_wakeup + no handle / NOT RUN | **NOT RUN** |
+| C-schema | 2026-12-09 | no job; session `32b1ebae-2a08-42e2-8eb7-6085060a6b5d` | `c-schema-transcript.jsonl`: 1,005,746 bytes, SHA-256 `9571d388a6c13b0de06c2e6ef6e92a3db00a5ef0ffe975689760d88e00503e29`; census `1748-census-2`, lines 21-85 | n/a | three callable nested schemas, one-shot auto-delete, and session-only behavior / observed | 0 ordinary+blob / 0 | one read-only `REPL`; turn ended; no handle or interrupt | **PASS** |
+| C-fire | 2026-12-09 | id `eb087758`; actual nextFireAt `2026-12-09T00:24:00Z`; auto-delete observed | `c-fire-transcript.jsonl`: 1,105,884 bytes, SHA-256 `1117f27119211e935f98454c3eecbf977f12c3c43d52eb9ef24f396cdd4700a6`; census `1748-census-2`, C-fire lines 88-192 and combined lines 21-192 | n/a | harmless one-shot marker `C_FIRE_WAKE_450ef82d-0ba9-4339-a2d0-faea6e90374c` / observed | 0 ordinary+blob / 0 | `schedule_wakeup` at `2026-12-09T00:24:00.104Z`; marker at `00:24:01.420Z`; no handle; post-fire `CronList` empty; turns ended; no interrupt | **PASS** |
 | M-success | NOT RUN | id/deadline/nextFireAt/CronDelete NOT RUN | NOT RUN | all R5.4 checkpoints NOT RUN | original SendMessage + raw predicate / NOT RUN | 0 ordinary+blob / NOT RUN | no handle + matching cancellation / NOT RUN | **NOT RUN** |
 | M-expiry | NOT RUN | id/deadline/nextFireAt/auto-delete NOT RUN | NOT RUN | all R5.4 checkpoints NOT RUN | raw absent + loud EXPIRED / NOT RUN | 0 ordinary+blob / NOT RUN | schedule_wakeup + no handle / NOT RUN | **NOT RUN** |
 | Team 1 F | NOT RUN | foreground id/exit NOT RUN | NOT RUN | n/a | foreground settles / NOT RUN | direct `toolu_…` detected / NOT RUN | NOT RUN | **NOT RUN** |
@@ -1636,7 +1636,7 @@ evidence exists.
 | Team 2 T | NOT RUN | all cron ids/deadlines/cancellations NOT RUN | NOT RUN | all R5.5 checkpoints NOT RUN | at least 3 teachbacks / NOT RUN | 0 ordinary+blob / NOT RUN | original messages + no handle / NOT RUN | **NOT RUN** |
 | Team 2 H | NOT RUN | all fresh cron ids/deadlines/cancellations NOT RUN | NOT RUN | all R5.5 checkpoints NOT RUN | at least 3 HANDOFFs / NOT RUN | 0 ordinary+blob / NOT RUN | original messages + no handle / NOT RUN | **NOT RUN** |
 
-Revision 5 per-run fields, all currently NOT RUN:
+Revision 5 per-run fields; the other eight gates/arms remain `NOT RUN`:
 
 - Pre-mutation live grant, separate four-file patch grant, and exact scopes.
 - Operator build/session, source revision, installed root/version, timezone, and
