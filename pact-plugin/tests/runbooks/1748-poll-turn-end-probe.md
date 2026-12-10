@@ -1629,7 +1629,7 @@ entered until the corresponding raw evidence exists.
 | -------------------- | -------------- | ----------------------------------------------------------- | ------------------------------------------- | --------------------- | --------------------------------------- | -------------------------- | -------------------------------------------------- | ------- |
 | C-schema | 2026-12-09 | no job; session `32b1ebae-2a08-42e2-8eb7-6085060a6b5d` | `c-schema-transcript.jsonl`: 1,005,746 bytes, SHA-256 `9571d388a6c13b0de06c2e6ef6e92a3db00a5ef0ffe975689760d88e00503e29`; census `1748-census-2`, lines 21-85 | n/a | three callable nested schemas, one-shot auto-delete, and session-only behavior / observed | 0 ordinary+blob / 0 | one read-only `REPL`; turn ended; no handle or interrupt | **PASS** |
 | C-fire | 2026-12-09 | id `eb087758`; actual nextFireAt `2026-12-09T00:24:00Z`; auto-delete observed | `c-fire-transcript.jsonl`: 1,105,884 bytes, SHA-256 `1117f27119211e935f98454c3eecbf977f12c3c43d52eb9ef24f396cdd4700a6`; census `1748-census-2`, C-fire lines 88-192 and combined lines 21-192 | n/a | harmless one-shot marker `C_FIRE_WAKE_450ef82d-0ba9-4339-a2d0-faea6e90374c` / observed | 0 ordinary+blob / 0 | `schedule_wakeup` at `2026-12-09T00:24:00.104Z`; marker at `00:24:01.420Z`; no handle; post-fire `CronList` empty; turns ended; no interrupt | **PASS** |
-| M-success | 2026-12-09 | matching id `a6075883`, deadline/actual nextFireAt `2026-12-09T01:18:00Z`; unrelated control `20371301`, actual nextFireAt `2026-12-09T01:23:00Z`; Task #1 accepted before matching `CronDelete`; matching absent while control remained, then control cleanup left `jobs: []` | lead `m-success-lead-source.jsonl`: 1,429,217 bytes, SHA-256 `42b5f4426bb91ffd1cddfe40bfa25cf25f1f392e4cf961c335427621ec59b562`; teammate: 628,331 bytes, SHA-256 `6ffeb48697005d55ce682ce70a1adcc27f735660ed242b970bbe4fbec12fb0b6`; census `1748-census-2`, lines 337-461 | 4/4: pre-scheduling absent SHA-256 `719b40475569a5264d1fc2b8b87dec58ccfe6313ccc43f47a95e1cadc5ec1d98`; post-write and pre-acceptance present SHA-256 `f99b867e7e682a006e0566854f26f89f17e67f9d4b59e0d5149031274a57c54f`; post-resolution SHA-256 `921dd97676614764c31beb07973063fe8b9d9d7e8d74ac31b33224c9bf645e24` | original SendMessage at `2026-12-09T01:07:46.401Z`, raw predicate present / observed; lead resume 2.218 seconds after send | 0 ordinary+blob / 0 | original lead receipt/resume, raw re-read, acceptance-before-cancellation, unrelated-job control, no handle, no `pact_wait`, no interrupt | **PASS** |
+| M-success | 2026-12-09 | matching id `a6075883`, deadline/actual nextFireAt `2026-12-09T01:18:00Z`; unrelated control `20371301`, actual nextFireAt `2026-12-09T01:23:00Z`; Task #1 accepted before matching `CronDelete`; matching absent while control remained, then control cleanup left `jobs: []` | lead `m-success-lead-source.jsonl`: 1,429,217 bytes, SHA-256 `42b5f4426bb91ffd1cddfe40bfa25cf25f1f392e4cf961c335427621ec59b562`; teammate: 628,331 bytes, SHA-256 `6ffeb48697005d55ce682ce70a1adcc27f735660ed242b970bbe4fbec12fb0b6`; census `1748-census-2`, lines 337-461 | 4/4: pre-scheduling absent SHA-256 `719b40475569a5264d1fc2b8b87dec58ccfe6313ccc43f47a95e1cadc5ec1d98`; post-write and pre-acceptance present SHA-256 `f99b867e7e682a006e0566854f26f89f17e67f9d4b59e0d5149031274a57c54f`; post-resolution SHA-256 `921dd97676614764c31beb07973063fe8b9d9d7e8d74ac31b33224c9bf645e24` | top-level teammate REPL start at `2026-12-09T01:07:46.401Z`; actual nested SendMessage at `2026-12-09T01:07:46.912Z`; raw predicate present / observed; conservative REPL-start-to-resume upper bound 2.218 seconds; nested-send-to-resume latency 1.707 seconds | 0 ordinary+blob / 0 | original lead receipt/resume, raw re-read, acceptance-before-cancellation, unrelated-job control, no handle, no `pact_wait`, no interrupt | **PASS** |
 | M-expiry | 2026-12-09 | id `887a376b`; not-before deadline/actual nextFireAt `2026-12-09T01:14:00Z`; fire `01:14:00.173Z`; `early:false`; no replacement; post-fire `CronList` `jobs: []`, zero matching `CronDelete` | `m-expiry-lead-source.jsonl`: 1,547,495 bytes, SHA-256 `633b72192b4a0db57bf6cfdfcd6c277f5d55714fc19a0556cb9511442c447db7`; census `1748-census-2`, lines 473-575 | 3/3 non-empty pending Task #2 snapshots, predicate absent, identical SHA-256 `a29ead78004944e8b6b72946bdf0a4411dc907c58e257acc9e91d5062d202249`: pre-scheduling, post-wake/raw-absent, post-resolution | raw absent + exact loud `PACT-R5-M-EXPIRY EXPIRED team=session-21a005be task=2` / observed at `2026-12-09T01:14:09.230Z`, 9.057 seconds after fire | 0 ordinary+blob / 0 | `schedule_wakeup` at `2026-12-09T01:14:00.217Z`; raw decision `01:14:03.919787696Z`; auto-delete, no handle, no `pact_wait`, no interrupt | **PASS** |
 | Team 1 F | 2026-12-09 | no foreground id; no `REPL` or `Poll` invocation; fresh session `dec2a2b0-20fe-42a8-84d4-aacd4e8cd550` | `team1-f-lead-source.jsonl`: 1,455,882 bytes, SHA-256 `2eb01ac83a4c368dab784c94e72c98ab1a670f8191b8c4be88b3a1583399f5a3`; `team1-debug.log`: 1,233,582 bytes, SHA-256 `f8b81c6c75c3d196dbaec51e6f2f14cce1cf02fe7a20fc27aa0b1b94c34dd8f2`; census `1748-census-2`, lines 205-264 | n/a | foreground settles / NOT STARTED: zero `ToolSearch` calls and refusal at line 215; debug line 639 records `REPL mounted, disabled=false`, so unavailability is not established | direct `toolu_…` detected / NOT RUN; observed 0 is non-passing because the required calls never occurred | only F-window tool call was secretary `SendMessage` at line 229; no script, marker, cron, watcher, `/goal`, acceptance fan-out, or interrupt; target stopped; mandatory full-tree restore and 6/6 smokes passed | **INVALID** |
 | Team 1 T | NOT RUN | all cron ids/deadlines/cancellations NOT RUN | NOT RUN | all R5.5 checkpoints NOT RUN | at least 3 teachbacks + duplicate reuse / NOT RUN | 0 ordinary+blob / NOT RUN | original messages + no handle / NOT RUN | **NOT RUN** |
@@ -1658,6 +1658,66 @@ remain `NOT RUN`:
   snapshots, censuses, interrupts, and per-arm verdicts.
 - Full-tree dual-source restore verification, added-file absence, cache clearing,
   six restored smokes, and restore completion timestamp.
+
+### R5 diagnostic evidence — 2026-12-09, outside the acceptance denominator
+
+These accepted diagnostic records are not additional preflights or acceptance
+arms. The four R5 preflights remain PASS, Team 1 F remains INVALID, and the other
+five F/T/H arms remain NOT RUN. Neither tool exposure nor the `Poll`-origin
+interpretation below is an R5 mechanism PASS. Any later R5 acceptance rerun
+requires a separate explicit user grant.
+
+- **Task #96 — trust-screen divergence; no exposure measurement.** One unpatched
+  target used Task #91's executable and flags plus only
+  `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`. The trust screen had `No, exit`
+  selected; the observer sent Enter without moving that selection, and the target
+  exited before the baseline prompt or any model request
+  (`/tmp/pact-1748-task96-live.O8207GQ7/target-initial-pane.txt:14-15`,
+  `target-debug.log:162-173`). `probe-result.json:2-26` records
+  `DIVERGENCE_NO_MEASUREMENT`: no first API-request shape, REPL/Poll exposure
+  unmeasured, zero direct REPL/Poll/ToolSearch calls, and zero acceptance arms.
+  The one authorized launch was not retried; cleanup records the target process
+  and tmux session absent (`cleanup.json:2-6`). Evidence root:
+  `/tmp/pact-1748-task96-live.O8207GQ7`.
+- **Task #98 — trust-corrected one-variable exposure probe.** The validated
+  launch's sole behavioral addition was
+  `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`; its only argument difference was the
+  fresh debug-evidence path
+  (`/tmp/pact-1748-task98-live.xDdLIUrO/launch-comparison.json:2-10`,
+  `launch-validation.json:2-10`). The observer selected and verified `Yes, I
+  trust this folder` before Enter (`trust-selected-pane.txt:14-15`). The first
+  API-request shape supplied exactly `Poll`, `REPL`, and `advisor`, with no
+  preceding ToolSearch or capability call
+  (`stopped-transcript.jsonl:40`; `first-shape-analysis.json:2-17`); the no-tool
+  baseline response was `EXPOSURE_BASELINE_ACK` at raw line 54. Exactly one
+  non-virtual direct REPL execution occurred at raw line 78, dispatched at line
+  81, and settled with `ReferenceError` at line 88 because the unique marker was
+  not quoted as a string. The virtual error row at line 87 represents that same
+  execution, not a second call. A `Poll` call appeared only in the request blob
+  at line 89 with a settled result at line 90; no non-virtual ordinary assistant
+  `Poll` row exists (`direct-call-analysis.json:31-47,48-81`). There was no
+  second launch or acceptance arm. Cleanup records the process and tmux session
+  absent (`cleanup.json:2-6`). Independent manifest validation passed for 49
+  files and 3,855,162 bytes, SHA-256
+  `93aaa0cf18ab782034617680af81a3b23602f633c3ec2dd831163821ba2374a2`
+  (`manifest-validation.json:3-8`). Evidence root:
+  `/tmp/pact-1748-task98-live.xDdLIUrO`.
+- **Task #100 — read-only `Poll`-origin diagnosis.** The blob-only `Poll` is a
+  synthetic runtime attachment carrying REPL settlement, not a model-authored
+  direct `Poll`. The ordinary REPL row is direct/model-authored at raw line 78
+  and async-dispatched at line 81; the synthetic virtual error is at lines 87-88.
+  The request blob at line 89 contains the original REPL call plus distinct
+  `poll_d0aeaa36-2520-4e0f-a52a-bf403011694d`; its line-90 result is a settled
+  `repl-eval` event carrying the identical ReferenceError. The `Poll` id suffix
+  also matches the preceding assistant uuid and direct REPL parentUuid at lines
+  77-78. These id, authorship, record-type, and payload relationships support the
+  synthetic-attachment classification. R5's ordinary-plus-blob census remains
+  unchanged: any such `Poll` in a preflight or T/H census window is a violation
+  and STOP, with no synthetic-event exemption. One async-dispatched REPL
+  expression does not prove that every REPL or nested CronCreate/CronDelete call
+  produces this attachment. Nested-cron behavior remains unmeasured and must be
+  decided by the existing preflights under a separate live grant; a synthetic
+  `Poll` there requires STOP and a new user/design decision.
 
 ## R5.7 Verdict and append-only records
 
