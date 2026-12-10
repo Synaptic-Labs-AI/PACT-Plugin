@@ -1751,6 +1751,37 @@ smokes passed. Cleanup verification found the target process and tmux session
 absent. Evidence root: `/tmp/pact-1748-task104-live.l2mlLTVu`. This failed
 preflight is not mechanism PASS and leaves Feature #12 / TEST #16 unresolved.
 
+### R5 Task #106 other-binary diagnostic — 2026-12-10
+
+This read-only C-schema probe is outside the four-preflight and six-arm
+acceptance denominators. The extracted node_modules executable recorded by Task
+#84 and Task #104's versions executable are byte-identical: both are 411,100,672
+bytes with SHA-256
+`1159d8c5981163c3c988f8f543f0314ae2decee19d9c97926bad203ce93fb5ca`.
+After normalizing only the fresh evidence roots, the Task #104/#106 launch
+commands differ at exactly one token: the executable path
+(`/tmp/pact-1748-task106-live.bUXa5D3O/launch-comparison.json`). The observer
+verified `Yes, I trust this folder` before Enter
+(`trust-selected-pane.txt:14-15`).
+
+Session `a9c1cd2e-ac8e-4e20-8ba7-6ebf9ac464f0` returned all three cron schemas
+through one direct REPL call, `toolu_01LAD9Fc8m3HvLxHVRu8tK57`, and printed
+`C_SCHEMA_COMPLETE`. The whole-session ordinary-plus-blob census
+`1748-census-2`, lines 1-103, nevertheless found one synthetic `Poll`:
+`poll_2bcea465-6ff2-4b0f-865b-b167a33f2f1b` at raw line 81, with a settled
+`repl-eval` result at line 82 and zero ordinary direct `Poll`. This reproduces
+Task #104's record shape and outcome. Under the unchanged census, the REPL-based
+design is falsified on both launch shapes; this probe establishes no zero-`Poll`
+candidate, acceptance authorization, or mechanism PASS.
+
+The non-empty transcript is 1,027,034 bytes with SHA-256
+`de53755fbe619197b2046b2a61d8742de26197888bee15a3bf2e9f42ae00f90b`. No other
+preflight, acceptance team/arm, retry, patch, reload, team, task, watcher, or cron
+occurred. The target process and tmux session are absent. Post-probe verification
+at `2026-12-10T21:00:01.023616+00:00` matched all 1,185 installed files to Git
+`a3870411` with no missing, extra, byte, or mode differences; all six stock
+smokes passed. Evidence root: `/tmp/pact-1748-task106-live.bUXa5D3O`.
+
 ## R5.7 Verdict and append-only records
 
 Mechanism-level PASS requires:
