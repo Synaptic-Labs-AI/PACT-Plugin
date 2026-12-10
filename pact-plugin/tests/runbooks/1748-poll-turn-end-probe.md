@@ -1719,6 +1719,38 @@ requires a separate explicit user grant.
   decided by the existing preflights under a separate live grant; a synthetic
   `Poll` there requires STOP and a new user/design decision.
 
+### R5 Task #104 measured acceptance attempt — 2026-12-10
+
+The single explicitly authorized full-acceptance launch used CC 2.1.337 with
+`CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`. The observer verified the selected `Yes,
+I trust this folder` row before Enter. Source HEAD was `89f5075a`; the installed
+4.9.3 tree matched Git `a3870411` before the launch. C-schema returned all three
+nested cron callables/schemas, but the ordinary-plus-blob census detected one
+synthetic `Poll`. The binding zero-`Poll` stop rule therefore fired before any
+installed mutation. C-fire, M-success, M-expiry, both acceptance teams, all six
+F/T/H arms, and preserved-parser-control rediscovery are NOT RUN. No fallback or
+second launch occurred.
+
+| Control / team / arm | Run date (UTC) | Cron/foreground ids, deadline, actual nextFireAt, resolution | Raw inputs, hashes, census revision/windows | Pre-GC task snapshots | Deliverables/schema expected / observed | `Poll` expected / observed | Wake, handle, cancel/auto-delete, resume, interrupts | Verdict |
+| -------------------- | -------------- | ----------------------------------------------------------- | ------------------------------------------- | --------------------- | --------------------------------------- | -------------------------- | -------------------------------------------------- | ------- |
+| C-schema (Task #104) | 2026-12-10 | no job; session `7f531ac3-d059-428b-801c-1820b3800064` | `/tmp/pact-1748-task104-live.l2mlLTVu/c-schema-transcript.jsonl`: 1,027,822 bytes, SHA-256 `a2606d86a754f8176e3fbcee5019275fc09558e09f2d66a08ec0cf61e44651da`; census `1748-census-2`, lines 1-103 | n/a | three callable nested schemas, one-shot auto-delete, and session-only behavior / all returned; direct REPL `toolu_01YSuEfaXc8uot2vEwovs4gx`; completion marker withheld | 0 ordinary+blob / **1 synthetic**, blob line 81, `poll_aea681e8-1260-4b83-b0c8-7f7f283d931e`; zero ordinary direct `Poll` | no cron, team, task, watcher, handle, or interrupt; target exited; mandatory dependent-work STOP | **FAIL — synthetic `Poll` in required zero-`Poll` window** |
+| C-fire (Task #104) | NOT RUN | NOT RUN | NOT RUN | n/a | NOT RUN | NOT RUN | NOT RUN | **NOT RUN** |
+| M-success (Task #104) | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | **NOT RUN** |
+| M-expiry (Task #104) | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | **NOT RUN** |
+| Team 1 F (Task #104) | NOT RUN | NOT RUN | NOT RUN | n/a | NOT RUN | NOT RUN | NOT RUN | **NOT RUN** |
+| Team 1 T (Task #104) | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | **NOT RUN** |
+| Team 1 H (Task #104) | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | **NOT RUN** |
+| Team 2 F (Task #104) | NOT RUN | NOT RUN | NOT RUN | n/a | NOT RUN | NOT RUN | NOT RUN | **NOT RUN** |
+| Team 2 T (Task #104) | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | **NOT RUN** |
+| Team 2 H (Task #104) | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | **NOT RUN** |
+
+No installed file changed, so no restoration was required. Post-probe full-tree
+verification at `2026-12-10T20:17:54.058840+00:00` again matched all 1,185 Git
+baseline files with no missing, extra, byte, or mode differences; all six stock
+smokes passed. Cleanup verification found the target process and tmux session
+absent. Evidence root: `/tmp/pact-1748-task104-live.l2mlLTVu`. This failed
+preflight is not mechanism PASS and leaves Feature #12 / TEST #16 unresolved.
+
 ## R5.7 Verdict and append-only records
 
 Mechanism-level PASS requires:
