@@ -1869,6 +1869,58 @@ missing, extra, byte, or mode differences, and all six stock smokes passed.
 Evidence root `/tmp/pact-1748-task110-live.nDlkjd`; machine verdict in
 `c-schema-verdict.json`.
 
+### R5 Task #112 full acceptance — stock gates PASS, patched-launch divergence STOP — 2026-12-11
+
+The stock target replicated Task #84's direct target command with zero
+fresh-path-normalized token differences, including its environment, executable,
+credential unsets, code mode, and absence of `bypassPermissions`
+(`launch-comparison.json`). Session
+`b70c7bba-62ca-4957-824d-ec2921b18d43` supplied exactly `REPL` and `advisor` on
+its first request. C-schema PASS: all three nested cron callables/schemas and
+one-shot/session-only semantics returned through one direct REPL; census
+`1748-census-2` covered lines 21-85 and found zero ordinary-plus-blob `Poll`.
+The 1,004,467-byte transcript has SHA-256
+`2c74de5846d30c27f425169c4b471e1f08cc496dd609adbab7f73d3f05a91279`.
+
+C-fire PASS on the same stock session: job `6595a29e`, pinned expression
+`13 1 11 12 *`, actual `nextFireAt` `2026-12-11T01:13:00Z`, raw
+`schedule_wakeup` at `01:13:00.684Z`, unique assistant wake marker at
+`01:13:02.351Z`, and post-fire `CronList` auto-delete verification. There was
+no lead background handle or invalidating interrupt. C-fire lines 86-192 and
+combined capability lines 21-192 both measured zero ordinary-plus-blob `Poll`.
+The 1,102,707-byte final transcript has SHA-256
+`f39743a5b8d7c47f26182bd800ab140c7b5de6202f93b3810dde8068bf09033b`.
+
+After both stock gates passed, the single authorized four-file patch from
+`d1d6de7268b771facc9963142bee18979645d5c9` was applied with checksummed backup;
+the 25-file hook import closure and all six patched smokes passed. The fresh
+patched target then diverged before any preflight: the observer started a tmux
+shell and pasted the target command instead of using Task #84's direct
+`tmux new-session ... "<command>"` argument. The target displayed `~/projects`
+(`/home/ubuntu/projects`) rather than the authorized fresh
+`/tmp/pact-1748-task112-live.VOtcfX/cwd-patched` working directory. No reload or
+setup prompt was submitted. M-success and M-expiry are **NOT RUN**, their patched
+Poll censuses are **NOT RUN** (not zero), and all six F/T/H arms are **NOT RUN**.
+The launch budget permits no replacement launch, so the overall verdict is
+**STOP**. This is an observer launch-mechanics failure, not evidence of a product
+defect; the possible F-control design contradiction was not reached or tested.
+
+Mandatory restoration completed at `2026-12-11T01:18:38.512808+00:00`. The four
+original SHA-256 values are:
+
+- `agents/pact-orchestrator.md`: `605dc1bbbb5f6ee1ae299b433b722060ae1b20ef312762eb2a36c52e261d354b`;
+- `hooks/task_lifecycle_gate.py`: `e3ffba069717114cdce5801ece0bb4f9a1f667f8fd999f5369194790884a7c97`;
+- `hooks/wait_filler_gate.py`: `d07cd80b6d003f82b6ca53b4ddeda61144a7c6920130a01dad5620a49d577516`;
+- `skills/pact-agent-teams/SKILL.md`: `ae70e87561aab10efb32b54c26627205beb5ad1c0428dad356b1fccae9f27839`.
+
+Every restored file matched both backup and Git `a3870411`; the complete
+1,185-file installed tree had no missing, extra, byte, or mode differences, no
+added files remained, affected caches were cleared, and 6/6 restored smokes
+passed. Both target processes and tmux sessions were cleaned up. Evidence root
+`/tmp/pact-1748-task112-live.VOtcfX`; machine verdict in `task112-verdict.json`.
+Mechanism-level PASS is not established: two stock preflights passed, both
+patched preflights and all six acceptance arms remain unexecuted.
+
 ## R5.7 Verdict and append-only records
 
 Mechanism-level PASS requires:
