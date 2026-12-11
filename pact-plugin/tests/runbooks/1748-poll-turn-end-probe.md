@@ -1782,6 +1782,60 @@ at `2026-12-10T21:00:01.023616+00:00` matched all 1,185 installed files to Git
 `a3870411` with no missing, extra, byte, or mode differences; all six stock
 smokes passed. Evidence root: `/tmp/pact-1748-task106-live.bUXa5D3O`.
 
+### R5 Task #108 read-only Poll-exposure comparison — 2026-12-11
+
+The original no-code-mode premise was wrong. Task #84 was a code-mode launch:
+its observer command contains `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`
+(`/home/ubuntu/.claude-kimi/projects/-home-ubuntu-projects-collab-PACT-prompt/7ac61419-f834-44d8-88e2-9c9ce6598780/subagents/agent-alive-test-engineer-4f8e9c755a5207f5.jsonl:5040`),
+and `/tmp/pact-1748-task84-live.xe77vp/run-context.json:12` records
+`operator_code_mode: true`. The contradiction was caught before launch. The
+corrected, user-confirmed mission compared existing records only: no launch,
+new probe, installed mutation, acceptance arm, or census change occurred, and
+the launch grant was withdrawn unspent.
+
+Full launch commands were compared token-by-token with environment values
+redacted. Sources were Task #84's observer line above, Task #98
+`/tmp/pact-1748-task98-live.xDdLIUrO/launch-comparison.json:3`, Task #104
+`/tmp/pact-1748-task104-live.l2mlLTVu/launch-command.txt:1`, and Task #106
+`/tmp/pact-1748-task106-live.bUXa5D3O/launch-command.txt:1`. All four set code
+mode and used the same config-dir value. Every Poll-producing launch included
+`--permission-mode bypassPermissions`; Task #84 omitted it. Task #84 also
+uniquely unset four credential variables; the other launches assigned agent
+teams, todo tools, and autoupdate variables. Executable aliases/paths differed,
+but the measured files are 411,100,672 bytes with the same SHA-256
+`1159d8c5981163c3c988f8f543f0314ae2decee19d9c97926bad203ce93fb5ca`.
+
+| Task | First model-visible tools | Direct REPL dispatch | Ordinary-plus-blob Poll |
+|---|---|---|---|
+| #84 | `REPL`, `advisor` (`/tmp/pact-1748-task84-live.xe77vp/c-schema-transcript.jsonl:42`) | synchronous `<repl-output>` at call/result lines 57/60 | zero (`/tmp/pact-1748-task84-live.xe77vp/c-schema-census.json:5-6`) |
+| #98 | `Poll`, `REPL`, `advisor` (`/tmp/pact-1748-task98-live.xDdLIUrO/stopped-transcript.jsonl:40`) | async `(dispatched #1)` at lines 78/81 | one synthetic blob Poll at lines 89-90 |
+| #104 | `Poll`, `REPL`, `advisor` (`/tmp/pact-1748-task104-live.l2mlLTVu/c-schema-transcript.jsonl:42`) | async `(dispatched #1)` at lines 57/60 | one synthetic blob Poll at lines 81-82 |
+| #106 | `Poll`, `REPL`, `advisor` (`/tmp/pact-1748-task106-live.bUXa5D3O/c-schema-transcript.jsonl:42`) | async `(dispatched #1)` at lines 57/60 | one synthetic blob Poll at lines 81-82 |
+
+The four first-request shapes have identical non-tool content; Tasks #84/#104/
+#106 also used byte-identical C-schema prompts. Thus the immediate measured
+discriminator is top-level Poll exposure and its associated async REPL delivery,
+not code mode or binary contents. The records do NOT establish what caused the
+exposure difference. `bypassPermissions` is the strongest single launch
+candidate, but the other command differences remain confounders.
+
+Task #84's exact full launch shape is therefore a plausible R5 acceptance
+candidate: it retained REPL and nested cron without top-level Poll, passed
+C-schema, and passed a real one-shot C-fire with schedule wake, auto-delete, and
+zero combined Poll (`/tmp/pact-1748-task84-live.xe77vp/c-fire-verdict.json:23-41`).
+This is not mechanism PASS and authorizes no acceptance run. One future
+measurement would isolate the leading cause: under a new explicit grant, repeat
+Task #106 but remove ONLY `--permission-mode bypassPermissions`; capture the
+first request before any capability call, then make the same C-schema call only
+if REPL is exposed. Poll disappearing plus synchronous REPL and zero census
+would support permission-mode control; Poll remaining would falsify sufficiency;
+missing REPL would be divergence. That measurement was NOT performed.
+
+Evidence root `/tmp/pact-1748-task108-readonly.etcnZ0`; `comparison.json` stores
+redacted token diffs and raw-record citations, and independent
+`comparison-validation.json` rechecked all four commands, tool arrays, REPL
+dispatch modes, and Poll censuses with PASS.
+
 ## R5.7 Verdict and append-only records
 
 Mechanism-level PASS requires:
