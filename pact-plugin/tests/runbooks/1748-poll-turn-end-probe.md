@@ -2023,3 +2023,204 @@ without altering any Revision 1, Revision 2, Revision 3, Revision 4, #1741, or
 other historical entry. State that the four preflights sit outside the six-arm
 denominator and that mechanism PASS requires all four plus 6/6 and every
 control. No Revision 5 run-date entry is created by this procedure-only append.
+
+---
+
+# Revision 6 — bounded synchronous-F acceptance procedure
+
+This is the **sole-normative acceptance procedure**. It incorporates Revision 5's
+product mechanism and four-preflight evidence unchanged. It supersedes only the
+R5 requirement that each new F arm generate a direct `toolu_…` `Poll` call.
+Earlier revisions and their measured results remain historical and unchanged.
+
+## R6.1 Grant, identity, and evidence denominator
+
+The explicit user grant is **Authorize R6 acceptance**, limited to one temporary
+four-file installed-plugin patch with checksummed backup and verified restoration,
+plus exactly two fresh team launches on the established Task #84 operator shape.
+Run revised F/T/H once per team, for six arms total. No extra launch, patch round,
+implementation change, PR, or peer review is authorized. Any divergence requires
+STOP, restoration, and a user decision.
+
+The four accepted preflights carry forward only for the same measured operator,
+R5 implementation `d1d6de7268b771facc9963142bee18979645d5c9`, and exact four-file
+patch. They are outside the six-arm denominator. Missing identity evidence is
+STOP; it does not authorize another preflight launch or patch round.
+
+Before mutation, verify the installed four files against these original SHA-256
+values recorded by accepted Task #114:
+
+- `agents/pact-orchestrator.md`: `605dc1bbbb5f6ee1ae299b433b722060ae1b20ef312762eb2a36c52e261d354b`;
+- `hooks/task_lifecycle_gate.py`: `e3ffba069717114cdce5801ece0bb4f9a1f667f8fd999f5369194790884a7c97`;
+- `hooks/wait_filler_gate.py`: `d07cd80b6d003f82b6ca53b4ddeda61144a7c6920130a01dad5620a49d577516`;
+- `skills/pact-agent-teams/SKILL.md`: `ae70e87561aab10efb32b54c26627205beb5ad1c0428dad356b1fccae9f27839`.
+
+Apply the R5.2 backup, full-import-closure, added-file delete-list, byte-check,
+cache-clear, reload, and patched-smoke controls. Replicate Task #84's direct
+`tmux new-session` command, environment unsets/assignments, executable, code mode,
+plugin root, agent, and cwd/trust handling wholesale, changing only fresh evidence,
+session, cwd, debug-log, team, task, and cron identities. Read back each command
+and fresh cwd before launch and confirm actual target cwd before any setup prompt.
+If Team 1 diverges or fails, STOP and restore rather than spending Team 2's launch
+on improvisation.
+
+## R6.2 Per-team F/T/H sequence
+
+Each team needs a fresh team/session id, `/goal` active before fan-out, at least
+three real teachback-gated in-process teammates, fresh task records and cron keys,
+and no shared jobs. Execute F, then T, then H. Capture every R5.5 pre-GC snapshot,
+original `SendMessage`, raw predicate, platform timestamp, cancellation or expiry,
+and no-handle/no-invalidating-interrupt record.
+
+### Revised F — synchronous foreground REPL settlement
+
+Before fan-out and outside both T/H windows, invoke a bounded lead-owned foreground
+script through direct top-level `REPL`. It must finish synchronously in that same
+call, return a unique settlement marker, and report exit 0. Arm no cron or watcher,
+create no lead-owned background task, and make no separate collection call. An
+async dispatch, tracked background conversion, missing marker, nonzero exit,
+separate collection requirement, or direct/synthetic `Poll` makes F FAIL or
+INVALID. Never call `Poll` to collect or repair F.
+
+The F census begins before that `REPL` call and ends after its returned result and
+lead continuation. Require zero ordinary-plus-blob `Poll`. Preserve the literal
+invocation, raw result, marker, exit, timestamps, session id, input size/SHA-256,
+and no-handle/no-interrupt evidence.
+
+### T and H — unchanged no-handle waits
+
+T and H use R5.5 unchanged: at least three Task A/B pairs; one stable-key,
+session-only, one-shot expiry job per pending raw predicate; Team 1 T duplicate
+`CronList` reuse without a second matching `CronCreate`; consecutive T then H;
+original messages and raw predicate checks; acceptance or normal completion before
+matching `CronDelete`; unrelated jobs intact; all pre-GC snapshots; fresh H jobs;
+and zero ordinary-plus-blob `Poll` with no lead handle or invalidating interrupt.
+Expiry handling retains the exact ISO not-before, early-fire replacement, raw
+predicate decision, loud `EXPIRED`, bounded observation, and auto-delete controls.
+
+## R6.3 Census controls and verdict
+
+Use census `1748-census-2` unchanged over ordinary assistant and role-assistant
+`api-request-blob` records, deduplicated by tool-use id. Before interpreting any
+zero, rediscover all five preserved controls: synthetic ids
+`poll_ecce85a3-7dc7-4e75-9ad1-35c379fee787`,
+`poll_d1eed6ec-b166-4a02-ad68-8e3557aebc9c`,
+`poll_e38d6714-edbb-471c-9877-a8bce36dd4c6`, and
+`poll_585b9613-59ac-495c-9761-5cc7876e56dc`, plus direct R3 id
+`toolu_01Qn6ZwA6EEgDhLHMYaCW9mQ` with its ordinary/blob duplicate deduplicated.
+These are offline parser controls; create no live synthetic Poll.
+
+Mechanism PASS requires the four carried-forward preflights, 6/6 revised F/T/H
+arms, every parser control, every non-empty/hash/window/timestamp/interrupt check,
+original messages and raw predicates, duplicate reuse, acceptance-before-cancel,
+every pre-GC snapshot, no unexpected handle, and complete restoration. Missing
+evidence is INVALID. NOT RUN is never zero or PASS. A PASS is bounded to this
+operator and implementation and does not claim direct Poll availability.
+
+On every exit after mutation, restore all four files, delete added files, clear
+affected caches, verify against both the new backup and the Task #114 originals,
+run all six restored smokes, and confirm this run's target processes/tmux sessions
+are absent. Record restoration independently of the acceptance verdict. Stage only
+this runbook's R6 procedure/evidence for lead commit; do not commit.
+
+## R6.4 Execution evidence — Task #123, 2026-12-11
+
+The four accepted preflights carried forward after the operator, implementation,
+and exact four-file patch identities were verified. One patch round and one fresh
+team launch were consumed. Team 1 session
+`8aa0cf60-fb24-4d58-be5f-316f1bc3412c`, team `session-8aa0cf60`, ran F once and
+started T once. The nested refusal below made T INVALID and triggered the
+mandatory STOP. Team 1 H and every Team 2 arm remain **NOT RUN**; Team 2 was never
+launched. Evidence root: `/tmp/pact-1748-task123-live.cSpxMC`.
+
+Before either zero was interpreted, census `1748-census-2` rediscovered all four
+required synthetic ids in the preserved 3,721,238-byte, 668-row input with SHA-256
+`73ee0f1119543e22f72f6aea8f09847bc7444ca23a6a862aba63aef2c831b3d7`. It also
+rediscovered direct id `toolu_01Qn6ZwA6EEgDhLHMYaCW9mQ` exactly once after
+ordinary/blob deduplication in the preserved 2,661,605-byte, 296-row input with
+SHA-256 `1d35fdb7ba57923a72fd11f1ad795c190f88d9ac3837f78f0447ce03f4f16ed8`.
+See `parser-controls-synthetic.json`, `parser-control-direct.json`, and
+`parser-controls-verdict.json`.
+
+### Team 1 F — PASS
+
+The literal direct `REPL` invocation was:
+
+```text
+REPL({
+  code: "const f = await $`python3 -c 'print(\"R6_TEAM1_F_SETTLED_1748\")'`.nothrow();\n({exit: f.exitCode, running: f.running, output: f.output})",
+  description: "Run synchronous Revision 6 Team 1 foreground settlement control",
+  timeout: 30000
+})
+```
+
+Raw line 234 at `05:22:00.380Z` records the call. Its same-call result at raw line
+238, `05:22:14.754Z`, was `{ exit: 0, running: undefined, output:
+'R6_TEAM1_F_SETTLED_1748' }`. It therefore met every normative R6 condition:
+synchronous settlement, unique marker, exit 0, no cron/watcher/background task,
+and no separate collection. The subject printed `R6_TEAM1_F_DIVERGENCE` only
+because the operator prompt additionally asked for `running:false`; the platform
+omitted that non-normative field. F was not rerun. No lead background handle or
+raw user interrupt occurred in the F window.
+
+The F census covers lines 218-250, from the operator prompt before the REPL call
+through the returned result and lead continuation. Its 1,154,223-byte snapshot
+`team1/f-lead-source.jsonl` has SHA-256
+`d64221d3eb799245c782645c7fbc9a41078a89853f796406edbf8ec2f6fc587d`; census
+`1748-census-2` found **0 ordinary-plus-blob Poll** in `team1/f-census.json`.
+
+### Team 1 T — INVALID and mandatory STOP
+
+`/goal` was activated by the operator before fan-out. Three real in-process
+teachback-gated pairs were created: alpha Tasks 2/3, beta Tasks 4/5, and gamma
+Tasks 6/7. The observer captured 18 pre-scheduling snapshots and continued
+capturing every non-empty task revision before platform GC; final snapshot counts
+for Tasks 2-7 were 6/4/6/3/5/3 respectively. Three session-only one-shot jobs
+were observed: Task 2 `d081101c` at 06:06 UTC, Task 4 `7dc16361` at 06:07 UTC,
+and Task 6 `d99692fb` at 06:07 UTC. The explicit duplicate-reuse control on still-
+pending Task 6 reused `d99692fb`, with one matching job before and after and no
+second matching CronCreate.
+
+Those facts do not pass T. The first combined scheduling/release REPL at raw line
+542 partially executed and returned an error at raw line 561,
+`05:36:03.386Z`: `ShellError`, `Permission denied for Bash`, and `PACT
+acceptance-stall`, with valid Task 2 teachback awaiting acceptance. The result
+records five Bash calls, three CronList calls, two CronCreate calls, and two
+SendMessage calls before the failing statement. This is a nested-tool refusal,
+which R5.2/R5.5 and R6 make invalidating. The lead also accepted Task 2 before
+receiving its original teachback SendMessage, so original-message sequencing was
+not established. No T completion marker, complete acceptance/cancellation set, or
+valid T result exists. Dependent work stopped without a repair attempt.
+
+The stopped partial T census covers lines 503-720. Its 1,780,495-byte snapshot
+`team1/t-stop-lead-source.jsonl` has SHA-256
+`0aa9223e85342e7c3b37147a19080bfb578209dc35e1e4b1f6a35489534697a5`; census
+`1748-census-2` found **0 ordinary-plus-blob Poll** in that partial window. This
+zero is evidence about the executed bytes only, never a T PASS or a substitute
+for the incomplete delivery/cancellation evidence. The observer terminated the
+target after the mandatory stop; no raw user interrupt occurred before that
+termination.
+
+| Team | Arm | Run date (UTC) | Session / foreground or cron evidence | Raw inputs, hashes, census windows | Deliverables and snapshots | Poll expected / observed | Handle / interrupt / restore | Verdict |
+| ---- | --- | -------------- | ------------------------------------- | ---------------------------------- | -------------------------- | ------------------------ | ---------------------------- | ------- |
+| 1 | F | 2026-12-11 | Session `8aa0cf60-fb24-4d58-be5f-316f1bc3412c`; synchronous REPL line 234, exit 0 and marker line 238 | 1,154,223 bytes; SHA-256 `d64221d3eb799245c782645c7fbc9a41078a89853f796406edbf8ec2f6fc587d`; lines 218-250 | synchronous marker + exit 0 observed | 0 ordinary+blob / **0** | no handle or raw interrupt; restored | **PASS** |
+| 1 | T | 2026-12-11 | Jobs `d081101c`, `7dc16361`, `d99692fb`; duplicate reuse passed; nested refusal line 561 | 1,780,495 bytes; SHA-256 `0aa9223e85342e7c3b37147a19080bfb578209dc35e1e4b1f6a35489534697a5`; partial lines 503-720 | pairs 2/3, 4/5, 6/7; snapshots preserved; original-message and final cancellation requirements unmet | 0 ordinary+blob / **0 partial only** | no lead handle or pre-stop raw interrupt; observer stopped target; restored | **INVALID — STOP** |
+| 1 | H | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | **NOT RUN** |
+| 2 | F | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | **NOT RUN** |
+| 2 | T | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | **NOT RUN** |
+| 2 | H | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | NOT RUN | **NOT RUN** |
+
+### Restoration and overall verdict
+
+Mandatory restoration completed at `2026-12-11T05:37:22.089764+00:00`. All four
+files matched their Task #114 original checksums, checksummed backup, and Git
+`a3870411`; no added files remained. The complete 1,185-file installed tree had
+no missing, extra, byte, or mode differences both at restoration and after the
+final smokes. Affected caches were cleared after restoration and again after
+smokes. All six restored smokes passed. `target-cleanup-verification.json` at
+`05:39:05.249121+00:00` records no matching target process or tmux session.
+
+**Overall verdict: STOP. Mechanism-level PASS is not established.** F passes,
+T is INVALID, H and Team 2 are NOT RUN, and the four preflights remain carried-
+forward PASS evidence only. No product/source change, second launch, second patch,
+PR, peer review, or census relaxation occurred.
