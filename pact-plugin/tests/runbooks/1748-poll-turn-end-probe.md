@@ -1836,6 +1836,39 @@ redacted token diffs and raw-record citations, and independent
 `comparison-validation.json` rechecked all four commands, tool arrays, REPL
 dispatch modes, and Poll censuses with PASS.
 
+### R5 Task #110 permission-mode probe — terminal trust divergence — 2026-12-11
+
+The sole authorized launch was consumed. Fresh-path-normalized token comparison
+against Task #106 reduced the command from 15 to 13 tokens by removing exactly
+`--permission-mode bypassPermissions`, with zero remaining differences and code
+mode retained (`/tmp/pact-1748-task110-live.nDlkjd/launch-comparison.json`). The
+executable remained 411,100,672 bytes with SHA-256
+`1159d8c5981163c3c988f8f543f0314ae2decee19d9c97926bad203ce93fb5ca`.
+No second launch, recovery attempt, other preflight, acceptance arm, installed
+mutation, or reload occurred.
+
+The initial trust prompt selected `No, exit`. After an ineffective `Up`, `Down`
+visibly selected `Yes, I trust this folder`; that affirmative selection was
+verified in `trust-selected-pane.txt:14-15` before Enter. The target nevertheless
+printed `Claude Code didn't start because this folder isn't trusted.` and exited
+(`post-trust-pane.txt:19-20`). Its debug log ends with shutdown and records
+`workspace trust not accepted` at line 168; the 24,575-byte log has SHA-256
+`2eb89deedf58e2e6e7433acb90e8ee9c71c1fa5bf9288da795be67987bd7a1f1`.
+
+No session project or transcript was created. Consequently no first API-request
+tool array was captured, REPL exposure was not measured, the C-schema prompt was
+never submitted, no REPL or Poll call occurred, and census `1748-census-2` was
+NOT RUN. `c-schema-census.json` records a null count rather than zero. Verdict:
+**DIVERGENCE_NO_MEASUREMENT / STOP**. This is neither support for nor falsification
+of permission-mode control; that hypothesis remains unmeasured. It is outside the
+four-preflight and six-arm denominators and is not an R5 mechanism verdict.
+
+Cleanup verified the target process and tmux session absent. Post-probe
+verification again matched all 1,185 installed files to Git `a3870411` with no
+missing, extra, byte, or mode differences, and all six stock smokes passed.
+Evidence root `/tmp/pact-1748-task110-live.nDlkjd`; machine verdict in
+`c-schema-verdict.json`.
+
 ## R5.7 Verdict and append-only records
 
 Mechanism-level PASS requires:
