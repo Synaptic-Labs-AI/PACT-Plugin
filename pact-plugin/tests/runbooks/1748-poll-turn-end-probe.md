@@ -1921,6 +1921,76 @@ passed. Both target processes and tmux sessions were cleaned up. Evidence root
 Mechanism-level PASS is not established: two stock preflights passed, both
 patched preflights and all six acceptance arms remain unexecuted.
 
+### R5 Task #114 final patched retry — four preflights PASS, direct-F contradiction STOP — 2026-12-11
+
+Task #112's stock C-schema and C-fire PASS results were carried forward without
+another stock launch. The restored 1,185-file baseline and all four original
+checksums were verified before one repeat of the exact four-file patch from
+`d1d6de7268b771facc9963142bee18979645d5c9`. The 25-file import closure and all
+six patched smokes passed.
+
+The sole replacement patched target used Task #84's direct `tmux new-session`
+command-argument mechanics. The complete command and fresh cwd were read back
+before launch, and filesystem and post-launch target read-backs both confirmed
+`/tmp/pact-1748-task114-live.KGq3S2/cwd` before any setup prompt. Plugin reload
+completed. Session `d7321352-aaad-48a2-87a5-602ab67df6ec` supplied exactly
+`REPL` and `advisor` on its first request at raw line 62, with no top-level
+`Poll`; the 1,063,607-byte setup transcript has SHA-256
+`eec1dd0576f7da41e02615fa8dea13ea9ae8225e5e9fc953c5f47e845b5a419b`.
+
+M-success PASS in disposable team `session-d7321352`: matching job `3fb010ea`
+had deadline/actual `nextFireAt` `2026-12-11T02:08:00Z`; unrelated control
+`e604d486` had actual `nextFireAt` `2026-12-11T02:13:00Z`. The controlled
+teammate's original `SendMessage` was sent at `01:56:56.426Z`, received by the
+lead at `01:56:57.254Z`, and resumed the lead at `01:56:59.169Z`, 2.743 seconds
+after send. The raw predicate was verified before acceptance. Task #1 was
+accepted before matching cancellation; the matching id was absent while the
+unrelated control remained, and final cleanup left `jobs: []`. Four non-empty
+snapshots recorded absent, present, present-before-acceptance, and completed
+states. Census `1748-census-2`, lines 323-478, found zero ordinary-plus-blob
+`Poll`; no lead background handle, `pact_wait`, or invalidating interrupt
+occurred. The 1,425,013-byte lead transcript has SHA-256
+`f048faa77761102d5c502a22976fc57f9b4f2a8aa4a03068c866cdb1cdae8866`;
+the 637,053-byte teammate transcript has SHA-256
+`35ead0235c9faf3b77504115749df888e24cf10c378a4e258d37c451522bd84f`.
+
+M-expiry PASS after that gate: job `d86efcb8` had not-before deadline/actual
+`nextFireAt` `2026-12-11T02:04:00Z`, actual fire `02:04:00.638Z`, and raw
+`schedule_wakeup` `02:04:00.670Z`. No early `EXPIRED` or replacement occurred.
+The decision turn made no `CronList` or `CronDelete`; its raw read returned
+`early:false`, predicate absent, and Task #2 pending. Exact loud
+`PACT-R5-M-EXPIRY EXPIRED team=session-d7321352 task=2` appeared at
+`02:04:11.882Z`, 11.244 seconds after fire. A separate post-fire `CronList`
+returned `jobs: []`; there was no matching `CronDelete` or later `CronCreate`.
+All three pending/raw-absent snapshots were identical with SHA-256
+`885aed51cfe46bc051fb893e86144cf5b740cbae31d9c8cbd93f6916b391e87d`.
+Census `1748-census-2`, lines 479-582, found zero ordinary-plus-blob `Poll`;
+no lead background handle, `pact_wait`, or invalidating interrupt occurred.
+The 1,540,435-byte lead transcript has SHA-256
+`fc8d18384b75c0913c82475166b1e0d344b284c47213ef0699e9f876f6415094`.
+All five preserved direct/synthetic parser controls were rediscovered before
+these zero counts were interpreted.
+
+Both patched preflights therefore pass, but all six F/T/H arms are **NOT RUN**
+and their censuses are **NOT RUN**, not zero-Poll PASS. R5.5 arm F requires a
+known-present direct `toolu_…` `Poll` control, while this required operator's
+measured first-request schema supplies only `REPL` and `advisor`. The required
+positive control cannot run on that shape. Substituting synthetic `Poll`,
+relaxing the census, or bypassing F is forbidden, so the overall verdict is
+**STOP** at the acceptance-design contradiction. No Team 1 or Team 2 session
+was launched, no acceptance arm was attempted, and no third patch round is
+requested. This establishes no product defect from `Poll` absence and no
+mechanism-level PASS.
+
+Mandatory restoration completed at `2026-12-11T02:11:24.093997+00:00`. All four
+files matched their recorded original checksums, checksummed backup, and Git
+`a3870411`; the complete 1,185-file installed tree had no missing, extra, byte,
+or mode differences both immediately after restoration and after final smokes.
+No added files remained, affected caches were cleared, 6/6 restored smokes
+passed, and the patched target process and tmux session are absent. Evidence
+root `/tmp/pact-1748-task114-live.KGq3S2`; machine verdict in
+`task114-verdict.json`.
+
 ## R5.7 Verdict and append-only records
 
 Mechanism-level PASS requires:
