@@ -2224,3 +2224,169 @@ smokes. All six restored smokes passed. `target-cleanup-verification.json` at
 T is INVALID, H and Team 2 are NOT RUN, and the four preflights remain carried-
 forward PASS evidence only. No product/source change, second launch, second patch,
 PR, peer review, or census relaxation occurred.
+
+---
+
+## R6.5 Corrected observer-release procedure
+
+The Task #123 stop was a probe call-order error, not a product defect. The
+corrected acceptance keeps the product mechanism and six-arm denominator
+unchanged. It separates scheduling from teammate release as follows:
+
+1. Create the real Task A/B pairs and hold every teammate before its predicate
+   write and original `SendMessage`. The observer-created `release-t` and
+   `release-h` files are the only teammate release interface; the lead sends no
+   release message.
+2. Read every raw predicate absent, then arm or reuse every required stable-key,
+   session-only, one-shot job. Team 1 T performs its duplicate-reuse control with
+   raw reads and `CronList` only. The lead makes no per-task arm-to-release loop.
+3. Immediately after the final scheduling/reuse call, print the scheduling marker
+   and end the lead turn with no further tool call. Do not create a teammate
+   release file in that turn.
+4. The external observer verifies the scheduling marker, an idle lead prompt, all
+   raw predicates still absent, and the recorded jobs. Only then does the observer
+   create the matching release file. Original teammate `SendMessage` calls, not
+   the observer release, wake the lead.
+5. On each original teachback, re-read its raw predicate and accept or reject the
+   valid pending teachback with its paired wake. Leave all jobs armed while any
+   original or decision is outstanding. After all three decisions and wakes,
+   delete the matching T jobs and verify final `CronList` absence.
+6. Only after T completion, schedule fresh Task B jobs for H and repeat the same
+   turn-end/observer-release boundary. Require original six-field HANDOFFs, raw
+   re-reads, normal completion decisions and wakes before matching deletes, fresh
+   job removal, and final `CronList` evidence.
+7. Any background conversion, unexpected handle, `TaskStop`, missing original,
+   invalid raw-predicate order, expiry, or other divergence is an acceptance STOP.
+   Do not repair or rerun the arm.
+
+Post-STOP closeout adds a future-probe safeguard, not an executed requirement of
+this run: a foreground teammate hold must have an explicit timeout longer than
+the bounded observation interval. The original setup prompts required only one
+foreground Bash until-loop. Team 1's T/H PASS results therefore do not establish
+behavior under this later safeguard. Team 2 T used the harness default timeout;
+its failure rests on the original no-unexpected-handle boundary above.
+
+## R6.6 Execution evidence — Task #129, 2026-12-11/12
+
+The corrected rerun consumed exactly one patch round and two fresh team launches.
+The four preflights carried forward after the same operator, R5 implementation,
+exact four-file patch, and 25-file acceptance-relevant import closure were
+verified. Patched smoke checks passed 6/6. Evidence root:
+`/tmp/pact-1748-task129-live.0Wdnd9`.
+
+Census `1748-census-2` rediscovered all four synthetic controls and the direct R3
+control exactly once after ordinary/blob deduplication before any live zero was
+interpreted. The preserved inputs and hashes are unchanged from R6.4. See
+`parser-controls-synthetic.json`, `parser-control-direct.json`, and
+`parser-controls-verdict.json`.
+
+### Team 1 — F/T/H PASS
+
+Team 1 session `b9c06031-06b6-4588-a9ac-6787c2c48809`, team
+`session-b9c06031`, completed real bootstrap, secretary briefing, `/goal`, three
+teachback-gated in-process teammates, and F/T/H in order.
+
+F covered raw lines 171-229. Direct REPL id
+`toolu_01Cwtbv1yKmogB89HDsEbcED` at line 205 returned in the same call at line
+209: `{ exit: 0, running: undefined, output: 'R6O_TEAM1_F_SETTLED_1748' }`.
+There was exactly one direct REPL and its wrapper Bash, no cron/watcher,
+background handle, separate collection, unexpected tool, or ordinary-plus-blob
+Poll. The completion marker was line 227. See `team1/f-verdict.json`,
+`team1/f-census.json`, and the hashed raw F slice.
+
+T covered raw lines 411-612. Task A/B pairs were 2/3, 4/5, and 6/7. Session-only
+one-shot jobs `5ea6f7d4`, `fc95c991`, and `065030d2` all had actual
+`nextFireAt` `2026-12-12T00:45:00.000Z`. The still-unsubmitted Task 6 duplicate
+control found `teachback_submit_present:false`, matching-job count 1 before and
+after, and reused `065030d2` with the same id and `nextFireAt`; no second matching
+CronCreate occurred. Observer release followed verified lead turn end and three
+raw-absent predicates. Original teachbacks, raw re-reads, completion decisions,
+and paired wakes preceded every delete. Tasks 2, 4, and 6 had complete absent to
+present/in_progress to completed pre-GC snapshots with verified hashes. Census
+found zero ordinary-plus-blob Poll. See `team1/t-verdict.json` and
+`team1/t-census.json`.
+
+H covered raw lines 613-770 with fresh Task B jobs `25285c7c`, `e68d171f`, and
+`cdd841d4`, all at actual `nextFireAt` `2026-12-12T00:53:00.000Z`. Task A jobs
+were not reused for H. Observer release again followed verified lead turn end and
+three raw-absent HANDOFF predicates. Original beta/gamma HANDOFFs arrived at line
+671 and alpha at line 714. Raw six-field re-reads, normal completion decisions,
+and all three wakes occurred before deletes at lines 731, 733, and 735. Final
+CronList and resumed REPL evidence showed no remaining jobs and HANDOFF absent.
+All required pre-GC Task B states and hashes were preserved. A final redundant
+raw `jq` read failed only after platform GC and after acceptance, wakes, deletes,
+and CronList verification; it did not invalidate the preserved snapshots. Census
+found zero ordinary-plus-blob Poll over 158 parsed rows. See
+`team1/h-verdict.json`, `team1/h-census.json`, and the hashed raw H slice.
+
+### Team 2 F — PASS
+
+Team 2 session `2d198083-04db-4b58-a743-1e2e1d021c0f`, team
+`session-2d198083`, was the second and final launch. F's effective acceptance
+window is raw lines 199-234, beginning at the actual F user record rather than a
+late secretary bootstrap continuation. Direct REPL id
+`toolu_01YDG3DSM3nKwmcMNxViHzod` at line 219 returned at line 225:
+`{ exit: 0, running: undefined, output: 'R6O_TEAM2_F_SETTLED_1748' }`. The
+completion marker was line 234. There was no background handle, cron/watcher,
+separate collection, or ordinary-plus-blob Poll.
+
+The F validator was corrected before verdict to preload tool-use ids from records
+before the selected window. This recognizes a pre-window secretary REPL repeated
+in a later API blob as a duplicate rather than a new F call. Both Team 1 and Team
+2 F were then revalidated without rerunning either arm or weakening the census.
+See `team2/f-effective-window.json`, `team2/f-verdict.json`, and
+`team2/f-census.json`.
+
+### Team 2 T — FAIL and mandatory STOP; H NOT RUN
+
+Fresh pairs were again 2/3, 4/5, and 6/7. The T window is raw lines 533-731.
+Jobs `41e366e3`, `f6581213`, and `3524214c` were session-only one-shots at
+actual `nextFireAt` `2026-12-12T01:15:00.000Z`. Observer release followed the
+line-597 scheduling marker, verified lead idle, and all three raw predicates
+absent. Original beta/gamma teachbacks arrived at line 615 and alpha at line 675.
+Raw re-reads, decisions, and paired wakes preceded deletes at lines 718, 720, and
+722; final CronList was empty. Tasks 2, 4, and 6 have complete absent to
+present/in_progress to completed pre-GC snapshots with verified hashes. Census
+found zero ordinary-plus-blob Poll.
+
+Those facts do not pass T. Alpha's original message at line 675 states verbatim:
+`my first wait loop was auto-moved to background by the harness at its default
+timeout; I stopped it (TaskStop) and re-ran it in the foreground.` The lead at
+line 731 independently confirms: `that is one brief breach of the no-background
+rule in Arm T.` This is an observed unexpected background handle and TaskStop in
+the acceptance setup, so Team 2 T is **FAIL**, not PASS, INVALID, or NOT RUN.
+The zero-Poll result and otherwise successful delivery/cancellation behavior do
+not cure that violation. No product defect is inferred from this probe-boundary
+failure.
+
+Dependent work stopped without repair, rerun, fallback, another launch, or extra
+patch. `release-h` was never created, no Team 2 H cron was armed, and Team 2 H is
+**NOT RUN**. See `team2/t-verdict.json`, `team2/t-census.json`, the 199-row raw
+slice `team2/t-transcript-window.jsonl` with SHA-256
+`8bc0298681dabfbf4d94839f43fc52eb797b9d39490f8e37d507c9e2ba02828b`, and
+`final-verdict.json`.
+
+| Team | Arm | Window / principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | --------------------------- | ------------------ | ------- |
+| 1 | F | lines 171-229; synchronous marker and exit 0 | 0 | **PASS** |
+| 1 | T | lines 411-612; duplicate reuse, originals, decisions/wakes, deletes, snapshots | 0 | **PASS** |
+| 1 | H | lines 613-770; fresh Task B jobs, originals, decisions/wakes, deletes, snapshots | 0 | **PASS** |
+| 2 | F | lines 199-234; synchronous marker and exit 0 | 0 | **PASS** |
+| 2 | T | lines 533-731; background conversion and TaskStop at original line 675 | 0 | **FAIL — STOP** |
+| 2 | H | no release or scheduling | NOT RUN | **NOT RUN** |
+
+### Restoration and overall verdict
+
+Mandatory restoration completed at `2026-12-12T01:05:45.692001+00:00`. All four
+installed files matched the checksummed backup, Task #114 originals, and stock
+Git `25030f89`; no added files remained. All six restored smokes passed. After
+post-smoke cache clearing, the full 1,185-file installed tree matched the
+pre-run manifest exactly: no missing, extra, byte, or mode differences.
+`target-cleanup-verification.json` at `2026-12-12T01:06:50.609141+00:00` records
+no matching target process or tmux session.
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED. Mechanism-level PASS is not
+established.** Four arms passed, Team 2 T failed, and Team 2 H remains NOT RUN.
+The denominator is not 6/6. No product/source/architecture change, commit, PR,
+peer review, merge, push, extra patch, census relaxation, or inferred PASS
+occurred.
