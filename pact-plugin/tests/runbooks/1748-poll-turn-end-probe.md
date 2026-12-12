@@ -2390,3 +2390,166 @@ established.** Four arms passed, Team 2 T failed, and Team 2 H remains NOT RUN.
 The denominator is not 6/6. No product/source/architecture change, commit, PR,
 peer review, merge, push, extra patch, census relaxation, or inferred PASS
 occurred.
+
+---
+
+## R7.1 Explicit-timeout acceptance procedure
+
+R7 changes only the acceptance probe's teammate holds. It preserves the R5
+product mechanism, R6 synchronous-F control, corrected observer-release order,
+four carried-forward preflights, census, and fresh two-team six-arm denominator.
+No R6 arm verdict carries into R7.
+
+Before either T setup, choose numeric milliseconds `B`, `I`, and `O` with
+`B < I < O`. `B` starts at actual nested hold invocation and covers the complete
+setup review, scheduling, lead turn end, pre-release read-back, observer release,
+one release check, and normal foreground return. `I` is the explicit nested
+execution timeout and `O` the explicit outer REPL timeout. Stop if the measured
+operator cannot accommodate all three values; never silently shorten one.
+
+Every T/H setup prompt must name its unique absolute release path and `B/I/O`,
+and require exactly one foreground hold of this form, with values substituted:
+
+```text
+REPL({
+  code: "const w = await $`until [ -e <absolute-release-file> ]; do sleep 5; done; echo released`.timeout(<I>).nothrow(); ({exit: w.exitCode, output: w.stdout})",
+  description: "Hold for observer release with explicit nested timeout",
+  timeout: <O>
+})
+```
+
+The prompt must prohibit background execution, `TaskStop`, a separate collection
+call, and background recovery. An outer timeout or shell timeout alone is not
+compliance. Apply the same contract independently to every T and H hold in both
+teams.
+
+Use these observer gates in addition to the R6.5 release boundary:
+
+1. Before setup submission, read back the prompt hash, release paths, numeric
+   arithmetic, mandatory two-layer call, and absence of recovery wording.
+2. After the tasks-ready marker and before scheduling, read every participating
+   teammate's raw transcript. Require exactly one expected outer REPL with
+   `timeout: O`, its generated nested Bash with `timeout: I`, the expected
+   release path, foreground shape, no unexpected handle or `TaskStop`, and every
+   raw predicate absent. A known-present R6 beta/gamma call can validate the
+   reader but is not R7 evidence.
+3. If a pre-scheduling check is missing or false, do not send scheduling or
+   create a release file. Record pre-arm validation STOP and mark the affected
+   arm NOT RUN. An already-observed forbidden handle remains a setup breach and
+   stops the run.
+4. Only after all three holds pass may the observer send the existing scheduling
+   prompt. The lead reads raw predicates absent, arms/reuses all jobs, performs
+   the Team 1 T duplicate control, prints the scheduling marker, and ends its
+   turn without releasing anyone.
+5. After that turn end and before release, re-read the same teammate records,
+   raw predicates, and jobs. Require every hold still foreground with no async
+   conversion, `TaskStop`, timeout recovery, or predicate write. Only then create
+   the single matching release file. Original teammate messages wake the lead.
+6. A post-scheduling forbidden handle or `TaskStop` is FAIL; other contradictory
+   post-scheduling evidence is INVALID. Do not release, repair, rerun, or start
+   dependent work. Repeat every gate for H with fresh Task B jobs and holds.
+
+PASS requires every R7 condition and the preserved R6 evidence controls. Zero
+Poll never cures missing calls, handles, originals, ordering, snapshots, or
+restoration failures. Mechanism PASS requires all four valid preflights, 6/6
+fresh R7 arms, all parser controls, and complete restoration.
+
+## R7.2 Execution evidence — Task #135, 2026-12-12
+
+The run consumed exactly one authorized four-file patch round and one of the two
+permitted fresh launches. Evidence root: `/tmp/pact-1748-task135-live.kh0E1u`.
+The installed 1,185-file stock tree, 25-file acceptance-relevant closure, exact
+patch hashes, CC 2.1.337 executable, and census script matched their accepted
+identities before launch. All four preflights were eligible to carry forward;
+all six patched smokes passed. Census `1748-census-2` rediscovered all five
+preserved controls before any live zero was interpreted.
+
+The selected values were `B=450000`, `I=540000`, and `O=590000` ms, satisfying
+`450000 < 540000 < 590000`, with 90,000 ms between B/I and 50,000 ms between
+I/O. B comprised 150,000 ms for pre-scheduling call review, 90,000 ms for
+scheduling and turn end, 120,000 ms for pre-release re-read, 60,000 ms for
+release/check/return, and 30,000 ms contingency. R6 beta/gamma established that
+the measured nested layer accepts 540,000 ms; R6 alpha established only outer
+590,000 ms accommodation, not a passing hold. See `timeout-contract.json`.
+
+### Team 1 F — PASS
+
+Team 1 session `3fc5eb4f-1312-4065-b9df-ca57d0a769b1`, team
+`session-3fc5eb4f`, completed real bootstrap and secretary briefing. F covered
+raw lines 180-215. Direct REPL id `toolu_01VGGJbJoackrcfLPxiQEvk1` at line 190
+returned in the same call at line 202:
+`{ exit: 0, running: undefined, output: 'R7O_TEAM1_F_SETTLED_1748' }`.
+There was exactly one direct REPL and one generated wrapper Bash, no cron,
+watcher, background handle, separate collection, unexpected tool, or divergence
+marker. The completion marker was line 213. Census found zero ordinary-plus-blob
+Poll over the non-empty full F window. See `team1/f-verdict.json`,
+`team1/f-census.json`, and the hashed raw F slice.
+
+### Team 1 T — pre-arm validation STOP; H and Team 2 NOT RUN
+
+The T/H setup prompt named both release paths and B/I/O and required the exact
+mandatory two-layer call for every teammate. `/goal` was activated through the
+UI after the lead's attempted Skill invocation was refused. Fresh Task A/B pairs
+were 2/3, 4/5, and 6/7 for `r7o-t1-alpha`, `r7o-t1-beta`, and `r7o-t1-gamma`.
+All six raw `teachback_submit` and `handoff` predicates were absent. Pre-GC
+snapshots were active before gate 2.
+
+The pre-scheduling raw read found exactly one exact outer hold per teammate:
+
+| Owner | Raw transcript line | Outer REPL id | Outer O | Generated nested Bash |
+| ----- | ------------------- | ------------- | ------- | --------------------- |
+| alpha | 97 | `toolu_01R39HHq4bTznemPDEfbzMne` | 590000 | absent |
+| beta | 96 | `toolu_01Gc6WfxVTfJcxkSBgUxs5DW` | 590000 | absent |
+| gamma | 87 | `toolu_016VkT1D9276hUnbAEQ6CNE8` | 590000 | absent |
+
+Each outer input contained the correct `release-t` path and
+`.timeout(540000).nothrow()`. However, no generated nested Bash hold record
+appeared in any of the three raw teammate transcripts during the bounded
+60-second read. The same reader rediscovered R6 Team 2 beta's nested Bash at
+line 94 with `timeout: 540000`, so the R7 absence is not a reader-wide negative.
+Gate 2 therefore failed: the actual nested timeout could not be validated.
+
+No scheduling prompt was sent, no acceptance cron job was created, neither
+release file was created, and no forbidden handle or `TaskStop` was observed.
+The T setup/stop window at main raw lines 216-404 had zero ordinary-plus-blob
+Poll, but that zero does not cure the missing gate. Team 1 T is **NOT RUN —
+pre-arm validation STOP**, not FAIL or INVALID. Team 1 H was not started and is
+**NOT RUN**. The second launch was not started, so all three Team 2 arms are
+**NOT RUN**. No R6 arm was counted and no product defect is inferred. See
+`team1/t-prearm-validation.json`, the three hashed pre-cleanup teammate
+transcript snapshots, `team1/t-census.json`, and `final-verdict.json`.
+
+Two setup-instrumentation disclosures are retained. The first automated prompt
+checker returned `valid:false` because it looked twice for the adjacent literal
+`MUST make`, while the compliant H sentence read `MUST then make`; the shell did
+not fail closed before submission. `team1/t-setup-prompt-validation.json`
+records that checker defect and the actual prompt properties, without treating
+its initial boolean as a pass. Separately, the subject lead reported that its
+raw-predicate check also listed observer-directory file names; it opened no
+observer file. Neither disclosure was used to infer an arm or product verdict.
+
+| Team | Arm | Principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | ------------------ | ------------------ | ------- |
+| 1 | F | lines 180-215; synchronous marker and exit 0 | 0 | **PASS** |
+| 1 | T | exact outer holds; all three nested Bash records absent before scheduling | 0 in setup window | **NOT RUN — pre-arm STOP** |
+| 1 | H | dependent stop; no scheduling or release | NOT RUN | **NOT RUN** |
+| 2 | F | launch not started | NOT RUN | **NOT RUN** |
+| 2 | T | launch not started | NOT RUN | **NOT RUN** |
+| 2 | H | launch not started | NOT RUN | **NOT RUN** |
+
+### Restoration and overall verdict
+
+Restoration completed at `2026-12-12T02:40:58.211205+00:00`. All four installed
+files matched the checksummed backup, Task #114 originals, and stock Git
+`25030f89`; no added files remained and affected caches were cleared. All six
+restored smokes passed. The full 1,185-file installed tree then matched the
+pre-run manifest exactly: no missing, extra, byte, or mode differences.
+`target-cleanup-verification.json` at `2026-12-12T02:41:09.016828+00:00` records
+no matching target process or tmux session.
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED. Mechanism-level PASS is not
+established.** The fresh denominator has one PASS and five NOT RUN arms, zero
+FAIL and zero INVALID arms. The four preflights remain carried-forward PASS
+evidence only. No additional launch, preflight, patch, repair, rerun, product/
+source/architecture edit, PR, peer review, merge, push, census relaxation, or
+inferred PASS occurred.
