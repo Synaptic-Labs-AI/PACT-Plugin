@@ -3152,3 +3152,94 @@ failed. The four preflights and five parser controls remain supporting evidence
 only. No additional launch, preflight, patch, repair, rerun, marker alias,
 census relaxation, PR, peer review, merge, push, or inferred product
 defect/PASS occurred.
+
+## R11.1 Timing/read-staged acceptance procedure
+
+R11 preserves the R5 product mechanism and R10 observer-before-goal barrier,
+with six fresh arms and no carried-forward arm verdict. It moves every
+skill/raw-task/artifact read and complete payload preparation before each T/H
+hold. After release, each teammate must use one foreground REPL containing only
+nested TaskUpdate, SendMessage, and direct-file JSON read-back: write the full
+prepared predicate, read the same raw task with `file(<absolute-path>).json()`,
+validate required fields, send the exact original, then write intentional_wait.
+No Skill, nested shell, rtk, cat, jq, Read, TaskGet, other-task read, or recovery
+is permitted in that post-release path.
+
+Every fresh T/H hold uses `B=540000`, `I=570000`, and `O=600000` ms. B starts at
+the earliest actual outer hold and covers the entire remaining sequence through
+observer read-back. The observer externally computes each scheduling deadline
+as earliest hold plus B plus 60,000 ms and supplies literal ISO/cron values. The
+twelve-step R10 order otherwise remains mandatory, including pair-only creation,
+raw string-id/graph checks, final-byte prompt hash, pre/post-goal Agent census,
+verified lead turn end, exact originals, decisions/wakes before deletes, fresh H
+jobs, and all snapshots.
+
+Do not approve any prompt, change permissions, add an allowlist, or use
+bypassPermissions. A teammate prompt before an original makes that arm INVALID
+and stops the run. Setup divergence before scheduling is STOP with affected and
+dependent arms NOT RUN. No timeout extension, repair, rerun, replacement,
+second patch, third launch, or marker/parser relaxation is permitted. Mechanism
+PASS requires four identity-eligible preflights, 6/6 fresh arms, 5/5 parser
+controls, every run-control gate, and complete restoration. No PR or peer review
+is permitted without mechanism PASS.
+
+## R11.2 Execution evidence — Task #158, 2026-12-12
+
+Evidence root: `/tmp/pact-1748-task158-live.wE4Db8tK`. Pre-mutation checks
+reconfirmed the clean worktree at `c615b7bc`, stock installed tree at
+`25030f89`, extracted CC 2.1.337 operator/hash, R5 implementation `d1d6de7`,
+exact four-file patch hashes, 25-file import closure, and census identity. All
+four preflights were eligible to carry forward. All five offline parser controls
+were rediscovered in the fresh evidence root before any live zero could be
+interpreted. See `preflight-identity.json` and `parser-controls-verdict.json`.
+
+The run consumed exactly one authorized patch round. The patched tree and
+25-file closure matched, and all six patched smokes passed. It then consumed one,
+not two, fresh Task #84-shaped launches. Team 1 session
+`41d00094-1f53-4557-bf2a-9093fba243a4` started with goal inactive. No F prompt,
+pair creation, acceptance fan-out, T/H hold, goal activation, scheduling, cron,
+or observer release occurred.
+
+### Bootstrap permission STOP — all arms NOT RUN
+
+During the required bootstrap, the lead requested approval to run
+`python3 "/home/ubuntu/.claude-kimi/plugins/cache/pact-plugin/PACT/4.9.4/hooks/shared/backlog.py" show`.
+The observer recorded `PERMISSION_REQUIRED` at
+`2026-12-12T18:52:14.271324+00:00`, before the bootstrap completion marker and
+before F. R11 did not authorize approving that prompt or changing permissions,
+so no approval was given and the run stopped. The pending pane is preserved in
+`team1/bootstrap-wait.pane.txt`; the stop record is
+`team1/bootstrap-stop-record.json`.
+
+This was a pre-F lead bootstrap accommodation failure, not a teammate
+post-release original-path result and not a product-defect finding. All six arms
+therefore remain NOT RUN rather than PASS, FAIL, or INVALID. There is no live F,
+T, or H evidence window and no live Poll census to interpret. The second launch
+was not consumed.
+
+| Team | Arm | Principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | ------------------ | ------------------ | ------- |
+| 1 | F | bootstrap stopped on a lead permission prompt before F | NOT RUN | **NOT RUN** |
+| 1 | T | no pair, teammate, hold, scheduling, or release | NOT RUN | **NOT RUN** |
+| 1 | H | dependent on the stopped setup | NOT RUN | **NOT RUN** |
+| 2 | F | second launch not consumed after Team 1 STOP | NOT RUN | **NOT RUN** |
+| 2 | T | second launch not consumed after Team 1 STOP | NOT RUN | **NOT RUN** |
+| 2 | H | second launch not consumed after Team 1 STOP | NOT RUN | **NOT RUN** |
+
+### Restoration and overall verdict
+
+Mandatory restoration completed at `2026-12-12T18:53:28.848520+00:00`. All four
+installed files matched the checksummed backup, Task #114 originals, and stock
+Git `25030f89`; no added files remained and affected caches were cleared. All
+six restored smokes passed. The full 1,185-file installed tree matched the
+pre-run manifest exactly at `2026-12-12T18:53:29.019080+00:00`: no missing,
+extra, content, or mode differences. `target-cleanup-verification.json` at
+`2026-12-12T18:53:38.782704+00:00` records no matching target process or tmux
+session. Restoration is PASS independently of the arm verdict.
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED. Mechanism-level PASS is not
+established.** The exact counts are 0 PASS, 0 FAIL, 0 INVALID, and 6 NOT RUN.
+The denominator is not 6/6. The four preflights and five parser controls remain
+supporting evidence only. No prompt approval, permission change, additional
+launch, preflight, patch, repair, rerun, marker alias, census relaxation, PR,
+peer review, merge, push, or inferred product defect/PASS occurred.
