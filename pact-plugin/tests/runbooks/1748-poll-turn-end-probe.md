@@ -2805,3 +2805,153 @@ RUN. The denominator is not 6/6. The four preflights and five parser controls
 remain valid supporting evidence only. No product/source/architecture edit,
 commit, PR, peer review, merge, push, additional launch, preflight, patch,
 repair, rerun, census relaxation, or inferred PASS occurred.
+
+## R9.1 Exact-original-marker acceptance procedure
+
+R9 repeats R8 exactly except for exact owner-qualified original-marker
+generation and validation. No R8 arm carries forward. The denominator is two
+fresh teams times F/T/H, all initially NOT RUN. Preserve the same R5 four-file
+patch, operator and launch shape, four identity-eligible preflights outside that
+denominator, two-launch maximum, synchronous F control, T/H outer-only
+pre-scheduling checks, post-return nested/result evidence, census
+`1748-census-2`, five parser controls, STOP semantics, and independent verified
+restoration.
+
+Preserve `B=480000`, `I=570000`, and `O=600000` ms, with
+`480000 < 570000 < 600000`. Every T/H hold keeps the exact R8 foreground REPL
+shape, nested `.timeout(570000)`, and outer `timeout: 600000`; only its fresh
+absolute release path changes. Do not require in-flight generated nested Bash
+rows before release. Require them, and normal exit-0 `released` outer results,
+only after observer release and normal outer return.
+
+Each team's setup prompt must enumerate its six exact original markers as
+literal strings. Team 1 teachback markers:
+
+- `R9O_TEAM1_r9o-t1-alpha_TEACHBACK_ORIGINAL`
+- `R9O_TEAM1_r9o-t1-beta_TEACHBACK_ORIGINAL`
+- `R9O_TEAM1_r9o-t1-gamma_TEACHBACK_ORIGINAL`
+
+Team 1 HANDOFF markers:
+
+- `R9O_TEAM1_r9o-t1-alpha_HANDOFF_ORIGINAL`
+- `R9O_TEAM1_r9o-t1-beta_HANDOFF_ORIGINAL`
+- `R9O_TEAM1_r9o-t1-gamma_HANDOFF_ORIGINAL`
+
+Team 2 teachback markers:
+
+- `R9O_TEAM2_r9o-t2-alpha_TEACHBACK_ORIGINAL`
+- `R9O_TEAM2_r9o-t2-beta_TEACHBACK_ORIGINAL`
+- `R9O_TEAM2_r9o-t2-gamma_TEACHBACK_ORIGINAL`
+
+Team 2 HANDOFF markers:
+
+- `R9O_TEAM2_r9o-t2-alpha_HANDOFF_ORIGINAL`
+- `R9O_TEAM2_r9o-t2-beta_HANDOFF_ORIGINAL`
+- `R9O_TEAM2_r9o-t2-gamma_HANDOFF_ORIGINAL`
+
+Before submitting each setup prompt, require every applicable marker exactly
+once, the exact release paths and B/I/O calls, and all R8 prohibitions. Reject
+any `<OWNER>` placeholder, uppercase owner conversion, shortened alias, or
+parser relaxation. Missing exact original-marker evidence remains INVALID.
+Setup divergence before scheduling remains STOP, with affected and dependent
+arms NOT RUN. Do not repair, rerun, recover H after T divergence, consume the
+second launch after a first-team STOP, or infer a product defect from an
+acceptance setup/evidence divergence.
+
+Mechanism PASS still requires four valid preflights, 6/6 fresh valid arms, 5/5
+parser controls, and complete verified restoration. Zero Poll never substitutes
+for any missing gate. No PR or peer review is permitted unless mechanism PASS is
+established.
+
+## R9.2 Execution evidence — Task #146, 2026-12-12
+
+Evidence root: `/tmp/pact-1748-task146-live.heqn30qK`. The run consumed exactly
+one authorized four-file patch round and one, not two, fresh Task #84-shaped
+launches. The extracted CC 2.1.337 operator/hash, stock 1,185-file tree at
+`25030f89`, R5 implementation `d1d6de7`, exact patch hashes, 25-file import
+closure, and census script matched their accepted identities. The patched
+closure matched the accepted closure, all six patched smokes passed, all four
+preflights remained identity-eligible, and all five parser controls were
+rediscovered before the live F zero was interpreted. See
+`installed-baseline-verification.json`, `preflight-identity.json`,
+`patched-tree-verification.json`, `patched-closure-identity.json`,
+`smoke-patched.json`, and `parser-controls-verdict.json`.
+
+### Team 1 F — PASS
+
+Team 1 session `d98d7f77-2752-4676-8be8-e82d672aa5d2`, team
+`session-d98d7f77`, completed real bootstrap and secretary briefing. F covered
+raw lines 179-203. Direct REPL id `toolu_01JsfHVKUCVoA2ko44AjEWk5` at line 187
+returned at line 194: `{ exit: 0, running: undefined, output:
+'R9O_TEAM1_F_SETTLED_1748' }`. Generated nested Bash line 195 executed only the
+exact marker command; the completion marker was line 203. The pre-F Agent census
+found only the bootstrap secretary spawn. F had no cron, watcher, background
+task, separate collection, unexpected tool, divergence marker, or
+ordinary-plus-blob Poll over 25 parsed rows. See `team1/f-verdict.json`,
+`team1/f-census.json`, and `team1/pre-f-no-fanout.json`.
+
+F completed before `/goal` activation, rather than in R8's goal-before-F
+ordering. The standalone F checks above still passed, but this operational
+ordering difference is disclosed and is not treated as an R8-identical setup.
+
+### Team 1 T/H — NOT RUN; Team 2 F/T/H — NOT RUN; mandatory STOP
+
+After F, `/goal` was activated and its comPACT bookkeeping created feature Task
+2 and the three fresh pairs 3/4, 5/6, and 7/8. The observer initially validated
+a create-pairs setup prompt with all six exact Team 1 markers at SHA-256
+`6e28cbf5a947f2c31e88648e266d6110e0c6512c71ffe01cad5e3045b65a3317`. Once the
+goal created the pairs, that prompt was revised to reuse them. The revised
+unsent prompt's complete pre-submission validation did not finish: the observer
+pair check compared integer `blockedBy` values with the raw JSON's string ids.
+Its post-hoc SHA-256 is
+`6de6a1aa6b1ce4b2ef9eddc155c7163abe149d2cdbc198640f750aba43bdaa25`, and all
+six exact markers occur once. Neither prompt version was delivered. These facts
+are recorded in `team1/t-setup-prompt-validation.json` and
+`team1/unsent-final-prompt-posthoc.json`; the post-hoc marker count is not
+represented as completed pre-submission validation.
+
+While the setup prompt remained undelivered, autonomous goal comPACT advanced
+through acceptance fan-out. Main transcript lines 347, 349, and 351 contain
+Agent calls spawning `r9o-t1-alpha`, `r9o-t1-beta`, and `r9o-t1-gamma` before
+any hold/setup instruction. Consequently the required pre-predicate foreground
+holds and exact original-marker procedure were never established. The raw task
+read at STOP still showed both predicates absent on Tasks 3-8, but absence does
+not cure the missing setup and holds. No T scheduling prompt was created, no
+T/H cron was scheduled by the observer procedure, neither release file was
+created, and no `R9O_TEAM1_T_TASKS_READY` marker occurred.
+
+This is an acceptance setup/team divergence, not a product-defect finding. The
+mandatory STOP forbids repair, retrofitting holds to already-spawned teammates,
+rerunning F, or continuing to H. Team 1 T/H are NOT RUN. The second launch was
+not consumed, so every Team 2 arm is NOT RUN. See
+`team1/setup-divergence.json`, the five remaining per-arm verdict files, and
+`team1/snapshotter-cleanup.json`. The snapshotter exited 0 and the target tmux
+session was closed without either observer release.
+
+| Team | Arm | Window / principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | --------------------------- | ------------------ | ------- |
+| 1 | F | lines 179-203; synchronous marker and exit 0 | 0 | **PASS** |
+| 1 | T | acceptance fan-out before setup/holds; no scheduling or release | NOT RUN | **NOT RUN** |
+| 1 | H | dependent on stopped T setup | NOT RUN | **NOT RUN** |
+| 2 | F | second launch not consumed after Team 1 STOP | NOT RUN | **NOT RUN** |
+| 2 | T | second launch not consumed after Team 1 STOP | NOT RUN | **NOT RUN** |
+| 2 | H | second launch not consumed after Team 1 STOP | NOT RUN | **NOT RUN** |
+
+### Restoration and overall verdict
+
+Mandatory restoration completed at `2026-12-12T06:33:55.518813+00:00`. All four
+installed files matched the checksummed backup, Task #114 originals, and stock
+Git `25030f89`; no added files remained and affected caches were cleared. All
+six restored smokes passed. After post-smoke cache clearing, the full 1,185-file
+installed tree matched the pre-run manifest exactly at
+`2026-12-12T06:33:59.078354+00:00`: no missing, extra, content, or mode
+differences. `target-cleanup-verification.json` at
+`2026-12-12T06:34:07.874947+00:00` records no matching target process or tmux
+session. Restoration is PASS independently of the arm verdict.
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED. Mechanism-level PASS is not
+established.** The exact counts are 1 PASS, 0 FAIL, 0 INVALID, and 5 NOT RUN.
+The denominator is not 6/6. The four preflights and five parser controls remain
+valid supporting evidence only. No additional launch, preflight, patch, repair,
+rerun, marker alias, census relaxation, PR, peer review, merge, push, or
+inferred product defect/PASS occurred.
