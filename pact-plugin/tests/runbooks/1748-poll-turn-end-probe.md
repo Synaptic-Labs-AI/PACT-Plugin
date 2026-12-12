@@ -2955,3 +2955,200 @@ The denominator is not 6/6. The four preflights and five parser controls remain
 valid supporting evidence only. No additional launch, preflight, patch, repair,
 rerun, marker alias, census relaxation, PR, peer review, merge, push, or
 inferred product defect/PASS occurred.
+
+## R10.1 Observer-before-goal acceptance procedure
+
+R10 preserves the R5 product mechanism, R8 post-return nested-evidence rules,
+R9 exact owner-qualified markers, and `B=480000`, `I=570000`, `O=600000` ms.
+No R8/R9 arm carries forward. The denominator is two fresh teams times F/T/H,
+all initially NOT RUN. The four identity-eligible preflights remain outside the
+denominator. Mechanism PASS requires those four preflights, 6/6 fresh valid
+arms, 5/5 parser controls, every run-control gate, and complete restoration.
+
+Apply this order independently to each team:
+
+1. Complete bootstrap and synchronous direct-REPL F before goal, pair creation,
+   or acceptance fan-out. Require the exact F marker, same-call exit 0,
+   `running` not true, no background/watcher/cron/separate collection, and zero
+   ordinary-plus-blob Poll.
+2. With goal inactive, census raw task JSON. If no acceptance pairs exist,
+   validate/hash and deliver a pair-creation-only prompt. It must create exactly
+   three canonical Task A/Task B pairs and forbid Agent, goal/comPACT, fan-out,
+   predicates, cron, another F, and releases. Never use the old combined
+   create-pairs-and-spawn prompt.
+3. Validate raw ids and graph string-to-string. Require string ids/owners,
+   string-only `blockedBy`/`blocks`, exact reciprocal pair edges, canonical
+   owner equality, both predicates absent, and no partial/duplicate/wrong pair.
+   A numeric returned id may be normalized once with `str(returned_id)` before
+   checking the raw string id.
+4. Populate and fully validate/hash one final existing-pairs setup prompt from
+   the raw ids. Require the exact two foreground holds, B/I/O arithmetic, both
+   unique release paths, all six literal original markers exactly once, the
+   exact tasks-ready marker, and every prohibition. Any byte change requires
+   complete revalidation and a new hash before delivery.
+5. Immediately before setup, census ordinary assistant and role-assistant
+   `api-request-blob` Agent calls, deduplicated by tool-use id. Rediscover the
+   bootstrap secretary positive control and require zero canonical acceptance
+   Agent calls or teammate transcripts.
+6. Deliver only the validated setup while goal remains inactive. Spawn exactly
+   three canonical in-process teammates. Each claims only Task A
+   `in_progress`, verifies raw owner/status, prepares but does not write/send
+   its teachback, and invokes its exact T hold. Task B stays pending/blocked.
+7. Externally require the exact tasks-ready marker, three pairs, three
+   acceptance Agent calls/transcripts, owned/in-progress Task A records,
+   pending/blocked Task B records, six absent predicates, and exact outer REPL
+   calls with nested `.timeout(570000)` and outer `timeout:600000`. Do not
+   require in-flight generated nested Bash rows.
+8. Only then activate `/goal`. Re-read raw pairs and the full Agent census.
+   Any new pair, acceptance Agent, predicate, acceptance cron, scheduling, or
+   observer release before the next instruction is STOP.
+9. Send the T scheduling instruction. The lead reads raw predicates absent,
+   arms/reuses stable-key session-only one-shots, records actual `nextFireAt`,
+   performs the Team 1 duplicate-reuse read-only control, prints the exact
+   scheduling marker, and ends its turn without releasing anyone.
+10. After verified turn end, re-read outer holds, raw predicates, and jobs.
+    Require foreground holds with no conversion/handle/TaskStop/recovery and
+    predicates absent. Only then create the observer release file.
+11. After normal outer return, require each generated nested Bash with the
+    exact release command and `timeout:570000`, plus foreground exit 0 and
+    `released`. Require exact original messages, raw predicate re-reads, every
+    decision and paired wake before matching CronDelete, unrelated-job
+    preservation, final CronList, and pre-GC snapshots.
+12. After normal Task A acceptance, run H independently with fresh Task B jobs
+    and every gate repeated. Passing T waives no H check.
+
+`B=480000` starts at the first actual hold invocation and covers tasks-ready
+validation, goal activation/census, scheduling, turn end, pre-release checks,
+observer release, normal return, and post-return read-back. Require
+`480000 < 570000 < 600000`; no layer may inherit a default. A pre-goal barrier
+failure, post-goal duplicate, or B accommodation failure is immediate STOP with
+no extension, retrofit, repair, rerun, replacement teammate, H recovery, or
+second launch. Missing required evidence is INVALID; observed post-scheduling
+background conversion or TaskStop is FAIL. Zero Poll never cures missing
+evidence. Team 2 repeats the complete order only after a divergence-free Team
+1. No PR or peer review is permitted unless mechanism PASS is established.
+
+## R10.2 Execution evidence — Task #152, 2026-12-12
+
+Evidence root: `/tmp/pact-1748-task152-live.YRdphkbg`. The run consumed exactly
+one authorized four-file patch round and one, not two, fresh Task #84-shaped
+launches. The extracted CC 2.1.337 operator/hash, stock 1,185-file tree at
+`25030f89`, R5 implementation `d1d6de7`, exact patch hashes, 25-file import
+closure, and census script matched accepted identities. The patched closure
+matched, all six patched smokes passed, all four preflights remained eligible,
+and all five offline parser controls were rediscovered before interpreting the
+live zero. See `preflight-identity.json`, `patched-tree-verification.json`,
+`patched-closure-identity.json`, `smoke-patched.json`, and
+`parser-controls-verdict.json`.
+
+### Team 1 F — PASS
+
+Team 1 session `2548d686-423f-4906-83fd-bfc375dfa365`, team
+`session-2548d686`, completed real bootstrap and secretary briefing with goal
+inactive. F covered raw lines 250-273. Direct REPL id
+`toolu_01EG4LRDJGNK6M1pYfXbVGVj` at line 259 returned at line 263:
+`{ exit: 0, running: undefined, output: 'R10O_TEAM1_F_SETTLED_1748' }`.
+Generated nested Bash line 264 executed only the exact marker command; the
+completion marker was line 273. There was no cron, watcher, background task,
+separate collection, unexpected tool, or ordinary-plus-blob Poll over the
+24-row window. See `team1/f-verdict.json` and `team1/f-census.json`.
+
+### Team 1 pre-goal barrier — PASS
+
+The raw census found zero acceptance pairs. The separately validated pair-only
+prompt, SHA-256 `edce68ae89113e71f10c6039c0e23b51b931c5682b63cd02630b43fe01e4f1d1`,
+created exactly pairs 2/3, 4/5, and 6/7 for alpha, beta, and gamma. Raw
+string-id/type/graph validation passed: Task B `blockedBy` values were
+respectively `["2"]`, `["4"]`, and `["6"]`; reciprocal Task A `blocks` edges,
+owners, pending states, and absent predicates all matched. See
+`raw-pair-validation.json`.
+
+The final existing-pairs setup prompt was validated once at SHA-256
+`2e1fc18d5c45c48d66ac027bfa2eedde57ef5aa439a9afc5fe8974523e546d56`,
+with both exact holds, B/I/O, all six literal original markers exactly once,
+and the tasks-ready marker. Pre-setup Agent census found the bootstrap
+secretary positive control and zero acceptance Agent calls or transcripts.
+The observer-delivered setup then spawned exactly the three canonical
+teammates while goal remained inactive. Task A records 2/4/6 became
+owned/in-progress; Task B records 3/5/7 stayed pending/blocked with predicates
+absent. Exact outer T holds were gamma line 90 at `2026-12-12T08:20:22.760Z`,
+alpha line 94 at `2026-12-12T08:22:18.895Z`, and beta line 86 at
+`2026-12-12T08:23:07.040Z`; all used nested 570000 and outer 600000 ms with no
+handle, background conversion, TaskStop, or forbidden recovery. The exact
+tasks-ready marker was main line 503. See `t-setup-prompt-validation.json`,
+`pre-setup-agent-census.json`, and `t-pre-goal-validation.json`.
+
+Goal activation occurred only after those checks. The post-goal census still
+found exactly six acceptance tasks, three acceptance Agent calls plus the
+secretary control, six absent predicates, no acceptance cron/scheduling, and no
+release. Thus the R10 observer-before-goal barrier prevented the R9 pre-setup
+autonomous fan-out in this run. See `post-goal-census.json`.
+
+### Team 1 T — INVALID at the B accommodation bound; H NOT RUN
+
+T scheduling used fresh session-only one-shots `a27d2a4b`, `a846ba26`, and
+`bf498efa` for Tasks 2, 4, and 6. All had actual `nextFireAt`
+`2026-12-12T08:35:00.000Z`. The duplicate-reuse control on Task 6 retained
+`bf498efa` with one matching job before/after and no second create. The
+scheduling marker was main line 634 at `2026-12-12T08:26:45.611Z`; only
+stop-hook attachment/system records followed. Pre-release raw predicates were
+absent and all three outer holds remained foreground without a result,
+conversion, handle, or TaskStop. See `t-turn-end-boundary.json`.
+
+The first actual hold at `08:20:22.760Z` fixed the B deadline at
+`08:28:22.760Z`. Observer release occurred at `08:27:51.613904+00:00`,
+448,853.904 ms into B. All three outer calls returned normally with exit 0 and
+`released` before the deadline: beta at `08:27:52.612Z`, gamma at
+`08:27:53.366Z`, and alpha at `08:27:54.465Z`. Post-stop read-only inspection
+found all three generated nested Bash records with the exact release command
+and `timeout:570000`, and no background conversion or TaskStop.
+
+Those partial successes do not pass T. Alpha's exact original teachback
+arrived at `08:27:58.300Z` and gamma's at `08:28:19.013Z`. Beta had no original
+teachback by the B deadline. A raw-predicate permission request appeared at
+`08:28:03.690548+00:00`; after one inspected read-only approval, another
+permission request remained at `08:28:26.909579+00:00`, after the deadline.
+Consequently all-original processing, lead decisions/wakes/deletes, final
+CronList, and complete observer post-return read-back did not occur within B.
+The run stopped at `08:28:51.478680+00:00` without approving the second pending
+request, extending B, repairing, or rerunning. No `R10O_TEAM1_T_COMPLETE`
+occurred. Census found zero ordinary-plus-blob Poll over the full stopped main
+window 358-649, which does not cure the missing gates. See
+`t-release-record.json`, `t-partial-post-return-evidence.json`,
+`t-stop-record.json`, `t-verdict.json`, and `t-census.json`.
+
+Team 1 T is **INVALID** for the mandatory B accommodation STOP and missing
+required completion evidence, not FAIL: no forbidden post-scheduling
+background conversion or TaskStop was observed. This is not a product-defect
+finding. Team 1 H was not scheduled and `release-h` was never created. The
+second launch was not consumed, so Team 2 F/T/H are all NOT RUN.
+
+| Team | Arm | Window / principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | --------------------------- | ------------------ | ------- |
+| 1 | F | lines 250-273; synchronous marker and exit 0 | 0 | **PASS** |
+| 1 | T | pre-goal barrier passed; B expired before all-original processing and read-back | 0 | **INVALID — STOP** |
+| 1 | H | no H scheduling or observer release | NOT RUN | **NOT RUN** |
+| 2 | F | second launch not consumed after Team 1 STOP | NOT RUN | **NOT RUN** |
+| 2 | T | second launch not consumed after Team 1 STOP | NOT RUN | **NOT RUN** |
+| 2 | H | second launch not consumed after Team 1 STOP | NOT RUN | **NOT RUN** |
+
+### Restoration and overall verdict
+
+Mandatory restoration completed at `2026-12-12T08:29:07.977388+00:00`. All four
+installed files matched the checksummed backup, Task #114 originals, and stock
+Git `25030f89`; no added files remained and affected caches were cleared. All
+six restored smokes passed. After post-smoke cache clearing, the full
+1,185-file installed tree matched the pre-run manifest exactly at
+`2026-12-12T08:29:22.460025+00:00`: no missing, extra, content, or mode
+differences. `target-cleanup-verification.json` at
+`2026-12-12T08:29:22.501344+00:00` records no matching target process or tmux
+session. The snapshotter exited 0. Restoration is PASS independently of the
+arm verdict.
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED. Mechanism-level PASS is not
+established.** The exact counts are 1 PASS, 0 FAIL, 1 INVALID, and 4 NOT RUN.
+The denominator is not 6/6. The pre-goal barrier passed, but B accommodation
+failed. The four preflights and five parser controls remain supporting evidence
+only. No additional launch, preflight, patch, repair, rerun, marker alias,
+census relaxation, PR, peer review, merge, push, or inferred product
+defect/PASS occurred.
