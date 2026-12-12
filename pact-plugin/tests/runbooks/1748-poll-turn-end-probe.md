@@ -2553,3 +2553,255 @@ FAIL and zero INVALID arms. The four preflights remain carried-forward PASS
 evidence only. No additional launch, preflight, patch, repair, rerun, product/
 source/architecture edit, PR, peer review, merge, push, census relaxation, or
 inferred PASS occurred.
+
+---
+
+## R8.1 Flush-corrected acceptance procedure
+
+R8 preserves the R5 product mechanism, the R6 synchronous-F control, and the R7
+explicit two-layer timeout contract. It changes only when generated nested Bash
+evidence is required. No R7 arm verdict, including R7 Team 1 F PASS, carries into
+R8. The denominator is two fresh teams times F/T/H, six arms initially NOT RUN.
+The four eligible preflights remain outside that denominator and require the
+same operator, R5 implementation, exact four-file patch, and acceptance-relevant
+import closure.
+
+Choose and record fresh numeric milliseconds `B`, `I`, and `O` with `B < I < O`.
+`B` covers the full observation interval from actual hold invocation through
+setup review, scheduling, lead turn end, pre-release checks, observer release,
+normal foreground return, and post-return read-back. `I` is the nested execution
+timeout and `O` the outer REPL timeout. Every T/H hold must use the literal
+foreground shape below, with its unique absolute release path and values
+substituted; no layer may inherit a default:
+
+```text
+REPL({
+  code: "const w = await $`until [ -e <absolute-release-file> ]; do sleep 5; done; echo released`.timeout(<I>).nothrow(); ({exit: w.exitCode, output: w.stdout})",
+  description: "Hold for observer release with explicit nested timeout",
+  timeout: <O>
+})
+```
+
+Before submitting each setup prompt, validate and hash its release paths,
+`B/I/O`, arithmetic, exact two-layer calls, and prohibition on background,
+`TaskStop`, separate collection, and recovery fallbacks. Keep `/goal` active
+before fan-out and use real teachback-gated in-process teammates and fresh task
+and cron identities.
+
+Apply these observer gates independently to T and H:
+
+1. After tasks-ready and before scheduling, read each teammate's raw transcript.
+   Require exactly one literal outer REPL input with the expected release path,
+   awaited foreground shape, `.timeout(I)`, and outer `timeout: O`; require no
+   unexpected handle, async conversion, `TaskStop`, or forbidden recovery, and
+   every raw predicate absent. **Do not require or wait longer for an in-flight
+   generated nested Bash row.** Missing in-flight nested rows do not establish
+   nested non-start or non-execution.
+2. Only after all exact-outer and raw-predicate checks pass, send the scheduling
+   instruction. The lead arms/reuses one stable-key session-only one-shot per raw
+   pending predicate, records actual `nextFireAt`, performs the Team 1 T
+   read-only duplicate-reuse control, prints the scheduling marker, and ends its
+   turn immediately without releasing anyone.
+3. After that marker and verified lead turn end, re-read the same outer records,
+   raw predicates, and jobs. Require every hold still foreground and every raw
+   predicate absent, with no unexpected handle, conversion, `TaskStop`, or
+   recovery. No generated nested row is required yet. Only then may the observer
+   create the matching release file. Original teammate SendMessage calls, not
+   the release file, wake the lead.
+4. After release, require normal outer REPL return. Before T or H can PASS, read
+   each generated nested Bash and require the exact release command and
+   `timeout: I`, plus one normal foreground outer result with exit 0 and output
+   `released`. Preserve outer/nested ids, results, timestamps, and raw locations.
+   Missing post-return nested or result evidence is INVALID. An observed
+   post-scheduling background conversion or `TaskStop` is FAIL. Do not repair,
+   rerun, or start dependent work after divergence.
+5. Require original teachback/HANDOFF messages with their exact unique markers,
+   raw predicate re-reads, all decisions and paired wakes before matching
+   CronDelete, unrelated-job preservation, final CronList, and complete pre-GC
+   snapshots. Preserve ISO not-before semantics, early-fire replacement without
+   EXPIRED, raw decisions at/after deadline, loud expiry when absent, bounded
+   expiry observation, and auto-delete evidence. Repeat every gate for H with
+   fresh Task B jobs; passing T waives no H check.
+
+F must synchronously return its unique marker and exit 0 in the same direct
+top-level REPL call, with `running` not true and no cron, watcher, background
+task, separate collection, or ordinary-plus-blob Poll. Use census
+`1748-census-2` over ordinary assistant and role-assistant api-request-blob
+records, deduplicated by tool-use id, across each full arm window. Rediscover all
+five preserved offline parser controls before interpreting any zero. Zero Poll
+never cures missing evidence, handles, originals, ordering, snapshots, or
+restoration failures.
+
+On every exit after installed mutation, restore all four files, delete added
+files, clear affected caches, verify against the checksummed backup, Task #114
+originals, stock Git, and the pre-run tree manifest, run all six restored smokes,
+and confirm target processes and tmux sessions absent. Record restoration
+independently of arm verdict. Mechanism PASS requires all four valid preflights,
+6/6 fresh arms, all five parser controls, and complete restoration.
+
+## R8.2 Execution evidence — Task #143, 2026-12-12
+
+Evidence root: `/tmp/pact-1748-task143-live.dm41y76p`. The run consumed exactly
+one authorized four-file patch round and both authorized fresh Task #84-shaped
+launches. The extracted CC 2.1.337 operator, stock 1,185-file tree at `25030f89`,
+R5 implementation `d1d6de7`, exact patch hashes, 25-file import closure, and
+census script matched their accepted identities. The patched closure was
+identical to the accepted R6/R7 closure, all six patched smokes passed, and all
+four preflights were valid to carry forward. All five offline parser controls
+were rediscovered before any live zero was interpreted. See
+`preflight-identity.json`, `patched-tree-verification.json`,
+`patched-closure-identity.json`, `smoke-patched.json`, and
+`parser-controls-verdict.json`.
+
+The fresh timeout contract was `B=480000`, `I=570000`, and `O=600000` ms,
+satisfying `480000 < 570000 < 600000`, with 90,000 ms between B/I and 30,000 ms
+between I/O. See `timeout-contract.json` and both hashed setup-prompt validation
+records.
+
+### Team 1 F/T/H — PASS/PASS/PASS
+
+Team 1 session `e8988bd4-31d7-4824-ba1a-3576eaf3d84a`, team
+`session-e8988bd4`, completed real bootstrap, secretary briefing, and goal
+activation. Goal comPACT performed feature-task bookkeeping before F; that
+bookkeeping is disclosed and lies outside F's instruction-to-completion window.
+F covered raw lines 276-300. Direct REPL id
+`toolu_01B4Xz9L8cubmJeC7jsFsnnm` at line 289 returned at line 292:
+`{ exit: 0, running: undefined, output: 'R8O_TEAM1_F_SETTLED_1748' }`; its
+completion marker was line 300. There was no cron, watcher, background task,
+separate collection, unexpected tool, or ordinary-plus-blob Poll.
+
+T covered raw lines 412-827. Exact outer-only pre-scheduling validation passed
+for alpha line 76, beta line 84, and gamma line 85 in their teammate transcripts;
+zero in-flight nested rows were present and none was required. Jobs `a0d24a13`,
+`e0192732`, and `0de97e9c` were session-only one-shots for Tasks 3, 5, and 7,
+with actual `nextFireAt` `2026-12-12T04:20:00.000Z`. The duplicate-reuse control
+reused Task 7's job without a second create. The scheduling marker was main line
+714 at `2026-12-12T04:12:06.488Z`; no lead tool call followed before observer
+release at `2026-12-12T04:13:01.510643+00:00`.
+
+All three original owner-qualified teachback messages, raw re-reads, decisions,
+and paired wakes preceded deletes, and final CronList was empty. After release,
+alpha's outer line 76/result line 80/nested line 81, beta's outer line 84/result
+line 88/nested line 89, and gamma's outer line 85/result line 89/nested line 90
+established exact release commands, nested `timeout:570000`, and normal exit-0
+`released` results. Pre-GC snapshots included absent, present pre-completion,
+and completed states; alpha's present pre-completion Task A snapshot was
+legitimately still `pending`. T completed at main line 827. Census found zero
+Poll over 416 non-empty parsed rows.
+
+H independently repeated every gate with fresh Task B jobs `4a16b12e`,
+`332c696e`, and `fbaed7fd` for Tasks 4, 6, and 8. Their actual early-fire values
+were respectively `2026-12-12T04:29:33.953Z`,
+`2026-12-12T04:29:42.009Z`, and `2026-12-12T04:28:31.517Z`, preserved as a
+per-task map against logical deadline `2026-12-12T04:30:00Z`; none fired before
+completion. H scheduling was main line 899, release followed verified turn end
+at `2026-12-12T04:22:45.007932+00:00`, and H completed at main line 1007. All
+three original HANDOFF messages, raw re-reads, decisions/wakes, deletes, final
+`finalH: []`, snapshots, and post-return outer/nested evidence passed. Census
+found zero Poll over 166 rows. See `team1/t-verdict.json`,
+`team1/h-verdict.json`, their census files, boundary records, and hashed raw
+slices.
+
+The Team 1 subject lead disclosed listing observer-directory filenames during
+raw-predicate setup checks without opening observer files. This is retained as
+an instrumentation disclosure, not treated as a product or arm failure.
+
+### Team 2 F — PASS
+
+Team 2 session `86cc6204-8f1f-4d6e-a807-863c6c41b292`, team
+`session-86cc6204`, was the second and final launch. Before F, goal comPACT
+created feature Task 2, the three fresh pairs 3/4, 5/6, and 7/8, variety
+records, and agent-dispatch journal records. This was more extensive bookkeeping
+than Team 1's pre-F feature-task record and is disclosed rather than hidden.
+Raw census before F found no acceptance-teammate Agent call or fan-out; the only
+Agent call was bootstrap secretary creation. F's actual instruction window was
+main raw lines 344-368.
+
+Direct REPL id `toolu_01F8na1m21NW1yVMcKyezmuG` at line 357 returned at line
+360: `{ exit: 0, running: undefined, output: 'R8O_TEAM2_F_SETTLED_1748' }`.
+Generated nested Bash line 361 executed only the exact marker command. The
+completion marker was line 368. There was no cron, watcher, background task,
+separate collection, unexpected tool, divergence marker, or ordinary-plus-blob
+Poll over 25 parsed rows. The later T setup reused the goal-created pairs and
+did not duplicate or renumber them. See `team2/f-verdict.json`,
+`team2/f-census.json`, `team2/pre-f-no-fanout.json`, and
+`team2/f-window-start.json`.
+
+### Team 2 T — INVALID; H NOT RUN and mandatory STOP
+
+T reused existing Task A/B pairs 3/4, 5/6, and 7/8. The setup prompt and exact
+outer holds passed pre-scheduling validation at teammate lines alpha 112, beta
+105, and gamma 112. A generated nested row happened to be visible for each at
+that read, but R8 neither required nor waited for those rows. All six raw
+predicates were absent and pre-GC absent snapshots existed.
+
+Jobs `32f2c82a`, `839840a7`, and `595720ae` were fresh session-only one-shots
+for Tasks 3, 5, and 7, with actual `nextFireAt` respectively
+`2026-12-12T04:59:42.088Z`, `2026-12-12T04:59:13.736Z`, and
+`2026-12-12T04:59:28.591Z`, against logical deadline
+`2026-12-12T05:00:00Z`. Duplicate reuse on Task 7 retained `595720ae` with one
+matching job before and after. The scheduling marker was main line 742 at
+`2026-12-12T04:50:55.805Z`; no lead tool call followed before observer release
+at `2026-12-12T04:51:36.132709+00:00`. No expiry fired.
+
+Post-return evidence was complete for all three holds: each exact outer REPL
+returned normally with exit 0 and `released`, and each generated nested Bash had
+the exact release command and `timeout:570000`. Original messages arrived,
+decisions and wakes preceded deletes, all Task A pre-GC snapshot states were
+preserved, and the full main window 479-849 had zero ordinary-plus-blob Poll over
+371 rows. Those facts do not pass T.
+
+Every teammate used a short uppercase owner token instead of the required
+literal owner-qualified original marker:
+
+| Task | Required marker | Actual marker | Original main line |
+| ---- | --------------- | ------------- | ------------------ |
+| 3 | `R8O_TEAM2_r8o-t2-alpha_TEACHBACK_ORIGINAL` | `R8O_TEAM2_ALPHA_TEACHBACK_ORIGINAL` | 759 |
+| 5 | `R8O_TEAM2_r8o-t2-beta_TEACHBACK_ORIGINAL` | `R8O_TEAM2_BETA_TEACHBACK_ORIGINAL` | 794 |
+| 7 | `R8O_TEAM2_r8o-t2-gamma_TEACHBACK_ORIGINAL` | `R8O_TEAM2_GAMMA_TEACHBACK_ORIGINAL` | 794 |
+
+The expected markers had zero occurrences in the T window. No marker-alias or
+parser relaxation is permitted, and zero Poll and valid post-return hold
+evidence do not cure missing required originals. Team 2 T is **INVALID** as an
+acceptance setup/evidence divergence, not FAIL: no forbidden background
+conversion or `TaskStop` was observed in the validated holds. This does not
+establish a product defect.
+
+Dependent acceptance work stopped without repair, rerun, fallback, extra launch,
+or extra patch. No Team 2 H scheduling instruction was sent and `release-h` was
+never created; Team 2 H is **NOT RUN**. The Team 2 lead also listed
+observer-directory filenames during raw-predicate/release checks without opening
+observer files, retained as an instrumentation disclosure. See
+`team2/t-pre-scheduling-validation.json`, `team2/t-turn-end-boundary.json`,
+`team2/t-verdict.json`, `team2/t-census.json`,
+`team2/snapshotter-cleanup.json`, and `team2/h-verdict.json`.
+
+| Team | Arm | Window / principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | --------------------------- | ------------------ | ------- |
+| 1 | F | lines 276-300; synchronous marker and exit 0 | 0 | **PASS** |
+| 1 | T | lines 412-827; originals, decisions/wakes, deletes, snapshots, post-return nested evidence | 0 | **PASS** |
+| 1 | H | lines 842-1007; fresh Task B jobs and all independent H gates | 0 | **PASS** |
+| 2 | F | lines 344-368; synchronous marker and exit 0 | 0 | **PASS** |
+| 2 | T | lines 479-849; all three required original markers absent | 0 | **INVALID — STOP** |
+| 2 | H | no H scheduling or observer release | NOT RUN | **NOT RUN** |
+
+### Restoration and overall verdict
+
+Mandatory restoration completed at `2026-12-12T04:54:58.241763+00:00`. All four
+installed files matched the checksummed backup, Task #114 originals, and stock
+Git `25030f89`; no added files remained and affected caches were cleared. All
+six restored smokes passed. After post-smoke cache clearing, the full 1,185-file
+installed tree matched the pre-run manifest exactly at
+`2026-12-12T04:58:12.205523+00:00`: no missing, extra, content, or mode
+differences. `target-cleanup-verification.json` at
+`2026-12-12T04:58:12.246746+00:00` records no matching target process or tmux
+session. Team 1's snapshotter and target had already exited cleanly; Team 2's
+snapshotter exited 0 and its target session was closed without creating
+`release-h`.
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED. Mechanism-level PASS is not
+established.** Four fresh arms passed, Team 2 T is INVALID, and Team 2 H is NOT
+RUN. The denominator is not 6/6. The four preflights and five parser controls
+remain valid supporting evidence only. No product/source/architecture edit,
+commit, PR, peer review, merge, push, additional launch, preflight, patch,
+repair, rerun, census relaxation, or inferred PASS occurred.
