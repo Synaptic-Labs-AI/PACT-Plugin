@@ -3243,3 +3243,96 @@ The denominator is not 6/6. The four preflights and five parser controls remain
 supporting evidence only. No prompt approval, permission change, additional
 launch, preflight, patch, repair, rerun, marker alias, census relaxation, PR,
 peer review, merge, push, or inferred product defect/PASS occurred.
+
+## R12.1 Whole-bootstrap permission-controlled procedure
+
+R12 preserves the R5 product mechanism, R10 observer-before-goal barrier, R11
+pre-hold/direct-file correction, and `B=540000`, `I=570000`, `O=600000` ms.
+Before F, invoke the real bootstrap Skill and exactly one real secretary
+briefing, but use the already-executed SessionStart backlog report instead of
+`backlog.py show` or a substitute shell read. Use injected identity values and
+STOP on missing identity, paused/refreshed state, or either compact summary.
+Retain registration, resolver/read-last, project-id, conditional sync, search,
+host retrieval, and briefing; use direct-file ordinary reads and defer orphan
+recovery, standing-duty work, memory corrections, and extra discussion.
+
+Require the secretary Agent positive control, original briefing SendMessage,
+raw completed briefing task, expected SessionStart text, and exact bootstrap
+marker before F. The lead ends its turn while waiting and does not Poll,
+TaskGet, poll in a loop, or shell-read. The bounded observer watches the live
+pane continuously and validates the known-present R11 prompt as a positive
+control and earlier completed command results as negative controls.
+
+Any permission or trust prompt before F is immediate STOP with all six arms NOT
+RUN: do not click, send Enter, amend, allow once, switch mode, repair, rerun, or
+launch Team 2. A prompt during synchronous F makes Team 1 F INVALID and all
+dependent arms NOT RUN. After bootstrap, repeat the twelve-step R10 order with
+R11 staging/read corrections and exact R12 markers. No permission grant,
+timeout extension, second patch, third launch, replacement, or parser relaxation
+is authorized. Mechanism PASS requires four eligible preflights, 6/6 fresh arms,
+5/5 parser controls, every run-control gate, and complete restoration.
+
+## R12.2 Execution evidence — Task #164, 2026-12-12
+
+Evidence root: `/tmp/pact-1748-task164-live.hBvoZ7Dv`. Pre-mutation checks
+reconfirmed the clean worktree at `9fb18ddd`, stock installed tree at
+`25030f89`, extracted CC 2.1.337 operator/hash, R5 implementation `d1d6de7`,
+exact four-file patch hashes, 25-file import closure, and census identity. All
+four preflights were eligible to carry forward, and all five offline parser
+controls were rediscovered. The known-present R11 permission pane passed the
+prompt-detector positive control; R10 raw rows 121, 128, 129, and 182 supplied
+completed-command/bootstrap-marker negative controls. See
+`preflight-identity.json`, `parser-controls-verdict.json`, and
+`prompt-detector-controls.json`.
+
+The run consumed exactly one authorized patch round. The patched tree and
+25-file closure matched, and all six patched smokes passed. It then consumed one,
+not two, fresh Task #84-shaped launches. Launch preparation matched the accepted
+operator command, empty non-symlink cwd, executable hash, and absence of a
+permission-mode bypass.
+
+### Workspace-trust STOP — all arms NOT RUN
+
+The fresh Team 1 launch presented `Quick safety check: Is this a project you
+created or one you trust?` for its disposable cwd before bootstrap or transcript
+creation. The observer recorded the prompt at
+`2026-12-12T23:14:13.228984+00:00`. R12 makes any pre-F trust prompt an
+immediate STOP, so no option was selected, no Enter was sent, and no approval or
+permission change occurred. The pending pane is preserved in
+`team1/initial-pane.txt`; the stop record is
+`team1/launch-trust-stop-record.json`.
+
+Bootstrap Skill loading, secretary creation/briefing, F, pair creation,
+acceptance fan-out, T/H holds, goal activation, scheduling, cron, and releases
+were never reached. This is a launch-trust accommodation failure, not a product
+defect finding. All six arms remain NOT RUN; there is no live F/T/H window or
+Poll census to interpret, and the second launch was not consumed.
+
+| Team | Arm | Principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | ------------------ | ------------------ | ------- |
+| 1 | F | workspace-trust prompt before bootstrap or F | NOT RUN | **NOT RUN** |
+| 1 | T | no bootstrap, pair, teammate, hold, scheduling, or release | NOT RUN | **NOT RUN** |
+| 1 | H | dependent on the stopped launch | NOT RUN | **NOT RUN** |
+| 2 | F | second launch not consumed after Team 1 STOP | NOT RUN | **NOT RUN** |
+| 2 | T | second launch not consumed after Team 1 STOP | NOT RUN | **NOT RUN** |
+| 2 | H | second launch not consumed after Team 1 STOP | NOT RUN | **NOT RUN** |
+
+### Restoration and overall verdict
+
+Mandatory restoration completed at `2026-12-12T23:14:25.729486+00:00`. All four
+installed files matched the checksummed backup, Task #114 originals, and stock
+Git `25030f89`; no added files remained and affected caches were cleared. All
+six restored smokes passed. The full 1,185-file installed tree matched the
+pre-run manifest exactly at `2026-12-12T23:14:25.897522+00:00`: no missing,
+extra, content, or mode differences. `target-cleanup-verification.json` at
+`2026-12-12T23:14:26.378972+00:00` records no matching target process or tmux
+session. Restoration is PASS independently of the arm verdict.
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED. Mechanism-level PASS is not
+established.** The exact counts are 0 PASS, 0 FAIL, 0 INVALID, and 6 NOT RUN.
+The revised bootstrap, secretary path, R11 direct-file delivery, and timing
+margin remain live-unverified. The four preflights and five parser controls are
+supporting evidence only. No trust selection, prompt approval, permission
+change, additional launch, preflight, patch, repair, rerun, marker alias, census
+relaxation, PR, peer review, merge, push, or inferred product defect/PASS
+occurred.
