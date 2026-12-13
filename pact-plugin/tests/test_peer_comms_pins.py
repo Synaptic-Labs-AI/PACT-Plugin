@@ -509,6 +509,37 @@ def test_peer_wait_vocabulary_is_known():
     assert "peer" in KNOWN_RESOLVERS
 
 
+def _reason_row():
+    text = SKILL_PATH.read_text(encoding="utf-8")
+    rows = [line for line in text.splitlines() if line.startswith("| `reason` |")]
+    assert len(rows) == 1, rows
+    return _normalize(rows[0])
+
+
+def test_reason_row_reserves_peer_response_for_a_sent_question():
+    _assert_phrase(
+        _reason_row(),
+        "Use awaiting_peer_response only while you are blocked on the answer to a "
+        "question: you sent, with expected_resolver peer, or lead when the question "
+        "is for the team-lead. A wait on another teammate's deliverable uses "
+        "awaiting_blocker_resolution.",
+        "SKILL.md reason row")
+
+
+def test_reason_row_names_every_known_reason():
+    row = _reason_row()
+    missing = [r for r in sorted(KNOWN_REASONS) if r not in row]
+    assert not missing, f"SKILL.md reason row omits KNOWN_REASONS {missing}"
+
+
+def test_a_deliverable_wait_never_uses_peer_response():
+    _assert_phrase(
+        _normalize(SKILL_PATH.read_text(encoding="utf-8")),
+        "A wait on another teammate's deliverable uses the reason "
+        "awaiting_blocker_resolution, never awaiting_peer_response.",
+        "SKILL.md")
+
+
 def test_orchestrator_treats_peer_question_as_blocked_teammate():
     _assert_phrase(
         _normalize(ORCHESTRATOR_PATH.read_text(encoding="utf-8")),

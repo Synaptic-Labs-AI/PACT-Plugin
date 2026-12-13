@@ -586,7 +586,7 @@ def build_mutual_surface(mutual: list, now: "datetime | None" = None) -> "str | 
         )
     return (
         "POSSIBLE MUTUAL WAIT — every one of these is idling on a PEER and "
-        "none has moved past the staleness threshold:\n"
+        "none has resolved its wait:\n"
         + "\n".join(lines)
         + waiting_on_you
         + "This is a CANDIDATE, not a proven cycle: the flag records that a "
@@ -687,7 +687,7 @@ def build_peer_wait_surface(stale: list, now: "datetime | None" = None) -> "str 
     now = now or datetime.now(timezone.utc)
     lines = []
     for task in stale:
-        task_id, owner, since, subject = _wait_fields(task)
+        task_id, owner, _, subject = _wait_fields(task)
         task_id = _sanitize_member_name(task_id)
         owner = _sanitize_member_name(owner)
         subject = _sanitize_member_name(subject)

@@ -704,12 +704,12 @@ class TestForensicJournalSanitizationGuard:
     """R2-F1 (security #64 verdict): emit_forensic sanitizes the render-bound
     `agent` (owner) and `task_subject` (subject) fields of the missed_wake event
     (defense-in-depth — a future render consumer can't be injected) WHILE keeping
-    the dedup key (task_id, since) RAW so dedup still converges.
+    the dedup key (task_id, since, reason) RAW so dedup still converges.
 
     The sanitize assertion is BOUND to devops's #65 emit_forensic change — it is
     RED against the pre-#65 (raw-write) source and green once #65 lands (the
     bundle's non-vacuity by construction). The dedup-convergence invariant holds
-    in BOTH states (the key is (task_id, since), unaffected by field sanitize).
+    in BOTH states (the key is (task_id, since, reason), unaffected by field sanitize).
     """
 
     def test_journal_event_owner_and_subject_are_sanitized(self, journal):
@@ -730,7 +730,7 @@ class TestForensicJournalSanitizationGuard:
         assert ev["task_id"] == "7" and ev["since"] == "2026-06-07T11:00:00+00:00", "dedup-key fields stay RAW"
 
     def test_dedup_key_stays_raw_and_converges(self, journal):
-        # The dedup key is (task_id, since) RAW — convergence/re-arm are unaffected
+        # The dedup key is (task_id, since, reason) RAW — convergence/re-arm are unaffected
         # by owner/subject sanitize. (Invariant: green pre- AND post-#65.)
         since = "2026-06-07T11:00:00+00:00"
         stale = [_task(task_id="42", owner="o\x07wn", subject="s\x00ub", wait=_wait(since=since))]

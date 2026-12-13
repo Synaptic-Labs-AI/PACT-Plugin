@@ -465,6 +465,8 @@ in-process teammate does not arm a watcher: it SETs `intentional_wait`
 with `expected_resolver` naming the lead and ends the turn. An Agent-tool
 subagent does not arm a watcher; it puts what the lead needs in its final
 report.
+A wait on another teammate's deliverable uses the `reason`
+`awaiting_blocker_resolution`, never `awaiting_peer_response`.
 
 A `DUPLICATE` exit (exit code 5) means a live watcher from this session or one of its
 in-process agents already watches the same task and predicate. If you armed
@@ -580,7 +582,7 @@ still cannot poll while idle; this rule fires ON wake, whatever woke you.
 
 | Field | Required | Accepted values |
 |-------|----------|-----------------|
-| `reason` | yes | Non-empty string. Prefer `KNOWN_REASONS` from `shared.intentional_wait`: `awaiting_teachback_approved`, `awaiting_lead_commit`, `awaiting_amendment_review`, `awaiting_post_handoff_decision`, `awaiting_peer_response`, `awaiting_user_decision`, `awaiting_blocker_resolution`, `awaiting_lead_takeover`. Free-form permitted. |
+| `reason` | yes | Non-empty string. Prefer `KNOWN_REASONS` from `shared.intentional_wait`: `awaiting_teachback_approved`, `awaiting_lead_commit`, `awaiting_amendment_review`, `awaiting_post_handoff_decision`, `awaiting_peer_response`, `awaiting_user_decision`, `awaiting_blocker_resolution`, `awaiting_lead_completion`, `awaiting_lead_takeover`. Free-form permitted. Use `awaiting_peer_response` only while you are blocked on the answer to a `question:` you sent, with `expected_resolver` `peer`, or `lead` when the question is for the team-lead. A wait on another teammate's deliverable uses `awaiting_blocker_resolution`. |
 | `expected_resolver` | yes | Non-empty string. Prefer `KNOWN_RESOLVERS`: `lead`, `peer`, `user`, `external`. Free-form permitted. |
 | `since` | yes | tz-aware ISO-8601 UTC timestamp, seconds precision. |
 | `covers_since` | on every SET | tz-aware ISO-8601 UTC timestamp. On a SET that starts a wait (the first SET, or any SET after a CLEAR), write the same value as `since`. When you re-SET a wait you are still holding, write `covers_since` again with its existing value in the same `TaskUpdate` — the write replaces the whole wait object, so leaving the field out deletes it. If it is already missing, write the value `since` held BEFORE you overwrite it. |
