@@ -444,9 +444,9 @@ def test_blocked_teammate_sends_question_to_team_lead_and_waits():
         "If you cannot continue without the answer, first SET "
         "intentional_wait{reason=awaiting_peer_response, expected_resolver=peer, "
         "since=<canonical_since() output>, covers_since=<the same value as "
-        "since>}, then send the team-lead the question itself, starting "
-        "question: and naming the peer you asked. SET the wait before you send, "
-        "so the team-lead never reads your question while no wait is set.",
+        "since>}, then send the peer your question:, then send the team-lead a "
+        "copy, starting question: and naming the peer you asked. SET the wait "
+        "before you send, so no one reads your question while no wait is set.",
         "Peer Communication")
 
 
@@ -481,8 +481,10 @@ def test_peer_wait_keeps_peer_resolver_not_deliverable_exception():
 def test_team_lead_answers_or_routes_the_question():
     _assert_phrase(
         _peer_section(),
-        "The team-lead answers it if it can, and routes it only if your wait "
-        "goes stale or the question is for the team-lead.",
+        "On its next turn the team-lead answers you if it holds the answer; "
+        "otherwise it sends the peer one nudge that you are blocked, or, if that "
+        "peer is not on the roster, routes your question to another owner of its "
+        "topic.",
         "Peer Communication")
 
 
@@ -514,19 +516,40 @@ def test_orchestrator_treats_peer_question_as_blocked_teammate():
         "**A teammate's question: means a blocked teammate.** It names the peer "
         "it asked, or says the question is for you. The teammate SETs "
         "intentional_wait on awaiting_peer_response before it sends the question "
-        "and will not re-send. On your next turn, if the question is for you, "
-        "answer it or route it to a teammate who can.",
+        "and will not re-send. Act on it on your next turn. If you hold the "
+        "answer, answer the teammate. If the question is for you, answer it or "
+        "route it to a teammate who can.",
         "pact-orchestrator.md")
 
 
 def test_lead_never_resends_a_question_to_a_live_peer():
     _assert_phrase(
         _normalize(ORCHESTRATOR_PATH.read_text(encoding="utf-8")),
-        "If it names a peer and its wait is not yet stale under the wait_stale "
-        "threshold in the staleness bullet below, answer it only if you hold "
-        "the answer, and never re-send it to that peer; route it only once the "
-        "wait is stale.",
+        "Otherwise send the named peer one short nudge that teammate <name> is "
+        "blocked on its question:; never send the question again. If that peer "
+        "is not on the roster, route the question to another owner of its topic "
+        "or answer it.",
         "pact-orchestrator.md")
+
+
+RETIRED_STALE_ROUTING = (
+    "only once the wait is stale",
+    "routes it only if your wait goes stale",
+)
+
+
+@pytest.mark.parametrize("surface", ["orchestrator", "skill-section"])
+def test_routing_a_question_waits_for_no_staleness(surface):
+    """Routing a question: never waits for the wait to go stale: a stopped
+    peer with nothing waking the lead would leave the teammate blocked."""
+    if surface == "orchestrator":
+        text = _normalize(ORCHESTRATOR_PATH.read_text(encoding="utf-8"))
+        assert "means a blocked teammate" in text, "control phrase not found"
+    else:
+        text = _peer_section()
+        assert "Waiting on an answer." in text, "control phrase not found"
+    back = [p for p in RETIRED_STALE_ROUTING if p in text]
+    assert not back, f"{surface}: retired staleness condition {back}"
 
 
 def test_orchestrator_checks_wait_before_answering():
@@ -870,7 +893,12 @@ def test_no_adapter_roster_path_in_skill_or_charter(surface):
 # sentence on the explicit allowlist below. A config-less session has no file
 # at that path, so an unconditional site sends a path to a missing file.
 
-ROSTER_PATH_TOKEN = re.compile(r"Team config|roster path|\{team_config_path\}")
+# Two limits of a sentence-level scan: two sentences merged into one let a
+# condition in one cover the other, and a condition in another clause of the
+# same sentence counts for the whole sentence. The phrase pins above bind the
+# exact clauses at the sites that exist.
+ROSTER_PATH_TOKEN = re.compile(
+    r"Team config|roster path|\{team_config_path\}|(?i:team[- ]config path)")
 TEAM_CONFIG_CONDITION = re.compile(
     r"\b(?:when|whenever|while|if|where) a team config exists\b", re.IGNORECASE)
 SECTION_13_DEFERRAL = "when §13 calls for it"
@@ -886,6 +914,8 @@ ROSTER_PATH_READ_SIDE = (
     ("skills/pact-agent-teams/SKILL.md", "Best-effort, fail-safe."),
     ("skills/pact-agent-teams/SKILL.md",
      "The platform must make the roster reachable from your context"),
+    ("skills/pact-agent-teams/SKILL.md",
+     "State the drain in the boundary message."),
 )
 
 

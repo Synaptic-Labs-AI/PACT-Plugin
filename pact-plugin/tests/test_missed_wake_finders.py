@@ -610,6 +610,23 @@ class TestSinglePeerWaitAdversarial:
     """Edges of the single-peer-wait alarm. Every arm passes a fixed clock, so
     the threshold is hit exactly, not raced against the wall clock."""
 
+    @pytest.mark.parametrize("resolver, alarms", [
+        ("peer", True), ("lead", True),
+        ("user", False), ("external", False), ("other", False), (None, False)])
+    def test_only_a_question_resolver_reaches_the_single_alarm(
+            self, resolver, alarms):
+        """A question: wait resolves by peer or lead. A wait on the same reason
+        resolved by the user or an external party sent the lead no question,
+        so the alarm stays off; a missing resolver is not a well-formed wait."""
+        task = _peer_wait_at("7", "alice", timedelta(minutes=90))
+        wait = task["metadata"]["intentional_wait"]
+        if resolver is None:
+            del wait["expected_resolver"]
+        else:
+            wait["expected_resolver"] = resolver
+        found = mw.find_stale_peer_waits([task], mutual=[], now=NOW)
+        assert (task in found) is alarms, found
+
     @pytest.fixture
     def fire(self, monkeypatch, tmp_path):
         from shared import pact_context

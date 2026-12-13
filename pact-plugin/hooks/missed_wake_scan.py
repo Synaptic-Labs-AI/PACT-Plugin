@@ -583,6 +583,7 @@ def find_stale_peer_waits(
     excluding any task already in a find_mutual_waits result.
 
     Gate: in_progress, a well-formed wait (validate_wait), the exact reason,
+    an expected_resolver of peer or lead (the two a `question:` wait uses),
     and wait_stale (the existing 30-minute threshold) measured from
     wait_scope_anchor, as find_mutual_waits does: `covers_since`, falling back
     to `since` when it is absent or invalid. A blocked teammate re-SETs
@@ -614,6 +615,8 @@ def find_stale_peer_waits(
         if not isinstance(wait, dict) or not validate_wait(wait):
             continue
         if wait.get("reason") != _PEER_WAIT_REASON:
+            continue
+        if wait.get("expected_resolver") not in ("peer", "lead"):
             continue
         anchor, _ = wait_scope_anchor(wait)
         if anchor is None:
