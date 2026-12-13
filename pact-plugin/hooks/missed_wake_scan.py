@@ -503,12 +503,21 @@ def find_mutual_waits(tasks: list, now: "datetime | None" = None) -> list:
     return waiting if len(owners) >= 2 else []
 
 
+def _asked_the_lead(task: dict) -> bool:
+    """True when a task's wait is awaiting_peer_response: that teammate sent the
+    lead its `question:`, so the lead is its resolver. Never raises."""
+    metadata = task.get("metadata") if isinstance(task, dict) else None
+    wait = metadata.get("intentional_wait") if isinstance(metadata, dict) else None
+    return isinstance(wait, dict) and wait.get("reason") == _PEER_WAIT_REASON
+
+
 def build_mutual_surface(mutual: list) -> "str | None":
     """Lead-facing text for a candidate mutual wait. Names it as a candidate."""
     if not mutual:
         return None
     lines = []
     asked = False
+    unasked = False
     for task in mutual:
         task_id = _sanitize_member_name(str(task.get("id") or "")) or "?"
         owner = _sanitize_member_name(task.get("owner") or "") or "unknown"
@@ -517,12 +526,11 @@ def build_mutual_surface(mutual: list) -> "str | None":
         label += f": {subject}" if subject else ""
         # A teammate on awaiting_peer_response has sent the lead its question,
         # so for it the lead IS the resolver: mark it, never say nobody waits.
-        metadata = task.get("metadata")
-        wait = metadata.get("intentional_wait") if isinstance(metadata, dict) else None
-        if isinstance(wait, dict) and wait.get("reason") == _PEER_WAIT_REASON:
+        if _asked_the_lead(task):
             asked = True
             label += ") — sent you a `question:`"
         else:
+            unasked = True
             label += ")"
         lines.append(f"- Task {label}")
     if not lines:
@@ -532,9 +540,12 @@ def build_mutual_surface(mutual: list) -> "str | None":
             "\nEach task marked as having sent you a `question:` is waiting "
             "on you: read that teammate's `question:` message (it names the "
             "peer it asked), then answer it or route it to a teammate who can. "
-            "The others will not resolve themselves and no teammate can see "
-            "this — each one can only see its own wait. "
         )
+        if unasked:
+            waiting_on_you += (
+                "The others will not resolve themselves and no teammate can see "
+                "this — each one can only see its own wait. "
+            )
     else:
         waiting_on_you = (
             "\nNobody here is waiting on you, so this will not resolve itself "
@@ -808,10 +819,14 @@ def run_surface(input_data: dict, now: "datetime | None" = None) -> "str | None"
             if surface:
                 parts.append(surface)
         peer_waits = find_stale_peer_waits(tasks, mutual=mutual, now=now)
-        if peer_waits:
+        # Every stale peer wait writes one record, whichever surface names it:
+        # the single ones above, plus mutual-set teammates that asked the lead.
+        recorded = peer_waits + [t for t in mutual if _asked_the_lead(t)]
+        if recorded:
             emit_forensic(
-                [_anchor_keyed(t) for t in peer_waits], now=now, reason=_PEER_WAIT_REASON
+                [_anchor_keyed(t) for t in recorded], now=now, reason=_PEER_WAIT_REASON
             )
+        if peer_waits:
             surface = build_peer_wait_surface(peer_waits, now=now)
             if surface:
                 parts.append(surface)

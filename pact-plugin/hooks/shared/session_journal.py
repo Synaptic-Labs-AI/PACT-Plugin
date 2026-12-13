@@ -620,7 +620,8 @@ _OPTIONAL_FIELDS_BY_TYPE: dict[str, dict[str, type]] = {
     # "awaiting_lead_completion" for the missed-wake alarm, or
     # "awaiting_peer_response" for the single stale peer-wait alarm; recorded
     # for journal readers). For the peer-wait alarm, `since` holds the wait's
-    # anchor (covers_since, else since), not the re-stampable clock. The required-fields registration above ("missed_wake": {...})
+    # anchor (covers_since, else since), not the re-stampable clock. The
+    # required-fields registration above ("missed_wake": {...})
     # is what ACTIVATES this optional check — _validate_event_schema
     # short-circuits on unknown types and would otherwise skip the optional loop.
     "missed_wake": {

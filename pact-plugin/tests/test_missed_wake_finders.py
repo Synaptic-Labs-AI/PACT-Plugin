@@ -435,6 +435,38 @@ class TestSinglePeerWaitReachesTheLead:
         mutual = mw.find_mutual_waits(tasks)
         assert mw.find_stale_peer_waits(tasks, mutual=mutual) == []
 
+    def test_mutual_askers_write_one_record_each_and_none_on_a_rerun(self, fire):
+        """Every stale peer wait writes one record, including teammates the
+        mutual surface names rather than the single peer-wait surface."""
+        tasks = [_peer_wait("7", "alice"), _peer_wait("8", "bob")]
+        out = fire(tasks)
+        assert "POSSIBLE MUTUAL WAIT" in out, out
+        events = [e for e in fire.journal if e.get("type") == "missed_wake"]
+        assert sorted(e["task_id"] for e in events) == ["7", "8"], events
+        assert {e.get("reason") for e in events} == {"awaiting_peer_response"}, events
+        fire(tasks)
+        assert len([e for e in fire.journal if e.get("type") == "missed_wake"]) == 2
+
+    def test_ONE_asker_beside_another_peer_resolver_is_marked(self, fire):
+        """One teammate asked the lead; the other waits on a peer for another
+        reason. The asker is marked and the lead is told to answer or route it;
+        only the other one is described as unable to resolve itself."""
+        tasks = [_peer_wait("7", "alice"),
+                 _peer_wait("8", "bob", reason="awaiting_blocker_resolution")]
+        out = fire(tasks)
+        assert "- Task #7 (alice: s) — sent you a `question:`" in out, out
+        assert "- Task #8 (bob: s)\n" in out, out
+        assert "answer it or route it" in out, out
+        assert "Nobody here is waiting on you" not in out, out
+        assert "The others will not resolve themselves" in out, out
+        events = [e for e in fire.journal if e.get("type") == "missed_wake"]
+        assert [e["task_id"] for e in events] == ["7"], events
+
+    def test_when_EVERY_listed_task_asked_there_are_no_others(self, fire):
+        out = fire([_peer_wait("7", "alice"), _peer_wait("8", "bob")])
+        assert "answer it or route it" in out, out
+        assert "The others" not in out, out
+
     def test_a_mutual_set_with_no_question_keeps_the_nobody_waiting_line(self, fire):
         """Peer waits on another reason never sent the lead a question."""
         tasks = [_peer_wait("7", "alice", reason="awaiting_blocker_resolution"),
@@ -676,3 +708,74 @@ class TestSinglePeerWaitAdversarial:
         assert [e for e in new if e.get("task_id") == "4"] == [], new
         assert [e.get("reason") for e in new if e.get("task_id") == "7"] == [
             "awaiting_peer_response"], new
+
+
+    def _records(self, journal):
+        return [e for e in journal if e.get("type") == "missed_wake"]
+
+    def test_MUTUAL_peer_waiters_each_write_ONE_record_across_runs(self, fire):
+        """A mutual pair that asked the lead leaves a forensic record per
+        waiter, keyed on its anchor, and a second scan adds nothing."""
+        old = timedelta(minutes=90)
+        pair = [_peer_wait_at("7", "alice", old), _peer_wait_at("8", "bob", old)]
+        assert "POSSIBLE MUTUAL WAIT" in fire(pair)
+        fire(pair)
+        records = self._records(fire.journal)
+        assert sorted(e.get("task_id") for e in records) == ["7", "8"], records
+        assert {e.get("reason") for e in records} == {"awaiting_peer_response"}
+        anchor = pair[0]["metadata"]["intentional_wait"]["covers_since"]
+        assert records[0].get("since") == anchor, records
+
+    def test_MUTUAL_waiters_on_ANOTHER_reason_write_no_record(self, fire):
+        """Only a waiter that sent the lead a question is a stale peer wait."""
+        old = timedelta(minutes=90)
+        pair = [_peer_wait_at("7", "alice", old), _peer_wait_at("8", "bob", old)]
+        for task in pair:
+            task["metadata"]["intentional_wait"]["reason"] = "awaiting_blocker_resolution"
+        assert "POSSIBLE MUTUAL WAIT" in fire(pair)
+        assert self._records(fire.journal) == [], fire.journal
+
+    def test_a_MUTUAL_waiter_left_SINGLE_does_not_write_a_second_record(self, fire):
+        """The mutual record and the single record share one key, so a pair
+        that breaks up leaves the remaining waiter with its one record."""
+        old = timedelta(minutes=90)
+        alice = _peer_wait_at("7", "alice", old)
+        fire([alice, _peer_wait_at("8", "bob", old)])
+        assert "PACT peer-wait alarm" in fire([alice])
+        records = [e for e in self._records(fire.journal) if e.get("task_id") == "7"]
+        assert len(records) == 1, fire.journal
+
+    def test_an_ALL_MARKED_mutual_set_has_no_OTHERS_sentence(self, fire):
+        old = timedelta(minutes=90)
+        out = fire([_peer_wait_at("7", "alice", old), _peer_wait_at("8", "bob", old)])
+        assert "sent you a `question:`" in out, out
+        assert "The others will not resolve themselves" not in out, out
+
+    def test_a_MIXED_mutual_set_keeps_the_OTHERS_sentence(self, fire):
+        old = timedelta(minutes=90)
+        other = _peer_wait_at("8", "bob", old)
+        other["metadata"]["intentional_wait"]["reason"] = "awaiting_blocker_resolution"
+        out = fire([_peer_wait_at("7", "alice", old), other])
+        assert "- Task #7 (alice: s) — sent you a `question:`" in out, out
+        assert "- Task #8 (bob: s)\n" in out, out
+        assert "The others will not resolve themselves" in out, out
+
+
+    def test_a_MUTUAL_record_is_keyed_on_covers_since_and_a_reset_writes_none(self, fire):
+        """A mutual waiter whose since was re-stamped is still one wait: its
+        record carries covers_since, and a later re-SET adds nothing."""
+        old, anchor = timedelta(minutes=90), (NOW - timedelta(minutes=90)).isoformat()
+
+        def pair(stamp_minutes):
+            tasks = [_peer_wait_at("7", "alice", old), _peer_wait_at("8", "bob", old)]
+            for task in tasks:
+                wait = task["metadata"]["intentional_wait"]
+                wait["since"] = (NOW - timedelta(minutes=stamp_minutes)).isoformat()
+                wait["covers_since"] = anchor
+            return tasks
+
+        assert "POSSIBLE MUTUAL WAIT" in fire(pair(40))
+        fire(pair(35))
+        records = self._records(fire.journal)
+        assert len(records) == 2, records
+        assert {e.get("since") for e in records} == {anchor}, records

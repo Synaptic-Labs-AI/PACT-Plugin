@@ -363,6 +363,25 @@ def test_routing_population_is_derived_not_hardcoded():
     assert "synthetic-role" in _missing_roles(_routing_roles(), shipped)
 
 
+def test_incidental_ask_words_are_not_roles():
+    # Prose in an Ask cell (that domain's coder) must not satisfy coverage for
+    # a new agent whose stem happens to match one of its words.
+    incidental = {"that", "domain", "coder", "s"}
+    shipped = _shipped_roles() | incidental
+    assert incidental <= set(_missing_roles(_routing_roles(), shipped))
+
+
+def test_staleness_safeguard_lists_the_single_peer_wait_surface():
+    _assert_phrase(
+        _section(SKILL_PATH, "### Staleness safeguard"),
+        "a single wait on awaiting_peer_response past 30 minutes from "
+        "covers_since (or from since when covers_since is absent or invalid) "
+        "whose owner is not already in such a pair, and a wait with no valid "
+        "covers_since that covers a background launch. No hook surfaces any "
+        "other stale wait",
+        "Staleness safeguard")
+
+
 def test_routing_exemptions_are_shipped_roles():
     assert set(ROUTING_EXEMPT) <= _shipped_roles()
 

@@ -592,7 +592,7 @@ Unknown keys are preserved (forward-compat).
 The `wait_stale` primitive in `shared.intentional_wait` considers the flag stale after 30
 minutes from `since`. The `missed_wake_scan` hook surfaces `awaiting_lead_completion` waits stale past
 this threshold to the team-lead. It also surfaces a wait with `expected_resolver` `peer` once two or
-more owners are each past 30 minutes from `covers_since` (or from `since` when `covers_since` is absent or invalid), and a wait with no valid `covers_since` that
+more owners are each past 30 minutes from `covers_since` (or from `since` when `covers_since` is absent or invalid), a single wait on `awaiting_peer_response` past 30 minutes from `covers_since` (or from `since` when `covers_since` is absent or invalid) whose owner is not already in such a pair, and a wait with no valid `covers_since` that
 covers a background launch. No hook surfaces any other stale wait; the team-lead may inspect it by
 reading the task file. If your wait genuinely takes longer, re-SET with a fresh `since` so
 later inspection reflects the real duration.
