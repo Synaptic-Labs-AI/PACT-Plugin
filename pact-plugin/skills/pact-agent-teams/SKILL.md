@@ -339,7 +339,7 @@ Use `SendMessage(to="teammate-name")` for direct coordination. Peer messaging st
 Keep messages actionable — state what you did/found, what they need to know, and
 any action needed from them.
 
-**Who to ask.** Send to the roster name of the teammate holding the role; if no teammate holds it, ask the team-lead.
+**Who to ask.** Send to the roster name of the teammate holding the role; if no teammate holds it, ask the team-lead. If your dispatch limits whom you may consult, that limit overrides the roster and the table below.
 
 | Question is about | Ask |
 |---|---|

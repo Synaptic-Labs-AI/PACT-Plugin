@@ -264,6 +264,14 @@ def test_secretary_messages_keep_their_own_forms():
         "Peer Communication")
 
 
+def test_a_dispatch_consult_limit_overrides_the_roster():
+    _assert_phrase(
+        _peer_section(),
+        "If your dispatch limits whom you may consult, that limit overrides "
+        "the roster and the table below.",
+        "Peer Communication")
+
+
 def test_update_is_capped_and_carries_output_not_progress():
     _assert_phrase(
         _peer_section(),

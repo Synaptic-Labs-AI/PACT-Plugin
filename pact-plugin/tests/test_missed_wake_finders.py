@@ -421,12 +421,65 @@ class TestSinglePeerWaitReachesTheLead:
         assert "PACT peer-wait alarm" not in out, out
 
     def test_an_owner_in_a_mutual_set_is_not_double_reported(self, fire):
+        """A mutual-set owner is reported once, inside the mutual surface, and
+        that surface still sends the lead to the teammate's question: it must
+        not say nobody is waiting on the lead."""
         tasks = [_peer_wait("7", "alice"), _peer_wait("8", "bob")]
         out = fire(tasks)
         assert "POSSIBLE MUTUAL WAIT" in out, out
         assert "PACT peer-wait alarm" not in out, out
+        assert out.count("- Task #7 (alice") == 1, out
+        assert "Nobody here is waiting on you" not in out, out
+        assert "- Task #7 (alice: s) — sent you a `question:`" in out, out
+        assert "answer it or route it" in out, out
         mutual = mw.find_mutual_waits(tasks)
         assert mw.find_stale_peer_waits(tasks, mutual=mutual) == []
+
+    def test_a_mutual_set_with_no_question_keeps_the_nobody_waiting_line(self, fire):
+        """Peer waits on another reason never sent the lead a question."""
+        tasks = [_peer_wait("7", "alice", reason="awaiting_blocker_resolution"),
+                 _peer_wait("8", "bob", reason="awaiting_blocker_resolution")]
+        out = fire(tasks)
+        assert "Nobody here is waiting on you" in out, out
+        assert "sent you a `question:`" not in out, out
+
+    @pytest.mark.parametrize("bad_owner", [["x"], {"k": 1}])
+    def test_an_unhashable_owner_does_not_blank_the_lead_surfaces(self, fire, bad_owner):
+        """find_mutual_waits returns every aged peer task, whatever its owner,
+        and run_surface calls the single finder outside any try. An unhashable
+        owner there must not drop the mutual or the lead-completion surface."""
+        lead_wait = _peer_wait("9", "carol", reason="awaiting_lead_completion")
+        lead_wait["metadata"]["intentional_wait"]["expected_resolver"] = "lead"
+        tasks = [_peer_wait("7", "alice"), _peer_wait("8", "bob"),
+                 _peer_wait("3", bad_owner), lead_wait]
+        try:
+            out = fire(tasks)
+        except Exception as exc:
+            pytest.fail("an unhashable owner made run_surface raise %r" % (exc,))
+        assert "POSSIBLE MUTUAL WAIT" in out, out
+        assert "PACT missed-wake alarm" in out, out
+
+    def test_a_lead_record_does_not_suppress_a_peer_record_with_the_same_since(self, fire):
+        """The dedup key carries the reason, so two alarms on one task that
+        share a `since` string each write their own record."""
+        task = _peer_wait("7", "alice")
+        since = task["metadata"]["intentional_wait"]["covers_since"]
+        fire.journal.append({"type": "missed_wake", "task_id": "7", "agent": "alice",
+                             "since": since, "reason": "awaiting_lead_completion"})
+        fire([task])
+        peer = [e for e in fire.journal if e.get("reason") == "awaiting_peer_response"]
+        assert len(peer) == 1, fire.journal
+
+    def test_a_reasonless_record_still_dedups_a_lead_completion_wait(self, fire):
+        """Records written before the reason joined the key carry no reason;
+        they were all lead-completion records and must still dedup one."""
+        task = _peer_wait("9", "carol", reason="awaiting_lead_completion")
+        task["metadata"]["intentional_wait"]["expected_resolver"] = "lead"
+        since = task["metadata"]["intentional_wait"]["since"]
+        fire.journal.append({"type": "missed_wake", "task_id": "9", "agent": "carol",
+                             "since": since})
+        assert "PACT missed-wake alarm" in fire([task])
+        assert len([e for e in fire.journal if e.get("type") == "missed_wake"]) == 1, fire.journal
 
     def test_a_non_peer_reason_is_ignored(self, fire):
         out = fire([_peer_wait("7", "alice", reason="awaiting_blocker_resolution")])
@@ -514,16 +567,17 @@ class TestSinglePeerWaitAdversarial:
         assert out.count("#7 (alice") == 1 and out.count("#8 (bob") == 1, out
         assert "PACT peer-wait alarm" not in out, out
 
-    def test_DEDUP_two_runs_one_event_and_a_restamp_records_a_second(self, fire):
-        """The forensic key is (task_id, since): a second scan of the same wait
-        records nothing, a re-SET with a new since records a fresh event."""
+    def test_DEDUP_two_runs_one_event_and_a_new_anchor_records_a_second(self, fire):
+        """The peer record is keyed on the wait's anchor: a second scan of the
+        same wait records nothing, and a wait with a new covers_since is a new
+        wait and records a fresh event."""
         first = _peer_wait_at("7", "alice", timedelta(minutes=90))
         fire([first])
         fire([first])
         events = [e for e in fire.journal if e.get("type") == "missed_wake"]
         assert len(events) == 1, events
-        restamped = _peer_wait_at("7", "alice", timedelta(minutes=45))
-        fire([restamped])
+        new_anchor = _peer_wait_at("7", "alice", timedelta(minutes=45))
+        fire([new_anchor])
         events = [e for e in fire.journal if e.get("type") == "missed_wake"]
         assert len(events) == 2, events
         assert {e.get("reason") for e in events} == {"awaiting_peer_response"}
@@ -558,3 +612,67 @@ class TestSinglePeerWaitAdversarial:
         out = fire([_peer_wait_at("7", "alice", timedelta(minutes=90))])
         assert "then answer it or route it to a teammate who can" in out, out
         assert "- Task #7 (alice: s) — idle ~90min on awaiting_peer_response" in out, out
+
+
+    @staticmethod
+    def _lead_wait_at(task_id, owner, age):
+        stamp = (NOW - age).isoformat()
+        wait = {"reason": "awaiting_lead_completion", "expected_resolver": "lead",
+                "since": stamp, "covers_since": stamp}
+        return {"id": task_id, "owner": owner, "subject": "s",
+                "status": "in_progress", "metadata": {"intentional_wait": wait}}
+
+    def test_an_UNHASHABLE_owner_in_the_mutual_set_does_not_blank_the_surface(self, fire):
+        """A list owner rides into the mutual result (only string owners are
+        counted toward the pair) and must not raise when the single-wait finder
+        builds its exclusion set: every other alarm still reaches the lead."""
+        old = timedelta(minutes=90)
+        odd = _peer_wait_at("9", ["x"], old)
+        tasks = [_peer_wait_at("7", "alice", old), _peer_wait_at("8", "bob", old),
+                 odd, self._lead_wait_at("4", "carol", old)]
+        mutual = mw.find_mutual_waits(tasks, now=NOW)
+        assert odd in mutual, mutual
+        assert mw.find_stale_peer_waits(tasks, mutual=mutual, now=NOW) is not None
+        out = fire(tasks)
+        assert "PACT missed-wake alarm" in out and "#4 (carol" in out, out
+        assert "POSSIBLE MUTUAL WAIT" in out, out
+
+    def test_MUTUAL_peer_waiters_keep_answer_or_route(self, fire):
+        """Each mutual owner sent the lead its blocked question, so the lead is
+        what they wait on: the surface tells the lead to answer or route and
+        never says nobody is waiting on it."""
+        old = timedelta(minutes=90)
+        out = fire([_peer_wait_at("7", "alice", old), _peer_wait_at("8", "bob", old)])
+        assert "POSSIBLE MUTUAL WAIT" in out, out
+        assert "answer it or route it to a teammate who can" in out, out
+        assert "Nobody here is waiting on you" not in out, out
+
+    def test_a_LEAD_record_with_the_same_since_does_not_suppress_the_peer_record(self, fire):
+        """The dedup key carries the reason: a missed_wake record for the same
+        task and since under awaiting_lead_completion is a different record."""
+        wait = _peer_wait_at("7", "alice", timedelta(minutes=90))
+        anchor = wait["metadata"]["intentional_wait"]["covers_since"]
+        fire.journal.append({"type": "missed_wake", "task_id": "7", "since": anchor,
+                             "reason": "awaiting_lead_completion"})
+        fire([wait])
+        peer = [e for e in fire.journal if e.get("type") == "missed_wake"
+                and e.get("reason") == "awaiting_peer_response"]
+        assert len(peer) == 1, fire.journal
+
+    def test_a_LEGACY_record_without_reason_counts_as_a_lead_record(self, fire):
+        """A record written before reason was recorded is a lead-completion
+        record: it still dedups the lead alarm and does not suppress a peer
+        record with the same task and since."""
+        lead = self._lead_wait_at("4", "carol", timedelta(minutes=90))
+        lead_since = lead["metadata"]["intentional_wait"]["since"]
+        peer = _peer_wait_at("7", "alice", timedelta(minutes=90))
+        peer_anchor = peer["metadata"]["intentional_wait"]["covers_since"]
+        fire.journal.extend([
+            {"type": "missed_wake", "task_id": "4", "since": lead_since},
+            {"type": "missed_wake", "task_id": "7", "since": peer_anchor},
+        ])
+        fire([lead, peer])
+        new = fire.journal[2:]
+        assert [e for e in new if e.get("task_id") == "4"] == [], new
+        assert [e.get("reason") for e in new if e.get("task_id") == "7"] == [
+            "awaiting_peer_response"], new

@@ -56,7 +56,7 @@ DEDUP — NO MARKER (current-stale-state IS the dedup):
   reminder, not a #897-class cry-wolf.
 - FORENSIC EMIT: the `missed_wake` journal event is KEPT (GC-proof recovery
   record) but deduped via a JOURNAL READ — read this session's existing
-  missed_wake events and emit only for (task_id, since) not already recorded
+  missed_wake events and emit only for (task_id, since, reason) not already recorded
   (once-per-(task,since); re-arms on a fresh `since`). The kept journal record IS
   the dedup state; single-writer (lead-process) makes read-then-emit race-free.
   No filesystem marker exists anywhere in this hook.
@@ -157,8 +157,13 @@ def _wait_fields(task: dict) -> "tuple[str, str, str, str]":
 
 
 def _emitted_keys() -> set:
-    """Build the set of (task_id, since) already recorded as missed_wake events in
-    THIS session's journal — the JOURNAL-READ dedup state (no filesystem marker).
+    """Build the set of (task_id, since, reason) already recorded as missed_wake
+    events in THIS session's journal — the JOURNAL-READ dedup state (no
+    filesystem marker). The reason is part of the key so a lead-completion
+    record cannot suppress a peer-wait record that shares its `since` string.
+    An event with no reason is keyed with reason None; emit_forensic reads that
+    as awaiting_lead_completion, the only reason written before the peer-wait
+    alarm existed.
 
     read_events never raises (returns [] on any error / missing journal), so the
     worst case is an empty set → at most one duplicate forensic emit, never a
@@ -171,7 +176,7 @@ def _emitted_keys() -> set:
         task_id = ev.get("task_id")
         since = ev.get("since")
         if task_id and since:
-            keys.add((task_id, since))
+            keys.add((task_id, since, ev.get("reason") or None))
     return keys
 
 
@@ -200,14 +205,16 @@ def emit_forensic(
             task_id, owner, since, subject = _wait_fields(task)
             if not task_id or not owner or not since:
                 continue
-            if (task_id, since) in emitted:
+            if (task_id, since, reason) in emitted:
+                continue
+            if reason == _MISSED_WAKE_REASON and (task_id, since, None) in emitted:
                 continue
             # R2-F1 (defense-in-depth): owner/subject sanitized at WRITE for
             # safe-by-construction symmetry with build_surface (closes the
             # asymmetric-defense pattern the F31 lesson warns against) — no current
             # consumer renders missed_wake, but this avoids relying on that.
             # task_id + since are kept RAW as the dedup key — they are matched
-            # against the raw (task_id, since) that _emitted_keys() reads back;
+            # against the raw (task_id, since, reason) that _emitted_keys() reads back;
             # sanitizing them would entangle dedup with the sanitizer and break
             # convergence (security #64).
             safe_owner = _sanitize_member_name(owner)
@@ -228,7 +235,7 @@ def emit_forensic(
             append_event(make_event("missed_wake", **fields))
             # Track within this fire so two stale waits sharing a (task_id, since)
             # — impossible in practice, but cheap — cannot double-emit.
-            emitted.add((task_id, since))
+            emitted.add((task_id, since, reason))
     except Exception:
         # Best-effort forensic record; never break the surface path or exit-0.
         pass
@@ -501,22 +508,44 @@ def build_mutual_surface(mutual: list) -> "str | None":
     if not mutual:
         return None
     lines = []
+    asked = False
     for task in mutual:
         task_id = _sanitize_member_name(str(task.get("id") or "")) or "?"
         owner = _sanitize_member_name(task.get("owner") or "") or "unknown"
         subject = _sanitize_member_name(task.get("subject") or "")
         label = f"#{task_id} ({owner}"
         label += f": {subject}" if subject else ""
-        lines.append(f"- Task {label})")
+        # A teammate on awaiting_peer_response has sent the lead its question,
+        # so for it the lead IS the resolver: mark it, never say nobody waits.
+        metadata = task.get("metadata")
+        wait = metadata.get("intentional_wait") if isinstance(metadata, dict) else None
+        if isinstance(wait, dict) and wait.get("reason") == _PEER_WAIT_REASON:
+            asked = True
+            label += ") — sent you a `question:`"
+        else:
+            label += ")"
+        lines.append(f"- Task {label}")
     if not lines:
         return None
+    if asked:
+        waiting_on_you = (
+            "\nEach task marked as having sent you a `question:` is waiting "
+            "on you: read that teammate's `question:` message (it names the "
+            "peer it asked), then answer it or route it to a teammate who can. "
+            "The others will not resolve themselves and no teammate can see "
+            "this — each one can only see its own wait. "
+        )
+    else:
+        waiting_on_you = (
+            "\nNobody here is waiting on you, so this will not resolve itself "
+            "and no teammate can see it — each one can only see its own wait. "
+        )
     return (
         "POSSIBLE MUTUAL WAIT — every one of these is idling on a PEER and "
         "none has moved past the staleness threshold:\n"
         + "\n".join(lines)
-        + "\nNobody here is waiting on you, so this will not resolve itself "
-        "and no teammate can see it — each one can only see its own wait. "
-        "This is a CANDIDATE, not a proven cycle: the flag records that a "
+        + waiting_on_you
+        + "This is a CANDIDATE, not a proven cycle: the flag records that a "
         "peer is expected, never which peer, so two agents waiting on a third "
         "look identical to two waiting on each other. Ask each what it is "
         "waiting for. Waits on `user` or `external` CANNOT appear here at "
@@ -544,7 +573,8 @@ def find_stale_peer_waits(
     except Exception:
         return []
     mutual_owners = {
-        t.get("owner") for t in mutual or [] if isinstance(t, dict)
+        t["owner"] for t in mutual or []
+        if isinstance(t, dict) and isinstance(t.get("owner"), str)
     }
     stale = []
     for task in tasks or []:
@@ -576,7 +606,7 @@ def _anchor_keyed(task: dict) -> dict:
     """A copy of a peer-wait task whose wait `since` is replaced by its anchor:
     the raw `covers_since` when wait_scope_anchor accepts it, else `since`.
 
-    emit_forensic dedups on (task_id, since). A blocked teammate re-SETs `since`
+    emit_forensic dedups on (task_id, since, reason). A blocked teammate re-SETs `since`
     on every wake, so keying on it would write one record per re-SET; keying on
     the anchor writes one record per wait. The raw string is kept, not a
     reformatted datetime, so the key read back from the journal matches.
