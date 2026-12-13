@@ -88,12 +88,11 @@ ROUTING_MAP = {
     "Research, external docs, API or library behaviour": {"preparer"},
     "Test strategy, coverage, flaky tests": {"test-engineer"},
     "Implementation detail in a domain": {
-        "backend-coder", "frontend-coder", "database-engineer",
-        "devops-engineer", "n8n"},
+        "backend-coder", "frontend-coder", "database-engineer", "n8n"},
     "Runtime behaviour of the running app": {"qa-engineer"},
     "Security-sensitive code, auth, credentials": {"security-engineer"},
     "Whether in-flight code matches the design": {"auditor"},
-    "Release, CI, packaging, build scripts": {"devops-engineer"},
+    "Release, CI, packaging, build scripts, infrastructure": {"devops-engineer"},
     "Session history, memory, past decisions, HANDOFFs": {"secretary"},
     "None of these, cross-cutting, or above your authority": {"team-lead"},
 }
@@ -263,6 +262,14 @@ def test_secretary_messages_keep_their_own_forms():
         _peer_section(),
         "messages to and from the secretary (Query:, Save:, and the "
         "secretary's replies) keep their own forms too",
+        "Peer Communication")
+
+
+def test_a_blocked_question_to_the_secretary_is_sent_as_a_query():
+    _assert_phrase(
+        _peer_section(),
+        "When that peer is the secretary, send it as Query: instead; the "
+        "team-lead's copy still starts question:.",
         "Peer Communication")
 
 

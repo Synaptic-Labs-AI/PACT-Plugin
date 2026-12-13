@@ -442,7 +442,8 @@ class TestSinglePeerWaitReachesTheLead:
         assert out.count("- Task #7 (alice") == 1, out
         assert out.count("- Task #8 (bob") == 1, out
         assert "Nobody here is waiting on you" not in out, out
-        assert re.search(r"- Task #7 \(alice: s\) — idle ~\d+min — sent you a `question:`", out), out
+        assert re.search(
+            r"- Task #7 \(alice: s\) — idle ~\d+min — sent you a `question:`", out), out
         assert "answer it or route it to a teammate who can" in out, out
         assert "if you cannot find it, ask the teammate" in out, out
         mutual = mw.find_mutual_waits(tasks)
@@ -493,7 +494,8 @@ class TestSinglePeerWaitReachesTheLead:
         tasks = [_peer_wait("7", "alice"),
                  _peer_wait("8", "bob", reason="awaiting_blocker_resolution")]
         out = fire(tasks)
-        assert re.search(r"- Task #7 \(alice: s\) — idle ~\d+min — sent you a `question:`", out), out
+        assert re.search(
+            r"- Task #7 \(alice: s\) — idle ~\d+min — sent you a `question:`", out), out
         assert re.search(r"- Task #8 \(bob: s\) — idle ~\d+min\n", out), out
         assert "answer it or route it" in out, out
         assert "Nobody here is waiting on you" not in out, out

@@ -346,11 +346,11 @@ any action needed from them.
 | Design, interfaces, contracts, trade-offs | architect |
 | Research, external docs, API or library behaviour | preparer |
 | Test strategy, coverage, flaky tests | test-engineer |
-| Implementation detail in a domain | that domain's coder: backend-coder, frontend-coder, database-engineer, devops-engineer, n8n |
+| Implementation detail in a domain | that domain's coder: backend-coder, frontend-coder, database-engineer, n8n |
 | Runtime behaviour of the running app | qa-engineer |
 | Security-sensitive code, auth, credentials | security-engineer |
 | Whether in-flight code matches the design | auditor |
-| Release, CI, packaging, build scripts | devops-engineer |
+| Release, CI, packaging, build scripts, infrastructure | devops-engineer |
 | Session history, memory, past decisions, HANDOFFs | secretary |
 | None of these, cross-cutting, or above your authority | team-lead |
 
@@ -359,7 +359,7 @@ any action needed from them.
 - `question:` — a question, its answer, and clarifying follow-ups on that same question. The answer replies under `question:`. A question exchange does not count against the update limit.
 - Ongoing back-and-forth that is not one question routes through the team-lead.
 
-**Waiting on an answer.** An idle peer wakes on your message; a busy peer reads it at its next idle boundary. Keep working if you can. If you cannot continue without the answer, first SET `intentional_wait{reason=awaiting_peer_response, expected_resolver=peer, since=<canonical_since() output>, covers_since=<the same value as since>}`, then send the peer your `question:`, then send the team-lead a copy, starting `question:` and naming the peer you asked. SET the wait before you send, so no one reads your question while no wait is set. On its next turn the team-lead answers it or routes it to a teammate who can answer. A peer's answer is not another teammate's deliverable, so the exception for a wait on another teammate's deliverable does not apply: keep `expected_resolver=peer`. If the question is for the team-lead itself, as in the routing table's last row, ask no peer: SET the same wait with `expected_resolver=lead`, then send the team-lead the question, starting `question:` and saying it is for the team-lead. If you wake and the answer has not arrived, re-SET the wait with a fresh `since` and `covers_since` carried forward unchanged; never re-send the question, to the team-lead or to the peer. If the team-lead misses it, the missed-wake scan surfaces your wait at the team-lead's next prompt or session start after 30 minutes from its `covers_since`, so a re-SET does not restart that clock. A question you did not need to continue, still unanswered when you write your HANDOFF, goes in the HANDOFF's `open_questions`.
+**Waiting on an answer.** An idle peer wakes on your message; a busy peer reads it at its next idle boundary. Keep working if you can. If you cannot continue without the answer, first SET `intentional_wait{reason=awaiting_peer_response, expected_resolver=peer, since=<canonical_since() output>, covers_since=<the same value as since>}`, then send the peer your `question:`, then send the team-lead a copy, starting `question:` and naming the peer you asked. SET the wait before you send, so no one reads your question while no wait is set. When that peer is the secretary, send it as `Query:` instead; the team-lead's copy still starts `question:`. On its next turn the team-lead answers it or routes it to a teammate who can answer. A peer's answer is not another teammate's deliverable, so the exception for a wait on another teammate's deliverable does not apply: keep `expected_resolver=peer`. If the question is for the team-lead itself, as in the routing table's last row, ask no peer: SET the same wait with `expected_resolver=lead`, then send the team-lead the question, starting `question:` and saying it is for the team-lead. If you wake and the answer has not arrived, re-SET the wait with a fresh `since` and `covers_since` carried forward unchanged; never re-send the question, to the team-lead or to the peer. If the team-lead misses it, the missed-wake scan surfaces your wait at the team-lead's next prompt or session start after 30 minutes from its `covers_since`, so a re-SET does not restart that clock. A question you did not need to continue, still unanswered when you write your HANDOFF, goes in the HANDOFF's `open_questions`.
 
 ## Idle Discipline
 
