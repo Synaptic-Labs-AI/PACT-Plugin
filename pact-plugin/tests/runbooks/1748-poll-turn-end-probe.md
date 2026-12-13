@@ -3336,3 +3336,101 @@ supporting evidence only. No trust selection, prompt approval, permission
 change, additional launch, preflight, patch, repair, rerun, marker alias, census
 relaxation, PR, peer review, merge, push, or inferred product defect/PASS
 occurred.
+
+## R13.1 Human-only trust-preparation procedure
+
+R13 preserves the R5 mechanism and all R10-R12 acceptance controls, but moves
+workspace trust into exactly two stock-plugin preparation launches before any
+installed mutation. Each fresh cwd must initially be empty, non-symlink, and
+absent from the target configuration's project trust map. At the exact Quick
+safety check, the observer captures the pane and sends no keys. Only the user
+may select `Yes, I trust this folder`, directly or by personally issuing the
+exact preparation-session `tmux send-keys ... Down C-m` command.
+
+After the lead relays explicit user confirmation, require the post-trust debug
+transition, a new preparation transcript, and `hasTrustDialogAccepted: true`
+for only that exact cwd. Submit no bootstrap, goal, or acceptance prompt to a
+preparation target. Close it and verify process/tmux absence before the second
+preparation. Any missing required evidence, further prompt, or unexpected
+action is STOP before mutation; no repair or repeat is allowed. Only two
+divergence-free preparations authorize the single four-file patch and at most
+two measured launches. Preparation creates no arm or preflight credit.
+
+The final verdict requires six fresh F/T/H arms, four identical preflights,
+five parser controls, and independent installed, target, and trust cleanup.
+Remove only the two authorized R13 project keys after target shutdown, without
+reverting unrelated configuration activity. No mechanism PASS may be inferred
+from preparation, zero Poll, or incomplete arms.
+
+## R13.2 Execution evidence — Task #170, 2026-12-13
+
+Evidence root: `/tmp/pact-1748-r13-live`. Before preparation, both exact cwds
+were empty, self-resolving, non-symlink, and absent from the project trust map.
+The two future measured commands matched the accepted Task #84 operator,
+executable SHA-256, normalized environment, and absence of permission-mode
+bypass. The installed tree matched stock Git `25030f89`; the fresh manifest
+contained 1,185 files and the acceptance import closure contained 25 files.
+All four preflights remained eligible and all five parser controls passed. See
+`trust-prior-state.json`, `team1/pre-launch-verification.json`,
+`team2/pre-launch-verification.json`, `preflight-identity.json`, and
+`parser-controls-verdict.json`.
+
+The run consumed one, not two, preparation launches. At
+`2026-12-13T02:06:09.157269+00:00`, Team 1 preparation started as
+`pact-1748-r13-prepare-team1` in `/tmp/pact-1748-r13-live/team1/cwd`. The pane
+showed the required Quick safety check with `No, exit` highlighted and `Yes, I
+trust this folder` next. The observer sent no trust keys and submitted no
+bootstrap, goal, or acceptance prompt. The lead subsequently relayed explicit
+user confirmation of their personal trust selection.
+
+### Missing-transcript STOP — all arms NOT RUN
+
+The post-trust debug transition occurred at `2026-12-13T02:17:34.357Z`, and
+only Team 1's exact cwd acquired `hasTrustDialogAccepted: true`; Team 2 stayed
+absent and all 25 other recorded project trust values were unchanged. The
+post-trust pane reached an idle input with no further prompt.
+
+The required new preparation transcript did not exist. The target session id
+was `f775ea91-d1b5-4e0f-acc5-dc65d9da7d1c`; its expected project directory
+`/home/ubuntu/.claude-gg/projects/-tmp-pact-1748-r13-live-team1-cwd` was absent,
+and a complete `.jsonl` mtime census under `/home/ubuntu/.claude-gg/projects`
+found zero files created or modified at/after launch. No prompt was submitted
+to manufacture the missing evidence. R13.3 step 3 therefore failed, requiring
+STOP before installed mutation. Team 2 preparation, the patch round, both
+measured launches, bootstrap, secretary, F/T/H, holds, scheduling, and releases
+never ran. This is a preparation-accommodation failure, not a product defect
+finding. Evidence is in `team1/preparation-verification.json`,
+`team1/preparation-debug.log`, and `team1/post-trust-pane.txt`.
+
+| Team | Arm | Principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | ------------------ | ------------------ | ------- |
+| 1 | F | preparation lacked its required transcript before mutation or F | NOT RUN | **NOT RUN** |
+| 1 | T | no measured launch, bootstrap, pair, teammate, hold, or release | NOT RUN | **NOT RUN** |
+| 1 | H | dependent on the stopped preparation | NOT RUN | **NOT RUN** |
+| 2 | F | second preparation not consumed after Team 1 STOP | NOT RUN | **NOT RUN** |
+| 2 | T | second preparation and measured launch not consumed | NOT RUN | **NOT RUN** |
+| 2 | H | dependent on the stopped preparation | NOT RUN | **NOT RUN** |
+
+### Independent cleanup and overall verdict
+
+No installed mutation occurred, so no file restoration was necessary. Final
+stock Git verification passed over the full installed tree and all six
+restored-label smokes passed (`post-probe-tree-verification.json` and
+`smoke-restored.json`). Target cleanup passed independently at
+`2026-12-13T02:23:24.645558+00:00`: no R13 preparation/measured process or tmux
+session remained.
+
+Trust cleanup then removed only the one entry actually created,
+`/tmp/pact-1748-r13-live/team1/cwd`; Team 2's entry had never existed. Both
+authorized keys were absent afterward and every other recorded project trust
+value was unchanged. See `trust-cleanup-verification.json` at
+`2026-12-13T02:21:24.115643+00:00`. All three cleanup surfaces pass
+independently of the arm verdict.
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED. Mechanism-level PASS is not
+established.** Exact counts are 0 PASS, 0 FAIL, 0 INVALID, and 6 NOT RUN. The
+R12 SessionStart substitution, bounded secretary path, direct-file post-release
+reads, timing margin, and R5 no-handle mechanism remain live-unverified. No
+observer trust selection, preparation prompt, installed patch, measured launch,
+permission change, repair, repeat, PR, peer review, merge, push, or inferred
+product defect/PASS occurred.
