@@ -152,8 +152,8 @@ Immediately BEFORE composing any protocol-boundary message — a teachback submi
 notify, a HANDOFF notify, a blocker report, or any report that initiates a
 lead-resolved wait (e.g., a staged-work report preceding `awaiting_lead_commit`) —
 you MUST drain your inbox: read `inboxes/{your-name}.json` in the team
-directory the platform names in your context — the directory holding the
-`Team config:` path you were given — and reconcile any directives it contains
+directory — the directory holding the `Team config:` path the platform or the
+team-lead gave you — and reconcile any directives it contains
 into your deliverable FIRST. A directive delivered while you are
 mid-turn does not render in your context until a later turn boundary; the boundary
 message is the team-lead's basis for acting on your work, and the drain is your
@@ -317,10 +317,11 @@ Items 1-2 and 4-6 are required. Item 3 (reasoning chain) is recommended — incl
 
 ## Peer Communication
 
-Use `SendMessage(to="teammate-name")` for direct coordination.
-Discover teammates via the `Team config:` path the platform names in your
-context, or from peer names
-in your task description.
+Use `SendMessage(to="teammate-name")` for direct coordination. Peer messaging starts with discovery: you need the team roster.
+
+**Find the roster.** The platform must make the roster reachable from your context, through any of: a `Team config:` path, a roster tool, or a teammate list injected at spawn. The peer names in your dispatch are a fourth source. When the platform names no roster, the team-lead puts the team-config path in every spawn prompt or task description. If you have none of these, ask the team-lead for the path before you treat the team-lead as your only route to a peer.
+
+**Read it by name.** Resolve names from the config's `members[]`. Assume no fixed shape, count, or size: the roster changes as teammates start and stop, and a list injected at spawn is a snapshot. A name can outlive its agent, so a listed member is not proof of a live process.
 
 **Message a peer when:**
 - Your work produces something an active peer needs (API schema, interface contract, shared config)
@@ -334,7 +335,28 @@ in your task description.
 
 Keep messages actionable — state what you did/found, what they need to know, and
 any action needed from them.
-Message each peer at most once per task — share your output when complete, not progress updates. If you need ongoing coordination, route through the team-lead.
+
+**Who to ask.** Send to the roster name of the teammate holding the role; if no teammate holds it, ask the team-lead.
+
+| Question is about | Ask |
+|---|---|
+| Design, interfaces, contracts, trade-offs | architect |
+| Research, external docs, API or library behaviour | preparer |
+| Test strategy, coverage, flaky tests | test-engineer |
+| Implementation detail in a domain | that domain's coder: backend-coder, frontend-coder, database-engineer, devops-engineer, n8n |
+| Runtime behaviour of the running app | qa-engineer |
+| Security-sensitive code, auth, credentials | security-engineer |
+| Whether in-flight code matches the design | auditor |
+| Release, CI, packaging, build scripts | devops-engineer |
+| Session history, memory, past decisions, HANDOFFs | secretary |
+| None of these, cross-cutting, or above your authority | team-lead |
+
+**Message kinds.** After the `[{sender}→{recipient}]` prefix, start every peer message with `question:` or `update:`. Messages to the team-lead keep their own forms.
+- `update:` — output or news the peer did not ask for. At most one per peer per task: share output when complete, not progress.
+- `question:` — a question, its answer, and clarifying follow-ups on that same question. The answer replies under `question:`. A question exchange does not count against the update limit.
+- Ongoing back-and-forth that is not one question routes through the team-lead.
+
+**Waiting on an answer.** An idle peer wakes on your message; a busy peer reads it at its next idle boundary. Keep working if you can. If you cannot continue without the answer, send the team-lead a one-line CC naming the peer and the question, then SET `intentional_wait{reason=awaiting_peer_response, expected_resolver=peer}`. If you wake and the answer has not arrived, send the question to the team-lead — never drop it, and never re-send it to the peer.
 
 ## Idle Discipline
 

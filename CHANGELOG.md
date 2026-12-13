@@ -18,6 +18,25 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
+## v4.9.5: peer discovery, split consultation cap, routing guidance
+
+### Summary
+
+Makes peer-to-peer consultation reachable by default. The agent-teams skill now states how a teammate finds the team roster, splits the one-message-per-peer cap into capped updates and uncapped questions, and adds a who-to-ask table and a rule for waiting on a peer's answer. Every dispatch template now names the peers. Documentation and template change only; no hook or runtime code changed.
+
+### What landed
+
+- `skills/pact-agent-teams/SKILL.md` Peer Communication: the platform must make the roster reachable (a `Team config:` path, a roster tool, or a teammate list injected at spawn), the peer names in the dispatch are a fourth source, the team-lead supplies the team-config path when the platform names none, and a teammate with no source asks the team-lead. The roster is read from `members[]` with no assumed shape, count, or size; a list injected at spawn is a snapshot, and a listed name can outlive its agent.
+- Peer messages start with `question:` or `update:` after the sender-recipient prefix. `update:` keeps the one-per-peer-per-task limit; a question exchange, including its answer and follow-ups, does not count against it. The old single-sentence cap is removed.
+- A routing table covers every shipped specialist role, with the team-lead as the fallback. A teammate that cannot continue without a peer's answer sends the team-lead a one-line CC, waits on `awaiting_peer_response`, and on waking without an answer sends the question to the team-lead.
+- `agents/pact-orchestrator.md` Recommended Agent Prompting Structure names peers on every dispatch, concurrent or not, adds the team-config path when the platform names no roster, and calls a dispatch missing either a lead defect. The PREPARE, ARCHITECT, CODE and TEST templates in `commands/orchestrate.md` and the specialist templates in `comPACT`, `plan-mode`, `peer-review` (warm reviewers; the cold reviewer stays exempt) and `rePACT` point at it with one shared line, replacing the concurrent-coders-only condition.
+- `protocols/pact-communication-charter.md` points to the skill section. `protocols/pact-scope-contract.md` and its source in `protocols/pact-protocols.md` no longer describe peer messaging as beyond PACT's model.
+- New pin module `tests/test_peer_comms_pins.py` binds each rule's load-bearing phrase so a later edit cannot drop it silently.
+
+### Why
+
+Teammates fell back to routing every question through the team-lead because nothing required a roster to reach them and the one-message cap contradicted the consultation the skill asked for. On Claude Code, PACT's spawn hook already injects the peer list, so this change makes that contract explicit and gives adapters without such a hook a defined fallback: the team-lead supplies the team-config path.
+
 ## v4.9.4: tests for four unexercised branches and two unpinned guards
 
 ### Summary

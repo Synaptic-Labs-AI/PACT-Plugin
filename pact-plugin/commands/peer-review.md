@@ -266,6 +266,7 @@ Division of labour: the warm lanes read the project's policy files, and the arch
 1. `TaskCreate(subject="{reviewer-type}: TEACHBACK for review of {feature}", description="<teachback gate brief; cross-ref to Task B for the mission>")` — Task A.
 2. `TaskCreate(subject="{reviewer-type}: review {feature}", description=<see below>, metadata=<see below>)` — Task B.
    - Task B's `description` carries the review mission — "Review this PR. Focus: [domain-specific review criteria]…" — and the scratch handoff the Review scratch paragraph above defines: the `<scratch_dir>/<lane>` path the `begin --lane` call printed as the reviewer's scratch path, the rule to write probe copies there and never at the scratchpad root, and the `<scratch_dir>/<lane>/tmp` directory (the `lane_tmp` path the call prints) to set as `TMPDIR` for every test and lint command (never `--basetemp`).
+   - Name the peers per the orchestrator's Recommended Agent Prompting Structure (§13): "Your peers: {teammate-names} — idle peers stay consultable."
    - Task B's `metadata` carries per-dispatch variety stamping per pact-variety.md (4-rationale schema):
      ```json
      {

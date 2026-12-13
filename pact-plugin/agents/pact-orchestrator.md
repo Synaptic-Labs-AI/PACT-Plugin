@@ -827,7 +827,9 @@ Use this structure in the `prompt` field of every specialist dispatch to ensure 
 
 [Brief background, what phase we are in, and relevant state]
 [Upstream task references: "Architect task: #5 — read its task file for design decisions"]
-[Peer names if concurrent: "Your peers on this phase: frontend-coder, database-engineer"]
+[Peers, on every dispatch: "Your peers: architect, test-engineer, secretary — idle peers stay consultable." Name each teammate this agent may consult, concurrent or not. When the platform names no roster in a teammate's context, add "Team config: {path}", taken from your own context, never hardcoded.]
+
+A dispatch that names no peers, or that omits the roster path where the platform names none, is a lead defect: the teammate cannot reach a peer except through you.
 
 **MISSION**
 

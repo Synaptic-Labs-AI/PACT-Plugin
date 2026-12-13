@@ -109,6 +109,7 @@ Before resending an apparently-unacknowledged message, verify the addressee has 
 
 - Peer-to-peer: do not assume a peer saw your message before their next tool call. Peer's in-flight action runs to completion before they read inbound.
 - Prefer peer-to-peer for context forwarding — see [the team-lead-side Forwarding-Chain Hygiene rule](#forwarding-chain-hygiene). If your work produces info another teammate would benefit from, send directly to them with a brief CC-summary to the team-lead.
+- For who answers what, the `question:`/`update:` message kinds, and waiting on a peer, see [Peer Communication](../skills/pact-agent-teams/SKILL.md#peer-communication).
 - Apply the **Pre-Send Self-Check** above before any outbound `SendMessage` — the questions are universal to any sender, not team-lead-only.
 
 ### Algedonic-Signal Latency Caveat
