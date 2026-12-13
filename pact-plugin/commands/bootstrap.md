@@ -24,7 +24,7 @@ Spawn the session secretary using single-task dispatch — the `pact-secretary` 
 2. `TaskUpdate(task_id, owner="secretary")` — assign to the secretary; no `addBlockedBy` (no teachback gate)
 3. `Agent(name="secretary", team_name="{team_name}", subagent_type="pact-secretary", description="Spawn session secretary", prompt="YOUR PACT ROLE: teammate (secretary).\n\nYou are joining team {team_name}. Send messages for your lead to `{lead_address}`. Team config: {team_config_path}. As your FIRST action, Invoke Skill(\"PACT:pact-team-registration\") to record your identity. If the Task tools are deferred, load them with ToolSearch \"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\". Then check `TaskList` for tasks assigned to you.")`
     - **Use `subagent_type="pact-secretary"` and the canonical `name="secretary"` — the literal name is load-bearing**.
-    - Fill `{team_config_path}` with the team config path from the orchestrator persona's §2, never hardcoded; the secretary's inbox drain reads that path's directory.
+    - Fill `{team_config_path}` with the team config path from the orchestrator persona's §2, never hardcoded; the secretary's inbox drain reads that path's directory. When no team config exists, drop the `Team config: {team_config_path}.` sentence.
 
 The secretary delivers the session briefing at spawn, answers memory queries during the session, and processes HANDOFFs at workflow boundaries. The briefing task is a discrete deliverable: the secretary MUST self-complete it (`TaskUpdate(status="completed")`) as the final act of delivering the briefing — you do NOT complete it, and you MUST NOT expect to. Completing the task does NOT end the secretary's role; it continues as memory consultant and HANDOFF harvester for the rest of the session. Memory queries from any other agent are blocked until the secretary is alive.
 
@@ -93,9 +93,11 @@ report does not run, say so and carry on — never run `repair` here.
 
 ## Session Placeholder Variables
 
-Command files use `{team_name}`, `{session_dir}`, `{plugin_root}`, `{lead_address}`, and `{config_dir}` as literal brace-wrapped placeholders. **Substitution is manual textual replacement** performed by the orchestrator before invoking shell commands — there is no template engine.
+Command files use `{team_name}`, `{session_dir}`, `{plugin_root}`, `{lead_address}`, `{config_dir}`, and `{team_config_path}` as literal brace-wrapped placeholders. **Substitution is manual textual replacement** performed by the orchestrator before invoking shell commands — there is no template engine.
 
 `{config_dir}` is this session's Claude config root — the value of `$CLAUDE_CONFIG_DIR` when set and non-empty, otherwise `$HOME/.claude`. Read it off an absolute path the platform already injected into your context — your plugin root is `{config_dir}/plugins/…` — rather than shelling out for the variable. Substitute it before running any command; never assume `~/.claude`. It is env-derived, so it has no CLAUDE.md line and no context-JSON key in the table below.
+
+`{team_config_path}` is the team config path from the orchestrator persona's §2, built from `{config_dir}` and `{team_name}`. It exists only when a team config exists; when none does, drop every sentence that uses it. It is derived, so it has no CLAUDE.md line and no context-JSON key.
 
 | Placeholder | CLAUDE.md line | Context JSON key | Description |
 |-------------|---------------|-----------------|-------------|
@@ -103,6 +105,7 @@ Command files use `{team_name}`, `{session_dir}`, `{plugin_root}`, `{lead_addres
 | `{session_dir}` | `- Session dir:` | derived from `session_id` + `project_dir` | Session journal directory |
 | `{plugin_root}` | `- Plugin root:` | `plugin_root` | Installed plugin root for CLI paths |
 | `{lead_address}` | — | `lead_address` | Lead's `SendMessage` address (`team-lead` / `main`) |
+| `{team_config_path}` | — | — | Team config path from the orchestrator persona's §2; present only when a team config exists |
 
 **Source precedence**: when the `session_init` hook delivers substitution instructions inline (in the SessionStart system reminder at the top of the session), **those hook-delivered values are authoritative** and take precedence over the Current Session block in the project memory file (Step 1). That block is the fallback source, used only when the hook context has been lost (e.g., after compaction drops the initial system reminder). One exception: when the hook names `{plugin_root}` as unavailable, resolve it through the fallbacks below, ending with the last-resort fallback; a team name or session dir the hook names as unavailable stays unavailable until the next clean start.
 

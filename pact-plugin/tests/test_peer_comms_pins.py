@@ -390,10 +390,11 @@ def test_warm_reviewer_dispatch_is_excepted_from_the_lead_defect():
         "is a lead defect: the teammate cannot reach a peer except through "
         "you. A dispatch made when no other teammate exists, such as the "
         "secretary spawn at session start, names no peers; it still carries "
-        "the roster path. The warm-reviewer "
+        "the roster path when a team config exists. The warm-reviewer "
         "dispatch in /PACT:peer-review is excepted from naming every teammate "
         "it may reach: its peers line names only the round's other warm "
-        "reviewers, or none, and it still carries the roster path.",
+        "reviewers, or none, and it still carries the roster path when a team "
+        "config exists.",
         "pact-orchestrator.md §13")
 
 
@@ -479,7 +480,9 @@ def test_peer_wait_keeps_peer_resolver_not_deliverable_exception():
 
 def test_team_lead_answers_or_routes_the_question():
     _assert_phrase(
-        _peer_section(), "The team-lead answers it or routes it",
+        _peer_section(),
+        "The team-lead answers it if it can, and routes it only if your wait "
+        "goes stale or the question is for the team-lead.",
         "Peer Communication")
 
 
@@ -511,8 +514,18 @@ def test_orchestrator_treats_peer_question_as_blocked_teammate():
         "**A teammate's question: means a blocked teammate.** It names the peer "
         "it asked, or says the question is for you. The teammate SETs "
         "intentional_wait on awaiting_peer_response before it sends the question "
-        "and will not re-send. On your next turn, answer the question or route "
-        "it to a teammate who can.",
+        "and will not re-send. On your next turn, if the question is for you, "
+        "answer it or route it to a teammate who can.",
+        "pact-orchestrator.md")
+
+
+def test_lead_never_resends_a_question_to_a_live_peer():
+    _assert_phrase(
+        _normalize(ORCHESTRATOR_PATH.read_text(encoding="utf-8")),
+        "If it names a peer and its wait is not yet stale under the wait_stale "
+        "threshold in the staleness bullet below, answer it only if you hold "
+        "the answer, and never re-send it to that peer; route it only once the "
+        "wait is stale.",
         "pact-orchestrator.md")
 
 
@@ -649,7 +662,7 @@ def test_dispatch_with_no_other_teammate_names_none():
         _prompting_section(),
         "A dispatch made when no other teammate exists, such as the secretary "
         "spawn at session start, names no peers; it still carries the roster "
-        "path.",
+        "path when a team config exists.",
         "Recommended Agent Prompting Structure")
 
 
@@ -669,8 +682,34 @@ def test_secretary_team_config_path_is_filled_never_hardcoded():
         _normalize(BOOTSTRAP_PATH.read_text(encoding="utf-8")),
         "Fill {team_config_path} with the team config path from the orchestrator "
         "persona's §2, never hardcoded; the secretary's inbox drain reads that "
-        "path's directory.",
+        "path's directory. When no team config exists, drop the Team config: "
+        "{team_config_path}. sentence.",
         "bootstrap.md")
+
+
+def test_bootstrap_placeholder_list_names_team_config_path():
+    _assert_phrase(
+        _normalize(BOOTSTRAP_PATH.read_text(encoding="utf-8")),
+        "Command files use {team_name}, {session_dir}, {plugin_root}, "
+        "{lead_address}, {config_dir}, and {team_config_path} as literal "
+        "brace-wrapped placeholders.",
+        "bootstrap.md Session Placeholder Variables")
+
+
+def test_bootstrap_placeholder_table_row_for_team_config_path():
+    _assert_phrase(
+        _normalize(BOOTSTRAP_PATH.read_text(encoding="utf-8")),
+        "| {team_config_path} | — | — | Team config path from the orchestrator "
+        "persona's §2; present only when a team config exists |",
+        "bootstrap.md Session Placeholder Variables")
+
+
+def test_bootstrap_team_config_path_dropped_without_a_team_config():
+    _assert_phrase(
+        _normalize(BOOTSTRAP_PATH.read_text(encoding="utf-8")),
+        "It exists only when a team config exists; when none does, drop every "
+        "sentence that uses it.",
+        "bootstrap.md Session Placeholder Variables")
 
 
 def _dispatch_blocks():
@@ -820,3 +859,85 @@ def test_no_adapter_roster_path_in_skill_or_charter(surface):
         assert "Pre-Send Self-Check" in text, "control phrase not found"
     leaked = [t for t in ADAPTER_PATH_TOKENS if t in text]
     assert not leaked, f"{surface}: adapter roster path tokens {leaked}"
+
+
+# I. Every roster-path site carries the team-config condition. Population: each
+# sentence in agents/, commands/, skills/ and protocols/ that names the roster
+# path (Team config, roster path, {team_config_path}). Each one states that a
+# team config exists, defers to §13, fills a {team_config_path} placeholder
+# whose fill rule in the same file says to drop it when no team config
+# exists, or is a read-side
+# sentence on the explicit allowlist below. A config-less session has no file
+# at that path, so an unconditional site sends a path to a missing file.
+
+ROSTER_PATH_TOKEN = re.compile(r"Team config|roster path|\{team_config_path\}")
+TEAM_CONFIG_CONDITION = re.compile(
+    r"\b(?:when|whenever|while|if|where) a team config exists\b", re.IGNORECASE)
+SECTION_13_DEFERRAL = "when §13 calls for it"
+PLACEHOLDER = "{team_config_path}"
+PLACEHOLDER_DROP_RULE = re.compile(
+    r"\bwhen no team config exists, drop\b", re.IGNORECASE)
+# Read-side sentences: they read a path the teammate was given, or list where
+# a roster can come from; neither tells the lead to send one.
+ROSTER_PATH_READ_SIDE = (
+    ("skills/pact-agent-teams/SKILL.md", "you MUST drain your inbox: read"),
+    ("skills/pact-agent-teams/SKILL.md",
+     "If you have no Team config: path, the drain cannot run"),
+    ("skills/pact-agent-teams/SKILL.md", "Best-effort, fail-safe."),
+    ("skills/pact-agent-teams/SKILL.md",
+     "The platform must make the roster reachable from your context"),
+)
+
+
+def _sentences(text):
+    """Sentences of a markdown file: headings dropped, list items and blank
+    lines are boundaries, backticks stripped, whitespace collapsed."""
+    out = []
+    for block in re.split(r"\n\s*\n|\n(?=\s*(?:[-*]|\d+\.)\s)", text):
+        lines = [ln for ln in block.splitlines()
+                 if not ln.lstrip().startswith("#")]
+        flat = re.sub(r"\s+", " ", " ".join(lines).replace("`", "")).strip()
+        out += [s for s in re.split(r"(?<=[.!?])\s+(?=[A-Z\"*(\[])", flat) if s]
+    return out
+
+
+def _roster_path_sites(root=PLUGIN_ROOT):
+    sites = []
+    for top in AGENT_LOADED_DIRS:
+        for path in sorted((root / top).rglob("*.md")):
+            rel = path.relative_to(root).as_posix()
+            for s in _sentences(path.read_text(encoding="utf-8")):
+                if ROSTER_PATH_TOKEN.search(s):
+                    sites.append((rel, s))
+    return sites
+
+
+def _unconditional_roster_path_sites(root=PLUGIN_ROOT):
+    sites = _roster_path_sites(root)
+    governed = {rel for rel, s in sites
+                if PLACEHOLDER in s and PLACEHOLDER_DROP_RULE.search(s)}
+    bad = []
+    for rel, s in sites:
+        if TEAM_CONFIG_CONDITION.search(s) or SECTION_13_DEFERRAL in s:
+            continue
+        if PLACEHOLDER in s and rel in governed:
+            continue
+        if any(rel == f and a in s for f, a in ROSTER_PATH_READ_SIDE):
+            continue
+        bad.append(f"{rel}: {s[:160]}")
+    return bad
+
+
+def test_every_roster_path_site_states_the_team_config_condition():
+    assert len(_roster_path_sites()) >= 10, "population control: too few sites"
+    bad = _unconditional_roster_path_sites()
+    assert bad == [], "roster-path sites with no team-config condition:\n" + (
+        "\n".join(bad))
+
+
+@pytest.mark.parametrize("entry", ROSTER_PATH_READ_SIDE,
+                         ids=[a for _, a in ROSTER_PATH_READ_SIDE])
+def test_each_read_side_exemption_matches_one_site(entry):
+    f, anchor = entry
+    hits = [s for rel, s in _roster_path_sites() if rel == f and anchor in s]
+    assert len(hits) == 1, f"{f}: {anchor!r} matches {len(hits)} sites"
