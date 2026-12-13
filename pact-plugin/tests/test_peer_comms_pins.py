@@ -256,6 +256,14 @@ def test_team_lead_messages_keep_forms_except_blocked_question():
         "Peer Communication")
 
 
+def test_secretary_messages_keep_their_own_forms():
+    _assert_phrase(
+        _peer_section(),
+        "messages to and from the secretary (Query:, Save:, and the "
+        "secretary's replies) keep their own forms too",
+        "Peer Communication")
+
+
 def test_update_is_capped_and_carries_output_not_progress():
     _assert_phrase(
         _peer_section(),
@@ -380,6 +388,15 @@ def test_blocked_teammate_sends_question_to_team_lead_and_waits():
         "Peer Communication")
 
 
+def test_scan_surfaces_a_missed_peer_wait_from_covers_since():
+    _assert_phrase(
+        _peer_section(),
+        "If the team-lead misses it, the missed-wake scan surfaces your wait to "
+        "the team-lead once 30 minutes have passed since its covers_since, so a "
+        "re-SET does not restart that clock",
+        "Peer Communication")
+
+
 def test_peer_wait_keeps_peer_resolver_not_deliverable_exception():
     _assert_phrase(
         _peer_section(),
@@ -431,6 +448,15 @@ def test_orchestrator_checks_wait_before_answering():
         _normalize(ORCHESTRATOR_PATH.read_text(encoding="utf-8")),
         "unless the teammate's intentional_wait has cleared because the peer "
         "already answered (read it as the flag-reading bullet below shows); never treat it as FYI",
+        "pact-orchestrator.md")
+
+
+def test_orchestrator_scan_surfaces_a_single_peer_wait_from_covers_since():
+    _assert_phrase(
+        _normalize(ORCHESTRATOR_PATH.read_text(encoding="utf-8")),
+        "a single wait on awaiting_peer_response past 30 min from covers_since "
+        "(or from since when covers_since is absent or invalid) whose owner is "
+        "not already in such a pair",
         "pact-orchestrator.md")
 
 
@@ -538,8 +564,8 @@ def test_missing_peers_is_a_lead_defect():
     _assert_phrase(
         _prompting_section(),
         "A dispatch that names no peers while another teammate exists, or "
-        "that omits the roster path where the platform names none, is a lead "
-        "defect",
+        "that omits the roster path where the platform names none and a team "
+        "config exists, is a lead defect",
         "Recommended Agent Prompting Structure")
 
 
@@ -597,6 +623,22 @@ def _merged_dispatches(text):
     if len(work) > 1:
         problems.append(f"{len(work)} specialist work TaskCreates: {work}")
     return problems
+
+
+TEAM_CONFIG_CLAUSE = (
+    'idle peers stay consultable.", plus the "Team config: {path}" line '
+    'when §13 calls for it')
+
+
+@pytest.mark.parametrize(
+    "block", [b for b in _dispatch_blocks() if b[0] != REVIEW_COMMAND],
+    ids=_block_id)
+def test_each_one_line_peer_instruction_carries_team_config_clause(block):
+    """The copyable line carries the Team config addition itself, not only by
+    reference to §13. The warm-reviewer line in peer-review names its own
+    peers and is out of scope."""
+    command, line, text = block
+    _assert_phrase(text, TEAM_CONFIG_CLAUSE, f"{command}:{line}")
 
 
 @pytest.mark.parametrize("block", _dispatch_blocks(), ids=_block_id)
