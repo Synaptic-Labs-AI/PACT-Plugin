@@ -154,8 +154,9 @@ lead-resolved wait (e.g., a staged-work report preceding `awaiting_lead_commit`)
 you MUST drain your inbox: read `inboxes/{your-name}.json` in the team
 directory — the directory holding the `Team config:` path the platform or the
 team-lead gave you — and reconcile any directives it contains
-into your deliverable FIRST. A directive delivered while you are
-mid-turn does not render in your context until a later turn boundary; the boundary
+into your deliverable FIRST. If you have no `Team config:` path, the drain cannot
+run: report it as unavailable (below) rather than skipping it silently. A directive
+delivered while you are mid-turn does not render in your context until a later turn boundary; the boundary
 message is the team-lead's basis for acting on your work, and the drain is your
 last chance to look before they act on your word. This rule applies identically
 under in-process and tmux teammateMode.
@@ -170,9 +171,9 @@ Drain mechanics — all four points are load-bearing:
   `timestamp`, and `type` (act on `from` + `text`; other fields vary by platform
   version). An empty list means nothing is awaiting delivery to you.
 - **Best-effort, fail-safe.** The inbox write is asynchronous: an empty read is NOT
-  a guarantee nothing is in flight, and a read error or missing file means "report
-  the drain as unavailable and proceed", never "block". The drain narrows the miss
-  window; the team-lead's directive-reflection check is the backstop.
+  a guarantee nothing is in flight, and a read error, a missing file, or no
+  `Team config:` path means "report the drain as unavailable and proceed", never
+  "block". The drain narrows the miss window; the team-lead's directive-reflection check is the backstop.
 - **Idempotent reconciliation.** Any message you read from the inbox file will ALSO
   render in your context at a later turn boundary. Reconcile so re-processing is
   harmless: apply the directive to the deliverable once; when the same message
@@ -180,8 +181,10 @@ Drain mechanics — all four points are load-bearing:
   counter-confirm it (see §Counter-Confirm Suppression).
 
 **State the drain in the boundary message.** Every protocol-boundary message MUST
-carry a one-line drain report: `boundary-drain: inbox empty` or
-`boundary-drain: reconciled <n> directive(s) — <one-line summary>`. This tells the
+carry a one-line drain report: `boundary-drain: inbox empty`,
+`boundary-drain: reconciled <n> directive(s) — <one-line summary>`, or
+`boundary-drain: unavailable — <reason>`, where the reason is `no inbox path`,
+`missing file`, or `read error`. This tells the
 team-lead the deliverable already reflects mid-turn directives, or exactly which
 ones it reflects. A boundary message without a drain report tells the team-lead the
 drain may not have run.
@@ -356,7 +359,7 @@ any action needed from them.
 - `question:` — a question, its answer, and clarifying follow-ups on that same question. The answer replies under `question:`. A question exchange does not count against the update limit.
 - Ongoing back-and-forth that is not one question routes through the team-lead.
 
-**Waiting on an answer.** An idle peer wakes on your message; a busy peer reads it at its next idle boundary. Keep working if you can. If you cannot continue without the answer, send the team-lead a one-line CC naming the peer and the question, then SET `intentional_wait{reason=awaiting_peer_response, expected_resolver=peer}`. If you wake and the answer has not arrived, send the question to the team-lead — never drop it, and never re-send it to the peer.
+**Waiting on an answer.** An idle peer wakes on your message; a busy peer reads it at its next idle boundary. Keep working if you can. If you cannot continue without the answer, send the team-lead a one-line CC naming the peer and the question, then SET `intentional_wait{reason=awaiting_peer_response, expected_resolver=peer, since=<canonical_since() output>, covers_since=<the same value as since>}`. The CC is what bounds the wait: the team-lead answers or routes the question. If you wake and the answer has not arrived, send the question to the team-lead — never drop it, and never re-send it to the peer. A question you did not need to continue, still unanswered when you write your HANDOFF, goes in the HANDOFF's `open_questions`.
 
 ## Idle Discipline
 
