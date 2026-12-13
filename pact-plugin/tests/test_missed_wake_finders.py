@@ -420,8 +420,8 @@ class TestSinglePeerWaitReachesTheLead:
         out = fire([_peer_wait("7", "alice", since=FRESH_MIN)])
         assert "PACT peer-wait alarm" not in out, out
 
-    def test_an_owner_in_a_mutual_set_is_not_double_reported(self, fire):
-        """A mutual-set owner is reported once, inside the mutual surface, and
+    def test_a_task_in_a_mutual_set_is_not_double_reported(self, fire):
+        """A mutual-set task is reported once, inside the mutual surface, and
         that surface still sends the lead to the teammate's question: it must
         not say nobody is waiting on the lead."""
         tasks = [_peer_wait("7", "alice"), _peer_wait("8", "bob")]
@@ -438,7 +438,10 @@ class TestSinglePeerWaitReachesTheLead:
     def test_a_SECOND_wait_of_a_mutual_owner_surfaces_once(self, fire):
         """Exclusion is by task, not owner: alice's paired wait stays with the
         mutual surface, and her other stale peer wait, which the pair does not
-        list, is surfaced once and recorded once."""
+        list, is surfaced once and recorded once. #10's expected_resolver=lead
+        on awaiting_peer_response is OFF-PROTOCOL (the skill's waiting rule
+        keeps it peer): it is the case the per-task exclusion guards, a wait
+        find_mutual_waits does not list still reaching the single alarm."""
         other = _peer_wait("10", "alice")
         other["metadata"]["intentional_wait"]["expected_resolver"] = "lead"
         tasks = [_peer_wait("7", "alice"), _peer_wait("8", "bob"), other]
@@ -451,6 +454,21 @@ class TestSinglePeerWaitReachesTheLead:
         fire(tasks)
         events = [e for e in fire.journal if e.get("type") == "missed_wake"]
         assert sorted(e["task_id"] for e in events) == ["10", "7", "8"], events
+
+    def test_an_INT_id_mutual_task_stays_off_the_single_alarm(self):
+        """Exclusion matches str(id), so an int-id task in the mutual set, or an
+        equal copy of it, is not on the single alarm; a task outside the set is."""
+        import copy
+
+        pair = [_peer_wait(7, "alice"), _peer_wait(8, "bob")]
+        other = _peer_wait(10, "carol")
+        other["metadata"]["intentional_wait"]["expected_resolver"] = "lead"
+        tasks = pair + [other]
+        mutual = mw.find_mutual_waits(tasks)
+        assert [t["id"] for t in mutual] == [7, 8], mutual
+        assert mw.find_stale_peer_waits(tasks, mutual=mutual) == [other]
+        copies = copy.deepcopy(mutual)
+        assert mw.find_stale_peer_waits(tasks, mutual=copies) == [other]
 
     def test_mutual_askers_write_one_record_each_and_none_on_a_rerun(self, fire):
         """Every stale peer wait writes one record, including teammates the
@@ -634,8 +652,8 @@ class TestSinglePeerWaitAdversarial:
         assert "#7 (alice" not in out, out
 
     def test_exclusion_is_PER_TASK_not_all_or_nothing(self):
-        """Only owners the mutual list names are excluded: with alice and bob
-        named, carol's aged peer wait still comes back."""
+        """Only tasks the mutual list names are excluded: with alice's #7 and
+        bob's #8 listed, carol's aged #9 still comes back."""
         old = timedelta(minutes=90)
         tasks = [_peer_wait_at("7", "alice", old), _peer_wait_at("8", "bob", old),
                  _peer_wait_at("9", "carol", old)]
@@ -643,7 +661,7 @@ class TestSinglePeerWaitAdversarial:
         single = mw.find_stale_peer_waits(tasks, mutual=pair, now=NOW)
         assert [t["owner"] for t in single] == ["carol"], single
 
-    def test_an_owner_in_BOTH_sets_is_reported_once_through_run_surface(self, fire):
+    def test_a_MUTUAL_task_is_reported_once_through_run_surface(self, fire):
         old = timedelta(minutes=90)
         out = fire([_peer_wait_at("7", "alice", old), _peer_wait_at("8", "bob", old)])
         assert out.count("#7 (alice") == 1 and out.count("#8 (bob") == 1, out
@@ -928,7 +946,10 @@ class TestSinglePeerWaitAdversarial:
 
     def _second_wait_world(self):
         """alice (#7) and bob (#8) wait on each other; alice's second wait (#10)
-        asked the lead directly, so it is not in the mutual set."""
+        sets expected_resolver=lead on awaiting_peer_response, which is
+        OFF-PROTOCOL (the skill's waiting rule keeps it peer), so the mutual
+        set does not list it. The per-task exclusion guards exactly this
+        case: such a wait still reaches the single alarm and its own record."""
         old = timedelta(minutes=90)
         second = _peer_wait_at("10", "alice", old)
         second["metadata"]["intentional_wait"]["expected_resolver"] = "lead"
