@@ -645,7 +645,7 @@ Teammates signal protocol-defined waits via the `intentional_wait` task metadata
   task-file-mtime plus sustained-silence evidence. Applies under both
   teammateModes. See [pact-completion-authority §Crossed-Wake Idles](../protocols/pact-completion-authority.md#crossed-wake-idles-discriminate-by-timestamp-direction).
 - **Drive resolution on your own cadence.** Track outstanding waits across your teammates; send the resolving message (approval / commit confirmation / peer reply routed / user decision) when appropriate.
-- **A teammate's `question:` naming a peer means a blocked teammate.** It is waiting on `awaiting_peer_response` and will not re-send. On your next turn, answer the question or route it to a teammate who can; never treat it as FYI.
+- **A teammate's `question:` naming a peer means a blocked teammate.** It is waiting on `awaiting_peer_response` and will not re-send. On your next turn, answer the question or route it to a teammate who can, unless the teammate's `intentional_wait` has cleared because the peer already answered (read it as the flag-reading bullet below shows); never treat it as FYI.
 - **Reading the flag**: `TaskGet` does NOT surface task metadata. Read the task file directly: `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team}/{taskId}.json" | jq .metadata.intentional_wait`. Fields: `reason`, `expected_resolver`, `since`, `covers_since`.
 - **Staleness signal**: the 30-min threshold (`wait_stale` in `shared.intentional_wait`) renders the flag stale for your audit and inspection purposes; the `missed_wake_scan` hook (UserPromptSubmit + SessionStart) re-surfaces tasks idling on `awaiting_lead_completion` past this threshold, waits with `expected_resolver` `peer` once two or more owners are each past 30 min from `covers_since` (or from `since` when `covers_since` is absent or invalid), and waits with no valid `covers_since` that cover a background launch; no hook surfaces any other stale wait — inspect those manually. If a flagged wait has been pending past 30 min, the teammate should re-SET with a fresh `since` and `covers_since` carried forward unchanged — or the wait has hung and you should investigate and drive resolution. A re-SET that moves or drops `covers_since` has widened what the wait covers, so treat either as a reason to ask rather than to assume.
 - **Don't SET the `intentional_wait` task metadata on your own team-lead task.** TeammateIdle hooks filter by task owner; they don't inspect team-lead state.
@@ -828,7 +828,7 @@ Use this structure in the `prompt` field of every specialist dispatch to ensure 
 
 [Brief background, what phase we are in, and relevant state]
 [Upstream task references: "Architect task: #5 — read its task file for design decisions"]
-[Peers, on every dispatch: "Your peers: architect, test-engineer, secretary — idle peers stay consultable." Name each teammate this agent may consult, concurrent or not. When the platform names no roster in a teammate's context, add "Team config: {path}", the team config path from §2 (`{config_dir}/teams/{team_name}/config.json`), never hardcoded.]
+[Peers, on every dispatch: "Your peers: architect, test-engineer, secretary — idle peers stay consultable." Name each teammate this agent may consult, concurrent or not. When the platform names no roster in a teammate's context, add "Team config: {path}", the team config path from §2, never hardcoded. When no team config exists, the peer names in the dispatch are the teammate's roster.]
 
 A dispatch that names no peers while another teammate exists, or that omits the roster path where the platform names none, is a lead defect: the teammate cannot reach a peer except through you. A dispatch made when no other teammate exists, such as the secretary spawn at session start, names none.
 
@@ -850,5 +850,5 @@ A list of things that include the following:
 - [Constraints]
 - [Best Practices]
 - [Wisdom from lessons learned]
-- Standard for all dispatches: tell specialists they can query the secretary directly via `SendMessage` (no orchestrator routing).
+- Standard for all dispatches: tell specialists they can query the secretary directly via `SendMessage` (no orchestrator routing). Exception: a warm reviewer in `/PACT:peer-review` consults only the peers its dispatch names and the team-lead.
 - For complex tasks (multi-file changes, architectural decisions, trade-offs): include "Include reasoning_chain in your HANDOFF — explain how your key decisions connect" in the agent's GUIDELINES section.

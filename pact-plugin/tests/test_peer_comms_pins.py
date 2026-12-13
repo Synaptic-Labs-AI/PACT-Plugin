@@ -14,9 +14,9 @@ its own.
 Populations are derived, not listed: the routing test reads shipped roles
 from agents/*.md, and the dispatch test reads every TaskCreate-to-spawn block
 from commands/*.md, so a new agent without a routing row, or a new dispatch
-without a peer line, turns a test red.
-
-Traceability: Synaptic-Labs-AI/PACT-Plugin#1757.
+without a peer line, turns a test red. A block holding more than one
+specialist dispatch fails, so a dispatch whose spawn literal goes missing
+cannot hide inside its neighbour's block.
 """
 
 import re
@@ -65,7 +65,8 @@ CONSULTABLE_PEERS = '"Your peers: {teammate-names} — idle peers stay consultab
 REVIEW_COMMAND = "peer-review.md"
 REVIEW_PEER_RULES = (
     "naming only this round's other warm reviewers: \"Your peers: "
-    "{other-reviewer-names} — consult no one else.\"",
+    "{other-reviewer-names} — consult no teammate other than these and the "
+    "team-lead.\"",
     "Never name the teammate that wrote, prepared or designed the work, the "
     "secretary, or any teammate from an earlier phase",
 )
@@ -177,6 +178,14 @@ def test_team_lead_owns_roster_fallback():
         _peer_section(),
         "When the platform names no roster, the team-lead puts the "
         "team-config path in every spawn prompt or task description",
+        "Peer Communication")
+
+
+def test_config_less_roster_falls_back_to_dispatch_peers():
+    _assert_phrase(
+        _peer_section(),
+        "when no team config exists, the peer names in your dispatch are your "
+        "roster",
         "Peer Communication")
 
 
@@ -371,6 +380,15 @@ def test_blocked_teammate_sends_question_to_team_lead_and_waits():
         "Peer Communication")
 
 
+def test_peer_wait_keeps_peer_resolver_not_deliverable_exception():
+    _assert_phrase(
+        _peer_section(),
+        "A peer's answer is not another teammate's deliverable, so the "
+        "exception for a wait on another teammate's deliverable does not "
+        "apply: keep expected_resolver=peer",
+        "Peer Communication")
+
+
 def test_team_lead_answers_or_routes_the_question():
     _assert_phrase(
         _peer_section(), "The team-lead answers it or routes it",
@@ -404,8 +422,23 @@ def test_orchestrator_treats_peer_question_as_blocked_teammate():
         _normalize(ORCHESTRATOR_PATH.read_text(encoding="utf-8")),
         "**A teammate's question: naming a peer means a blocked teammate.** It is "
         "waiting on awaiting_peer_response and will not re-send. On your next "
-        "turn, answer the question or route it to a teammate who can; never "
-        "treat it as FYI",
+        "turn, answer the question or route it to a teammate who can",
+        "pact-orchestrator.md")
+
+
+def test_orchestrator_checks_wait_before_answering():
+    _assert_phrase(
+        _normalize(ORCHESTRATOR_PATH.read_text(encoding="utf-8")),
+        "unless the teammate's intentional_wait has cleared because the peer "
+        "already answered (read it as the flag-reading bullet below shows); never treat it as FYI",
+        "pact-orchestrator.md")
+
+
+def test_warm_reviewer_is_excepted_from_secretary_query_line():
+    _assert_phrase(
+        _normalize(ORCHESTRATOR_PATH.read_text(encoding="utf-8")),
+        "Exception: a warm reviewer in /PACT:peer-review consults only the "
+        "peers its dispatch names and the team-lead",
         "pact-orchestrator.md")
 
 
@@ -488,8 +521,16 @@ def test_prompting_structure_adds_team_config_path_never_hardcoded():
     _assert_phrase(
         _prompting_section(),
         "When the platform names no roster in a teammate's context, add "
-        "\"Team config: {path}\", the team config path from §2 "
-        "({config_dir}/teams/{team_name}/config.json), never hardcoded",
+        "\"Team config: {path}\", the team config path from §2, never "
+        "hardcoded",
+        "Recommended Agent Prompting Structure")
+
+
+def test_prompting_structure_config_less_roster_is_dispatch_peers():
+    _assert_phrase(
+        _prompting_section(),
+        "When no team config exists, the peer names in the dispatch are the "
+        "teammate's roster",
         "Recommended Agent Prompting Structure")
 
 
@@ -535,6 +576,49 @@ def _dispatch_blocks():
 
 def _block_id(block):
     return f"{block[0]}:{block[1]}"
+
+
+_SUBJECT = re.compile(r'TaskCreate\(subject="([^"]*)"')
+
+
+def _merged_dispatches(text):
+    """Problems that mean one block holds more than one specialist dispatch:
+    more than one TEACHBACK TaskCreate, or more than one role-subject
+    TaskCreate that is not a teachback ("role: work"). Secretary subjects are
+    excluded: a block may create a secretary task without spawning it."""
+    subjects = _SUBJECT.findall(text)
+    teachbacks = [s for s in subjects if ": TEACHBACK for" in s]
+    work = [s for s in subjects
+            if ": " in s and ": TEACHBACK for" not in s
+            and not s.startswith("secretary:")]
+    problems = []
+    if len(teachbacks) > 1:
+        problems.append(f"{len(teachbacks)} TEACHBACK TaskCreates")
+    if len(work) > 1:
+        problems.append(f"{len(work)} specialist work TaskCreates: {work}")
+    return problems
+
+
+@pytest.mark.parametrize("block", _dispatch_blocks(), ids=_block_id)
+def test_each_dispatch_block_holds_one_dispatch(block):
+    command, line, text = block
+    assert _merged_dispatches(text) == [], (
+        f"commands/{command}: the block spawned at line {line} merges "
+        f"dispatches: {_merged_dispatches(text)}")
+
+
+def test_merged_block_guard_fires_on_synthetic_merge():
+    merged = (
+        'TaskCreate(subject="auditor: concurrent quality observation") '
+        'TaskCreate(subject="test-engineer: TEACHBACK for {feature}") '
+        'TaskCreate(subject="test-engineer: test {feature}") '
+        'TaskCreate(subject="architect: TEACHBACK for {feature}")')
+    assert len(_merged_dispatches(merged)) == 2
+    single = (
+        'TaskCreate(subject="secretary: harvest pending HANDOFFs") '
+        'TaskCreate(subject="test-engineer: TEACHBACK for {feature}") '
+        'TaskCreate(subject="test-engineer: test {feature}")')
+    assert _merged_dispatches(single) == []
 
 
 @pytest.mark.parametrize("block", _dispatch_blocks(), ids=_block_id)

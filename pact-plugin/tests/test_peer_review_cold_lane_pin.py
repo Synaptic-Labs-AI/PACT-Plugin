@@ -488,7 +488,6 @@ WARM_SCOPED_INVENTORY = {
     '- **Task A** — TEACHBACK gate. `subject = "{reviewer-type}: ': _TGD_SCOPE,
     "Both are created BEFORE the `Agent(...)` spawn call. The rev": _TGD_SCOPE,
     "# A-FIRST ORDERING (required): create Task A (the teachback ": _TGD_SCOPE,
-    '1. `TaskCreate(subject="{reviewer-type}: TEACHBACK for revie': _DISPATCH_SCOPE,
     "6. **Journal event**: write one `variety_assessed` event per": _DISPATCH_SCOPE,
     "7. Spawn the reviewer with the canonical dispatch form. The ": _DISPATCH_SCOPE,
     "Agent(": _DISPATCH_SCOPE,
