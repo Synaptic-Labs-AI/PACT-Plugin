@@ -464,8 +464,8 @@ def test_a_question_for_the_team_lead_records_the_lead_resolver():
 def test_scan_surfaces_a_missed_peer_wait_from_covers_since():
     _assert_phrase(
         _peer_section(),
-        "If the team-lead misses it, the missed-wake scan surfaces your wait to "
-        "the team-lead once 30 minutes have passed since its covers_since, so a "
+        "If the team-lead misses it, the missed-wake scan surfaces your wait at "
+        "the team-lead's next prompt after 30 minutes from its covers_since, so a "
         "re-SET does not restart that clock",
         "Peer Communication")
 
@@ -516,7 +516,10 @@ def test_orchestrator_treats_peer_question_as_blocked_teammate():
         "it asked, or says the question is for you. The teammate SETs "
         "intentional_wait on awaiting_peer_response before it sends the question "
         "and will not re-send. On your next turn, answer it or route it to a "
-        "teammate who can answer.",
+        "teammate who can answer. For a warm reviewer in /PACT:peer-review, "
+        "answer it yourself or route it only to that round's other warm "
+        "reviewers, never to the teammate that wrote, prepared or designed the "
+        "work.",
         "pact-orchestrator.md")
 
 RETIRED_QUESTION_CONDITIONS = (

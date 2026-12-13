@@ -7,7 +7,7 @@ Summary: UserPromptSubmit + SessionStart hook — lead-side missed-wake SURFACER
          intentional_wait.reason == "awaiting_lead_completion" past the
          staleness threshold and SURFACES an actionable additionalContext
          prompt naming what to check and the responses available.
-         Also writes a once-per-(task,since) forensic `missed_wake` journal
+         Also writes a once-per-(task_id, since, reason) forensic `missed_wake` journal
          event (GC-proof record), deduped by reading the journal — no marker.
          The same scan surfaces a SINGLE teammate idling on
          "awaiting_peer_response" past the threshold: it sent the lead its
@@ -216,7 +216,7 @@ def emit_forensic(
             # records after it.
             try:
                 task_id, owner, since, subject = _wait_fields(task)
-                if not task_id or not owner or not since:
+                if not task_id or not since:
                     continue
                 if (task_id, since, reason) in emitted:
                     continue
@@ -229,15 +229,13 @@ def emit_forensic(
                 # against the raw (task_id, since, reason) that _emitted_keys()
                 # reads back, and sanitizing them would entangle dedup with the
                 # sanitizer and break convergence.
-                safe_owner = _sanitize_member_name(owner)
-                if not safe_owner:
-                    # Pathological all-control-char owner sanitizes to empty, which the
-                    # journal's non-empty `agent` schema would reject anyway — skip the
-                    # forensic event EXPLICITLY rather than attempt a doomed write. The
-                    # SURFACE still alerts (build_surface falls back to 'unknown'). Do
-                    # NOT mark (task_id, since) emitted, so a later valid value records.
-                    continue
-                safe_subject = _sanitize_member_name(subject) if subject else ""
+                # An absent, non-string or all-control-char owner sanitizes to
+                # empty, which the journal's non-empty `agent` schema rejects:
+                # record it as 'unknown', as build_surface renders it.
+                safe_owner = (
+                    _sanitize_member_name(owner) if isinstance(owner, str) else ""
+                ) or "unknown"
+                safe_subject = _sanitize_member_name(subject) if isinstance(subject, str) else ""
                 fields = {"task_id": task_id, "agent": safe_owner, "since": since}
                 if safe_subject:
                     fields["task_subject"] = safe_subject
@@ -245,7 +243,7 @@ def emit_forensic(
                 if now is not None:
                     fields["ts"] = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 append_event(make_event("missed_wake", **fields))
-                # Track within this fire so two stale waits sharing a (task_id, since)
+                # Track within this fire so two stale waits sharing a key
                 # — impossible in practice, but cheap — cannot double-emit.
                 emitted.add((task_id, since, reason))
             except Exception:
@@ -318,7 +316,7 @@ _UNFLAGGED_EVENT = "unflagged_background_wait"
 def _unflagged_emitted_keys() -> set:
     """(agent, registered_at) pairs already recorded THIS session.
 
-    A DISTINCT dedup key from missed_wake's (task_id, since): a record covers
+    A DISTINCT dedup key from missed_wake's (task_id, since, reason): a record covers
     a LIST of tasks, so a per-task key would emit once per held task for one
     launch. `registered_at` is a timestamp on a per-agent record, so the pair
     is unique per launch.
@@ -553,7 +551,8 @@ def build_mutual_surface(mutual: list) -> "str | None":
         waiting_on_you = (
             "\nEach task marked as having sent you a `question:` is waiting "
             "on you: read that teammate's `question:` message (it names the "
-            "peer it asked), then answer it or route it to a teammate who can. "
+            "peer it asked; if you cannot find it, ask the teammate), then "
+            "answer it or route it to a teammate who can. "
         )
         if unasked:
             waiting_on_you += (

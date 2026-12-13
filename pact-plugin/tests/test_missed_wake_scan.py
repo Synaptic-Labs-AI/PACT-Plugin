@@ -269,9 +269,15 @@ class TestEmitForensicJournalDedup:
         mw.emit_forensic([])
         assert journal["emitted"] == []
 
-    def test_missing_required_field_skipped(self, journal):
-        mw.emit_forensic([_task(owner="", wait=_wait(since="2026-06-07T11:00:00+00:00"))])
-        assert journal["emitted"] == [], "a stale task missing a load-bearing field emits nothing"
+    @pytest.mark.parametrize("field", ["id", "since"])
+    def test_missing_required_field_skipped(self, journal, field):
+        task = _task(wait=_wait(since="2026-06-07T11:00:00+00:00"))
+        if field == "id":
+            task["id"] = ""
+        else:
+            task["metadata"]["intentional_wait"]["since"] = ""
+        mw.emit_forensic([task])
+        assert journal["emitted"] == [], f"a stale task with no {field} emits nothing"
 
 
 # ===========================================================================
@@ -740,30 +746,27 @@ class TestForensicJournalSanitizationGuard:
                                 wait=_wait(since="2026-06-07T11:40:00+00:00"))])
         assert len(journal["emitted"]) == 2, "a fresh since re-arms (dedup key is raw (task_id, since))"
 
-    def test_empty_sanitized_owner_skips_forensic_but_surface_still_alerts(self, journal):
-        """Addendum (devops #65 edge): an all-control-char OWNER sanitizes to ''
-        -> emit_forensic best-effort SKIPS the event (the journal non-empty
-        `agent` schema would reject it; no crash) and does NOT mark (task_id,
-        since) emitted (so a later valid value records) -- WHILE build_surface
-        still ALERTS via the 'unknown' fallback. Surface and forensic
-        intentionally DIVERGE on this pathological input."""
+    def test_empty_sanitized_owner_records_unknown_and_surface_still_alerts(self, journal):
+        """An all-control-char OWNER sanitizes to '' and is recorded as 'unknown',
+        as build_surface renders it; the record marks (task_id, since, reason)
+        emitted, so a later valid owner for the same wait writes nothing."""
         since = "2026-06-07T11:00:00+00:00"
         bad = _task(task_id="9", owner="\n\t\x07", subject="ok", wait=_wait(since=since))
         mw.emit_forensic([bad])
-        assert journal["emitted"] == [], (
-            "all-control owner -> forensic best-effort SKIPS (empty agent rejected); no crash"
-        )
+        assert [e["agent"] for e in journal["emitted"]] == ["unknown"], journal["emitted"]
         out = mw.build_surface([bad], now=FIXED_NOW)
-        assert out is not None and "unknown" in out, (
-            "surface must still alert via the 'unknown' owner-fallback (divergence from the "
-            "forensic skip); label is '(unknown: ok)' since the subject survives"
-        )
-        # the skip did NOT dedup-mark (task_id, since) -> a later VALID owner records
+        assert out is not None and "unknown" in out, out
+        journal["seed"] = list(journal["emitted"])
         mw.emit_forensic([_task(task_id="9", owner="realowner", subject="ok", wait=_wait(since=since))])
-        assert len(journal["emitted"]) == 1, (
-            "a later valid owner for the same (task, since) still records -- the skip "
-            "must NOT mark the key emitted"
-        )
+        assert len(journal["emitted"]) == 1, journal["emitted"]
+
+    @pytest.mark.parametrize("owner", [None, 7, ["x"]])
+    def test_a_non_string_owner_records_unknown_and_drops_a_non_string_subject(
+            self, journal, owner):
+        mw.emit_forensic([_task(task_id="9", owner=owner, subject=["s"],
+                                wait=_wait(since="2026-06-07T11:00:00+00:00"))])
+        got = [(e["agent"], "task_subject" in e) for e in journal["emitted"]]
+        assert got == [("unknown", False)], journal["emitted"]
 
 
 # ══════════════════════════════════════════════════════════════════════════

@@ -502,38 +502,6 @@ class TestSinglePeerWaitReachesTheLead:
         assert "answer it or route it" in out, out
         assert "The others" not in out, out
 
-    def test_an_UNHASHABLE_journal_event_does_not_suppress_the_others(self, fire):
-        """One journal event with an unhashable task_id is skipped; the valid
-        record beside it still dedups, and a new wait still records."""
-        seven, eight = _peer_wait("7", "alice"), _peer_wait("8", "bob", since=80)
-        anchor = seven["metadata"]["intentional_wait"]["covers_since"]
-        fire.journal.extend([
-            {"type": "missed_wake", "task_id": ["x"], "agent": "z", "since": "s"},
-            {"type": "missed_wake", "task_id": "7", "agent": "alice",
-             "since": anchor, "reason": "awaiting_peer_response"},
-        ])
-        fire([seven, eight])
-        peer = [e for e in fire.journal if e.get("reason") == "awaiting_peer_response"]
-        assert sorted(e["task_id"] for e in peer) == ["7", "8"], fire.journal
-
-    def test_a_RAISING_record_does_not_stop_the_later_ones(self, fire, monkeypatch):
-        """Each record is written in its own try: the first append raising
-        leaves the second record written."""
-        calls = []
-
-        def flaky(event):
-            calls.append(event)
-            if len(calls) == 1:
-                raise OSError("disk full")
-            fire.journal.append(event)
-            return True
-
-        monkeypatch.setattr(mw, "append_event", flaky)
-        fire([_peer_wait("7", "alice"), _peer_wait("8", "bob")])
-        assert len(calls) == 2, calls
-        written = [e for e in fire.journal if e.get("type") == "missed_wake"]
-        assert len(written) == 1, written
-
     def test_a_mutual_set_with_no_question_keeps_the_nobody_waiting_line(self, fire):
         """Peer waits on another reason never sent the lead a question."""
         tasks = [_peer_wait("7", "alice", reason="awaiting_blocker_resolution"),
@@ -557,28 +525,6 @@ class TestSinglePeerWaitReachesTheLead:
             pytest.fail("an unhashable owner made run_surface raise %r" % (exc,))
         assert "POSSIBLE MUTUAL WAIT" in out, out
         assert "PACT missed-wake alarm" in out, out
-
-    def test_a_lead_record_does_not_suppress_a_peer_record_with_the_same_since(self, fire):
-        """The dedup key carries the reason, so two alarms on one task that
-        share a `since` string each write their own record."""
-        task = _peer_wait("7", "alice")
-        since = task["metadata"]["intentional_wait"]["covers_since"]
-        fire.journal.append({"type": "missed_wake", "task_id": "7", "agent": "alice",
-                             "since": since, "reason": "awaiting_lead_completion"})
-        fire([task])
-        peer = [e for e in fire.journal if e.get("reason") == "awaiting_peer_response"]
-        assert len(peer) == 1, fire.journal
-
-    def test_a_reasonless_record_still_dedups_a_lead_completion_wait(self, fire):
-        """Records written before the reason joined the key carry no reason;
-        they were all lead-completion records and must still dedup one."""
-        task = _peer_wait("9", "carol", reason="awaiting_lead_completion")
-        task["metadata"]["intentional_wait"]["expected_resolver"] = "lead"
-        since = task["metadata"]["intentional_wait"]["since"]
-        fire.journal.append({"type": "missed_wake", "task_id": "9", "agent": "carol",
-                             "since": since})
-        assert "PACT missed-wake alarm" in fire([task])
-        assert len([e for e in fire.journal if e.get("type") == "missed_wake"]) == 1, fire.journal
 
     def test_a_non_peer_reason_is_ignored(self, fire):
         out = fire([_peer_wait("7", "alice", reason="awaiting_blocker_resolution")])
@@ -762,6 +708,7 @@ class TestSinglePeerWaitAdversarial:
         out = fire([_peer_wait_at("7", "alice", old), _peer_wait_at("8", "bob", old)])
         assert "POSSIBLE MUTUAL WAIT" in out, out
         assert "answer it or route it to a teammate who can" in out, out
+        assert "if you cannot find it, ask the teammate" in out, out
         assert "Nobody here is waiting on you" not in out, out
 
     def test_a_LEAD_record_with_the_same_since_does_not_suppress_the_peer_record(self, fire):
@@ -788,7 +735,8 @@ class TestSinglePeerWaitAdversarial:
             {"type": "missed_wake", "task_id": "4", "since": lead_since},
             {"type": "missed_wake", "task_id": "7", "since": peer_anchor},
         ])
-        fire([lead, peer])
+        out = fire([lead, peer])
+        assert "PACT missed-wake alarm" in out, out
         new = fire.journal[2:]
         assert [e for e in new if e.get("task_id") == "4"] == [], new
         assert [e.get("reason") for e in new if e.get("task_id") == "7"] == [

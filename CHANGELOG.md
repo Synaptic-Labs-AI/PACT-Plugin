@@ -28,10 +28,10 @@ Makes peer-to-peer consultation reachable by default. The agent-teams skill now 
 
 - The agent-teams skill tells a teammate where to find the team roster (a `Team config:` path, a roster tool, a teammate list injected at spawn, or the peer names in its dispatch) and to ask the team-lead when it has none.
 - Peer messages start with `question:` or `update:`. Updates keep the one-per-peer-per-task limit; a question and its answer do not count against it.
-- A who-to-ask table covers every specialist role. A teammate blocked on an answer sets a wait, asks the peer, and sends the team-lead a copy; the team-lead answers or routes the question on its next turn. Messages to and from the secretary keep their own forms.
+- A who-to-ask table covers every specialist role. A teammate blocked on an answer sets a wait, asks the peer, and sends the team-lead a copy; the team-lead answers or routes the question on its next turn, a warm reviewer's only among that round's warm reviewers. Messages to and from the secretary keep their own forms.
 - A teammate with no team config path reports its inbox drain as `boundary-drain: unavailable — <reason>` instead of skipping it.
 - Every dispatch template names the teammate's peers and, when a team config exists, its path, including the secretary spawn at session start, which gains the `{team_config_path}` placeholder. A warm reviewer in `/PACT:peer-review` may consult only the round's other warm reviewers and the team-lead.
-- The missed-wake scan alerts the team-lead when a single teammate has waited more than 30 minutes on the answer to a `question:`, and the mutual-wait alarm marks each teammate that asked one. Each such wait writes one journal record, and the alert shows only when the team-lead prompts.
+- The missed-wake scan alerts the team-lead when a single teammate has waited more than 30 minutes on the answer to a `question:`, and the mutual-wait alarm marks each teammate that asked one. Each such wait writes one journal record, even when its owner is unreadable, and the alert shows only when the team-lead prompts.
 - The scope contract no longer describes peer messaging as beyond PACT's model, and the peer-injection hook no longer claims its list replaces naming peers in dispatches.
 - New pin tests guard these rules and the alert.
 
