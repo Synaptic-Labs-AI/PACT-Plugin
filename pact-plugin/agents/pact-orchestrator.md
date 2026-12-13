@@ -830,7 +830,7 @@ Use this structure in the `prompt` field of every specialist dispatch to ensure 
 [Upstream task references: "Architect task: #5 — read its task file for design decisions"]
 [Peers, on every dispatch: "Your peers: architect, test-engineer, secretary — idle peers stay consultable." Name each teammate this agent may consult, concurrent or not. When the platform names no roster in a teammate's context, add "Team config: {path}", the team config path from §2, never hardcoded. When no team config exists, the peer names in the dispatch are the teammate's roster.]
 
-A dispatch that names no peers while another teammate exists, or that omits the roster path where the platform names none and a team config exists, is a lead defect: the teammate cannot reach a peer except through you. A dispatch made when no other teammate exists, such as the secretary spawn at session start, names none.
+A dispatch that names no peers while another teammate exists, or that omits the roster path where the platform names none and a team config exists, is a lead defect: the teammate cannot reach a peer except through you. A dispatch made when no other teammate exists, such as the secretary spawn at session start, names none. The warm-reviewer dispatch in `/PACT:peer-review` is excepted: it names only the round's other warm reviewers and gives no roster path.
 
 **MISSION**
 

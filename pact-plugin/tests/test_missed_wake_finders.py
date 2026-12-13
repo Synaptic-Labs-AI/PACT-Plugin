@@ -467,6 +467,38 @@ class TestSinglePeerWaitReachesTheLead:
         assert "answer it or route it" in out, out
         assert "The others" not in out, out
 
+    def test_an_UNHASHABLE_journal_event_does_not_suppress_the_others(self, fire):
+        """One journal event with an unhashable task_id is skipped; the valid
+        record beside it still dedups, and a new wait still records."""
+        seven, eight = _peer_wait("7", "alice"), _peer_wait("8", "bob", since=80)
+        anchor = seven["metadata"]["intentional_wait"]["covers_since"]
+        fire.journal.extend([
+            {"type": "missed_wake", "task_id": ["x"], "agent": "z", "since": "s"},
+            {"type": "missed_wake", "task_id": "7", "agent": "alice",
+             "since": anchor, "reason": "awaiting_peer_response"},
+        ])
+        fire([seven, eight])
+        peer = [e for e in fire.journal if e.get("reason") == "awaiting_peer_response"]
+        assert sorted(e["task_id"] for e in peer) == ["7", "8"], fire.journal
+
+    def test_a_RAISING_record_does_not_stop_the_later_ones(self, fire, monkeypatch):
+        """Each record is written in its own try: the first append raising
+        leaves the second record written."""
+        calls = []
+
+        def flaky(event):
+            calls.append(event)
+            if len(calls) == 1:
+                raise OSError("disk full")
+            fire.journal.append(event)
+            return True
+
+        monkeypatch.setattr(mw, "append_event", flaky)
+        fire([_peer_wait("7", "alice"), _peer_wait("8", "bob")])
+        assert len(calls) == 2, calls
+        written = [e for e in fire.journal if e.get("type") == "missed_wake"]
+        assert len(written) == 1, written
+
     def test_a_mutual_set_with_no_question_keeps_the_nobody_waiting_line(self, fire):
         """Peer waits on another reason never sent the lead a question."""
         tasks = [_peer_wait("7", "alice", reason="awaiting_blocker_resolution"),
@@ -562,6 +594,7 @@ class TestSinglePeerWaitAdversarial:
                 captured_lead_userpromptsubmit_qualified(), now=NOW) or ""
 
         run.journal = journal
+        run.monkeypatch = monkeypatch
         return run
 
     def test_a_wait_aged_EXACTLY_the_threshold_is_stale(self):
@@ -779,3 +812,50 @@ class TestSinglePeerWaitAdversarial:
         records = self._records(fire.journal)
         assert len(records) == 2, records
         assert {e.get("since") for e in records} == {anchor}, records
+
+
+    def test_UNHASHABLE_journal_values_do_not_suppress_other_records(self, fire):
+        """A malformed earlier event (unhashable reason, task_id or since) is
+        skipped on its own: every stale wait still writes its record, and a
+        well-formed earlier record still dedups its wait."""
+        old = timedelta(minutes=90)
+        peer = _peer_wait_at("7", "alice", old)
+        lead = self._lead_wait_at("4", "carol", old)
+        done = self._lead_wait_at("5", "dave", old)
+        anchor = peer["metadata"]["intentional_wait"]["covers_since"]
+        done_since = done["metadata"]["intentional_wait"]["since"]
+        fire.journal.extend([
+            {"type": "missed_wake", "task_id": "7", "since": anchor, "reason": ["r"]},
+            {"type": "missed_wake", "task_id": ["7"], "since": anchor},
+            {"type": "missed_wake", "task_id": "4", "since": {"at": 1}},
+            {"type": "missed_wake", "task_id": "5", "since": done_since,
+             "reason": "awaiting_lead_completion"},
+        ])
+        out = fire([peer, lead, done])
+        assert "PACT missed-wake alarm" in out and "PACT peer-wait alarm" in out, out
+        new = fire.journal[4:]
+        assert sorted((e.get("task_id"), e.get("reason")) for e in new) == [
+            ("4", "awaiting_lead_completion"), ("7", "awaiting_peer_response")], new
+
+    def test_a_record_that_RAISES_does_not_stop_later_records(self, fire):
+        """One failed append loses only its own record; the next run writes it,
+        and a third run writes nothing."""
+        old = timedelta(minutes=90)
+        tasks = [self._lead_wait_at("4", "carol", old),
+                 self._lead_wait_at("5", "dave", old)]
+        calls = []
+
+        def flaky(event):
+            calls.append(event)
+            if len(calls) == 1:
+                raise OSError("disk full")
+            fire.journal.append(event)
+            return True
+
+        fire.monkeypatch.setattr(mw, "append_event", flaky)
+        assert "PACT missed-wake alarm" in fire(tasks)
+        assert len(self._records(fire.journal)) == 1, fire.journal
+        fire(tasks)
+        fire(tasks)
+        records = self._records(fire.journal)
+        assert sorted(e.get("task_id") for e in records) == ["4", "5"], records

@@ -618,8 +618,8 @@ _OPTIONAL_FIELDS_BY_TYPE: dict[str, dict[str, type]] = {
     # hooks/missed_wake_scan.py writes missed_wake with optional task_subject
     # (human-readable task label) and reason (the intentional_wait reason —
     # "awaiting_lead_completion" for the missed-wake alarm, or
-    # "awaiting_peer_response" for the single stale peer-wait alarm; recorded
-    # for journal readers). For the peer-wait alarm, `since` holds the wait's
+    # "awaiting_peer_response" for every stale peer wait that asked the lead,
+    # single or in a mutual set; recorded for journal readers). For the peer-wait alarm, `since` holds the wait's
     # anchor (covers_since, else since), not the re-stampable clock. The
     # required-fields registration above ("missed_wake": {...})
     # is what ACTIVATES this optional check — _validate_event_schema

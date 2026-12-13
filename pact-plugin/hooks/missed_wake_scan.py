@@ -13,8 +13,9 @@ Summary: UserPromptSubmit + SessionStart hook — lead-side missed-wake SURFACER
          "awaiting_peer_response" past the threshold: it sent the lead its
          blocked question and cannot re-send, so the lead must answer or
          route it. Its forensic event is a `missed_wake` carrying that reason,
-         whose `since` is the wait's anchor (covers_since, else since), so
-         one wait writes one record however often it is re-SET.
+         whose `since` is the wait's anchor (covers_since, else since). A wait
+         with a valid covers_since writes one record however often it is
+         re-SET; without one, each re-SET is a new wait and a new record.
 Used by: hooks.json UserPromptSubmit + SessionStart registration.
 
 WHY SURFACE (not just record): a missed-wake alarm that only writes a journal
@@ -167,7 +168,7 @@ def _emitted_keys() -> set:
 
     read_events never raises (returns [] on any error / missing journal), so the
     worst case is an empty set → at most one duplicate forensic emit, never a
-    crash. Single-writer (lead-process) makes this read-then-emit race-free.
+    crash. An event whose task_id, since or reason is unhashable is skipped. Single-writer (lead-process) makes this read-then-emit race-free.
     """
     keys = set()
     for ev in read_events("missed_wake"):
@@ -176,7 +177,11 @@ def _emitted_keys() -> set:
         task_id = ev.get("task_id")
         since = ev.get("since")
         if task_id and since:
-            keys.add((task_id, since, ev.get("reason") or None))
+            try:
+                keys.add((task_id, since, ev.get("reason") or None))
+            except TypeError:
+                # An unhashable value in one event skips that event, not the set.
+                continue
     return keys
 
 
@@ -189,8 +194,9 @@ def emit_forensic(
     Called only when `stale` is non-empty (journal read/write happens ONLY when a
     stale wait exists, per the livelock contract). Best-effort: a writability
     precondition (get_journal_path()) gates the read+write so a non-resolvable
-    context is a clean no-op; individual append failures are tolerated. Never
-    raises (caller preserves the exit-0 contract).
+    context is a clean no-op; each record is written in its own try, so one
+    that raises does not stop the rest. Never raises (caller preserves the
+    exit-0 contract).
     """
     try:
         if not stale:
@@ -202,40 +208,45 @@ def emit_forensic(
             return
         emitted = _emitted_keys()
         for task in stale:
-            task_id, owner, since, subject = _wait_fields(task)
-            if not task_id or not owner or not since:
+            # One try per record: a record that raises is skipped, never the
+            # records after it.
+            try:
+                task_id, owner, since, subject = _wait_fields(task)
+                if not task_id or not owner or not since:
+                    continue
+                if (task_id, since, reason) in emitted:
+                    continue
+                if reason == _MISSED_WAKE_REASON and (task_id, since, None) in emitted:
+                    continue
+                # R2-F1 (defense-in-depth): owner/subject sanitized at WRITE for
+                # safe-by-construction symmetry with build_surface (closes the
+                # asymmetric-defense pattern the F31 lesson warns against) — no current
+                # consumer renders missed_wake, but this avoids relying on that.
+                # task_id + since are kept RAW as the dedup key — they are matched
+                # against the raw (task_id, since, reason) that _emitted_keys() reads back;
+                # sanitizing them would entangle dedup with the sanitizer and break
+                # convergence (security #64).
+                safe_owner = _sanitize_member_name(owner)
+                if not safe_owner:
+                    # Pathological all-control-char owner sanitizes to empty, which the
+                    # journal's non-empty `agent` schema would reject anyway — skip the
+                    # forensic event EXPLICITLY rather than attempt a doomed write. The
+                    # SURFACE still alerts (build_surface falls back to 'unknown'). Do
+                    # NOT mark (task_id, since) emitted, so a later valid value records.
+                    continue
+                safe_subject = _sanitize_member_name(subject) if subject else ""
+                fields = {"task_id": task_id, "agent": safe_owner, "since": since}
+                if safe_subject:
+                    fields["task_subject"] = safe_subject
+                fields["reason"] = reason
+                if now is not None:
+                    fields["ts"] = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                append_event(make_event("missed_wake", **fields))
+                # Track within this fire so two stale waits sharing a (task_id, since)
+                # — impossible in practice, but cheap — cannot double-emit.
+                emitted.add((task_id, since, reason))
+            except Exception:
                 continue
-            if (task_id, since, reason) in emitted:
-                continue
-            if reason == _MISSED_WAKE_REASON and (task_id, since, None) in emitted:
-                continue
-            # R2-F1 (defense-in-depth): owner/subject sanitized at WRITE for
-            # safe-by-construction symmetry with build_surface (closes the
-            # asymmetric-defense pattern the F31 lesson warns against) — no current
-            # consumer renders missed_wake, but this avoids relying on that.
-            # task_id + since are kept RAW as the dedup key — they are matched
-            # against the raw (task_id, since, reason) that _emitted_keys() reads back;
-            # sanitizing them would entangle dedup with the sanitizer and break
-            # convergence (security #64).
-            safe_owner = _sanitize_member_name(owner)
-            if not safe_owner:
-                # Pathological all-control-char owner sanitizes to empty, which the
-                # journal's non-empty `agent` schema would reject anyway — skip the
-                # forensic event EXPLICITLY rather than attempt a doomed write. The
-                # SURFACE still alerts (build_surface falls back to 'unknown'). Do
-                # NOT mark (task_id, since) emitted, so a later valid value records.
-                continue
-            safe_subject = _sanitize_member_name(subject) if subject else ""
-            fields = {"task_id": task_id, "agent": safe_owner, "since": since}
-            if safe_subject:
-                fields["task_subject"] = safe_subject
-            fields["reason"] = reason
-            if now is not None:
-                fields["ts"] = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            append_event(make_event("missed_wake", **fields))
-            # Track within this fire so two stale waits sharing a (task_id, since)
-            # — impossible in practice, but cheap — cannot double-emit.
-            emitted.add((task_id, since, reason))
     except Exception:
         # Best-effort forensic record; never break the surface path or exit-0.
         pass
@@ -619,7 +630,9 @@ def _anchor_keyed(task: dict) -> dict:
 
     emit_forensic dedups on (task_id, since, reason). A blocked teammate re-SETs `since`
     on every wake, so keying on it would write one record per re-SET; keying on
-    the anchor writes one record per wait. The raw string is kept, not a
+    a valid `covers_since` writes one record per wait. Without one the key falls
+    back to `since`, so each re-SET is a new wait and a new record. The raw
+    string is kept, not a
     reformatted datetime, so the key read back from the journal matches.
     Never raises; returns the task unchanged when the anchor cannot be read.
     """

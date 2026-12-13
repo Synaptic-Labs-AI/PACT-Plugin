@@ -382,6 +382,35 @@ def test_staleness_safeguard_lists_the_single_peer_wait_surface():
         "Staleness safeguard")
 
 
+def test_warm_reviewer_dispatch_is_excepted_from_the_lead_defect():
+    _assert_phrase(
+        _normalize(ORCHESTRATOR_PATH.read_text(encoding="utf-8")),
+        "is a lead defect: the teammate cannot reach a peer except through "
+        "you. A dispatch made when no other teammate exists, such as the "
+        "secretary spawn at session start, names none. The warm-reviewer "
+        "dispatch in /PACT:peer-review is excepted: it names only the round's "
+        "other warm reviewers and gives no roster path.",
+        "pact-orchestrator.md §13")
+
+
+def test_warm_reviewer_round_withholds_team_config_and_names_no_peers():
+    _assert_phrase(
+        _normalize((PLUGIN_ROOT / "commands" / REVIEW_COMMAND).read_text(
+            encoding="utf-8")),
+        "When no other warm reviewer is in the round, write \"Your peers: "
+        "none — consult only the team-lead.\" Withhold the \"Team config: "
+        "{path}\" line: the roster names the work's author.",
+        REVIEW_COMMAND)
+
+
+def test_dispatch_peer_names_without_a_config_path_are_the_roster():
+    _assert_phrase(
+        _normalize(SKILL_PATH.read_text(encoding="utf-8")),
+        "If your dispatch names your peers and gives no Team config: path, "
+        "those names are your roster; do not ask for the path.",
+        "pact-agent-teams SKILL.md")
+
+
 def test_routing_exemptions_are_shipped_roles():
     assert set(ROUTING_EXEMPT) <= _shipped_roles()
 
