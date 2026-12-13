@@ -176,8 +176,10 @@ def test_roster_sources_are_named():
 def test_team_lead_owns_roster_fallback():
     _assert_phrase(
         _peer_section(),
-        "When the platform names no roster, the team-lead puts the "
-        "team-config path in every spawn prompt or task description",
+        "When a team config exists, the team-lead puts the team-config path in "
+        "every spawn prompt or task description, even when the platform injects "
+        "a roster; when no team config exists, the peer names in your dispatch "
+        "are your roster.",
         "Peer Communication")
 
 
@@ -387,7 +389,8 @@ def test_warm_reviewer_dispatch_is_excepted_from_the_lead_defect():
         _normalize(ORCHESTRATOR_PATH.read_text(encoding="utf-8")),
         "is a lead defect: the teammate cannot reach a peer except through "
         "you. A dispatch made when no other teammate exists, such as the "
-        "secretary spawn at session start, names none. The warm-reviewer "
+        "secretary spawn at session start, names no peers; it still carries "
+        "the roster path. The warm-reviewer "
         "dispatch in /PACT:peer-review is excepted from naming every teammate "
         "it may reach: its peers line names only the round's other warm "
         "reviewers, or none, and it still carries the roster path.",
@@ -437,11 +440,22 @@ def test_idle_peer_wakes_busy_peer_reads_at_boundary():
 def test_blocked_teammate_sends_question_to_team_lead_and_waits():
     _assert_phrase(
         _peer_section(),
-        "If you cannot continue without the answer, send the team-lead the "
-        "question itself, starting question: and naming the peer you asked, "
-        "then SET intentional_wait{reason=awaiting_peer_response, "
-        "expected_resolver=peer, since=<canonical_since() output>, "
-        "covers_since=<the same value as since>}",
+        "If you cannot continue without the answer, first SET "
+        "intentional_wait{reason=awaiting_peer_response, expected_resolver=peer, "
+        "since=<canonical_since() output>, covers_since=<the same value as "
+        "since>}, then send the team-lead the question itself, starting "
+        "question: and naming the peer you asked. SET the wait before you send, "
+        "so the team-lead never reads your question while no wait is set.",
+        "Peer Communication")
+
+
+def test_a_question_for_the_team_lead_records_the_lead_resolver():
+    _assert_phrase(
+        _peer_section(),
+        "If the question is for the team-lead itself, as in the routing table's "
+        "last row, ask no peer: SET the same wait with expected_resolver=lead, "
+        "then send the team-lead the question, starting question: and saying it "
+        "is for the team-lead.",
         "Peer Communication")
 
 
@@ -494,17 +508,20 @@ def test_peer_wait_vocabulary_is_known():
 def test_orchestrator_treats_peer_question_as_blocked_teammate():
     _assert_phrase(
         _normalize(ORCHESTRATOR_PATH.read_text(encoding="utf-8")),
-        "**A teammate's question: naming a peer means a blocked teammate.** It is "
-        "waiting on awaiting_peer_response and will not re-send. On your next "
-        "turn, answer the question or route it to a teammate who can",
+        "**A teammate's question: means a blocked teammate.** It names the peer "
+        "it asked, or says the question is for you. The teammate SETs "
+        "intentional_wait on awaiting_peer_response before it sends the question "
+        "and will not re-send. On your next turn, answer the question or route "
+        "it to a teammate who can.",
         "pact-orchestrator.md")
 
 
 def test_orchestrator_checks_wait_before_answering():
     _assert_phrase(
         _normalize(ORCHESTRATOR_PATH.read_text(encoding="utf-8")),
-        "unless the teammate's intentional_wait has cleared because the peer "
-        "already answered (read it as the flag-reading bullet below shows); never treat it as FYI",
+        "Skip it only when that wait is gone or names a different reason, which "
+        "means the answer already arrived (read it as the flag-reading bullet "
+        "below shows); never treat it as FYI.",
         "pact-orchestrator.md")
 
 
@@ -603,9 +620,11 @@ def test_prompting_structure_names_peers_on_every_dispatch():
 def test_prompting_structure_adds_team_config_path_never_hardcoded():
     _assert_phrase(
         _prompting_section(),
-        "When the platform names no roster in a teammate's context, add "
-        "\"Team config: {path}\", the team config path from §2, never "
-        "hardcoded",
+        "When a team config exists, add \"Team config: {path}\", the team "
+        "config path from §2, never hardcoded, even when the platform injects a "
+        "roster: the teammate's inbox drain reads that path's directory. When no "
+        "team config exists, the peer names in the dispatch are the teammate's "
+        "roster.",
         "Recommended Agent Prompting Structure")
 
 
@@ -621,8 +640,7 @@ def test_missing_peers_is_a_lead_defect():
     _assert_phrase(
         _prompting_section(),
         "A dispatch that names no peers while another teammate exists, or "
-        "that omits the roster path where the platform names none and a team "
-        "config exists, is a lead defect",
+        "that omits the roster path while a team config exists, is a lead defect",
         "Recommended Agent Prompting Structure")
 
 
@@ -630,8 +648,29 @@ def test_dispatch_with_no_other_teammate_names_none():
     _assert_phrase(
         _prompting_section(),
         "A dispatch made when no other teammate exists, such as the secretary "
-        "spawn at session start, names none",
+        "spawn at session start, names no peers; it still carries the roster "
+        "path.",
         "Recommended Agent Prompting Structure")
+
+
+BOOTSTRAP_PATH = PLUGIN_ROOT / "commands" / "bootstrap.md"
+
+
+def test_secretary_spawn_prompt_carries_the_team_config_line():
+    _assert_phrase(
+        _normalize(BOOTSTRAP_PATH.read_text(encoding="utf-8")),
+        "Send messages for your lead to {lead_address}. Team config: "
+        "{team_config_path}.",
+        "bootstrap.md")
+
+
+def test_secretary_team_config_path_is_filled_never_hardcoded():
+    _assert_phrase(
+        _normalize(BOOTSTRAP_PATH.read_text(encoding="utf-8")),
+        "Fill {team_config_path} with the team config path from the orchestrator "
+        "persona's §2, never hardcoded; the secretary's inbox drain reads that "
+        "path's directory.",
+        "bootstrap.md")
 
 
 def _dispatch_blocks():

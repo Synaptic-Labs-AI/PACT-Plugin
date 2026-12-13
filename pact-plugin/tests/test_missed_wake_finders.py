@@ -439,9 +439,9 @@ class TestSinglePeerWaitReachesTheLead:
         """Exclusion is by task, not owner: alice's paired wait stays with the
         mutual surface, and her other stale peer wait, which the pair does not
         list, is surfaced once and recorded once. #10's expected_resolver=lead
-        on awaiting_peer_response is OFF-PROTOCOL (the skill's waiting rule
-        keeps it peer): it is the case the per-task exclusion guards, a wait
-        find_mutual_waits does not list still reaching the single alarm."""
+        on awaiting_peer_response is a question asked of the lead itself (the
+        skill's waiting rule): find_mutual_waits does not list it, and the
+        per-task exclusion lets it still reach the single alarm."""
         other = _peer_wait("10", "alice")
         other["metadata"]["intentional_wait"]["expected_resolver"] = "lead"
         tasks = [_peer_wait("7", "alice"), _peer_wait("8", "bob"), other]
@@ -946,10 +946,10 @@ class TestSinglePeerWaitAdversarial:
 
     def _second_wait_world(self):
         """alice (#7) and bob (#8) wait on each other; alice's second wait (#10)
-        sets expected_resolver=lead on awaiting_peer_response, which is
-        OFF-PROTOCOL (the skill's waiting rule keeps it peer), so the mutual
-        set does not list it. The per-task exclusion guards exactly this
-        case: such a wait still reaches the single alarm and its own record."""
+        sets expected_resolver=lead on awaiting_peer_response: a question asked
+        of the team-lead itself, per the skill's waiting rule. The mutual set
+        does not list it, and the per-task exclusion lets it still reach the
+        single alarm and its own record."""
         old = timedelta(minutes=90)
         second = _peer_wait_at("10", "alice", old)
         second["metadata"]["intentional_wait"]["expected_resolver"] = "lead"
@@ -971,3 +971,25 @@ class TestSinglePeerWaitAdversarial:
         alarm = out.split("PACT peer-wait alarm", 1)[1]
         assert "Task #7 (alice" not in alarm and "Task #8 (bob" not in alarm, out
         assert out.count("Task #7 (alice") == 1, out
+
+
+    def test_a_NONE_id_single_wait_is_not_matched_to_a_NONE_id_mutual_task(self):
+        """An id of None matches nothing: a different None-id stale peer wait
+        stays on the single alarm beside a None-id mutual task. Pinned at the
+        find_stale_peer_waits level, where the guard lives; find_mutual_waits
+        does list None-id tasks, so run_surface can reach this state."""
+        old = timedelta(minutes=90)
+        mutual = [_peer_wait_at(None, "alice", old), _peer_wait_at("8", "bob", old)]
+        single = _peer_wait_at(None, "carol", old)
+        found = mw.find_stale_peer_waits(mutual + [single], mutual=mutual, now=NOW)
+        assert single in found, found
+        assert [t["owner"] for t in found] == ["alice", "carol"], found
+
+
+    def test_the_single_alarm_says_a_question_may_be_for_the_lead(self, fire):
+        """A blocked teammate may have asked the lead itself, so the alarm must
+        not send the lead looking only for a named peer."""
+        out = fire([_peer_wait_at("7", "alice", timedelta(minutes=90))])
+        alarm = out.split("PACT peer-wait alarm", 1)
+        assert len(alarm) == 2, out
+        assert "it names the peer it asked, or says the question is for you" in alarm[1], out

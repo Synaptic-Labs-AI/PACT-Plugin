@@ -104,9 +104,10 @@ _SUPPRESS_OUTPUT = json.dumps({"suppressOutput": True})
 # expected_resolver=="lead" wait, to scope the alarm to the documented gap.
 _MISSED_WAKE_REASON = "awaiting_lead_completion"
 
-# A teammate blocked on a peer's answer: it sent the lead the question itself
+# A teammate blocked on the answer to its question: it sent the lead the
+# question itself (asked of a peer, resolver peer, or of the lead, resolver lead)
 # and never re-sends, so a wait the lead missed stays stale until the lead acts.
-# find_mutual_waits covers two or more such owners; this covers a single one.
+# find_mutual_waits covers two or more peer-resolved owners; this covers the rest.
 _PEER_WAIT_REASON = "awaiting_peer_response"
 
 # additionalContext events whose hookEventName the platform expects echoed back.
@@ -683,13 +684,14 @@ def build_peer_wait_surface(stale: list, now: "datetime | None" = None) -> "str 
         label += ")"
         lines.append(f"- Task {label} — idle {age_str} on awaiting_peer_response")
     return (
-        "PACT peer-wait alarm: the teammate(s) below are blocked on a peer's "
-        "answer past the staleness threshold. An idle teammate cannot self-wake "
-        "and does not re-send its question, so the wait will not resolve itself. "
-        "ACTION: read the teammate's `question:` message to you (it names the "
-        "peer it asked; if you cannot find it, ask the teammate), then answer it "
-        "or route it to a teammate who can. Re-shows every turn until the wait "
-        "clears.\n" + "\n".join(lines)
+        "PACT peer-wait alarm: the teammate(s) below are blocked on the answer "
+        "to a `question:` past the staleness threshold. An idle teammate cannot "
+        "self-wake and does not re-send its question, so the wait will not "
+        "resolve itself. ACTION: read the teammate's `question:` message to you "
+        "(it names the peer it asked, or says the question is for you; if you "
+        "cannot find it, ask the teammate), then answer it or route it to a "
+        "teammate who can. Re-shows every turn until the wait clears.\n"
+        + "\n".join(lines)
     )
 
 
