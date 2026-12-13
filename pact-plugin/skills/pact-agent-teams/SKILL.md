@@ -183,7 +183,7 @@ Drain mechanics — all four points are load-bearing:
 **State the drain in the boundary message.** Every protocol-boundary message MUST
 carry a one-line drain report: `boundary-drain: inbox empty`,
 `boundary-drain: reconciled <n> directive(s) — <one-line summary>`, or
-`boundary-drain: unavailable — <reason>`, where the reason is `no inbox path`,
+`boundary-drain: unavailable — <reason>`, where the reason is `no team config path`,
 `missing file`, or `read error`. This tells the
 team-lead the deliverable already reflects mid-turn directives, or exactly which
 ones it reflects. A boundary message without a drain report tells the team-lead the
@@ -234,7 +234,7 @@ If ANY precondition is unmet, KEEP WORKING. Do not write `metadata.handoff` to "
 2. **Notify the team-lead**:
    ```
    SendMessage(to="team-lead",
-     message="[{sender}→team-lead] Task complete. HANDOFF-PAYLOAD-BEGIN produced: <what the task delivered> decisions: <each key decision and its rationale> reasoning_chain: <how the decisions connect, when written> uncertainty: <what could be wrong, prioritized> integration: <what downstream agents need> open_questions: <what is still unresolved> HANDOFF-PAYLOAD-END The payload above is a verbatim copy of metadata.handoff. boundary-drain: [inbox empty | reconciled <n> directive(s) — <one-line summary>]",
+     message="[{sender}→team-lead] Task complete. HANDOFF-PAYLOAD-BEGIN produced: <what the task delivered> decisions: <each key decision and its rationale> reasoning_chain: <how the decisions connect, when written> uncertainty: <what could be wrong, prioritized> integration: <what downstream agents need> open_questions: <what is still unresolved> HANDOFF-PAYLOAD-END The payload above is a verbatim copy of metadata.handoff. boundary-drain: [inbox empty | reconciled <n> directive(s) — <one-line summary> | unavailable — <reason>]",
      summary="Task complete: [brief]")
    ```
 
@@ -324,7 +324,7 @@ Use `SendMessage(to="teammate-name")` for direct coordination. Peer messaging st
 
 **Find the roster.** The platform must make the roster reachable from your context, through any of: a `Team config:` path, a roster tool, or a teammate list injected at spawn. The peer names in your dispatch are a fourth source. When the platform names no roster, the team-lead puts the team-config path in every spawn prompt or task description. If you have none of these, ask the team-lead for the path before you treat the team-lead as your only route to a peer.
 
-**Read it by name.** Resolve names from the config's `members[]`. Assume no fixed shape, count, or size: the roster changes as teammates start and stop, and a list injected at spawn is a snapshot. A name can outlive its agent, so a listed member is not proof of a live process.
+**Read it by name.** From the team config file, resolve names from its `members[]`; from a roster tool or an injected list, take the names from its own output. Assume no fixed shape, count, or size: the roster changes as teammates start and stop, and a list injected at spawn is a snapshot. A name can outlive its agent, so a listed member is not proof of a live process.
 
 **Message a peer when:**
 - Your work produces something an active peer needs (API schema, interface contract, shared config)
@@ -354,12 +354,12 @@ any action needed from them.
 | Session history, memory, past decisions, HANDOFFs | secretary |
 | None of these, cross-cutting, or above your authority | team-lead |
 
-**Message kinds.** After the `[{sender}→{recipient}]` prefix, start every peer message with `question:` or `update:`. Messages to the team-lead keep their own forms.
+**Message kinds.** After the `[{sender}→{recipient}]` prefix, start every peer message with `question:` or `update:`. Messages to the team-lead keep their own forms, except the blocked question in **Waiting on an answer**.
 - `update:` — output or news the peer did not ask for. At most one per peer per task: share output when complete, not progress.
 - `question:` — a question, its answer, and clarifying follow-ups on that same question. The answer replies under `question:`. A question exchange does not count against the update limit.
 - Ongoing back-and-forth that is not one question routes through the team-lead.
 
-**Waiting on an answer.** An idle peer wakes on your message; a busy peer reads it at its next idle boundary. Keep working if you can. If you cannot continue without the answer, send the team-lead a one-line CC naming the peer and the question, then SET `intentional_wait{reason=awaiting_peer_response, expected_resolver=peer, since=<canonical_since() output>, covers_since=<the same value as since>}`. The CC is what bounds the wait: the team-lead answers or routes the question. If you wake and the answer has not arrived, send the question to the team-lead — never drop it, and never re-send it to the peer. A question you did not need to continue, still unanswered when you write your HANDOFF, goes in the HANDOFF's `open_questions`.
+**Waiting on an answer.** An idle peer wakes on your message; a busy peer reads it at its next idle boundary. Keep working if you can. If you cannot continue without the answer, send the team-lead the question itself, starting `question:` and naming the peer you asked, then SET `intentional_wait{reason=awaiting_peer_response, expected_resolver=peer, since=<canonical_since() output>, covers_since=<the same value as since>}`. The team-lead answers it or routes it. If you wake and the answer has not arrived, re-SET the wait with a fresh `since` and `covers_since` carried forward unchanged; never re-send the question, to the team-lead or to the peer. A question you did not need to continue, still unanswered when you write your HANDOFF, goes in the HANDOFF's `open_questions`.
 
 ## Idle Discipline
 

@@ -1,7 +1,8 @@
 """
 Pins for peer-to-peer communication prose: roster discovery, the split
-between capped updates and uncapped questions, who-to-ask routing, and peer
-naming on every dispatch.
+between capped updates and uncapped questions, who-to-ask routing, waiting
+on a peer, the drain report when no roster path exists, and peer naming on
+every dispatch.
 
 Each test binds a whole load-bearing phrase, never a bare word, so deleting a
 clause or inverting it (a dropped "not", "must" turned into "may", "every"
@@ -10,9 +11,10 @@ collapses whitespace, so a phrase wrapped across prose lines or rendered with
 tool-name backticks is still found, and a heading cannot satisfy a phrase on
 its own.
 
-The routing-table test derives its population from agents/*.md, so shipping
-a new agent without a routing row turns it red. Only the orchestrator is
-exempt: the team-lead row covers it.
+Populations are derived, not listed: the routing test reads shipped roles
+from agents/*.md, and the dispatch test reads every TaskCreate-to-spawn block
+from commands/*.md, so a new agent without a routing row, or a new dispatch
+without a peer line, turns a test red.
 
 Traceability: Synaptic-Labs-AI/PACT-Plugin#1757.
 """
@@ -23,15 +25,18 @@ from pathlib import Path
 import pytest
 
 from fixtures.tracked_files import tracked_files as _shared_tracked_files
+from shared.intentional_wait import KNOWN_REASONS, KNOWN_RESOLVERS
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 SKILL_PATH = PLUGIN_ROOT / "skills" / "pact-agent-teams" / "SKILL.md"
+TEACHBACK_SKILL_PATH = PLUGIN_ROOT / "skills" / "pact-teachback" / "SKILL.md"
 CHARTER_PATH = PLUGIN_ROOT / "protocols" / "pact-communication-charter.md"
 ORCHESTRATOR_PATH = PLUGIN_ROOT / "agents" / "pact-orchestrator.md"
 AGENTS_DIR = PLUGIN_ROOT / "agents"
 AGENT_LOADED_DIRS = ("agents", "commands", "skills", "protocols")
 
 PEER_SECTION = "## Peer Communication"
+DRAIN_SECTION = "## Boundary-Drain Rule"
 PROMPTING_SECTION = "### Recommended Agent Prompting Structure"
 
 OLD_CAP_SENTENCE = "Message each peer at most once per task"
@@ -39,25 +44,31 @@ CONDITIONAL_PEER_NAMING = re.compile(
     r"peer names? if concurrent|dispatched concurrently, include peer",
     re.IGNORECASE,
 )
-COMMAND_PEER_LINE = (
-    'Name the peers per the orchestrator\'s Recommended Agent Prompting '
-    'Structure (§13): "Your peers: {teammate-names} — idle peers stay '
-    'consultable."'
-)
-# Every command Task B template that dispatches specialists. The cold
-# reviewer has no Task B and is forbidden from messaging, so it is not here.
-COMMAND_PEER_LINE_SITES = {
-    "orchestrate.md": 4,   # PREPARE, ARCHITECT, CODE, TEST
-    "comPACT.md": 2,       # concurrent and single dispatch
-    "plan-mode.md": 1,     # consultation
-    "peer-review.md": 1,   # warm reviewers
-    "rePACT.md": 1,        # nested implementation
-}
 
 SPAWN_LITERAL = 'subagent_type="pact-'
-PEER_LINE_LEAD_IN = (
+TASK_CREATE_LITERAL = "TaskCreate(subject="
+PEER_LINE_CORE = (
+    "the peers line per the orchestrator's Recommended Agent Prompting "
+    "Structure (§13)")
+PEER_LINE_CORE_ORCHESTRATE = (
     "Name the peers per the orchestrator's Recommended Agent Prompting "
-    "Structure")
+    "Structure (§13)")
+# Where each dispatch puts the line: into the text the teammate reads.
+PEER_LINE_PLACEMENTS = (
+    "Add to Task B's description the peers line",  # comPACT, plan-mode, ...
+    "Include: the peers line",                     # auditor include list
+    "plan reference]. Name the peers per",         # orchestrate CONTEXT
+    "plan sections (if any)]. Name the peers per",
+    "paste their content into the task description.) Name the peers per",
+)
+CONSULTABLE_PEERS = '"Your peers: {teammate-names} — idle peers stay consultable."'
+REVIEW_COMMAND = "peer-review.md"
+REVIEW_PEER_RULES = (
+    "naming only this round's other warm reviewers: \"Your peers: "
+    "{other-reviewer-names} — consult no one else.\"",
+    "Never name the teammate that wrote, prepared or designed the work, the "
+    "secretary, or any teammate from an earlier phase",
+)
 # Commands that spawn a PACT specialist but owe no peer line.
 PEER_LINE_EXEMPT = {
     "bootstrap.md": "spawns only the secretary at session start, before any "
@@ -70,6 +81,25 @@ ROUTING_EXEMPT = {
     "orchestrator": "the orchestrator is the team-lead, covered by the "
                     "team-lead row",
 }
+# Topic cell prefix -> roles the row must name, exactly.
+ROUTING_MAP = {
+    "Design, interfaces, contracts, trade-offs": {"architect"},
+    "Research, external docs, API or library behaviour": {"preparer"},
+    "Test strategy, coverage, flaky tests": {"test-engineer"},
+    "Implementation detail in a domain": {
+        "backend-coder", "frontend-coder", "database-engineer",
+        "devops-engineer", "n8n"},
+    "Runtime behaviour of the running app": {"qa-engineer"},
+    "Security-sensitive code, auth, credentials": {"security-engineer"},
+    "Whether in-flight code matches the design": {"auditor"},
+    "Release, CI, packaging, build scripts": {"devops-engineer"},
+    "Session history, memory, past decisions, HANDOFFs": {"secretary"},
+    "None of these, cross-cutting, or above your authority": {"team-lead"},
+}
+
+DRAIN_SLOT = (
+    "boundary-drain: [inbox empty | reconciled <n> directive(s) — <one-line "
+    "summary> | unavailable — <reason>]")
 
 
 def _normalize(text):
@@ -96,8 +126,12 @@ def _raw_section(path, heading):
     return body
 
 
+def _section(path, heading):
+    return _normalize("\n".join(_raw_section(path, heading)))
+
+
 def _peer_section():
-    return _normalize("\n".join(_raw_section(SKILL_PATH, PEER_SECTION)))
+    return _section(SKILL_PATH, PEER_SECTION)
 
 
 def _tracked_markdown(directories):
@@ -154,14 +188,23 @@ def test_teammate_without_roster_asks_team_lead():
         "Peer Communication")
 
 
-# C and D. Roster reading is by name, shape-free, and names can be stale.
+# C and D. Roster reading is by name, per source, shape-free; names go stale.
 
-def test_roster_read_by_members_shape_free():
+def test_roster_read_by_name_per_source():
     section = _peer_section()
-    _assert_phrase(section, "Resolve names from the config's members[]",
-                   "Peer Communication")
-    _assert_phrase(section, "Assume no fixed shape, count, or size",
-                   "Peer Communication")
+    _assert_phrase(
+        section,
+        "From the team config file, resolve names from its members[]; from a "
+        "roster tool or an injected list, take the names from its own output",
+        "Peer Communication")
+
+
+def test_roster_assumes_no_shape_and_spawn_list_is_snapshot():
+    _assert_phrase(
+        _peer_section(),
+        "Assume no fixed shape, count, or size: the roster changes as "
+        "teammates start and stop, and a list injected at spawn is a snapshot",
+        "Peer Communication")
 
 
 def test_listed_member_is_not_proof_of_live_process():
@@ -175,6 +218,9 @@ def test_listed_member_is_not_proof_of_live_process():
 # E. The cap is split: updates capped, question exchanges not.
 
 def test_old_cap_sentence_absent_everywhere():
+    """Matches the old sentence VERBATIM only. A reworded cap ("message a
+    peer only once per task") elsewhere passes this test; it guards against
+    the old sentence returning, not against every restatement of a cap."""
     files = _tracked_markdown(AGENT_LOADED_DIRS)
     corpus = {p: _normalize(p.read_text(encoding="utf-8")) for p in files}
     # Positive control: the same reader over the same corpus finds a phrase
@@ -186,15 +232,26 @@ def test_old_cap_sentence_absent_everywhere():
     assert not hits, f"old one-message cap sentence still in: {hits}"
 
 
-def test_message_kinds_and_update_cap():
-    section = _peer_section()
+def test_every_peer_message_carries_a_kind():
     _assert_phrase(
-        section, "start every peer message with question: or update:",
+        _peer_section(),
+        "start every peer message with question: or update:",
         "Peer Communication")
+
+
+def test_team_lead_messages_keep_forms_except_blocked_question():
     _assert_phrase(
-        section,
+        _peer_section(),
+        "Messages to the team-lead keep their own forms, except the blocked "
+        "question in **Waiting on an answer**",
+        "Peer Communication")
+
+
+def test_update_is_capped_and_carries_output_not_progress():
+    _assert_phrase(
+        _peer_section(),
         "update: — output or news the peer did not ask for. At most one per "
-        "peer per task",
+        "peer per task: share output when complete, not progress",
         "Peer Communication")
 
 
@@ -211,18 +268,44 @@ def test_question_exchange_is_not_capped():
         "Peer Communication")
 
 
-# F. Routing covers every shipped role, and a missing answer escalates.
+def test_answer_replies_under_question():
+    _assert_phrase(
+        _peer_section(), "The answer replies under question:",
+        "Peer Communication")
 
-def _routing_roles():
+
+def test_ongoing_back_and_forth_routes_through_team_lead():
+    _assert_phrase(
+        _peer_section(),
+        "Ongoing back-and-forth that is not one question routes through the "
+        "team-lead",
+        "Peer Communication")
+
+
+# F. Routing covers every shipped role, maps each topic, and falls back.
+
+def _routing_rows():
     rows = [ln for ln in _raw_section(SKILL_PATH, PEER_SECTION)
             if ln.lstrip().startswith("|")]
-    body = [r for r in rows[2:]]  # drop header and separator
+    body = rows[2:]  # drop header and separator
     assert len(body) >= 2, "routing table not found in Peer Communication"
-    roles = set()
+    parsed = {}
     for row in body:
         cells = [c.strip() for c in row.strip().strip("|").split("|")]
-        roles.update(re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", cells[-1]))
-    return roles
+        parsed[cells[0]] = _cell_roles(cells[-1])
+    return parsed
+
+
+def _cell_roles(cell):
+    """Roles in an Ask cell: the comma list after a colon when there is one
+    ("that domain's coder: a, b"), else the whole cell as one role. Prose
+    words before the colon are never roles."""
+    listed = cell.split(":", 1)[1] if ":" in cell else cell
+    return {r.strip() for r in listed.split(",") if r.strip()}
+
+
+def _routing_roles():
+    return set().union(*_routing_rows().values())
 
 
 def _shipped_roles():
@@ -240,8 +323,12 @@ def test_routing_table_covers_every_shipped_role():
     assert _missing_roles(_routing_roles(), _shipped_roles()) == []
 
 
-def test_routing_table_has_team_lead_fallback():
-    assert "team-lead" in _routing_roles()
+def test_routing_table_maps_each_topic_to_its_roles():
+    assert _routing_rows() == ROUTING_MAP
+
+
+def test_routing_parser_ignores_prose_before_colon():
+    assert _cell_roles("that domain's coder: a-b, c") == {"a-b", "c"}
 
 
 def test_routing_population_is_derived_not_hardcoded():
@@ -255,12 +342,121 @@ def test_routing_exemptions_are_shipped_roles():
     assert set(ROUTING_EXEMPT) <= _shipped_roles()
 
 
-def test_unanswered_question_escalates_to_team_lead():
+def test_unheld_role_falls_back_to_team_lead():
     _assert_phrase(
         _peer_section(),
-        "If you wake and the answer has not arrived, send the question to "
-        "the team-lead — never drop it, and never re-send it to the peer",
+        "Send to the roster name of the teammate holding the role; if no "
+        "teammate holds it, ask the team-lead",
         "Peer Communication")
+
+
+# F (wait). Waiting on a peer is bounded by the team-lead, not by re-sends.
+
+def test_idle_peer_wakes_busy_peer_reads_at_boundary():
+    _assert_phrase(
+        _peer_section(),
+        "An idle peer wakes on your message; a busy peer reads it at its "
+        "next idle boundary",
+        "Peer Communication")
+
+
+def test_blocked_teammate_sends_question_to_team_lead_and_waits():
+    _assert_phrase(
+        _peer_section(),
+        "If you cannot continue without the answer, send the team-lead the "
+        "question itself, starting question: and naming the peer you asked, "
+        "then SET intentional_wait{reason=awaiting_peer_response, "
+        "expected_resolver=peer, since=<canonical_since() output>, "
+        "covers_since=<the same value as since>}",
+        "Peer Communication")
+
+
+def test_team_lead_answers_or_routes_the_question():
+    _assert_phrase(
+        _peer_section(), "The team-lead answers it or routes it",
+        "Peer Communication")
+
+
+def test_wake_without_answer_resets_wait_and_never_resends():
+    _assert_phrase(
+        _peer_section(),
+        "If you wake and the answer has not arrived, re-SET the wait with a "
+        "fresh since and covers_since carried forward unchanged; never "
+        "re-send the question, to the team-lead or to the peer",
+        "Peer Communication")
+
+
+def test_unneeded_unanswered_question_goes_in_handoff():
+    _assert_phrase(
+        _peer_section(),
+        "A question you did not need to continue, still unanswered when you "
+        "write your HANDOFF, goes in the HANDOFF's open_questions",
+        "Peer Communication")
+
+
+def test_peer_wait_vocabulary_is_known():
+    assert "awaiting_peer_response" in KNOWN_REASONS
+    assert "peer" in KNOWN_RESOLVERS
+
+
+def test_orchestrator_treats_peer_question_as_blocked_teammate():
+    _assert_phrase(
+        _normalize(ORCHESTRATOR_PATH.read_text(encoding="utf-8")),
+        "**A teammate's question: naming a peer means a blocked teammate.** It is "
+        "waiting on awaiting_peer_response and will not re-send. On your next "
+        "turn, answer the question or route it to a teammate who can; never "
+        "treat it as FYI",
+        "pact-orchestrator.md")
+
+
+def test_charter_says_question_is_not_cc_summary():
+    _assert_phrase(
+        _normalize(CHARTER_PATH.read_text(encoding="utf-8")),
+        "A question: message to the team-lead is not a CC-summary: its sender "
+        "is blocked on it, and it needs an answer or a routing",
+        "pact-communication-charter.md")
+
+
+def test_charter_points_at_peer_communication():
+    _assert_phrase(
+        _normalize(CHARTER_PATH.read_text(encoding="utf-8")),
+        "For who answers what, the question:/update: message kinds, and "
+        "waiting on a peer, see [Peer Communication]"
+        "(../skills/pact-agent-teams/SKILL.md#peer-communication)",
+        "pact-communication-charter.md")
+
+
+# Drain: no roster path means the drain reports unavailable, never skips.
+
+def test_drain_without_team_config_reports_unavailable():
+    _assert_phrase(
+        _section(SKILL_PATH, DRAIN_SECTION),
+        "If you have no Team config: path, the drain cannot run: report it as "
+        "unavailable (below) rather than skipping it silently",
+        "Boundary-Drain Rule")
+
+
+def test_drain_failure_modes_proceed_never_block():
+    _assert_phrase(
+        _section(SKILL_PATH, DRAIN_SECTION),
+        "a read error, a missing file, or no Team config: path means \"report "
+        "the drain as unavailable and proceed\", never \"block\"",
+        "Boundary-Drain Rule")
+
+
+def test_drain_unavailable_form_and_reasons():
+    _assert_phrase(
+        _section(SKILL_PATH, DRAIN_SECTION),
+        "boundary-drain: unavailable — <reason>, where the reason is no team "
+        "config path, missing file, or read error",
+        "Boundary-Drain Rule")
+
+
+@pytest.mark.parametrize(
+    "path", [SKILL_PATH, TEACHBACK_SKILL_PATH], ids=lambda p: p.parent.name)
+def test_notify_templates_offer_unavailable_drain(path):
+    _assert_phrase(
+        _normalize(path.read_text(encoding="utf-8")), DRAIN_SLOT, path.name)
 
 
 # G. Peer naming is unconditional on every dispatch.
@@ -275,41 +471,89 @@ def test_no_conditional_peer_naming_in_agents_or_commands():
     assert not hits, f"peer naming conditioned on concurrency in: {hits}"
 
 
+def _prompting_section():
+    return _section(ORCHESTRATOR_PATH, PROMPTING_SECTION)
+
+
 def test_prompting_structure_names_peers_on_every_dispatch():
-    text = _normalize("\n".join(
-        _raw_section(ORCHESTRATOR_PATH, PROMPTING_SECTION)))
+    text = _prompting_section()
     _assert_phrase(text, 'Peers, on every dispatch: "Your peers:',
                    "Recommended Agent Prompting Structure")
     _assert_phrase(
         text, "Name each teammate this agent may consult, concurrent or not",
         "Recommended Agent Prompting Structure")
+
+
+def test_prompting_structure_adds_team_config_path_never_hardcoded():
     _assert_phrase(
-        text,
-        'When the platform names no roster in a teammate\'s context, add '
-        '"Team config: {path}", taken from your own context, never '
-        'hardcoded',
+        _prompting_section(),
+        "When the platform names no roster in a teammate's context, add "
+        "\"Team config: {path}\", the team config path from §2 "
+        "({config_dir}/teams/{team_name}/config.json), never hardcoded",
         "Recommended Agent Prompting Structure")
 
 
 def test_missing_peers_is_a_lead_defect():
-    text = _normalize("\n".join(
-        _raw_section(ORCHESTRATOR_PATH, PROMPTING_SECTION)))
     _assert_phrase(
-        text,
-        "A dispatch that names no peers, or that omits the roster path where "
-        "the platform names none, is a lead defect",
+        _prompting_section(),
+        "A dispatch that names no peers while another teammate exists, or "
+        "that omits the roster path where the platform names none, is a lead "
+        "defect",
         "Recommended Agent Prompting Structure")
 
 
-@pytest.mark.parametrize(
-    "command,expected", sorted(COMMAND_PEER_LINE_SITES.items()))
-def test_command_dispatch_templates_carry_peer_line(command, expected):
-    text = _normalize(
-        (PLUGIN_ROOT / "commands" / command).read_text(encoding="utf-8"))
-    count = text.count(_normalize(COMMAND_PEER_LINE))
-    assert count == expected, (
-        f"commands/{command}: expected the peer line {expected} time(s), "
-        f"found {count}")
+def test_dispatch_with_no_other_teammate_names_none():
+    _assert_phrase(
+        _prompting_section(),
+        "A dispatch made when no other teammate exists, such as the secretary "
+        "spawn at session start, names none",
+        "Recommended Agent Prompting Structure")
+
+
+def _dispatch_blocks():
+    """(command, spawn line number, block text) for every specialist dispatch
+    in commands/*.md. A block runs from the line after the previous spawn
+    literal in the same file to its own spawn literal, and is a dispatch only
+    when it contains a TaskCreate; a spawn with no TaskCreate before it (the
+    canonical Agent() form) is a template, not a dispatch."""
+    blocks = []
+    for path in sorted((PLUGIN_ROOT / "commands").glob("*.md")):
+        if path.name in PEER_LINE_EXEMPT:
+            continue
+        lines = path.read_text(encoding="utf-8").splitlines()
+        prev = -1
+        for i, line in enumerate(lines):
+            if SPAWN_LITERAL not in line:
+                continue
+            span = lines[prev + 1:i]
+            prev = i
+            if any(TASK_CREATE_LITERAL in ln for ln in span):
+                blocks.append((path.name, i + 1, _normalize("\n".join(span))))
+    assert blocks, "no dispatch block found in commands/"
+    return blocks
+
+
+def _block_id(block):
+    return f"{block[0]}:{block[1]}"
+
+
+@pytest.mark.parametrize("block", _dispatch_blocks(), ids=_block_id)
+def test_every_dispatch_block_carries_peer_line(block):
+    command, line, text = block
+    assert PEER_LINE_CORE in text or PEER_LINE_CORE_ORCHESTRATE in text, (
+        f"commands/{command}: the dispatch spawned at line {line} names no "
+        f"peers between its TaskCreate and its spawn")
+    assert any(p in text for p in PEER_LINE_PLACEMENTS), (
+        f"commands/{command}: the dispatch spawned at line {line} does not "
+        f"place the peers line in the text the teammate reads")
+    if command == REVIEW_COMMAND:
+        for rule in REVIEW_PEER_RULES:
+            _assert_phrase(text, rule, f"commands/{command}:{line}")
+        assert CONSULTABLE_PEERS not in text, (
+            f"commands/{command}: warm reviewers must not get the open peer "
+            f"line")
+    else:
+        _assert_phrase(text, CONSULTABLE_PEERS, f"commands/{command}:{line}")
 
 
 def _spawning_commands():
@@ -321,14 +565,18 @@ def _spawning_commands():
     return found
 
 
-def test_every_spawning_command_carries_peer_line():
-    missing = sorted(
-        name for name, path in _spawning_commands().items()
-        if name not in PEER_LINE_EXEMPT
-        and PEER_LINE_LEAD_IN not in _normalize(
-            path.read_text(encoding="utf-8")))
-    assert missing == [], (
-        f"commands that spawn specialists but name no peers: {missing}")
+def test_dispatch_blocks_cover_every_spawning_command():
+    # Population control: every non-exempt command with a spawn literal
+    # yields at least one dispatch block, so a parser that finds nothing in
+    # a file cannot pass by vacuity.
+    covered = {b[0] for b in _dispatch_blocks()}
+    assert covered == set(_spawning_commands()) - set(PEER_LINE_EXEMPT)
+
+
+def test_auditor_dispatch_is_a_block():
+    assert any("auditor: concurrent quality observation" in b[2]
+               for b in _dispatch_blocks()), (
+        "the auditor dispatch is not parsed as a dispatch block")
 
 
 def test_peer_line_exemptions_are_spawning_commands():
@@ -336,15 +584,17 @@ def test_peer_line_exemptions_are_spawning_commands():
     assert stale == [], f"exemptions that no longer spawn specialists: {stale}"
 
 
-# H. No adapter-specific roster path in the protocol text.
+# H. No adapter-specific roster path in the skill section or the charter.
+# The orchestrator's prompting structure names the team config path on
+# purpose, so it is outside this check.
 
 @pytest.mark.parametrize("surface", ["skill-section", "charter"])
-def test_no_adapter_roster_path(surface):
+def test_no_adapter_roster_path_in_skill_or_charter(surface):
     if surface == "skill-section":
         text = _peer_section()
         assert "Team config:" in text, "control phrase not found"
     else:
         text = _normalize(CHARTER_PATH.read_text(encoding="utf-8"))
-        assert "Peer Communication" in text, "control phrase not found"
+        assert "Pre-Send Self-Check" in text, "control phrase not found"
     leaked = [t for t in ADAPTER_PATH_TOKENS if t in text]
     assert not leaked, f"{surface}: adapter roster path tokens {leaked}"

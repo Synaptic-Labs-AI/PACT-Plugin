@@ -76,6 +76,7 @@ If teammate A produces info teammate B needs, prefer direct A→B `SendMessage` 
 
 - **DON'T** relay design notes, query results, or HANDOFF excerpts from one teammate to another — that's a routing hop with no team-lead-owned decision in it. Send direct.
 - **DO** ask the team-lead to choose which of two teammates should take a task, or to arbitrate a scope conflict — those are decisions the team-lead owns.
+- A `question:` message to the team-lead is not a CC-summary: its sender is blocked on it, and it needs an answer or a routing.
 
 ### Teammate-Side Discipline — Verify Before Acting + Assume Eventually-Seen
 
