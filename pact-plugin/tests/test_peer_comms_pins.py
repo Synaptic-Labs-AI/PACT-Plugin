@@ -465,8 +465,8 @@ def test_scan_surfaces_a_missed_peer_wait_from_covers_since():
     _assert_phrase(
         _peer_section(),
         "If the team-lead misses it, the missed-wake scan surfaces your wait at "
-        "the team-lead's next prompt after 30 minutes from its covers_since, so a "
-        "re-SET does not restart that clock",
+        "the team-lead's next prompt or session start after 30 minutes from its "
+        "covers_since, so a re-SET does not restart that clock",
         "Peer Communication")
 
 
@@ -527,6 +527,7 @@ RETIRED_QUESTION_CONDITIONS = (
     "routes it only if your wait goes stale",
     "one short nudge",
     "sends the peer one nudge",
+    "which means the answer already arrived",
 )
 
 
@@ -548,10 +549,21 @@ def test_lead_answers_or_routes_with_no_staleness_or_nudge(surface):
 def test_orchestrator_checks_wait_before_answering():
     _assert_phrase(
         _normalize(ORCHESTRATOR_PATH.read_text(encoding="utf-8")),
-        "Skip it only when that wait is gone or names a different reason, which "
-        "means the answer already arrived (read it as the flag-reading bullet "
-        "below shows); never treat it as FYI.",
+        "Skip it only when that wait is gone or names a different reason and the "
+        "teammate's messages show the answer arrived (read the wait as the "
+        "flag-reading bullet below shows); otherwise answer it or route it, and "
+        "never treat it as FYI.",
         "pact-orchestrator.md")
+
+
+def test_changelog_states_when_the_alert_shows_and_the_mutual_age():
+    text = _normalize((PLUGIN_ROOT.parent / "CHANGELOG.md").read_text(encoding="utf-8"))
+    for phrase in (
+            "the mutual-wait alarm shows each waiter's age and marks each teammate "
+            "that asked one",
+            "the alert shows at the team-lead's next prompt or session start "
+            "(startup, resume or compaction)"):
+        _assert_phrase(text, phrase, "CHANGELOG.md")
 
 
 def test_orchestrator_scan_surfaces_a_single_peer_wait_from_covers_since():

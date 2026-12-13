@@ -30,6 +30,7 @@ arms while reverting it to the previous behaviour killed zero of 124.
 
 from __future__ import annotations
 
+import re
 import ast
 import json
 from datetime import datetime, timedelta, timezone
@@ -429,8 +430,9 @@ class TestSinglePeerWaitReachesTheLead:
         assert "POSSIBLE MUTUAL WAIT" in out, out
         assert "PACT peer-wait alarm" not in out, out
         assert out.count("- Task #7 (alice") == 1, out
+        assert out.count("- Task #8 (bob") == 1, out
         assert "Nobody here is waiting on you" not in out, out
-        assert "- Task #7 (alice: s) — sent you a `question:`" in out, out
+        assert re.search(r"- Task #7 \(alice: s\) — idle ~\d+min — sent you a `question:`", out), out
         assert "answer it or route it" in out, out
         mutual = mw.find_mutual_waits(tasks)
         assert mw.find_stale_peer_waits(tasks, mutual=mutual) == []
@@ -451,6 +453,7 @@ class TestSinglePeerWaitReachesTheLead:
         out = fire(tasks)
         assert "POSSIBLE MUTUAL WAIT" in out and "PACT peer-wait alarm" in out, out
         assert out.count("#10 (alice") == 1 and out.count("#7 (alice") == 1, out
+        assert "#10 (alice" in out.split("PACT peer-wait alarm", 1)[1], out
         fire(tasks)
         events = [e for e in fire.journal if e.get("type") == "missed_wake"]
         assert sorted(e["task_id"] for e in events) == ["10", "7", "8"], events
@@ -489,8 +492,8 @@ class TestSinglePeerWaitReachesTheLead:
         tasks = [_peer_wait("7", "alice"),
                  _peer_wait("8", "bob", reason="awaiting_blocker_resolution")]
         out = fire(tasks)
-        assert "- Task #7 (alice: s) — sent you a `question:`" in out, out
-        assert "- Task #8 (bob: s)\n" in out, out
+        assert re.search(r"- Task #7 \(alice: s\) — idle ~\d+min — sent you a `question:`", out), out
+        assert re.search(r"- Task #8 \(bob: s\) — idle ~\d+min\n", out), out
         assert "answer it or route it" in out, out
         assert "Nobody here is waiting on you" not in out, out
         assert "The others will not resolve themselves" in out, out
@@ -623,12 +626,6 @@ class TestSinglePeerWaitAdversarial:
         pair = tasks[:2]
         single = mw.find_stale_peer_waits(tasks, mutual=pair, now=NOW)
         assert [t["owner"] for t in single] == ["carol"], single
-
-    def test_a_MUTUAL_task_is_reported_once_through_run_surface(self, fire):
-        old = timedelta(minutes=90)
-        out = fire([_peer_wait_at("7", "alice", old), _peer_wait_at("8", "bob", old)])
-        assert out.count("#7 (alice") == 1 and out.count("#8 (bob") == 1, out
-        assert "PACT peer-wait alarm" not in out, out
 
     def test_DEDUP_two_runs_one_event_and_a_new_anchor_records_a_second(self, fire):
         """The peer record is keyed on the wait's anchor: a second scan of the
@@ -784,13 +781,26 @@ class TestSinglePeerWaitAdversarial:
         assert "sent you a `question:`" in out, out
         assert "The others will not resolve themselves" not in out, out
 
+    def test_MUTUAL_lines_show_each_waiters_age_from_covers_since(self):
+        """Each mutual line shows its own age from covers_since, so a re-stamped
+        since does not reset it; a wait with no readable time shows 'stale'."""
+        asker = _peer_wait_at("7", "alice", timedelta(minutes=90))
+        asker["metadata"]["intentional_wait"]["since"] = NOW.isoformat()
+        other = _peer_wait_at("8", "bob", timedelta(minutes=120))
+        other["metadata"]["intentional_wait"]["reason"] = "awaiting_blocker_resolution"
+        broken = _peer_wait_at("9", "carol", timedelta(0), since="not-a-time")
+        out = mw.build_mutual_surface([asker, other, broken], now=NOW)
+        assert "- Task #7 (alice: s) — idle ~90min — sent you a `question:`" in out, out
+        assert "- Task #8 (bob: s) — idle ~120min\n" in out, out
+        assert "- Task #9 (carol: s) — idle stale" in out, out
+
     def test_a_MIXED_mutual_set_keeps_the_OTHERS_sentence(self, fire):
         old = timedelta(minutes=90)
         other = _peer_wait_at("8", "bob", old)
         other["metadata"]["intentional_wait"]["reason"] = "awaiting_blocker_resolution"
         out = fire([_peer_wait_at("7", "alice", old), other])
-        assert "- Task #7 (alice: s) — sent you a `question:`" in out, out
-        assert "- Task #8 (bob: s)\n" in out, out
+        assert re.search(r"- Task #7 \(alice: s\) — idle ~\d+min — sent you a `question:`", out), out
+        assert re.search(r"- Task #8 \(bob: s\) — idle ~\d+min\n", out), out
         assert "The others will not resolve themselves" in out, out
 
 
@@ -919,17 +929,6 @@ class TestSinglePeerWaitAdversarial:
         second = _peer_wait_at("10", "alice", old)
         second["metadata"]["intentional_wait"]["expected_resolver"] = "lead"
         return [_peer_wait_at("7", "alice", old), _peer_wait_at("8", "bob", old), second]
-
-    def test_a_SECOND_wait_of_a_mutual_owner_is_surfaced_and_recorded_ONCE(self, fire):
-        tasks = self._second_wait_world()
-        out = fire(tasks)
-        fire(tasks)
-        alarm = out.split("PACT peer-wait alarm", 1)
-        assert len(alarm) == 2, out
-        assert alarm[1].count("Task #10 (alice") == 1, out
-        assert out.count("Task #10 (alice") == 1, out
-        ids = sorted(e.get("task_id") for e in self._records(fire.journal))
-        assert ids == ["10", "7", "8"], fire.journal
 
     def test_a_MUTUAL_task_stays_out_of_the_single_alarm_beside_a_second_wait(self, fire):
         out = fire(self._second_wait_world())

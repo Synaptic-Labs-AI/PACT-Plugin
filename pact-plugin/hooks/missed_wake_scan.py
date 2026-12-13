@@ -149,8 +149,9 @@ def find_stale_missed_wakes(tasks: list, now: "datetime | None" = None) -> list:
 
 
 def _wait_fields(task: dict) -> "tuple[str, str, str, str]":
-    """Extract (task_id, owner, since, subject) for a stale task. Strings only;
-    empty where absent. Pure."""
+    """Extract (task_id, owner, since, subject) for a stale task. task_id is a
+    string; owner, since and subject are returned as stored, empty where
+    absent. Pure."""
     task_id = str(task.get("id") or "")
     owner = task.get("owner") or ""
     subject = task.get("subject") or ""
@@ -191,7 +192,7 @@ def _emitted_keys() -> set:
 def emit_forensic(
     stale: list, now: "datetime | None" = None, reason: str = _MISSED_WAKE_REASON
 ) -> None:
-    """Write a once-per-(task, since, reason) forensic `missed_wake` journal event
+    """Write a once-per-(task_id, since, reason) forensic `missed_wake` journal event
     for each stale wait NOT already recorded (JOURNAL-READ dedup — no marker).
     For a peer wait, `since` is its `covers_since` anchor (see _anchor_keyed).
 
@@ -523,10 +524,29 @@ def _asked_the_lead(task: dict) -> bool:
     return isinstance(wait, dict) and wait.get("reason") == _PEER_WAIT_REASON
 
 
-def build_mutual_surface(mutual: list) -> "str | None":
-    """Lead-facing text for a candidate mutual wait. Names it as a candidate."""
+def _anchored_age(task: dict, now: datetime) -> str:
+    """`~Nmin` idle since the wait's scope anchor (`covers_since`, else
+    `since`), or `stale` when no age can be read. A re-stamped `since` never
+    resets it while `covers_since` is valid."""
+    try:
+        from shared.background_work import wait_scope_anchor
+    except Exception:
+        wait_scope_anchor = None
+    metadata = task.get("metadata")
+    wait = metadata.get("intentional_wait") if isinstance(metadata, dict) else None
+    if not isinstance(wait, dict):
+        return "stale"
+    anchor = wait_scope_anchor(wait)[0] if wait_scope_anchor else None
+    age = _age_minutes(anchor.isoformat() if anchor else (wait.get("since") or ""), now)
+    return f"~{age}min" if age is not None else "stale"
+
+
+def build_mutual_surface(mutual: list, now: "datetime | None" = None) -> "str | None":
+    """Lead-facing text for a candidate mutual wait. Names it as a candidate,
+    with each waiter's age from the same anchor the finder gates on."""
     if not mutual:
         return None
+    now = now or datetime.now(timezone.utc)
     lines = []
     asked = False
     unasked = False
@@ -536,14 +556,14 @@ def build_mutual_surface(mutual: list) -> "str | None":
         subject = _sanitize_member_name(task.get("subject") or "")
         label = f"#{task_id} ({owner}"
         label += f": {subject}" if subject else ""
+        label += f") — idle {_anchored_age(task, now)}"
         # A teammate on awaiting_peer_response has sent the lead its question,
         # so for it the lead IS the resolver: mark it, never say nobody waits.
         if _asked_the_lead(task):
             asked = True
-            label += ") — sent you a `question:`"
+            label += " — sent you a `question:`"
         else:
             unasked = True
-            label += ")"
         lines.append(f"- Task {label}")
     if not lines:
         return None
@@ -664,10 +684,6 @@ def build_peer_wait_surface(stale: list, now: "datetime | None" = None) -> "str 
     `since`."""
     if not stale:
         return None
-    try:
-        from shared.background_work import wait_scope_anchor
-    except Exception:
-        wait_scope_anchor = None
     now = now or datetime.now(timezone.utc)
     lines = []
     for task in stale:
@@ -675,14 +691,7 @@ def build_peer_wait_surface(stale: list, now: "datetime | None" = None) -> "str 
         task_id = _sanitize_member_name(task_id)
         owner = _sanitize_member_name(owner)
         subject = _sanitize_member_name(subject)
-        metadata = task.get("metadata")
-        wait = metadata.get("intentional_wait") if isinstance(metadata, dict) else None
-        anchor = (
-            wait_scope_anchor(wait)[0]
-            if wait_scope_anchor and isinstance(wait, dict) else None
-        )
-        age = _age_minutes(anchor.isoformat() if anchor else since, now)
-        age_str = f"~{age}min" if age is not None else "stale"
+        age_str = _anchored_age(task, now)
         label = f"#{task_id or '?'} ({owner or 'unknown'}"
         label += f": {subject}" if subject else ""
         label += ")"
@@ -839,7 +848,7 @@ def run_surface(input_data: dict, now: "datetime | None" = None) -> "str | None"
                 parts.append(surface)
         mutual = find_mutual_waits(tasks, now=now)
         if mutual:
-            surface = build_mutual_surface(mutual)
+            surface = build_mutual_surface(mutual, now=now)
             if surface:
                 parts.append(surface)
         peer_waits = find_stale_peer_waits(tasks, mutual=mutual, now=now)

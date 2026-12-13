@@ -736,15 +736,15 @@ class TestForensicJournalSanitizationGuard:
         stale = [_task(task_id="42", owner="o\x07wn", subject="s\x00ub", wait=_wait(since=since))]
         mw.emit_forensic(stale)
         assert len(journal["emitted"]) == 1
-        # the journal now carries this (task_id, since) for the next read
+        # the journal now carries this (task_id, since, reason) for the next read
         journal["seed"] = [{"task_id": "42", "since": since, "type": "missed_wake"}]
         mw.emit_forensic(stale)
-        assert len(journal["emitted"]) == 1, "re-fire with same (task_id, since) converges — no double-emit"
+        assert len(journal["emitted"]) == 1, "re-fire with same (task_id, since, reason) converges — no double-emit"
         # fresh since -> re-arm
         journal["seed"] = [{"task_id": "42", "since": since, "type": "missed_wake"}]
         mw.emit_forensic([_task(task_id="42", owner="o\x07wn", subject="s\x00ub",
                                 wait=_wait(since="2026-06-07T11:40:00+00:00"))])
-        assert len(journal["emitted"]) == 2, "a fresh since re-arms (dedup key is raw (task_id, since))"
+        assert len(journal["emitted"]) == 2, "a fresh since re-arms (dedup key is raw (task_id, since, reason))"
 
     def test_empty_sanitized_owner_records_unknown_and_surface_still_alerts(self, journal):
         """An all-control-char OWNER sanitizes to '' and is recorded as 'unknown',
