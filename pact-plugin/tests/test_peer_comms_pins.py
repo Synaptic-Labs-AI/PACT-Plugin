@@ -268,7 +268,7 @@ def test_a_dispatch_consult_limit_overrides_the_roster():
     _assert_phrase(
         _peer_section(),
         "If your dispatch limits whom you may consult, that limit overrides "
-        "the roster and the table below.",
+        "the roster and the table below; it does not change your inbox drain.",
         "Peer Communication")
 
 
@@ -376,7 +376,7 @@ def test_staleness_safeguard_lists_the_single_peer_wait_surface():
         _section(SKILL_PATH, "### Staleness safeguard"),
         "a single wait on awaiting_peer_response past 30 minutes from "
         "covers_since (or from since when covers_since is absent or invalid) "
-        "whose owner is not already in such a pair, and a wait with no valid "
+        "that is not already in such a pair, and a wait with no valid "
         "covers_since that covers a background launch. No hook surfaces any "
         "other stale wait",
         "Staleness safeguard")
@@ -388,27 +388,28 @@ def test_warm_reviewer_dispatch_is_excepted_from_the_lead_defect():
         "is a lead defect: the teammate cannot reach a peer except through "
         "you. A dispatch made when no other teammate exists, such as the "
         "secretary spawn at session start, names none. The warm-reviewer "
-        "dispatch in /PACT:peer-review is excepted: it names only the round's "
-        "other warm reviewers and gives no roster path.",
+        "dispatch in /PACT:peer-review is excepted from naming every teammate "
+        "it may reach: its peers line names only the round's other warm "
+        "reviewers, or none, and it still carries the roster path.",
         "pact-orchestrator.md §13")
 
 
-def test_warm_reviewer_round_withholds_team_config_and_names_no_peers():
+def test_warm_reviewer_round_gets_team_config_and_may_name_no_peers():
     _assert_phrase(
         _normalize((PLUGIN_ROOT / "commands" / REVIEW_COMMAND).read_text(
             encoding="utf-8")),
         "When no other warm reviewer is in the round, write \"Your peers: "
-        "none — consult only the team-lead.\" Withhold the \"Team config: "
-        "{path}\" line: the roster names the work's author.",
+        "none — consult only the team-lead.\" Add the \"Team config: {path}\" "
+        "line when §13 calls for it: the consult limit, not a withheld path, "
+        "keeps the work's author out of reach.",
         REVIEW_COMMAND)
 
 
-def test_dispatch_peer_names_without_a_config_path_are_the_roster():
-    _assert_phrase(
-        _normalize(SKILL_PATH.read_text(encoding="utf-8")),
-        "If your dispatch names your peers and gives no Team config: path, "
-        "those names are your roster; do not ask for the path.",
-        "pact-agent-teams SKILL.md")
+def test_a_withheld_roster_path_rule_is_gone():
+    # Warm reviewers get the Team config line again, so no instruction may
+    # still tell a teammate that dispatch peer names replace the path.
+    text = _normalize(SKILL_PATH.read_text(encoding="utf-8"))
+    assert "those names are your roster; do not ask for the path" not in text
 
 
 def test_routing_exemptions_are_shipped_roles():
@@ -511,8 +512,8 @@ def test_orchestrator_scan_surfaces_a_single_peer_wait_from_covers_since():
     _assert_phrase(
         _normalize(ORCHESTRATOR_PATH.read_text(encoding="utf-8")),
         "a single wait on awaiting_peer_response past 30 min from covers_since "
-        "(or from since when covers_since is absent or invalid) whose owner is "
-        "not already in such a pair",
+        "(or from since when covers_since is absent or invalid) that is not "
+        "already in such a pair",
         "pact-orchestrator.md")
 
 

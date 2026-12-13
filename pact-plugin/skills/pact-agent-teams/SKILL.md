@@ -322,7 +322,7 @@ Items 1-2 and 4-6 are required. Item 3 (reasoning chain) is recommended — incl
 
 Use `SendMessage(to="teammate-name")` for direct coordination. Peer messaging starts with discovery: you need the team roster.
 
-**Find the roster.** The platform must make the roster reachable from your context, through any of: a `Team config:` path, a roster tool, or a teammate list injected at spawn. The peer names in your dispatch are a fourth source. When the platform names no roster, the team-lead puts the team-config path in every spawn prompt or task description; when no team config exists, the peer names in your dispatch are your roster. If your dispatch names your peers and gives no `Team config:` path, those names are your roster; do not ask for the path. If you have none of these, ask the team-lead for the path before you treat the team-lead as your only route to a peer.
+**Find the roster.** The platform must make the roster reachable from your context, through any of: a `Team config:` path, a roster tool, or a teammate list injected at spawn. The peer names in your dispatch are a fourth source. When the platform names no roster, the team-lead puts the team-config path in every spawn prompt or task description; when no team config exists, the peer names in your dispatch are your roster. If you have none of these, ask the team-lead for the path before you treat the team-lead as your only route to a peer.
 
 **Read it by name.** From the team config file, resolve names from its `members[]`; from a roster tool or an injected list, take the names from its own output. Assume no fixed shape, count, or size: the roster changes as teammates start and stop, and a list injected at spawn is a snapshot. A name can outlive its agent, so a listed member is not proof of a live process.
 
@@ -339,7 +339,7 @@ Use `SendMessage(to="teammate-name")` for direct coordination. Peer messaging st
 Keep messages actionable — state what you did/found, what they need to know, and
 any action needed from them.
 
-**Who to ask.** Send to the roster name of the teammate holding the role; if no teammate holds it, ask the team-lead. If your dispatch limits whom you may consult, that limit overrides the roster and the table below.
+**Who to ask.** Send to the roster name of the teammate holding the role; if no teammate holds it, ask the team-lead. If your dispatch limits whom you may consult, that limit overrides the roster and the table below; it does not change your inbox drain.
 
 | Question is about | Ask |
 |---|---|
@@ -592,7 +592,7 @@ Unknown keys are preserved (forward-compat).
 The `wait_stale` primitive in `shared.intentional_wait` considers the flag stale after 30
 minutes from `since`. The `missed_wake_scan` hook surfaces `awaiting_lead_completion` waits stale past
 this threshold to the team-lead. It also surfaces a wait with `expected_resolver` `peer` once two or
-more owners are each past 30 minutes from `covers_since` (or from `since` when `covers_since` is absent or invalid), a single wait on `awaiting_peer_response` past 30 minutes from `covers_since` (or from `since` when `covers_since` is absent or invalid) whose owner is not already in such a pair, and a wait with no valid `covers_since` that
+more owners are each past 30 minutes from `covers_since` (or from `since` when `covers_since` is absent or invalid), a single wait on `awaiting_peer_response` past 30 minutes from `covers_since` (or from `since` when `covers_since` is absent or invalid) that is not already in such a pair, and a wait with no valid `covers_since` that
 covers a background launch. No hook surfaces any other stale wait; the team-lead may inspect it by
 reading the task file. If your wait genuinely takes longer, re-SET with a fresh `since` so
 later inspection reflects the real duration.

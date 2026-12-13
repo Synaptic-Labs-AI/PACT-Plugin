@@ -435,6 +435,23 @@ class TestSinglePeerWaitReachesTheLead:
         mutual = mw.find_mutual_waits(tasks)
         assert mw.find_stale_peer_waits(tasks, mutual=mutual) == []
 
+    def test_a_SECOND_wait_of_a_mutual_owner_surfaces_once(self, fire):
+        """Exclusion is by task, not owner: alice's paired wait stays with the
+        mutual surface, and her other stale peer wait, which the pair does not
+        list, is surfaced once and recorded once."""
+        other = _peer_wait("10", "alice")
+        other["metadata"]["intentional_wait"]["expected_resolver"] = "lead"
+        tasks = [_peer_wait("7", "alice"), _peer_wait("8", "bob"), other]
+        mutual = mw.find_mutual_waits(tasks)
+        assert other not in mutual, mutual
+        assert mw.find_stale_peer_waits(tasks, mutual=mutual) == [other]
+        out = fire(tasks)
+        assert "POSSIBLE MUTUAL WAIT" in out and "PACT peer-wait alarm" in out, out
+        assert out.count("#10 (alice") == 1 and out.count("#7 (alice") == 1, out
+        fire(tasks)
+        events = [e for e in fire.journal if e.get("type") == "missed_wake"]
+        assert sorted(e["task_id"] for e in events) == ["10", "7", "8"], events
+
     def test_mutual_askers_write_one_record_each_and_none_on_a_rerun(self, fire):
         """Every stale peer wait writes one record, including teammates the
         mutual surface names rather than the single peer-wait surface."""
@@ -616,7 +633,7 @@ class TestSinglePeerWaitAdversarial:
         assert "- Task #9 (dave" in out, out
         assert "#7 (alice" not in out, out
 
-    def test_exclusion_is_PER_OWNER_not_all_or_nothing(self):
+    def test_exclusion_is_PER_TASK_not_all_or_nothing(self):
         """Only owners the mutual list names are excluded: with alice and bob
         named, carol's aged peer wait still comes back."""
         old = timedelta(minutes=90)
@@ -859,3 +876,77 @@ class TestSinglePeerWaitAdversarial:
         fire(tasks)
         records = self._records(fire.journal)
         assert sorted(e.get("task_id") for e in records) == ["4", "5"], records
+
+
+    def test_REAL_JOURNAL_three_rescans_write_one_peer_record(self, monkeypatch, tmp_path):
+        """No journal fake: the session dir comes from a real context file, so
+        the record is written to and read back from the journal on disk. Three
+        scans of one wait re-stamped each time leave one record keyed on its
+        covers_since."""
+        import json
+        from shared import pact_context
+        from shared.pact_context import project_slug
+
+        sid, project = "rj-sid", "/real/journal/project"
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setenv("CLAUDE_PROJECT_DIR", project)
+        session_dir = tmp_path / "pact-sessions" / project_slug(project) / sid
+        session_dir.mkdir(parents=True)
+        (session_dir / "pact-session-context.json").write_text(
+            json.dumps({"session_id": sid, "project_dir": project}))
+        pact_context.reset_for_tests()
+        pact_context.init({"session_id": sid})
+        assert mw.get_journal_path().startswith(str(session_dir)), mw.get_journal_path()
+
+        anchor = (NOW - timedelta(minutes=90)).isoformat()
+        for minutes in (40, 20, 5):
+            task = _peer_wait_at("7", "alice", timedelta(minutes=90))
+            wait = task["metadata"]["intentional_wait"]
+            wait["since"] = (NOW - timedelta(minutes=minutes)).isoformat()
+            wait["covers_since"] = anchor
+            monkeypatch.setattr(mw, "get_task_list", lambda t=task: [t])
+            out = mw.run_surface(captured_lead_userpromptsubmit_qualified(), now=NOW) or ""
+            assert "PACT peer-wait alarm" in out, out
+
+        lines = Path(mw.get_journal_path()).read_text(encoding="utf-8").splitlines()
+        records = [e for e in map(json.loads, lines) if e.get("type") == "missed_wake"]
+        assert len(records) == 1, records
+        assert records[0].get("since") == anchor, records
+        assert records[0].get("reason") == "awaiting_peer_response", records
+        assert records[0].get("task_id") == "7", records
+
+
+    @pytest.mark.parametrize("relative", [
+        "hooks/missed_wake_scan.py", "hooks/shared/session_journal.py"])
+    def test_no_line_in_the_hook_EXCEEDS_100_characters(self, relative):
+        """Every line, comments and docstrings included, with no allowlist."""
+        path = Path(__file__).resolve().parents[1] / relative
+        long = [(n, len(line)) for n, line in enumerate(
+            path.read_text(encoding="utf-8").splitlines(), 1) if len(line) > 100]
+        assert long == [], f"{relative}: (line, width) over 100: {long}"
+
+
+    def _second_wait_world(self):
+        """alice (#7) and bob (#8) wait on each other; alice's second wait (#10)
+        asked the lead directly, so it is not in the mutual set."""
+        old = timedelta(minutes=90)
+        second = _peer_wait_at("10", "alice", old)
+        second["metadata"]["intentional_wait"]["expected_resolver"] = "lead"
+        return [_peer_wait_at("7", "alice", old), _peer_wait_at("8", "bob", old), second]
+
+    def test_a_SECOND_wait_of_a_mutual_owner_is_surfaced_and_recorded_ONCE(self, fire):
+        tasks = self._second_wait_world()
+        out = fire(tasks)
+        fire(tasks)
+        alarm = out.split("PACT peer-wait alarm", 1)
+        assert len(alarm) == 2, out
+        assert alarm[1].count("Task #10 (alice") == 1, out
+        assert out.count("Task #10 (alice") == 1, out
+        ids = sorted(e.get("task_id") for e in self._records(fire.journal))
+        assert ids == ["10", "7", "8"], fire.journal
+
+    def test_a_MUTUAL_task_stays_out_of_the_single_alarm_beside_a_second_wait(self, fire):
+        out = fire(self._second_wait_world())
+        alarm = out.split("PACT peer-wait alarm", 1)[1]
+        assert "Task #7 (alice" not in alarm and "Task #8 (bob" not in alarm, out
+        assert out.count("Task #7 (alice") == 1, out

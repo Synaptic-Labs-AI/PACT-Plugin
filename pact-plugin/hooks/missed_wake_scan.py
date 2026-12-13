@@ -168,7 +168,8 @@ def _emitted_keys() -> set:
 
     read_events never raises (returns [] on any error / missing journal), so the
     worst case is an empty set → at most one duplicate forensic emit, never a
-    crash. An event whose task_id, since or reason is unhashable is skipped. Single-writer (lead-process) makes this read-then-emit race-free.
+    crash. An event whose task_id, since or reason is unhashable is skipped.
+    Single-writer (lead-process) makes this read-then-emit race-free.
     """
     keys = set()
     for ev in read_events("missed_wake"):
@@ -218,14 +219,13 @@ def emit_forensic(
                     continue
                 if reason == _MISSED_WAKE_REASON and (task_id, since, None) in emitted:
                     continue
-                # R2-F1 (defense-in-depth): owner/subject sanitized at WRITE for
-                # safe-by-construction symmetry with build_surface (closes the
-                # asymmetric-defense pattern the F31 lesson warns against) — no current
-                # consumer renders missed_wake, but this avoids relying on that.
-                # task_id + since are kept RAW as the dedup key — they are matched
-                # against the raw (task_id, since, reason) that _emitted_keys() reads back;
-                # sanitizing them would entangle dedup with the sanitizer and break
-                # convergence (security #64).
+                # Defense in depth: owner/subject are sanitized at WRITE, as
+                # build_surface sanitizes them at render, so no defense depends on
+                # the consumer. No current consumer renders missed_wake.
+                # task_id + since are kept RAW as the dedup key: they are matched
+                # against the raw (task_id, since, reason) that _emitted_keys()
+                # reads back, and sanitizing them would entangle dedup with the
+                # sanitizer and break convergence.
                 safe_owner = _sanitize_member_name(owner)
                 if not safe_owner:
                     # Pathological all-control-char owner sanitizes to empty, which the
@@ -579,24 +579,25 @@ def find_stale_peer_waits(
     tasks: list, mutual: "list | None" = None, now: "datetime | None" = None
 ) -> list:
     """Tasks idling on awaiting_peer_response past the staleness threshold,
-    excluding any owner already in a find_mutual_waits result.
+    excluding any task already in a find_mutual_waits result.
 
     Gate: in_progress, a well-formed wait (validate_wait), the exact reason,
     and wait_stale (the existing 30-minute threshold) measured from
     wait_scope_anchor, as find_mutual_waits does: `covers_since`, falling back
     to `since` when it is absent or invalid. A blocked teammate re-SETs
     `since` each time it wakes without the answer, so a `since` clock would
-    never age into this alarm. An owner the mutual surface already names is
-    left to that surface, so one teammate is never reported twice. Never
-    raises on a malformed task: a raise here drops every lead surface.
+    never age into this alarm. A task the mutual surface already names is
+    left to that surface, so one wait is never reported twice; another stale
+    peer wait of the same owner is still reported here. Never raises on a
+    malformed task: a raise here drops every lead surface.
     """
     try:
         from shared.background_work import wait_scope_anchor
     except Exception:
         return []
-    mutual_owners = {
-        t["owner"] for t in mutual or []
-        if isinstance(t, dict) and isinstance(t.get("owner"), str)
+    mutual_ids = {
+        t["id"] for t in mutual or []
+        if isinstance(t, dict) and isinstance(t.get("id"), str)
     }
     stale = []
     for task in tasks or []:
@@ -617,8 +618,8 @@ def find_stale_peer_waits(
             continue
         if not wait_stale({**wait, "since": anchor.isoformat()}, _now=now):
             continue
-        owner = task.get("owner")
-        if isinstance(owner, str) and owner in mutual_owners:
+        task_id = task.get("id")
+        if isinstance(task_id, str) and task_id in mutual_ids:
             continue
         stale.append(task)
     return stale
@@ -628,12 +629,12 @@ def _anchor_keyed(task: dict) -> dict:
     """A copy of a peer-wait task whose wait `since` is replaced by its anchor:
     the raw `covers_since` when wait_scope_anchor accepts it, else `since`.
 
-    emit_forensic dedups on (task_id, since, reason). A blocked teammate re-SETs `since`
-    on every wake, so keying on it would write one record per re-SET; keying on
-    a valid `covers_since` writes one record per wait. Without one the key falls
-    back to `since`, so each re-SET is a new wait and a new record. The raw
-    string is kept, not a
-    reformatted datetime, so the key read back from the journal matches.
+    emit_forensic dedups on (task_id, since, reason). A blocked teammate
+    re-SETs `since` on every wake, so keying on it would write one record per
+    re-SET; keying on a valid `covers_since` writes one record per wait.
+    Without one the key falls back to `since`, so each re-SET is a new wait
+    and a new record. The raw string is kept, not a reformatted datetime, so
+    the key read back from the journal matches.
     Never raises; returns the task unchanged when the anchor cannot be read.
     """
     try:
@@ -670,7 +671,10 @@ def build_peer_wait_surface(stale: list, now: "datetime | None" = None) -> "str 
         subject = _sanitize_member_name(subject)
         metadata = task.get("metadata")
         wait = metadata.get("intentional_wait") if isinstance(metadata, dict) else None
-        anchor = wait_scope_anchor(wait)[0] if wait_scope_anchor and isinstance(wait, dict) else None
+        anchor = (
+            wait_scope_anchor(wait)[0]
+            if wait_scope_anchor and isinstance(wait, dict) else None
+        )
         age = _age_minutes(anchor.isoformat() if anchor else since, now)
         age_str = f"~{age}min" if age is not None else "stale"
         label = f"#{task_id or '?'} ({owner or 'unknown'}"
@@ -871,7 +875,8 @@ def run_surface(input_data: dict, now: "datetime | None" = None) -> "str | None"
     # An in-process teammate's compaction arrives lead-shaped, and nothing at
     # this point can tell it from the lead's, so the scan runs for both. The
     # clause lets a teammate that receives this surface set it aside.
-    if input_data.get("hook_event_name") == "SessionStart" and input_data.get("source") == "compact":
+    if (input_data.get("hook_event_name") == "SessionStart"
+            and input_data.get("source") == "compact"):
         surface = f"{COMPACTION_TEAMMATE_CLAUSE}\n\n{surface}"
     return surface
 

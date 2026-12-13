@@ -619,8 +619,9 @@ _OPTIONAL_FIELDS_BY_TYPE: dict[str, dict[str, type]] = {
     # (human-readable task label) and reason (the intentional_wait reason —
     # "awaiting_lead_completion" for the missed-wake alarm, or
     # "awaiting_peer_response" for every stale peer wait that asked the lead,
-    # single or in a mutual set; recorded for journal readers). For the peer-wait alarm, `since` holds the wait's
-    # anchor (covers_since, else since), not the re-stampable clock. The
+    # single or in a mutual set; recorded for journal readers). For the
+    # peer-wait alarm, `since` holds the wait's anchor (covers_since, else
+    # since), not the re-stampable clock. The
     # required-fields registration above ("missed_wake": {...})
     # is what ACTIVATES this optional check — _validate_event_schema
     # short-circuits on unknown types and would otherwise skip the optional loop.
@@ -1348,8 +1349,10 @@ def _ts_supersedes(candidate_ts: Any, incumbent_ts: Any) -> bool:
     # by instant rather than raising TypeError (which the outer guard would turn
     # into a fail-open keep-stale). Assuming UTC is the safe interpretation; a
     # naive ts only arises from a corrupted journal (make_event always stamps Z).
-    candidate = candidate if candidate.tzinfo is not None else candidate.replace(tzinfo=timezone.utc)
-    incumbent = incumbent if incumbent.tzinfo is not None else incumbent.replace(tzinfo=timezone.utc)
+    if candidate.tzinfo is None:
+        candidate = candidate.replace(tzinfo=timezone.utc)
+    if incumbent.tzinfo is None:
+        incumbent = incumbent.replace(tzinfo=timezone.utc)
     try:
         return candidate >= incumbent
     except TypeError:
