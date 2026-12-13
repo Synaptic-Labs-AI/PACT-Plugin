@@ -376,7 +376,8 @@ def test_incidental_ask_words_are_not_roles():
 def test_staleness_safeguard_lists_the_single_peer_wait_surface():
     _assert_phrase(
         _section(SKILL_PATH, "### Staleness safeguard"),
-        "a single wait on awaiting_peer_response past 30 minutes from "
+        "a single wait on awaiting_peer_response with expected_resolver peer or "
+        "lead past 30 minutes from "
         "covers_since (or from since when covers_since is absent or invalid) "
         "that is not already in such a pair, and a wait with no valid "
         "covers_since that covers a background launch. No hook surfaces any "
@@ -481,10 +482,8 @@ def test_peer_wait_keeps_peer_resolver_not_deliverable_exception():
 def test_team_lead_answers_or_routes_the_question():
     _assert_phrase(
         _peer_section(),
-        "On its next turn the team-lead answers you if it holds the answer; "
-        "otherwise it sends the peer one nudge that you are blocked, or, if that "
-        "peer is not on the roster, routes your question to another owner of its "
-        "topic.",
+        "On its next turn the team-lead answers it or routes it to a teammate "
+        "who can answer.",
         "Peer Communication")
 
 
@@ -516,40 +515,31 @@ def test_orchestrator_treats_peer_question_as_blocked_teammate():
         "**A teammate's question: means a blocked teammate.** It names the peer "
         "it asked, or says the question is for you. The teammate SETs "
         "intentional_wait on awaiting_peer_response before it sends the question "
-        "and will not re-send. Act on it on your next turn. If you hold the "
-        "answer, answer the teammate. If the question is for you, answer it or "
-        "route it to a teammate who can.",
+        "and will not re-send. On your next turn, answer it or route it to a "
+        "teammate who can answer.",
         "pact-orchestrator.md")
 
-
-def test_lead_never_resends_a_question_to_a_live_peer():
-    _assert_phrase(
-        _normalize(ORCHESTRATOR_PATH.read_text(encoding="utf-8")),
-        "Otherwise send the named peer one short nudge that teammate <name> is "
-        "blocked on its question:; never send the question again. If that peer "
-        "is not on the roster, route the question to another owner of its topic "
-        "or answer it.",
-        "pact-orchestrator.md")
-
-
-RETIRED_STALE_ROUTING = (
+RETIRED_QUESTION_CONDITIONS = (
     "only once the wait is stale",
     "routes it only if your wait goes stale",
+    "one short nudge",
+    "sends the peer one nudge",
 )
 
 
 @pytest.mark.parametrize("surface", ["orchestrator", "skill-section"])
-def test_routing_a_question_waits_for_no_staleness(surface):
-    """Routing a question: never waits for the wait to go stale: a stopped
-    peer with nothing waking the lead would leave the teammate blocked."""
+def test_lead_answers_or_routes_with_no_staleness_or_nudge(surface):
+    """The lead answers or routes a question: on its next turn, never after the
+    wait goes stale or after a nudge: a stopped peer with nothing waking the
+    lead would leave the teammate blocked."""
     if surface == "orchestrator":
         text = _normalize(ORCHESTRATOR_PATH.read_text(encoding="utf-8"))
         assert "means a blocked teammate" in text, "control phrase not found"
     else:
         text = _peer_section()
         assert "Waiting on an answer." in text, "control phrase not found"
-    back = [p for p in RETIRED_STALE_ROUTING if p in text]
-    assert not back, f"{surface}: retired staleness condition {back}"
+    back = [p for p in RETIRED_QUESTION_CONDITIONS if p in text]
+    assert not back, f"{surface}: retired question condition {back}"
 
 
 def test_orchestrator_checks_wait_before_answering():
@@ -564,7 +554,8 @@ def test_orchestrator_checks_wait_before_answering():
 def test_orchestrator_scan_surfaces_a_single_peer_wait_from_covers_since():
     _assert_phrase(
         _normalize(ORCHESTRATOR_PATH.read_text(encoding="utf-8")),
-        "a single wait on awaiting_peer_response past 30 min from covers_since "
+        "a single wait on awaiting_peer_response with expected_resolver peer or "
+        "lead past 30 min from covers_since "
         "(or from since when covers_since is absent or invalid) that is not "
         "already in such a pair",
         "pact-orchestrator.md")
@@ -896,9 +887,11 @@ def test_no_adapter_roster_path_in_skill_or_charter(surface):
 # Two limits of a sentence-level scan: two sentences merged into one let a
 # condition in one cover the other, and a condition in another clause of the
 # same sentence counts for the whole sentence. The phrase pins above bind the
-# exact clauses at the sites that exist.
+# exact clauses at the sites that exist. The token also skips wordings no
+# shipped site uses, such as "path to the team config" and "team config file".
 ROSTER_PATH_TOKEN = re.compile(
-    r"Team config|roster path|\{team_config_path\}|(?i:team[- ]config path)")
+    r"Team config|(?i:team config:)|roster path|\{team_config_path\}"
+    r"|(?i:team[- ]config path)")
 TEAM_CONFIG_CONDITION = re.compile(
     r"\b(?:when|whenever|while|if|where) a team config exists\b", re.IGNORECASE)
 SECTION_13_DEFERRAL = "when §13 calls for it"

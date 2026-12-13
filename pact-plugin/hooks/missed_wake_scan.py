@@ -57,8 +57,9 @@ DEDUP — NO MARKER (current-stale-state IS the dedup):
   reminder, not a #897-class cry-wolf.
 - FORENSIC EMIT: the `missed_wake` journal event is KEPT (GC-proof recovery
   record) but deduped via a JOURNAL READ — read this session's existing
-  missed_wake events and emit only for (task_id, since, reason) not already recorded
-  (once-per-(task,since); re-arms on a fresh `since`). The kept journal record IS
+  missed_wake events and emit only for (task_id, since, reason) not already
+  recorded (once per key; re-arms on a fresh `since`; for a peer wait, `since`
+  is its `covers_since` anchor). The kept journal record IS
   the dedup state; single-writer (lead-process) makes read-then-emit race-free.
   No filesystem marker exists anywhere in this hook.
 
@@ -190,8 +191,9 @@ def _emitted_keys() -> set:
 def emit_forensic(
     stale: list, now: "datetime | None" = None, reason: str = _MISSED_WAKE_REASON
 ) -> None:
-    """Write a once-per-(task,since) forensic `missed_wake` journal event for each
-    stale wait NOT already recorded (JOURNAL-READ dedup — no marker).
+    """Write a once-per-(task, since, reason) forensic `missed_wake` journal event
+    for each stale wait NOT already recorded (JOURNAL-READ dedup — no marker).
+    For a peer wait, `since` is its `covers_since` anchor (see _anchor_keyed).
 
     Called only when `stale` is non-empty (journal read/write happens ONLY when a
     stale wait exists, per the livelock contract). Best-effort: a writability
