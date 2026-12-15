@@ -751,6 +751,8 @@ _ALLOWED_DYNAMIC_IMPORT_LINES = frozenset({
      'spec = importlib.util.spec_from_file_location("_pact_state_file", path)'),
     ("wait_filler_gate.py",
      'spec = importlib.util.spec_from_file_location("_pact_turn_scope", path)'),
+    ("wait_filler_gate.py",
+     'spec = importlib.util.spec_from_file_location("_pact_paths", path)'),
     ("wait_filler_gate.py", "module = importlib.util.module_from_spec(spec)"),
     ("stop_background_gate.py", "import importlib.util"),
     ("stop_background_gate.py",
@@ -795,10 +797,10 @@ class TestOracleStaticImportBoundBackstop:
 
     @pytest.mark.parametrize(
         "helper",
-        ["background_launch.py", "state_file.py", "turn_end_jobs.py", "turn_scope.py"],
+        ["background_launch.py", "paths.py", "state_file.py", "turn_end_jobs.py", "turn_scope.py"],
     )
     def test_the_by_path_loaded_helper_imports_only_the_stdlib(self, helper):
-        """A helper loaded by file path (background_launch.py,
+        """A helper loaded by file path (background_launch.py, paths.py,
         state_file.py and turn_scope.py by wait_filler_gate, turn_end_jobs.py by
         stop_background_gate) is an edge
         the oracle cannot see. The edge hides nothing only while the file imports nothing

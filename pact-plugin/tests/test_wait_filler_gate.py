@@ -62,7 +62,7 @@ state, session isolation, normalization-coupled counting (one content
 address across decorated spellings), uniform tier-3 outlet verdict
 across duration spellings and decorated forms, saturation boundary
 armed both sides (totals 6/7, re-fire shape), stale-budget field
-ignored not degrading, growth caps, unset-env degrade (O4), allow
+ignored not degrading, growth caps, unset-env home root (O4), allow
 fast-path emitted-byte identity (O2), docstring no-raw-tabs (O1),
 CROSS-PROCESS subprocess probes (gradient, tier-3 outlet), concurrency
 no-lost-update, and a writer->reaper integration close-out. The two
@@ -1601,8 +1601,9 @@ def test_state_raise_degrades_tier1_with_stderr_note(
 
 def test_growth_caps_degrade_without_persisting(tmp_path, monkeypatch, capsys):
     """Unbounded-growth guards: a section at the 64-pair cap (fresh key)
-    and a file at the 32-section cap (fresh agent) degrade to the
-    stateless tier-1 deny and leave the file byte-untouched."""
+    gets the tier-1 text and keeps its pairs, while its total still counts;
+    a file at the 32-section cap (fresh agent) degrades to the stateless
+    tier-1 deny and leaves the file byte-untouched."""
     import wait_filler_gate
 
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
@@ -1614,11 +1615,12 @@ def test_growth_caps_degrade_without_persisting(tmp_path, monkeypatch, capsys):
         "total": 64, "valve_budget": 2,
     }}
     state.write_text(json.dumps(capped_pairs), encoding="utf-8")
-    frozen = state.read_text(encoding="utf-8")
     code, payload, _err = _invoke(_gradient_frame("sleep 30"), capsys)
     assert code == 2
     assert _deny_reason(payload) == wait_filler_gate._DENY_REASON
-    assert state.read_text(encoding="utf-8") == frozen
+    written = json.loads(state.read_text(encoding="utf-8"))[""]
+    assert written["pairs"] == capped_pairs[""]["pairs"]
+    assert written["total"] == 65
 
     capped_sections = {f"agent{n:02x}": {
         "pairs": {}, "total": 1, "valve_budget": 2,
@@ -1633,23 +1635,25 @@ def test_growth_caps_degrade_without_persisting(tmp_path, monkeypatch, capsys):
     assert state.read_text(encoding="utf-8") == frozen
 
 
-def test_unset_config_env_degrades_stateless_tier1(
+def test_unset_config_env_uses_the_home_config_root(
     tmp_path, monkeypatch, capsys
 ):
     """O4: with CLAUDE_CONFIG_DIR unset (the conftest autouse scrub leaves
-    it unset; this arm deliberately does not set it), a session_id-bearing
-    filler denial is today's tier-1 deny — permanently, no gradient — and
-    NOTHING is written under the (redirected) home root. Documented,
-    bounded degradation; dogfood-probe material, not a bug."""
+    it unset; this arm deliberately does not set it), the gradient keeps its
+    state under <home>/.claude, the root pact_wait resolves the same way, so
+    the second denial is tier 2."""
     import wait_filler_gate
 
-    for _ in range(3):
+    reasons = []
+    for _ in range(2):
         code, payload, _err = _invoke(
             _gradient_frame("sleep 30", session_id="s-o4"), capsys
         )
         assert code == 2
-        assert _deny_reason(payload) == wait_filler_gate._DENY_REASON
-    assert not (Path.home() / "pact-filler-state").exists()
+        reasons.append(_deny_reason(payload))
+    assert reasons[0] == wait_filler_gate._DENY_REASON
+    assert reasons[1] != wait_filler_gate._DENY_REASON
+    assert (Path.home() / ".claude" / "pact-filler-state" / "s-o4.json").is_file()
     assert not (tmp_path / "pact-filler-state").exists()
 
 

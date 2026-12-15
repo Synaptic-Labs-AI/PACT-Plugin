@@ -22,23 +22,24 @@ goes only above the newest version. Every PR checks the whole file with
 
 ### Summary
 
-The filler gate now ends the lead's turn instead of only denying the call, in two cases: when a watcher this session launched is still running, and when filler was already denied earlier in the same turn at the gate's last tier. It also treats commands that provably do nothing, such as `echo` or `printf` of fixed text or a `python3` program that only prints constants, as filler, for every role.
+The filler gate now ends the lead's turn instead of only denying the call, in two cases: when a watcher this session launched is still running, and when filler was already denied earlier in the same turn, whatever the command. It also treats commands that provably do nothing, such as `echo` or `printf` of fixed text or a `python3` heredoc that only prints constants, as filler, for every role.
 
 ### What landed
 
-- `hooks/wait_filler_gate.py`: for a lead frame, a filler denial ends the turn (exit 0, `continue:false`, `stopReason`, the deny) when a `pact_wait` watcher launched by this session holds its lock, or when the gate is at tier 3, a team resolves, and filler was already denied in the same turn. Every other case keeps today's deny at exit 2, and an error while deciding either case gives that deny, never an allow.
-- The inert class: `true`, `:`, `echo` or `printf` with literal words joined by `;`, `&&` or `||`, and `python3 -c` calls or `python3` stdin heredocs whose program is only `pass`, constants and `print()` of constants. Anything the classifier cannot prove inert is allowed. A command that does not start with one of those words costs one prefix test.
+- `hooks/wait_filler_gate.py`: for a lead frame, a filler denial ends the turn (exit 0, `continue:false`, `stopReason`, the deny) when a `pact_wait` watcher launched by this session holds its lock with its watch deadline still ahead, or when filler was already denied in the same turn, whatever the command and at any tier, and a team resolves. The team is resolved only for that second denial, so a session with no PACT team never has its turn ended. The config root is resolved as `pact_wait` resolves it, so both cases work with `CLAUDE_CONFIG_DIR` unset. Every other case keeps today's deny at exit 2, and an error while deciding either case gives that deny, never an allow.
+- The inert class: `true`, `:`, `echo` or `printf` with literal words joined by `;`, `&&` or `||` (a `printf` argument with `%` or a leading `-` is not literal), and `python3` stdin heredocs, including `<<-` ones, whose program is only `pass`, constants and `print()` of constants. `python3 -c` is never inert. Inert commands are counted by their words, so a respelling with other spacing does not start a fresh count, and a section at the 64-command cap still counts each turn's denials. Anything the classifier cannot prove inert is allowed. A command that does not start with one of those words costs one prefix test.
 - The inert commands are denied wherever this gate already runs: the lead, teammates, subagents, and sessions with no PACT team, the same population a bare `true` or `sleep N` reaches today. Only a lead's turn is ever ended by this gate; every other frame gets today's tier texts.
 - New `hooks/shared/turn_scope.py` (standard library only, loaded by file path on the deny branch): the turn a call belongs to, read from the transcript line that opened it, and whether this session has a watcher running.
 - `hooks/pact_wait.py` writes the launching session id into the lock's holder record.
-- `agents/pact-orchestrator.md`: a printing or echoing call is filler too, and a denied filler call means end the turn.
+- `agents/pact-orchestrator.md`: a printing or echoing call is filler too; after a denied filler call make no further filler call, decide a pending teachback, run any watcher command the denial names as one background task, then end the turn.
 - Tests for each decision row, the inert pins, the holder record, a same-directory alias refused as a duplicate, and transcript lines taken from a real session. The live-probe runbook gains section 7 for the no-teachback case.
+- Tests: new `test_filler_turn_end_seams.py` runs the real `pact_wait` watcher against the real filler gate with `CLAUDE_CONFIG_DIR` set and unset, and pins the transcript guards, the lock-scan and inert byte caps at their boundaries and partial-line parsing; `hook_infra_classifier` now lists `wait_filler_gate` as needing a live probe, because its turn end fails silent on a broken lock or transcript seam.
 
 ### Why
 
-A lead that had already been told to stop kept making filler calls with no teachback pending: the exact-call lock denied a bare `true` six times and the turn never ended, and varied `python3` print no-ops were never denied at all.
+A lead that had already been told to stop kept making filler calls with no teachback pending: the exact-call lock denied a bare `true` six times and the turn never ended, and varied `python3` print no-ops were never denied at all. Counting a turn's denials whatever the command ends that loop at its second call.
 
-Stated limits: reads used as filler (`ListAgents`, `TaskList`, `Read`) are never denied; no-ops outside the closed inert class (an environment prefix, a `$` in a string, `cat` heredocs, `REPL` JavaScript) are allowed; a watcher an in-process teammate launched counts as the lead's; a turn whose opening line the transcript does not show yet can merge two turns' denials; and the lock scan stops at 256 files.
+Stated limits: reads used as filler (`ListAgents`, `TaskList`, `Read`) are never denied; no-ops outside the closed inert class (an environment prefix, a `$` in a string, `cat` heredocs, `REPL` JavaScript) are allowed; a watcher an in-process teammate launched counts as the lead's, so the turn-end text says only that a watcher this session launched will report; a user line carrying a tool result never opens a turn; a turn whose opening line the transcript does not show yet can merge two turns' denials; and the lock scan stops at 256 files.
 
 ## v4.9.5: peer discovery, split consultation cap, routing guidance
 

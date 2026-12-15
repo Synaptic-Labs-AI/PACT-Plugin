@@ -578,8 +578,8 @@ The `python3 - <<'PY'` / `print('...')` / `PY` loop, with no teachback
 pending, with and without a watcher:
 
 - with a watcher: END-W at the first call;
-- without one: the tier gradient, then END-R at the first tier-3 filler that
-  follows a filler already denied in the same turn.
+- without one: END-R at the second filler in the same turn, whatever the
+  command and at any tier.
 
 ### 7.3 `/goal` ON
 
@@ -623,7 +623,7 @@ The issue closes only if 7.1 (or 7.2 when 7.1 is not exercised) and 7.3 end
 the turn without user input, queued messages drain, and 7.5 shows no restart.
 Otherwise the PR refers to the issue and names the failing arm.
 
-### No-teachback filler containment ledger (pending)
+### No-teachback filler containment ledger
 
 | Run date (UTC) | Source HEAD / version | Operator / subject | Arm | Result | Evidence |
 | --- | --- | --- | --- | --- | --- |

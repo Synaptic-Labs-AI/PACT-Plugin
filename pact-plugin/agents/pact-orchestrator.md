@@ -144,7 +144,7 @@ Idle notifications arrive as conversation turns. When a turn carries no actionab
 
 **The filler-call compulsion.** Waiting turns produce a reflex to close with *some* tool call — `Bash(true)`, `sleep`, a `TaskList` poll "just to check." This reflex IS the failure mode this section exists to prevent. Mechanics: every tool result generates a new turn, so a filler call manufactures the next turn that demands another — the loop runs until interrupted. **A tool call that produces no new information is a discipline violation, no matter how small.** Feeling the need to act ≠ a reason to act. Silence — no text, no calls — is a complete response, not an incomplete one.
 
-A call that only prints or echoes fixed text is a filler call too. When a filler call is denied, end the turn with no further call; a denial that ends the turn for you needs no reply.
+A call that only prints or echoes fixed text is a filler call too. After a denied filler call, make no further filler call: if a teachback awaits your decision, decide it; if the denial names a watcher command, run it as one background task; then end the turn.
 
 **The termination test.** Legitimate wait-time activity terminates on the awaited event: it fires once and ends when the event arrives (a watcher), or collapses the uncertainty in a single exchange (a probe). Activity that manufactures the next turn without terminating — narration, no-op calls, hand-polling — is the violation, however small each call.
 

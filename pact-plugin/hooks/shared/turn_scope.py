@@ -10,7 +10,8 @@ load hides no edge from the hook import oracle (tests/test_hook_infra_classifier
   acceptance_stall_gate._transcript_tail reads it.
 - turn_opener(tail): the uuid of the newest transcript line that opens a turn.
 - live_session_watcher(state_root, session_id): whether a pact_wait watcher
-  launched by that session holds its lock right now.
+  launched by that session holds its lock right now, with its watch deadline
+  still ahead.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import json
 import os
 import re
 import stat
+import time
 
 TAIL_BYTES = 4 * 1024 * 1024
 LOCK_SCAN_LIMIT = 256
@@ -88,8 +90,9 @@ def _opens_turn(entry: dict) -> bool:
     if isinstance(content, str):
         return bool(content)
     if isinstance(content, list):
-        return any(
-            not (isinstance(block, dict) and block.get("type") == "tool_result")
+        # A line carrying any tool_result belongs to the running turn.
+        return bool(content) and not any(
+            isinstance(block, dict) and block.get("type") == "tool_result"
             for block in content
         )
     return False
@@ -108,7 +111,9 @@ def turn_opener(tail: bytes | None) -> str | None:
 
 def _held_by_session(path: str, session_id: str) -> bool:
     """True when the lock file at path records session_id as its holder's
-    session and a process holds it exclusively."""
+    session and a watch deadline still ahead, and a process holds it
+    exclusively. The deadline test keeps the session-end reaper's brief hold
+    on a stale lock from reading as a watcher."""
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NONBLOCK", 0)
     fd = os.open(path, flags)
     try:
@@ -120,6 +125,13 @@ def _held_by_session(path: str, session_id: str) -> bool:
         except (ValueError, RecursionError):
             return False
         if not isinstance(record, dict) or record.get("session") != session_id:
+            return False
+        until = record.get("until")
+        if (
+            not isinstance(until, (int, float))
+            or isinstance(until, bool)
+            or not until > time.time()
+        ):
             return False
         try:
             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -134,7 +146,8 @@ def _held_by_session(path: str, session_id: str) -> bool:
 
 def live_session_watcher(state_root: str, session_id: str) -> bool:
     """True iff a watcher lock under state_root names session_id as its
-    holder's session and is held exclusively. Scans at most LOCK_SCAN_LIMIT
+    holder's session, carries a watch deadline still ahead, and is held
+    exclusively. Scans at most LOCK_SCAN_LIMIT
     lock files, non-recursively; an entry that cannot be read is skipped, and
     a directory that cannot be listed gives False."""
     if not session_id:

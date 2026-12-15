@@ -4,7 +4,8 @@ The hook runs as a subprocess against a real team, a real transcript JSONL and
 a real flock held by a child process. Rows of the decision table:
   END-W  lead + a watcher launched by this session holds its lock: exit 0,
          continue:false, at the first filler.
-  END-R  lead, no watcher, tier 3, filler already denied in this turn.
+  END-R  lead, no watcher, a team resolves, filler already denied in this
+         turn, whatever the command and at any tier.
   else   today's deny, exit 2.
 Plus the inert-class INSIDE/OUTSIDE pins, the teammate rows, the error rows,
 and the acceptance-stall gate running on the same frame.
@@ -32,8 +33,8 @@ FIXTURE = Path(__file__).parent / "fixtures" / "turn_opener_transcript.jsonl"
 
 END_W = (
     "PACT-WAIT-END: this filler call was denied and your turn is ended. A "
-    "watcher this session armed is still running, and its exit will start your "
-    "next turn. Do not arm another."
+    "watcher this session launched is still running and will report when it "
+    "finishes. Do not arm another for the same task."
 )
 END_R = (
     "PACT-WAIT-END: this filler call was denied and your turn is ended, "
@@ -42,10 +43,12 @@ END_R = (
 )
 
 _HOLDER = """
-import fcntl, json, os, sys
-path, session, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+import fcntl, json, os, sys, time
+path, session, mode, left = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
 record = {"pid": os.getpid(), "locked_at": "2000-01-01T00:00:00+00:00"}
+if left:
+    record["until"] = int(time.time()) + int(left)
 if session:
     record["session"] = session
 os.write(fd, json.dumps(record).encode())
@@ -75,8 +78,8 @@ def _tool_result(uuid: str) -> str:
 class World:
     """A lead session with a resolvable team, a transcript and a state root."""
 
-    def __init__(self, root: Path):
-        self.seam = Seam(root)
+    def __init__(self, root: Path, *, config_name: str = "config", export_config: bool = True):
+        self.seam = Seam(root, config_name=config_name, export_config=export_config)
         self.config = self.seam.config
         self.state_root = self.config / "pact-filler-state"
         self.state_root.mkdir(parents=True, exist_ok=True)
@@ -89,11 +92,14 @@ class World:
             handle.write(_tool_result(uuid + "-result") + "\n")
             handle.write(_opener(uuid) + "\n")
 
-    def hold(self, session: str = LEAD_SESSION, mode: str = "ex", name: str = "a") -> None:
-        """A child process holding a watcher lock whose record names session."""
+    def hold(
+        self, session: str = LEAD_SESSION, mode: str = "ex", name: str = "a", left: str = "900"
+    ) -> None:
+        """A child process holding a watcher lock whose record names session and,
+        when left is not empty, a watch deadline left seconds from now."""
         path = self.state_root / ("wait-" + hashlib.sha256(name.encode()).hexdigest() + ".lock")
         proc = subprocess.Popen(
-            [CHILD_PYTHON, "-c", _HOLDER, str(path), session, mode],
+            [CHILD_PYTHON, "-c", _HOLDER, str(path), session, mode, left],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         )
         assert proc.stdout.readline().strip() == "held"
@@ -101,7 +107,9 @@ class World:
 
     def stale_lock(self, session: str = LEAD_SESSION) -> None:
         path = self.state_root / ("wait-" + "0" * 64 + ".lock")
-        path.write_text(json.dumps({"pid": 1, "locked_at": "x", "session": session}))
+        path.write_text(json.dumps(
+            {"pid": 1, "locked_at": "x", "session": session, "until": 4102444800}
+        ))
 
     def release(self) -> None:
         for proc in self.holders:
@@ -133,6 +141,8 @@ class World:
             "CLAUDE_CONFIG_DIR": str(self.config),
             "CLAUDE_PROJECT_DIR": str(self.seam.project),
         })
+        if not self.seam.export_config:
+            del env["CLAUDE_CONFIG_DIR"]
         return env
 
     def run(self, frame: dict, hook: Path = FILLER_HOOK) -> subprocess.CompletedProcess:
@@ -198,6 +208,28 @@ def test_a_lock_held_only_shared_is_no_watcher(world):
     _denied(world.call("true"))
 
 
+@pytest.mark.parametrize("left", ["-5", ""])
+def test_a_held_lock_whose_watch_has_ended_is_no_watcher(world, left):
+    """The session-end reaper holds a stale lock exclusively for a moment: a
+    record whose deadline has passed, or that names none, is no watcher."""
+    world.hold(left=left)
+    assert "FILLER-LOCK" not in _denied(world.call("true"))
+
+
+def test_end_w_with_the_config_variable_unset(tmp_path):
+    """With CLAUDE_CONFIG_DIR unset the gate reads the root pact_wait writes,
+    home/.claude, so END-W and END-R both fire."""
+    unset = World(tmp_path, config_name=".claude", export_config=False)
+    try:
+        assert "CLAUDE_CONFIG_DIR" not in unset.env()
+        _denied(unset.call("true"))
+        _ended(unset.call("echo hi"), END_R)
+        unset.hold()
+        _ended(unset.call("true"), END_W)
+    finally:
+        unset.release()
+
+
 def test_state_degrade_keeps_end_w_and_otherwise_denies_at_tier_one(world):
     (world.state_root / (LEAD_SESSION + ".json")).write_text("{not json", encoding="utf-8")
     reason = _denied(world.call("true"))
@@ -222,23 +254,60 @@ def test_non_filler_with_a_live_watcher_is_allowed(world):
 # --- END-R -------------------------------------------------------------------
 
 
-def test_second_tier_three_filler_in_one_turn_ends_the_turn(world):
-    assert "FILLER-LOCK" not in _denied(world.call("true"))
+def test_second_filler_in_one_turn_ends_the_turn(world):
     assert "FILLER-LOCK" not in _denied(world.call("true"))
     _ended(world.call("true"), END_R)
 
 
-def test_first_filler_of_a_turn_at_tier_three_is_denied(world):
+def test_second_varied_filler_in_one_turn_ends_the_turn_at_tier_one(world):
+    """Each command is new, so the gradient stays at tier 1; the turn still
+    ends at the second filler denial."""
+    import wait_filler_gate
+
+    assert _denied(world.call("echo 1")) == wait_filler_gate._DENY_REASON
+    _ended(world.call("echo 2"), END_R)
+
+
+def test_first_filler_of_a_turn_is_denied(world):
     _denied(world.call("true"))
-    _denied(world.call("true"))
+    _ended(world.call("echo a"), END_R)
     world.new_turn("turn-2")
-    assert "FILLER-LOCK" in _denied(world.call("true"))
-    _ended(world.call("true"), END_R)
+    _denied(world.call("echo b"))
+    _ended(world.call("echo c"), END_R)
+
+
+def test_team_resolution_error_gives_todays_deny(world, monkeypatch, capsys):
+    import wait_filler_gate
+
+    def boom(_frame):
+        raise RuntimeError("boom")
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(world.config))
+    monkeypatch.setattr(wait_filler_gate, "_tier3_frame_identity", boom)
+    for _ in range(3):
+        code, out = _main(world.frame("true"), capsys)
+        assert code == 2 and "continue" not in out
+
+
+def test_respellings_share_one_count_and_the_cap_keeps_end_r(world):
+    """Inert commands key on their words, and a section at the pair cap
+    still records the turn's denials."""
+    state = world.state_root / (LEAD_SESSION + ".json")
+    _denied(world.call("echo  hi"))
+    world.new_turn("turn-2")
+    _denied(world.call("echo hi"))
+    section = json.loads(state.read_text(encoding="utf-8"))[LEAD_TYPE]
+    assert list(section["pairs"].values()) == [2]
+    section["pairs"] = {f"k{n:02x}": 1 for n in range(64)}
+    state.write_text(json.dumps({LEAD_TYPE: section}), encoding="utf-8")
+    world.new_turn("turn-3")
+    _denied(world.call("echo x"))
+    _ended(world.call("echo y"), END_R)
+    assert len(json.loads(state.read_text(encoding="utf-8"))[LEAD_TYPE]["pairs"]) == 64
 
 
 def test_code_mode_call_id_does_not_change_the_turn(world):
-    for _ in range(2):
-        _denied(world.call("true", extra={"tool_use_id": "repl_x"}))
+    _denied(world.call("true", extra={"tool_use_id": "repl_x"}))
     _ended(world.call("true", extra={"tool_use_id": "repl_x"}), END_R)
 
 
@@ -325,9 +394,9 @@ INSIDE = [
     "echo hi",
     "printf 'ok\\n'",
     "echo a\\;b",
-    "python3 -c 'print(1)'",
     "python3 - <<'PY'\nprint('...')\nPY",
     "python3 <<PY\npass\nPY",
+    "python3 <<-PY\n\tprint(1)\n\tPY",
 ]
 OUTSIDE = [
     "echo $HOME",
@@ -338,6 +407,10 @@ OUTSIDE = [
     "echo a | cat",
     "echo a &",
     "FOO=1 echo a",
+    "python3 -c 'print(1)'",
+    "python3 -c 'print(1)#'>f",
+    "printf %x 255",
+    "printf -v x hi",
     "python3 -c \"print(f'{1}')\"",
     "python3 -c 'print(open(\"f\"))'",
     "python3 -c 'import os;print(os.getcwd())'",
@@ -417,6 +490,21 @@ def test_turn_opener_on_anonymised_real_transcript_lines():
     assert turn_scope.turn_opener(FIXTURE.read_bytes()) == "open-task-notification"
 
 
+def test_a_line_carrying_any_tool_result_opens_no_turn():
+    turn_scope = _turn_scope()
+    mixed = json.dumps({
+        "type": "user",
+        "uuid": "mixed",
+        "message": {"role": "user", "content": [
+            {"type": "tool_result", "content": ""},
+            {"type": "text", "text": "a hook note"},
+        ]},
+    }).encode()
+    text_only = mixed.replace(b'{"type": "tool_result", "content": ""}, ', b"")
+    assert turn_scope.turn_opener(mixed + b"\n") is None
+    assert turn_scope.turn_opener(text_only + b"\n") == "mixed"
+
+
 @pytest.mark.parametrize("case", ["absolute", "relative", "unopenable", "null", "missing-key"])
 def test_transcript_tail_matches_the_stall_gate_reader(tmp_path, case):
     import acceptance_stall_gate
@@ -449,9 +537,8 @@ def test_live_session_watcher_scan_limit(world, monkeypatch):
 def test_code_mode_calls_with_distinct_ids_stay_one_turn(world):
     """Each call made inside one REPL call carries its own repl_ id; the turn is
     the transcript's opener, not the call id."""
-    for call_id in ("repl_a", "repl_b"):
-        _denied(world.call("true", extra={"tool_use_id": call_id}))
-    _ended(world.call("true", extra={"tool_use_id": "repl_c"}), END_R)
+    _denied(world.call("true", extra={"tool_use_id": "repl_a"}))
+    _ended(world.call("true", extra={"tool_use_id": "repl_b"}), END_R)
 
 
 def test_end_r_text_of_the_hook_names_no_watcher():
@@ -489,15 +576,12 @@ INSIDE_EDGES = [
     "true && true",
     "echo hi\n",
     "echo hi\n\n",
-    "printf %s hi",
-    "printf '%s\\n' a b",
     "echo \"'a'\"",
     "echo -e 'x'",
     "echo a;",
     "; ".join(["true"] * 16),
     "echo " + " ".join(["a"] * 64),
-    "python3 -c 'print(1, end=\"\")'",
-    "python3 -c '\"doc\"'",
+    "python3 - <<'PY'\nprint(1, end='')\n'doc'\nPY",
     "python3 - <<'PY'\n" + "\n".join(["print(1)"] * 64) + "\nPY",
 ]
 OUTSIDE_EDGES = [
@@ -525,6 +609,13 @@ OUTSIDE_EDGES = [
     "; ".join(["true"] * 17),
     "echo " + " ".join(["a"] * 65),
     "python3 - <<'PY'\n" + "\n".join(["print(1)"] * 65) + "\nPY",
+    # printf conversions and options compute or assign.
+    "printf %s hi",
+    "printf '%s\\n' a b",
+    "printf -- hi",
+    # The python3 -c form is never inert.
+    "python3 -c 'print(1, end=\"\")'",
+    "python3 -c '\"doc\"'",
     # Python programs that do something, or could.
     "python3 -c 'open(\"f\", \"w\")'",
     "python3 -c 'import antigravity'",
