@@ -163,8 +163,8 @@ def count_matches(pattern, text):
 
     Equivalent to the extracted command only while the pattern uses no BRE
     metacharacter beyond a leading `^`; `test_extracted_pattern_is_portable`
-    pins that precondition, and the replica arm below measures the
-    equivalence rather than assuming it.
+    pins that precondition. Where rg is on PATH, an arm below also counts the
+    pattern with ripgrep, the engine behind the `Grep` tool; CI has no rg.
     """
     return len(re.findall(pattern, text, flags=re.MULTILINE))
 
@@ -298,38 +298,41 @@ class TestExistenceCountSurvivesTruncation:
         # asserting over them fails on correct text.
         assert "refuse and report" in two_plus
 
-    def test_literal_command_agrees_with_the_python_count(self, tmp_path, pattern):
-        """Validates the instrument in BOTH directions against known answers.
-
-        The `Grep` tool is backed by ripgrep, so the replica is ripgrep when `rg`
-        is on PATH, named by its resolved path rather than a bare shim. Without
-        it the arm counts with Python `re` over a pattern it first asserts is
-        plain, a `^` anchor and literal text, so no engine could count it
-        differently. GitHub's ubuntu-latest runner image ships no ripgrep, so CI
-        takes the Python branch.
-        """
+    def _ledger_and_prefix(self, tmp_path):
         ledger = tmp_path / "session_processed_tasks.md"
         build_oversized_ledger(ledger, [TARGET_HEADER])
         prefix = tmp_path / "prefix.md"
         prefix.write_text("\n".join(ledger.read_text().splitlines()[:READ_CUT]) + "\n")
-        rg = shutil.which("rg")
+        return ledger, prefix
 
-        def rg_count(path):
+    def test_a_plain_pattern_counts_the_same_in_python_re(self, tmp_path, pattern):
+        """Runs everywhere, CI included: the pattern is a `^` anchor and literal
+        text, so Python `re` counts it as the ripgrep-backed `Grep` tool would.
+        This checks that precondition and the known answers; it does not run
+        ripgrep."""
+        assert re.fullmatch(r"\^[^.*\[\]\\+?(){}|$^]+", pattern), pattern
+        ledger, prefix = self._ledger_and_prefix(tmp_path)
+
+        def count(path):
+            return len(re.findall("^" + re.escape(pattern[1:]), path.read_text(), re.M))
+
+        assert count(ledger) == 1
+        assert count(prefix) == 0
+
+    @pytest.mark.skipif(shutil.which("rg") is None, reason="no rg on PATH; CI runners ship none")
+    def test_ripgrep_counts_the_pattern_as_the_grep_tool_would(self, tmp_path, pattern):
+        """Where ripgrep exists, the engine behind the `Grep` tool counts the
+        extracted pattern over the same files."""
+        ledger, prefix = self._ledger_and_prefix(tmp_path)
+
+        def count(path):
             # `rg -c` prints nothing and exits 1 on zero matches; that is a
             # count, not an error.
             done = subprocess.run(
-                [rg, "-c", pattern, str(path)], capture_output=True, text=True)
+                [shutil.which("rg"), "-c", pattern, str(path)], capture_output=True, text=True)
             assert done.returncode in (0, 1), done.stderr
             return int(done.stdout.strip() or 0)
 
-        def literal_count(path):
-            # Plain: one leading `^`, then no character any engine reads as
-            # syntax.
-            assert re.fullmatch(r"\^[^.*\[\]\\+?(){}|$^]+", pattern), pattern
-            return len(re.findall(
-                "^" + re.escape(pattern[1:]), path.read_text(), re.M))
-
-        count = rg_count if rg else literal_count
         assert count(ledger) == 1
         assert count(prefix) == 0
 

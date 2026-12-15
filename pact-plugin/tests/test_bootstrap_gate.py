@@ -4326,7 +4326,7 @@ class TestSummaryReadSettleSeat:
 
         assert bootstrap_gate._grep_glob_may_match_summary(glob) is settles
 
-    def test_a_grep_glob_past_the_length_bound_settles_unchecked(self):
+    def test_a_grep_glob_past_the_length_bound_may_match(self):
         import bootstrap_gate
 
         assert bootstrap_gate._grep_glob_may_match_summary("!x" + ",!x" * 400) is True
@@ -4334,7 +4334,7 @@ class TestSummaryReadSettleSeat:
 
     @pytest.mark.parametrize("alternatives, settles", [(256, False), (257, True)],
                              ids=["at-expansion-bound-checked", "past-expansion-bound-settles"])
-    def test_a_glob_past_the_expansion_bound_settles_unchecked(self, alternatives, settles):
+    def test_a_glob_past_the_expansion_bound_may_match(self, alternatives, settles):
         import bootstrap_gate
 
         assert bootstrap_gate._MAX_BRACE_EXPANSIONS == 256
@@ -4343,7 +4343,7 @@ class TestSummaryReadSettleSeat:
 
     @pytest.mark.parametrize("pattern, settles", [("./" + "x" * 1022, False), ("./" + "x" * 1023, True)],
                              ids=["at-length-bound-checked", "past-length-bound-settles"])
-    def test_a_glob_past_the_length_bound_settles_unchecked(self, pattern, settles):
+    def test_a_glob_past_the_length_bound_may_match(self, pattern, settles):
         import bootstrap_gate
 
         assert bootstrap_gate._MAX_PATTERN_LENGTH == 1024
@@ -4352,7 +4352,7 @@ class TestSummaryReadSettleSeat:
     # One leading {z} costs one pass: 1 makes 4096 passes, 2 makes 4097.
     @pytest.mark.parametrize("leading, settles", [(1, False), (2, True)],
                              ids=["at-pass-bound-checked", "past-pass-bound-settles"])
-    def test_a_glob_past_the_pass_bound_settles_unchecked(self, leading, settles):
+    def test_a_glob_past_the_pass_bound_may_match(self, leading, settles):
         import bootstrap_gate
 
         assert bootstrap_gate._MAX_EXPANSION_PASSES == 4096

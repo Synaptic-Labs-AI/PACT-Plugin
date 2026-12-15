@@ -152,7 +152,7 @@ Invoke multiple specialists when:
 ### Specialist instructions (injected when invoking specialist)
 
 - Work directly from task description
-- Check docs/plans/, docs/preparation/, docs/architecture/ briefly if they exist (find them with `Glob`, `pattern` `docs/{plans,preparation,architecture}/**/*.md`, from the repository root)—reference relevant context
+- Check docs/plans/, docs/preparation/, docs/architecture/ briefly if they exist (find them with `Glob`, `path` each of those folders in the repository in turn, `pattern` `./**/*.md`; a `Directory does not exist` error means that folder is absent)—reference relevant context
 - Do not create new documentation artifacts
 - Smoke tests only: Verify it compiles, runs, and happy path doesn't crash (no comprehensive unit tests—that's TEST phase work)
 - For parallel dispatch or novel domains: include "Send progress signals per the agent-teams skill Progress Signals section" in dispatch prompt

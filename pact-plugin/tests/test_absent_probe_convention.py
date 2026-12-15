@@ -9,9 +9,10 @@ over every LLM-loaded instruction file (agents/, commands/, protocols/ including
 the SSOT, skills/**):
 
 * Arm A, shell-shape lint: no inline code span and no fenced line runs
-  a PROBE_COMMANDS command (ls, stat, cat, head, tail, wc, less, more, file, du,
-  nl, test -e|f|... / [ -e|f|... / [[ -e|f|..., grep -c / grep -q), alone or
-  behind a wrapper such as sudo or env, on a path-like argument without a guard (||, or a leading
+  a probe command (ls, stat, cat, head, tail, wc, less, more, file, du, nl,
+  test -e|f|... / [ -e|f|... / [[ -e|f|..., grep -c / grep -q) as any word of a
+  pipeline stage, whatever words precede it, on a path-like argument after it
+  (shell comments dropped) without a guard (||, or a leading
   if/elif/while/until; X && Y is not a guard, since it fails when X does).
   cat F | jq is a read, not a probe.
 * Arm B, per-site pins: every edited site names Glob (or Grep count) with the
@@ -33,8 +34,10 @@ the worktree; "observed" names every test that went red):
                                                                                          test_no_instruction_file_carries_a_bare_probe (1 failed)
   A  plant probe                  secretary step 4: new paragraph running `ls -la {session_dir}/compact-summary.txt`
                                                                                          test_no_instruction_file_carries_a_bare_probe (1 failed)
-  A  drop a PROBE_COMMANDS row    e.g. tail (each of the 13 rows reds its own arms)     test_positive_controls_are_flagged[tail] + [stdbuf] (2 failed)
-  A  drop the wrapper prefix      PROBE_WRAPPER removed from PROBE                       the 12 wrapper arms of test_positive_controls_are_flagged (12 failed)
+  A  drop a PROBE_WORDS entry     e.g. tail (each entry, test and grep red their arms)  [tail] + [stdbuf] + [wrapper-two-option-args] (3 failed)
+  A  scan only the first word     stage_is_probe stops after word 0                      every wrapper arm, doas and unlisted-wrapper included (24 failed)
+  A  drop comment stripping       commands(unit) instead of commands(_strip_comments(unit))
+                                                                                         [comment-with-paren] + the live sweep (2 failed)
   B  delete secretary Glob clause secretary Session check: drop "Run Glob with path {session_dir} and pattern ./compact-summary.txt,"
                                                                                          test_site_names_its_glob_probe[agents/pact-secretary.md::**Session check.**] (1 failed)
   B  invert anchoring             secretary: ./compact-summary.txt -> compact-summary.txt (both)
@@ -43,16 +46,18 @@ the worktree; "observed" names every test that went red):
   B  invert refuse arm            harvest Step 8: "is NOT 0: refuse and report" -> "is 0: create it"
                                                                                          same harvest row only (1 failed)
   B  reintroduce grep -c          harvest Step 8: "count with grep -c or the Grep tool"  test_harvest_skill_carries_no_grep_count (1 failed)
-  B  delete cat|jq exemption      orchestrator copy only                                  test_copy_has_five_bullets_with_load_bearing_phrases[agents/pact-orchestrator.md]
+  B  delete cat|jq exemption      orchestrator copy only                                  test_copy_has_six_bullets_with_load_bearing_phrases[agents/pact-orchestrator.md]
                                                                                          + test_the_two_copies_differ_only_by_the_in_process_clause (2 failed)
   B  invert background wait       agent-teams copy: "Read the output only once Glob returns the marker"
-                                  -> "Read the output before Glob returns the marker"   test_copy_has_five_bullets_with_load_bearing_phrases[skills/pact-agent-teams/SKILL.md]
+                                  -> "Read the output before Glob returns the marker"   test_copy_has_six_bullets_with_load_bearing_phrases[skills/pact-agent-teams/SKILL.md]
                                                                                          + test_the_two_copies_differ_only_by_the_in_process_clause (2 failed)
   C  plant new prose probe        wrap-up: new paragraph "Read docs/plans/x.md if it exists."
                                                                                          test_no_paragraph_checks_an_optional_path_without_glob (1 failed)
-  C  delete pin-memory Glob       pin-memory: drop "Check each with Glob: ..."           pin-memory Arm B row + Arm C live test (2 failed)
-  C  invert allowlist anchor      orchestrate: "for a PREPARE phase" -> "for the PREPARE phase"
-                                                                                         allowlist-stale test + Arm C live test (2 failed)
+  C  delete pin-memory Glob       pin-memory: drop both "Check the ... with Glob" sentences
+                                                                                         pin-memory Arm B row + Arm C live test (2 failed)
+  B  strip PREPARE Glob check     orchestrate: drop "Check it with Glob ..." and the emit's Glob clause
+                                                                                         PREPARE row only (1 failed; the paragraph's
+                                                                                         "If Glob finds nothing" keeps Arm C quiet)
   Population rename               skills/pact-handoff-harvest -> renamed dir              population test + 5 harvest rows + no-grep-c test (7 failed)
   Revert to main (edfea499)       every instruction .md at the branch point              33 failed, 76 passed: Arm A, every Arm B row except the
                                                                                          secretary single-use row (its clause predates the branch),
@@ -64,6 +69,7 @@ from __future__ import annotations
 
 import re
 import shlex
+import time
 from pathlib import Path
 
 import pytest
@@ -158,25 +164,14 @@ class TestPopulation:
 
 # ---------------------------------------------------------------- Arm A
 
-# Every command that reads or stats a path and errors when it is absent, as the
-# pattern its command word matches; test and [ count only with a file operator,
-# grep only with -q or -c (or their long forms).
-PROBE_COMMANDS = (
-    "ls", "stat", "cat", "head", "tail", "wc", "less", "more", "file", "du", "nl",
-    r"(?:test|\[\[?)\s+-[abcdefghkprsuwxGLNOS]",
-    r"grep(?=[^;&|)]*\s(?:-(?:(?![efABCmdD])[A-Za-z])*[cq]\S*|--(?:quiet|silent|count))(?:\s|$))",
-)
-# A wrapper runs the command after it, behind its options (each may take one
-# argument), assignments and numbers.
-PROBE_WRAPPER = (
-    r"(?:(?:sudo|env|timeout|nice|nohup|command|exec|time|stdbuf|xargs)\s+"
-    r"(?:(?:-\S*(?:\s+[^-\s;&|()]\S*)?|\w+=\S*|\d\S*)\s+)*)*"
-)
-PROBE = re.compile(
-    r"(?:^\s*|[;&|({]\s*|\b(?:then|do|else)\s+)" + PROBE_WRAPPER
-    + r"(?P<head>" + "|".join(PROBE_COMMANDS) + r")"
-    + r"(?=\s)(?P<rest>[^;&|)]*)(?P<after>.?.?)"
-)
+# Every command that reads or stats a path and errors when it is absent. test, [
+# and [[ count only with a file operator; grep only with -q or -c (or their long forms).
+PROBE_WORDS = frozenset({"ls", "stat", "cat", "head", "tail", "wc", "less", "more", "file", "du", "nl"})
+TEST_WORDS = frozenset({"test", "[", "[["})
+TEST_FILE_OP = re.compile(r"-[abcdefghkprsuwxGLNOS]$")
+GREP_QUIET_OR_COUNT = re.compile(r"(?:^|\s)(?:-(?:(?![efABCmdD])[A-Za-z])*[cq]\S*|--(?:quiet|silent|count))(?:\s|$)")
+# A pipe (also a markdown-escaped one) or a closing paren ends a command's operands.
+STAGE_END = re.compile(r"(\\?\||\))")
 PATHLIKE = re.compile(r"[/{~$]|\.\w{1,5}\b|<[^<>]*\bfile>")
 # Only a fallback makes a probe exit 0 on absence; X && Y still fails when X does.
 # A guard covers only the commands of its own list: an || covers every command
@@ -193,7 +188,6 @@ BODY_END = re.compile(r"^\s*(?:fi|else|elif)\b")
 TASK_FILE_READ = re.compile(
     r"<task file>|(?:\}|\.claude|\{config_dir\})/tasks/[^/\s\"']+/[^/\s\"']+\.json"
 )
-PIPE_TO_JQ = re.compile(r"\\?\|\s*jq\b")
 SPAN = re.compile(r"`([^`\n]+)`")
 
 
@@ -316,20 +310,67 @@ def commands(unit: str):
             yield cmd, condition or "||" in ops[i:] or reads_tested
 
 
+def _words(text: str) -> list[str]:
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return text.split()
+
+
+def stage_is_probe(stage: str, piped_to: str) -> bool:
+    """True when any word of a pipeline stage is a probe command with a path-like
+    operand after it, whatever words come before it: a wrapper needs no list."""
+    words = _words(stage)
+    for i, token in enumerate(words):
+        word = re.split(r"[(`{]", token)[-1]
+        rest = words[i + 1:]
+        if word in TEST_WORDS:
+            if not (rest and TEST_FILE_OP.match(rest[0])):
+                continue
+            operands = " ".join(rest[1:])
+        elif word == "grep":
+            if not GREP_QUIET_OR_COUNT.search(" ".join(rest)):
+                continue
+            operands = grep_file_operands(shlex.join(rest))
+        elif word in PROBE_WORDS:
+            operands = " ".join(rest)
+        else:
+            continue
+        if not PATHLIKE.search(operands):
+            continue
+        if word == "cat" and TASK_FILE_READ.search(operands) and re.match(r"\s*jq\b", piped_to):
+            continue
+        return True
+    return False
+
+
+def _strip_comments(unit: str) -> str:
+    """Each line of unit up to a # that starts a word outside quotes."""
+    lines = []
+    for line in unit.split("\n"):
+        quote = None
+        for i, c in enumerate(line):
+            if quote:
+                quote = None if c == quote else quote
+            elif c in "'\"":
+                quote = c
+            elif c == "#" and (i == 0 or line[i - 1].isspace()):
+                line = line[:i]
+                break
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def unit_is_bare_probe(unit: str) -> bool:
-    for cmd, guarded in commands(unit):
+    for cmd, guarded in commands(_strip_comments(unit)):
         if guarded:
             continue
-        for m in PROBE.finditer(cmd):
-            rest = m.group("rest")
-            if m.group("head") == "grep":
-                rest = grep_file_operands(rest)
-            if not PATHLIKE.search(rest):
-                continue
-            if (m.group("head") == "cat" and TASK_FILE_READ.search(m.group("rest"))
-                    and PIPE_TO_JQ.match(cmd[m.end("rest"):])):
-                continue
-            return True
+        parts = STAGE_END.split(cmd)
+        stages, ends = parts[0::2], parts[1::2]
+        for k, stage in enumerate(stages):
+            piped_to = stages[k + 1] if k < len(ends) and ends[k].endswith("|") else ""
+            if stage_is_probe(stage, piped_to):
+                return True
     return False
 
 
@@ -409,6 +450,11 @@ class TestArmAShellShapeLint:
             "stdbuf -oL tail /a/b.log",
             "xargs cat /a/b.txt",
             "sudo -E env X=1 ls /a/b",
+            "doas ls /a/b.txt",
+            "unbuffer -p cat /a/b.txt",
+            "grep -q '#x' /a/b.txt",
+            "ls /a/b.txt # list it",
+            "sudo -u root -g wheel tail /a/b.log",
         ],
         ids=["ls", "grep-c", "cat", "fenced-test-f", "stat", "double-bracket", "test-x", "and-only",
              "grep-q", "head", "wc-l", "grep-q-e", "grep-e-dash-pattern", "grep-e-before-q",
@@ -421,7 +467,8 @@ class TestArmAShellShapeLint:
              "negated-bracket-then-read", "string-test-n-then-read", "string-test-z-then-read",
              "compound-and-negated-then-read", "compound-or-then-read",
              "one-test-or-then-read", "test-a-then-read",
-             "tail", "wc-c", "less", "more", "file", "du", "nl", "sudo", "sudo-option-arg", "env-assignment", "timeout", "nice", "nohup", "command", "exec", "time", "stdbuf", "xargs", "chained-wrappers"],
+             "tail", "wc-c", "less", "more", "file", "du", "nl", "sudo", "sudo-option-arg", "env-assignment", "timeout", "nice", "nohup", "command", "exec", "time", "stdbuf", "xargs", "chained-wrappers",
+             "doas", "unlisted-wrapper", "quoted-hash-pattern", "probe-before-comment", "wrapper-two-option-args"],
     )
     def test_positive_controls_are_flagged(self, unit):
         assert unit_is_bare_probe(unit), f"Arm A missed a bare probe: {unit!r}"
@@ -457,6 +504,10 @@ class TestArmAShellShapeLint:
             "sudo echo /a/b.txt",
             "du -sh",
             "env X=1 make all",
+            "# exit 2: context file missing/unreadable",
+            "cmd  # then cat /a/b.txt",
+            "grep -q '#x' -",
+            "# exit (2): context file missing/unreadable",
         ],
         ids=["cat-pipe", "guarded-test", "string-test", "if-guard", "bare-ls-word", "bare-test-word",
              "or-fallback", "until-guard", "grep-q-stdin", "head-stdin", "grep-short-arg-stdin",
@@ -464,10 +515,20 @@ class TestArmAShellShapeLint:
              "fallback-in-own-list", "and-or-fallback", "if-condition-and-list", "task-file-to-jq",
              "task-file-placeholder-to-jq", "then-body-reads-tested-path", "then-body-reads-tested-var",
              "config-dir-task-store-to-jq", "quoted-semicolon-with-fallback",
-             "tail-stdin", "wrapper-non-probe", "du-no-path", "env-non-probe"],
+             "tail-stdin", "wrapper-non-probe", "du-no-path", "env-non-probe",
+             "comment-line", "trailing-comment", "quoted-hash-pattern-stdin",
+             "comment-with-paren"],
     )
     def test_negative_controls_pass(self, unit):
         assert not unit_is_bare_probe(unit), f"Arm A flagged a non-probe: {unit!r}"
+
+    def test_a_long_non_matching_unit_scans_in_linear_time(self):
+        # The scan walks the words once; a regex over wrapper grammar backtracked
+        # exponentially on input of this shape.
+        unit = "sudo -x " * 5000
+        start = time.monotonic()
+        assert not unit_is_bare_probe(unit)
+        assert time.monotonic() - start < 1.0
 
     def test_a_dash_a_is_and_not_a_file_test(self):
         # -a is the AND of COMPOUND_TEST, so it must not also name a tested path.
@@ -569,27 +630,63 @@ REGISTRY = (
       " searches.",
       "If that name is not a run of letters, digits, _ and -, skip this recovery and report the name to the team-lead"), 1),
     ("agents/pact-auditor.md", "decision-logs/{feature}-{domain}.md exists and is non-empty",
-     ("Glob", "pattern docs/decision-logs/{feature}-{domain}.md"), 1),
+     ("check with Glob, path the repository's docs/decision-logs folder, pattern ./{feature}-{domain}.md,",
+      "and Read it only if Glob returns it; a Directory does not exist error means it is absent."), 1),
     ("protocols/pact-audit.md", "decision-logs/{feature}-{domain}.md exists and is non-empty",
-     ("Glob", "pattern docs/decision-logs/{feature}-{domain}.md"), 1),
+     ("check with Glob, path the repository's docs/decision-logs folder, pattern ./{feature}-{domain}.md,",
+      "and Read it only if Glob returns it; a Directory does not exist error means it is absent."), 1),
     ("protocols/pact-protocols.md", "decision-logs/{feature}-{domain}.md exists and is non-empty",
-     ("Glob", "pattern docs/decision-logs/{feature}-{domain}.md"), 1),
+     ("check with Glob, path the repository's docs/decision-logs folder, pattern ./{feature}-{domain}.md,",
+      "and Read it only if Glob returns it; a Directory does not exist error means it is absent."), 1),
     ("commands/comPACT.md", "briefly if they exist",
-     ("Glob tool, pattern docs/{plans,preparation,architecture}/**/*.md",), 2),
+     ("find them with the Glob tool, path each of those folders in the worktree in turn, pattern ./**/*.md;",
+      "a Directory does not exist error means that folder is absent."), 2),
     ("protocols/pact-workflows.md", "briefly if they exist",
-     ("Glob", "pattern docs/{plans,preparation,architecture}/**/*.md"), 1),
+     ("find them with Glob, path each of those folders in the repository in turn, pattern ./**/*.md;",
+      "a Directory does not exist error means that folder is absent"), 1),
     ("protocols/pact-protocols.md", "briefly if they exist",
-     ("Glob", "pattern docs/{plans,preparation,architecture}/**/*.md"), 1),
+     ("find them with Glob, path each of those folders in the repository in turn, pattern ./**/*.md;",
+      "a Directory does not exist error means that folder is absent"), 1),
     ("commands/orchestrate.md", "Check for plan** in",
-     ("Glob", "pattern docs/plans/*.md"), 1),
+     ("Glob, path the repository's docs/plans folder, pattern ./*.md; a Directory does not exist error means no plan exists",), 1),
     ("commands/plan-mode.md", "If a plan already exists for this feature slug",
-     ("Glob", "pattern docs/plans/{feature-slug}-plan*.md"), 1),
+     ("check with Glob, path the repository's docs/plans folder, pattern ./{feature-slug}-plan*.md;",
+      "a Directory does not exist error means no plan exists"), 1),
     ("commands/plan-mode.md", "Orchestrator should check for existing plan",
-     ("Glob", "pattern docs/plans/*.md"), 1),
+     ("with Glob, path the repository's docs/plans folder, pattern ./*.md; a Directory does not exist error means no plan exists",), 1),
     ("commands/peer-review.md", "Spawn result.",
-     ("Check whether the review doc exists with Glob", "pattern docs/review/<review doc file name>"), 1),
+     ("Check whether the review doc exists with Glob, path the repository's docs/review folder,"
+      " pattern ./<review doc file name>, before you Read it;",
+      "a Directory does not exist error means it does not exist."), 1),
     ("commands/pin-memory.md", "Target file",
-     ("pattern ./.claude/CLAUDE.md", "./CLAUDE.md"), 1),
+     ("Check the first with Glob: path the project directory's .claude folder, pattern ./CLAUDE.md;",
+      "a Directory does not exist error means it does not exist.",
+      "Check the second with Glob: path the project directory, pattern ./CLAUDE.md."), 1),
+    ("commands/orchestrate.md", "Emit artifact_paths for auditor decision-logs",
+     ("Glob, path the worktree's docs/decision-logs folder, pattern ./{feature}-*.md",
+      "(a Directory does not exist error means none is present)"), 1),
+    ("commands/plan-mode.md", "Plan-doc self-check",
+     ("run Glob with path the repository's docs/plans folder and pattern ./{feature-slug}-plan.md,"
+      " then Read the file Glob returns.",
+      "Zero matches or a Directory does not exist error means missing, and a Read that shows the file empty"
+      " means empty."), 1),
+    ("commands/peer-review.md", "confirm the review doc exists on disk and is non-empty",
+     ("run Glob with path the repository's docs/review folder and pattern ./<review doc file name>,"
+      " then Read the file Glob returns.",
+      "Zero matches or a Directory does not exist error means missing, and a Read that shows the file empty"
+      " means empty."), 1),
+    ("commands/orchestrate.md", "for a PREPARE phase that",
+     ("Check it with Glob, path the worktree's docs/preparation folder, pattern ./{feature}.md,"
+      " then Read the file Glob returns:",
+      "zero matches or a Directory does not exist error means missing, and a Read that shows the file empty means empty",
+      "run Glob with path the worktree's docs/preparation folder and pattern ./**/*, and write",
+      "If Glob finds nothing or errors because the directory does not exist, do NOT emit"), 1),
+    ("commands/orchestrate.md", "for an ARCHITECT phase that",
+     ("Check it with Glob, path the worktree's docs/architecture folder, pattern ./{feature}.md,"
+      " then Read the file Glob returns:",
+      "zero matches or a Directory does not exist error means missing, and a Read that shows the file empty means empty",
+      "run Glob with path the worktree's docs/architecture folder and pattern ./**/*, and write",
+      "If Glob finds nothing or errors because the directory does not exist, do NOT emit"), 1),
 )
 
 
@@ -612,7 +709,8 @@ def test_site_names_its_glob_probe(rel, anchor, required, count):
 def test_compact_names_the_docs_glob_as_code():
     # The tool name and its parameter are code, so both mission strings backtick them.
     text = _read("commands/comPACT.md")
-    backticked = "find them with the `Glob` tool, `pattern` `docs/{plans,preparation,architecture}/**/*.md`"
+    backticked = ("find them with the `Glob` tool, `path` each of those folders in the worktree in turn,"
+                  " `pattern` `./**/*.md`; a `Directory does not exist` error means that folder is absent.")
     assert text.count(backticked) == 2, text.count(backticked)
 
 
@@ -633,6 +731,9 @@ CONVENTION_PHRASES = (
     " use the Glob tool.",
     "put the uncertain part in pattern, with at least one / in it: ./<name> for a file directly in path",
     "Zero matches means absent. Read only a path Glob returned.",
+    "If the file may sit under a folder that .gitignore ignores or whose name starts with ., set path to that"
+    " folder or one inside it, never to a folder above it: a search from above can miss such files.",
+    "If that Glob errors because the directory does not exist, the file is absent.",
     "Glob matches files, never directories. To learn whether a directory exists, glob a file that lives in it.",
     "use the Grep tool with output_mode count on a file Glob has shown exists",
     "Do not probe with ls, stat, test, cat, head, wc -l, grep -q, grep -c or Read.",
@@ -667,9 +768,9 @@ def convention_bullets(rel: str, root: Path = PLUGIN_ROOT) -> list[str]:
 
 class TestConvention:
     @pytest.mark.parametrize("rel", CONVENTION_COPIES)
-    def test_copy_has_five_bullets_with_load_bearing_phrases(self, rel):
+    def test_copy_has_six_bullets_with_load_bearing_phrases(self, rel):
         bullets = convention_bullets(rel)
-        assert len(bullets) == 5, f"{rel}: {len(bullets)} convention bullets"
+        assert len(bullets) == 6, f"{rel}: {len(bullets)} convention bullets"
         body = _plain("\n".join(bullets))
         missing = [p for p in CONVENTION_PHRASES if _plain(p) not in body]
         assert not missing, f"{rel}: convention lacks {missing}"
@@ -699,12 +800,8 @@ EXISTENCE_PHRASE = re.compile(
     re.IGNORECASE,
 )
 # (file, anchor inside the paragraph, reason)
-ARM_C_ALLOWLIST: tuple[tuple[str, str, str], ...] = (
-    ("commands/orchestrate.md", "**Artifact exists and is non-empty** — for a PREPARE phase",
-     "self-check of an artifact this phase just wrote; absence is a fault, so an error is correct"),
-    ("commands/orchestrate.md", "**Artifact exists and is non-empty** — for an ARCHITECT phase",
-     "self-check of an artifact this phase just wrote; absence is a fault, so an error is correct"),
-)
+ARM_C_ALLOWLIST: tuple[tuple[str, str, str], ...] = ()
+
 
 
 NEGATION = re.compile(r"\b(?:never|not|no|without|avoid|instead of)\b|n't\b", re.IGNORECASE)

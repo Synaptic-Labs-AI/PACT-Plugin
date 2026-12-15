@@ -929,6 +929,7 @@ def _settle_before_summary_read(input_data: dict) -> None:
         else:
             if _SUMMARY_STEM not in json.dumps(tool_input).lower():
                 # A Glob wildcard can match the summary without spelling its name.
+                # Read and Bash inputs carry no pattern, so for them this always returns.
                 pattern = tool_input.get("pattern") if isinstance(tool_input, dict) else None
                 if not (isinstance(pattern, str) and _may_match_summary(pattern)):
                     return
