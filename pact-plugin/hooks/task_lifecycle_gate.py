@@ -1057,6 +1057,13 @@ def _emit_lead_side_agent_handoff(
         # process). Reached with no context only through is_lead (the
         # canonical-frame gate's topology leg needs the context), so the
         # frame is lead by construction.
+        # This is also the #917 marker-claim precondition: it runs before
+        # handoff_already_emitted, so a fire with no journal never claims the
+        # O_EXCL marker. A journal that resolves but fails to write is handled by
+        # the compensating unclaim after append_event. Do not add a second
+        # get_journal_path() check before the claim: the context is cached per
+        # process, so it would test the same value and could never fire.
+        # F3 twin: agent_handoff_emitter.main.
         if not get_journal_path():
             try:
                 print(
@@ -1096,19 +1103,6 @@ def _emit_lead_side_agent_handoff(
         # blank subject is not a teachback), so substituting here does not
         # change the teachback gate.
         subject = emit_side_subject(subject)
-        # #917 symmetry: same writability precondition as b1
-        # (agent_handoff_emitter). In the lead's gate process this is a no-op
-        # (the lead's context is persisted -> get_journal_path() resolves), but
-        # keeping both emit paths' marker-claim preconditions IDENTICAL prevents
-        # the b1/b2 divergence class (#887/#901): a future change that makes b2
-        # reachable from a non-lead / unresolvable context cannot silently
-        # claim-without-write and poison the shared marker. Pure read; the
-        # mark-then-write order below is unchanged.
-        # F3: this gate is the TWIN of agent_handoff_emitter.main — keep both
-        # in parity. Mark-then-write / O_EXCL contract:
-        # shared/agent_handoff_marker.already_emitted.
-        if not get_journal_path():
-            return
         # The CONTENT term is hashed from the SAME `handoff` mapping passed
         # to make_event below, and never from a re-read of disk. b2 receives
         # its mapping from the caller, so hashing the value about to be
@@ -1119,8 +1113,8 @@ def _emit_lead_side_agent_handoff(
             return
         # #917 R1 (compensating-unclaim): we OWN the marker here (already_emitted
         # returned False = fresh O_EXCL claim). Roll the claim back if the write
-        # returns False (schema rejection / unwritable dir — the residual paths
-        # the writability gate does NOT cover) OR raises, so a later writable
+        # returns False (schema rejection / unwritable dir — the paths the
+        # no-context deferral does not cover) OR raises, so a later writable
         # fire can re-emit instead of being permanently suppressed by the
         # poisoned marker. Best-effort + fail-safe (worst case reverts to
         # today's behavior). F3 twin of agent_handoff_emitter.main.

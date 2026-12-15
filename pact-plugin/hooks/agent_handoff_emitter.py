@@ -146,6 +146,13 @@ def main() -> None:
         # lead-side emit, or a host re-dispatch) emits exactly once. A tmux
         # teammate takes this path on every completion by design; only a lead
         # frame writes the failure log.
+        # This is also the #917 marker-claim precondition: it runs before
+        # handoff_already_emitted, so a fire with no journal never claims the
+        # O_EXCL marker. A journal that resolves but fails to write is handled by
+        # the compensating unclaim after append_event. Do not add a second
+        # get_journal_path() check before the claim: the context is cached per
+        # process, so it would test the same value and could never fire.
+        # F3 twin: task_lifecycle_gate._emit_lead_side_agent_handoff.
         if not get_journal_path():
             frame = classify_frame(input_data)
             raw_id = input_data.get("task_id")
@@ -182,7 +189,7 @@ def main() -> None:
         # whitespace-only str fields (session_journal._validate_event_schema),
         # so a "   " subject would pass this bare-falsy check, claim the O_EXCL
         # marker, then FAIL append_event — the claim-without-write poison the
-        # writability gate only NARROWED. Substituting the sentinel here makes
+        # no-context deferral only NARROWED. Substituting the sentinel here makes
         # the subject deterministically schema-valid before the claim.
         # THE SUBSTITUTION IS THE SHARED HELPER, not a local copy. It is
         # STRICT: any value that is not a non-empty stripped STRING becomes
@@ -237,7 +244,7 @@ def main() -> None:
         # agent name — it fails the journal's non-empty-str `agent` schema
         # (session_journal._validate_event_schema) and would claim the O_EXCL
         # marker then fail append_event (the claim-without-write poison the
-        # writability gate only narrowed). Treat it as ABSENT so the stdin
+        # no-context deferral only narrowed). Treat it as ABSENT so the stdin
         # teammate_name fallback can still preserve the handoff; suppress only
         # when NEITHER source yields a non-whitespace name.
         # This owner fallback is RECORDED IN PROSE by the harvest, at Step 3
@@ -383,8 +390,7 @@ def main() -> None:
         # belongs to another store must write NEITHER event, and evaluating
         # that guard after this call left the snapshot in the journal under
         # the payload subject while the handoff was suppressed. The hardened
-        # exits below (signal gate, handoff-presence gate, writability gate,
-        # marker gate) would make an after-the-emit call unreachable for
+        # exits below (signal gate, handoff-presence gate, marker gate) would make an after-the-emit call unreachable for
         # exactly the tasks whose seam coverage matters here — self-completed
         # tasks with sibling metadata but no/malformed handoff, and signal
         # tasks (which DO snapshot; the agent_handoff suppression below is
@@ -435,35 +441,10 @@ def main() -> None:
         # truthy-but-non-dict handoff (str/list) would pass a bare presence
         # check, claim the marker, then FAIL append_event's schema validation
         # — an orphaned/poisoned marker (the same failure class the #917
-        # writability gate below closes for the unwritable case). isinstance
+        # no-context deferral above closes for the unwritable case). isinstance
         # makes a malformed handoff DEFER (claim nothing) too.
         handoff = task_metadata.get("handoff")
         if not isinstance(handoff, dict) or not handoff:
-            print(_SUPPRESS_OUTPUT)
-            sys.exit(0)
-
-        # #917: canonical-journal writability precondition. The O_EXCL marker
-        # below is an optimistic "we emitted it" promise claimed BEFORE
-        # append_event. On a teammate TaskCompleted frame, b1 resolves the
-        # marker team_name from the session context (get_pact_context, above)
-        # while its OWN session context may be unpersisted (teammate persist is
-        # is_lead-gated, #877) -> get_journal_path() == "" -> the append below
-        # would FAIL after the marker is claimed, poisoning it and permanently
-        # suppressing the lead-side b2 emit via handoff_already_emitted().
-        # Gate the claim
-        # on writability so a non-writable fire DEFERS to a writable one (the
-        # lead's b2) instead of poisoning. This is a PURE read (get_journal_path
-        # does not create the marker); mark-then-write exactly-once below is
-        # unchanged — only the precondition is added. The marker team_name and
-        # get_journal_path()/append_event() now resolve from the SAME
-        # get_pact_context()/get_session_dir() source, so a resolvable team_name
-        # implies a resolvable journal path: the gate fires at least as often as
-        # it must and cannot false-negative a fire that append would have
-        # written.
-        # F3: this gate is the TWIN of task_lifecycle_gate._emit_lead_side_agent_handoff
-        # — keep both in parity. Mark-then-write / O_EXCL contract:
-        # shared/agent_handoff_marker.already_emitted.
-        if not get_journal_path():
             print(_SUPPRESS_OUTPUT)
             sys.exit(0)
 
@@ -522,7 +503,7 @@ def main() -> None:
         # #917 R1 (compensating-unclaim): we OWN the marker here (already_emitted
         # returned False = a fresh O_EXCL claim). If the write returns False
         # (schema rejection, or a resolvable-but-unwritable journal dir — the
-        # residual paths the writability gate does NOT cover) OR raises, roll the
+        # paths the no-context deferral does not cover) OR raises, roll the
         # claim back so a later writable/valid fire can re-emit instead of being
         # permanently suppressed by the poisoned marker. Best-effort + fail-safe:
         # worst case the marker persists (today's pre-R1 behavior). F3 twin:
