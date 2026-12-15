@@ -949,6 +949,9 @@ SHELL_COMMANDS = {
         # to keep; the placeholder reads as a redirect, so as written it counts.
         "grep -c": "read",
         "cat <task file> | jq ...": "counted",
+        # The completion-marker form the file-probe rule tells an agent to run a
+        # background command with; it writes files, so it counts.
+        "<command> > out 2>&1; echo rc=$? > out.done": "counted",
     },
 }
 # Commands the lead files named before their git and gh lists moved into

@@ -4048,7 +4048,10 @@ class TestSummaryReadSettleSeat:
         ("Glob", {"pattern": "./compact-summary.txt", "path": "/sessions/proj/sid"}),
         ("Glob", {"pattern": "./*.txt", "path": "/sessions/proj/sid/compact-summary.txt"}),
         ("Glob", {"pattern": "./compact-summary*", "path": "/sessions/proj/sid"}),
-    ], ids=["read", "bash-cat", "bash-mv", "glob", "glob-name-in-path", "glob-wildcard"])
+        ("Glob", {"pattern": "./compact*.txt", "path": "/sessions/proj/sid"}),
+        ("Glob", {"pattern": "*/*summary.txt", "path": "/sessions"}),
+    ], ids=["read", "bash-cat", "bash-mv", "glob", "glob-name-in-path", "glob-wildcard",
+            "glob-unnamed-wildcard", "glob-nested-unnamed-wildcard"])
     def test_a_read_glob_or_bash_naming_the_summary_settles_with_the_read_wait(self, monkeypatch, tool_name, tool_input):
         import bootstrap_gate
         from shared import compaction_owner
@@ -4064,7 +4067,9 @@ class TestSummaryReadSettleSeat:
         ("Write", {"file_path": "compact-summary.txt", "content": ""}),
         ("Agent", {"prompt": "read compact-summary.txt"}),
         ("Glob", {"pattern": "./notes.md", "path": "/sessions/proj/sid"}),
-    ], ids=["read-other-file", "edit", "write", "agent", "glob-other-file"])
+        ("Glob", {"pattern": "./compact*.md", "path": "/sessions/proj/sid"}),
+    ], ids=["read-other-file", "edit", "write", "agent", "glob-other-file",
+            "glob-wildcard-other-file"])
     def test_any_other_call_costs_one_string_test_and_no_filesystem_or_import(self, monkeypatch, tool_name, tool_input):
         import builtins
         import os

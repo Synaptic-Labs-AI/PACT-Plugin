@@ -325,9 +325,10 @@ class TestExistenceCountSurvivesTruncation:
         )
         assert "path {ledger path}" in call, call
         assert "output_mode count" in call, call
-        for limiter in ("head_limit", "offset"):
-            assert limiter not in call, f"{limiter} limits the count: {call!r}"
-        assert not re.search(r"\bhead\b", call), f"head limits the count: {call!r}"
+        # A limiter may sit in any sentence of Step 8, not only the call's own.
+        step8 = region(skill_text, "### Step 8", "### Step 9")
+        for limiter in (r"\bhead_limit\b", r"\boffset\b", r"\bhead\b"):
+            assert not re.search(limiter, step8), f"{limiter} limits the count in Step 8"
 
         ledger = tmp_path / "session_processed_tasks.md"
         build_oversized_ledger(ledger, [TARGET_HEADER])
@@ -340,16 +341,26 @@ class TestExistenceCountSurvivesTruncation:
         assert step8, "Step 8 region is empty — nothing was read"
         first_route = step8.find("`1`:")
         assert first_route != -1, "no `1`: routing clause in Step 8"
-        before = step8[:first_route]
-        assert "./session_processed_tasks.md" in before
-        assert "write it" in before
+        before = step8[:first_route].replace("`", "")
+        assert "pattern ./session_processed_tasks.md" in before
+        # The branch, from its condition to "skip the count", must write the
+        # ledger and carry no refusal or negation: a bare "write it" token is
+        # also satisfied by "do not write it".
+        head = "If Glob returns nothing, the ledger is absent:"
+        start = before.find(head)
+        assert start != -1, f"no {head!r} clause before the count routes"
+        end = before.find("skip the count", start)
+        assert end != -1, "the absent-ledger branch does not end at 'skip the count'"
+        branch = before[start + len(head):end]
+        assert branch.lstrip().startswith("write it"), branch
+        assert not re.search(r"\b(?:refuse|never|not|no|don't)\b", branch, re.I), branch
 
     def test_a_grep_error_is_refused_after_the_counts(self, skill_text):
         step8 = region(skill_text, "### Step 8", "### Step 9")
         assert step8, "Step 8 region is empty — nothing was read"
         two_plus = step8.find("`2` or more:")
         assert two_plus != -1, "no `2` or more: routing clause in Step 8"
-        assert "is NOT `0`: refuse and report" in step8[two_plus:]
+        assert "A `Grep` call that returns an error is NOT `0`: refuse and report" in step8[two_plus:]
 
 
 class TestUnionRuleIsCoupledAcrossItsThreeSites:

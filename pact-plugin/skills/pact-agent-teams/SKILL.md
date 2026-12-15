@@ -662,11 +662,11 @@ When running Bash commands that touch config-root paths, use simple standalone c
 
 ## Probing for Files That May Not Exist
 
-- To learn whether a file that may not exist exists, including a background command's result file, use the `Glob` tool. Set `path` to a directory certain to exist and put the uncertain part in `pattern`, with at least one `/` in it: `./<name>` for a file directly in `path`. Zero matches means absent. `Read` only a path `Glob` returned.
+- To learn whether a file that may not exist exists, including a background command's completion marker, use the `Glob` tool. Set `path` to a directory certain to exist and put the uncertain part in `pattern`, with at least one `/` in it: `./<name>` for a file directly in `path`. Zero matches means absent. `Read` only a path `Glob` returned.
 - `Glob` matches files, never directories. To learn whether a directory exists, glob a file that lives in it.
 - To learn whether a file contains a line, use the `Grep` tool with `output_mode` `count` on a file `Glob` has shown exists. Zero matches means absent.
 - Do not probe with `ls`, `stat`, `test`, `cat`, `Read` or `grep -c`. A read of the form `cat <task file> | jq ...` is not a probe; keep it.
-- Before reading a background command's result file, `Glob` it; zero matches means it is not written yet. Wait for the harness's completion notice when it gives one; otherwise `Glob` the result file and `Read` it only once `Glob` returns it.
+- Never treat a background command's output file existing as the command having finished: the file exists from launch. Wait for the harness's completion notice when it gives one. Otherwise have the command write a marker only at its end, such as `<command> > out 2>&1; echo rc=$? > out.done`, `Glob` for `./out.done`, and `Read` the output only once `Glob` returns the marker. If you run in-process you get no notice and cannot `Glob` while idle: check within the same turn, or SET `intentional_wait` naming the job before you idle, per the agent-teams skill's Wait Discipline for Self-Started Work.
 
 ## Before Completing
 

@@ -589,8 +589,9 @@ class TestLedgerPruneRulings:
             "If the session directory does not exist under `{config_dir}`, "
             "the section cannot be verified from this root: it stays."
         ) in bullet
-        # An id-less header resolves by prefix glob only on exactly one match.
-        assert "two or more matches mean the section cannot be verified: it stays" in bullet
+        # An id-less header resolves by prefix find only on exactly one line.
+        assert ("two or more lines, a line whose project folder is not a project by the shape above, "
+                "or a non-zero exit mean the section cannot be verified: it stays") in bullet
         assert "A `{team_id}` of any other shape with no project or session id cannot be resolved: the section stays" in bullet
         assert "In every other verification outcome, the section stays" in bullet
         # A null start is could-not-verify, never complete: the CLI prints the
@@ -645,9 +646,9 @@ class TestLedgerPruneRulings:
 
     def test_id_less_header_resolves_only_on_exactly_one_match(self, skill_content):
         bullet = _prune_bullet(skill_content)
-        assert "`pattern` `*/XXXXXXXX-*/session-journal.jsonl`" in bullet
-        assert "exactly one match is a file in the session directory, continue with that directory as if the header had named it" in bullet
-        assert "no match means the session cannot be located from this config root: it stays" in bullet
+        assert "-name 'XXXXXXXX-*'" in bullet
+        assert "exactly one line is the session directory, continue with it as if the header had named it" in bullet
+        assert "no line means the session cannot be located from this config root: it stays" in bullet
 
     def test_equal_ts_is_not_later(self, skill_content):
         bullet = _prune_bullet(skill_content)

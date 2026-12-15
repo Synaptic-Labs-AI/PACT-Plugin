@@ -87,6 +87,16 @@ EDITED_SITES = (
 )
 
 FENCE = "```"
+FENCE_MARKS = ("```", "~~~")
+
+
+def _fence_mark(line: str) -> str | None:
+    """The fence marker a line opens or closes with, or None."""
+    stripped = line.lstrip()
+    for mark in FENCE_MARKS:
+        if stripped.startswith(mark):
+            return mark
+    return None
 
 
 def _read(rel: str, root: Path = PLUGIN_ROOT) -> str:
@@ -95,13 +105,14 @@ def _read(rel: str, root: Path = PLUGIN_ROOT) -> str:
 
 def _unfenced_lines(text: str) -> list[str]:
     """Lines outside fences, headings dropped; fence and heading lines become blank."""
-    out, fenced = [], False
+    out, fence = [], None
     for line in text.splitlines():
-        if line.lstrip().startswith(FENCE):
-            fenced = not fenced
+        mark = _fence_mark(line)
+        if mark and fence in (None, mark):
+            fence = None if fence else mark
             out.append("")
             continue
-        if fenced or re.match(r"\s*#{1,6}\s", line):
+        if fence or re.match(r"\s*#{1,6}\s", line):
             out.append("")
             continue
         out.append(line)
@@ -138,22 +149,24 @@ class TestPopulation:
 
 PROBE = re.compile(
     r"(?:^\s*|[;&|({]\s*|\b(?:then|do|else)\s+)"
-    r"(?P<head>ls|stat|cat|test\s+-[efdsrLh]|\[\s+-[efdsrLh]|grep\s+-[A-Za-z]*c[A-Za-z]*)"
+    r"(?P<head>ls|stat|cat|(?:test|\[\[?)\s+-[abcdefghkprsuwxGLNOS]|grep\s+-[A-Za-z]*c[A-Za-z]*)"
     r"(?=\s)(?P<rest>[^;&|)]*)(?P<after>.?.?)"
 )
 PATHLIKE = re.compile(r"[/{~$]|\.\w{1,5}\b")
-GUARD = re.compile(r"&&|\|\||^\s*(?:if|elif|while)\b")
+# Only a fallback makes a probe exit 0 on absence; X && Y still fails when X does.
+GUARD = re.compile(r"\|\||^\s*(?:if|elif|while|until)\b")
 SPAN = re.compile(r"`([^`\n]+)`")
 
 
 def units(text: str):
     """(line_no, unit) for every inline span outside fences and every fenced line."""
-    fenced = False
+    fence = None
     for no, line in enumerate(text.splitlines(), 1):
-        if line.lstrip().startswith(FENCE):
-            fenced = not fenced
+        mark = _fence_mark(line)
+        if mark and fence in (None, mark):
+            fence = None if fence else mark
             continue
-        if fenced:
+        if fence:
             yield no, line
         else:
             for m in SPAN.finditer(line):
@@ -190,8 +203,11 @@ class TestArmAShellShapeLint:
             "cat {session_dir}/x.txt",
             '  test -f "$P"',
             "stat ~/.claude/x",
+            '[[ -f "$P" ]]',
+            "test -x /a/b",
+            "ls x.txt && echo found",
         ],
-        ids=["ls", "grep-c", "cat", "fenced-test-f", "stat"],
+        ids=["ls", "grep-c", "cat", "fenced-test-f", "stat", "double-bracket", "test-x", "and-only"],
     )
     def test_positive_controls_are_flagged(self, unit):
         assert unit_is_bare_probe(unit), f"Arm A missed a bare probe: {unit!r}"
@@ -205,14 +221,21 @@ class TestArmAShellShapeLint:
             'if [ -f "$P" ]; then',
             "ls",
             "test",
+            "ls x.txt || true",
+            "until test -f /a/b; do sleep 1; done",
         ],
-        ids=["cat-pipe", "guarded-test", "string-test", "if-guard", "bare-ls-word", "bare-test-word"],
+        ids=["cat-pipe", "guarded-test", "string-test", "if-guard", "bare-ls-word", "bare-test-word",
+             "or-fallback", "until-guard"],
     )
     def test_negative_controls_pass(self, unit):
         assert not unit_is_bare_probe(unit), f"Arm A flagged a non-probe: {unit!r}"
 
     def test_a_fenced_probe_is_seen_line_by_line(self):
         text = "intro\n" + FENCE + "bash\nX=1\nls -la \"$X\"/f.txt\n" + FENCE + "\n"
+        assert [u for _, u in units(text) if unit_is_bare_probe(u)] == ['ls -la "$X"/f.txt']
+
+    def test_a_tilde_fenced_probe_is_seen_and_a_nested_marker_does_not_close_it(self):
+        text = "intro\n~~~bash\n```\nls -la \"$X\"/f.txt\n~~~\nls -la after/f.txt\n"
         assert [u for _, u in units(text) if unit_is_bare_probe(u)] == ['ls -la "$X"/f.txt']
 
     def test_no_instruction_file_carries_a_bare_probe(self):
@@ -226,16 +249,18 @@ class TestArmAShellShapeLint:
 REGISTRY = (
     ("agents/pact-secretary.md", "Check for compact summary",
      ("Glob", "path {session_dir}", "pattern ./compact-summary.txt",
-      "path {config_dir}/pact-sessions", "Never test for either file"), 1),
+      "path {config_dir}/pact-sessions", "If Glob returns it, Read it", "Never test for either file"), 1),
     ("skills/pact-handoff-harvest/SKILL.md", "Decide whether your section exists",
      ("pattern ./session_processed_tasks.md", "Grep", "output_mode count",
       "pattern ^## team={your team_id}", "is NOT 0: refuse and report"), 1),
     ("skills/pact-handoff-harvest/SKILL.md", "**Address.**",
-     ("pattern */XXXXXXXX-*/session-journal.jsonl", "path {config_dir}/pact-sessions"), 1),
+     ("find '{config_dir}/pact-sessions' -mindepth 2 -maxdepth 2 -type d -name 'XXXXXXXX-*'",
+      "exits 0 when none match", "or a non-zero exit mean the section cannot be verified: it stays"), 1),
     ("skills/pact-handoff-harvest/SKILL.md", "**Existence.**",
      ("pattern {project}/{session_id}/session-journal.jsonl", "path {config_dir}/pact-sessions"), 1),
     ("skills/pact-handoff-harvest/SKILL.md", "Look for session-journal.jsonl in",
-     ("pattern */*/session-journal.jsonl", "path {config_dir}/pact-sessions"), 1),
+     ("pattern {project}/*/session-journal.jsonl", "path {config_dir}/pact-sessions",
+      "process the matches it returned and report the truncation to the team-lead"), 1),
     ("agents/pact-auditor.md", "decision-logs/{feature}-{domain}.md exists and is non-empty",
      ("Glob", "pattern docs/decision-logs/{feature}-{domain}.md"), 1),
     ("protocols/pact-audit.md", "decision-logs/{feature}-{domain}.md exists and is non-empty",
@@ -255,7 +280,7 @@ REGISTRY = (
     ("commands/plan-mode.md", "Orchestrator should check for existing plan",
      ("Glob", "pattern docs/plans/*.md"), 1),
     ("commands/peer-review.md", "Spawn result.",
-     ("Check whether the review doc exists with Glob",), 1),
+     ("Check whether the review doc exists with Glob", "pattern docs/review/<review doc file name>"), 1),
     ("commands/pin-memory.md", "Target file",
      ("pattern ./.claude/CLAUDE.md", "./CLAUDE.md"), 1),
 )
@@ -290,9 +315,11 @@ CONVENTION_PHRASES = (
     "use the Grep tool with output_mode count on a file Glob has shown exists",
     "Do not probe with ls, stat, test, cat, Read or grep -c.",
     "A read of the form cat <task file> | jq ... is not a probe; keep it.",
-    "Before reading a background command's result file, Glob it; zero matches means it is not written yet.",
-    "Wait for the harness's completion notice when it gives one; otherwise Glob the result file"
-    " and Read it only once Glob returns it.",
+    "Never treat a background command's output file existing as the command having finished:"
+    " the file exists from launch.",
+    "Otherwise have the command write a marker only at its end",
+    "Read the output only once Glob returns the marker.",
+    "check within the same turn, or SET intentional_wait naming the job before you idle",
 )
 
 
@@ -345,8 +372,21 @@ ARM_C_ALLOWLIST: tuple[tuple[str, str, str], ...] = (
 )
 
 
+NEGATION = re.compile(r"\b(?:never|not|no|without|avoid|instead of)\b|n't\b", re.IGNORECASE)
+
+
+def _named_unnegated(para: str, tool: str) -> bool:
+    """True when some mention of tool has no negation earlier in its own clause."""
+    plain = _plain(para)
+    for m in re.finditer(rf"\b{tool}\b", plain):
+        clause = re.split(r"[.;:]\s", plain[:m.start()])[-1]
+        if not NEGATION.search(clause):
+            return True
+    return False
+
+
 def _probe_named(para: str) -> bool:
-    return "Glob" in para or ("Grep" in para and "count" in para)
+    return _named_unnegated(para, "Glob") or (_named_unnegated(para, "Grep") and "count" in para)
 
 
 def arm_c_violations(root: Path = PLUGIN_ROOT) -> list[str]:
@@ -375,6 +415,14 @@ def test_arm_c_flags_a_planted_prose_probe(tmp_path):
         (tmp_path / sub).mkdir()
     (tmp_path / "agents" / "x.md").write_text(
         "Read `{session_dir}/compact-summary.txt` if it exists.\n", encoding="utf-8")
+    assert len(arm_c_violations(tmp_path)) == 1
+
+
+def test_arm_c_flags_a_probe_whose_only_glob_is_negated(tmp_path):
+    for sub in ("agents", "commands", "protocols", "skills"):
+        (tmp_path / sub).mkdir()
+    (tmp_path / "agents" / "x.md").write_text(
+        "Read `docs/plans/x.md` if it exists; never use `Glob` for this.\n", encoding="utf-8")
     assert len(arm_c_violations(tmp_path)) == 1
 
 

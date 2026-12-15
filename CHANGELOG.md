@@ -26,12 +26,15 @@ Stops PACT instructions from causing tool errors when an agent checks for a file
 
 ### What landed
 
-- The agent-teams skill and the orchestrator persona carry one rule for probing a file that may not exist: `Glob` on a directory certain to exist, with a pattern that contains a `/`; `Grep` count mode for a line in a file `Glob` has shown; and `Glob` a background command's result file before reading it.
+- The agent-teams skill and the orchestrator persona carry one rule for probing a file that may not exist: `Glob` on a directory certain to exist, with a pattern that contains a `/`; `Grep` count mode for a line in a file `Glob` has shown; and, for a background command, wait for the harness's completion notice or `Glob` a marker file the command writes only when it ends, never the output file, which exists from launch. An in-process teammate checks within the same turn or sets `intentional_wait` before idling.
 - Each instruction that checks for such a file names the tool inline: the secretary's compaction-summary check (with a pattern that cannot match other sessions' summaries), the harvest ledger's section count, the harvest prune and orphan-recovery lookups, the auditor's decision-log check, the docs and plan checks in `/PACT:comPACT`, `/PACT:orchestrate` and `/PACT:plan-mode`, the review doc in `/PACT:peer-review`, and the fallback target in `/PACT:pin-memory`.
-- The harvest ledger step now handles a missing ledger file: it writes the file with your section instead of refusing.
-- The bootstrap gate settles a staged compaction summary before a `Glob` that names it, as it already did for `Read` and `Bash`, and the post-compaction recovery instruction tells the team-lead to `Glob` for the summary before reading it.
+- The harvest ledger step now handles a missing ledger file: it writes the file with your section instead of refusing. A step that only reads the ledger treats a missing one as an empty processed set, and a `Glob` that returns an error is refused rather than read as absence.
+- Behaviour change: orphaned-handoff recovery now searches only the current project's sessions (`{project}/*/session-journal.jsonl`), not every project's. Recovered work is recorded in this project's ledger and memory, and the all-projects search returned about 1,650 paths.
+- The harvest prune lookup by session-id prefix uses `find -type d`, so two directories sharing a prefix still leave the section in place, and a project name outside letters, digits, `_` and `-` counts as no project.
+- The bootstrap gate settles a staged compaction summary before a `Glob` that names it, as it already did for `Read` and `Bash`, including a wildcard pattern whose last segment matches the summary's name, and the post-compaction recovery instruction tells the team-lead to `Glob` for the summary before reading it.
 - The existing pin tests for the ledger count, the prune lookup and the post-compaction instruction now read the new wording.
-- A new test module, `test_absent_probe_convention.py`, fails on an `ls`, `stat`, `test`, `cat` or `grep -c` probe of a path in any instruction file, pins each fixed site to its `Glob` or `Grep` form, and flags a new paragraph that checks an optional path without naming `Glob`.
+- A new test module, `test_absent_probe_convention.py`, fails on an `ls`, `stat`, `test`, `cat` or `grep -c` probe of a path in any instruction file, pins each fixed site to its `Glob` or `Grep` form, and flags a new paragraph that checks an optional path without naming `Glob`. Only `||` and `if`/`elif`/`while`/`until` count as guarding a probe, and `[[ -f ]]`, every `test` file flag and tilde-fenced code blocks are caught.
+- The non-mocked bootstrap-gate seam test now sends a `Glob` frame as well as a `Read` frame, and the ledger, post-compaction and harvest pins check the anchored clause rather than a bare substring.
 
 ### Why
 

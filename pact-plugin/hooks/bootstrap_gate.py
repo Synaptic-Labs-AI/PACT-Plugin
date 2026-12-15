@@ -74,6 +74,7 @@ Output: JSON with hookSpecificOutput.permissionDecision (deny case)
 from __future__ import annotations
 
 # ─── stdlib first (used by _emit_load_failure_deny BEFORE wrapped imports) ───
+import fnmatch
 import json
 import os
 import sys
@@ -759,15 +760,22 @@ def _settle_before_summary_read(input_data: dict) -> None:
     say whose compaction it was landed after the compaction hooks had returned.
     This hook runs before the tool does, so settling here puts the lead's
     summary in place before the read opens the file. Every other call pays one
-    string test: the import sits after that test and inside the try, so a broken
+    string test, plus a pattern match for a Glob: the import sits after those tests and inside the try, so a broken
     module can never reach this gate's decision. Never raises, and never changes
     the decision.
     """
     try:
         if input_data.get("tool_name") not in _SUMMARY_READ_TOOLS:
             return
-        if "compact-summary" not in json.dumps(input_data.get("tool_input")):
-            return
+        tool_input = input_data.get("tool_input")
+        if "compact-summary" not in json.dumps(tool_input):
+            # A Glob wildcard can match the summary without spelling its name.
+            pattern = tool_input.get("pattern") if isinstance(tool_input, dict) else None
+            if not (
+                isinstance(pattern, str)
+                and fnmatch.fnmatchcase("compact-summary.txt", pattern.rsplit("/", 1)[-1])
+            ):
+                return
         from shared import compaction_owner
 
         session_dir = pact_context.get_session_dir()

@@ -7631,7 +7631,7 @@ class TestCompactionSeats:
         context = self._run_real_hook(tmp_path)
         assert context.startswith(f"{self.MARKER}{self.CLAUSE}\n\n{self.RAN}\n\n")
         assert self.INVOKE not in context and self.WAIT not in context
-        assert "Recover session state: (1) Glob " in context
+        assert f"Recover session state: (1) Glob `{session_dir}` for pattern `./compact-summary.txt` " in context
         assert f"{self.TASK_FILES}{self._step_at_root()} Re-engage secretary: " in context
 
     def test_a_compaction_keeps_the_recorded_start_and_rewrites_both_files_byte_identically(self, monkeypatch, tmp_path):

@@ -21,6 +21,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from fixtures.role_frames import (
     captured_compaction_lead_postcompact,
     captured_compaction_lead_sessionstart,
@@ -92,9 +94,11 @@ class Session:
         assert self.run("postcompact_archive.py", postcompact) == {"suppressOutput": True}
         return started["hookSpecificOutput"]["additionalContext"]
 
-    def read_summary(self):
+    def read_summary(self, tool="Read"):
+        tool_input = ({"file_path": str(self.canonical)} if tool == "Read"
+                      else {"pattern": "./compact-summary.txt", "path": str(self.session_dir)})
         frame = {"hook_event_name": "PreToolUse", "agent_type": "PACT:pact-orchestrator", "session_id": SID,
-                 "tool_name": "Read", "tool_input": {"file_path": str(self.canonical)}}
+                 "tool_name": tool, "tool_input": tool_input}
         output = self.run("bootstrap_gate.py", frame)
         assert "permissionDecision" not in json.dumps(output), output
 
@@ -107,7 +111,11 @@ class Session:
         return [(e["verdict"], e["basis"]) for e in events if e.get("type") == "compaction_attributed"]
 
 
-def test_a_teammate_compaction_never_replaces_the_lead_summary(tmp_path):
+READ_TOOLS = pytest.mark.parametrize("tool", ["Read", "Glob"])
+
+
+@READ_TOOLS
+def test_a_teammate_compaction_never_replaces_the_lead_summary(tmp_path, tool):
     session = Session(tmp_path)
     post = captured_compaction_teammate_postcompact()
 
@@ -120,7 +128,7 @@ def test_a_teammate_compaction_never_replaces_the_lead_summary(tmp_path):
     assert json.loads(pending.read_text(encoding="utf-8"))["summary"] == post["compact_summary"]
 
     session.summary_lands(session.teammate, post["compact_summary"])
-    session.read_summary()
+    session.read_summary(tool)
 
     assert session.canonical.read_text(encoding="utf-8") == "THE LEAD'S OWN SUMMARY"
     [kept] = session.session_dir.glob("compact-summary.teammate-*.txt")
@@ -129,7 +137,8 @@ def test_a_teammate_compaction_never_replaces_the_lead_summary(tmp_path):
     assert session.attributions() == [("teammate", "content")]
 
 
-def test_a_lead_compaction_reaches_the_summary_file_before_its_read(tmp_path):
+@READ_TOOLS
+def test_a_lead_compaction_reaches_the_summary_file_before_its_read(tmp_path, tool):
     session = Session(tmp_path)
     post = captured_compaction_lead_postcompact()
 
@@ -137,7 +146,7 @@ def test_a_lead_compaction_reaches_the_summary_file_before_its_read(tmp_path):
     assert session.canonical.read_text(encoding="utf-8") == "THE LEAD'S OWN SUMMARY"
 
     session.summary_lands(session.lead, post["compact_summary"])
-    session.read_summary()
+    session.read_summary(tool)
 
     assert session.canonical.read_text(encoding="utf-8") == post["compact_summary"]
     assert session.staged() == []
