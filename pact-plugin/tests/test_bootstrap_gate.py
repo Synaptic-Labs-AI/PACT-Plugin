@@ -4027,38 +4027,43 @@ class TestCanonicalSecretarySpawnAdversarial:
 
 class TestSummaryReadSettleSeat:
     """bootstrap_gate settles staged compaction summaries before a Read, Glob, Grep
-    or Bash that names one. Every other call pays one string test: no filesystem access
-    and no import. The seat never changes the gate's decision."""
+    or Bash that may read one. A Read or Bash that does not name one pays one string
+    test. A Glob or Grep that its string and pattern checks rule out pays nothing more;
+    one they leave open resolves its search root with realpath, which lists no
+    directory, and settles only when that root is the pact-sessions directory, inside
+    it or above it. No import runs before that. The seat never changes the gate's
+    decision."""
 
-    SESSION_DIR = "/sessions/proj/sid"
+    SESSION_DIR = "/cfg/pact-sessions/proj/sid"
 
     def _spy(self, monkeypatch):
         import bootstrap_gate
         from shared import compaction_owner
 
         calls = []
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/cfg")
         monkeypatch.setattr(compaction_owner, "settle", lambda *a, **k: calls.append((a, k)) or [])
         monkeypatch.setattr(bootstrap_gate.pact_context, "get_session_dir", lambda: self.SESSION_DIR)
         return calls
 
     @pytest.mark.parametrize("tool_name, tool_input", [
-        ("Read", {"file_path": "/sessions/proj/sid/compact-summary.txt"}),
+        ("Read", {"file_path": "/cfg/pact-sessions/proj/sid/compact-summary.txt"}),
         ("Bash", {"command": "cat /sessions/proj/sid/compact-summary.txt"}),
         ("Bash", {"command": "mv compact-summary.txt compact-summary-2026-09-14T01-24-47.txt"}),
-        ("Glob", {"pattern": "./compact-summary.txt", "path": "/sessions/proj/sid"}),
-        ("Glob", {"pattern": "./*.txt", "path": "/sessions/proj/sid/compact-summary.txt"}),
-        ("Glob", {"pattern": "./compact-summary*", "path": "/sessions/proj/sid"}),
-        ("Glob", {"pattern": "./compact*.txt", "path": "/sessions/proj/sid"}),
-        ("Glob", {"pattern": "*/*summary.txt", "path": "/sessions"}),
-        ("Glob", {"pattern": "./{compact,x}-summary.txt", "path": "/sessions/proj/sid"}),
-        ("Glob", {"pattern": "./{notes.md,{x,compact}-summary.txt}", "path": "/sessions/proj/sid"}),
-        ("Grep", {"pattern": "x", "path": "/sessions/proj/sid/compact-summary.txt"}),
-        ("Grep", {"pattern": "x", "path": "/sessions/proj/sid", "glob": "compact*.txt"}),
-        ("Grep", {"pattern": "x", "path": "/sessions/proj/sid"}),
+        ("Glob", {"pattern": "./compact-summary.txt", "path": "/cfg/pact-sessions/proj/sid"}),
+        ("Glob", {"pattern": "./*.txt", "path": "/cfg/pact-sessions/proj/sid/compact-summary.txt"}),
+        ("Glob", {"pattern": "./compact-summary*", "path": "/cfg/pact-sessions/proj/sid"}),
+        ("Glob", {"pattern": "./compact*.txt", "path": "/cfg/pact-sessions/proj/sid"}),
+        ("Glob", {"pattern": "*/*summary.txt", "path": "/cfg/pact-sessions"}),
+        ("Glob", {"pattern": "./{compact,x}-summary.txt", "path": "/cfg/pact-sessions/proj/sid"}),
+        ("Glob", {"pattern": "./{notes.md,{x,compact}-summary.txt}", "path": "/cfg/pact-sessions/proj/sid"}),
+        ("Grep", {"pattern": "x", "path": "/cfg/pact-sessions/proj/sid/compact-summary.txt"}),
+        ("Grep", {"pattern": "x", "path": "/cfg/pact-sessions/proj/sid", "glob": "compact*.txt"}),
+        ("Grep", {"pattern": "x", "path": "/cfg/pact-sessions/proj/sid"}),
         ("Grep", {"pattern": "x"}),
-        ("Grep", {"pattern": "x", "path": "/sessions/proj/sid/compact-summary.txt", "glob": "*.md"}),
-        ("Grep", {"pattern": "x", "path": "/sessions/proj/sid", "glob": "*.md,*.txt"}),
-        ("Grep", {"pattern": "x", "path": "/sessions/proj/sid", "glob": "!*.md"}),
+        ("Grep", {"pattern": "x", "path": "/cfg/pact-sessions/proj/sid/compact-summary.txt", "glob": "*.md"}),
+        ("Grep", {"pattern": "x", "path": "/cfg/pact-sessions/proj/sid", "glob": "*.md,*.txt"}),
+        ("Grep", {"pattern": "x", "path": "/cfg/pact-sessions/proj/sid", "glob": "!*.md"}),
     ], ids=["read", "bash-cat", "bash-mv", "glob", "glob-name-in-path", "glob-wildcard",
             "glob-unnamed-wildcard", "glob-nested-unnamed-wildcard", "glob-brace", "glob-nested-brace",
             "grep-path", "grep-glob", "grep-directory-no-glob", "grep-no-path",
@@ -4074,12 +4079,12 @@ class TestSummaryReadSettleSeat:
 
     @pytest.mark.parametrize("tool_name, tool_input", [
         ("Read", {"file_path": "/project/README.md"}),
-        ("Edit", {"file_path": "/sessions/proj/sid/compact-summary.txt", "old_string": "a", "new_string": "b"}),
+        ("Edit", {"file_path": "/cfg/pact-sessions/proj/sid/compact-summary.txt", "old_string": "a", "new_string": "b"}),
         ("Write", {"file_path": "compact-summary.txt", "content": ""}),
         ("Agent", {"prompt": "read compact-summary.txt"}),
-        ("Glob", {"pattern": "./notes.md", "path": "/sessions/proj/sid"}),
-        ("Glob", {"pattern": "./compact*.md", "path": "/sessions/proj/sid"}),
-        ("Glob", {"pattern": "./{notes,x}-summary.txt", "path": "/sessions/proj/sid"}),
+        ("Glob", {"pattern": "./notes.md", "path": "/cfg/pact-sessions/proj/sid"}),
+        ("Glob", {"pattern": "./compact*.md", "path": "/cfg/pact-sessions/proj/sid"}),
+        ("Glob", {"pattern": "./{notes,x}-summary.txt", "path": "/cfg/pact-sessions/proj/sid"}),
         ("Grep", {"pattern": "x", "path": "/project/src", "glob": "*.md"}),
         ("Grep", {"pattern": "compact-summary|.*", "path": "/project/src", "glob": "*.py"}),
     ], ids=["read-other-file", "edit", "write", "agent", "glob-other-file",
@@ -4119,16 +4124,91 @@ class TestSummaryReadSettleSeat:
     def test_a_glob_less_grep_of_another_existing_file_does_not_settle(self, monkeypatch, tmp_path, relative):
         import bootstrap_gate
 
-        (tmp_path / "notes.md").write_text("x")
-        path = "notes.md" if relative else str(tmp_path / "notes.md")
+        sid = tmp_path / "pact-sessions" / "proj" / "sid"
+        sid.mkdir(parents=True)
+        (sid / "notes.md").write_text("x")
+        path = "notes.md" if relative else str(sid / "notes.md")
         calls = self._spy(monkeypatch)
-        frame = {"tool_name": "Grep", "tool_input": {"pattern": "x", "path": path}, "cwd": str(tmp_path)}
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+        frame = {"tool_name": "Grep", "tool_input": {"pattern": "x", "path": path}, "cwd": str(sid)}
         bootstrap_gate._settle_before_summary_read(frame)
         assert calls == []
 
+    # Each row's root is relative to a config root holding pact-sessions/proj/sid and
+    # a project folder beside it; None runs without a path. Read and Bash ignore it.
+    @pytest.mark.parametrize("tool_name, tool_input, cwd, settles", [
+        ("Grep", {"pattern": "x", "path": "{project}"}, "{project}", False),
+        ("Grep", {"pattern": "x"}, "{project}", False),
+        ("Grep", {"pattern": "x", "path": "src"}, "{project}", False),
+        ("Grep", {"pattern": "x", "path": "{config}"}, "{project}", True),
+        ("Grep", {"pattern": "x", "path": "{config}/pact-sessions"}, "{project}", True),
+        ("Grep", {"pattern": "x", "path": "{config}/pact-sessions/proj/sid"}, "{project}", True),
+        ("Grep", {"pattern": "x", "path": "pact-sessions/proj/sid"}, "{config}", True),
+        ("Grep", {"pattern": "x"}, "{config}/pact-sessions/proj", True),
+        ("Grep", {"pattern": "x", "path": "{project}/link"}, "{project}", True),
+        ("Grep", {"pattern": "x", "path": "{config}/pact-sessions-other"}, "{project}", False),
+        ("Grep", {"pattern": "x", "path": "{project}", "glob": "*.txt"}, "{project}", False),
+        ("Grep", {"pattern": "x", "path": "{project}/compact-summary.txt"}, "{project}", False),
+        ("Glob", {"pattern": "**/*", "path": "{project}"}, "{project}", False),
+        ("Glob", {"pattern": "**/*"}, "{project}", False),
+        ("Glob", {"pattern": "./compact-summary.txt", "path": "{project}"}, "{project}", False),
+        ("Glob", {"pattern": "**/*", "path": "{config}"}, "{project}", True),
+        ("Glob", {"pattern": "./*", "path": "{config}/pact-sessions/proj/sid"}, "{project}", True),
+        ("Glob", {"pattern": "**/*"}, "{config}/pact-sessions", True),
+        ("Glob", {"pattern": "{config}/pact-sessions/*/sid/*.txt", "path": "{project}"}, "{project}", True),
+        ("Glob", {"pattern": "{project}/**/*", "path": "{config}"}, "{config}", False),
+        ("Read", {"file_path": "{project}/compact-summary.txt"}, "{project}", True),
+        ("Bash", {"command": "cat {project}/compact-summary.txt"}, "{project}", True),
+    ], ids=["grep-project", "grep-no-path-project-cwd", "grep-relative-in-project", "grep-config-root",
+            "grep-pact-sessions", "grep-session-dir", "grep-relative-joined-to-cwd", "grep-no-path-sessions-cwd",
+            "grep-link-into-pact-sessions", "grep-sibling-prefix", "grep-project-glob", "grep-project-file-naming-stem",
+            "glob-project", "glob-no-path-project-cwd", "glob-project-naming-summary", "glob-config-root",
+            "glob-session-dir", "glob-no-path-sessions-cwd", "glob-absolute-pattern-under-sessions",
+            "glob-absolute-pattern-in-project", "read-unchanged", "bash-unchanged"])
+    def test_a_glob_or_grep_settles_only_when_its_root_meets_pact_sessions(
+            self, monkeypatch, tmp_path, tool_name, tool_input, cwd, settles):
+        import bootstrap_gate
+
+        config, project = tmp_path / "config", tmp_path / "project"
+        (config / "pact-sessions" / "proj" / "sid").mkdir(parents=True)
+        (config / "pact-sessions-other").mkdir()
+        (project / "src").mkdir(parents=True)
+        (project / "link").symlink_to(config / "pact-sessions" / "proj" / "sid")
+        calls = self._spy(monkeypatch)
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+
+        def fill(value):
+            return value.replace("{config}", str(config)).replace("{project}", str(project))
+
+        frame = {"tool_name": tool_name, "tool_input": {k: fill(v) for k, v in tool_input.items()}, "cwd": fill(cwd)}
+        bootstrap_gate._settle_before_summary_read(frame)
+        assert bool(calls) is settles
+
+    def test_a_root_given_from_home_is_expanded_first(self, monkeypatch, tmp_path):
+        import bootstrap_gate
+
+        (tmp_path / "config" / "pact-sessions").mkdir(parents=True)
+        calls = self._spy(monkeypatch)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
+        frame = {"tool_name": "Grep", "tool_input": {"pattern": "x", "path": "~/config/pact-sessions"}, "cwd": "/elsewhere"}
+        bootstrap_gate._settle_before_summary_read(frame)
+        assert len(calls) == 1
+
+    @pytest.mark.parametrize("cwd", [None, "relative"], ids=["no-cwd", "relative-cwd"])
+    def test_a_glob_whose_root_cannot_be_worked_out_settles(self, monkeypatch, cwd):
+        import bootstrap_gate
+
+        calls = self._spy(monkeypatch)
+        frame = {"tool_name": "Glob", "tool_input": {"pattern": "**/*"}, "cwd": cwd}
+        bootstrap_gate._settle_before_summary_read(frame)
+        assert len(calls) == 1
+
     # Each row was measured against the Grep tool on a directory holding
-    # compact-summary.txt, a.md and b.py; "settles" is whether the summary was searched,
-    # except the last two rows, which settle without reaching it (the harmless direction).
+    # compact-summary.txt, a.md, src/b.py and sub/compact-summary.txt; "settles" is
+    # whether a summary was searched, except the over-settling rows, which settle
+    # without reaching one, and the nested-brace row, which ripgrep rejects without
+    # searching (both the harmless direction).
     @pytest.mark.parametrize("glob, settles", [
         ("*.md,*.txt", True),
         ("*.md *.txt", True),
@@ -4137,18 +4217,35 @@ class TestSummaryReadSettleSeat:
         ("*.{md,txt}", True),
         ("{x,compact-summary}.txt", True),
         (" ", True),
+        ("!*.md,", True),
+        ("!src/**", True),
+        ("!./compact-summary.txt", True),
+        ("!sub/compact-summary.txt", True),
+        ("!{" + ",".join(f"q{i}" for i in range(300)) + "}.txt", True),
+        ("!" + "{a,b}" * 9 + ".txt", True),
         ("{a,b}.md", False),
         ("{a,compact-summary}.md", False),
         ("!compact-summary.txt", False),
-        ("!*.txt", False),
         ("*.md,!*.txt", False),
         ("*.md !*.txt", False),
+        ("!*.md,!compact-summary.txt", False),
         ("*.txt,!compact*", True),
         ("!", True),
+        ("!*.txt", True),
+        ("!*", True),
+        ("!compact*", True),
+        ("!**/compact-summary.txt", True),
+        ("!{" + ",".join(f"q{i}" for i in range(299)) + ",compact-summary}.txt", True),
+        ("!{compact-summary.txt," + "{a,b}" * 9 + "}", True),
     ], ids=["comma-list", "space-list", "exclusion-of-other", "exclusions-of-others", "brace-list",
-            "brace-with-comma-naming-summary", "blank", "brace-with-comma-other", "brace-other-name",
-            "exclusion-naming-summary", "exclusion-matching-summary", "include-other-exclude-summary",
-            "space-include-other-exclude-summary", "later-exclusion-over-settles", "bare-bang-over-settles"])
+            "brace-with-comma-naming-summary", "blank", "trailing-comma-exclusion", "exclusion-of-other-tree",
+            "exclusion-of-top-level-summary-only", "exclusion-of-nested-summary-only", "over-length-exclusion-of-others",
+            "over-expansion-bound-exclusion-of-others",
+            "brace-with-comma-other", "brace-other-name", "exclusion-naming-summary",
+            "include-other-exclude-summary", "space-include-other-exclude-summary", "exclusions-naming-summary",
+            "later-exclusion-over-settles", "bare-bang-over-settles", "wildcard-exclusion-over-settles",
+            "star-exclusion-over-settles", "prefix-exclusion-over-settles", "any-depth-exclusion-over-settles",
+            "over-length-exclusion-over-settles", "nested-brace-exclusion-tool-rejects"])
     def test_a_grep_glob_is_split_and_judged_as_the_grep_tool_reads_it(self, glob, settles):
         import bootstrap_gate
 

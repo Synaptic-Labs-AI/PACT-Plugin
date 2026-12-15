@@ -26,30 +26,35 @@ Headings are stripped before any token search, and backticks are stripped on
 both sides of every substring comparison.
 
 PROOFS (each predicted, then observed on a scratch copy of pact-plugin/, never
-the worktree; "observed" names the only test that went red):
+the worktree; "observed" names every test that went red):
   Arm / proof                     planted change (scratch copy)                         failing test(s), observed
-  A  delete guard                 telegram-setup: drop "&& echo EXISTS || echo MISSING"  test_no_instruction_file_carries_a_bare_probe (1 failed)
-  A  plant probe                  secretary step 4: add `ls -la {session_dir}/compact-summary.txt`
+  A  delete guard                 telegram-setup: drop ' && echo "EXISTS" || echo "MISSING"'
                                                                                          test_no_instruction_file_carries_a_bare_probe (1 failed)
-  B  delete secretary Glob clause secretary: drop "check for it with the Glob tool, path {session_dir} and pattern ./compact-summary.txt,"
-                                                                                         test_site_names_its_glob_probe[agents/pact-secretary.md::...] (1 failed)
+  A  plant probe                  secretary step 4: new paragraph running `ls -la {session_dir}/compact-summary.txt`
+                                                                                         test_no_instruction_file_carries_a_bare_probe (1 failed)
+  B  delete secretary Glob clause secretary Session check: drop "Run Glob with path {session_dir} and pattern ./compact-summary.txt,"
+                                                                                         test_site_names_its_glob_probe[agents/pact-secretary.md::**Session check.**] (1 failed)
   B  invert anchoring             secretary: ./compact-summary.txt -> compact-summary.txt (both)
-                                                                                         same secretary row only (1 failed)
+                                                                                         same Session check row only (1 failed)
   B  delete harvest count mode    harvest Step 8: drop "output_mode count"               test_site_names_its_glob_probe[...Decide whether your section ex] (1 failed)
   B  invert refuse arm            harvest Step 8: "is NOT 0: refuse and report" -> "is 0: create it"
                                                                                          same harvest row only (1 failed)
   B  reintroduce grep -c          harvest Step 8: "count with grep -c or the Grep tool"  test_harvest_skill_carries_no_grep_count (1 failed)
-  B  delete cat|jq exemption      orchestrator copy only                                  orchestrator phrase test + test_the_two_copies_are_byte_identical (2 failed)
-  B  invert background wait       agent-teams copy: "Read it only once Glob returns it" -> "Read it before Glob returns it"
-                                                                                         agent-teams phrase test + byte-identity test (2 failed)
+  B  delete cat|jq exemption      orchestrator copy only                                  test_copy_has_five_bullets_with_load_bearing_phrases[agents/pact-orchestrator.md]
+                                                                                         + test_the_two_copies_differ_only_by_the_in_process_clause (2 failed)
+  B  invert background wait       agent-teams copy: "Read the output only once Glob returns the marker"
+                                  -> "Read the output before Glob returns the marker"   test_copy_has_five_bullets_with_load_bearing_phrases[skills/pact-agent-teams/SKILL.md]
+                                                                                         + test_the_two_copies_differ_only_by_the_in_process_clause (2 failed)
   C  plant new prose probe        wrap-up: new paragraph "Read docs/plans/x.md if it exists."
                                                                                          test_no_paragraph_checks_an_optional_path_without_glob (1 failed)
-  C  delete pin-memory Glob       pin-memory: drop "Check each with Glob: ..."           pin-memory Arm B row + Arm C live test (2 failed, both predicted)
+  C  delete pin-memory Glob       pin-memory: drop "Check each with Glob: ..."           pin-memory Arm B row + Arm C live test (2 failed)
   C  invert allowlist anchor      orchestrate: "for a PREPARE phase" -> "for the PREPARE phase"
                                                                                          allowlist-stale test + Arm C live test (2 failed)
-  Population rename               skills/pact-handoff-harvest -> renamed dir              population test + 4 harvest rows + no-grep-c test (6 failed)
-  Revert to main (edfea499)       whole instruction tree at the branch point              22 failed, 15 passed: Arm A, every Arm B row, convention,
-                                                                                         Arm C; only the controls and the allowlist test stay green
+  Population rename               skills/pact-handoff-harvest -> renamed dir              population test + 5 harvest rows + no-grep-c test (7 failed)
+  Revert to main (edfea499)       every instruction .md at the branch point              33 failed, 76 passed: Arm A, every Arm B row except the
+                                                                                         secretary single-use row (its clause predates the branch),
+                                                                                         the docs-glob test, no-grep-c, convention, Arm C; the
+                                                                                         controls and the allowlist test stay green
 """
 
 from __future__ import annotations
@@ -478,7 +483,12 @@ REGISTRY = (
      ("Never test for either file with ls, stat, test or Read",
       "never shorten the pattern to a bare compact-summary.txt"), 1),
     ("agents/pact-secretary.md", "**Archive that file. Never delete it.**",
-     ("Use the session directory you settled on above: the injected one, or the one the resolution step returned.",), 1),
+     ("Use the session directory you settled on above: the injected one, or the one the resolution step returned.",
+      "Confirm that the moved file exists at the destination and is not empty.",
+      "If it does, report that absolute path in the session briefing; if it does not, report the move as failed "
+      "in the briefing."), 1),
+    ("agents/pact-secretary.md", "If a Read of a file Glob returned errors",
+     ("If a Read of a file Glob returned errors, treat it as Glob returning nothing at that location.",), 1),
     ("agents/pact-secretary.md", "The file is single-use",
      ("If that resolution step itself fails, or the move fails, leave the file where it is and report that in "
       "the briefing.",), 1),

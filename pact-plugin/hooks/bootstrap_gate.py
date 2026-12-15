@@ -327,6 +327,7 @@ try:
     import shared.pact_context as pact_context
     from shared import BOOTSTRAP_MARKER_NAME
     from shared.constants import COMPACT_SUMMARY_NAME
+    from shared.paths import get_claude_config_dir
     from shared.marker_schema import (
         MARKER_MAX_BYTES,
         MARKER_SCHEMA_VERSION,
@@ -818,8 +819,9 @@ def _grep_glob_may_match_summary(glob: str) -> bool:
     The tool splits the glob on whitespace, then on commas outside braces, and a part
     that starts with ! excludes. When any part includes, the summary is reached only
     through an including part that may match it. When every part excludes, every
-    other file is searched, so it is reached unless an exclusion matches it. A glob
-    longer than _MAX_PATTERN_LENGTH settles unchecked.
+    other file is searched, and _may_match_summary only says an exclusion may match,
+    so the glob settles unless an exclusion is the summary's bare name, which the tool
+    excludes at every depth. A glob longer than _MAX_PATTERN_LENGTH settles unchecked.
     """
     if len(glob) > _MAX_PATTERN_LENGTH:
         return True
@@ -839,25 +841,59 @@ def _grep_glob_may_match_summary(glob: str) -> bool:
     including = [part for part in parts if not part.startswith("!")]
     if including:
         return any(_may_match_summary(part) for part in including)
-    return not any(_may_match_summary(part[1:]) for part in parts)
+    return COMPACT_SUMMARY_NAME not in (part[1:] for part in parts)
+
+
+def _search_root_may_hold_summary(root, cwd) -> bool:
+    """True when a Glob or Grep search root is the pact-sessions directory, inside it or above it.
+
+    Summaries live only under pact-sessions in the config root, so a search rooted
+    anywhere else never reaches one. A relative root is joined to the frame cwd, and
+    no root means the cwd. Both sides are resolved with realpath, which reads links
+    but lists no directory. A root that cannot be worked out counts as holding one.
+    """
+    try:
+        if isinstance(root, str) and root:
+            root = os.path.expanduser(root)
+            if not os.path.isabs(root):
+                root = os.path.join(cwd, root)
+        else:
+            root = cwd
+        if not os.path.isabs(root):
+            return True
+        root = os.path.realpath(root)
+        sessions = os.path.realpath(get_claude_config_dir() / "pact-sessions")
+        return os.path.commonpath([root, sessions]) in (root, sessions)
+    except Exception:
+        return True
+
+
+def _glob_root(tool_input):
+    """The folder a Glob searches: an absolute pattern's literal prefix, else its path."""
+    pattern = tool_input.get("pattern")
+    if isinstance(pattern, str) and os.path.isabs(pattern):
+        return os.path.dirname(re.split(r"[*?[{]", pattern, maxsplit=1)[0])
+    return tool_input.get("path")
 
 
 def _grep_may_read_summary(tool_input, cwd) -> bool:
     """True when a Grep's path or glob can reach the summary.
 
     Its pattern is a regex over file contents and names no file. A path naming the
-    summary settles, and a glob is judged by _grep_glob_may_match_summary. With no
+    summary passes on, and otherwise a glob is judged by _grep_glob_may_match_summary.
+    Then a search root _search_root_may_hold_summary rules out never settles. With no
     glob, a Grep over a directory, or with no path (the working directory), searches
     every file in it, so only a path naming an existing other file stays unsettled.
     """
     if not isinstance(tool_input, dict):
         return False
     path, glob = tool_input.get("path"), tool_input.get("glob")
-    if isinstance(path, str) and _SUMMARY_STEM in path:
-        return True
-    if isinstance(glob, str):
-        return _grep_glob_may_match_summary(glob)
-    if not isinstance(path, str) or not path:
+    names_summary = isinstance(path, str) and _SUMMARY_STEM in path
+    if not names_summary and isinstance(glob, str) and not _grep_glob_may_match_summary(glob):
+        return False
+    if not _search_root_may_hold_summary(path, cwd):
+        return False
+    if names_summary or isinstance(glob, str) or not isinstance(path, str) or not path:
         return True
     return not os.path.isfile(os.path.join(cwd if isinstance(cwd, str) else "", path))
 
@@ -869,11 +905,14 @@ def _settle_before_summary_read(input_data: dict) -> None:
     compact-summary.txt, because in every capture the transcript records that
     say whose compaction it was landed after the compaction hooks had returned.
     This hook runs before the tool does, so settling here puts the lead's
-    summary in place before the read opens the file. Every other call pays one
-    string test, plus a pattern match for a Glob: any Glob wildcard able to match the
-    summary settles, so a broad * Glob waits too, but only while a stage is pending.
-    A Grep is judged by its path and its glob alone, as _grep_may_read_summary says;
-    only a glob-less Grep checks the filesystem, to tell a file from a directory.
+    summary in place before the read opens the file. A Read or Bash that does not
+    name it pays one string test. A Glob pays that test and a pattern match, and a
+    Grep pays the checks _grep_may_read_summary names; a Glob or Grep those leave open
+    then resolves its search root with realpath, and settles only when that root is
+    the pact-sessions directory, inside it or above it. Inside, any Glob wildcard able
+    to match the summary settles, so a broad * Glob waits too, but only while a stage
+    is pending, and a glob-less Grep checks the filesystem to tell a file from a
+    directory.
     A Glob past the bounds above (pattern length, brace expansions, expansion
     passes) settles unchecked, so the match does bounded work.
     The import sits after those tests and inside the try, so a broken
@@ -888,11 +927,15 @@ def _settle_before_summary_read(input_data: dict) -> None:
         if tool_name == "Grep":
             if not _grep_may_read_summary(tool_input, input_data.get("cwd")):
                 return
-        elif _SUMMARY_STEM not in json.dumps(tool_input):
-            # A Glob wildcard can match the summary without spelling its name.
-            pattern = tool_input.get("pattern") if isinstance(tool_input, dict) else None
-            if not (isinstance(pattern, str) and _may_match_summary(pattern)):
-                return
+        else:
+            if _SUMMARY_STEM not in json.dumps(tool_input):
+                # A Glob wildcard can match the summary without spelling its name.
+                pattern = tool_input.get("pattern") if isinstance(tool_input, dict) else None
+                if not (isinstance(pattern, str) and _may_match_summary(pattern)):
+                    return
+            if tool_name == "Glob" and isinstance(tool_input, dict):
+                if not _search_root_may_hold_summary(_glob_root(tool_input), input_data.get("cwd")):
+                    return
         from shared import compaction_owner
 
         session_dir = pact_context.get_session_dir()

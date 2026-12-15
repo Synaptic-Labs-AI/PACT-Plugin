@@ -46,9 +46,15 @@ SKILL_FILE = (
     / "SKILL.md"
 )
 
-# `head` in command position (line start, or after | ; & ( or a backtick), so
-# prose that uses the word "head" passes and a head probe of the ledger reds.
-HEAD_COMMAND = re.compile(r"(?:^|[|;&(`])\s*head(?:\s|$)", re.M)
+# `head` in command position (line start, or after | ; & ( { or a backtick), alone
+# or behind a wrapper command and its options, assignments and numbers, so prose
+# that uses the word "head" passes and a head probe of the ledger reds.
+HEAD_COMMAND = re.compile(
+    r"(?:^|[|;&({`])\s*"
+    r"(?:(?:xargs|sudo|env|timeout|nice|nohup|command|exec|time|stdbuf)\s+(?:(?:-\S*|\w+=\S*|\d\S*)\s+)*)*"
+    r"head(?:\s|$)",
+    re.M,
+)
 
 # The `Read` tool's default line budget. THIS IS A MODEL OF THE READ CUT, NOT
 # THE TOOL: the arms below simulate truncation as a first-N-lines prefix, so
@@ -348,9 +354,19 @@ class TestExistenceCountSurvivesTruncation:
         ("run $(head -n 1 f)", True),
         ("x; head f", True),
         ("head -c 100 f", True),
+        ("xargs head -5 f", True),
+        ("sudo head f", True),
+        ("env head f", True),
+        ("timeout 5 head f", True),
+        ("{ head f; }", True),
+        ("find . | xargs -n 1 head -1", True),
+        ("env LC_ALL=C head f", True),
         ("the section head stays", False),
         ("a `## team=` header", False),
         ("`head_limit` 0", False),
+        ("env to set the head", False),
+        ("{ledger path} head", False),
+        ("timeout the head", False),
     ])
     def test_head_is_banned_as_a_command_not_as_a_word(self, text, is_command):
         assert bool(HEAD_COMMAND.search(text)) is is_command, text
