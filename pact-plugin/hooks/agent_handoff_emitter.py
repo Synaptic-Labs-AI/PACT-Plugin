@@ -55,8 +55,10 @@ task_lifecycle_gate.py's #869 lead-side emit).
 # one agent_handoff event per (team, task_id, occupant) via an O_EXCL
 # sidecar marker gated on (a) hook_event_name OR disk-status, (b)
 # handoff-presence in task_metadata, and exits 0 suppressOutput on every
-# code path. Does NOT consume intentional_wait, does NOT emit systemMessage
-# or stderr prompts, and does NOT block completion.
+# code path. Does NOT consume intentional_wait, does NOT emit systemMessage,
+# and does NOT block completion. stderr: at most one diagnostic line per fire,
+# on a terminal path (fallback fields or mixed-store suppression); exit 0, not
+# shown to the agent.
 
 Input: JSON from stdin with task_id, task_subject, task_description,
        teammate_name, team_name (TaskCompleted schema).

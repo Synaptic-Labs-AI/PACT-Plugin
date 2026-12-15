@@ -25,6 +25,8 @@ Used by: hooks.json TeammateIdle hook
 # emits a decision, so a message that lands during it can be delivered before
 # the idle is announced. Exits deterministically on every code path. Does NOT
 # consume intentional_wait.
+# stderr: at most one "Hook warning (teammate_idle)" line per fire, on an error
+# path only; exit 0, not shown to the agent.
 
 Idle cleanup: Track consecutive idle events for completed agents. After 3,
 suggest shutdown. After 5, advise the team-lead to `TaskStop` the teammate.

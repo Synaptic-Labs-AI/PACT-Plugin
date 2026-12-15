@@ -18,6 +18,20 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
+## v4.9.6: livelock guard sees stderr prints
+
+### Summary
+
+The livelock guard now sees `print(..., file=sys.stderr)`, so a new stderr line in a TeammateIdle, TaskCompleted or Stop hook can no longer slip past it.
+
+### What landed
+
+- The livelock guard now sees `print(..., file=sys.stderr)`. The handoff emitter's stderr lines are pinned by identity instead of by a count that had been passing vacuously.
+
+### Why
+
+The guard's scan ignored the `file=` keyword, so the emitter's stderr pin counted zero sinks and passed whatever the emitter printed.
+
 ## v4.9.5: peer discovery, split consultation cap, routing guidance
 
 ### Summary

@@ -144,6 +144,7 @@ def _scan_ast_for_emission_sinks(source: str) -> list[str]:
       - Any print() call whose argument carries a "decision" key and a
         "block" value — a refusal that makes the agent take another turn,
         which is exactly what a livelock repeats
+      - print(..., file=sys.stderr) — a diagnostic line to stderr
       - sys.exit(2) — blocking exit codes
 
     Empty list ⇒ no sinks (pure journal-writer / pure validator).
@@ -168,6 +169,8 @@ def _scan_ast_for_emission_sinks(source: str) -> list[str]:
 
             # print(...) with systemMessage-shaped argument
             if isinstance(node.func, ast.Name) and node.func.id == "print":
+                if _is_print_to_stderr(node):
+                    sinks.append(f"print(file=sys.stderr) at line {node.lineno}")
                 for arg in node.args:
                     dump = ast.dump(arg)
                     if "systemMessage" in dump:
@@ -194,6 +197,87 @@ def _scan_ast_for_emission_sinks(source: str) -> list[str]:
                 sinks.append(f"sys.exit(2) at line {node.lineno}")
 
     return sinks
+
+
+def _is_print_to_stderr(node: ast.Call) -> bool:
+    """True iff `node` is a print call carrying the keyword file=sys.stderr."""
+    return any(
+        kw.arg == "file"
+        and isinstance(kw.value, ast.Attribute)
+        and kw.value.attr == "stderr"
+        and isinstance(kw.value.value, ast.Name)
+        and kw.value.value.id == "sys"
+        for kw in node.keywords
+    )
+
+
+# The emitter's stderr lines, pinned by IDENTITY. A `literal:` entry matches a
+# print whose first argument starts with that text (the f-string remainder may
+# vary); a `call:` entry matches a print whose first argument is a call to that
+# function. Each entry is one terminal exit path, so each appears exactly once.
+_EMITTER_STDERR_ALLOWLIST = frozenset({
+    "literal:agent_handoff_emitter: missing required field(s)",
+    "literal:agent_handoff_emitter: resolved store",
+})
+
+
+def _stderr_print_identities(source: str) -> list[str]:
+    """One identity per print(..., file=sys.stderr): 'literal:<leading text>'
+    when the first argument is a str or f-string whose FIRST part is a
+    literal, 'call:<func name>' when it is a call, else 'other:<line>'."""
+    identities: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "print"
+            and _is_print_to_stderr(node)
+        ):
+            continue
+        first = node.args[0] if node.args else None
+        if isinstance(first, ast.JoinedStr) and first.values:
+            first = first.values[0]
+        if isinstance(first, ast.Constant) and isinstance(first.value, str):
+            identities.append(f"literal:{first.value}")
+        elif isinstance(first, ast.Call) and isinstance(first.func, ast.Name):
+            identities.append(f"call:{first.func.id}")
+        elif isinstance(first, ast.Call) and isinstance(first.func, ast.Attribute):
+            identities.append(f"call:{first.func.attr}")
+        else:
+            identities.append(f"other:{node.lineno}")
+    return identities
+
+
+def _allowlist_entry_for(identity: str, allowlist: frozenset[str]) -> str | None:
+    """The allowlist entry `identity` matches, or None."""
+    for entry in allowlist:
+        if entry.startswith("literal:"):
+            if identity.startswith("literal:") and identity[len("literal:"):].startswith(
+                entry[len("literal:"):]
+            ):
+                return entry
+        elif identity == entry:
+            return entry
+    return None
+
+
+def _emitter_stderr_allowlist_failures(
+    source: str, allowlist: frozenset[str] = _EMITTER_STDERR_ALLOWLIST
+) -> list[str]:
+    """Every way `source`'s stderr prints break the allowlist: an identity no
+    entry matches, or an entry matched other than exactly once."""
+    failures: list[str] = []
+    counts = {entry: 0 for entry in allowlist}
+    for identity in _stderr_print_identities(source):
+        entry = _allowlist_entry_for(identity, allowlist)
+        if entry is None:
+            failures.append(f"unlisted stderr print {identity}")
+        else:
+            counts[entry] += 1
+    for entry, count in sorted(counts.items()):
+        if count != 1:
+            failures.append(f"allowlisted sink {entry} appears {count} times, expected 1")
+    return failures
 
 
 def _has_livelock_safe_marker(source: str) -> bool:
@@ -246,31 +330,24 @@ class TestLayer1a_ASTSinkScan:
             + "\n".join(f"  - {f}" for f in failures)
         )
 
-    def test_agent_handoff_emitter_has_zero_sinks_except_fallback(self):
-        """The emitter architecturally MUST be a pure journal-writer
-        (architect §2.7). Only permitted sink: the single fallback-field
-        `sys.stderr.write` for missing task_id/task_subject, which is
-        per-architect §2.7 carve-out (fires at most once, does not block).
-
-        This test pins the carve-out count exactly — any additional sink
-        is a regression.
+    def test_agent_handoff_emitter_stderr_sinks_are_allowlisted(self):
+        """The emitter is a journal-writer whose only sinks are stderr
+        diagnostic lines, pinned by IDENTITY. Each fires at most once per
+        fire, on a terminal path, at exit 0, and is not shown to the agent.
+        An unlisted stderr print, a duplicated one, or any systemMessage,
+        blocking-decision, stream-write or exit(2) sink is a regression.
         """
         source = (_HOOKS_DIR / "agent_handoff_emitter.py").read_text(encoding="utf-8")
-        sinks = _scan_ast_for_emission_sinks(source)
-        # The one documented carve-out: one `print(..., file=sys.stderr)`
-        # for fallback-field reporting. ast detects it as a sys.stderr
-        # reference via the `file=` keyword. Count by line numbers.
-        allowed = [s for s in sinks if "stderr" in s]
-        # Architect §2.7 allows 0 or 1 stderr sinks (the fallback path).
-        assert len(allowed) <= 1, (
-            f"emitter gained a new stderr sink beyond the architect §2.7 "
-            f"fallback-field carve-out: {sinks}"
+        failures = _emitter_stderr_allowlist_failures(source)
+        assert not failures, (
+            f"emitter stderr sinks drifted from the identity allowlist: {failures}"
         )
-        assert not any(
-            "systemMessage" in s or "exit(2)" in s for s in sinks
-        ), (
-            f"emitter gained a systemMessage or blocking-exit sink; "
-            f"violates architect §2.7 zero-emission invariant: {sinks}"
+        other_sinks = [
+            s for s in _scan_ast_for_emission_sinks(source)
+            if not s.startswith("print(file=sys.stderr)")
+        ]
+        assert not other_sinks, (
+            f"emitter gained a non-allowlisted emission sink: {other_sinks}"
         )
 
     def test_teammate_idle_opts_out_via_docstring_marker(self):
@@ -806,6 +883,38 @@ class TestLayer4_CounterTestByRevert:
             "counter-test setup failed — phantom source must not carry the "
             "livelock-safe marker"
         )
+
+    def test_scan_sees_print_to_stderr(self):
+        """Target: _scan_ast_for_emission_sinks. A print to stderr is a sink;
+        before this detection existed the scan returned nothing for it."""
+        sinks = _scan_ast_for_emission_sinks('import sys\nprint("x", file=sys.stderr)\n')
+        assert sinks == ["print(file=sys.stderr) at line 2"], sinks
+
+    def test_emitter_allowlist_rejects_an_unlisted_stderr_print(self):
+        """Target: TestLayer1a_ASTSinkScan::test_agent_handoff_emitter_stderr_sinks_are_allowlisted.
+
+        Revert shape: the real emitter source plus one rogue stderr print.
+        CONTROL: the unmutated source passes, so the failure is the rogue."""
+        source = (_HOOKS_DIR / "agent_handoff_emitter.py").read_text(encoding="utf-8")
+        assert _emitter_stderr_allowlist_failures(source) == []
+        failures = _emitter_stderr_allowlist_failures(
+            source + '\nprint("rogue", file=sys.stderr)\n'
+        )
+        assert failures == ["unlisted stderr print literal:rogue"], failures
+
+    def test_emitter_allowlist_rejects_a_duplicated_sink(self):
+        """Target: TestLayer1a_ASTSinkScan::test_agent_handoff_emitter_stderr_sinks_are_allowlisted.
+
+        Revert shape: one allowlisted sink printed twice."""
+        source = (_HOOKS_DIR / "agent_handoff_emitter.py").read_text(encoding="utf-8")
+        failures = _emitter_stderr_allowlist_failures(
+            source
+            + '\nprint(f"agent_handoff_emitter: resolved store {x}", file=sys.stderr)\n'
+        )
+        assert failures == [
+            "allowlisted sink literal:agent_handoff_emitter: resolved store "
+            "appears 2 times, expected 1"
+        ], failures
 
     def test_an_unattested_blocking_stop_hook_turns_layer1a_red(
         self, tmp_path, monkeypatch
