@@ -484,6 +484,9 @@ def test_allow_path_never_calls_the_classifier(monkeypatch, capsys):
 
 
 INSIDE_EDGES = [
+    # The original allow arms A5 and A14 of test_wait_filler_gate, now inert.
+    "echo true",
+    "true && true",
     "echo hi\n",
     "echo hi\n\n",
     "printf %s hi",
@@ -511,7 +514,8 @@ OUTSIDE_EDGES = [
     "echo a <<< b",
     "echo \"$(git rev-parse HEAD)\"",
     "echo '$HOME'",
-    # Operators and segment shape.
+    # Operators and segment shape. A background & is not a connective.
+    "true & true",
     "true && && true",
     "echo a &&",
     "echo a;; true",
