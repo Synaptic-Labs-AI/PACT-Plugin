@@ -6,10 +6,13 @@ heartbeat's foreign-owner refusal, the private-root owner check, and the
 identity re-check before a swept root's final rmdir.
 """
 
+import ctypes
+import errno
 import json
 import os
 import tempfile
 import types
+from pathlib import Path
 
 import pytest
 
@@ -282,3 +285,97 @@ def test_a_second_sweeper_leaves_a_live_sweepers_aside_alone(tmp_path, capsys, c
     assert concurrent["swept"] == []
     assert rc == 0, err
     assert json.loads(out)["swept"] == [str(root)]
+
+
+def _sweep_a_root_recreated_during_the_recheck(tmp_path, capsys, monkeypatch):
+    """Sweep a stale root; while its aside is re-judged, recreate the original name as an
+    empty directory and report the aside live, so the sweep must rename it back."""
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700)
+    root = make_session_root(parent, "0a1b2c3d", files=("r01/old.txt",))
+
+    def judge_live_after_a_recreate(fd, display, now, threshold_s):
+        if os.path.basename(display).startswith(review_scratch.SWEEPING_PREFIX):
+            root.mkdir(mode=0o700)
+            return ("fresh", "recreated")
+        return ("stale", "")
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge_live_after_a_recreate)
+    rc, out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(parent))
+    assert rc == 0, err
+    asides = [p.name for p in parent.iterdir() if p.name.startswith(review_scratch.SWEEPING_PREFIX)]
+    assert list(root.iterdir()) == [], "the recreated root was replaced by the aside"
+    assert len(asides) == 1, sorted(p.name for p in parent.iterdir())
+    message = f"live after rename; left as {parent}/{asides[0]} because {root.name} exists"
+    assert f"review-scratch: warning: {message}" in err
+    reasons = {os.path.basename(item["path"]): item["reason"] for item in json.loads(out)["skipped"]}
+    assert reasons[root.name] == message
+
+
+@pytest.mark.skipif(review_scratch._native_noreplace() is None, reason="no native no-replace rename")
+def test_the_rename_back_never_replaces_a_recreated_root(tmp_path, capsys, clock, monkeypatch):
+    """F39: with the existence check blinded, the native no-replace rename alone keeps
+    a root recreated after the check (rename onto an empty directory succeeds)."""
+    monkeypatch.setattr(review_scratch, "_name_taken_at", lambda _fd, _name: False)
+    _sweep_a_root_recreated_during_the_recheck(tmp_path, capsys, monkeypatch)
+
+
+def _failing_native(err):
+    def native(*_args):
+        ctypes.set_errno(err)
+        return -1
+
+    return (native, review_scratch.RENAME_NOREPLACE)
+
+
+@pytest.mark.parametrize("native", [None, "ENOSYS", "EINVAL"])
+def test_without_native_no_replace_the_rename_back_checks_first(
+    tmp_path, capsys, clock, monkeypatch, native
+):
+    """F39: no native call, or one the filesystem rejects, falls back to check-then-rename."""
+    found = None if native is None else _failing_native(getattr(errno, native))
+    monkeypatch.setattr(review_scratch, "_native_noreplace", lambda: found)
+    _sweep_a_root_recreated_during_the_recheck(tmp_path, capsys, monkeypatch)
+
+
+@pytest.mark.parametrize("command", ["end", "prune"])
+def test_heartbeat_rewrites_a_whitespace_only_marker(tmp_path, capsys, command):
+    """F41: end and prune replace a marker that reads blank, as begin does."""
+    root, marker = make_review_root(tmp_path)
+    marker.write_text("  \n", encoding="utf-8")
+    session = root.name[len(review_scratch.ROOT_PREFIX):]
+    argv = {
+        "end": ("end", "--root", str(root), "--label", "r01"),
+        "prune": ("prune", "--root", str(root), "--keep", "1"),
+    }[command]
+    rc, _out, err = run(capsys, *argv, "--session", session)
+    assert rc == 0, err
+    assert marker.read_text(encoding="utf-8") == session + "\n"
+
+
+def test_the_usage_lists_begin_orphan_hours():
+    """F40: the begin usage line names --orphan-hours."""
+    doc = review_scratch.__doc__ or ""
+    begin = doc[doc.index("  begin  "):doc.index("  end  ")]
+    assert "[--orphan-hours 96]" in begin
+
+
+COMMANDS = Path(review_scratch.__file__).resolve().parent.parent / "commands"
+ONE_ROUND = "valid for this round only: for a later round, use only the path the lead sends and never construct one, and write nothing into a round after the lead ends it"
+
+
+def test_task_b_template_and_list_carry_the_one_round_rule():
+    """F37: the Task B template's SCRATCH text and the Task B list both carry the rule."""
+    lines = (COMMANDS / "peer-review.md").read_text(encoding="utf-8").splitlines()
+    template = [line for line in lines if "SCRATCH: your scratch path is" in line]
+    carries = [line for line in lines if "Task B's `description` carries the review mission" in line]
+    assert len(template) == 1 and ONE_ROUND in template[0]
+    assert len(carries) == 1 and ONE_ROUND in carries[0]
+
+
+def test_pause_says_a_long_pause_loses_the_kept_round():
+    """F38: the keep-1 prune paragraph says a pause past the orphan age loses that round."""
+    lines = (COMMANDS / "pause.md").read_text(encoding="utf-8").splitlines()
+    prune = [line for line in lines if "--keep 1" in line]
+    assert len(prune) == 1
+    assert "paused longer than the orphan age (96 h by default) loses that kept round to another session's sweep" in prune[0]

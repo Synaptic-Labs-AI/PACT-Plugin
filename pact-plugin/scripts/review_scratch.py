@@ -4,6 +4,7 @@
 Invoked from command prose, never by a reviewer:
 
   begin  --root R --session TAG --label rNN [--lane LANE] [--keep 2] [--min-free-gb 15]
+         [--orphan-hours 96]
   end    --root R --session TAG --label rNN
   prune  --root R --session TAG --keep N
   sweep  --session TAG --parent DIR [--orphan-hours 96] [--dry-run]
@@ -455,7 +456,8 @@ def refresh_session_marker_at(root_fd, root_display, session, warnings):
     Call only after the root's safety and the tag check have passed. A
     symlinked, non-regular or foreign-owned marker is tampering and refuses; a
     plain OSError only warns, so a timestamp can never strand a round. A
-    missing or empty marker is (re)created through the descriptor.
+    missing marker, or one whose content is empty after stripping whitespace,
+    is (re)created through the descriptor.
     """
     display = os.path.join(root_display, SESSION_MARKER)
     cannot = f"review-scratch: warning: cannot refresh session marker {display}: "
@@ -463,7 +465,7 @@ def refresh_session_marker_at(root_fd, root_display, session, warnings):
         try:
             fd = os.open(
                 SESSION_MARKER,
-                os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
                 dir_fd=root_fd,
             )
         except FileNotFoundError:
@@ -482,7 +484,7 @@ def refresh_session_marker_at(root_fd, root_display, session, warnings):
                     raise Refusal(
                         f"session marker must be owned by the current user: {display}"
                     )
-                if st.st_size > 0:
+                if os.read(fd, 4096).decode("utf-8", "replace").strip():
                     now = _now()
                     os.utime(fd, times=(now, now))
                     return
@@ -491,7 +493,7 @@ def refresh_session_marker_at(root_fd, root_display, session, warnings):
                 return
             finally:
                 os.close(fd)
-            # An empty regular marker is a failed write's artifact: replace it.
+            # A blank regular marker (as begin reads it) is a failed write's artifact: replace it.
             try:
                 os.unlink(SESSION_MARKER, dir_fd=root_fd)
             except FileNotFoundError:
@@ -1501,6 +1503,66 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings):
     return []
 
 
+RENAME_NOREPLACE = 1  # Linux renameat2 flag
+RENAME_EXCL = 0x4  # macOS renameatx_np flag
+_noreplace_call = []  # filled once: [callable or None]
+
+
+def _native_noreplace():
+    """libc's dir_fd-relative no-replace rename as (fn, flag), or None where absent."""
+    if not _noreplace_call:
+        found = None
+        try:
+            import ctypes
+
+            libc = ctypes.CDLL(None, use_errno=True)
+            if sys.platform.startswith("linux"):
+                fn, flag = libc.renameat2, RENAME_NOREPLACE
+            elif sys.platform == "darwin":
+                fn, flag = libc.renameatx_np, RENAME_EXCL
+            else:
+                fn, flag = None, 0
+            if fn is not None:
+                fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+                fn.restype = ctypes.c_int
+                found = (fn, flag)
+        except (ImportError, OSError, AttributeError):
+            found = None
+        _noreplace_call.append(found)
+    return _noreplace_call[0]
+
+
+def _rename_noreplace_at(src, dst, dir_fd):
+    """Rename src to dst under dir_fd without replacing dst.
+
+    Returns True when done, False when no native call exists or the filesystem
+    rejects it (ENOSYS/EINVAL), so the caller falls back; raises FileExistsError
+    when dst exists and OSError for any other failure.
+    """
+    native = _native_noreplace()
+    if native is None:
+        return False
+    import ctypes
+
+    fn, flag = native
+    if fn(dir_fd, os.fsencode(src), dir_fd, os.fsencode(dst), flag) == 0:
+        return True
+    err = ctypes.get_errno()
+    if err in (errno.ENOSYS, errno.EINVAL):
+        return False
+    raise OSError(err, os.strerror(err), dst)
+
+
+def _name_taken_at(dir_fd, name):
+    try:
+        os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
 def _candidate_unsafe(st, parent_dev):
     if stat.S_ISLNK(st.st_mode):
         return "symlink"
@@ -1629,19 +1691,17 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
 
         verdict, detail = judge_liveness_fd(fd, new_display, _now(), threshold_s)
         if verdict != "stale":
+            taken = f"live after rename; left as {pdisp}/{new} because {name} exists"
             try:
-                os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-                name_taken = True
-            except FileNotFoundError:
-                name_taken = False
-            except OSError:
-                name_taken = True
-            if name_taken:
-                message = f"live after rename; left as {pdisp}/{new} because {name} exists"
-                warnings.append(f"review-scratch: warning: {message}")
-                return skip(message)
-            try:
-                os.rename(new, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+                # Native no-replace makes the existence check atomic; elsewhere check, then rename.
+                if not _rename_noreplace_at(new, name, parent_fd):
+                    if _name_taken_at(parent_fd, name):
+                        warnings.append(f"review-scratch: warning: {taken}")
+                        return skip(taken)
+                    os.rename(new, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            except FileExistsError:
+                warnings.append(f"review-scratch: warning: {taken}")
+                return skip(taken)
             except OSError as exc:
                 return fail(display, f"rename back failed, left as {pdisp}/{new}: {exc}")
             return skip(f"live after rename: {detail or verdict}")

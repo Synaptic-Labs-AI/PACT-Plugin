@@ -675,6 +675,7 @@ def test_unsafe_candidate_does_not_consume_a_retention_slot(tmp_path, capsys):
     assert (root / "r4").is_dir()
 
 
+@needs_non_root
 def test_mode_000_tree_is_still_deletable(tmp_path, capsys):
     root = make_root(tmp_path)
     round_dir = make_round(root, "r1", files=("nested/x.txt", "tmp/t.txt"))
@@ -998,6 +999,7 @@ def test_refused_begin_does_not_prune_retained_rounds(tmp_path, capsys):
     assert not (foreign / "tmp").exists()
 
 
+@needs_non_root
 def test_unsearchable_root_is_refused_not_reported_absent(tmp_path, capsys):
     """lexists() is False on EACCES; end/prune must refuse, not report absent."""
     root = make_root(tmp_path)
@@ -1342,6 +1344,7 @@ def test_begin_clears_retained_lane_tmps(tmp_path, capsys):
     assert (current / "cold" / "tmp" / "current.txt").is_file()
 
 
+@needs_non_root
 def test_unreadable_retained_tmp_warns_and_leaves_round_intact(tmp_path, capsys):
     root = make_root(tmp_path)
     previous = make_round(root, "r0", mtime=1_000, files=("tmp/keep.txt",))
@@ -2464,6 +2467,7 @@ def test_session_marker_is_created_with_mode_0600(tmp_path, capsys):
     assert stat.S_IMODE(os.stat(marker).st_mode) == 0o600
 
 
+@needs_non_root
 @pytest.mark.parametrize("mode", [0o000, 0o100])
 def test_non_readable_target_tmp_is_repaired(tmp_path, capsys, mode):
     """A target tmp we own but cannot read is repaired, not refused: the
@@ -2486,6 +2490,7 @@ def test_non_readable_target_tmp_is_repaired(tmp_path, capsys, mode):
     assert stat.S_IMODE(os.stat(tmp_dir).st_mode) == 0o700
 
 
+@needs_non_root
 def test_non_readable_target_round_is_repaired(tmp_path, capsys):
     root = make_root(tmp_path)
     round_dir = make_round(root, "r01")
@@ -2922,6 +2927,7 @@ def test_prune_delete_failure_exits_4_and_names_the_leftover(
 # ---------------------------------------------------------------------------
 
 
+@needs_non_root
 def test_lane_tmp_repair_never_opens_the_lane_parent_by_path(
     tmp_path, capsys, monkeypatch
 ):
@@ -3037,6 +3043,7 @@ def test_begin_creates_children_without_full_path_opens(
 # ---------------------------------------------------------------------------
 
 
+@needs_non_root
 def test_fchmod_private_dir_opens_the_explicit_name(tmp_path):
     """`name` is the entry opened under the parent fd, not a re-derived
     basename: a caller that created `real` while displaying `other` repairs
@@ -5064,4 +5071,30 @@ def test_keep_zero_filters_the_stray_warning_scan_rounds_wrote(tmp_path, capsys,
     rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
     assert rc == 0, err
     assert "odd" not in err
+    assert os.path.join(os.path.realpath(root), "r7") not in err, "the stray warning scan_rounds wrote leaked"
     assert not root.exists()
+
+@needs_non_root
+@pytest.mark.parametrize(
+    ("offset", "kept"),
+    [
+        (-96 * HOUR, True),
+        (-96 * HOUR - 1, False),
+        (HOUR, True),
+        (HOUR + 1, False),
+    ],
+)
+def test_an_unreadable_subdirectorys_age_bounds(tmp_path, capsys, clock, offset, kept):
+    """G2: an unreadable subdirectory counts as fresh from exactly the orphan age to 1 h ahead."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/old.txt", "r01/drop/f.txt"))
+    drop = root / "r01" / "drop"
+    os.utime(drop, (NOW + offset, NOW + offset))
+    os.chmod(drop, 0o300)
+    try:
+        rc, payload, err = _sweep(capsys, parent)
+        assert rc == 0, err
+        assert root.is_dir() is kept, payload
+    finally:
+        if drop.exists():
+            os.chmod(drop, 0o700)
