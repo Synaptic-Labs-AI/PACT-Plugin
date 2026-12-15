@@ -160,8 +160,15 @@ PATHLIKE = re.compile(r"[/{~$]|\.\w{1,5}\b")
 # A guard covers only the commands of its own list: an || covers every command
 # before it in that and-or list, and an if/elif/while/until condition covers its list.
 CONDITION = re.compile(r"^\s*(?:if|elif|while|until|!)\s")
-# cat of a task file piped to jq is a read of a file that exists, not a probe.
-TASK_FILE_READ = re.compile(r"(?:/tasks/|<task file>)")
+# The paths an if/elif condition tests; a command in its then-body that reads one
+# of them is guarded by that test.
+TESTED_PATH = re.compile(r"(?:test|\[\[?)\s+-[a-zA-Z]\s+(\S+)")
+BODY_END = re.compile(r"^\s*(?:fi|else|elif)\b")
+# cat of a task file piped to jq is a read of a file that exists, not a probe. A task
+# file is the task store's <config dir>/tasks/<team>/<id>.json, or the <task file> placeholder.
+TASK_FILE_READ = re.compile(
+    r"<task file>|(?:\}|\.claude|\{config_dir\})/tasks/[^/\s\"']+/[^/\s\"']+\.json"
+)
 PIPE_TO_JQ = re.compile(r"\\?\|\s*jq\b")
 SPAN = re.compile(r"`([^`\n]+)`")
 
@@ -222,15 +229,62 @@ def grep_file_operands(rest: str) -> str:
     return " ".join(files)
 
 
+def _and_or_lists(unit: str):
+    """The unit's and-or lists, split on ; and newlines outside quotes, each as
+    (commands, operators) split on && and || outside quotes. Inside quotes, ; & | )
+    become _ so no later pattern reads them as shell syntax."""
+    lists, cmds, ops, cur, quote, i = [], [], [], "", None, 0
+    while i < len(unit):
+        c = unit[i]
+        if quote:
+            if c == quote:
+                quote = None
+            cur += "_" if c in ";&|)" else c
+        elif c in "'\"":
+            quote = c
+            cur += c
+        elif c == "\\" and i + 1 < len(unit):
+            cur += unit[i:i + 2]
+            i += 1
+        elif c in ";\n":
+            lists.append((cmds + [cur], ops))
+            cmds, ops, cur = [], [], ""
+        elif unit[i:i + 2] in ("&&", "||"):
+            cmds.append(cur)
+            ops.append(unit[i:i + 2])
+            cur = ""
+            i += 1
+        else:
+            cur += c
+        i += 1
+    lists.append((cmds + [cur], ops))
+    return lists
+
+
+def _operands(text: str) -> set:
+    try:
+        return set(shlex.split(text))
+    except ValueError:
+        return set(text.split())
+
+
 def commands(unit: str):
-    """(command, guarded) for each command of a unit, split on ; and newlines into
-    and-or lists and on && and || within a list."""
-    for and_or in re.split(r";|\n", unit):
-        parts = re.split(r"(\|\||&&)", and_or)
-        cmds, ops = parts[0::2], parts[1::2]
-        condition = bool(CONDITION.match(and_or))
+    """(command, guarded) for each command of a unit. An || guards every command
+    before it in its and-or list; an if/elif/while/until condition guards its own
+    list; a then-body command guards nothing but is itself guarded when it reads a
+    path its if-condition tested."""
+    tested = set()
+    for cmds, ops in _and_or_lists(unit):
+        head = cmds[0]
+        if BODY_END.match(head):
+            tested = set()
+        condition = bool(CONDITION.match(head))
+        if re.match(r"^\s*(?:if|elif)\s", head):
+            tested = {p.strip("\"'") for p in TESTED_PATH.findall(" ".join(cmds))}
         for i, cmd in enumerate(cmds):
-            yield cmd, condition or "||" in ops[i:]
+            reads_tested = bool(tested) and not condition and bool(
+                {p.strip("\"'") for p in _operands(cmd)} & tested)
+            yield cmd, condition or "||" in ops[i:] or reads_tested
 
 
 def unit_is_bare_probe(unit: str) -> bool:
@@ -289,12 +343,20 @@ class TestArmAShellShapeLint:
             "cat /a/b.txt | head",
             "cat {session_dir}/x.json | jq .",
             'cat "$HOME/.claude/tasks/t/1.json" | head -5',
+            "grep -q ';' /a/b.txt",
+            "cat {project}/tasks/notes.md | jq .",
+            "cat docs/tasks/a/b.json | jq .",
+            "if test -f /a/b; then cat /a/c; fi",
+            "if test -f /a/b; then :; fi; cat /a/b",
+            "echo 'x;' ; ls /a/b.txt",
         ],
         ids=["ls", "grep-c", "cat", "fenced-test-f", "stat", "double-bracket", "test-x", "and-only",
              "grep-q", "head", "wc-l", "grep-q-e", "grep-e-dash-pattern", "grep-e-before-q",
              "grep-long-quiet", "grep-long-count", "grep-long-silent", "grep-attached-arg",
              "grep-arg-then-file", "grep-long-arg-joined", "guard-in-another-list", "if-block-then-probe",
-             "fallback-runs-probe", "cat-piped-to-head", "cat-non-task-file-to-jq", "cat-task-file-to-head"],
+             "fallback-runs-probe", "cat-piped-to-head", "cat-non-task-file-to-jq", "cat-task-file-to-head",
+             "quoted-semicolon-in-pattern", "tasks-dir-not-task-store", "docs-tasks-json", "then-body-reads-other-path",
+             "read-after-fi", "quoted-semicolon-before-probe"],
     )
     def test_positive_controls_are_flagged(self, unit):
         assert unit_is_bare_probe(unit), f"Arm A missed a bare probe: {unit!r}"
@@ -322,12 +384,17 @@ class TestArmAShellShapeLint:
             "if test -f /a/b && grep -q x /a/b; then",
             'cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{taskId}.json" | jq .metadata',
             "cat <task file> | jq ...",
+            "if test -f /a/b; then cat /a/b; fi",
+            'if [ -f "$P" ]; then cat "$P"; fi',
+            "cat {config_dir}/tasks/{team_name}/{taskId}.json | jq .",
+            "grep -q 'a;b' /a/b.txt || true",
         ],
         ids=["cat-pipe", "guarded-test", "string-test", "if-guard", "bare-ls-word", "bare-test-word",
              "or-fallback", "until-guard", "grep-q-stdin", "head-stdin", "grep-short-arg-stdin",
              "grep-m-arg-stdin", "grep-long-arg-stdin", "grep-context-arg-stdin", "grep-long-quiet-stdin",
              "fallback-in-own-list", "and-or-fallback", "if-condition-and-list", "task-file-to-jq",
-             "task-file-placeholder-to-jq"],
+             "task-file-placeholder-to-jq", "then-body-reads-tested-path", "then-body-reads-tested-var",
+             "config-dir-task-store-to-jq", "quoted-semicolon-with-fallback"],
     )
     def test_negative_controls_pass(self, unit):
         assert not unit_is_bare_probe(unit), f"Arm A flagged a non-probe: {unit!r}"
@@ -362,6 +429,13 @@ REGISTRY = (
     ("skills/pact-handoff-harvest/SKILL.md", "Decide whether your section exists",
      ("pattern ./session_processed_tasks.md", "Grep", "output_mode count",
       "pattern ^## team={your team_id}", "is NOT 0: refuse and report"), 1),
+    ("skills/pact-handoff-harvest/SKILL.md", "Enumerate the sections with the Grep tool rather than by reading the file",
+     ("First check that the ledger exists with Step 8's Glob check.",
+      "there is nothing to prune: skip this item.",
+      "On any other Glob error, prune nothing and report the error to the team-lead.",
+      "path {ledger path}, pattern ^## team=, output_mode content, -n true, head_limit 0",
+      "no lines means there is no section to prune",
+      "A Grep error means the sections cannot be enumerated: prune nothing and report the error to the team-lead."), 1),
     ("skills/pact-handoff-harvest/SKILL.md", "**Address.**",
      ("find '{config_dir}/pact-sessions' -mindepth 2 -maxdepth 2 -type d -name 'XXXXXXXX-*'",
       "exits 0 when none match", "or a non-zero exit mean the section cannot be verified: it stays"), 1),
@@ -372,7 +446,12 @@ REGISTRY = (
       "A Glob error, such as {config_dir}/pact-sessions not existing, means the section cannot be verified: it stays."), 1),
     ("skills/pact-handoff-harvest/SKILL.md", "Look for session-journal.jsonl in",
      ("pattern {project}/*/session-journal.jsonl", "path {config_dir}/pact-sessions",
-      "process the matches it returned and report the truncation to the team-lead",
+      "Glob returns the oldest journals first, so a truncated result always leaves out the newest.",
+      "If Glob reports its results truncated, set them aside and split the search by the first character"
+      " of the session folder name",
+      "plus one with {project}/[!0-9a-f]*/session-journal.jsonl for a folder that starts with any other character",
+      "add a Glob for a folder named exactly that prefix",
+      "Keep splitting until no result is truncated, then process every match of the untruncated searches.",
       "If that name is not a run of letters, digits, _ and -, skip this recovery and report the name to the team-lead"), 1),
     ("agents/pact-auditor.md", "decision-logs/{feature}-{domain}.md exists and is non-empty",
      ("Glob", "pattern docs/decision-logs/{feature}-{domain}.md"), 1),
@@ -381,11 +460,11 @@ REGISTRY = (
     ("protocols/pact-protocols.md", "decision-logs/{feature}-{domain}.md exists and is non-empty",
      ("Glob", "pattern docs/decision-logs/{feature}-{domain}.md"), 1),
     ("commands/comPACT.md", "briefly if they exist",
-     ("Glob tool, pattern docs/*/*.md",), 2),
+     ("Glob tool, pattern docs/{plans,preparation,architecture}/**/*.md",), 2),
     ("protocols/pact-workflows.md", "briefly if they exist",
-     ("Glob", "pattern docs/*/*.md"), 1),
+     ("Glob", "pattern docs/{plans,preparation,architecture}/**/*.md"), 1),
     ("protocols/pact-protocols.md", "briefly if they exist",
-     ("Glob", "pattern docs/*/*.md"), 1),
+     ("Glob", "pattern docs/{plans,preparation,architecture}/**/*.md"), 1),
     ("commands/orchestrate.md", "Check for plan** in",
      ("Glob", "pattern docs/plans/*.md"), 1),
     ("commands/plan-mode.md", "If a plan already exists for this feature slug",
@@ -432,7 +511,8 @@ CONVENTION_PHRASES = (
     "A read of the form cat <task file> | jq ... is not a probe; keep it.",
     "Never treat a background command's output file existing as the command having finished:"
     " the file exists from launch.",
-    "Otherwise have the command write a marker only at its end",
+    "Otherwise have the command write its output and a marker, the marker only at its end, in a scratch"
+    " directory and never under the config root,",
     "Read the output only once Glob returns the marker.",
 )
 # The in-process clause applies to a teammate only, so the orchestrator copy omits it.

@@ -4151,7 +4151,6 @@ class TestSummaryReadSettleSeat:
         "    resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))\n"
         "except (ValueError, OSError):\n"
         "    pass\n"
-        "sys.path.insert(0, sys.argv[1])\n"
         "import bootstrap_gate\n"
         "pattern = sys.stdin.read()\n"
         "start = time.monotonic()\n"
@@ -4166,11 +4165,15 @@ class TestSummaryReadSettleSeat:
 
         hooks = str(Path(bootstrap_gate.__file__).parent)
         try:
-            child = subprocess.run([CHILD_PYTHON, "-c", source, hooks], input=pattern,
+            child = subprocess.run([CHILD_PYTHON, "-c", source], input=pattern, cwd=hooks,
                                    capture_output=True, text=True, timeout=10)
         except subprocess.TimeoutExpired:
             pytest.fail("the settle check ran past 10 s")
-        decided, elapsed = child.stdout.split() if child.stdout else ("", "inf")
+        lines = child.stdout.splitlines()
+        if not lines or len(lines[-1].split()) != 2:
+            pytest.fail(f"the child printed no decision: stdout={child.stdout[-2000:]!r} "
+                        f"stderr={child.stderr[-2000:]!r}")
+        decided, elapsed = lines[-1].split()
         return decided, float(elapsed), child.stderr[-2000:]
 
     @pytest.mark.parametrize("pattern, settles", [
@@ -4185,6 +4188,21 @@ class TestSummaryReadSettleSeat:
     def test_a_costly_glob_is_decided_in_well_under_a_second(self, pattern, settles):
         decided, elapsed, stderr = self._decide_in_child(pattern, self._DECIDE)
         assert decided == str(settles), stderr
+        assert elapsed < 0.5
+
+    @pytest.mark.parametrize("pattern, settles", [
+        ("./*\\.txt", True),
+        ("./compact\\-summary.txt", True),
+        ("./compact\\-summary.json", False),
+    ], ids=["escaped-dot-wildcard", "escaped-dash-name", "escaped-dash-other-file"])
+    def test_a_backslash_escape_is_read_as_glob_reads_it(self, pattern, settles):
+        import bootstrap_gate
+
+        assert bootstrap_gate._may_match_summary(pattern) is settles
+
+    def test_the_timing_child_decision_survives_extra_output(self):
+        decided, elapsed, stderr = self._decide_in_child("./" + "{a}" * 300 + "x", "print('noise')\n" + self._DECIDE)
+        assert decided == "False", stderr
         assert elapsed < 0.5
 
     def test_the_timing_child_still_decides_where_the_memory_cap_is_refused(self):

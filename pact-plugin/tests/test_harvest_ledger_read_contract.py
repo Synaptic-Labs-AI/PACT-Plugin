@@ -373,6 +373,7 @@ class TestExistenceCountSurvivesTruncation:
                 "platform-given directory itself, your processed set is empty, so write nothing "
                 "and skip the count;") in rule, rule
         assert "on any other Glob error, or an error on any other path, refuse and report;" in rule, rule
+        assert "if Glob returns the ledger, count and extract as (d) below says." in rule, rule
 
     def test_a_missing_memory_directory_is_absence_and_any_other_glob_error_refuses(self, skill_text):
         step8 = region(skill_text, "### Step 8", "### Step 9")

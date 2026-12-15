@@ -796,7 +796,8 @@ def _may_match_summary(pattern: str) -> bool:
 
     A pattern longer than _MAX_PATTERN_LENGTH, or one _brace_expand gives up on,
     settles without being checked. A leading ^ in a bracket negates it, as Glob
-    reads it; fnmatch spells that !.
+    reads it; fnmatch spells that !. Glob honors a backslash escape and fnmatch
+    does not, so backslashes are dropped before matching.
     """
     if len(pattern) > _MAX_PATTERN_LENGTH:
         return True
@@ -804,7 +805,9 @@ def _may_match_summary(pattern: str) -> bool:
     if expansions is None:
         return True
     return any(
-        fnmatch.fnmatchcase(COMPACT_SUMMARY_NAME, expanded.rsplit("/", 1)[-1].replace("[^", "[!"))
+        fnmatch.fnmatchcase(
+            COMPACT_SUMMARY_NAME, expanded.rsplit("/", 1)[-1].replace("\\", "").replace("[^", "[!")
+        )
         for expanded in expansions
     )
 
