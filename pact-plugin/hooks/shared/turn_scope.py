@@ -114,8 +114,11 @@ def _held_by_session(path: str, session_id: str) -> bool:
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return False
-        text = os.read(fd, RECORD_MAX_BYTES).decode("utf-8")
-        record = json.JSONDecoder().raw_decode(text)[0]
+        try:
+            text = os.read(fd, RECORD_MAX_BYTES).decode("utf-8")
+            record = json.JSONDecoder().raw_decode(text)[0]
+        except (ValueError, RecursionError):
+            return False
         if not isinstance(record, dict) or record.get("session") != session_id:
             return False
         try:
