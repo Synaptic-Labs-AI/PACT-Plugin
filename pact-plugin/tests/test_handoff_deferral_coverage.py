@@ -1,0 +1,332 @@
+"""
+Location: pact-plugin/tests/test_handoff_deferral_coverage.py
+Summary: The arms the no-context deferral seam tests left open: which exits
+emit the deferral token and which do not, the two frames that reach
+frame=lead or frame=unknown with no team or role signal, a failure-log sink
+that cannot be written, a real lead-side (b2) hook process, concurrent emits,
+and the get_journal_path / get_session_dir equivalence the deferral check
+relies on.
+
+Every hook arm runs the REAL hook as a child process against a seeded home.
+Nothing is patched in the child.
+"""
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from helpers import CHILD_PYTHON
+
+HOOKS_DIR = Path(__file__).resolve().parents[1] / "hooks"
+EMITTER = HOOKS_DIR / "agent_handoff_emitter.py"
+GATE = HOOKS_DIR / "task_lifecycle_gate.py"
+
+TEAM = "session-coverage"
+SID = "cccccccc-1111-2222-3333-444444444444"
+SLUG = "coverage-project"
+PROJECT_DIR = f"/tmp/{SLUG}"
+LEAD_AGENT_TYPE = "PACT:pact-orchestrator"
+HANDOFF = {"produced": "p", "decisions": "d", "reasoning_chain": "r",
+           "uncertainty": "u", "integration": "i", "open_questions": "q"}
+TOKEN = "PACT handoff emit deferred: reason=session_context_unavailable"
+
+
+def _home(tmp_path, *, task=None, context=False, lead_session=None):
+    home = tmp_path / "home"
+    store = home / ".claude" / "tasks" / TEAM
+    store.mkdir(parents=True)
+    record = {"id": "7", "owner": "architect", "subject": "coverage subject",
+              "status": "completed", "metadata": {"handoff": HANDOFF}}
+    if task is not None:
+        record = task
+    (store / "7.json").write_text(json.dumps(record), encoding="utf-8")
+    team = home / ".claude" / "teams" / TEAM
+    team.mkdir(parents=True)
+    if lead_session is not None:
+        (team / "config.json").write_text(
+            json.dumps({"leadSessionId": lead_session}), encoding="utf-8")
+    if context:
+        _persist_context(home)
+    return home
+
+
+def _session_dir(home):
+    return home / ".claude" / "pact-sessions" / SLUG / SID
+
+
+def _persist_context(home):
+    session_dir = _session_dir(home)
+    session_dir.mkdir(parents=True, exist_ok=True)
+    (session_dir / "pact-session-context.json").write_text(json.dumps({
+        "team_name": TEAM, "session_id": SID, "project_dir": PROJECT_DIR,
+        "plugin_root": "", "started_at": "2026-01-01T00:00:00Z",
+    }), encoding="utf-8")
+
+
+def _env(home):
+    return {"HOME": str(home), "CLAUDE_PROJECT_DIR": PROJECT_DIR,
+            "PYTHONDONTWRITEBYTECODE": "1"}
+
+
+def _emitter_payload(**frame):
+    payload = {"hook_event_name": "TaskCompleted", "session_id": SID,
+               "task_id": "7", "task_subject": "coverage subject", "cwd": "/w"}
+    payload.update(frame)
+    return {k: v for k, v in payload.items() if v is not None}
+
+
+def _run(script, home, payload):
+    return subprocess.run(
+        [CHILD_PYTHON, str(script)], input=json.dumps(payload),
+        capture_output=True, text=True, timeout=30, cwd=str(home), env=_env(home),
+    )
+
+
+def _failures(home):
+    log = home / ".claude" / "pact-sessions" / "_session_init_failures.log"
+    if not log.is_file():
+        return []
+    return [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines() if x]
+
+
+def _handoff_rows(home):
+    journal = _session_dir(home) / "session-journal.jsonl"
+    if not journal.exists():
+        return []
+    rows = (json.loads(x) for x in journal.read_text(encoding="utf-8").splitlines() if x)
+    return [r for r in rows if r.get("type") == "agent_handoff"]
+
+
+def _markers(home):
+    return list((home / ".claude" / "teams").rglob(".agent_handoff_emitted/*"))
+
+
+def _token_lines(result):
+    return [x for x in result.stderr.splitlines() if x.startswith(TOKEN)]
+
+
+# --- Negative arm: context PRESENT, a legitimate no-handoff exit -------------
+# Each exit below writes nothing by design. With the context present the
+# deferral is never the reason, so the token must not appear. The positive
+# control proves the context in this harness really resolves: without it,
+# every negative arm here would pass on a harness that silently deferred.
+
+NO_HANDOFF_EXITS = {
+    "no_owner": ({"id": "7", "subject": "coverage subject", "status": "completed",
+                  "metadata": {"handoff": HANDOFF}}, {}),
+    "not_completed": ({"id": "7", "owner": "architect", "subject": "coverage subject",
+                       "status": "in_progress", "metadata": {"handoff": HANDOFF}},
+                      {"hook_event_name": None}),
+    "no_handoff": ({"id": "7", "owner": "architect", "subject": "coverage subject",
+                    "status": "completed", "metadata": {}}, {}),
+}
+
+
+def test_positive_control_context_present_emits_one_row(tmp_path):
+    home = _home(tmp_path, context=True)
+    result = _run(EMITTER, home, _emitter_payload(agent_type=LEAD_AGENT_TYPE))
+    assert result.returncode == 0, result.stderr
+    assert _token_lines(result) == []
+    assert [r.get("task_id") for r in _handoff_rows(home)] == ["7"]
+
+
+@pytest.mark.parametrize("exit_name", sorted(NO_HANDOFF_EXITS))
+def test_context_present_no_handoff_exit_emits_no_token(tmp_path, exit_name):
+    task, frame = NO_HANDOFF_EXITS[exit_name]
+    home = _home(tmp_path, task=task, context=True)
+    result = _run(EMITTER, home, _emitter_payload(**frame))
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"suppressOutput": True}
+    assert _token_lines(result) == []
+    assert _failures(home) == []
+    assert _handoff_rows(home) == []
+
+
+# --- The accepted converse: NO context, a task that would not hand off -------
+# With no context the store cannot be read, so the hook cannot tell this task
+# from one carrying a HANDOFF. The token still fires and a lead frame still
+# logs. This is the accepted cost of classifying before the store read.
+
+@pytest.mark.parametrize("exit_name", sorted(NO_HANDOFF_EXITS))
+def test_no_context_task_without_a_handoff_still_gets_the_token(tmp_path, exit_name):
+    task, frame = NO_HANDOFF_EXITS[exit_name]
+    home = _home(tmp_path, task=task)
+    result = _run(EMITTER, home, _emitter_payload(agent_type=LEAD_AGENT_TYPE, **frame))
+    assert result.returncode == 0, result.stderr
+    assert _token_lines(result) == [
+        f"{TOKEN} frame=lead source=agent_handoff_emitter task_id=7"
+    ]
+    assert [e["classification"] for e in _failures(home)] == ["handoff_emit_deferred"]
+
+
+# --- Frames reached by the team-config leg, and the unknown frame -----------
+
+def test_lead_without_agent_type_or_teammate_name_is_lead_by_team_config(tmp_path):
+    """A lead launched without --agent: no agent_type, no teammate_name, but
+    its session_id is the team's leadSessionId."""
+    home = _home(tmp_path, lead_session=SID)
+    result = _run(EMITTER, home, _emitter_payload())
+    assert result.returncode == 0, result.stderr
+    assert _token_lines(result) == [
+        f"{TOKEN} frame=lead source=agent_handoff_emitter task_id=7"
+    ]
+    assert [(e["classification"], e["source"]) for e in _failures(home)] == [
+        ("handoff_emit_deferred", "agent_handoff_emitter")
+    ]
+    assert _handoff_rows(home) == [] and _markers(home) == []
+
+
+def test_no_role_and_no_matching_team_is_unknown_and_logs_nothing(tmp_path):
+    home = _home(tmp_path, lead_session="some-other-session")
+    result = _run(EMITTER, home, _emitter_payload())
+    assert result.returncode == 0, result.stderr
+    assert _token_lines(result) == [
+        f"{TOKEN} frame=unknown source=agent_handoff_emitter task_id=7"
+    ]
+    assert _failures(home) == []
+    assert _handoff_rows(home) == [] and _markers(home) == []
+
+
+# --- A failure-log sink that cannot be written ------------------------------
+
+def test_unwritable_failure_log_still_exits_zero_with_the_token(tmp_path):
+    home = _home(tmp_path)
+    # A regular FILE where the pact-sessions directory belongs: the
+    # failure-log append cannot create its parent and must fail open.
+    (home / ".claude" / "pact-sessions").write_text("not a dir", encoding="utf-8")
+    result = _run(EMITTER, home, _emitter_payload(agent_type=LEAD_AGENT_TYPE))
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"suppressOutput": True}
+    assert _token_lines(result) == [
+        f"{TOKEN} frame=lead source=agent_handoff_emitter task_id=7"
+    ]
+    assert _markers(home) == []
+
+
+# --- The lead-side twin (b2) through a REAL task_lifecycle_gate process ------
+
+B2_PAYLOAD = {
+    "hook_event_name": "PostToolUse", "session_id": SID,
+    "agent_type": LEAD_AGENT_TYPE, "cwd": "/w",
+    "tool_name": "TaskUpdate",
+    "tool_input": {"taskId": "7", "status": "completed"},
+    "tool_response": {"task": {
+        "id": "7", "owner": "architect", "subject": "coverage subject",
+        "status": "completed", "metadata": {"handoff": HANDOFF},
+    }},
+}
+
+
+def test_b2_hook_process_defers_with_the_same_token(tmp_path):
+    home = _home(tmp_path)
+    result = _run(GATE, home, B2_PAYLOAD)
+    assert result.returncode == 0, result.stderr
+    assert _token_lines(result) == [
+        f"{TOKEN} frame=lead source=task_lifecycle_gate task_id=7"
+    ]
+    assert [(e["classification"], e["source"]) for e in _failures(home)] == [
+        ("handoff_emit_deferred", "task_lifecycle_gate")
+    ]
+    assert _handoff_rows(home) == [] and _markers(home) == []
+
+
+def test_b2_hook_process_with_context_emits_and_prints_no_token(tmp_path):
+    home = _home(tmp_path, context=True, lead_session=SID)
+    result = _run(GATE, home, B2_PAYLOAD)
+    assert result.returncode == 0, result.stderr
+    assert _token_lines(result) == []
+    assert [r.get("task_id") for r in _handoff_rows(home)] == ["7"]
+
+
+# --- Concurrency (P1): two emitter fires and one b2 fire --------------------
+
+def test_two_emitter_fires_and_a_b2_fire_journal_exactly_one_row(tmp_path):
+    home = _home(tmp_path, context=True, lead_session=SID)
+    fires = [(EMITTER, _emitter_payload(agent_type=LEAD_AGENT_TYPE)),
+             (EMITTER, _emitter_payload(agent_type=LEAD_AGENT_TYPE)),
+             (GATE, B2_PAYLOAD)]
+    procs = [subprocess.Popen(
+        [CHILD_PYTHON, str(script)], stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        cwd=str(home), env=_env(home)) for script, _ in fires]
+    outs = [p.communicate(json.dumps(payload), timeout=30)
+            for p, (_, payload) in zip(procs, fires)]
+    assert [p.returncode for p in procs] == [0, 0, 0], [o[1] for o in outs]
+    assert [r.get("task_id") for r in _handoff_rows(home)] == ["7"]
+    assert len(_markers(home)) == 1
+
+
+# --- Re-dispatch with the platform's full TaskCompleted shape ---------------
+# The real payload carries team_name and teammate_name. With both present, a
+# deferral that claimed the marker from stdin would hold the exact key the
+# later emit needs. The arm pins that the deferral claims nothing even when
+# the key is derivable, and that the re-dispatch then emits exactly once.
+
+def test_redispatch_with_team_name_in_the_payload_emits_exactly_once(tmp_path):
+    home = _home(tmp_path)
+    payload = _emitter_payload(agent_type=LEAD_AGENT_TYPE, team_name=TEAM,
+                               teammate_name="architect")
+    first = _run(EMITTER, home, payload)
+    assert _token_lines(first) == [
+        f"{TOKEN} frame=lead source=agent_handoff_emitter task_id=7"
+    ]
+    assert _markers(home) == []
+    _persist_context(home)
+    for _ in range(2):
+        again = _run(EMITTER, home, payload)
+        assert again.returncode == 0, again.stderr
+        assert _token_lines(again) == []
+    assert [r.get("task_id") for r in _handoff_rows(home)] == ["7"]
+
+
+# --- One completion, two fires: one failure-log entry PER FIRE --------------
+# An in-process completion fires TaskCompleted in two frames, and with no
+# context both classify lead. Each fire records its own entry; the log does
+# not dedupe them.
+
+def test_two_no_context_lead_fires_write_one_entry_each(tmp_path):
+    home = _home(tmp_path)
+    for _ in range(2):
+        result = _run(EMITTER, home, _emitter_payload(agent_type=LEAD_AGENT_TYPE))
+        assert result.returncode == 0, result.stderr
+    entries = [e for e in _failures(home)
+               if e["classification"] == "handoff_emit_deferred"]
+    assert len(entries) == 2
+    assert all(e["error"].endswith("task_id=7") for e in entries)
+    assert _markers(home) == []
+    assert _handoff_rows(home) == []
+
+
+# --- get_journal_path() == "" exactly when get_session_dir() == "" -----------
+
+@pytest.mark.parametrize("state", [
+    "no_init", "no_file", "empty_session_id", "empty_project_dir",
+    "malformed_json", "full",
+])
+def test_journal_path_is_empty_exactly_when_session_dir_is(tmp_path, monkeypatch, state):
+    import shared.pact_context as pc
+    from shared.session_journal import get_journal_path
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", PROJECT_DIR)
+    monkeypatch.setattr(pc, "_context_path", None)
+    monkeypatch.setattr(pc, "_cache", None)
+    monkeypatch.setattr(pc, "_aligned_cache", None)
+    if state != "no_init":
+        pc.init({"session_id": SID})
+        ctx = pc._context_path
+        assert ctx is not None
+        record = {"team_name": TEAM, "session_id": SID, "project_dir": PROJECT_DIR}
+        if state == "empty_session_id":
+            record["session_id"] = ""
+        if state == "empty_project_dir":
+            record["project_dir"] = ""
+        if state != "no_file":
+            ctx.parent.mkdir(parents=True, exist_ok=True)
+            ctx.write_text("{not json" if state == "malformed_json" else json.dumps(record),
+                           encoding="utf-8")
+    session_dir = pc.get_session_dir()
+    assert (get_journal_path() == "") == (session_dir == "")
+    assert (session_dir == "") == (state != "full")
