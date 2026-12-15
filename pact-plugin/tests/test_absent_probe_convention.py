@@ -9,8 +9,10 @@ over every LLM-loaded instruction file (agents/, commands/, protocols/ including
 the SSOT, skills/**):
 
 * Arm A, shell-shape lint: no inline code span and no fenced line runs
-  ls / stat / cat / test -e|f|... / [ -e|f|... / grep -c on a path-like argument
-  without a guard (&&, ||, if/elif/while). cat F | jq is a read, not a probe.
+  ls / stat / cat / head / wc -l / test -e|f|... / [ -e|f|... / [[ -e|f|... /
+  grep -c / grep -q on a path-like argument without a guard (||, or a leading
+  if/elif/while/until; X && Y is not a guard, since it fails when X does).
+  cat F | jq is a read, not a probe.
 * Arm B, per-site pins: every edited site names Glob (or Grep count) with the
   path/pattern split it needs, and the two convention copies carry the same
   five bullets.
@@ -53,6 +55,7 @@ the worktree; "observed" names the only test that went red):
 from __future__ import annotations
 
 import re
+import shlex
 from pathlib import Path
 
 import pytest
@@ -149,7 +152,7 @@ class TestPopulation:
 
 PROBE = re.compile(
     r"(?:^\s*|[;&|({]\s*|\b(?:then|do|else)\s+)"
-    r"(?P<head>ls|stat|cat|(?:test|\[\[?)\s+-[abcdefghkprsuwxGLNOS]|grep\s+-[A-Za-z]*c[A-Za-z]*)"
+    r"(?P<head>ls|stat|cat|head|wc\s+-l|(?:test|\[\[?)\s+-[abcdefghkprsuwxGLNOS]|grep(?=[^;&|)]*\s-[A-Za-z]*[cq][A-Za-z]*(?:\s|$)))"
     r"(?=\s)(?P<rest>[^;&|)]*)(?P<after>.?.?)"
 )
 PATHLIKE = re.compile(r"[/{~$]|\.\w{1,5}\b")
@@ -173,11 +176,35 @@ def units(text: str):
                 yield no, m.group(1)
 
 
+def grep_file_operands(rest: str) -> str:
+    """The operands of a grep that name files: -e/-f take the next token as the
+    pattern source, and otherwise the first operand is the pattern."""
+    try:
+        tokens = shlex.split(rest)
+    except ValueError:
+        return rest
+    files, has_pattern, takes_arg = [], False, False
+    for token in tokens:
+        if takes_arg:
+            takes_arg = False
+        elif token.startswith("-") and len(token) > 1:
+            if re.fullmatch(r"-[A-Za-z]*[ef]", token):
+                has_pattern = takes_arg = True
+        elif not has_pattern:
+            has_pattern = True
+        else:
+            files.append(token)
+    return " ".join(files)
+
+
 def unit_is_bare_probe(unit: str) -> bool:
     if GUARD.search(unit):
         return False
     for m in PROBE.finditer(unit):
-        if not PATHLIKE.search(m.group("rest")):
+        rest = m.group("rest")
+        if m.group("head") == "grep":
+            rest = grep_file_operands(rest)
+        if not PATHLIKE.search(rest):
             continue
         if m.group("head") == "cat" and m.group("after").lstrip().startswith("|"):
             continue
@@ -206,8 +233,15 @@ class TestArmAShellShapeLint:
             '[[ -f "$P" ]]',
             "test -x /a/b",
             "ls x.txt && echo found",
+            "grep -q '^x' {session_dir}/notes.md",
+            'head -5 "$F"',
+            "wc -l docs/plans/x.md",
+            "grep -q -e '^x' {session_dir}/notes.md",
+            "grep -q -e -x /a/b.txt",
+            "grep -e '^x' -q /a/b.txt",
         ],
-        ids=["ls", "grep-c", "cat", "fenced-test-f", "stat", "double-bracket", "test-x", "and-only"],
+        ids=["ls", "grep-c", "cat", "fenced-test-f", "stat", "double-bracket", "test-x", "and-only",
+             "grep-q", "head", "wc-l", "grep-q-e", "grep-e-dash-pattern", "grep-e-before-q"],
     )
     def test_positive_controls_are_flagged(self, unit):
         assert unit_is_bare_probe(unit), f"Arm A missed a bare probe: {unit!r}"
@@ -223,9 +257,11 @@ class TestArmAShellShapeLint:
             "test",
             "ls x.txt || true",
             "until test -f /a/b; do sleep 1; done",
+            "echo \"$TOKEN\" | grep -qE '^\\d+:[A-Za-z0-9_-]{35}$'",
+            "git log --oneline | head -20",
         ],
         ids=["cat-pipe", "guarded-test", "string-test", "if-guard", "bare-ls-word", "bare-test-word",
-             "or-fallback", "until-guard"],
+             "or-fallback", "until-guard", "grep-q-stdin", "head-stdin"],
     )
     def test_negative_controls_pass(self, unit):
         assert not unit_is_bare_probe(unit), f"Arm A flagged a non-probe: {unit!r}"
@@ -257,10 +293,13 @@ REGISTRY = (
      ("find '{config_dir}/pact-sessions' -mindepth 2 -maxdepth 2 -type d -name 'XXXXXXXX-*'",
       "exits 0 when none match", "or a non-zero exit mean the section cannot be verified: it stays"), 1),
     ("skills/pact-handoff-harvest/SKILL.md", "**Existence.**",
-     ("pattern {project}/{session_id}/session-journal.jsonl", "path {config_dir}/pact-sessions"), 1),
+     ("pattern {project}/{session_id}/session-journal.jsonl", "path {config_dir}/pact-sessions",
+      "are the last two folder names of the session directory",
+      "whether it came from the header or from the find line"), 1),
     ("skills/pact-handoff-harvest/SKILL.md", "Look for session-journal.jsonl in",
      ("pattern {project}/*/session-journal.jsonl", "path {config_dir}/pact-sessions",
-      "process the matches it returned and report the truncation to the team-lead"), 1),
+      "process the matches it returned and report the truncation to the team-lead",
+      "If that name is not a run of letters, digits, _ and -, skip this recovery and report the name to the team-lead"), 1),
     ("agents/pact-auditor.md", "decision-logs/{feature}-{domain}.md exists and is non-empty",
      ("Glob", "pattern docs/decision-logs/{feature}-{domain}.md"), 1),
     ("protocols/pact-audit.md", "decision-logs/{feature}-{domain}.md exists and is non-empty",
@@ -309,11 +348,13 @@ def test_harvest_skill_carries_no_grep_count():
 CONVENTION_HEADING = "Probing for Files That May Not Exist"
 CONVENTION_COPIES = ("skills/pact-agent-teams/SKILL.md", "agents/pact-orchestrator.md")
 CONVENTION_PHRASES = (
+    "To learn whether a file that may not exist exists, including a background command's completion marker,"
+    " use the Glob tool.",
     "put the uncertain part in pattern, with at least one / in it: ./<name> for a file directly in path",
     "Zero matches means absent. Read only a path Glob returned.",
     "Glob matches files, never directories. To learn whether a directory exists, glob a file that lives in it.",
     "use the Grep tool with output_mode count on a file Glob has shown exists",
-    "Do not probe with ls, stat, test, cat, Read or grep -c.",
+    "Do not probe with ls, stat, test, cat, head, wc -l, grep -q, grep -c or Read.",
     "A read of the form cat <task file> | jq ... is not a probe; keep it.",
     "Never treat a background command's output file existing as the command having finished:"
     " the file exists from launch.",

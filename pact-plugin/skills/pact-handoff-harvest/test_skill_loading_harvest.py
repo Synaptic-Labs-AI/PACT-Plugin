@@ -650,6 +650,10 @@ class TestLedgerPruneRulings:
         assert "exactly one line is the session directory, continue with it as if the header had named it" in bullet
         assert "no line means the session cannot be located from this config root: it stays" in bullet
 
+    def test_a_project_name_outside_the_shape_counts_as_no_project(self, skill_content):
+        bullet = _prune_bullet(skill_content)
+        assert "A project is a run of letters, digits, `_` and `-`; any other shape counts as no project." in bullet
+
     def test_equal_ts_is_not_later(self, skill_content):
         bullet = _prune_bullet(skill_content)
         assert "Equal `ts` values are not later: a tie means not complete, the section stays" in bullet

@@ -948,6 +948,8 @@ SHELL_COMMANDS = {
         # Named by the file-probe rule as a form not to probe with, and a form
         # to keep; the placeholder reads as a redirect, so as written it counts.
         "grep -c": "read",
+        "grep -q": "read",
+        "wc -l": "read",
         "cat <task file> | jq ...": "counted",
         # The completion-marker form the file-probe rule tells an agent to run a
         # background command with; it writes files, so it counts.

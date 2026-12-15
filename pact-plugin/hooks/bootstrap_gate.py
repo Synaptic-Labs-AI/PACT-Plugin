@@ -77,6 +77,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import re
 import sys
 from typing import NoReturn
 
@@ -325,6 +326,7 @@ try:
 
     import shared.pact_context as pact_context
     from shared import BOOTSTRAP_MARKER_NAME
+    from shared.constants import COMPACT_SUMMARY_NAME
     from shared.marker_schema import (
         MARKER_MAX_BYTES,
         MARKER_SCHEMA_VERSION,
@@ -750,6 +752,27 @@ def _check_tool_allowed(input_data: dict) -> str | None:
 # The tools a read of the compaction summary arrives as: the lead's recovery
 # Read, and the secretary's Glob, Read or Bash.
 _SUMMARY_READ_TOOLS = frozenset({"Read", "Glob", "Bash"})
+# The name without its extension, so the archive rename compact-summary-<ts>.txt also settles.
+_SUMMARY_STEM = COMPACT_SUMMARY_NAME.rsplit(".", 1)[0]
+
+
+def _brace_expand(pattern: str) -> list[str]:
+    """Expand Glob braces, innermost group first, so nested groups expand too."""
+    group = re.search(r"\{([^{}]*)\}", pattern)
+    if not group:
+        return [pattern]
+    head, tail = pattern[: group.start()], pattern[group.end():]
+    return [e for alt in group.group(1).split(",") for e in _brace_expand(head + alt + tail)]
+
+
+def _may_match_summary(pattern: str) -> bool:
+    """True when a Glob pattern's last segment, in any brace expansion, matches the summary."""
+    if pattern.count("{") > 8:
+        return True  # expansion grows exponentially; settling is harmless, so settle
+    return any(
+        fnmatch.fnmatchcase(COMPACT_SUMMARY_NAME, expanded.rsplit("/", 1)[-1])
+        for expanded in _brace_expand(pattern)
+    )
 
 
 def _settle_before_summary_read(input_data: dict) -> None:
@@ -760,7 +783,9 @@ def _settle_before_summary_read(input_data: dict) -> None:
     say whose compaction it was landed after the compaction hooks had returned.
     This hook runs before the tool does, so settling here puts the lead's
     summary in place before the read opens the file. Every other call pays one
-    string test, plus a pattern match for a Glob: the import sits after those tests and inside the try, so a broken
+    string test, plus a pattern match for a Glob: any Glob wildcard able to match the
+    summary settles, so a broad * Glob waits too, but only while a stage is pending.
+    The import sits after those tests and inside the try, so a broken
     module can never reach this gate's decision. Never raises, and never changes
     the decision.
     """
@@ -768,13 +793,10 @@ def _settle_before_summary_read(input_data: dict) -> None:
         if input_data.get("tool_name") not in _SUMMARY_READ_TOOLS:
             return
         tool_input = input_data.get("tool_input")
-        if "compact-summary" not in json.dumps(tool_input):
+        if _SUMMARY_STEM not in json.dumps(tool_input):
             # A Glob wildcard can match the summary without spelling its name.
             pattern = tool_input.get("pattern") if isinstance(tool_input, dict) else None
-            if not (
-                isinstance(pattern, str)
-                and fnmatch.fnmatchcase("compact-summary.txt", pattern.rsplit("/", 1)[-1])
-            ):
+            if not (isinstance(pattern, str) and _may_match_summary(pattern)):
                 return
         from shared import compaction_owner
 

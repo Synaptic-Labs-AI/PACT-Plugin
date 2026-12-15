@@ -4050,8 +4050,10 @@ class TestSummaryReadSettleSeat:
         ("Glob", {"pattern": "./compact-summary*", "path": "/sessions/proj/sid"}),
         ("Glob", {"pattern": "./compact*.txt", "path": "/sessions/proj/sid"}),
         ("Glob", {"pattern": "*/*summary.txt", "path": "/sessions"}),
+        ("Glob", {"pattern": "./{compact,x}-summary.txt", "path": "/sessions/proj/sid"}),
+        ("Glob", {"pattern": "./{notes.md,{x,compact}-summary.txt}", "path": "/sessions/proj/sid"}),
     ], ids=["read", "bash-cat", "bash-mv", "glob", "glob-name-in-path", "glob-wildcard",
-            "glob-unnamed-wildcard", "glob-nested-unnamed-wildcard"])
+            "glob-unnamed-wildcard", "glob-nested-unnamed-wildcard", "glob-brace", "glob-nested-brace"])
     def test_a_read_glob_or_bash_naming_the_summary_settles_with_the_read_wait(self, monkeypatch, tool_name, tool_input):
         import bootstrap_gate
         from shared import compaction_owner
@@ -4068,8 +4070,9 @@ class TestSummaryReadSettleSeat:
         ("Agent", {"prompt": "read compact-summary.txt"}),
         ("Glob", {"pattern": "./notes.md", "path": "/sessions/proj/sid"}),
         ("Glob", {"pattern": "./compact*.md", "path": "/sessions/proj/sid"}),
+        ("Glob", {"pattern": "./{notes,x}-summary.txt", "path": "/sessions/proj/sid"}),
     ], ids=["read-other-file", "edit", "write", "agent", "glob-other-file",
-            "glob-wildcard-other-file"])
+            "glob-wildcard-other-file", "glob-brace-other-file"])
     def test_any_other_call_costs_one_string_test_and_no_filesystem_or_import(self, monkeypatch, tool_name, tool_input):
         import builtins
         import os
@@ -4099,6 +4102,18 @@ class TestSummaryReadSettleSeat:
         monkeypatch.undo()
         assert touched == []
         assert calls == []
+
+    @pytest.mark.parametrize("braces, expands, settles", [(8, True, False), (9, False, True)],
+                             ids=["eight-braces-expand", "nine-braces-settle-unexpanded"])
+    def test_a_glob_past_eight_braces_settles_without_expanding(self, monkeypatch, braces, expands, settles):
+        import bootstrap_gate
+
+        expanded = []
+        real_expand = bootstrap_gate._brace_expand
+        monkeypatch.setattr(bootstrap_gate, "_brace_expand", lambda p: expanded.append(p) or real_expand(p))
+        pattern = "./" + "{a,b}" * braces + "x"
+        assert bootstrap_gate._may_match_summary(pattern) is settles
+        assert bool(expanded) is expands
 
     def test_the_gate_settles_before_it_answers_a_summary_read(self, monkeypatch, tmp_path, capsys):
         from shared import compaction_owner

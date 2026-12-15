@@ -7,9 +7,9 @@ third class was added: deleting any one of them leaves the other two green.
 1. `TestExistenceCountSurvivesTruncation` — the section-existence decision is a
    COUNT OVER HEADER LINES, whose answer is complete by construction at any file
    size, and not a search of whatever prefix a read returned. The arms EXTRACT
-   the `Grep` call from Step 8, check it counts over the whole file, and apply
-   its pattern to a ledger larger than the read cut with the target section
-   past that cut. The contrast against a
+   the `Grep` call from Step 8, check its text names the whole ledger and no
+   parameter that limits the read, and apply its pattern to a ledger larger
+   than the read cut with the target section past that cut. The contrast against a
    search-what-you-read strategy on the SAME fixture is what makes the property
    measured rather than asserted: the count answers 1 where the prefix search
    answers 0.
@@ -309,14 +309,15 @@ class TestExistenceCountSurvivesTruncation:
         assert grep_count(ledger) == 1
         assert grep_count(prefix) == 0
 
-    def test_the_shipped_call_counts_over_the_whole_file(self, tmp_path, skill_text, pattern):
-        """THE THESIS OF THIS FILE: the shipped call counts over the whole file.
+    def test_the_shipped_call_counts_over_the_whole_file(self, skill_text):
+        """THE THESIS OF THIS FILE, checked on the shipped text: the Step 8 call
+        counts over the whole ledger.
 
         Every other arm applies the extracted PATTERN to a file the arm chose.
         A call that limits its own input carries an identical pattern and is
-        invisible to them, so this arm reads the call itself: it must name the
-        ledger path and count mode, and none of the parameters that read only
-        part of a file.
+        invisible to them, so this arm reads the call's text: it must name the
+        ledger path and count mode, and Step 8 must name none of the parameters
+        that read only part of a file. It is a text check; nothing is run.
         """
         call = extract_grep_call(skill_text)
         assert call is not None, (
@@ -330,10 +331,6 @@ class TestExistenceCountSurvivesTruncation:
         for limiter in (r"\bhead_limit\b", r"\boffset\b", r"\bhead\b"):
             assert not re.search(limiter, step8), f"{limiter} limits the count in Step 8"
 
-        ledger = tmp_path / "session_processed_tasks.md"
-        build_oversized_ledger(ledger, [TARGET_HEADER])
-        assert count_matches(pattern, ledger.read_text()) == 1
-
     def test_absent_ledger_is_written_before_the_count_routes(self, skill_text):
         # The absent-ledger branch precedes the count, so it sits before the
         # first routing clause and is never read as part of the exists branch.
@@ -346,7 +343,7 @@ class TestExistenceCountSurvivesTruncation:
         # The branch, from its condition to "skip the count", must write the
         # ledger and carry no refusal or negation: a bare "write it" token is
         # also satisfied by "do not write it".
-        head = "If Glob returns nothing, the ledger is absent:"
+        head = "At this step, if Glob returns nothing, the ledger is absent:"
         start = before.find(head)
         assert start != -1, f"no {head!r} clause before the count routes"
         end = before.find("skip the count", start)
@@ -354,6 +351,46 @@ class TestExistenceCountSurvivesTruncation:
         branch = before[start + len(head):end]
         assert branch.lstrip().startswith("write it"), branch
         assert not re.search(r"\b(?:refuse|never|not|no|don't)\b", branch, re.I), branch
+
+    def test_a_read_only_step_takes_an_absent_ledger_as_an_empty_set(self, skill_text):
+        step8 = region(skill_text, "### Step 8", "### Step 9")
+        assert step8, "Step 8 region is empty — nothing was read"
+        assert ("At a step that only reads the ledger, an absent ledger means your "
+                "processed set is empty.") in step8
+
+    def test_a_missing_memory_directory_is_absence_and_any_other_glob_error_refuses(self, skill_text):
+        step8 = region(skill_text, "### Step 8", "### Step 9")
+        assert step8, "Step 8 region is empty — nothing was read"
+        plain = step8.replace("`", "")
+        assert ("If Glob errors with Directory does not exist for that platform-given directory "
+                "itself, the ledger is absent too: at a step that only reads the ledger, handle it "
+                "as in (a); at this step, write it the same way with the Write tool") in plain
+        # The refusal arm: the sentence that opens on any other Glob error must
+        # refuse and never write, so a version that drops either reddens.
+        head = "Any other Glob error, or an error on any other path,"
+        start = plain.find(head)
+        assert start != -1, f"no {head!r} sentence in Step 8"
+        sentence = plain[start:plain.find(".", start) + 1]
+        assert "is NOT absence: refuse and report" in sentence, sentence
+        assert "never write a new ledger on it" in sentence, sentence
+
+    def test_the_four_ledger_branches_run_in_order_before_the_count_routes(self, skill_text):
+        step8 = region(skill_text, "### Step 8", "### Step 9")
+        assert step8, "Step 8 region is empty — nothing was read"
+        plain = step8.replace("`", "")
+        markers = (
+            "Then take the first of these four branches that applies.",
+            "(a) At a step that only reads the ledger, an absent ledger means your processed set is empty.",
+            "At this step, if Glob returns nothing, the ledger is absent:",
+            "(b) If Glob errors with Directory does not exist",
+            "(c) **Any other Glob error",
+            "(d) If Glob returns the ledger, count with the Grep tool",
+            "1:",
+        )
+        positions = [plain.find(m) for m in markers]
+        assert -1 not in positions, dict(zip(markers, positions))
+        assert positions == sorted(positions), dict(zip(markers, positions))
+        assert "an absent ledger means your processed set is empty. Write nothing there" in plain
 
     def test_a_grep_error_is_refused_after_the_counts(self, skill_text):
         step8 = region(skill_text, "### Step 8", "### Step 9")
