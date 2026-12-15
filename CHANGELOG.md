@@ -18,19 +18,20 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
-## v4.9.6: livelock guard sees stderr prints
+## v4.9.6: stable reason for a handoff emit with no session context
 
 ### Summary
 
-The livelock guard now sees `print(..., file=sys.stderr)`, so a new stderr line in a TeammateIdle, TaskCompleted or Stop hook can no longer slip past it.
+When a task completes before the session context file exists, the handoff emitter and its lead-side twin now report a stable, documented reason instead of exiting silently, and a host can re-dispatch safely. The livelock guard now also sees `print(..., file=sys.stderr)`, so a new stderr line in a TeammateIdle, TaskCompleted or Stop hook can no longer slip past it.
 
 ### What landed
 
 - The livelock guard now sees `print(..., file=sys.stderr)`. The handoff emitter's stderr lines are pinned by identity instead of by a count that had been passing vacuously.
+- Handoff emit, unpersisted session context: when a task completes before the session context file exists, the handoff emitter and its lead-side twin no longer exit silently. Each prints `PACT handoff emit deferred: reason=session_context_unavailable frame=<lead|teammate|unknown> source=<hook> task_id=<id>` to stderr and, for a lead frame only, logs `handoff_emit_deferred` to `<config>/pact-sessions/_session_init_failures.log`. No emitted-marker is claimed, so re-dispatching TaskCompleted once the context is persisted writes exactly one `agent_handoff` row. `frame=teammate` is normal for separate-process teammates, whose handoff is journaled by the lead-side emit. There is no in-hook retry.
 
 ### Why
 
-The guard's scan ignored the `file=` keyword, so the emitter's stderr pin counted zero sinks and passed whatever the emitter printed.
+A host reported that on the first task completion after session adoption the emitter ran before the session context was persisted and dropped the `agent_handoff` row with no trace, so "no handoff" and "handoff lost" looked the same. The deferral line makes the loss detectable, and the unclaimed marker makes a re-dispatch safe. The guard's scan ignored the `file=` keyword, so the emitter's stderr pin counted zero sinks and passed whatever the emitter printed.
 
 ## v4.9.5: peer discovery, split consultation cap, routing guidance
 

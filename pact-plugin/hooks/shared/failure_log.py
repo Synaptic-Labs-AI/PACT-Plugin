@@ -1,11 +1,15 @@
 """
 Location: pact-plugin/hooks/shared/failure_log.py
-Summary: Bounded ring buffer log for session_init failures that cannot use
-         the normal per-session journal path.
+Summary: Bounded ring buffer log for hook failures that cannot use the
+         normal per-session journal path.
 Used by: session_init.py (R3 malformed-stdin gate) to record failures that
          leave no per-session directory, giving post-hoc observability across
          ALL affected sessions (team-lead and teammates) without risking an
-         unreapable `unknown-{hex}/` directory leak.
+         unreapable `unknown-{hex}/` directory leak; pin_caps_gate.py
+         (_FAIL_BASELINE_READ, _FAIL_DECISION, _FAIL_UNEXPECTED); and
+         agent_handoff_emitter.py plus task_lifecycle_gate.py, through
+         shared/frame_role.note_deferral, for a handoff emit deferred because
+         the session context is not yet persisted.
 
 The normal session_journal.py writes into a per-session directory keyed by
 session_id. When session_init.py hits a malformed-stdin path it has no
@@ -86,7 +90,11 @@ def append_failure(
         classification — enum string identifying the failure kind
                          (e.g. "malformed_json", "missing_session_id",
                          "non_string_session_id", "empty_session_id",
-                         "sentinel_session_id", "other")
+                         "sentinel_session_id", "other" from session_init;
+                         "pin_caps_gate_baseline_read",
+                         "pin_caps_gate_decision",
+                         "pin_caps_gate_unexpected" from pin_caps_gate;
+                         "handoff_emit_deferred" from frame_role)
         error          — free-form error detail, truncated to 200 chars;
                          None is tolerated and normalized to an empty string
         cwd            — current working directory (optional)

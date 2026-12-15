@@ -28,6 +28,22 @@ AND
      does not yet exist. The CONTENT term is what makes a post-completion
      HANDOFF revision emit again rather than be suppressed.
 
+Deferral when the session context is not persisted: if the session context
+file is absent or unusable, the hook cannot resolve the task store or the
+journal. The check is get_journal_path() == "", which means "no session
+context": in production it is "" exactly when pact_context.get_session_dir()
+is, and it is the name existing test harnesses patch to model a writable
+process. It writes no journal row and
+claims NO emitted-marker. It prints one stderr line,
+  PACT handoff emit deferred: reason=session_context_unavailable frame=<lead|teammate|unknown> source=agent_handoff_emitter task_id=<id>
+and, for frame=lead only, appends a handoff_emit_deferred entry to
+<config>/pact-sessions/_session_init_failures.log. It exits 0 with
+suppressOutput. Re-dispatching TaskCompleted after the context is persisted
+emits exactly once (the marker is content-keyed and was never claimed).
+frame=teammate is the normal path for a separate-process teammate, whose
+HANDOFF is journaled by the lead-side emit; frame=lead or frame=unknown can
+mean a lost row.
+
 The transition signal is `hook_event_name`. The disk-status read is a
 fallback only — used when stdin lacks `hook_event_name`. The disk-state
 read cannot serve as the primary transition signal because the platform's
@@ -57,8 +73,8 @@ task_lifecycle_gate.py's #869 lead-side emit).
 # handoff-presence in task_metadata, and exits 0 suppressOutput on every
 # code path. Does NOT consume intentional_wait, does NOT emit systemMessage,
 # and does NOT block completion. stderr: at most one diagnostic line per fire,
-# on a terminal path (fallback fields or mixed-store suppression); exit 0, not
-# shown to the agent.
+# on a terminal path (fallback fields, mixed-store suppression, or a
+# no-context deferral); exit 0, not shown to the agent.
 
 Input: JSON from stdin with task_id, task_subject, task_description,
        teammate_name, team_name (TaskCompleted schema).
@@ -83,6 +99,7 @@ from shared.agent_handoff_marker import (
     report_safe,
     sanitize_path_component,
 )
+from shared.frame_role import classify_frame, deferral_line, note_deferral
 from shared.session_journal import append_event, get_journal_path, make_event
 from shared.task_metadata_snapshot import emit_task_metadata_snapshot
 from shared.task_utils import read_task_json, resolve_task_dir, task_dir_for
@@ -119,6 +136,31 @@ def main() -> None:
             sys.exit(0)
 
         pact_context.init(input_data)
+
+        # No persisted session context: nothing below can resolve the task
+        # store or the journal, so the fire would exit silently at the owner
+        # or handoff gate. get_journal_path() == "" MEANS "no session
+        # context": it is "" exactly when get_session_dir() is, and it is the
+        # name existing harnesses patch to model a writable process. Record why
+        # and DEFER. No marker is claimed, so a later fire with context (the
+        # lead-side emit, or a host re-dispatch) emits exactly once. A tmux
+        # teammate takes this path on every completion by design; only a lead
+        # frame writes the failure log.
+        if not get_journal_path():
+            frame = classify_frame(input_data)
+            raw_id = input_data.get("task_id")
+            try:
+                print(
+                    deferral_line("agent_handoff_emitter", frame, raw_id),
+                    file=sys.stderr,
+                )
+            except Exception:
+                pass
+            note_deferral(
+                "agent_handoff_emitter", frame, raw_id, input_data.get("cwd")
+            )
+            print(_SUPPRESS_OUTPUT)
+            sys.exit(0)
 
         # Fallback substitution attempts preservation of the agent_handoff
         # event when the platform omits required fields: the journal schema

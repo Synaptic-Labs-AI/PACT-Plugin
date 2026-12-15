@@ -218,6 +218,7 @@ def _is_print_to_stderr(node: ast.Call) -> bool:
 _EMITTER_STDERR_ALLOWLIST = frozenset({
     "literal:agent_handoff_emitter: missing required field(s)",
     "literal:agent_handoff_emitter: resolved store",
+    "call:deferral_line",
 })
 
 

@@ -304,6 +304,7 @@ try:
         is_pact_specialist_owner,
         variety_stamp_as_of_write,
     )
+    from shared.frame_role import FRAME_LEAD, deferral_line, note_deferral
     from shared.handoff_schema import (
         HANDOFF_SCHEMA_ECHO,
         validate_handoff_schema,
@@ -1027,6 +1028,14 @@ def _emit_lead_side_agent_handoff(
     the chosen direction: a duplicate resolves by latest timestamp and a
     suppression does not resolve at all.
 
+    No persisted session context: the same deferral as the emitter's. It
+    writes no journal row, claims no marker, prints one
+    `PACT handoff emit deferred:` stderr line with
+    source=task_lifecycle_gate and frame=lead (the only frame that reaches
+    here without context), and appends a handoff_emit_deferred failure-log
+    entry. One lost completion in a --agent lead can therefore log two
+    entries, one per source; the source field tells them apart.
+
     Best-effort: fail-open on any error (matches append_event's policy and
     this hook's livelock-safe exit-0 posture; never raises to the caller).
     """
@@ -1042,6 +1051,22 @@ def _emit_lead_side_agent_handoff(
         # double emit). The marker resolver's own internal sanitization is
         # retained — this intake pass is what aligns the EVENT field.
         task_id = sanitize_path_component(str(task_id))
+        # Twin of the emitter's no-context deferral. get_journal_path() == ""
+        # MEANS "no session context" (it is "" exactly when get_session_dir()
+        # is, and it is the name existing harnesses patch to model a writable
+        # process). Reached with no context only through is_lead (the
+        # canonical-frame gate's topology leg needs the context), so the
+        # frame is lead by construction.
+        if not get_journal_path():
+            try:
+                print(
+                    deferral_line("task_lifecycle_gate", FRAME_LEAD, task_id),
+                    file=sys.stderr,
+                )
+            except Exception:
+                pass
+            note_deferral("task_lifecycle_gate", FRAME_LEAD, task_id)
+            return
         # Emit-eligibility (mirrors b1). owner-empty / teachback / signal-task
         # / handoff-absent all suppress, same as the emitter's bypass gates.
         # #917 R2 (validate-before-claim): also reject a WHITESPACE-only owner —

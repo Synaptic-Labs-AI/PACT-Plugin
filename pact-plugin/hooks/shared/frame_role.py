@@ -1,0 +1,87 @@
+"""
+Location: pact-plugin/hooks/shared/frame_role.py
+Summary: Frame classification and the deferral report shared by the two
+agent_handoff emit paths (agent_handoff_emitter.main and
+task_lifecycle_gate._emit_lead_side_agent_handoff) for a fire that arrives
+before the session context is persisted.
+Used by: hooks/agent_handoff_emitter.py, hooks/task_lifecycle_gate.py.
+
+The hooks print the line deferral_line() returns themselves: the livelock
+guard scans registered hook files, not their imports, so a print hidden in
+this module would be an emission sink the guard cannot see.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import shared.pact_context as pact_context
+from shared.agent_handoff_marker import report_safe
+from shared.failure_log import append_failure
+
+FRAME_LEAD = "lead"
+FRAME_TEAMMATE = "teammate"
+FRAME_UNKNOWN = "unknown"
+
+DEFERRAL_PREFIX = "PACT handoff emit deferred:"
+REASON_SESSION_CONTEXT_UNAVAILABLE = "session_context_unavailable"
+DEFERRAL_CLASSIFICATION = "handoff_emit_deferred"
+
+
+def classify_frame(input_data: dict[str, Any]) -> str:
+    """lead | teammate | unknown for a hook frame with NO persisted context.
+
+    lead     = is_lead(input_data) OR the stdin session_id equals some
+               teams/*/config.json leadSessionId (in-process teammate, or a
+               lead launched without --agent).
+    teammate = no lead signal AND a non-blank stdin teammate_name.
+    unknown  = anything else, including any error.
+    Never reads the context file. Never raises.
+    """
+    try:
+        if pact_context.is_lead(input_data):
+            return FRAME_LEAD
+        session_id = input_data.get("session_id")
+        if (
+            isinstance(session_id, str)
+            and session_id.strip()
+            and pact_context.identity_matched_team(session_id)
+        ):
+            return FRAME_LEAD
+        teammate_name = input_data.get("teammate_name")
+        if isinstance(teammate_name, str) and teammate_name.strip():
+            return FRAME_TEAMMATE
+        return FRAME_UNKNOWN
+    except Exception:
+        return FRAME_UNKNOWN
+
+
+def deferral_line(source: str, frame: str, task_id: object) -> str:
+    """The one-line stderr record. Pure; never raises."""
+    try:
+        safe_id = report_safe(task_id if task_id else "unknown")
+    except Exception:
+        safe_id = "unknown"
+    return (
+        f"{DEFERRAL_PREFIX} reason={REASON_SESSION_CONTEXT_UNAVAILABLE} "
+        f"frame={frame} source={source} task_id={safe_id}"
+    )
+
+
+def note_deferral(
+    source: str, frame: str, task_id: object, cwd: object = None
+) -> None:
+    """Failure-log entry, LEAD FRAME ONLY. A teammate or unknown frame writes
+    nothing: a tmux teammate defers on every completion by design. Never
+    raises."""
+    if frame != FRAME_LEAD:
+        return
+    try:
+        append_failure(
+            classification=DEFERRAL_CLASSIFICATION,
+            error=deferral_line(source, frame, task_id),
+            cwd=cwd if isinstance(cwd, str) else None,
+            source=source,
+        )
+    except Exception:
+        pass

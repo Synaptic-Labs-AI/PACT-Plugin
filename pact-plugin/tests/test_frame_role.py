@@ -1,0 +1,80 @@
+"""
+Location: pact-plugin/tests/test_frame_role.py
+Summary: Unit tests for hooks/shared/frame_role.py, the frame classifier and
+deferral report the two agent_handoff emit paths share when a fire arrives
+before the session context is persisted.
+"""
+
+import json
+
+from shared.failure_log import read_failures
+from shared.frame_role import (
+    DEFERRAL_CLASSIFICATION,
+    FRAME_LEAD,
+    FRAME_TEAMMATE,
+    FRAME_UNKNOWN,
+    classify_frame,
+    deferral_line,
+    note_deferral,
+)
+from shared.paths import get_claude_config_dir
+
+SID = "aaaaaaaa-1111-2222-3333-444444444444"
+
+
+def _seed_team_config(lead_session_id: str) -> None:
+    team = get_claude_config_dir() / "teams" / "session-frame"
+    team.mkdir(parents=True)
+    (team / "config.json").write_text(
+        json.dumps({"leadSessionId": lead_session_id}), encoding="utf-8"
+    )
+
+
+class TestClassifyFrame:
+    def test_lead_agent_type_is_lead(self):
+        assert classify_frame({"agent_type": "PACT:pact-orchestrator"}) == FRAME_LEAD
+
+    def test_session_matching_a_team_lead_is_lead(self):
+        _seed_team_config(SID)
+        assert classify_frame({"session_id": SID, "teammate_name": "x"}) == FRAME_LEAD
+
+    def test_session_matching_no_team_with_teammate_name_is_teammate(self):
+        _seed_team_config("some-other-session")
+        assert classify_frame({"session_id": SID, "teammate_name": "x"}) == FRAME_TEAMMATE
+
+    def test_blank_teammate_name_and_no_lead_signal_is_unknown(self):
+        assert classify_frame({"session_id": SID, "teammate_name": "  "}) == FRAME_UNKNOWN
+
+    def test_hostile_input_never_raises(self):
+        assert classify_frame(None) == FRAME_UNKNOWN  # type: ignore[arg-type]
+        assert classify_frame({"agent_type": ["list"], "session_id": 5}) == FRAME_UNKNOWN
+
+
+class TestDeferralLine:
+    def test_exact_format(self):
+        assert deferral_line("agent_handoff_emitter", FRAME_LEAD, "7") == (
+            "PACT handoff emit deferred: reason=session_context_unavailable "
+            "frame=lead source=agent_handoff_emitter task_id=7"
+        )
+
+    def test_task_id_cannot_split_the_line(self):
+        line = deferral_line("s", FRAME_LEAD, "7\nPACT forged")
+        assert "\n" not in line and line.endswith("task_id=7PACT forged")
+
+    def test_missing_task_id_reads_unknown(self):
+        assert deferral_line("s", FRAME_LEAD, None).endswith("task_id=unknown")
+
+
+class TestNoteDeferral:
+    def test_lead_frame_writes_one_entry(self):
+        note_deferral("agent_handoff_emitter", FRAME_LEAD, "7", "/w")
+        entries = read_failures()
+        assert [(e["classification"], e["source"], e["cwd"]) for e in entries] == [
+            (DEFERRAL_CLASSIFICATION, "agent_handoff_emitter", "/w")
+        ]
+        assert entries[0]["error"] == deferral_line("agent_handoff_emitter", FRAME_LEAD, "7")
+
+    def test_teammate_and_unknown_frames_write_nothing(self):
+        note_deferral("agent_handoff_emitter", FRAME_TEAMMATE, "7")
+        note_deferral("agent_handoff_emitter", FRAME_UNKNOWN, "7")
+        assert read_failures() == []
