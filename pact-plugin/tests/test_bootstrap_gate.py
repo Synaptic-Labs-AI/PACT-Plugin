@@ -4226,6 +4226,40 @@ class TestSummaryReadSettleSeat:
 
         assert bootstrap_gate._may_match_summary(pattern) is settles
 
+    # Each row was measured against the Glob tool on a directory holding
+    # compact-summary.txt, a.md, src/b.py and sub/compact-summary.txt. A leading !
+    # makes Glob return every file the rest does not match, at any depth, and Glob
+    # reads ( and ) literally, so no extglob form matched anything. The rows marked
+    # over-settle may match without Glob returning a summary (the harmless direction).
+    @pytest.mark.parametrize("pattern, settles", [
+        ("!(*.py)", True),
+        ("!*.py", True),
+        ("!a.md", True),
+        ("!**/*.py", True),
+        ("!{*.py,a.md}", True),
+        ("!compact-summary.txt", True),
+        ("@(compact-summary.txt)", True),
+        ("*(compact-summary.txt)", True),
+        ("(compact-summary.txt", True),
+        ("compact-summary.txt)", True),
+        ("{!*.py,zzz}", False),
+        ("*.md", False),
+    ], ids=["bang-paren-other", "bang-other-wildcard", "bang-other-name", "bang-any-depth", "bang-brace",
+            "bang-summary-over-settles", "at-paren-over-settles", "star-paren-over-settles",
+            "open-paren-over-settles", "close-paren-over-settles", "bang-inside-brace-is-literal", "other-wildcard"])
+    def test_a_glob_negation_or_paren_may_match_the_summary(self, pattern, settles):
+        import bootstrap_gate
+
+        assert bootstrap_gate._may_match_summary(pattern) is settles
+
+    def test_a_negated_glob_in_a_session_directory_settles(self, monkeypatch):
+        import bootstrap_gate
+
+        calls = self._spy(monkeypatch)
+        frame = {"tool_name": "Glob", "tool_input": {"pattern": "!*.py", "path": self.SESSION_DIR}, "cwd": "/elsewhere"}
+        bootstrap_gate._settle_before_summary_read(frame)
+        assert len(calls) == 1
+
     def test_a_brace_expansion_lists_each_string_once_in_order(self):
         import bootstrap_gate
 
@@ -4275,6 +4309,8 @@ class TestSummaryReadSettleSeat:
         ("!**/compact-summary.txt", True),
         ("!{" + ",".join(f"q{i}" for i in range(299)) + ",compact-summary}.txt", True),
         ("!{compact-summary.txt," + "{a,b}" * 9 + "}", True),
+        ("!(*.py)", True),
+        ("@(compact-summary.txt)", True),
     ], ids=["comma-list", "space-list", "exclusion-of-other", "exclusions-of-others", "brace-list",
             "brace-with-comma-naming-summary", "blank", "trailing-comma-exclusion", "exclusion-of-other-tree",
             "exclusion-of-top-level-summary-only", "exclusion-of-nested-summary-only", "over-length-exclusion-of-others",
@@ -4283,7 +4319,8 @@ class TestSummaryReadSettleSeat:
             "include-other-exclude-summary", "space-include-other-exclude-summary", "exclusions-naming-summary",
             "later-exclusion-over-settles", "bare-bang-over-settles", "wildcard-exclusion-over-settles",
             "star-exclusion-over-settles", "prefix-exclusion-over-settles", "any-depth-exclusion-over-settles",
-            "over-length-exclusion-over-settles", "nested-brace-exclusion-tool-rejects"])
+            "over-length-exclusion-over-settles", "nested-brace-exclusion-tool-rejects",
+            "bang-paren-exclusion", "at-paren-include-over-settles"])
     def test_a_grep_glob_is_split_and_judged_as_the_grep_tool_reads_it(self, glob, settles):
         import bootstrap_gate
 

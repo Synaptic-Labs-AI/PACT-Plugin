@@ -9,8 +9,9 @@ over every LLM-loaded instruction file (agents/, commands/, protocols/ including
 the SSOT, skills/**):
 
 * Arm A, shell-shape lint: no inline code span and no fenced line runs
-  ls / stat / cat / head / wc -l / test -e|f|... / [ -e|f|... / [[ -e|f|... /
-  grep -c / grep -q on a path-like argument without a guard (||, or a leading
+  a PROBE_COMMANDS command (ls, stat, cat, head, tail, wc, less, more, file, du,
+  nl, test -e|f|... / [ -e|f|... / [[ -e|f|..., grep -c / grep -q), alone or
+  behind a wrapper such as sudo or env, on a path-like argument without a guard (||, or a leading
   if/elif/while/until; X && Y is not a guard, since it fails when X does).
   cat F | jq is a read, not a probe.
 * Arm B, per-site pins: every edited site names Glob (or Grep count) with the
@@ -32,6 +33,8 @@ the worktree; "observed" names every test that went red):
                                                                                          test_no_instruction_file_carries_a_bare_probe (1 failed)
   A  plant probe                  secretary step 4: new paragraph running `ls -la {session_dir}/compact-summary.txt`
                                                                                          test_no_instruction_file_carries_a_bare_probe (1 failed)
+  A  drop a PROBE_COMMANDS row    e.g. tail (each of the 13 rows reds its own arms)     test_positive_controls_are_flagged[tail] + [stdbuf] (2 failed)
+  A  drop the wrapper prefix      PROBE_WRAPPER removed from PROBE                       the 12 wrapper arms of test_positive_controls_are_flagged (12 failed)
   B  delete secretary Glob clause secretary Session check: drop "Run Glob with path {session_dir} and pattern ./compact-summary.txt,"
                                                                                          test_site_names_its_glob_probe[agents/pact-secretary.md::**Session check.**] (1 failed)
   B  invert anchoring             secretary: ./compact-summary.txt -> compact-summary.txt (both)
@@ -155,10 +158,24 @@ class TestPopulation:
 
 # ---------------------------------------------------------------- Arm A
 
+# Every command that reads or stats a path and errors when it is absent, as the
+# pattern its command word matches; test and [ count only with a file operator,
+# grep only with -q or -c (or their long forms).
+PROBE_COMMANDS = (
+    "ls", "stat", "cat", "head", "tail", "wc", "less", "more", "file", "du", "nl",
+    r"(?:test|\[\[?)\s+-[abcdefghkprsuwxGLNOS]",
+    r"grep(?=[^;&|)]*\s(?:-(?:(?![efABCmdD])[A-Za-z])*[cq]\S*|--(?:quiet|silent|count))(?:\s|$))",
+)
+# A wrapper runs the command after it, behind its options (each may take one
+# argument), assignments and numbers.
+PROBE_WRAPPER = (
+    r"(?:(?:sudo|env|timeout|nice|nohup|command|exec|time|stdbuf|xargs)\s+"
+    r"(?:(?:-\S*(?:\s+[^-\s;&|()]\S*)?|\w+=\S*|\d\S*)\s+)*)*"
+)
 PROBE = re.compile(
-    r"(?:^\s*|[;&|({]\s*|\b(?:then|do|else)\s+)"
-    r"(?P<head>ls|stat|cat|head|wc\s+-l|(?:test|\[\[?)\s+-[abcdefghkprsuwxGLNOS]|grep(?=[^;&|)]*\s(?:-(?:(?![efABCmdD])[A-Za-z])*[cq]\S*|--(?:quiet|silent|count))(?:\s|$)))"
-    r"(?=\s)(?P<rest>[^;&|)]*)(?P<after>.?.?)"
+    r"(?:^\s*|[;&|({]\s*|\b(?:then|do|else)\s+)" + PROBE_WRAPPER
+    + r"(?P<head>" + "|".join(PROBE_COMMANDS) + r")"
+    + r"(?=\s)(?P<rest>[^;&|)]*)(?P<after>.?.?)"
 )
 PATHLIKE = re.compile(r"[/{~$]|\.\w{1,5}\b|<[^<>]*\bfile>")
 # Only a fallback makes a probe exit 0 on absence; X && Y still fails when X does.
@@ -373,6 +390,25 @@ class TestArmAShellShapeLint:
             "if test -f /a || test -f /b; then cat /a; fi",
             "if [ -f /a -o -f /b ]; then cat /a; fi",
             "if test -a /a/b; then cat /a/b; fi",
+            "tail -20 /a/b.log",
+            "wc -c /a/b.txt",
+            "less /a/b.txt",
+            "more /a/b.txt",
+            "file /a/b.bin",
+            "du -sh /a/b",
+            "nl /a/b.txt",
+            "sudo ls /a/b.txt",
+            "sudo -u root cat /a/b.txt",
+            "env LC_ALL=C head -5 /a/b.txt",
+            "timeout 5 stat /a/b",
+            "nice -n 5 wc -l /a/b.txt",
+            "nohup cat /a/b.log",
+            "command ls /a/b",
+            "exec cat /a/b.txt",
+            "time ls /a/b",
+            "stdbuf -oL tail /a/b.log",
+            "xargs cat /a/b.txt",
+            "sudo -E env X=1 ls /a/b",
         ],
         ids=["ls", "grep-c", "cat", "fenced-test-f", "stat", "double-bracket", "test-x", "and-only",
              "grep-q", "head", "wc-l", "grep-q-e", "grep-e-dash-pattern", "grep-e-before-q",
@@ -384,7 +420,8 @@ class TestArmAShellShapeLint:
              "quoted-paren-in-pattern", "task-file-placeholder-to-head", "negated-test-then-read",
              "negated-bracket-then-read", "string-test-n-then-read", "string-test-z-then-read",
              "compound-and-negated-then-read", "compound-or-then-read",
-             "one-test-or-then-read", "test-a-then-read"],
+             "one-test-or-then-read", "test-a-then-read",
+             "tail", "wc-c", "less", "more", "file", "du", "nl", "sudo", "sudo-option-arg", "env-assignment", "timeout", "nice", "nohup", "command", "exec", "time", "stdbuf", "xargs", "chained-wrappers"],
     )
     def test_positive_controls_are_flagged(self, unit):
         assert unit_is_bare_probe(unit), f"Arm A missed a bare probe: {unit!r}"
@@ -416,13 +453,18 @@ class TestArmAShellShapeLint:
             'if [ -f "$P" ]; then cat "$P"; fi',
             "cat {config_dir}/tasks/{team_name}/{taskId}.json | jq .",
             "grep -q 'a;b' /a/b.txt || true",
+            "git log | tail -5",
+            "sudo echo /a/b.txt",
+            "du -sh",
+            "env X=1 make all",
         ],
         ids=["cat-pipe", "guarded-test", "string-test", "if-guard", "bare-ls-word", "bare-test-word",
              "or-fallback", "until-guard", "grep-q-stdin", "head-stdin", "grep-short-arg-stdin",
              "grep-m-arg-stdin", "grep-long-arg-stdin", "grep-context-arg-stdin", "grep-long-quiet-stdin",
              "fallback-in-own-list", "and-or-fallback", "if-condition-and-list", "task-file-to-jq",
              "task-file-placeholder-to-jq", "then-body-reads-tested-path", "then-body-reads-tested-var",
-             "config-dir-task-store-to-jq", "quoted-semicolon-with-fallback"],
+             "config-dir-task-store-to-jq", "quoted-semicolon-with-fallback",
+             "tail-stdin", "wrapper-non-probe", "du-no-path", "env-non-probe"],
     )
     def test_negative_controls_pass(self, unit):
         assert not unit_is_bare_probe(unit), f"Arm A flagged a non-probe: {unit!r}"
@@ -463,19 +505,22 @@ REGISTRY = (
       "if that step fails, you have no session directory, so skip the session check and go to the root check."), 1),
     ("agents/pact-secretary.md", "**Session check.**",
      ("Run Glob with path {session_dir} and pattern ./compact-summary.txt, and take the first of these that applies:",
-      "If Glob returns it, Read it and process it as below. Skip the root check.",
+      "If Glob returns it, Read it and skip the root check."
+      " If the Read returns it, process it as below; if the Read errors, leave the file where it is, report the error and the file's path in the session briefing, and go on to step 5.",
       "If Glob returns nothing, go to the root check.",
       "If that first Glob errors with Directory does not exist for an injected {session_dir}, the injected "
       "directory is wrong: resolve the session directory with the resolution step your pact-handoff-harvest "
       "skill defines, use the directory it returns as your session directory from here on, and run the same "
       "Glob once against it.",
-      "If that Glob returns it, Read it and process it as below, and skip the root check.",
+      "If that Glob returns it, Read it and skip the root check."
+      " If the Read returns it, process it as below; if the Read errors, leave the file where it is, report the error and the file's path in the session briefing, and go on to step 5.",
       "If the resolution step fails, or that Glob returns nothing or errors, go on to the root check.",
       "On any other Glob error, including Directory does not exist for a directory the resolution step "
       "returned, go to the root check.",
       "**Root check**, run ONCE: Glob with path {config_dir}/pact-sessions and pattern ./compact-summary.txt.",
-      "If Glob returns it, Read it and process it as below. If Glob returns nothing or errors, there is no "
-      "summary to read: go on to step 5."), 1),
+      "If Glob returns it, Read it."
+      " If the Read returns it, process it as below; if the Read errors, leave the file where it is, report the error and the file's path in the session briefing, and go on to step 5.",
+      "If Glob returns nothing or errors, there is no summary to read: go on to step 5."), 1),
     ("agents/pact-secretary.md", "To process a summary you read",
      ("compare it against pact-memory context", "include the findings in the session briefing",
       "and archive it as described below."), 1),
@@ -489,8 +534,6 @@ REGISTRY = (
       "If Glob returns it and the Read returns its content, report that absolute path in the session briefing.",
       "Otherwise, when Glob returns nothing or errors, or the Read errors or shows the file empty, report the "
       "move as failed in the briefing."), 1),
-    ("agents/pact-secretary.md", "If a Read of a file Glob returned errors",
-     ("If a Read of a file Glob returned errors, treat it as Glob returning nothing at that location.",), 1),
     ("agents/pact-secretary.md", "The file is single-use",
      ("If that resolution step itself fails, or the move fails, leave the file where it is and report that in "
       "the briefing.",), 1),
@@ -519,7 +562,11 @@ REGISTRY = (
       " of the session folder name",
       "plus one with {project}/[!0-9a-f]*/session-journal.jsonl for a folder that starts with any other character",
       "add a Glob for a folder named exactly that prefix",
-      "Keep splitting until no result is truncated, then process every match of the untruncated searches.",
+      "plus one with {project}/0[!0-9a-f]*/session-journal.jsonl for a next character outside 0-9 and a-f",
+      "A search with [!0-9a-f] in its pattern is not split further: if it is truncated, process the matches it"
+      " returned and report to the team-lead that it was truncated, naming its pattern.",
+      "Keep splitting the other searches until none is truncated, then process every match of the untruncated"
+      " searches.",
       "If that name is not a run of letters, digits, _ and -, skip this recovery and report the name to the team-lead"), 1),
     ("agents/pact-auditor.md", "decision-logs/{feature}-{domain}.md exists and is non-empty",
      ("Glob", "pattern docs/decision-logs/{feature}-{domain}.md"), 1),
@@ -567,6 +614,12 @@ def test_compact_names_the_docs_glob_as_code():
     text = _read("commands/comPACT.md")
     backticked = "find them with the `Glob` tool, `pattern` `docs/{plans,preparation,architecture}/**/*.md`"
     assert text.count(backticked) == 2, text.count(backticked)
+
+
+def test_secretary_sends_no_read_error_to_the_root_check():
+    # A Read error on a summary Glob returned is reported and goes to step 5; read as
+    # Glob returning nothing, it fell through to the root singleton.
+    assert "treat it as Glob returning nothing" not in _plain(_read("agents/pact-secretary.md"))
 
 
 def test_harvest_skill_carries_no_grep_count():

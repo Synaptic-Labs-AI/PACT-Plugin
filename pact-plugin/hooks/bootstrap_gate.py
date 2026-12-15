@@ -796,15 +796,18 @@ def _brace_expand(pattern: str) -> "list[str] | None":
 
 
 def _may_match_summary(pattern: str) -> bool:
-    """True when a Glob pattern's last segment, in any brace expansion, matches the summary.
+    """True when a Glob pattern's last segment, in any brace expansion, may match the summary.
 
-    A pattern longer than _MAX_PATTERN_LENGTH, or one _brace_expand gives up on,
-    settles without being checked. A leading ^ in a bracket negates it, as Glob
-    reads it; fnmatch spells that !. Glob honors a backslash escape and fnmatch
-    does not, so backslashes are dropped before matching. Each segment is also tried
-    folded to lower case, so the name in any case settles: folding only adds settles.
+    Returns True, meaning may match, without matching for a pattern longer than
+    _MAX_PATTERN_LENGTH, one _brace_expand gives up on, one that starts with !
+    (Glob then returns every file the rest does not match), and one holding ( or ),
+    which this matcher does not judge. The caller's root check still decides. A
+    leading ^ in a bracket negates it, as Glob reads it; fnmatch spells that !. Glob
+    honors a backslash escape and fnmatch does not, so backslashes are dropped before
+    matching. Each segment is also tried folded to lower case, so the name in any
+    case may match: folding only adds settles.
     """
-    if len(pattern) > _MAX_PATTERN_LENGTH:
+    if len(pattern) > _MAX_PATTERN_LENGTH or pattern.startswith("!") or "(" in pattern or ")" in pattern:
         return True
     expansions = _brace_expand(pattern)
     if expansions is None:
@@ -824,8 +827,9 @@ def _grep_glob_may_match_summary(glob: str) -> bool:
     that starts with ! excludes. When any part includes, the summary is reached only
     through an including part that may match it. When every part excludes, every
     other file is searched, and _may_match_summary only says an exclusion may match,
-    so the glob settles unless an exclusion is the summary's bare name, which the tool
-    excludes at every depth. A glob longer than _MAX_PATTERN_LENGTH settles unchecked.
+    so the glob may match unless an exclusion is the summary's bare name, which the
+    tool excludes at every depth. A glob longer than _MAX_PATTERN_LENGTH returns may
+    match without being split; the caller's root check still decides.
     """
     if len(glob) > _MAX_PATTERN_LENGTH:
         return True
@@ -903,26 +907,16 @@ def _grep_may_read_summary(tool_input, cwd) -> bool:
 
 
 def _settle_before_summary_read(input_data: dict) -> None:
-    """Settle staged compaction summaries before a Read, Glob, Grep or Bash that names one.
+    """Settle staged compaction summaries before a Read, Glob, Grep or Bash that may read one.
 
-    postcompact_archive stages each summary instead of writing
-    compact-summary.txt, because in every capture the transcript records that
-    say whose compaction it was landed after the compaction hooks had returned.
-    This hook runs before the tool does, so settling here puts the lead's
-    summary in place before the read opens the file. A Read or Bash that does not
-    name it pays one string test. A Glob pays that test and a pattern match, and a
-    Grep pays the checks _grep_may_read_summary names; a Glob or Grep those leave open
-    then resolves its search root with realpath, and settles only when that root is
-    the pact-sessions directory, inside it or above it. Inside, any Glob wildcard able
-    to match the summary settles, so a broad * Glob waits too, but only while a stage
-    is pending, and a glob-less Grep checks the filesystem to tell a file from a
-    directory.
-    A Glob pattern or Grep glob past the bounds above (pattern length, brace
-    expansions, expansion passes) skips the name match, so the match does bounded
-    work, and still settles only when its search root passes the check above.
-    The import sits after those tests and inside the try, so a broken
-    module can never reach this gate's decision. Never raises, and never changes
-    the decision.
+    Settle rule: a Read or Bash settles when its input names the summary. A Glob
+    settles when its input names it or its pattern may match it, and a Grep when its
+    path or glob may reach it; either then settles only when its search root is the
+    pact-sessions directory, inside it or above it. When unsure, it settles:
+    settling is harmless while no stage is pending.
+    Cost: a Read or Bash pays one string test, a Glob or Grep a bounded pattern
+    check plus a realpath of its root, and a glob-less Grep of one path a file test.
+    Never raises, and never changes the decision.
     """
     try:
         tool_name = input_data.get("tool_name")
