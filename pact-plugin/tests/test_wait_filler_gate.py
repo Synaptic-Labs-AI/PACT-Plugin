@@ -249,7 +249,7 @@ ALLOW_ARMS = [
     ("A2", "sleep 5 | tee log"),
     ("A3", "true; git status"),
     ("A4", "sleep 5 || echo done"),
-    ("A5", "echo true"),
+    ("A5", "echo true > marker"),
     ("A6", "ffmpeg -ss 30 -i in.mp4 out.mp4"),
     ("A7", 'git commit -m "sleep 30 while waiting"'),
     ("A8", "pytest -k test_true_marker"),
@@ -260,7 +260,7 @@ ALLOW_ARMS = [
     ("A13", "echo x\nsleep 30"),
     # A14-A23: documented under-block shapes — asserted as ALLOW to pin the
     # honest-mistake scope boundary (deliberate evasion is out of scope).
-    ("A14", "true && true"),
+    ("A14", "true & true"),
     ("A15", "(sleep 5)"),
     ("A16", '"true"'),
     ("A16", "'sleep' 5"),
@@ -469,8 +469,8 @@ def test_s3_shared_loads_only_for_a_teammate_background_launch(tmp_path):
     `shared` package, and the team config and registry reads behind it, load
     only for a teammate-shaped frame launching background work. The positive
     control proves the probe can see the import at all."""
-    launch = {"command": "echo hi", "run_in_background": True}
-    plain = {"command": "echo hi"}
+    launch = {"command": "ls", "run_in_background": True}
+    plain = {"command": "ls"}
     teammate = {"agent_type": "probe-coder", "session_id": "sid", "tool_name": "Bash"}
     lead = {"agent_type": "PACT:pact-orchestrator", "session_id": "sid", "tool_name": "Bash"}
 

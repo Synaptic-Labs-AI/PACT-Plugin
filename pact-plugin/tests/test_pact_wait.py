@@ -1322,6 +1322,38 @@ def test_same_directory_alias_shares_lock_identity(tmp_path):
     assert first == alias
 
 
+def test_second_name_for_one_team_directory_is_a_duplicate(tmp_path, monkeypatch):
+    """Two names for one team directory (here a symlink, as a case-spelling
+    alias is on a case-insensitive filesystem) collide on a held lock: the
+    second arm exits 5 while the first watches."""
+    config, tasks_base = tmp_path / "config", tmp_path / "tasks"
+    _write_task(tasks_base, "team-a", "7", {"metadata": {}})
+    (tasks_base / "team-alias").symlink_to(tasks_base / "team-a", target_is_directory=True)
+    env = _launcher_env(config, "session-one", "101")
+    incumbent = _watch(tasks_base, env, _NO_EXPIRY, wait=False)
+    try:
+        _await_incumbent_lock(
+            monkeypatch, config, tasks_base, "session-one", "101", proc=incumbent
+        )
+        second = subprocess.run(
+            [
+                CHILD_PYTHON, str(HOOKS_DIR / "pact_wait.py"),
+                "--team", "team-alias", "--task", "7", "--predicate", "handoff",
+                "--tasks-base-dir", str(tasks_base), "--deadline", "0.5",
+            ],
+            capture_output=True, text=True, env=env, timeout=120, check=False,
+        )
+        assert second.returncode == pact_wait.EXIT_DUPLICATE, second.stderr
+        assert pact_wait._watcher_inode_lock_path(
+            "team-alias", "7", "handoff", tasks_base_dir=str(tasks_base)
+        ) == pact_wait._watcher_inode_lock_path(
+            "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+        )
+    finally:
+        incumbent.terminate()
+        incumbent.communicate(timeout=60)
+
+
 def test_distinct_case_sensitive_directories_have_independent_locks(tmp_path):
     (tmp_path / "Team-A").mkdir()
     (tmp_path / "team-a").mkdir()
@@ -2261,6 +2293,7 @@ def test_lock_taken_on_a_recreated_name_is_retaken_on_the_live_file(
 
 def test_holder_record_replaces_a_longer_earlier_record(tmp_path, monkeypatch):
     config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     path = pact_wait._watcher_lock_path(
         "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
     )
@@ -2270,6 +2303,52 @@ def test_holder_record_replaces_a_longer_earlier_record(tmp_path, monkeypatch):
         assert set(json.loads(path.read_text(encoding="utf-8"))) == {
             "pid", "locked_at",
         }
+
+
+def test_holder_record_names_the_launching_session(tmp_path, monkeypatch):
+    """The filler gate tells a watcher of this session by this key."""
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "  session-A_1  ")
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    path.parent.mkdir(parents=True)
+    with pact_wait._hold_watcher_lock(path, config):
+        record = json.loads(path.read_text(encoding="utf-8"))
+    assert set(record) == {"pid", "locked_at", "session"}
+    assert record["session"] == "session-A_1"
+
+
+@pytest.mark.parametrize("session", ["a b", "x" * 65, "../x", ""])
+def test_holder_record_omits_a_session_id_of_another_shape(
+    tmp_path, monkeypatch, session
+):
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session)
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    path.parent.mkdir(parents=True)
+    with pact_wait._hold_watcher_lock(path, config):
+        assert set(json.loads(path.read_text(encoding="utf-8"))) == {
+            "pid", "locked_at",
+        }
+
+
+def test_holder_record_worst_case_fits_the_read_bound(tmp_path, monkeypatch):
+    """Widest pid, end second and session id still fit the bytes the
+    DUPLICATE diagnostic and the filler gate read back."""
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s" * 64)
+    monkeypatch.setattr(pact_wait.os, "getpid", lambda: 4_294_967_295)
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    path.parent.mkdir(parents=True)
+    with pact_wait._hold_watcher_lock(path, config, 99_999_999_999):
+        size = len(path.read_bytes())
+    assert size <= pact_wait._HOLDER_RECORD_MAX_BYTES, size
+    assert pact_wait._holder_record(path)["session"] == "s" * 64
 
 
 def _duplicate_bound(tasks_base, capsys) -> int:
@@ -2371,6 +2450,7 @@ def test_holder_record_is_never_empty_while_it_is_rewritten(tmp_path, monkeypatc
     """A new holder writes its record over the old one and then cuts the
     file to its length, so a reader at any step reads a whole record."""
     config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     path = pact_wait._watcher_lock_path(
         "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
     )

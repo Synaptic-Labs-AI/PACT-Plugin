@@ -1,0 +1,443 @@
+"""Lead turn end and the inert class of the filler gate.
+
+The hook runs as a subprocess against a real team, a real transcript JSONL and
+a real flock held by a child process. Rows of the decision table:
+  END-W  lead + a watcher launched by this session holds its lock: exit 0,
+         continue:false, at the first filler.
+  END-R  lead, no watcher, tier 3, filler already denied in this turn.
+  else   today's deny, exit 2.
+Plus the inert-class INSIDE/OUTSIDE pins, the teammate rows, the error rows,
+and the acceptance-stall gate running on the same frame.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import subprocess
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from helpers import CHILD_PYTHON
+from test_acceptance_stall_gate import HOOK as STALL_HOOK
+from test_acceptance_stall_gate import LEAD_SESSION, LEAD_TYPE, Seam
+
+HOOKS = Path(__file__).resolve().parents[1] / "hooks"
+FILLER_HOOK = HOOKS / "wait_filler_gate.py"
+FIXTURE = Path(__file__).parent / "fixtures" / "turn_opener_transcript.jsonl"
+
+END_W = (
+    "PACT-WAIT-END: this filler call was denied and your turn is ended. A "
+    "watcher this session armed is still running, and its exit will start your "
+    "next turn. Do not arm another."
+)
+END_R = (
+    "PACT-WAIT-END: this filler call was denied and your turn is ended, "
+    "because filler was already denied in this turn. Your next turn starts "
+    "with the next teammate message or user prompt."
+)
+
+_HOLDER = """
+import fcntl, json, os, sys
+path, session, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+record = {"pid": os.getpid(), "locked_at": "2000-01-01T00:00:00+00:00"}
+if session:
+    record["session"] = session
+os.write(fd, json.dumps(record).encode())
+fcntl.flock(fd, fcntl.LOCK_EX if mode == "ex" else fcntl.LOCK_SH)
+print("held", flush=True)
+sys.stdin.read()
+"""
+
+
+def _opener(uuid: str) -> str:
+    return json.dumps({
+        "type": "user",
+        "uuid": uuid,
+        "message": {"role": "user", "content": "Another Claude session sent a message"},
+    })
+
+
+def _tool_result(uuid: str) -> str:
+    return json.dumps({
+        "type": "user",
+        "uuid": uuid,
+        "toolUseResult": {"stdout": ""},
+        "message": {"role": "user", "content": [{"type": "tool_result", "content": ""}]},
+    })
+
+
+class World:
+    """A lead session with a resolvable team, a transcript and a state root."""
+
+    def __init__(self, root: Path):
+        self.seam = Seam(root)
+        self.config = self.seam.config
+        self.state_root = self.config / "pact-filler-state"
+        self.state_root.mkdir(parents=True, exist_ok=True)
+        self.transcript = root / "transcript.jsonl"
+        self.transcript.write_text(_opener("turn-1") + "\n", encoding="utf-8")
+        self.holders: list = []
+
+    def new_turn(self, uuid: str) -> None:
+        with self.transcript.open("a", encoding="utf-8") as handle:
+            handle.write(_tool_result(uuid + "-result") + "\n")
+            handle.write(_opener(uuid) + "\n")
+
+    def hold(self, session: str = LEAD_SESSION, mode: str = "ex", name: str = "a") -> None:
+        """A child process holding a watcher lock whose record names session."""
+        path = self.state_root / ("wait-" + hashlib.sha256(name.encode()).hexdigest() + ".lock")
+        proc = subprocess.Popen(
+            [CHILD_PYTHON, "-c", _HOLDER, str(path), session, mode],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        )
+        assert proc.stdout.readline().strip() == "held"
+        self.holders.append(proc)
+
+    def stale_lock(self, session: str = LEAD_SESSION) -> None:
+        path = self.state_root / ("wait-" + "0" * 64 + ".lock")
+        path.write_text(json.dumps({"pid": 1, "locked_at": "x", "session": session}))
+
+    def release(self) -> None:
+        for proc in self.holders:
+            proc.stdin.close()
+            proc.wait(timeout=30)
+        self.holders = []
+
+    def frame(self, command: str, *, agent_type=LEAD_TYPE, transcript=True, extra=None) -> dict:
+        frame = {
+            "hook_event_name": "PreToolUse",
+            "session_id": LEAD_SESSION,
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+            "tool_use_id": "toolu_0123456789abcdef",
+        }
+        if agent_type is not None:
+            frame["agent_type"] = agent_type
+        if transcript is True:
+            frame["transcript_path"] = str(self.transcript)
+        elif transcript is not None:
+            frame["transcript_path"] = transcript
+        frame.update(extra or {})
+        return frame
+
+    def env(self) -> dict:
+        env = os.environ.copy()
+        env.update({
+            "HOME": str(self.seam.root),
+            "CLAUDE_CONFIG_DIR": str(self.config),
+            "CLAUDE_PROJECT_DIR": str(self.seam.project),
+        })
+        return env
+
+    def run(self, frame: dict, hook: Path = FILLER_HOOK) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [CHILD_PYTHON, str(hook)], input=json.dumps(frame), capture_output=True,
+            text=True, env=self.env(), timeout=60, check=False,
+        )
+
+    def call(self, command: str = "true", **kwargs) -> subprocess.CompletedProcess:
+        return self.run(self.frame(command, **kwargs))
+
+
+@pytest.fixture
+def world(tmp_path):
+    made = World(tmp_path)
+    yield made
+    made.release()
+
+
+def _ended(proc, reason: str) -> None:
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    assert out["continue"] is False
+    assert out["stopReason"] == reason
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert out["hookSpecificOutput"]["permissionDecisionReason"] == reason
+
+
+def _denied(proc) -> str:
+    assert proc.returncode == 2, proc.stderr
+    out = json.loads(proc.stdout)
+    assert "continue" not in out
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    return out["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+def _allowed(proc) -> None:
+    assert proc.returncode == 0, proc.stderr
+    assert "permissionDecision" not in proc.stdout
+    assert "continue" not in proc.stdout
+
+
+# --- END-W -------------------------------------------------------------------
+
+
+def test_lead_with_a_live_watcher_of_this_session_ends_at_the_first_filler(world):
+    world.hold()
+    _ended(world.call("true"), END_W)
+
+
+def test_a_watcher_of_another_session_does_not_end_the_turn(world):
+    world.hold(session="another-session")
+    assert "FILLER-LOCK" not in _denied(world.call("true"))
+
+
+def test_a_stale_lock_naming_this_session_does_not_end_the_turn(world):
+    world.stale_lock()
+    _denied(world.call("true"))
+
+
+def test_a_lock_held_only_shared_is_no_watcher(world):
+    world.hold(mode="sh")
+    _denied(world.call("true"))
+
+
+def test_state_degrade_keeps_end_w_and_otherwise_denies_at_tier_one(world):
+    (world.state_root / (LEAD_SESSION + ".json")).write_text("{not json", encoding="utf-8")
+    reason = _denied(world.call("true"))
+    assert reason.startswith("Passive waiting is the protocol")
+    world.hold()
+    _ended(world.call("true"), END_W)
+
+
+@pytest.mark.parametrize("agent_type", ["pact-backend-coder", "Explore"])
+def test_teammate_and_subagent_frames_keep_todays_deny(world, agent_type):
+    world.hold()
+    for _ in range(3):
+        _denied(world.call("true", agent_type=agent_type))
+
+
+def test_non_filler_with_a_live_watcher_is_allowed(world):
+    world.hold()
+    for command in ("git status", "python3 script.py", "ls"):
+        _allowed(world.call(command))
+
+
+# --- END-R -------------------------------------------------------------------
+
+
+def test_second_tier_three_filler_in_one_turn_ends_the_turn(world):
+    assert "FILLER-LOCK" not in _denied(world.call("true"))
+    assert "FILLER-LOCK" not in _denied(world.call("true"))
+    _ended(world.call("true"), END_R)
+
+
+def test_first_filler_of_a_turn_at_tier_three_is_denied(world):
+    _denied(world.call("true"))
+    _denied(world.call("true"))
+    world.new_turn("turn-2")
+    assert "FILLER-LOCK" in _denied(world.call("true"))
+    _ended(world.call("true"), END_R)
+
+
+def test_code_mode_call_id_does_not_change_the_turn(world):
+    for _ in range(2):
+        _denied(world.call("true", extra={"tool_use_id": "repl_x"}))
+    _ended(world.call("true", extra={"tool_use_id": "repl_x"}), END_R)
+
+
+@pytest.mark.parametrize("transcript", [None, "relative/transcript.jsonl", "missing"])
+def test_unknown_turn_never_ends_the_turn(world, transcript):
+    path = str(world.seam.root / "absent.jsonl") if transcript == "missing" else transcript
+    for _ in range(5):
+        assert _denied(world.call("true", transcript=path))
+
+
+def test_transcript_with_no_opener_never_ends_the_turn(world):
+    world.transcript.write_text(_tool_result("only-results") + "\n", encoding="utf-8")
+    for _ in range(5):
+        _denied(world.call("true"))
+
+
+def test_end_r_text_names_no_watcher():
+    assert "arm" not in END_R
+    assert "pact_wait" not in END_R
+
+
+def test_end_texts_match_the_hook():
+    import wait_filler_gate
+
+    assert wait_filler_gate._END_W_REASON == END_W
+    assert wait_filler_gate._END_R_REASON == END_R
+
+
+# --- errors deny, never allow ----------------------------------------------
+
+
+def _main(frame: dict, capsys):
+    import wait_filler_gate
+
+    with patch("sys.stdin", io.StringIO(json.dumps(frame))):
+        with pytest.raises(SystemExit) as exc:
+            wait_filler_gate.main()
+    out = capsys.readouterr().out
+    return exc.value.code, (json.loads(out) if out.strip() else None)
+
+
+def test_turn_scope_errors_give_todays_deny(world, monkeypatch, capsys):
+    import wait_filler_gate
+
+    class Broken:
+        @staticmethod
+        def transcript_tail(frame):
+            raise RuntimeError("boom")
+
+        @staticmethod
+        def live_session_watcher(root, session):
+            raise RuntimeError("boom")
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(world.config))
+    monkeypatch.setattr(wait_filler_gate, "_load_turn_scope", lambda: Broken)
+    code, out = _main(world.frame("true"), capsys)
+    assert code == 2 and "continue" not in out
+    monkeypatch.setattr(wait_filler_gate, "_load_turn_scope", lambda: None)
+    code, out = _main(world.frame("true"), capsys)
+    assert code == 2 and "continue" not in out
+
+
+def test_allow_path_runs_no_classifier_work(monkeypatch, capsys):
+    import wait_filler_gate
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError("classifier ran on the allow path")
+
+    monkeypatch.setattr(wait_filler_gate, "_shell_tokens", boom)
+    monkeypatch.setattr(wait_filler_gate, "_is_inert_python", boom)
+    code, out = _main({"tool_name": "Bash", "tool_input": {"command": "git status"}}, capsys)
+    assert code == 0 and "hookSpecificOutput" not in (out or {})
+    # Positive control: a prefixed command does reach the classifier, whose
+    # failure means "not inert", so it is still allowed.
+    code, out = _main({"tool_name": "Bash", "tool_input": {"command": "echo hi"}}, capsys)
+    assert code == 0 and "hookSpecificOutput" not in (out or {})
+
+
+# --- inert class ---------------------------------------------------------------
+
+INSIDE = [
+    "true; :",
+    "echo 'done' && true",
+    "echo hi",
+    "printf 'ok\\n'",
+    "echo a\\;b",
+    "python3 -c 'print(1)'",
+    "python3 - <<'PY'\nprint('...')\nPY",
+    "python3 <<PY\npass\nPY",
+]
+OUTSIDE = [
+    "echo $HOME",
+    "echo `x`",
+    "echo a > f",
+    "echo *",
+    "printf '%s' \"$X\"",
+    "echo a | cat",
+    "echo a &",
+    "FOO=1 echo a",
+    "python3 -c \"print(f'{1}')\"",
+    "python3 -c 'print(open(\"f\"))'",
+    "python3 -c 'import os;print(os.getcwd())'",
+    "python3 script.py",
+    "python3 -c 'print(1)' > f",
+    "python3 - <<'PY'\nimport os\nos.getcwd()\nPY",
+    "python3 <<PY\nprint(\"$HOME\")\nPY",
+    "python3 - <<'PY'\nprint(1)\nPY\nrm x",
+    "echo " + "a" * 5000,
+]
+
+
+@pytest.mark.parametrize("command", INSIDE)
+def test_inert_inside_is_denied(world, command):
+    _denied(world.call(command, agent_type="pact-backend-coder"))
+
+
+@pytest.mark.parametrize("command", OUTSIDE)
+def test_inert_outside_is_allowed(world, command):
+    _allowed(world.call(command, agent_type="pact-backend-coder"))
+
+
+def test_inert_filler_from_a_teammate_gets_the_frozen_tier_one_text(world):
+    import wait_filler_gate
+
+    reason = _denied(world.call("echo hi", agent_type="pact-backend-coder"))
+    assert reason == wait_filler_gate._DENY_REASON
+
+
+def test_inert_filler_ends_the_lead_turn_with_a_watcher(world):
+    world.hold()
+    _ended(world.call("python3 - <<'PY'\nprint('...')\nPY"), END_W)
+
+
+# --- both PreToolUse hooks on one frame ----------------------------------------
+
+
+def test_stall_and_filler_gates_on_one_frame_deny_and_end(world):
+    world.seam.add_gate(1)
+    world.hold()
+    frame = world.frame("echo still waiting")
+    filler = world.run(frame)
+    stall = world.run(frame, STALL_HOOK)
+    outputs = [json.loads(p.stdout) for p in (filler, stall) if p.stdout.strip()]
+    assert any(o.get("continue") is False for o in outputs)
+    assert all(
+        o.get("hookSpecificOutput", {}).get("permissionDecision") in (None, "deny")
+        for o in outputs
+    )
+    assert filler.returncode == 0
+
+
+# --- turn_scope ----------------------------------------------------------------
+
+
+def _turn_scope():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "_test_turn_scope", HOOKS / "shared" / "turn_scope.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_turn_opener_on_anonymised_real_transcript_lines():
+    """Lines taken from a real lead transcript: a human prompt, a teammate
+    message and a task notification open a turn; a tool result, a tool
+    result with no toolUseResult key, meta text and Stop hook feedback do not."""
+    turn_scope = _turn_scope()
+    lines = FIXTURE.read_bytes().splitlines()
+    for line in lines:
+        entry = json.loads(line)
+        expected = entry["uuid"].startswith("open-")
+        assert turn_scope.turn_opener(line + b"\n") == (entry["uuid"] if expected else None), entry["uuid"]
+    assert turn_scope.turn_opener(FIXTURE.read_bytes()) == "open-task-notification"
+
+
+@pytest.mark.parametrize("case", ["absolute", "relative", "unopenable", "null", "missing-key"])
+def test_transcript_tail_matches_the_stall_gate_reader(tmp_path, case):
+    import acceptance_stall_gate
+
+    turn_scope = _turn_scope()
+    real = tmp_path / "t.jsonl"
+    real.write_bytes(b"x" * 10)
+    frame = {
+        "absolute": {"transcript_path": str(real)},
+        "relative": {"transcript_path": "t.jsonl"},
+        "unopenable": {"transcript_path": str(tmp_path / "missing")},
+        "null": {"transcript_path": os.devnull},
+        "missing-key": {},
+    }[case]
+    assert turn_scope.transcript_tail(frame) == acceptance_stall_gate._transcript_tail(frame)
+
+
+def test_live_session_watcher_scan_limit(world, monkeypatch):
+    turn_scope = _turn_scope()
+    world.hold()
+    assert turn_scope.live_session_watcher(str(world.state_root), LEAD_SESSION) is True
+    assert turn_scope.live_session_watcher(str(world.state_root / "none"), LEAD_SESSION) is False
+    monkeypatch.setattr(turn_scope, "LOCK_SCAN_LIMIT", 0)
+    assert turn_scope.live_session_watcher(str(world.state_root), LEAD_SESSION) is False

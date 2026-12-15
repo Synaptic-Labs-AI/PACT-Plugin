@@ -18,6 +18,28 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
+## v4.9.6: end the lead's turn on repeated or watched filler, deny inert no-ops
+
+### Summary
+
+The filler gate now ends the lead's turn instead of only denying the call, in two cases: when a watcher this session launched is still running, and when filler was already denied earlier in the same turn at the gate's last tier. It also treats commands that provably do nothing, such as `echo` or `printf` of fixed text or a `python3` program that only prints constants, as filler, for every role.
+
+### What landed
+
+- `hooks/wait_filler_gate.py`: for a lead frame, a filler denial ends the turn (exit 0, `continue:false`, `stopReason`, the deny) when a `pact_wait` watcher launched by this session holds its lock, or when the gate is at tier 3, a team resolves, and filler was already denied in the same turn. Every other case keeps today's deny at exit 2, and an error while deciding either case gives that deny, never an allow.
+- The inert class: `true`, `:`, `echo` or `printf` with literal words joined by `;`, `&&` or `||`, and `python3 -c` calls or `python3` stdin heredocs whose program is only `pass`, constants and `print()` of constants. Anything the classifier cannot prove inert is allowed. A command that does not start with one of those words costs one prefix test.
+- The inert commands are denied wherever this gate already runs: the lead, teammates, subagents, and sessions with no PACT team, the same population a bare `true` or `sleep N` reaches today. Only a lead's turn is ever ended by this gate; every other frame gets today's tier texts.
+- New `hooks/shared/turn_scope.py` (standard library only, loaded by file path on the deny branch): the turn a call belongs to, read from the transcript line that opened it, and whether this session has a watcher running.
+- `hooks/pact_wait.py` writes the launching session id into the lock's holder record.
+- `agents/pact-orchestrator.md`: a printing or echoing call is filler too, and a denied filler call means end the turn.
+- Tests for each decision row, the inert pins, the holder record, a same-directory alias refused as a duplicate, and transcript lines taken from a real session. The live-probe runbook gains section 7 for the no-teachback case.
+
+### Why
+
+A lead that had already been told to stop kept making filler calls with no teachback pending: the exact-call lock denied a bare `true` six times and the turn never ended, and varied `python3` print no-ops were never denied at all.
+
+Stated limits: reads used as filler (`ListAgents`, `TaskList`, `Read`) are never denied; no-ops outside the closed inert class (an environment prefix, a `$` in a string, `cat` heredocs, `REPL` JavaScript) are allowed; a watcher an in-process teammate launched counts as the lead's; a turn whose opening line the transcript does not show yet can merge two turns' denials; and the lock scan stops at 256 files.
+
 ## v4.9.5: peer discovery, split consultation cap, routing guidance
 
 ### Summary

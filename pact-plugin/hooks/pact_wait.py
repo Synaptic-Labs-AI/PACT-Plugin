@@ -47,7 +47,9 @@ me" without re-deriving it.
 Duplicate exclusion is the flock held on each lock file for the life of the
 watch, released on every return or exception. The lock file's content (the
 holder's pid and the UTC time it took the lock) is written for the DUPLICATE
-diagnostic only and decides nothing; lock existence is not liveness. A lock
+diagnostic, and the launching session id, which the filler gate reads to tell
+whether this session has a watcher running; it decides no exclusion, and lock
+existence is not liveness. A lock
 found held is tried once more after a 0.2 s pause before the arm is refused,
 so the reaper's momentary hold on a stale lock file is not read as a watcher;
 a true duplicate is refused 0.2 s later than it otherwise would be. A lock
@@ -145,6 +147,8 @@ _SHARED_HOLDER_PAUSE_LIMIT = 10
 # Bound on the holder record read back for the DUPLICATE diagnostic.
 _HOLDER_RECORD_MAX_BYTES = 256
 _HOLDER_TIME_SHAPE = re.compile(r"[0-9T:.+-]{1,40}\Z")
+# The launching session id the holder record carries, when it has this shape.
+_HOLDER_SESSION = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 EXIT_FIRED = 0
 EXIT_EXPIRED = 3
@@ -417,6 +421,9 @@ def _record_holder(lock_fd: int, until: float | None = None) -> None:
     }
     if until is not None:
         fields["until"] = math.ceil(until)
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
+    if _HOLDER_SESSION.fullmatch(session):
+        fields["session"] = session
     record = json.dumps(fields).encode("ascii")
     # New bytes first, then the cut: a concurrent reader never sees an empty file.
     with suppress(OSError):

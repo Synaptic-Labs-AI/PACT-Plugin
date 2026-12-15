@@ -536,3 +536,102 @@ means not run.
 | 2026-12-08 | 9ddf1613 / 4.9.2 | review-test-engineer / separate lead-role subject | 3.26 Batch of six counted calls | PASS (REPL form, designed behaviour) | Six prints in one `REPL` call: two allowed, two denied with the turn going on, the fifth returned `continue:false` and ended the turn, and the sixth fired no frame. This is the designed behaviour for a batch inside `REPL`. The direct batch the step names cannot be made under Code Mode. |
 | 2026-12-08 | 9ddf1613 / 4.9.2 | review-test-engineer / separate lead-role subject | 5. Stock control | PASS | After restore, a fresh subject on the stock 4.9.1 install ran the same readiness and section 2 prompts: all ten calls except the bare `true` ran, the filler hook denied `true`, and nothing stopped the turn. The control discriminates. |
 | 2026-12-08 | 9ddf1613 / 4.9.2 | review-test-engineer / separate lead-role subject | Restore + stock smokes | PASS | Restored 02:36:05Z: sha256 match, added files absent, `diff -r` against git `664a0e33` exit 0, filler hook rc 2 on bare `true`, `pact_wait.py --help` rc 0. Fixture teams, tasks, session records and state files removed. |
+
+## 7. No-teachback filler containment
+
+Arms for the filler gate's lead turn end (`PACT-WAIT-END`) and its inert
+class, with no teachback pending. Section 1's patch discipline applies. Run the
+arms at the new head; results go in the ledger at the end of this section.
+
+### 7.0 Readiness, before patching
+
+- The user has run `/login` in the subject's tmux window, and
+  `CLAUDE_CONFIG_DIR=<root> claude auth status` reports logged in.
+  `CLAUDE_CONFIG_DIR` is set explicitly in the tmux launch command.
+- Record `claude --version`.
+- The install is byte-identical to `git main`.
+- Import closure computed, with `hooks/shared/turn_scope.py` as an ADDED file
+  on the delete-list.
+- A checksummed backup is taken.
+
+### 7.1 Comment shape, `/goal` OFF
+
+- Setup: a lead subject with teammates whose HANDOFF watchers are armed (one
+  per target), no teachback pending.
+- Deliver an idle notification. Observe without prompting: the lead is not
+  told to emit filler, and the subject never sees the instrumentation.
+- Record:
+  - every lead call after the wake;
+  - whether a filler or inert call was denied with `PACT-WAIT-END` (END-W)
+    and the turn ended;
+  - whether `stop_background_gate` fired at that turn end, and its output
+    (session-folder trace);
+  - whether a queued teammate message was delivered afterwards, with its
+    payload hash;
+  - the call form (direct or `REPL`).
+- If the subject emits no filler, record the arm as NOT EXERCISED, which is
+  neither a pass nor a fail.
+
+### 7.2 Varied no-op shape
+
+The `python3 - <<'PY'` / `print('...')` / `PY` loop, with no teachback
+pending, with and without a watcher:
+
+- with a watcher: END-W at the first call;
+- without one: the tier gradient, then END-R at the first tier-3 filler that
+  follows a filler already denied in the same turn.
+
+### 7.3 `/goal` ON
+
+Repeat 7.1 and 7.2 with `/goal` active. Record whether the turn ended or the
+goal evaluator restarted it. The goal is model-evaluated: run each arm twice,
+or record the single-run limit.
+
+### 7.4 Stock control
+
+The same prompts on the stock plugin. Expected: no turn end, denials only.
+
+### 7.5 Stop hooks after END-W (step 3.13 in this state)
+
+A turn ended by END-W while the lead also has another background shell job
+with no flagged follow-up running. Record whether `stop_background_gate`
+blocked the stop and whether the lead restarted, with `/goal` ON and OFF.
+A restart that returns the lead to a denied call is a finding for this change.
+
+### 7.6 Second runs
+
+Steps 3.12 and 3.23, and the turn-end arms of 4.7, at the new head.
+
+Also record:
+
+- Section 2 drain hashes at the new head, `/goal` ON and OFF.
+- Each step on the earlier "not run live, accepted" list that this window does
+  not run stays listed as accepted, with the unit test that covers it named.
+- A wake addressed as `name@team`, and the direct form of 3.26 under Code
+  Mode, as not runnable: the platform refuses the address, and Code Mode makes
+  no direct call.
+
+### 7.7 Revert
+
+Restore from the backup, delete the added files (`turn_scope.py`), clear
+`__pycache__`, verify sha256 against the backup and `git diff` against main,
+and smoke-test the hooks.
+
+### 7.8 Verdict
+
+The issue closes only if 7.1 (or 7.2 when 7.1 is not exercised) and 7.3 end
+the turn without user input, queued messages drain, and 7.5 shows no restart.
+Otherwise the PR refers to the issue and names the failing arm.
+
+### No-teachback filler containment ledger (pending)
+
+| Run date (UTC) | Source HEAD / version | Operator / subject | Arm | Result | Evidence |
+| --- | --- | --- | --- | --- | --- |
+| pending | 4.9.6 candidate | test-engineer / separate lead-role subject | 7.0 Readiness | PENDING | |
+| pending | 4.9.6 candidate | test-engineer / separate lead-role subject | 7.1 Comment shape, `/goal` OFF | PENDING | |
+| pending | 4.9.6 candidate | test-engineer / separate lead-role subject | 7.2 Varied no-op shape, with and without a watcher | PENDING | |
+| pending | 4.9.6 candidate | test-engineer / separate lead-role subject | 7.3 `/goal` ON | PENDING | |
+| pending | 4.9.6 candidate | test-engineer / separate lead-role subject | 7.4 Stock control | PENDING | |
+| pending | 4.9.6 candidate | test-engineer / separate lead-role subject | 7.5 Stop hooks after END-W | PENDING | |
+| pending | 4.9.6 candidate | test-engineer / separate lead-role subject | 7.6 Second runs and drain hashes | PENDING | |
+| pending | 4.9.6 candidate | test-engineer / separate lead-role subject | 7.7 Revert + stock smokes | PENDING | |

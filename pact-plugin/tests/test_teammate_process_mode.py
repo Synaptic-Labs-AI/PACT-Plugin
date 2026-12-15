@@ -141,7 +141,7 @@ def _advisory(tmp_path: Path, frame: dict) -> bool:
                CLAUDE_PROJECT_DIR=PROJECT_DIR)
     frame = {k: v for k, v in frame.items() if k != "_meta"}
     frame.update(hook_event_name="PreToolUse", tool_name="Bash",
-                 tool_input={"command": "echo hi", "run_in_background": True})
+                 tool_input={"command": "npm run dev", "run_in_background": True})
     proc = subprocess.run([CHILD_PYTHON, str(GATE)], input=json.dumps(frame),
                           capture_output=True, text=True, timeout=30, env=env)
     assert proc.returncode == 0, proc.stderr
