@@ -610,10 +610,12 @@ def find_stale_peer_waits(
     to `since` when it is absent or invalid. A blocked teammate re-SETs
     `since` each time it wakes without the answer, so a `since` clock would
     never age into this alarm. A task the mutual surface already names is
-    left to that surface, so one wait is never reported twice; another stale
+    left to that surface, so one wait is not reported twice; another stale
     peer wait of the same owner is still reported here. Tasks are matched on
-    str(id), so an id of any type matches. Never raises on a malformed task:
-    a raise here drops every lead surface.
+    str(id), so an id of any type matches except None: an id of None matches
+    nothing, so a None-id task stays on this alarm even when the mutual
+    surface also names it. Never raises on a malformed task: a raise here
+    drops every lead surface.
     """
     try:
         from shared.background_work import wait_scope_anchor

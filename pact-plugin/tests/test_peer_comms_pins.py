@@ -257,6 +257,14 @@ def test_team_lead_messages_keep_forms_except_blocked_question():
         "Peer Communication")
 
 
+def test_a_blocked_question_to_the_team_lead_carries_the_drain_line():
+    _assert_phrase(
+        _peer_section(),
+        "saying it is for the team-lead. That question starts a wait the "
+        "team-lead resolves, so end it with your boundary-drain: line.",
+        "Peer Communication")
+
+
 def test_secretary_messages_keep_their_own_forms():
     _assert_phrase(
         _peer_section(),
