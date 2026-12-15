@@ -171,7 +171,8 @@ def count_matches(pattern, text):
 
 def build_oversized_ledger(path, headers):
     """A ledger whose `headers` all sit PAST `READ_CUT`. Returns its line count."""
-    lines = ["# Session Processed Tasks", "", DECOY_HEADER]
+    # The target header quoted mid-line: an unanchored count reads it as a section.
+    lines = ["# Session Processed Tasks", "", DECOY_HEADER, f"- quoting {TARGET_HEADER}"]
     lines += [f"- decoy narrative line {i}" for i in range(PAD_LINES)]
     for header in headers:
         lines += [header, "Processed task IDs: 1, 2, 3", "Last processed: 2026-09-07", ""]
@@ -376,6 +377,7 @@ class TestExistenceCountSurvivesTruncation:
         ("``a ` head``", True),
         ("```bash\ncat f\nhead -n 3 f\n```", True),
         ("```\nhead f", True),
+        ("``x`head`", True),
         ("the section head stays", False),
         ("a `## team=` header", False),
         ("`head_limit` 0", False),
@@ -384,6 +386,7 @@ class TestExistenceCountSurvivesTruncation:
         ("`cat` the head of `f`", False),
         ("```\ncat f\n```\nthe head stays", False),
         ("~~~\necho `\n~~~\nthe head `x`", False),
+        ("`head``", False),
     ])
     def test_head_is_banned_in_code_not_in_prose(self, text, flagged):
         assert any(HEAD_WORD.search(c) for c in code_text(text)) is flagged, text

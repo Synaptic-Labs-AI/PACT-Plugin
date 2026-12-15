@@ -917,8 +917,9 @@ def _settle_before_summary_read(input_data: dict) -> None:
     to match the summary settles, so a broad * Glob waits too, but only while a stage
     is pending, and a glob-less Grep checks the filesystem to tell a file from a
     directory.
-    A Glob past the bounds above (pattern length, brace expansions, expansion
-    passes) settles unchecked, so the match does bounded work.
+    A Glob pattern or Grep glob past the bounds above (pattern length, brace
+    expansions, expansion passes) skips the name match, so the match does bounded
+    work, and still settles only when its search root passes the check above.
     The import sits after those tests and inside the try, so a broken
     module can never reach this gate's decision. Never raises, and never changes
     the decision.

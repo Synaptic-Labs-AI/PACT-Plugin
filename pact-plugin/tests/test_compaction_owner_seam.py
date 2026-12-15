@@ -5,15 +5,19 @@ Runs `python3 hooks/session_init.py`, `hooks/postcompact_archive.py` and
 out like the platform's: projects/<slug>/<sid>.jsonl for the lead, and
 <sid>/subagents/agent-*.jsonl for an in-process teammate. The order is the one
 every capture showed: the compaction hooks run and return, and the compacting
-agent's summary record lands in its transcript afterwards. The next Read of the
-summary file settles it through bootstrap_gate. Nothing is patched.
+agent's summary record lands in its transcript afterwards. The next Read, Glob
+or Grep of the summary file settles it through bootstrap_gate. Nothing is
+patched.
 
-REVERT CARDINALITY, measured on this file alone: with the settle call removed
-from bootstrap_gate's main, both arms fail (2 failed); with postcompact_archive
-writing compact-summary.txt directly instead of staging, both arms fail (2
-failed); with the clause removed from session_init's compact directive, or with
+REVERT CARDINALITY, measured on this file alone, each arm run for a Read, a
+Glob and a Grep: with the settle call removed from bootstrap_gate's main, both
+arms fail for every tool (6 failed); with postcompact_archive writing
+compact-summary.txt directly instead of staging, likewise (6 failed); with the
+Grep branch of the settle seam returning early, only the Grep cases fail (2
+failed); with the clause removed from the compact directive, the teammate arm
+fails for every tool and the lead arm passes (3 failed). With
 build_context_cache recording now on a compaction, the teammate arm fails and
-the lead arm passes (1 failed each).
+the lead arm passes.
 """
 
 import json
@@ -95,8 +99,11 @@ class Session:
         return started["hookSpecificOutput"]["additionalContext"]
 
     def read_summary(self, tool="Read"):
-        tool_input = ({"file_path": str(self.canonical)} if tool == "Read"
-                      else {"pattern": "./compact-summary.txt", "path": str(self.session_dir)})
+        tool_input = {
+            "Read": {"file_path": str(self.canonical)},
+            "Glob": {"pattern": "./compact-summary.txt", "path": str(self.session_dir)},
+            "Grep": {"pattern": "Summary", "path": str(self.session_dir), "glob": "compact-summary.txt"},
+        }[tool]
         frame = {"hook_event_name": "PreToolUse", "agent_type": "PACT:pact-orchestrator", "session_id": SID,
                  "tool_name": tool, "tool_input": tool_input}
         output = self.run("bootstrap_gate.py", frame)
@@ -111,7 +118,7 @@ class Session:
         return [(e["verdict"], e["basis"]) for e in events if e.get("type") == "compaction_attributed"]
 
 
-READ_TOOLS = pytest.mark.parametrize("tool", ["Read", "Glob"])
+READ_TOOLS = pytest.mark.parametrize("tool", ["Read", "Glob", "Grep"])
 
 
 @READ_TOOLS

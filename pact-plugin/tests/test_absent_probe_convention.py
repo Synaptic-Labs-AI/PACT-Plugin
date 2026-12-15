@@ -484,9 +484,11 @@ REGISTRY = (
       "never shorten the pattern to a bare compact-summary.txt"), 1),
     ("agents/pact-secretary.md", "**Archive that file. Never delete it.**",
      ("Use the session directory you settled on above: the injected one, or the one the resolution step returned.",
-      "Confirm that the moved file exists at the destination and is not empty.",
-      "If it does, report that absolute path in the session briefing; if it does not, report the move as failed "
-      "in the briefing."), 1),
+      "To confirm the move, run Glob with path that session directory and pattern ./ followed by the archive "
+      "name, then Read the file Glob returns.",
+      "If Glob returns it and the Read returns its content, report that absolute path in the session briefing.",
+      "Otherwise, when Glob returns nothing or errors, or the Read errors or shows the file empty, report the "
+      "move as failed in the briefing."), 1),
     ("agents/pact-secretary.md", "If a Read of a file Glob returned errors",
      ("If a Read of a file Glob returned errors, treat it as Glob returning nothing at that location.",), 1),
     ("agents/pact-secretary.md", "The file is single-use",
