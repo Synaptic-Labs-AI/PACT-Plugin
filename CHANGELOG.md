@@ -31,6 +31,7 @@ Stops PACT instructions from causing tool errors when an agent checks for a file
 - The harvest ledger step now handles a missing ledger file: it writes the file with your section instead of refusing.
 - The bootstrap gate settles a staged compaction summary before a `Glob` that names it, as it already did for `Read` and `Bash`, and the post-compaction recovery instruction tells the team-lead to `Glob` for the summary before reading it.
 - The existing pin tests for the ledger count, the prune lookup and the post-compaction instruction now read the new wording.
+- A new test module, `test_absent_probe_convention.py`, fails on an `ls`, `stat`, `test`, `cat` or `grep -c` probe of a path in any instruction file, pins each fixed site to its `Glob` or `Grep` form, and flags a new paragraph that checks an optional path without naming `Glob`.
 
 ### Why
 

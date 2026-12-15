@@ -1,0 +1,383 @@
+"""Instruction files probe for possibly-absent files with Glob or Grep count.
+
+Agents that check for a usually-missing file with ls, stat, test, cat, Read or
+grep -c get a tool error on every absence. The convention in
+skills/pact-agent-teams/SKILL.md and agents/pact-orchestrator.md replaces those
+probes with the Glob tool (existence) and the Grep tool in count mode (a line in
+a file Glob has shown exists). This module pins that convention in three arms
+over every LLM-loaded instruction file (agents/, commands/, protocols/ including
+the SSOT, skills/**):
+
+* Arm A, shell-shape lint: no inline code span and no fenced line runs
+  ls / stat / cat / test -e|f|... / [ -e|f|... / grep -c on a path-like argument
+  without a guard (&&, ||, if/elif/while). cat F | jq is a read, not a probe.
+* Arm B, per-site pins: every edited site names Glob (or Grep count) with the
+  path/pattern split it needs, and the two convention copies carry the same
+  five bullets.
+* Arm C, paragraph arm: a paragraph naming a known optional path together with
+  an existence phrase must also name Glob, or Grep with count. This catches a
+  NEW probe site written in prose, which Arm B cannot know about. A probe phrased
+  with a path or phrase outside these two lists is caught only by Arm A and by
+  review.
+
+Headings are stripped before any token search, and backticks are stripped on
+both sides of every substring comparison.
+
+PROOFS (each predicted, then observed on a scratch copy of pact-plugin/, never
+the worktree; "observed" names the only test that went red):
+  Arm / proof                     planted change (scratch copy)                         failing test(s), observed
+  A  delete guard                 telegram-setup: drop "&& echo EXISTS || echo MISSING"  test_no_instruction_file_carries_a_bare_probe (1 failed)
+  A  plant probe                  secretary step 4: add `ls -la {session_dir}/compact-summary.txt`
+                                                                                         test_no_instruction_file_carries_a_bare_probe (1 failed)
+  B  delete secretary Glob clause secretary: drop "check for it with the Glob tool, path {session_dir} and pattern ./compact-summary.txt,"
+                                                                                         test_site_names_its_glob_probe[agents/pact-secretary.md::...] (1 failed)
+  B  invert anchoring             secretary: ./compact-summary.txt -> compact-summary.txt (both)
+                                                                                         same secretary row only (1 failed)
+  B  delete harvest count mode    harvest Step 8: drop "output_mode count"               test_site_names_its_glob_probe[...Decide whether your section ex] (1 failed)
+  B  invert refuse arm            harvest Step 8: "is NOT 0: refuse and report" -> "is 0: create it"
+                                                                                         same harvest row only (1 failed)
+  B  reintroduce grep -c          harvest Step 8: "count with grep -c or the Grep tool"  test_harvest_skill_carries_no_grep_count (1 failed)
+  B  delete cat|jq exemption      orchestrator copy only                                  orchestrator phrase test + test_the_two_copies_are_byte_identical (2 failed)
+  B  invert background wait       agent-teams copy: "Read it only once Glob returns it" -> "Read it before Glob returns it"
+                                                                                         agent-teams phrase test + byte-identity test (2 failed)
+  C  plant new prose probe        wrap-up: new paragraph "Read docs/plans/x.md if it exists."
+                                                                                         test_no_paragraph_checks_an_optional_path_without_glob (1 failed)
+  C  delete pin-memory Glob       pin-memory: drop "Check each with Glob: ..."           pin-memory Arm B row + Arm C live test (2 failed, both predicted)
+  C  invert allowlist anchor      orchestrate: "for a PREPARE phase" -> "for the PREPARE phase"
+                                                                                         allowlist-stale test + Arm C live test (2 failed)
+  Population rename               skills/pact-handoff-harvest -> renamed dir              population test + 4 harvest rows + no-grep-c test (6 failed)
+  Revert to main (edfea499)       whole instruction tree at the branch point              22 failed, 15 passed: Arm A, every Arm B row, convention,
+                                                                                         Arm C; only the controls and the allowlist test stay green
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+
+# ---------------------------------------------------------------- population
+
+
+def population(root: Path = PLUGIN_ROOT) -> list[Path]:
+    files: list[Path] = []
+    for sub in ("agents", "commands", "protocols"):
+        files.extend(sorted((root / sub).glob("*.md")))
+    files.extend(sorted((root / "skills").rglob("*.md")))
+    return files
+
+
+EDITED_SITES = (
+    "agents/pact-secretary.md",
+    "agents/pact-orchestrator.md",
+    "agents/pact-auditor.md",
+    "commands/comPACT.md",
+    "commands/orchestrate.md",
+    "commands/plan-mode.md",
+    "commands/peer-review.md",
+    "commands/pin-memory.md",
+    "protocols/pact-audit.md",
+    "protocols/pact-workflows.md",
+    "protocols/pact-protocols.md",
+    "skills/pact-agent-teams/SKILL.md",
+    "skills/pact-handoff-harvest/SKILL.md",
+)
+
+FENCE = "```"
+
+
+def _read(rel: str, root: Path = PLUGIN_ROOT) -> str:
+    return (root / rel).read_text(encoding="utf-8")
+
+
+def _unfenced_lines(text: str) -> list[str]:
+    """Lines outside fences, headings dropped; fence and heading lines become blank."""
+    out, fenced = [], False
+    for line in text.splitlines():
+        if line.lstrip().startswith(FENCE):
+            fenced = not fenced
+            out.append("")
+            continue
+        if fenced or re.match(r"\s*#{1,6}\s", line):
+            out.append("")
+            continue
+        out.append(line)
+    return out
+
+
+def paragraphs(text: str) -> list[str]:
+    """Blank-line-delimited paragraphs, fences and headings stripped."""
+    paras, cur = [], []
+    for line in _unfenced_lines(text):
+        if line.strip():
+            cur.append(line)
+        elif cur:
+            paras.append("\n".join(cur))
+            cur = []
+    if cur:
+        paras.append("\n".join(cur))
+    return paras
+
+
+def _plain(s: str) -> str:
+    return s.replace("`", "")
+
+
+class TestPopulation:
+    def test_population_is_non_empty_and_holds_every_edited_site(self):
+        rels = {p.relative_to(PLUGIN_ROOT).as_posix() for p in population()}
+        assert len(rels) > 50, f"instruction population collapsed to {len(rels)} files"
+        missing = [s for s in EDITED_SITES if s not in rels]
+        assert not missing, f"edited sites missing from the population: {missing}"
+
+
+# ---------------------------------------------------------------- Arm A
+
+PROBE = re.compile(
+    r"(?:^\s*|[;&|({]\s*|\b(?:then|do|else)\s+)"
+    r"(?P<head>ls|stat|cat|test\s+-[efdsrLh]|\[\s+-[efdsrLh]|grep\s+-[A-Za-z]*c[A-Za-z]*)"
+    r"(?=\s)(?P<rest>[^;&|)]*)(?P<after>.?.?)"
+)
+PATHLIKE = re.compile(r"[/{~$]|\.\w{1,5}\b")
+GUARD = re.compile(r"&&|\|\||^\s*(?:if|elif|while)\b")
+SPAN = re.compile(r"`([^`\n]+)`")
+
+
+def units(text: str):
+    """(line_no, unit) for every inline span outside fences and every fenced line."""
+    fenced = False
+    for no, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith(FENCE):
+            fenced = not fenced
+            continue
+        if fenced:
+            yield no, line
+        else:
+            for m in SPAN.finditer(line):
+                yield no, m.group(1)
+
+
+def unit_is_bare_probe(unit: str) -> bool:
+    if GUARD.search(unit):
+        return False
+    for m in PROBE.finditer(unit):
+        if not PATHLIKE.search(m.group("rest")):
+            continue
+        if m.group("head") == "cat" and m.group("after").lstrip().startswith("|"):
+            continue
+        return True
+    return False
+
+
+def arm_a_violations(root: Path = PLUGIN_ROOT) -> list[str]:
+    hits = []
+    for path in population(root):
+        for no, unit in units(path.read_text(encoding="utf-8")):
+            if unit_is_bare_probe(unit):
+                hits.append(f"{path.relative_to(root).as_posix()}:{no}: {unit.strip()[:160]}")
+    return hits
+
+
+class TestArmAShellShapeLint:
+    @pytest.mark.parametrize(
+        "unit",
+        [
+            "ls -la {session_dir}/compact-summary.txt",
+            "grep -c '^## x' \"{ledger path}\"",
+            "cat {session_dir}/x.txt",
+            '  test -f "$P"',
+            "stat ~/.claude/x",
+        ],
+        ids=["ls", "grep-c", "cat", "fenced-test-f", "stat"],
+    )
+    def test_positive_controls_are_flagged(self, unit):
+        assert unit_is_bare_probe(unit), f"Arm A missed a bare probe: {unit!r}"
+
+    @pytest.mark.parametrize(
+        "unit",
+        [
+            "cat F | jq .x",
+            "test -f P && echo A || echo B",
+            '[ -n "$X" ] || exit 1',
+            'if [ -f "$P" ]; then',
+            "ls",
+            "test",
+        ],
+        ids=["cat-pipe", "guarded-test", "string-test", "if-guard", "bare-ls-word", "bare-test-word"],
+    )
+    def test_negative_controls_pass(self, unit):
+        assert not unit_is_bare_probe(unit), f"Arm A flagged a non-probe: {unit!r}"
+
+    def test_a_fenced_probe_is_seen_line_by_line(self):
+        text = "intro\n" + FENCE + "bash\nX=1\nls -la \"$X\"/f.txt\n" + FENCE + "\n"
+        assert [u for _, u in units(text) if unit_is_bare_probe(u)] == ['ls -la "$X"/f.txt']
+
+    def test_no_instruction_file_carries_a_bare_probe(self):
+        hits = arm_a_violations()
+        assert not hits, "bare existence probes (use Glob / Grep count):\n" + "\n".join(hits)
+
+
+# ---------------------------------------------------------------- Arm B
+
+# (file, anchor, required substrings, expected paragraph count)
+REGISTRY = (
+    ("agents/pact-secretary.md", "Check for compact summary",
+     ("Glob", "path {session_dir}", "pattern ./compact-summary.txt",
+      "path {config_dir}/pact-sessions", "Never test for either file"), 1),
+    ("skills/pact-handoff-harvest/SKILL.md", "Decide whether your section exists",
+     ("pattern ./session_processed_tasks.md", "Grep", "output_mode count",
+      "pattern ^## team={your team_id}", "is NOT 0: refuse and report"), 1),
+    ("skills/pact-handoff-harvest/SKILL.md", "**Address.**",
+     ("pattern */XXXXXXXX-*/session-journal.jsonl", "path {config_dir}/pact-sessions"), 1),
+    ("skills/pact-handoff-harvest/SKILL.md", "**Existence.**",
+     ("pattern {project}/{session_id}/session-journal.jsonl", "path {config_dir}/pact-sessions"), 1),
+    ("skills/pact-handoff-harvest/SKILL.md", "Look for session-journal.jsonl in",
+     ("pattern */*/session-journal.jsonl", "path {config_dir}/pact-sessions"), 1),
+    ("agents/pact-auditor.md", "decision-logs/{feature}-{domain}.md exists and is non-empty",
+     ("Glob", "pattern docs/decision-logs/{feature}-{domain}.md"), 1),
+    ("protocols/pact-audit.md", "decision-logs/{feature}-{domain}.md exists and is non-empty",
+     ("Glob", "pattern docs/decision-logs/{feature}-{domain}.md"), 1),
+    ("protocols/pact-protocols.md", "decision-logs/{feature}-{domain}.md exists and is non-empty",
+     ("Glob", "pattern docs/decision-logs/{feature}-{domain}.md"), 1),
+    ("commands/comPACT.md", "briefly if they exist",
+     ("Glob tool, pattern docs/*/*.md",), 2),
+    ("protocols/pact-workflows.md", "briefly if they exist",
+     ("Glob", "pattern docs/*/*.md"), 1),
+    ("protocols/pact-protocols.md", "briefly if they exist",
+     ("Glob", "pattern docs/*/*.md"), 1),
+    ("commands/orchestrate.md", "Check for plan** in",
+     ("Glob", "pattern docs/plans/*.md"), 1),
+    ("commands/plan-mode.md", "If a plan already exists for this feature slug",
+     ("Glob", "pattern docs/plans/{feature-slug}-plan*.md"), 1),
+    ("commands/plan-mode.md", "Orchestrator should check for existing plan",
+     ("Glob", "pattern docs/plans/*.md"), 1),
+    ("commands/peer-review.md", "Spawn result.",
+     ("Check whether the review doc exists with Glob",), 1),
+    ("commands/pin-memory.md", "Target file",
+     ("pattern ./.claude/CLAUDE.md", "./CLAUDE.md"), 1),
+)
+
+
+def _anchored(rel: str, anchor: str, root: Path = PLUGIN_ROOT) -> list[str]:
+    return [p for p in paragraphs(_read(rel, root)) if _plain(anchor) in _plain(p)]
+
+
+@pytest.mark.parametrize(
+    "rel,anchor,required,count", REGISTRY,
+    ids=[f"{r[0]}::{r[1][:30]}" for r in REGISTRY],
+)
+def test_site_names_its_glob_probe(rel, anchor, required, count):
+    paras = _anchored(rel, anchor)
+    assert len(paras) == count, f"{rel}: anchor {anchor!r} in {len(paras)} paragraphs, expected {count}"
+    for para in paras:
+        missing = [s for s in required if _plain(s) not in _plain(para)]
+        assert not missing, f"{rel} ({anchor!r}) lacks {missing}"
+
+
+def test_harvest_skill_carries_no_grep_count():
+    assert "grep -c" not in _read("skills/pact-handoff-harvest/SKILL.md")
+
+
+CONVENTION_HEADING = "Probing for Files That May Not Exist"
+CONVENTION_COPIES = ("skills/pact-agent-teams/SKILL.md", "agents/pact-orchestrator.md")
+CONVENTION_PHRASES = (
+    "put the uncertain part in pattern, with at least one / in it: ./<name> for a file directly in path",
+    "Zero matches means absent. Read only a path Glob returned.",
+    "Glob matches files, never directories. To learn whether a directory exists, glob a file that lives in it.",
+    "use the Grep tool with output_mode count on a file Glob has shown exists",
+    "Do not probe with ls, stat, test, cat, Read or grep -c.",
+    "A read of the form cat <task file> | jq ... is not a probe; keep it.",
+    "Before reading a background command's result file, Glob it; zero matches means it is not written yet.",
+    "Wait for the harness's completion notice when it gives one; otherwise Glob the result file"
+    " and Read it only once Glob returns it.",
+)
+
+
+def convention_bullets(rel: str, root: Path = PLUGIN_ROOT) -> list[str]:
+    lines = _read(rel, root).splitlines()
+    heads = [i for i, line in enumerate(lines)
+             if re.match(r"#{2,6}\s+" + re.escape(CONVENTION_HEADING) + r"\s*$", line)]
+    assert len(heads) == 1, f"{rel}: {len(heads)} '{CONVENTION_HEADING}' headings"
+    bullets = []
+    for line in lines[heads[0] + 1:]:
+        if line.startswith("- "):
+            bullets.append(line)
+        elif line.strip() or bullets:
+            break
+    return bullets
+
+
+class TestConvention:
+    @pytest.mark.parametrize("rel", CONVENTION_COPIES)
+    def test_copy_has_five_bullets_with_load_bearing_phrases(self, rel):
+        bullets = convention_bullets(rel)
+        assert len(bullets) == 5, f"{rel}: {len(bullets)} convention bullets"
+        body = _plain("\n".join(bullets))
+        missing = [p for p in CONVENTION_PHRASES if _plain(p) not in body]
+        assert not missing, f"{rel}: convention lacks {missing}"
+
+    def test_the_two_copies_are_byte_identical(self):
+        a, b = (convention_bullets(rel) for rel in CONVENTION_COPIES)
+        assert a == b, "the two convention copies diverged"
+
+
+# ---------------------------------------------------------------- Arm C
+
+PATH_LITERALS = (
+    "compact-summary.txt", "session_processed_tasks", "session-journal.jsonl",
+    "docs/decision-logs/", "docs/plans/", "docs/preparation/", "docs/architecture/",
+    "docs/review/", ".claude/CLAUDE.md",
+)
+EXISTENCE_PHRASE = re.compile(
+    r"if it exists|if they exist|if the file exists|if present|if absent|if it is absent"
+    r"|does not exist|exists and is non-empty|check ONCE|if a plan already exists",
+    re.IGNORECASE,
+)
+# (file, anchor inside the paragraph, reason)
+ARM_C_ALLOWLIST: tuple[tuple[str, str, str], ...] = (
+    ("commands/orchestrate.md", "**Artifact exists and is non-empty** — for a PREPARE phase",
+     "self-check of an artifact this phase just wrote; absence is a fault, so an error is correct"),
+    ("commands/orchestrate.md", "**Artifact exists and is non-empty** — for an ARCHITECT phase",
+     "self-check of an artifact this phase just wrote; absence is a fault, so an error is correct"),
+)
+
+
+def _probe_named(para: str) -> bool:
+    return "Glob" in para or ("Grep" in para and "count" in para)
+
+
+def arm_c_violations(root: Path = PLUGIN_ROOT) -> list[str]:
+    hits = []
+    for path in population(root):
+        rel = path.relative_to(root).as_posix()
+        for para in paragraphs(path.read_text(encoding="utf-8")):
+            if not any(lit in para for lit in PATH_LITERALS):
+                continue
+            if not EXISTENCE_PHRASE.search(para) or _probe_named(para):
+                continue
+            if any(rel == f and a in para for f, a, _ in ARM_C_ALLOWLIST):
+                continue
+            hits.append(f"{rel}: {_plain(para).strip()[:200]}")
+    return hits
+
+
+def test_arm_c_allowlist_entries_each_match_a_paragraph():
+    stale = [(f, a) for f, a, _ in ARM_C_ALLOWLIST
+             if not any(a in p for p in paragraphs(_read(f)))]
+    assert not stale, f"allowlist entries matching nothing: {stale}"
+
+
+def test_arm_c_flags_a_planted_prose_probe(tmp_path):
+    for sub in ("agents", "commands", "protocols", "skills"):
+        (tmp_path / sub).mkdir()
+    (tmp_path / "agents" / "x.md").write_text(
+        "Read `{session_dir}/compact-summary.txt` if it exists.\n", encoding="utf-8")
+    assert len(arm_c_violations(tmp_path)) == 1
+
+
+def test_no_paragraph_checks_an_optional_path_without_glob():
+    hits = arm_c_violations()
+    assert not hits, "existence checks of optional paths that name no Glob / Grep count:\n" + "\n".join(hits)
