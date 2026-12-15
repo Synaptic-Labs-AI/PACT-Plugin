@@ -187,7 +187,8 @@ class TestStep3ReviewScratchSweep:
             "step 3 lost the live-round keep-1 fallback"
         )
         assert (
-            "Then run the same script's `sweep --session 3f2a9c1e --parent "
+            "Then run the same script's `sweep --session 3f2a9c1e "
+            '--parent "${TMPDIR:-/tmp}"`'
         ) in step3, (
             "step 3 lost the dead-session sweep — roots of sessions that ended "
             "without wrap-up would never be reclaimed"

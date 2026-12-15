@@ -3725,3 +3725,829 @@ def test_sweep_ignores_hardlinked_entries_when_judging(tmp_path, capsys, monkeyp
     assert not stale.exists()
     assert outside.read_text(encoding="utf-8") == "shared object"
     assert outside.stat().st_nlink == 1
+
+
+# ---------------------------------------------------------------------------
+# Test-phase sweep arms: the liveness rule, the candidate and parent gates,
+# the rename/re-check/rename-back sequence, leftovers, begin ordering, mode
+# relaxation and isolation. Every arm asserts which paths exist afterwards,
+# and every refusal arm has a stale root removed in the same run as its
+# positive control, so "nothing was deleted" cannot pass for "the gate held".
+# ---------------------------------------------------------------------------
+
+OWN = "11111111"
+
+
+def _sweep(capsys, parent, *extra, session=OWN):
+    rc, out, err = run(
+        capsys, "sweep", "--session", session, "--parent", str(parent), *extra
+    )
+    # No JSON (a refusal or usage error) reads as an empty payload.
+    payload = json.loads(out) if out.strip() else {}
+    return rc, payload, err
+
+
+def _reasons(payload):
+    return {os.path.basename(item["path"]): item["reason"] for item in payload["skipped"]}
+
+
+def _age(path, hours):
+    stamp = NOW - hours * HOUR
+    os.utime(path, (stamp, stamp), follow_symlinks=False)
+
+
+def _tree(parent):
+    """Every path under parent with its lstat mtime, for unchanged-tree checks."""
+    listing = []
+    for dirpath, dirnames, filenames in os.walk(parent):
+        for name in sorted(dirnames + filenames):
+            path = os.path.join(dirpath, name)
+            listing.append((os.path.relpath(path, parent), os.lstat(path).st_mtime))
+    return sorted(listing)
+
+
+def _fake_stat(st, **overrides):
+    fields = {
+        name: getattr(st, name)
+        for name in ("st_mode", "st_ino", "st_dev", "st_uid", "st_gid", "st_size", "st_mtime")
+    }
+    fields.update(overrides)
+    return types.SimpleNamespace(**fields)
+
+
+def _patch_stat_for_name(monkeypatch, name, **overrides):
+    """Report overridden fields for one dir_fd-relative name, where the code reads them."""
+    real_stat = os.stat
+
+    def patched(path, *args, **kwargs):
+        st = real_stat(path, *args, **kwargs)
+        if kwargs.get("dir_fd") is not None and os.fspath(path) == name:
+            return _fake_stat(st, **overrides)
+        return st
+
+    monkeypatch.setattr(review_scratch.os, "stat", patched)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+
+
+def test_isolation_fixture_points_temp_at_tmp_path(tmp_path):
+    """Criterion 5: no arm can reach the real temp directory by default."""
+    assert os.environ["TMPDIR"] == str(tmp_path)
+    assert tempfile.gettempdir() == str(tmp_path)
+    assert "PACT_REVIEW_ORPHAN_HOURS" not in os.environ
+
+
+def test_sweep_without_parent_touches_nothing(tmp_path, capsys, clock):
+    """A missing --parent never falls back to TMPDIR: the stale root planted in
+    TMPDIR (tmp_path here) survives the usage error."""
+    stale = make_session_root(tmp_path, "0a1b2c3d", age_hours=200)
+    with pytest.raises(SystemExit) as exc:
+        review_scratch.main(["sweep", "--session", OWN])
+    assert exc.value.code == review_scratch.USAGE
+    assert stale.is_dir()
+
+
+def test_sweep_keeps_a_stale_root_with_one_fresh_file_deep_in_a_lane(
+    tmp_path, capsys, clock
+):
+    parent = sweep_parent_dir(tmp_path)
+    deep = make_session_root(
+        parent, "0a1b2c3d", age_hours=200,
+        files=("r01/lane/a/b/c/old.txt", "r01/lane/a/b/c/d/new.txt"),
+    )
+    _age(deep / "r01/lane/a/b/c/d/new.txt", 1)
+    control = make_session_root(parent, "0a1b2c3e", age_hours=200)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert deep.is_dir() and (deep / "r01/lane/a/b/c/d/new.txt").is_file()
+    assert _reasons(payload).get("pact-review-0a1b2c3d", "<absent>").startswith("live: ")
+    assert payload["swept"] == [str(control)]
+    assert not control.exists()
+
+
+@pytest.mark.parametrize(
+    "age_seconds, kept",
+    [
+        (96 * HOUR - 1, True),
+        (96 * HOUR, True),
+        (96 * HOUR + 1, False),
+    ],
+)
+def test_sweep_threshold_boundary(tmp_path, capsys, clock, age_seconds, kept):
+    """An entry exactly at the orphan age still counts as live (mtime >= now - age)."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d")
+    stamp = NOW - age_seconds
+    for path in (root / review_scratch.SESSION_MARKER, root / "r01/lane/f.txt"):
+        os.utime(path, (stamp, stamp))
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert root.is_dir() is kept
+    assert (payload["swept"] == []) is kept
+
+
+def test_sweep_skips_a_symlinked_root_and_never_touches_its_target(
+    tmp_path, capsys, clock
+):
+    parent = sweep_parent_dir(tmp_path)
+    target = make_session_root(tmp_path, "0a1b2c3d", age_hours=200)
+    link = parent / "pact-review-0a1b2c3d"
+    link.symlink_to(target, target_is_directory=True)
+    control = make_session_root(parent, "0a1b2c3e", age_hours=200)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload).get("pact-review-0a1b2c3d", "<absent>") == "symlink"
+    assert link.is_symlink()
+    assert (target / "r01/lane/f.txt").is_file()
+    assert not control.exists()
+
+
+def test_sweep_skips_a_foreign_owned_root(tmp_path, capsys, clock, monkeypatch):
+    """The owner is read from the candidate's lstat; it is reported as another uid there."""
+    parent = sweep_parent_dir(tmp_path)
+    foreign = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    control = make_session_root(parent, "0a1b2c3e", age_hours=200)
+    _patch_stat_for_name(monkeypatch, foreign.name, st_uid=os.geteuid() + 1)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload).get("pact-review-0a1b2c3d", "<absent>") == "foreign owner"
+    assert (foreign / "r01/lane/f.txt").is_file()
+    assert not control.exists()
+
+
+def test_sweep_skips_a_foreign_owned_root_seen_only_after_open(
+    tmp_path, capsys, clock, monkeypatch
+):
+    """The gate is re-applied to the pinned descriptor's fstat, not only to the lstat."""
+    parent = sweep_parent_dir(tmp_path)
+    foreign = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    control = make_session_root(parent, "0a1b2c3e", age_hours=200)
+    foreign_ino = os.lstat(foreign).st_ino
+    real_fstat = os.fstat
+
+    def patched_fstat(fd):
+        st = real_fstat(fd)
+        if st.st_ino == foreign_ino:
+            return _fake_stat(st, st_uid=os.geteuid() + 1)
+        return st
+
+    monkeypatch.setattr(review_scratch.os, "fstat", patched_fstat)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload).get("pact-review-0a1b2c3d", "<absent>") == "foreign owner"
+    assert (foreign / "r01/lane/f.txt").is_file()
+    assert not control.exists()
+
+
+def test_sweep_skips_a_group_writable_root(tmp_path, capsys, clock):
+    parent = sweep_parent_dir(tmp_path)
+    loose = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    os.chmod(loose, 0o770)
+    control = make_session_root(parent, "0a1b2c3e", age_hours=200)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload).get("pact-review-0a1b2c3d", "<absent>") == "group/other-writable"
+    assert (loose / "r01/lane/f.txt").is_file()
+    assert not control.exists()
+
+
+def test_sweep_skips_a_root_on_another_device(tmp_path, capsys, clock, monkeypatch):
+    """tmp_path sits on one device, so the other device is a patched st_dev."""
+    parent = sweep_parent_dir(tmp_path)
+    mounted = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    control = make_session_root(parent, "0a1b2c3e", age_hours=200)
+    _patch_stat_for_name(monkeypatch, mounted.name, st_dev=os.lstat(mounted).st_dev + 1)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload).get("pact-review-0a1b2c3d", "<absent>") == "other device"
+    assert (mounted / "r01/lane/f.txt").is_file()
+    assert not control.exists()
+
+
+def test_sweep_keeps_a_root_holding_a_mount_point(tmp_path, capsys, clock, monkeypatch):
+    """A directory on another device inside a candidate is a mount point: judging
+    stops and the root is kept. The device is a patched st_dev."""
+    parent = sweep_parent_dir(tmp_path)
+    holder = make_session_root(
+        parent, "0a1b2c3d", age_hours=200, files=("r01/lane/f.txt", "r01/mnt/g.txt")
+    )
+    _age(holder / "r01/mnt/g.txt", 200)
+    control = make_session_root(parent, "0a1b2c3e", age_hours=200)
+    _patch_stat_for_name(monkeypatch, "mnt", st_dev=os.lstat(holder).st_dev + 1)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    reason = _reasons(payload).get("pact-review-0a1b2c3d", "<absent>")
+    assert reason.startswith("cannot judge: mount point at ")
+    assert (holder / "r01/mnt/g.txt").is_file()
+    assert not control.exists()
+
+
+def test_sweep_skips_a_marker_mismatch(tmp_path, capsys, clock):
+    parent = sweep_parent_dir(tmp_path)
+    mismatched = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    marker = mismatched / review_scratch.SESSION_MARKER
+    marker.write_text("deadbeef\n", encoding="utf-8")
+    _age(marker, 200)
+    control = make_session_root(parent, "0a1b2c3e", age_hours=200)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload).get("pact-review-0a1b2c3d", "<absent>") == "marker mismatch"
+    assert (mismatched / "r01/lane/f.txt").is_file()
+    assert not control.exists()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "pact-review-realprobe",
+        "pact-review-smbg_no_",
+        "pact-review-kxkh9kys",
+        "pact-review-r2-real",
+        "pact-review-0A1B2C3D",
+        "pact-review-0a1b2c3d0",
+        "pact-review-0a1b2c3",
+        "pact-review-",
+    ],
+)
+def test_sweep_skips_names_that_are_not_session_tags(tmp_path, capsys, clock, name):
+    parent = sweep_parent_dir(tmp_path)
+    odd = parent / name
+    odd.mkdir(mode=0o700)
+    (odd / "f.txt").write_text("x", encoding="utf-8")
+    _age(odd / "f.txt", 200)
+    control = make_session_root(parent, "0a1b2c3e", age_hours=200)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload).get(name, "<absent>") == "name is not a session tag"
+    assert (odd / "f.txt").is_file()
+    assert not control.exists()
+
+
+def test_sweep_skips_a_plain_file_with_a_session_name(tmp_path, capsys, clock):
+    parent = sweep_parent_dir(tmp_path)
+    plain = parent / "pact-review-0a1b2c3d"
+    plain.write_text("x", encoding="utf-8")
+    _age(plain, 200)
+    control = make_session_root(parent, "0a1b2c3e", age_hours=200)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload).get("pact-review-0a1b2c3d", "<absent>") == "not a directory"
+    assert plain.is_file()
+    assert not control.exists()
+
+
+def test_sweep_refuses_a_world_writable_non_sticky_parent(tmp_path, capsys, clock):
+    parent = sweep_parent_dir(tmp_path)
+    stale = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    os.chmod(parent, 0o777)
+    try:
+        rc, payload, err = _sweep(capsys, parent)
+    finally:
+        os.chmod(parent, 0o700)
+    assert rc == review_scratch.REFUSED
+    assert payload == {}
+    assert "sweep parent must be owned by root or the current user" in err
+    assert (stale / "r01/lane/f.txt").is_file()
+
+
+def test_sweep_accepts_a_sticky_world_writable_parent(tmp_path, capsys, clock):
+    """Positive control for the parent gate: /tmp's own shape (1777) is swept."""
+    parent = sweep_parent_dir(tmp_path)
+    stale = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    os.chmod(parent, 0o1777)
+    try:
+        rc, payload, err = _sweep(capsys, parent)
+    finally:
+        os.chmod(parent, 0o700)
+    assert rc == 0, err
+    assert payload["swept"] == [str(stale)]
+    assert not stale.exists()
+
+
+def test_sweep_fails_closed_on_an_inode_swap_between_lstat_and_open(
+    tmp_path, capsys, clock, monkeypatch
+):
+    parent = sweep_parent_dir(tmp_path)
+    victim = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    control = make_session_root(parent, "0a1b2c3e", age_hours=200)
+    real_open = os.open
+    swapped = {"done": False}
+
+    def swapping_open(path, flags, *args, **kwargs):
+        if (
+            not swapped["done"]
+            and kwargs.get("dir_fd") is not None
+            and os.fspath(path) == victim.name
+        ):
+            swapped["done"] = True
+            os.rename(victim, parent / "moved-away")
+            victim.mkdir(mode=0o700)
+            (victim / "impostor.txt").write_text("i", encoding="utf-8")
+            _age(victim / "impostor.txt", 200)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "open", swapping_open)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert swapped["done"]
+    assert _reasons(payload).get("pact-review-0a1b2c3d", "<absent>") == "changed during check"
+    assert (parent / "moved-away" / "r01/lane/f.txt").is_file()
+    assert (victim / "impostor.txt").is_file()
+    assert not control.exists()
+
+
+def test_sweep_dry_run_leaves_the_whole_tree_unchanged(tmp_path, capsys, clock):
+    """The dry run reports the same judgement a real run acts on and changes no
+    path or mtime anywhere under the parent."""
+    parent = sweep_parent_dir(tmp_path)
+    stale = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    stale_unmarked = make_session_root(parent, "0a1b2c3e", age_hours=200, marker=False)
+    make_session_root(parent, "22222222", age_hours=1)
+    make_session_root(parent, OWN, age_hours=200)
+    leftover = parent / ".pact-review-sweeping-0a1b2c3f-999999"
+    leftover.mkdir(mode=0o700)
+    (leftover / "f.txt").write_text("x", encoding="utf-8")
+    _age(leftover / "f.txt", 200)
+    before = _tree(parent)
+    rc, dry, err = _sweep(capsys, parent, "--dry-run")
+    assert rc == 0, err
+    assert dry["dry_run"] is True
+    assert _tree(parent) == before
+    expected = sorted([str(stale), str(stale_unmarked), str(leftover)])
+    assert sorted(dry["swept"]) == expected
+    rc, real, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert sorted(real["swept"]) == expected
+    assert _reasons(dry) == _reasons(real)
+
+
+@pytest.mark.parametrize("value", ["-1", "nan", "inf", "-inf", "soon"])
+def test_sweep_rejects_a_bad_orphan_hours_flag(tmp_path, capsys, clock, value):
+    parent = sweep_parent_dir(tmp_path)
+    stale = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    argv = ["sweep", "--session", OWN, "--parent", str(parent), f"--orphan-hours={value}"]
+    if value == "soon":
+        with pytest.raises(SystemExit) as exc:
+            review_scratch.main(argv)
+        rc = exc.value.code
+    else:
+        rc = review_scratch.main(argv)
+    assert rc == review_scratch.USAGE
+    assert stale.is_dir()
+
+
+@pytest.mark.parametrize("value", ["-1", "nan", "inf"])
+def test_sweep_rejects_a_bad_orphan_hours_environment(
+    tmp_path, capsys, clock, monkeypatch, value
+):
+    monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", value)
+    parent = sweep_parent_dir(tmp_path)
+    stale = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    rc, payload, _err = _sweep(capsys, parent)
+    assert rc == review_scratch.USAGE
+    assert payload == {}
+    assert stale.is_dir()
+
+
+def test_sweep_orphan_hours_from_the_environment_is_the_deciding_value(
+    tmp_path, capsys, clock, monkeypatch
+):
+    """A root idle 50 h survives the 96 h default and is swept at 48 h."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=50)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert root.is_dir()
+    monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "48")
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(root)]
+    assert not root.exists()
+
+
+def _make_leftover(parent, tag, pid, age_hours):
+    leftover = parent / f"{review_scratch.SWEEPING_PREFIX}{tag}-{pid}"
+    leftover.mkdir(mode=0o700)
+    (leftover / "r01").mkdir(mode=0o700)
+    (leftover / "r01" / "f.txt").write_text("x", encoding="utf-8")
+    _age(leftover / "r01" / "f.txt", age_hours)
+    return leftover
+
+
+def test_sweep_leftovers_follow_the_liveness_rule(tmp_path, capsys, clock, monkeypatch):
+    """A stale leftover of a dead sweeper is removed; a fresh one and a
+    no-evidence one are kept, even though their sweeper is dead."""
+    real_kill = os.kill
+
+    def dead_pid(pid, sig):
+        if pid in (424242, 424243, 424244):
+            raise ProcessLookupError(pid)
+        return real_kill(pid, sig)
+
+    monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
+    parent = sweep_parent_dir(tmp_path)
+    stale = _make_leftover(parent, "0a1b2c3d", 424242, 200)
+    fresh = _make_leftover(parent, "0a1b2c3e", 424243, 1)
+    empty = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3f-424244"
+    (empty / "r01").mkdir(mode=0o700, parents=True)
+    os.chmod(empty, 0o700)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(stale)]
+    assert not stale.exists()
+    assert (fresh / "r01" / "f.txt").is_file()
+    assert empty.is_dir()
+    reasons = _reasons(payload)
+    assert reasons[fresh.name].startswith("live: ")
+    assert reasons[empty.name] == "no-evidence"
+
+
+def test_sweep_skips_a_leftover_whose_sweeper_is_alive(tmp_path, capsys, clock):
+    """os.getpid() is alive by definition, so its stale leftover is not touched."""
+    parent = sweep_parent_dir(tmp_path)
+    running = _make_leftover(parent, "0a1b2c3d", os.getpid(), 200)
+    control = make_session_root(parent, "0a1b2c3e", age_hours=200)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload).get(running.name, "<absent>") == "sweeper running"
+    assert (running / "r01" / "f.txt").is_file()
+    assert not control.exists()
+
+
+def _touch_after_rename(monkeypatch, parent, make_name_taken=False):
+    """On the post-rename re-check, write a fresh file into the renamed root
+    (and optionally recreate the original name, as a resumed begin would)."""
+    real_judge = review_scratch.judge_liveness_fd
+    calls = {"n": 0}
+
+    def judging(root_fd, display, now, threshold_s):
+        calls["n"] += 1
+        if os.path.basename(display).startswith(review_scratch.SWEEPING_PREFIX):
+            late = Path(display) / "late.txt"
+            late.write_text("late", encoding="utf-8")
+            os.utime(late, (NOW, NOW))
+            if make_name_taken:
+                original = parent / ("pact-review-" + os.path.basename(display).split("-")[3])
+                original.mkdir(mode=0o700)
+        return real_judge(root_fd, display, now, threshold_s)
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", judging)
+    return calls
+
+
+def test_sweep_renames_back_a_root_that_turned_live_after_the_rename(
+    tmp_path, capsys, clock, monkeypatch
+):
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    calls = _touch_after_rename(monkeypatch, parent)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert calls["n"] == 2
+    assert (root / "late.txt").is_file()
+    assert (root / "r01/lane/f.txt").is_file()
+    assert _reasons(payload).get(root.name, "<absent>").startswith("live after rename: ")
+    assert payload["swept"] == []
+    assert not [n for n in os.listdir(parent) if n.startswith(review_scratch.SWEEPING_PREFIX)]
+
+
+def test_sweep_leaves_a_revived_root_aside_when_its_name_was_retaken(
+    tmp_path, capsys, clock, monkeypatch
+):
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    _touch_after_rename(monkeypatch, parent, make_name_taken=True)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    aside = [n for n in os.listdir(parent) if n.startswith(review_scratch.SWEEPING_PREFIX)]
+    assert aside == [f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-{os.getpid()}"]
+    assert (parent / aside[0] / "r01/lane/f.txt").is_file()
+    assert (parent / aside[0] / "late.txt").is_file()
+    assert root.is_dir() and list(root.iterdir()) == []
+    assert "because pact-review-0a1b2c3d exists" in _reasons(payload).get(root.name, "<absent>")
+    assert "live after rename; left as" in err
+
+
+def test_sweep_fails_on_an_inode_mismatch_after_the_rename(
+    tmp_path, capsys, clock, monkeypatch
+):
+    """Something else under our sweeping name is a failure (exit 4), and nothing
+    is deleted: neither the renamed root nor the impostor."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    real_rename = os.rename
+
+    def hijacking_rename(src, dst, *args, **kwargs):
+        real_rename(src, dst, *args, **kwargs)
+        if os.fspath(dst).startswith(review_scratch.SWEEPING_PREFIX):
+            real_rename(parent / dst, parent / "displaced")
+            (parent / dst).mkdir(mode=0o700)
+            (parent / dst / "impostor.txt").write_text("i", encoding="utf-8")
+
+    monkeypatch.setattr(review_scratch.os, "rename", hijacking_rename)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == review_scratch.DELETE_FAILED
+    assert payload["swept"] == []
+    assert payload["failed"][0]["path"] == str(root)
+    assert payload["failed"][0]["error"].startswith("inode mismatch after rename")
+    assert (parent / "displaced" / "r01/lane/f.txt").is_file()
+    impostor = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-{os.getpid()}"
+    assert (impostor / "impostor.txt").is_file()
+
+
+def test_sweep_with_the_real_clock(tmp_path, capsys):
+    """No patched _now: ages are set relative to the real time."""
+    import time
+
+    parent = sweep_parent_dir(tmp_path)
+    stale = make_session_root(parent, "0a1b2c3d")
+    fresh = make_session_root(parent, "0a1b2c3e")
+    old = time.time() - 200 * HOUR
+    for path in (stale / review_scratch.SESSION_MARKER, stale / "r01/lane/f.txt"):
+        os.utime(path, (old, old))
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(stale)]
+    assert not stale.exists()
+    assert fresh.is_dir()
+    assert not [n for n in os.listdir(parent) if n.startswith(review_scratch.SWEEPING_PREFIX)]
+
+
+def test_sweep_keeps_a_future_only_root_as_no_evidence(tmp_path, capsys, clock):
+    parent = sweep_parent_dir(tmp_path)
+    future = make_session_root(parent, "0a1b2c3d", age_hours=-2)
+    control = make_session_root(parent, "0a1b2c3e", age_hours=200)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload).get("pact-review-0a1b2c3d", "<absent>") == "no-evidence"
+    assert (future / "r01/lane/f.txt").is_file()
+    assert not control.exists()
+
+
+@pytest.mark.parametrize("ahead_minutes, kept", [(59, True), (61, False)])
+def test_sweep_future_slack_boundary(tmp_path, capsys, clock, ahead_minutes, kept):
+    """A stale file plus one file ahead of now: within the 1 h slack the future
+    file is live evidence; past it, it is ignored and the stale file decides."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(
+        parent, "0a1b2c3d", age_hours=200, marker=False,
+        files=("r01/old.txt", "r01/ahead.txt"),
+    )
+    ahead = NOW + ahead_minutes * 60
+    os.utime(root / "r01/ahead.txt", (ahead, ahead))
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert root.is_dir() is kept
+    if kept:
+        assert _reasons(payload).get(root.name, "<absent>").startswith("live: ")
+    else:
+        assert payload["swept"] == [str(root)]
+
+
+def test_sweep_judges_a_symlink_by_its_own_time(tmp_path, capsys, clock):
+    """A fresh link to an old file keeps its root; an old link to a fresh file
+    does not, and removing that root leaves the fresh target in place."""
+    parent = sweep_parent_dir(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    old_target = outside / "old.txt"
+    old_target.write_text("o", encoding="utf-8")
+    _age(old_target, 200)
+    fresh_target = outside / "fresh.txt"
+    fresh_target.write_text("f", encoding="utf-8")
+    _age(fresh_target, 0)
+
+    fresh_link_root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    fresh_link = fresh_link_root / "r01" / "link"
+    fresh_link.symlink_to(old_target)
+    _age(fresh_link, 1)
+
+    old_link_root = make_session_root(parent, "0a1b2c3e", age_hours=200)
+    old_link = old_link_root / "r01" / "link"
+    old_link.symlink_to(fresh_target)
+    _age(old_link, 200)
+
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert fresh_link_root.is_dir()
+    assert _reasons(payload).get("pact-review-0a1b2c3d", "<absent>").startswith("live: ")
+    assert payload["swept"] == [str(old_link_root)]
+    assert not old_link_root.exists()
+    assert fresh_target.read_text(encoding="utf-8") == "f"
+    assert old_target.is_file()
+
+
+def test_sweep_removes_old_files_under_freshly_touched_directories(
+    tmp_path, capsys, clock
+):
+    """The measured dead-root shape: a host cleaner bumped every directory to now,
+    the files are days old. Directory times are never evidence."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(
+        parent, "0a1b2c3d", age_hours=200, marker=False,
+        files=("r01/a/f.txt", "r02/b/c/g.txt", "r03/target-wt/debug/h.bin"),
+    )
+    for dirpath, _dirs, _files in os.walk(root):
+        os.utime(dirpath, (NOW, NOW))
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(root)]
+    assert not root.exists()
+
+
+def test_sweep_fresh_marker_alone_keeps_a_root_of_old_files(tmp_path, capsys, clock):
+    parent = sweep_parent_dir(tmp_path)
+    heartbeat = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    os.utime(heartbeat / review_scratch.SESSION_MARKER, (NOW, NOW))
+    silent = make_session_root(parent, "0a1b2c3e", age_hours=200, marker=False)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert heartbeat.is_dir()
+    assert _reasons(payload).get("pact-review-0a1b2c3d", "<absent>") == (
+        f"live: {heartbeat / review_scratch.SESSION_MARKER}"
+    )
+    assert payload["swept"] == [str(silent)]
+
+
+def test_sweep_keeps_a_just_begun_root(tmp_path, capsys, clock):
+    """begin creates the root and a fresh marker before any lane file exists."""
+    parent = sweep_parent_dir(tmp_path)
+    begun = make_session_root(parent, "0a1b2c3d", age_hours=0, files=())
+    (begun / "r01" / "tmp").mkdir(parents=True)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert begun.is_dir()
+    assert _reasons(payload).get("pact-review-0a1b2c3d", "<absent>").startswith("live: ")
+
+
+def test_begin_recreates_a_deleted_marker_at_the_patched_time(tmp_path, capsys, clock):
+    root = make_root(tmp_path)
+    marker = root / review_scratch.SESSION_MARKER
+    marker.write_text("test\n", encoding="utf-8")
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 0, err
+    marker.unlink()
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r02", "--min-free-gb", "0"
+    )
+    assert rc == 0, err
+    assert marker.read_text(encoding="utf-8").strip() == "test"
+    assert marker.stat().st_mtime == NOW
+
+
+def test_begin_sweeps_before_it_measures_free_space(tmp_path, capsys, clock, monkeypatch):
+    """Free space is low while the stale sibling exists and ample once it is
+    gone, so only a sweep that runs before the measure lets begin proceed."""
+    parent = sweep_parent_dir(tmp_path)
+    stale = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    monkeypatch.setattr(
+        review_scratch.shutil,
+        "disk_usage",
+        lambda _path: types.SimpleNamespace(
+            free=(5 if stale.exists() else 100) * 1024 ** 3
+        ),
+    )
+    root = parent / f"pact-review-{OWN}"
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "15"
+    )
+    assert rc == 0, err
+    assert json.loads(out)["swept"] == [str(stale)]
+    assert not stale.exists()
+    assert (root / "r01" / "tmp").is_dir()
+
+
+def test_begin_never_sweeps_its_own_stale_root(tmp_path, capsys, clock):
+    parent = sweep_parent_dir(tmp_path)
+    own = make_session_root(parent, OWN, age_hours=200)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(own), "--label", "r02", "--min-free-gb", "0"
+    )
+    assert rc == 0, err
+    assert json.loads(out)["swept"] == []
+    assert (own / "r01/lane/f.txt").is_file()
+    assert (own / "r02" / "tmp").is_dir()
+
+
+@pytest.mark.parametrize("command", ["end", "prune"])
+def test_group_writable_lane_is_deleted_inside_a_private_root(tmp_path, capsys, command):
+    root = make_root(tmp_path)
+    old = make_round(root, "r00", mtime=1_000)
+    current = make_round(root, "r01", mtime=2_000)
+    target = old if command == "prune" else current
+    lane = target / "reviewer"
+    lane.mkdir()
+    os.chmod(lane, 0o775)
+    (lane / "f.txt").write_text("x", encoding="utf-8")
+    os.utime(old, (1_000, 1_000))  # adding the lane bumped r00; retention orders by mtime
+    argv = {
+        "end": ("end", "--root", str(root), "--label", "r01"),
+        "prune": ("prune", "--root", str(root), "--keep", "1"),
+    }[command]
+    rc, _out, err = run(capsys, *argv)
+    assert rc == 0, err
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("command", ["end", "prune"])
+def test_a_0755_root_does_not_relax_a_0775_round(tmp_path, capsys, command):
+    root = make_root(tmp_path)
+    os.chmod(root, 0o755)
+    agent_round = make_round(root, "r01", files=("clone/f.txt",))
+    os.chmod(agent_round, 0o775)
+    argv = {
+        "end": ("end", "--root", str(root), "--label", "r01"),
+        "prune": ("prune", "--root", str(root), "--keep", "0"),
+    }[command]
+    rc, _out, err = run(capsys, *argv)
+    if command == "end":
+        assert rc == review_scratch.REFUSED
+        assert "round must be owned by the current user with no group/other write bit" in err
+    else:
+        assert rc == review_scratch.OK, err
+        assert f"skipped {agent_round}: not owned by the current user or group/other-writable" in err
+    assert (agent_round / "clone" / "f.txt").is_file()
+
+
+def test_a_group_writable_root_is_still_refused(tmp_path, capsys):
+    root = make_root(tmp_path)
+    agent_round = make_round(root, "r01", files=("f.txt",))
+    os.chmod(root, 0o775)
+    try:
+        rc, _out, _err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    finally:
+        os.chmod(root, 0o700)
+    assert rc == review_scratch.REFUSED
+    assert (agent_round / "f.txt").is_file()
+
+
+def test_prune_keep_one_still_leaves_strays_and_the_root(tmp_path, capsys):
+    root = make_root(tmp_path)
+    (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
+    make_round(root, "r01", mtime=1_000)
+    newest = make_round(root, "r02", mtime=2_000)
+    stray = root / "c7"
+    stray.mkdir(mode=0o700)
+    (stray / "y.txt").write_text("y", encoding="utf-8")
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
+    assert rc == 0, err
+    assert round_names(root) == ["c7", "r02"]
+    assert newest.is_dir()
+    assert (stray / "y.txt").is_file()
+    assert (root / review_scratch.SESSION_MARKER).is_file()
+
+
+@pytest.mark.parametrize("command", ["begin", "end", "prune"])
+def test_heartbeat_never_follows_a_marker_swapped_for_a_symlink(
+    tmp_path, capsys, clock, monkeypatch, command
+):
+    """The marker gates refuse a symlinked marker before the heartbeat, so this
+    swaps it for a symlink after them, right before the refresh runs: the
+    refresh itself must refuse and leave the link target's time alone."""
+    root = make_root(tmp_path)
+    marker = root / review_scratch.SESSION_MARKER
+    marker.write_text("test\n", encoding="utf-8")
+    target = tmp_path / "elsewhere"
+    target.write_text("test\n", encoding="utf-8")
+    os.utime(target, (1_000, 1_000))
+    real_refresh = review_scratch.refresh_session_marker_at
+
+    def swap_then_refresh(*args, **kwargs):
+        marker.unlink()
+        marker.symlink_to(target)
+        return real_refresh(*args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "refresh_session_marker_at", swap_then_refresh)
+    argv = {
+        "begin": ("begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"),
+        "end": ("end", "--root", str(root), "--label", "r01"),
+        "prune": ("prune", "--root", str(root), "--keep", "1"),
+    }[command]
+    rc, _out, err = run(capsys, *argv)
+    assert target.stat().st_mtime == 1_000
+    assert rc == review_scratch.REFUSED, err
+    assert "session marker must be a regular file" in err
+
+
+def test_sweep_keeps_a_root_whose_only_files_are_hardlinks(tmp_path, capsys, clock):
+    """Hardlinked entries are no evidence either way: a root holding only
+    hardlinks (old or fresh) is kept as no-evidence, beside a removed control."""
+    parent = sweep_parent_dir(tmp_path)
+    linked_only = make_session_root(parent, "0a1b2c3d", marker=False, files=())
+    (linked_only / "r01").mkdir(mode=0o700)
+    for name, hours in (("fresh-src", 0), ("old-src", 200)):
+        source = tmp_path / name
+        source.write_text(name, encoding="utf-8")
+        os.link(source, linked_only / "r01" / name)
+        _age(source, hours)
+    control = make_session_root(parent, "0a1b2c3e", age_hours=200)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload).get("pact-review-0a1b2c3d", "<absent>") == "no-evidence"
+    assert (linked_only / "r01" / "fresh-src").is_file()
+    assert payload["swept"] == [str(control)]
