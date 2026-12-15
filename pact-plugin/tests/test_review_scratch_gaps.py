@@ -42,7 +42,9 @@ def run(capsys, *argv):
 def _fake_stat(st, **overrides):
     fields = {
         name: getattr(st, name)
-        for name in ("st_mode", "st_ino", "st_dev", "st_uid", "st_gid", "st_size", "st_mtime")
+        for name in (
+            "st_mode", "st_ino", "st_dev", "st_uid", "st_gid", "st_size", "st_mtime", "st_ctime"
+        )
     }
     fields.update(overrides)
     return types.SimpleNamespace(**fields)
@@ -195,3 +197,86 @@ def test_sweep_never_removes_a_directory_swapped_in_before_the_rmdir(
     assert [item["error"] for item in payload["failed"]] == ["changed before removal"]
     assert (parent / os.path.basename(swapped[0]) / "keep.txt").is_file()
     assert not root.exists()
+
+
+def make_leftover(parent, tag, pid, changed_ago):
+    """A sweeper's aside: a marked root holding one stale file, the directory itself
+    last changed changed_ago seconds before the patched now."""
+    leftover = parent / f"{review_scratch.SWEEPING_PREFIX}{tag}-{pid}-0badc0de"
+    leftover.mkdir(mode=0o700)
+    (leftover / review_scratch.SESSION_MARKER).write_text(tag + "\n", encoding="utf-8")
+    (leftover / "r01").mkdir(mode=0o700)
+    (leftover / "r01" / "f.txt").write_text("x", encoding="utf-8")
+    stale = NOW - 200 * HOUR
+    for path in (leftover / review_scratch.SESSION_MARKER, leftover / "r01" / "f.txt"):
+        os.utime(path, (stale, stale))
+    changed = NOW - changed_ago
+    os.utime(leftover, (changed, changed))
+    return leftover
+
+
+@pytest.mark.parametrize(("changed_ago", "kept"), [(HOUR - 1, True), (HOUR, False)])
+def test_a_live_sweepers_leftover_is_active_for_under_one_hour(
+    tmp_path, capsys, clock, changed_ago, kept
+):
+    """The PID here is alive (this process); the leftover counts as a running
+    sweeper's only while it changed less than one hour ago."""
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700)
+    leftover = make_leftover(parent, "0a1b2c3d", os.getpid(), changed_ago)
+    rc, out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(parent))
+    assert rc == 0, err
+    payload = json.loads(out)
+    assert leftover.is_dir() is kept
+    if kept:
+        reasons = {os.path.basename(item["path"]): item["reason"] for item in payload["skipped"]}
+        assert reasons.get(leftover.name) == "sweeper running"
+    else:
+        assert payload["swept"] == [str(leftover)]
+
+
+def test_a_recent_ctime_alone_marks_a_leftover_active(tmp_path, capsys, clock, monkeypatch):
+    """mtime two hours old, ctime a minute old: the newer of the two decides."""
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700)
+    leftover = make_leftover(parent, "0a1b2c3d", os.getpid(), 2 * HOUR)
+    real_stat = os.stat
+
+    def recent_ctime(path, *args, **kwargs):
+        st = real_stat(path, *args, **kwargs)
+        if kwargs.get("dir_fd") is not None and os.fspath(path) == leftover.name:
+            return _fake_stat(st, st_ctime=NOW - 60)
+        return st
+
+    monkeypatch.setattr(review_scratch.os, "stat", recent_ctime)
+    rc, out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(parent))
+    assert rc == 0, err
+    reasons = {os.path.basename(item["path"]): item["reason"] for item in json.loads(out)["skipped"]}
+    assert reasons.get(leftover.name) == "sweeper running"
+    assert leftover.is_dir()
+
+
+def test_a_second_sweeper_leaves_a_live_sweepers_aside_alone(tmp_path, capsys, clock, monkeypatch):
+    """The first sweeper stamps its aside after the rename; a second sweeper that
+    runs before the first deletes it reads the aside as a running sweeper's."""
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700)
+    root = make_session_root(parent, "0a1b2c3d", files=("r01/old.txt",))
+    real_judge = review_scratch.judge_liveness_fd
+    second = []
+
+    def judge_with_a_concurrent_sweep(fd, display, now, threshold_s):
+        name = os.path.basename(display)
+        if not second and name.startswith(review_scratch.SWEEPING_PREFIX):
+            second.append((name, review_scratch.sweep_parent(str(parent), "22222222", 96, False, [])))
+        return real_judge(fd, display, now, threshold_s)
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge_with_a_concurrent_sweep)
+    rc, out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(parent))
+    assert second, "the post-rename re-check never ran on the aside"
+    aside, concurrent = second[0]
+    reasons = {os.path.basename(item["path"]): item["reason"] for item in concurrent["skipped"]}
+    assert reasons.get(aside) == "sweeper running"
+    assert concurrent["swept"] == []
+    assert rc == 0, err
+    assert json.loads(out)["swept"] == [str(root)]

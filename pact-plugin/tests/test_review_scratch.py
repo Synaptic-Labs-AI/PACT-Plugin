@@ -4148,8 +4148,8 @@ def _make_leftover(parent, tag, pid, age_hours):
 
 
 def test_sweep_leftovers_follow_the_liveness_rule(tmp_path, capsys, clock, monkeypatch):
-    """A stale leftover of a dead sweeper is removed; a fresh one and a
-    no-evidence one are kept, even though their sweeper is dead."""
+    """A stale leftover of a dead sweeper is removed and a fresh one is kept,
+    even though its sweeper is dead; one with no counted file is removed (F24)."""
     real_kill = os.kill
 
     def dead_pid(pid, sig):
@@ -4166,13 +4166,11 @@ def test_sweep_leftovers_follow_the_liveness_rule(tmp_path, capsys, clock, monke
     os.chmod(empty, 0o700)
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
-    assert payload["swept"] == [str(stale)]
-    assert not stale.exists()
+    assert sorted(payload["swept"]) == sorted([str(stale), str(empty)])
+    assert not stale.exists() and not empty.exists()
     assert (fresh / "r01" / "f.txt").is_file()
-    assert empty.is_dir()
     reasons = _reasons(payload)
     assert reasons[fresh.name].startswith("live: ")
-    assert reasons[empty.name] == "no-evidence"
 
 
 def test_sweep_skips_a_leftover_whose_sweeper_is_alive(tmp_path, capsys, clock):
@@ -4804,3 +4802,147 @@ def test_the_aside_name_is_unique_per_sweep(tmp_path, capsys, clock, monkeypatch
     match = review_scratch.SWEEP_LEFTOVER_RE.fullmatch(targets[0])
     assert match and match.group(2) == str(os.getpid())
     assert older.is_dir()
+
+
+# ---------------------------------------------------------------------------
+# Round r02 remediation: one regression arm per behaviour change.
+# ---------------------------------------------------------------------------
+
+
+class _SortedScandir:
+    """os.scandir with entries in name order, so a walk's visiting order is fixed."""
+
+    def __init__(self, inner):
+        self._inner = inner
+        entries: list[os.DirEntry[str]] = list(inner)
+        self._entries = iter(sorted(entries, key=lambda entry: entry.name))
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self._entries)
+
+    def close(self):
+        self._inner.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        self.close()
+        return False
+
+
+def test_walk_limit_is_one_million():
+    """F22: the cap is high enough for a real dead root (261294 entries measured)."""
+    assert review_scratch.WALK_LIMIT == 1_000_000
+
+
+def test_the_walk_stops_at_the_first_fresh_entry(tmp_path, capsys, clock, monkeypatch):
+    """F22: a fresh entry ends the walk before the cap is reached."""
+    real_scandir = os.scandir
+    monkeypatch.setattr(review_scratch.os, "scandir", lambda fd: _SortedScandir(real_scandir(fd)))
+    monkeypatch.setattr(review_scratch, "WALK_LIMIT", 3)
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(
+        parent, "0a1b2c3d", age_hours=200,
+        files=("r01/a-fresh.txt",) + tuple(f"r01/old{i}.txt" for i in range(5)),
+    )
+    os.utime(root / "r01" / "a-fresh.txt", (NOW, NOW))
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload)[root.name] == f"live: {root / 'r01' / 'a-fresh.txt'}"
+
+
+def test_a_lane_begin_does_not_sweep(tmp_path, capsys, monkeypatch):
+    """F22/F27: only the round-start begin sweeps; a lane begin reports swept=[]."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    parent = sweep_parent_dir(tmp_path)
+    stale = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    root = parent / f"pact-review-{OWN}"
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01",
+        "--lane", "reviewer", "--min-free-gb", "0",
+    )
+    assert rc == 0, err
+    assert json.loads(out)["swept"] == []
+    assert "sweep parent=" not in err
+    assert stale.is_dir()
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01",
+        "--min-free-gb", "0",
+    )
+    assert rc == 0, err
+    assert json.loads(out)["swept"] == [str(stale)]
+
+
+def test_an_unreadable_subdirectory_does_not_keep_a_dead_root(tmp_path, capsys, clock):
+    """F23: a mode-000 subdirectory is no evidence; the walk goes on and the root goes."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/old.txt", "r01/locked/f.txt"))
+    _age(root / "r01" / "locked" / "f.txt", 200)
+    os.chmod(root / "r01" / "locked", 0o000)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(root)]
+    assert not root.exists()
+
+
+def test_an_unreadable_subdirectory_alone_is_no_evidence(tmp_path, capsys, clock):
+    """F23: with nothing else counted, the root is kept as no-evidence, not 'cannot judge'."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", marker=False, files=("r01/locked/f.txt",))
+    os.chmod(root / "r01" / "locked", 0o000)
+    try:
+        rc, payload, err = _sweep(capsys, parent)
+        assert rc == 0, err
+        assert _reasons(payload)[root.name] == "no-evidence"
+    finally:
+        os.chmod(root / "r01" / "locked", 0o700)
+
+
+def test_a_dead_leftover_with_only_directories_is_removed(tmp_path, capsys, clock, monkeypatch):
+    """F24: a leftover past the PID/activity gate needs no counted file to be removed."""
+    real_kill = os.kill
+
+    def dead_pid(pid, sig):
+        if pid == 424242:
+            raise ProcessLookupError(pid)
+        return real_kill(pid, sig)
+
+    monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
+    parent = sweep_parent_dir(tmp_path)
+    leftover = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-424242-{LEFTOVER_SUFFIX}"
+    (leftover / "r01" / "lane").mkdir(mode=0o700, parents=True)
+    os.chmod(leftover, 0o700)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(leftover)]
+    assert not leftover.exists()
+
+
+def test_the_free_space_hint_names_the_orphan_floor(tmp_path, capsys, monkeypatch):
+    """F25: the exit-3 hint states the 24 h floor on a shorter idle age."""
+    monkeypatch.setattr(
+        review_scratch.shutil, "disk_usage", lambda _path: types.SimpleNamespace(free=1)
+    )
+    root = make_root(tmp_path)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "15"
+    )
+    assert rc == review_scratch.BELOW_THRESHOLD
+    assert out == ""
+    assert "shorter idle age (at least 24 h) run:" in err
+
+
+def test_a_disabled_sweep_still_validates_the_parent(tmp_path, capsys):
+    """F26: --orphan-hours 0 does not skip the parent gate."""
+    parent = tmp_path / "open"
+    parent.mkdir()
+    os.chmod(parent, 0o777)
+    rc, payload, err = _sweep(capsys, parent, "--orphan-hours", "0")
+    assert rc == review_scratch.REFUSED, err
+    assert payload == {}
+    rc, payload, err = _sweep(capsys, tmp_path / "missing", "--orphan-hours", "0")
+    assert rc == review_scratch.REFUSED, err

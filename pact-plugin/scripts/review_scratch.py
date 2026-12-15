@@ -18,16 +18,19 @@ lane is registered by a marker file inside the round, so a later begin clears
 only registered lanes' tmp and never a reviewer's clone that happens to contain
 a tmp/ directory.
 
-sweep removes OTHER sessions' roots under DIR (begin also runs it on the
-root's parent before it measures free space). A candidate is a same-device
+sweep removes OTHER sessions' roots under DIR (a begin without --lane, the
+round-start begin, also runs it on the root's parent before it measures free
+space; a lane begin does not). A candidate is a same-device
 directory you own, not group- or other-writable, named "pact-review-" plus 8
 hex characters, not your own tag, whose marker matches its name; a root
 with no marker must hold at least one rNN round directory (else it is kept as
 no-marker), while a leftover aside name needs none. It is removed only when it holds at least one counted entry and
 none is newer than the orphan age (default 96 h, --orphan-hours or
 PACT_REVIEW_ORPHAN_HOURS; 0 disables, and any other value below 24 h is a
-usage error). A walk that visits more than 100000 entries keeps the root
-(walk-limit).
+usage error). The walk stops at the first fresh counted entry; one that visits
+more than 1000000 entries keeps the root (walk-limit), and a subdirectory it
+cannot open or read is skipped as no evidence. A leftover aside name that
+passed the PID/activity gate is removed even with no counted entry.
 A counted entry is a non-directory with a single link whose mtime is at most
 1 h in the future. Directory times are never compared, and a hardlinked entry
 (a git clone's objects share their inode with the source repo, which keeps
@@ -112,7 +115,7 @@ SWEEP_ROOT_RE = re.compile(r"pact-review-([0-9a-f]{8})")
 SWEEP_LEFTOVER_RE = re.compile(r"\.pact-review-sweeping-([0-9a-f]{8})-([0-9]{1,10})-([0-9a-f]{8})")
 MIN_ORPHAN_HOURS = 24.0  # a nonzero orphan age below this is a usage error
 LEFTOVER_ACTIVE_SECONDS = 3600  # a live sweeper's leftover changed within this
-WALK_LIMIT = 100000  # entries a liveness walk visits before it keeps the root
+WALK_LIMIT = 1000000  # entries a liveness walk visits before it keeps the root
 
 
 def _now():
@@ -1358,9 +1361,11 @@ def judge_liveness_fd(root_fd, display, now, threshold_s):
     Only non-directory entries are compared, by their own lstat mtime; one
     more than FUTURE_SLACK_SECONDS ahead is ignored, and so is one with more
     than one link, whose mtime another tree can refresh. No counted entry
-    means no evidence, and the root is kept. A walk that visits more than
-    WALK_LIMIT entries stops and keeps the root. Makes no mutation (unlike
-    open_dir_at, which chmods), and any error keeps the root.
+    means no evidence, and the root is kept. The walk returns at the first
+    fresh counted entry; one that visits more than WALK_LIMIT entries stops and
+    keeps the root. A subdirectory that cannot be opened or read (EACCES/EPERM)
+    is skipped as no evidence. Makes no mutation (unlike open_dir_at, which
+    chmods), and any other error keeps the root.
     """
     stack = []
     current = display
@@ -1389,11 +1394,17 @@ def judge_liveness_fd(root_fd, display, now, threshold_s):
             if stat.S_ISDIR(st.st_mode):
                 if st.st_dev != root_dev:
                     return ("error", f"mount point at {child}")
-                child_fd = os.open(
-                    entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd
-                )
+                try:
+                    child_fd = os.open(
+                        entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd
+                    )
+                except PermissionError:
+                    continue  # unreadable subdirectory: no evidence; deletion chmods it
                 try:
                     child_entries = os.scandir(child_fd)
+                except PermissionError:
+                    os.close(child_fd)
+                    continue
                 except OSError:
                     os.close(child_fd)
                     raise
@@ -1534,6 +1545,9 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             if not helper_made:
                 return skip("no-marker")
         verdict, detail = judge_liveness_fd(fd, display, _now(), threshold_s)
+        if verdict == "no-evidence" and kind == "leftover":
+            # It passed the PID/activity gate: a half-deleted aside with no files is dead.
+            verdict = "stale"
         if verdict == "fresh":
             return skip(f"live: {detail}")
         if verdict in ("no-evidence", "walk-limit"):
@@ -1618,9 +1632,10 @@ def sweep_parent(parent, own_session, orphan_hours, dry_run, warnings):
     Returns {"swept": [paths], "skipped": [{path, reason}], "failed": [{path, error}]}.
     """
     result = {"swept": [], "skipped": [], "failed": []}
+    parent_fd, pdisp = open_sweep_parent(parent)  # validated even when disabled
     if orphan_hours == 0:
+        os.close(parent_fd)
         return result
-    parent_fd, pdisp = open_sweep_parent(parent)
     try:
         try:
             parent_dev = os.fstat(parent_fd).st_dev
@@ -1990,12 +2005,15 @@ def cmd_begin(args):
         parent = os.path.dirname(root_real)
         sweep_result = {"swept": [], "skipped": [], "failed": []}
         sweep_warnings = []
-        try:
-            sweep_result = sweep_parent(
-                parent, args.session, orphan_hours, False, sweep_warnings
-            )
-        except Exception as exc:  # any sweep failure is a warning; begin's exit is its own
-            sweep_warnings.append(f"review-scratch: warning: sweep skipped: {exc}")
+        # Only the round-start begin (no --lane) sweeps, so the cost is paid once per round.
+        sweeps = args.lane is None
+        if sweeps:
+            try:
+                sweep_result = sweep_parent(
+                    parent, args.session, orphan_hours, False, sweep_warnings
+                )
+            except Exception as exc:  # any sweep failure is a warning; begin's exit is its own
+                sweep_warnings.append(f"review-scratch: warning: sweep skipped: {exc}")
         # On a created round the summary line is written only when the sweep
         # removed or failed something: begin's own report reserves failed= for
         # its own leftovers. Every exit-3 refusal carries it, so a refused begin
@@ -2009,7 +2027,7 @@ def cmd_begin(args):
         sweep_lines = list(sweep_detail)
         if sweep_result["swept"] or sweep_result["failed"]:
             sweep_lines.insert(0, sweep_summary)
-        exit3_sweep_lines = [sweep_summary] + sweep_detail
+        exit3_sweep_lines = [sweep_summary] + sweep_detail if sweeps else []
         try:
             free = measure_free(root_real)
         except OSError as exc:
@@ -2051,7 +2069,8 @@ def cmd_begin(args):
                 else:
                     sweep_hint = (
                         f"; other sessions' review roots under {parent} are swept after "
-                        f"{orphan_hours:g} h idle; to sweep now with a shorter idle age run: "
+                        f"{orphan_hours:g} h idle; to sweep now with a shorter idle age "
+                        f"(at least {MIN_ORPHAN_HOURS:g} h) run: "
                         f"python3 {shlex.quote(os.path.abspath(__file__))} sweep "
                         f"--session {args.session} --parent {shlex.quote(parent)} "
                         f"--orphan-hours <hours>"
