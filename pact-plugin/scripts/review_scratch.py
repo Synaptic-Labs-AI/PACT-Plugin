@@ -27,12 +27,17 @@ with no marker must hold at least one rNN round directory (else it is kept as
 no-marker), while a leftover aside name needs none. It is removed only when it holds at least one counted entry and
 none is newer than the orphan age (default 96 h, --orphan-hours or
 PACT_REVIEW_ORPHAN_HOURS; 0 disables, and any other value below 24 h is a
-usage error). The walk stops at the first fresh counted entry; one that visits
-more than 1000000 entries keeps the root (walk-limit), and a subdirectory it
-cannot open or read is skipped as no evidence. A leftover aside name that
+usage error; a lane begin never reads it). Each directory's non-directory
+entries are judged before its subdirectories, and the walk stops at the first
+fresh counted entry; one that visits more than 1000000 entries keeps the root
+(walk-limit). A subdirectory it cannot open, list, or stat an entry in is
+abandoned and judged by its own mtime: fresh (and at most 1 h in the future)
+keeps the root, otherwise it is no evidence. A session idle past the orphan
+age loses its retained rounds to another session's sweep. A leftover aside name that
 passed the PID/activity gate is removed even with no counted entry.
 A counted entry is a non-directory with a single link whose mtime is at most
-1 h in the future. Directory times are never compared, and a hardlinked entry
+1 h in the future. Directory times are compared only for an unreadable
+subdirectory, and a hardlinked entry
 (a git clone's objects share their inode with the source repo, which keeps
 freshening it) is never evidence either way. It is renamed aside to
 ".pact-review-sweeping-<tag>-<pid>-<random 8 hex>", re-checked, then deleted
@@ -829,9 +834,7 @@ def scan_rounds(root, root_real):
             if not ROUND_RE.fullmatch(entry.name):
                 continue
             if not entry.is_dir(follow_symlinks=False):
-                warnings.append(
-                    f"review-scratch: warning: skipped {entry.path}: not a directory"
-                )
+                warnings.append(_not_a_directory_warning(entry.path))
                 skipped.append(entry.name)
                 continue
             try:
@@ -1355,74 +1358,104 @@ def open_sweep_parent(parent):
     return fd, display
 
 
+def _not_a_directory_warning(path):
+    """The warning scan_rounds writes for a round-named non-directory; cmd_prune matches it."""
+    return f"review-scratch: warning: skipped {path}: not a directory"
+
+
+def _unreadable_dir_fresh(st, now, threshold_s):
+    """An unreadable subdirectory's own lstat mtime: fresh is evidence, else none."""
+    return now - threshold_s <= st.st_mtime <= now + FUTURE_SLACK_SECONDS
+
+
 def judge_liveness_fd(root_fd, display, now, threshold_s):
     """Judge a pinned candidate: ("fresh"|"stale"|"no-evidence"|"walk-limit"|"error", detail).
 
     Only non-directory entries are compared, by their own lstat mtime; one
     more than FUTURE_SLACK_SECONDS ahead is ignored, and so is one with more
     than one link, whose mtime another tree can refresh. No counted entry
-    means no evidence, and the root is kept. The walk returns at the first
-    fresh counted entry; one that visits more than WALK_LIMIT entries stops and
-    keeps the root. A subdirectory that cannot be opened or read (EACCES/EPERM)
-    is skipped as no evidence. Makes no mutation (unlike open_dir_at, which
-    chmods), and any other error keeps the root.
+    means no evidence, and the root is kept. Each directory's non-directory
+    entries are judged before any of its subdirectories is entered, so a live
+    root's marker returns fresh first. The walk returns at the first fresh
+    counted entry; one that visits more than WALK_LIMIT entries stops and
+    keeps the root. A subdirectory that cannot be opened, listed, or have an
+    entry stat-ed (EACCES/EPERM) is unreadable: the rest of it is abandoned,
+    and its own lstat mtime decides, fresh (and not more than
+    FUTURE_SLACK_SECONDS ahead) as evidence that keeps the root, otherwise no
+    evidence. The same error on the root itself keeps the root. Makes no
+    mutation (unlike open_dir_at, which chmods), and any other error keeps
+    the root.
     """
     stack = []
     current = display
+    counted = False
+    visited = 0
     try:
         root_dev = os.fstat(root_fd).st_dev
-        counted = False
-        visited = 0
-        stack.append((root_fd, display, os.scandir(root_fd), False))
+
+        def scan(fd, path):
+            """Judge fd's non-directories; return (verdict, []) or (None, subdirs)."""
+            nonlocal counted, visited, current
+            subdirs = []
+            with os.scandir(fd) as entries:
+                for entry in entries:
+                    child = os.path.join(path, entry.name)
+                    current = child
+                    visited += 1
+                    if visited > WALK_LIMIT:
+                        return ("walk-limit", child), []
+                    st = os.stat(entry.name, dir_fd=fd, follow_symlinks=False)
+                    if stat.S_ISDIR(st.st_mode):
+                        if st.st_dev != root_dev:
+                            return ("error", f"mount point at {child}"), []
+                        subdirs.append((entry.name, child, st))
+                        continue
+                    if st.st_nlink > 1:
+                        continue
+                    mtime = st.st_mtime
+                    if mtime > now + FUTURE_SLACK_SECONDS:
+                        continue
+                    if mtime >= now - threshold_s:
+                        return ("fresh", child), []
+                    counted = True
+            return None, subdirs
+
+        verdict, subdirs = scan(root_fd, display)
+        if verdict:
+            return verdict
+        stack.append((root_fd, iter(subdirs), False))
         while stack:
-            fd, path, entries, owned = stack[-1]
-            current = path
-            try:
-                entry = next(entries)
-            except StopIteration:
+            fd, subdirs, owned = stack[-1]
+            item = next(subdirs, None)
+            if item is None:
                 stack.pop()
-                entries.close()
                 if owned:
                     os.close(fd)
                 continue
-            child = os.path.join(path, entry.name)
+            name, child, dir_st = item
             current = child
-            visited += 1
-            if visited > WALK_LIMIT:
-                return ("walk-limit", child)
-            st = os.stat(entry.name, dir_fd=fd, follow_symlinks=False)
-            if stat.S_ISDIR(st.st_mode):
-                if st.st_dev != root_dev:
-                    return ("error", f"mount point at {child}")
+            try:
+                child_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            except PermissionError:
+                child_fd = None
+            if child_fd is not None:
+                stack.append((child_fd, iter(()), True))  # owned from here, so finally closes it
                 try:
-                    child_fd = os.open(
-                        entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd
-                    )
+                    verdict, child_subdirs = scan(child_fd, child)
                 except PermissionError:
-                    continue  # unreadable subdirectory: no evidence; deletion chmods it
-                try:
-                    child_entries = os.scandir(child_fd)
-                except PermissionError:
+                    stack.pop()
                     os.close(child_fd)
+                else:
+                    if verdict:
+                        return verdict
+                    stack[-1] = (child_fd, iter(child_subdirs), True)
                     continue
-                except OSError:
-                    os.close(child_fd)
-                    raise
-                stack.append((child_fd, child, child_entries, True))
-                continue
-            if st.st_nlink > 1:
-                continue
-            mtime = st.st_mtime
-            if mtime > now + FUTURE_SLACK_SECONDS:
-                continue
-            if mtime >= now - threshold_s:
+            if _unreadable_dir_fresh(dir_st, now, threshold_s):
                 return ("fresh", child)
-            counted = True
     except OSError as exc:
         return ("error", f"{current}: {exc}")
     finally:
-        for fd, _, entries, owned in stack:
-            entries.close()
+        for fd, _, owned in stack:
             if owned:
                 os.close(fd)
     return ("stale", "") if counted else ("no-evidence", "")
@@ -1782,9 +1815,7 @@ def cmd_prune(args):
             strays = {name for name in skipped if _is_non_dir_at(root_fd, name)}
             skipped = [name for name in skipped if name not in strays]
             stray_warnings = {
-                f"review-scratch: warning: skipped {os.path.join(root_real, name)}: "
-                "not a directory"
-                for name in strays
+                _not_a_directory_warning(os.path.join(root_real, name)) for name in strays
             }
             scan_warnings = [item for item in scan_warnings if item not in stray_warnings]
         warnings.extend(scan_warnings)
@@ -1893,7 +1924,10 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
 
 def cmd_begin(args):
     threshold_gb = resolve_min_free_gb(args.min_free_gb)
-    orphan_hours = resolve_orphan_hours(args.orphan_hours)
+    # Only the round-start begin (no --lane) sweeps, so the cost is paid once per round
+    # and a lane begin never reads the orphan age.
+    sweeps = args.lane is None
+    orphan_hours = resolve_orphan_hours(args.orphan_hours) if sweeps else 0.0
     root = validate_root(args.root, args.session)
     # Pin the validated root once (see cmd_end): every later operation uses
     # the resolved path, so retargeting a symlinked --root component cannot
@@ -2005,8 +2039,6 @@ def cmd_begin(args):
         parent = os.path.dirname(root_real)
         sweep_result = {"swept": [], "skipped": [], "failed": []}
         sweep_warnings = []
-        # Only the round-start begin (no --lane) sweeps, so the cost is paid once per round.
-        sweeps = args.lane is None
         if sweeps:
             try:
                 sweep_result = sweep_parent(
@@ -2064,7 +2096,9 @@ def cmd_begin(args):
                 )
                 return BELOW_THRESHOLD
             if free < threshold_gb * GIB:
-                if orphan_hours == 0:
+                if not sweeps:
+                    sweep_hint = ""
+                elif orphan_hours == 0:
                     sweep_hint = "; the sweep is disabled (--orphan-hours 0)"
                 else:
                     sweep_hint = (

@@ -28,6 +28,10 @@ SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "review_scratch.py
 REAL_TEMPDIR = tempfile.gettempdir()
 
 
+# Root ignores directory permission bits, so a chmod-based denial arm would pass vacuously.
+needs_non_root = pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses directory permissions")
+
+
 def make_root(tmp_path, name="pact-review-test"):
     root = tmp_path / name
     root.mkdir(mode=0o700)
@@ -4877,6 +4881,7 @@ def test_a_lane_begin_does_not_sweep(tmp_path, capsys, monkeypatch):
     assert json.loads(out)["swept"] == [str(stale)]
 
 
+@needs_non_root
 def test_an_unreadable_subdirectory_does_not_keep_a_dead_root(tmp_path, capsys, clock):
     """F23: a mode-000 subdirectory is no evidence; the walk goes on and the root goes."""
     parent = sweep_parent_dir(tmp_path)
@@ -4889,6 +4894,7 @@ def test_an_unreadable_subdirectory_does_not_keep_a_dead_root(tmp_path, capsys, 
     assert not root.exists()
 
 
+@needs_non_root
 def test_an_unreadable_subdirectory_alone_is_no_evidence(tmp_path, capsys, clock):
     """F23: with nothing else counted, the root is kept as no-evidence, not 'cannot judge'."""
     parent = sweep_parent_dir(tmp_path)
@@ -4946,3 +4952,116 @@ def test_a_disabled_sweep_still_validates_the_parent(tmp_path, capsys):
     assert payload == {}
     rc, payload, err = _sweep(capsys, tmp_path / "missing", "--orphan-hours", "0")
     assert rc == review_scratch.REFUSED, err
+
+
+@needs_non_root
+@pytest.mark.parametrize("mode", [0o300, 0o600])
+def test_an_unreadable_subdirectory_with_a_fresh_mtime_keeps_the_root(tmp_path, capsys, clock, mode):
+    """F30/F32: an unreadable subdirectory whose own mtime is fresh is evidence."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/old.txt", "r01/drop/f.txt"))
+    drop = root / "r01" / "drop"
+    os.utime(drop, (NOW, NOW))
+    os.chmod(drop, mode)
+    try:
+        rc, payload, err = _sweep(capsys, parent)
+        assert rc == 0, err
+        assert root.is_dir(), "the root holding a fresh unreadable subdirectory was swept"
+        assert _reasons(payload)[root.name] == f"live: {drop}"
+    finally:
+        if drop.exists():
+            os.chmod(drop, 0o700)
+
+
+@needs_non_root
+def test_a_listable_unsearchable_subdirectory_does_not_keep_a_dead_root(tmp_path, capsys, clock):
+    """F32: an entry stat EACCES inside a 0600 directory is no evidence, not 'cannot judge'."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/old.txt", "r01/sub/f.txt"))
+    sub = root / "r01" / "sub"
+    _age(sub, 200)
+    os.chmod(sub, 0o600)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(root)]
+    assert not root.exists()
+
+
+def test_a_subdirectory_that_cannot_be_listed_is_no_evidence(tmp_path, capsys, clock, monkeypatch):
+    """F31: a PermissionError from listing an opened subdirectory skips it, aged."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/old.txt", "r01/sub/f.txt"))
+    sub = root / "r01" / "sub"
+    _age(sub, 200)
+    sub_ino = sub.stat().st_ino
+    real_scandir = os.scandir
+
+    def denying_scandir(fd):
+        if os.fstat(fd).st_ino == sub_ino:
+            raise PermissionError(errno.EACCES, "denied")
+        return real_scandir(fd)
+
+    monkeypatch.setattr(review_scratch.os, "scandir", denying_scandir)
+    rc, payload, err = _sweep(capsys, parent, "--dry-run")
+    assert rc == 0, err
+    assert payload["swept"] == [str(root)]
+
+
+def test_a_root_marker_is_judged_before_its_subdirectories(tmp_path, capsys, clock, monkeypatch):
+    """F33: a directory's own files are judged before the walk descends."""
+    real_scandir = os.scandir
+    monkeypatch.setattr(review_scratch.os, "scandir", lambda fd: _SortedScandir(real_scandir(fd)))
+    monkeypatch.setattr(review_scratch, "WALK_LIMIT", 3)
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(
+        parent, "0a1b2c3d", age_hours=200, marker=False,
+        files=tuple(f"r01/old{i}.txt" for i in range(5)) + ("zz-fresh.txt",),
+    )
+    os.utime(root / "zz-fresh.txt", (NOW, NOW))
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload)[root.name] == f"live: {root / 'zz-fresh.txt'}"
+
+
+def test_an_exit3_lane_begin_prints_no_sweep_lines(tmp_path, capsys, monkeypatch):
+    """F31: a lane begin that refuses on free space names no sweep."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    monkeypatch.setattr(
+        review_scratch.shutil, "disk_usage", lambda _path: types.SimpleNamespace(free=1)
+    )
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, "0a1b2c3d", age_hours=200)
+    root = parent / f"pact-review-{OWN}"
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01",
+        "--lane", "reviewer", "--min-free-gb", "15",
+    )
+    assert rc == review_scratch.BELOW_THRESHOLD
+    assert out == ""
+    assert "sweep parent=" not in err
+    assert "orphan" not in err
+
+
+def test_a_lane_begin_ignores_a_malformed_orphan_age(tmp_path, capsys, monkeypatch):
+    """F34: a lane begin never sweeps, so it never reads PACT_REVIEW_ORPHAN_HOURS."""
+    monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "soon")
+    root = make_root(tmp_path)
+    lane = ("--lane", "reviewer")
+    rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r01", *lane, "--min-free-gb", "0")
+    assert rc == 0, err
+    rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r02", "--min-free-gb", "0")
+    assert rc == review_scratch.USAGE
+    assert "PACT_REVIEW_ORPHAN_HOURS" in err
+
+
+def test_keep_zero_filters_the_stray_warning_scan_rounds_wrote(tmp_path, capsys, monkeypatch):
+    """F35: the prune filter and scan_rounds share one warning builder."""
+    monkeypatch.setattr(
+        review_scratch, "_not_a_directory_warning", lambda path: f"review-scratch: warning: odd {path}"
+    )
+    root = make_root(tmp_path)
+    (root / "r7").write_text("stray", encoding="utf-8")
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    assert rc == 0, err
+    assert "odd" not in err
+    assert not root.exists()

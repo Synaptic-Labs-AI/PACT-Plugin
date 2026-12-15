@@ -268,7 +268,9 @@ def test_a_second_sweeper_leaves_a_live_sweepers_aside_alone(tmp_path, capsys, c
     def judge_with_a_concurrent_sweep(fd, display, now, threshold_s):
         name = os.path.basename(display)
         if not second and name.startswith(review_scratch.SWEEPING_PREFIX):
-            second.append((name, review_scratch.sweep_parent(str(parent), "22222222", 96, False, [])))
+            # Flag first: an inner sweeper that judges this aside must reach the real walk.
+            second.append((name, None))
+            second[0] = (name, review_scratch.sweep_parent(str(parent), "22222222", 96, False, []))
         return real_judge(fd, display, now, threshold_s)
 
     monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge_with_a_concurrent_sweep)
