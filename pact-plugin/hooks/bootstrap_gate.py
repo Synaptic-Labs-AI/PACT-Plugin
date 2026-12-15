@@ -772,7 +772,9 @@ def _brace_expand(pattern: str) -> "list[str] | None":
     yields at least one expansion, so pending plus finished plus a group's
     alternatives is a lower bound on the expansions, checked before the group is
     expanded. Each pass costs time linear in the string it searches, which the
-    caller bounds by _MAX_PATTERN_LENGTH.
+    caller bounds by _MAX_PATTERN_LENGTH. A finished expansion already in the list
+    is dropped, so order is kept and each appears once; the bound counts pending
+    strings before that, so it can only give up early, which settles.
     """
     pending, expanded = [pattern], []
     for _ in range(_MAX_EXPANSION_PASSES):
@@ -781,7 +783,8 @@ def _brace_expand(pattern: str) -> "list[str] | None":
         current = pending.pop()
         group = re.search(r"\{([^{}]*)\}", current)
         if not group:
-            expanded.append(current)
+            if current not in expanded:
+                expanded.append(current)
             continue
         alternatives = group.group(1).split(",")
         # Checked before any string is built, so one huge group costs nothing either.
@@ -798,18 +801,19 @@ def _may_match_summary(pattern: str) -> bool:
     A pattern longer than _MAX_PATTERN_LENGTH, or one _brace_expand gives up on,
     settles without being checked. A leading ^ in a bracket negates it, as Glob
     reads it; fnmatch spells that !. Glob honors a backslash escape and fnmatch
-    does not, so backslashes are dropped before matching.
+    does not, so backslashes are dropped before matching. Each segment is also tried
+    folded to lower case, so the name in any case settles: folding only adds settles.
     """
     if len(pattern) > _MAX_PATTERN_LENGTH:
         return True
     expansions = _brace_expand(pattern)
     if expansions is None:
         return True
+    segments = (expanded.rsplit("/", 1)[-1].replace("\\", "").replace("[^", "[!") for expanded in expansions)
     return any(
-        fnmatch.fnmatchcase(
-            COMPACT_SUMMARY_NAME, expanded.rsplit("/", 1)[-1].replace("\\", "").replace("[^", "[!")
-        )
-        for expanded in expansions
+        fnmatch.fnmatchcase(COMPACT_SUMMARY_NAME, segment)
+        or fnmatch.fnmatchcase(COMPACT_SUMMARY_NAME, segment.lower())
+        for segment in segments
     )
 
 
@@ -888,14 +892,14 @@ def _grep_may_read_summary(tool_input, cwd) -> bool:
     if not isinstance(tool_input, dict):
         return False
     path, glob = tool_input.get("path"), tool_input.get("glob")
-    names_summary = isinstance(path, str) and _SUMMARY_STEM in path
+    names_summary = isinstance(path, str) and _SUMMARY_STEM in path.lower()
     if not names_summary and isinstance(glob, str) and not _grep_glob_may_match_summary(glob):
         return False
     if not _search_root_may_hold_summary(path, cwd):
         return False
     if names_summary or isinstance(glob, str) or not isinstance(path, str) or not path:
         return True
-    return not os.path.isfile(os.path.join(cwd if isinstance(cwd, str) else "", path))
+    return not os.path.isfile(os.path.join(cwd if isinstance(cwd, str) else "", os.path.expanduser(path)))
 
 
 def _settle_before_summary_read(input_data: dict) -> None:
@@ -928,7 +932,7 @@ def _settle_before_summary_read(input_data: dict) -> None:
             if not _grep_may_read_summary(tool_input, input_data.get("cwd")):
                 return
         else:
-            if _SUMMARY_STEM not in json.dumps(tool_input):
+            if _SUMMARY_STEM not in json.dumps(tool_input).lower():
                 # A Glob wildcard can match the summary without spelling its name.
                 pattern = tool_input.get("pattern") if isinstance(tool_input, dict) else None
                 if not (isinstance(pattern, str) and _may_match_summary(pattern)):

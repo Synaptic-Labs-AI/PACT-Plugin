@@ -34,6 +34,7 @@ is correctly reworded, which is a green check that has stopped checking.
 """
 
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -46,15 +47,21 @@ SKILL_FILE = (
     / "SKILL.md"
 )
 
-# `head` in command position (line start, or after | ; & ( { or a backtick), alone
-# or behind a wrapper command and its options, assignments and numbers, so prose
-# that uses the word "head" passes and a head probe of the ledger reds.
-HEAD_COMMAND = re.compile(
-    r"(?:^|[|;&({`])\s*"
-    r"(?:(?:xargs|sudo|env|timeout|nice|nohup|command|exec|time|stdbuf)\s+(?:(?:-\S*|\w+=\S*|\d\S*)\s+)*)*"
-    r"head(?:\s|$)",
-    re.M,
-)
+# A count limiter is code, so only code is scanned for the word `head`: every
+# fenced block (an unclosed fence runs to the end of the text), then every
+# inline code span in what remains. Prose is never scanned, so "the head" or
+# "{head count}" there passes, and `head` behind any wrapper inside code reds.
+# Word-bounded, so `head_limit` does not match.
+_FENCE = re.compile(r"^(`{3,}|~{3,})[^\n]*\n.*?(?:^\1[ \t]*$|\Z)", re.M | re.S)
+_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)", re.S)
+HEAD_WORD = re.compile(r"\bhead\b")
+
+
+def code_text(text):
+    """Every fenced block, then every inline code span outside them."""
+    rest = _FENCE.sub("\n", text)
+    return [m.group(0) for m in _FENCE.finditer(text)] + [
+        m.group(2) for m in _SPAN.finditer(rest)]
 
 # The `Read` tool's default line budget. THIS IS A MODEL OF THE READ CUT, NOT
 # THE TOOL: the arms below simulate truncation as a first-N-lines prefix, so
@@ -90,7 +97,6 @@ UNION_SITES = 3
 _GREP_PATTERN = re.compile(r"`pattern` `(\^## team=[^`]+)`")
 # The sentence that carries the Grep call, from its tool name to its end.
 _GREP_CALL = re.compile(r"count with the `Grep` tool:[^\n]*?\.(?=\s)")
-_SYSTEM_GREP = Path("/usr/bin/grep")
 
 
 def region(text, start_heading, end_heading):
@@ -157,7 +163,7 @@ def count_matches(pattern, text):
 
     Equivalent to the extracted command only while the pattern uses no BRE
     metacharacter beyond a leading `^`; `test_extracted_pattern_is_portable`
-    pins that precondition, and the system-grep arm below measures the
+    pins that precondition, and the replica arm below measures the
     equivalence rather than assuming it.
     """
     return len(re.findall(pattern, text, flags=re.MULTILINE))
@@ -291,33 +297,40 @@ class TestExistenceCountSurvivesTruncation:
         # asserting over them fails on correct text.
         assert "refuse and report" in two_plus
 
-    @pytest.mark.skipif(
-        not _SYSTEM_GREP.exists(), reason="no /usr/bin/grep on this platform"
-    )
     def test_literal_command_agrees_with_the_python_count(self, tmp_path, pattern):
         """Validates the instrument in BOTH directions against known answers.
 
-        Names the binary absolutely and does not use a bare `grep`: a bare
-        `grep` resolves to whatever shim the operator has installed, and this
-        skill ships to consumers whose tools are not this machine's.
+        The `Grep` tool is backed by ripgrep, so the replica is ripgrep when `rg`
+        is on PATH, named by its resolved path rather than a bare shim. Without
+        it the arm counts with Python `re` over a pattern it first asserts is
+        plain, a `^` anchor and literal text, so no engine could count it
+        differently. GitHub's ubuntu-latest runner image ships no ripgrep, so CI
+        takes the Python branch.
         """
         ledger = tmp_path / "session_processed_tasks.md"
         build_oversized_ledger(ledger, [TARGET_HEADER])
         prefix = tmp_path / "prefix.md"
         prefix.write_text("\n".join(ledger.read_text().splitlines()[:READ_CUT]) + "\n")
+        rg = shutil.which("rg")
 
-        def grep_count(path):
-            # `grep -c` exits 1 on zero matches; that is a count, not an error.
+        def rg_count(path):
+            # `rg -c` prints nothing and exits 1 on zero matches; that is a
+            # count, not an error.
             done = subprocess.run(
-                [str(_SYSTEM_GREP), "-c", pattern, str(path)],
-                capture_output=True,
-                text=True,
-            )
+                [rg, "-c", pattern, str(path)], capture_output=True, text=True)
             assert done.returncode in (0, 1), done.stderr
-            return int(done.stdout.strip())
+            return int(done.stdout.strip() or 0)
 
-        assert grep_count(ledger) == 1
-        assert grep_count(prefix) == 0
+        def literal_count(path):
+            # Plain: one leading `^`, then no character any engine reads as
+            # syntax.
+            assert re.fullmatch(r"\^[^.*\[\]\\+?(){}|$^]+", pattern), pattern
+            return len(re.findall(
+                "^" + re.escape(pattern[1:]), path.read_text(), re.M))
+
+        count = rg_count if rg else literal_count
+        assert count(ledger) == 1
+        assert count(prefix) == 0
 
     def test_the_shipped_call_counts_over_the_whole_file(self, skill_text):
         """THE THESIS OF THIS FILE, checked on the shipped text: the Step 8 call
@@ -345,31 +358,35 @@ class TestExistenceCountSurvivesTruncation:
             "path", "pattern", "output_mode"], params
         # A limiter may sit in any sentence of Step 8, not only the call's own.
         step8 = region(skill_text, "### Step 8", "### Step 9")
-        for limiter in (r"\bhead_limit\b", r"\boffset\b", HEAD_COMMAND.pattern):
+        for limiter in (r"\bhead_limit\b", r"\boffset\b"):
             assert not re.search(limiter, step8, re.M), f"{limiter} limits the count in Step 8"
+        code = code_text(step8)
+        # Non-empty control: Step 8 carries the Grep call in code spans, so an
+        # empty list means the scan is broken, not that the text is clean.
+        assert any("Grep" in c for c in code), "no code span found in Step 8"
+        assert not [c for c in code if HEAD_WORD.search(c)], "head limits the count in Step 8"
 
-    @pytest.mark.parametrize("text, is_command", [
+    @pytest.mark.parametrize("text, flagged", [
         ("`head -5 \"{ledger path}\"`", True),
-        ("grep x f | head -20", True),
-        ("run $(head -n 1 f)", True),
-        ("x; head f", True),
-        ("head -c 100 f", True),
-        ("xargs head -5 f", True),
-        ("sudo head f", True),
-        ("env head f", True),
-        ("timeout 5 head f", True),
-        ("{ head f; }", True),
-        ("find . | xargs -n 1 head -1", True),
-        ("env LC_ALL=C head f", True),
+        ("`grep x f | head -20`", True),
+        ("`sudo -u root head f`", True),
+        ("`env LC_ALL=C nice -n 5 head f`", True),
+        ("`find . | xargs -n 1 head -1`", True),
+        ("`{ head f; }`", True),
+        ("``a ` head``", True),
+        ("```bash\ncat f\nhead -n 3 f\n```", True),
+        ("```\nhead f", True),
         ("the section head stays", False),
         ("a `## team=` header", False),
         ("`head_limit` 0", False),
-        ("env to set the head", False),
-        ("{ledger path} head", False),
-        ("timeout the head", False),
+        ("{head count} of `Grep`", False),
+        ("sudo -u root head f", False),
+        ("`cat` the head of `f`", False),
+        ("```\ncat f\n```\nthe head stays", False),
+        ("~~~\necho `\n~~~\nthe head `x`", False),
     ])
-    def test_head_is_banned_as_a_command_not_as_a_word(self, text, is_command):
-        assert bool(HEAD_COMMAND.search(text)) is is_command, text
+    def test_head_is_banned_in_code_not_in_prose(self, text, flagged):
+        assert any(HEAD_WORD.search(c) for c in code_text(text)) is flagged, text
 
     def test_absent_ledger_is_written_before_the_count_routes(self, skill_text):
         # The absent-ledger branch precedes the count, so it sits before the

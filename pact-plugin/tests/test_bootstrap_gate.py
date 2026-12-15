@@ -4064,10 +4064,14 @@ class TestSummaryReadSettleSeat:
         ("Grep", {"pattern": "x", "path": "/cfg/pact-sessions/proj/sid/compact-summary.txt", "glob": "*.md"}),
         ("Grep", {"pattern": "x", "path": "/cfg/pact-sessions/proj/sid", "glob": "*.md,*.txt"}),
         ("Grep", {"pattern": "x", "path": "/cfg/pact-sessions/proj/sid", "glob": "!*.md"}),
+        ("Glob", {"pattern": "**/COMPACT-SUMMARY.TXT", "path": "/cfg/pact-sessions"}),
+        ("Read", {"file_path": "/cfg/pact-sessions/proj/sid/Compact-Summary.txt"}),
+        ("Grep", {"pattern": "x", "path": "/cfg/pact-sessions/proj/sid/COMPACT-SUMMARY.TXT", "glob": "*.md"}),
     ], ids=["read", "bash-cat", "bash-mv", "glob", "glob-name-in-path", "glob-wildcard",
             "glob-unnamed-wildcard", "glob-nested-unnamed-wildcard", "glob-brace", "glob-nested-brace",
             "grep-path", "grep-glob", "grep-directory-no-glob", "grep-no-path",
-            "grep-path-with-other-glob", "grep-glob-list", "grep-glob-exclusion-of-other"])
+            "grep-path-with-other-glob", "grep-glob-list", "grep-glob-exclusion-of-other",
+            "glob-upper-case-name", "read-mixed-case-name", "grep-upper-case-path-with-other-glob"])
     def test_a_read_glob_grep_or_bash_naming_the_summary_settles_with_the_read_wait(self, monkeypatch, tool_name, tool_input):
         import bootstrap_gate
         from shared import compaction_owner
@@ -4195,6 +4199,39 @@ class TestSummaryReadSettleSeat:
         bootstrap_gate._settle_before_summary_read(frame)
         assert len(calls) == 1
 
+    def test_a_glob_less_grep_of_another_file_given_from_home_does_not_settle(self, monkeypatch, tmp_path):
+        import bootstrap_gate
+
+        sid = tmp_path / "pact-sessions" / "proj" / "sid"
+        sid.mkdir(parents=True)
+        (sid / "notes.md").write_text("x")
+        calls = self._spy(monkeypatch)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+        frame = {"tool_name": "Grep", "tool_input": {"pattern": "x", "path": "~/pact-sessions/proj/sid/notes.md"},
+                 "cwd": "/elsewhere"}
+        bootstrap_gate._settle_before_summary_read(frame)
+        assert calls == []
+
+    @pytest.mark.parametrize("pattern, settles", [
+        ("**/COMPACT-SUMMARY.TXT", True),
+        ("./Compact-Summary.*", True),
+        ("./[!A-Z]ompact-summary.txt", True),
+        ("./[!a-z]ompact-summary.txt", False),
+        ("./NOTES.TXT", False),
+    ], ids=["upper-case-name", "mixed-case-wildcard", "upper-negation-class-kept", "lower-negation-class",
+            "upper-case-other-file"])
+    def test_a_glob_naming_the_summary_in_any_case_settles(self, pattern, settles):
+        import bootstrap_gate
+
+        assert bootstrap_gate._may_match_summary(pattern) is settles
+
+    def test_a_brace_expansion_lists_each_string_once_in_order(self):
+        import bootstrap_gate
+
+        assert bootstrap_gate._brace_expand("{a,{b,c}}x") == ["cx", "ax", "bx"]
+        assert bootstrap_gate._brace_expand("{a,a}{b,b}") == ["ab"]
+
     @pytest.mark.parametrize("cwd", [None, "relative"], ids=["no-cwd", "relative-cwd"])
     def test_a_glob_whose_root_cannot_be_worked_out_settles(self, monkeypatch, cwd):
         import bootstrap_gate
@@ -4226,6 +4263,7 @@ class TestSummaryReadSettleSeat:
         ("{a,b}.md", False),
         ("{a,compact-summary}.md", False),
         ("!compact-summary.txt", False),
+        ("!COMPACT-SUMMARY.TXT", True),
         ("*.md,!*.txt", False),
         ("*.md !*.txt", False),
         ("!*.md,!compact-summary.txt", False),
@@ -4241,7 +4279,7 @@ class TestSummaryReadSettleSeat:
             "brace-with-comma-naming-summary", "blank", "trailing-comma-exclusion", "exclusion-of-other-tree",
             "exclusion-of-top-level-summary-only", "exclusion-of-nested-summary-only", "over-length-exclusion-of-others",
             "over-expansion-bound-exclusion-of-others",
-            "brace-with-comma-other", "brace-other-name", "exclusion-naming-summary",
+            "brace-with-comma-other", "brace-other-name", "exclusion-naming-summary", "upper-case-exclusion",
             "include-other-exclude-summary", "space-include-other-exclude-summary", "exclusions-naming-summary",
             "later-exclusion-over-settles", "bare-bang-over-settles", "wildcard-exclusion-over-settles",
             "star-exclusion-over-settles", "prefix-exclusion-over-settles", "any-depth-exclusion-over-settles",
