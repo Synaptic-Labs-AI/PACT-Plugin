@@ -24,7 +24,7 @@ import pytest
 
 from helpers import CHILD_PYTHON
 from test_acceptance_stall_gate import HOOK as STALL_HOOK
-from test_acceptance_stall_gate import LEAD_SESSION, LEAD_TYPE, Seam
+from test_acceptance_stall_gate import LEAD_SESSION, LEAD_TYPE, TEAM, Seam
 
 HOOKS = Path(__file__).resolve().parents[1] / "hooks"
 FILLER_HOOK = HOOKS / "wait_filler_gate.py"
@@ -575,3 +575,42 @@ def test_a_session_with_no_team_never_gets_end_r(world, tmp_path):
             text=True, env=env, timeout=60, check=False,
         )
         _denied(proc)
+
+
+
+def test_tmux_teammate_frame_never_ends_its_turn(world, monkeypatch):
+    """The captured separate-process (tmux) teammate frame, resolved to its
+    team through the member record and the session registry, with a held
+    watcher of its OWN session and three fillers in one turn: every call gets
+    today's exit-2 deny, never continue:false, and the third the
+    separate-process tier-3 text."""
+    import wait_filler_gate
+    from fixtures.role_frames import captured_pretooluse_teammate_tmux
+
+    frame = captured_pretooluse_teammate_tmux()
+    frame.pop("_meta", None)
+    session = frame["session_id"]
+    config_file = world.config / "teams" / TEAM / "config.json"
+    config = json.loads(config_file.read_text(encoding="utf-8"))
+    config["members"].append(
+        {"name": "tester", "agentType": frame["agent_type"], "backendType": "tmux"}
+    )
+    config_file.write_text(json.dumps(config), encoding="utf-8")
+    registry = world.config / "pact-sessions" / ".teammate-registry.jsonl"
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text(
+        json.dumps({"session_id": session, "value": f"tester@{TEAM}"}) + "\n",
+        encoding="utf-8",
+    )
+    frame.update({
+        "tool_name": "Bash",
+        "tool_input": {"command": "true"},
+        "transcript_path": str(world.transcript),
+        "cwd": str(world.seam.project),
+    })
+    world.hold(session=session)
+    reasons = [_denied(world.run(frame)) for _ in range(3)]
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(world.config))
+    assert reasons[2] == wait_filler_gate._TIER3_TEAMMATE_SEPARATE_PROCESS_REASON.format(
+        command=wait_filler_gate._tier3_arm_command(TEAM), count=3, total=3
+    )
