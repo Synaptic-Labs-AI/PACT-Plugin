@@ -19,16 +19,25 @@ only registered lanes' tmp and never a reviewer's clone that happens to contain
 a tmp/ directory.
 
 sweep removes OTHER sessions' roots under DIR (begin also runs it on the
-root's parent before it measures free space). A candidate is a private,
-same-device directory you own named "pact-review-" plus 8 hex characters,
-not your own tag, whose marker (if any) matches its name. It is removed only
-when it holds at least one counted entry and none is newer than the orphan
-age (default 96 h, --orphan-hours or PACT_REVIEW_ORPHAN_HOURS; 0 disables).
+root's parent before it measures free space). A candidate is a same-device
+directory you own, not group- or other-writable, named "pact-review-" plus 8
+hex characters, not your own tag, whose marker matches its name; a root
+with no marker must hold at least one rNN round directory (else it is kept as
+no-marker), while a leftover aside name needs none. It is removed only when it holds at least one counted entry and
+none is newer than the orphan age (default 96 h, --orphan-hours or
+PACT_REVIEW_ORPHAN_HOURS; 0 disables, and any other value below 24 h is a
+usage error). A walk that visits more than 100000 entries keeps the root
+(walk-limit).
 A counted entry is a non-directory with a single link whose mtime is at most
 1 h in the future. Directory times are never compared, and a hardlinked entry
 (a git clone's objects share their inode with the source repo, which keeps
-freshening it) is never evidence either way. It is renamed aside, re-checked, then deleted through
-its pinned descriptor. begin, end and prune refresh the root's marker times on
+freshening it) is never evidence either way. It is renamed aside to
+".pact-review-sweeping-<tag>-<pid>-<random 8 hex>", re-checked, then deleted
+through its pinned descriptor. A file written after that re-check, by a
+process already holding a descriptor or working directory inside the tree,
+is deleted with it. A leftover aside name is skipped while its PID is alive
+and it changed within the last hour; PIDs are read in this PID namespace, so
+a sweeper in another namespace sharing the parent can look dead. begin, end and prune refresh the root's marker times on
 every call (the heartbeat), recreating a missing marker. Inside a private root
 (no group/other bits), end and prune also delete rounds and lanes that carry
 group/other write. prune --keep 0 removes every child and then the root.
@@ -42,7 +51,8 @@ descriptors per directory depth (the explicit directory fd plus the scandir
 iterator's), so a tree deeper than RLIMIT_NOFILE reports leftovers at exit 4
 rather than crashing.
 
-Exit codes: 0 ok, 1 usage or environment error, 2 safety refusal (an unsafe
+Exit codes: 0 ok, 1 usage or environment error (including a malformed or
+out-of-range orphan age, which makes begin exit 1 too), 2 safety refusal (an unsafe
 root, label, lane, or a session marker that does not match; a malformed --label
 or --lane is a refusal, not a usage error), 3 free space below the threshold OR
 free space could not be measured (fail closed), 4 a deletion failed after one
@@ -97,7 +107,12 @@ DEFAULT_ORPHAN_HOURS = 96.0
 FUTURE_SLACK_SECONDS = 3600  # an mtime further ahead than this is ignored
 SWEEPING_PREFIX = ".pact-review-sweeping-"
 SWEEP_ROOT_RE = re.compile(r"pact-review-([0-9a-f]{8})")
-SWEEP_LEFTOVER_RE = re.compile(r"\.pact-review-sweeping-([0-9a-f]{8})-([0-9]+)")
+# The PID is bounded so it always fits a pid_t; the random suffix keeps two
+# sweepers from ever targeting one name.
+SWEEP_LEFTOVER_RE = re.compile(r"\.pact-review-sweeping-([0-9a-f]{8})-([0-9]{1,10})-([0-9a-f]{8})")
+MIN_ORPHAN_HOURS = 24.0  # a nonzero orphan age below this is a usage error
+LEFTOVER_ACTIVE_SECONDS = 3600  # a live sweeper's leftover changed within this
+WALK_LIMIT = 100000  # entries a liveness walk visits before it keeps the root
 
 
 def _now():
@@ -779,6 +794,10 @@ def resolve_orphan_hours(flag_value):
                 raise UsageError(f"PACT_REVIEW_ORPHAN_HOURS is not a number: {env_value!r}")
     if not math.isfinite(hours) or hours < 0:
         raise UsageError(f"orphan age must be a finite number >= 0 hours: {hours}")
+    if 0 < hours < MIN_ORPHAN_HOURS:
+        raise UsageError(
+            f"orphan age must be 0 (disabled) or at least {MIN_ORPHAN_HOURS:g} hours: {hours:g}"
+        )
     return hours
 
 
@@ -1283,9 +1302,25 @@ def _pid_alive(pid):
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    except OSError:
-        return True  # PermissionError and anything else err toward keeping.
+    except (OSError, OverflowError, ValueError):
+        return True  # PermissionError, an out-of-range PID and the rest keep.
     return True
+
+
+def _leftover_active(st, pid):
+    """A leftover belongs to a running sweeper: its PID is alive and it changed
+    (mtime or ctime) within LEFTOVER_ACTIVE_SECONDS. A reused PID alone no longer keeps it."""
+    changed = max(st.st_mtime, st.st_ctime)
+    return _now() - changed < LEFTOVER_ACTIVE_SECONDS and _pid_alive(pid)
+
+
+def _has_round_dir(fd):
+    """True when a direct child is an rNN directory, the helper's own structure."""
+    with os.scandir(fd) as entries:
+        return any(
+            ROUND_RE.fullmatch(entry.name) and entry.is_dir(follow_symlinks=False)
+            for entry in entries
+        )
 
 
 def open_sweep_parent(parent):
@@ -1318,19 +1353,21 @@ def open_sweep_parent(parent):
 
 
 def judge_liveness_fd(root_fd, display, now, threshold_s):
-    """Judge a pinned candidate: ("fresh"|"stale"|"no-evidence"|"error", detail).
+    """Judge a pinned candidate: ("fresh"|"stale"|"no-evidence"|"walk-limit"|"error", detail).
 
     Only non-directory entries are compared, by their own lstat mtime; one
     more than FUTURE_SLACK_SECONDS ahead is ignored, and so is one with more
     than one link, whose mtime another tree can refresh. No counted entry
-    means no evidence, and the root is kept. Makes no mutation (unlike open_dir_at,
-    which chmods), and any error keeps the root.
+    means no evidence, and the root is kept. A walk that visits more than
+    WALK_LIMIT entries stops and keeps the root. Makes no mutation (unlike
+    open_dir_at, which chmods), and any error keeps the root.
     """
     stack = []
     current = display
     try:
         root_dev = os.fstat(root_fd).st_dev
         counted = False
+        visited = 0
         stack.append((root_fd, display, os.scandir(root_fd), False))
         while stack:
             fd, path, entries, owned = stack[-1]
@@ -1345,6 +1382,9 @@ def judge_liveness_fd(root_fd, display, now, threshold_s):
                 continue
             child = os.path.join(path, entry.name)
             current = child
+            visited += 1
+            if visited > WALK_LIMIT:
+                return ("walk-limit", child)
             st = os.stat(entry.name, dir_fd=fd, follow_symlinks=False)
             if stat.S_ISDIR(st.st_mode):
                 if st.st_dev != root_dev:
@@ -1450,8 +1490,6 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             return skip("own session")
     elif leftover_match:
         kind, tag = "leftover", leftover_match.group(1)
-        if _pid_alive(int(leftover_match.group(2))):
-            return skip("sweeper running")
     else:
         return skip("name is not a session tag")
 
@@ -1464,6 +1502,9 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
     reason = _candidate_unsafe(st, parent_dev)
     if reason is not None:
         return skip(reason)
+    # The PID is parsed only after the owner/mode gate, so a foreign name is never read.
+    if leftover_match and _leftover_active(st, int(leftover_match.group(2))):
+        return skip("sweeper running")
 
     try:
         fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
@@ -1483,11 +1524,20 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             return skip(f"marker: {exc}")
         if found is not None and found != tag:
             return skip("marker mismatch")
+        # A leftover's sweeper-made name is its evidence: a half-finished deletion
+        # may have taken its marker and rounds, so only a root needs an rNN child.
+        if found is None and kind == "root":
+            try:
+                helper_made = _has_round_dir(fd)
+            except OSError as exc:
+                return skip(f"cannot judge: {display}: {exc}")
+            if not helper_made:
+                return skip("no-marker")
         verdict, detail = judge_liveness_fd(fd, display, _now(), threshold_s)
         if verdict == "fresh":
             return skip(f"live: {detail}")
-        if verdict == "no-evidence":
-            return skip("no-evidence")
+        if verdict in ("no-evidence", "walk-limit"):
+            return skip(verdict)
         if verdict != "stale":
             return skip(f"cannot judge: {detail}")
         if dry_run:
@@ -1503,7 +1553,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                 result["swept"].append(display)
             return None
 
-        new = f"{SWEEPING_PREFIX}{tag}-{os.getpid()}"
+        new = f"{SWEEPING_PREFIX}{tag}-{os.getpid()}-{os.urandom(4).hex()}"
         new_display = os.path.join(pdisp, new)
         try:
             os.stat(new, dir_fd=parent_fd, follow_symlinks=False)
@@ -1523,6 +1573,12 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             return fail(display, f"inode mismatch after rename to {new}: {exc}")
         if (st2.st_dev, st2.st_ino) != (fst.st_dev, fst.st_ino):
             return fail(display, f"inode mismatch after rename to {new}")
+        # Stamp the leftover so a concurrent sweeper reads it as active (_leftover_active).
+        try:
+            now = _now()
+            os.utime(fd, times=(now, now))
+        except OSError:
+            pass
 
         verdict, detail = judge_liveness_fd(fd, new_display, _now(), threshold_s)
         if verdict != "stale":
@@ -1705,6 +1761,17 @@ def cmd_prune(args):
             candidates, scan_warnings, skipped = scan_rounds(root_real, root_real)
         except OSError as exc:
             raise Refusal(f"cannot read root {root_real}: {exc}")
+        if args.keep == 0 and private:
+            # keep 0 in a private root removes a stray non-directory whatever its
+            # name, so a round-like file never strands the root.
+            strays = {name for name in skipped if _is_non_dir_at(root_fd, name)}
+            skipped = [name for name in skipped if name not in strays]
+            stray_warnings = {
+                f"review-scratch: warning: skipped {os.path.join(root_real, name)}: "
+                "not a directory"
+                for name in strays
+            }
+            scan_warnings = [item for item in scan_warnings if item not in stray_warnings]
         warnings.extend(scan_warnings)
         # Mirror begin's slot accounting: an unsafe round never consumes or
         # displaces a safe one.
@@ -1752,6 +1819,15 @@ def cmd_prune(args):
     for warning in warnings:
         sys.stderr.write(warning + "\n")
     return DELETE_FAILED if failures else OK
+
+
+def _is_non_dir_at(parent_fd, name):
+    """True for an entry that lstats as a non-directory; any error says no."""
+    try:
+        st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except OSError:
+        return False
+    return not stat.S_ISDIR(st.st_mode)
 
 
 def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, warnings):
@@ -1817,6 +1893,9 @@ def cmd_begin(args):
         if not stat.S_ISDIR(root_state.st_mode):
             raise Refusal(f"root exists and is not a directory: {root_real}")
         check_dir_safety(root_real, "root")
+    # Same relaxation as end/prune, judged on the root as found (ensure_private_root
+    # then tightens it): inside a private root only a child's owner counts.
+    private = root_state is None or (root_state.st_mode & 0o077) == 0
     try:
         ensure_private_root(root_real)
     except OSError as exc:
@@ -1838,7 +1917,7 @@ def cmd_begin(args):
     if target_state is not None:
         if not stat.S_ISDIR(target_state.st_mode) or not in_root(round_dir, root_real):
             raise Refusal(f"target round is not a plain directory inside the root: {round_dir}")
-        check_dir_safety(round_dir, "round")
+        check_dir_safety(round_dir, "round", private_root=private)
         # Refuse a bad lane marker BEFORE any pruning: a refused begin must
         # destroy nothing, and write_lane_marker runs only after the prune.
         if args.lane is not None:
@@ -1862,7 +1941,7 @@ def cmd_begin(args):
     # accounting keeps a tampered round from displacing a safe one.
     safe_others = []
     for item in others:
-        reason = dir_unsafe_reason(item[0])
+        reason = dir_unsafe_reason(item[0], private_root=private)
         if reason is None:
             safe_others.append(item)
         else:
@@ -1915,7 +1994,7 @@ def cmd_begin(args):
             sweep_result = sweep_parent(
                 parent, args.session, orphan_hours, False, sweep_warnings
             )
-        except (OSError, Refusal) as exc:
+        except Exception as exc:  # any sweep failure is a warning; begin's exit is its own
             sweep_warnings.append(f"review-scratch: warning: sweep skipped: {exc}")
         # On a created round the summary line is written only when the sweep
         # removed or failed something: begin's own report reserves failed= for
