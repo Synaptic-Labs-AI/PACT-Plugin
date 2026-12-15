@@ -441,3 +441,133 @@ def test_live_session_watcher_scan_limit(world, monkeypatch):
     assert turn_scope.live_session_watcher(str(world.state_root / "none"), LEAD_SESSION) is False
     monkeypatch.setattr(turn_scope, "LOCK_SCAN_LIMIT", 0)
     assert turn_scope.live_session_watcher(str(world.state_root), LEAD_SESSION) is False
+
+
+# --- TEST phase: arms the coder's tests did not kill under their mutant -------
+
+
+def test_code_mode_calls_with_distinct_ids_stay_one_turn(world):
+    """Each call made inside one REPL call carries its own repl_ id; the turn is
+    the transcript's opener, not the call id."""
+    for call_id in ("repl_a", "repl_b"):
+        _denied(world.call("true", extra={"tool_use_id": call_id}))
+    _ended(world.call("true", extra={"tool_use_id": "repl_c"}), END_R)
+
+
+def test_end_r_text_of_the_hook_names_no_watcher():
+    import wait_filler_gate
+
+    assert "arm" not in wait_filler_gate._END_R_REASON.lower()
+    assert "pact_wait" not in wait_filler_gate._END_R_REASON
+
+
+def test_allow_path_never_calls_the_classifier(monkeypatch, capsys):
+    """Counts calls instead of raising: a raise inside the classifier is
+    swallowed by the hook's fail-open and would read as an allow either way."""
+    import wait_filler_gate
+
+    calls = []
+    real_tokens = wait_filler_gate._shell_tokens
+
+    def counting(command):
+        calls.append(command)
+        return real_tokens(command)
+
+    monkeypatch.setattr(wait_filler_gate, "_shell_tokens", counting)
+    for command in ("git status", "ls -la", "npm test", "rm -rf build"):
+        code, out = _main({"tool_name": "Bash", "tool_input": {"command": command}}, capsys)
+        assert code == 0 and "hookSpecificOutput" not in (out or {})
+    assert calls == []
+    # Positive control: a prefixed command does reach the classifier.
+    _main({"tool_name": "Bash", "tool_input": {"command": "echo hi; git status"}}, capsys)
+    assert calls == ["echo hi; git status"]
+
+
+INSIDE_EDGES = [
+    "echo hi\n",
+    "echo hi\n\n",
+    "printf %s hi",
+    "printf '%s\\n' a b",
+    "echo \"'a'\"",
+    "echo -e 'x'",
+    "echo a;",
+    "; ".join(["true"] * 16),
+    "echo " + " ".join(["a"] * 64),
+    "python3 -c 'print(1, end=\"\")'",
+    "python3 -c '\"doc\"'",
+    "python3 - <<'PY'\n" + "\n".join(["print(1)"] * 64) + "\nPY",
+]
+OUTSIDE_EDGES = [
+    # One pin per excluded shell character.
+    "echo a < f",
+    "echo a?",
+    "echo [ab]",
+    "echo {a,b}",
+    "echo ~",
+    "echo '(x'",
+    "echo 'x)'",
+    "echo a #b",
+    "echo hi!",
+    "echo a <<< b",
+    "echo \"$(git rev-parse HEAD)\"",
+    "echo '$HOME'",
+    # Operators and segment shape.
+    "true && && true",
+    "echo a &&",
+    "echo a;; true",
+    "true && git status",
+    "echo ok; exit 0",
+    # Limits, one past each.
+    "; ".join(["true"] * 17),
+    "echo " + " ".join(["a"] * 65),
+    "python3 - <<'PY'\n" + "\n".join(["print(1)"] * 65) + "\nPY",
+    # Python programs that do something, or could.
+    "python3 -c 'open(\"f\", \"w\")'",
+    "python3 -c 'import antigravity'",
+    "python3 -c 'x = 1'",
+    # No terminator: bash feeds every line to python, the last one included.
+    "python3 - <<'PY'\nprint(1)\nopen('f', 'w')",
+    "python3 -c 'print(1, file=open(\"f\", \"w\"))'",
+    "python3 -c 'print(*\"ab\")'",
+    "python3 -c '(x := 1)'",
+    "python3 -c 'print((lambda: 1)())'",
+    "python3 -c 'print(\"a\" * 10 ** 9)'",
+    "python3 -c \"print('$(date)')\"",
+    "python3 -c 'print(1)' extra",
+    "python3 -I -c 'print(1)'",
+    "python3 -c 'print(" + "(" * 300 + "1" + ")" * 300 + ")'",
+    "python3 <<PY\nprint('a\\\\b')\nPY",
+    "python3 - <<'PY' > out.txt\nprint(1)\nPY",
+    # Lookalikes and near names run something else.
+    "еcho hi",
+    "echoo hi",
+    "trueish",
+    "echo hi\nrm x",
+    "printf hi\r\ngit status",
+]
+
+
+@pytest.mark.parametrize("command", INSIDE_EDGES)
+def test_inert_edge_inside_is_denied(world, command):
+    _denied(world.call(command, agent_type="pact-backend-coder"))
+
+
+@pytest.mark.parametrize("command", OUTSIDE_EDGES)
+def test_inert_edge_outside_is_allowed(world, command):
+    _allowed(world.call(command, agent_type="pact-backend-coder"))
+
+
+def test_a_session_with_no_team_never_gets_end_r(world, tmp_path):
+    """END-R needs a resolved team: a session outside PACT keeps today's
+    tier-3 deny however often it fills in one turn."""
+    empty = tmp_path / "no-team-config"
+    empty.mkdir()
+    env = world.env()
+    env.update({"CLAUDE_CONFIG_DIR": str(empty), "HOME": str(empty)})
+    frame = world.frame("true", agent_type=None)
+    for _ in range(5):
+        proc = subprocess.run(
+            [CHILD_PYTHON, str(FILLER_HOOK)], input=json.dumps(frame), capture_output=True,
+            text=True, env=env, timeout=60, check=False,
+        )
+        _denied(proc)
