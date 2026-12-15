@@ -155,14 +155,14 @@ PROBE = re.compile(
     r"(?P<head>ls|stat|cat|head|wc\s+-l|(?:test|\[\[?)\s+-[abcdefghkprsuwxGLNOS]|grep(?=[^;&|)]*\s(?:-(?:(?![efABCmdD])[A-Za-z])*[cq]\S*|--(?:quiet|silent|count))(?:\s|$)))"
     r"(?=\s)(?P<rest>[^;&|)]*)(?P<after>.?.?)"
 )
-PATHLIKE = re.compile(r"[/{~$]|\.\w{1,5}\b")
+PATHLIKE = re.compile(r"[/{~$]|\.\w{1,5}\b|<[^<>]*\bfile>")
 # Only a fallback makes a probe exit 0 on absence; X && Y still fails when X does.
 # A guard covers only the commands of its own list: an || covers every command
 # before it in that and-or list, and an if/elif/while/until condition covers its list.
 CONDITION = re.compile(r"^\s*(?:if|elif|while|until|!)\s")
 # The paths an if/elif condition tests; a command in its then-body that reads one
 # of them is guarded by that test.
-TESTED_PATH = re.compile(r"(?:test|\[\[?)\s+-[a-zA-Z]\s+(\S+)")
+TESTED_PATH = re.compile(r"(?:test|\[\[?)\s+-[abcdefghkprsuwxGLNOS]\s+(\S+)")
 BODY_END = re.compile(r"^\s*(?:fi|else|elif)\b")
 # cat of a task file piped to jq is a read of a file that exists, not a probe. A task
 # file is the task store's <config dir>/tasks/<team>/<id>.json, or the <task file> placeholder.
@@ -280,7 +280,9 @@ def commands(unit: str):
             tested = set()
         condition = bool(CONDITION.match(head))
         if re.match(r"^\s*(?:if|elif)\s", head):
-            tested = {p.strip("\"'") for p in TESTED_PATH.findall(" ".join(cmds))}
+            # A negated condition proves absence, so it guards no read.
+            negated = re.match(r"^\s*(?:if|elif)\s+!", head)
+            tested = set() if negated else {p.strip("\"'") for p in TESTED_PATH.findall(" ".join(cmds))}
         for i, cmd in enumerate(cmds):
             reads_tested = bool(tested) and not condition and bool(
                 {p.strip("\"'") for p in _operands(cmd)} & tested)
@@ -349,6 +351,14 @@ class TestArmAShellShapeLint:
             "if test -f /a/b; then cat /a/c; fi",
             "if test -f /a/b; then :; fi; cat /a/b",
             "echo 'x;' ; ls /a/b.txt",
+            "grep -q 'a&b' /a/b.txt",
+            "grep -q 'a|b' /a/b.txt",
+            "grep -q 'a)b' /a/b.txt",
+            "cat <task file> | head",
+            "if ! test -f /a/b; then cat /a/b; fi",
+            "if ! [ -f /a/b ]; then cat /a/b; fi",
+            'if [ -n "$P" ]; then cat "$P"; fi',
+            'if test -z "$P"; then cat "$P"; fi',
         ],
         ids=["ls", "grep-c", "cat", "fenced-test-f", "stat", "double-bracket", "test-x", "and-only",
              "grep-q", "head", "wc-l", "grep-q-e", "grep-e-dash-pattern", "grep-e-before-q",
@@ -356,7 +366,9 @@ class TestArmAShellShapeLint:
              "grep-arg-then-file", "grep-long-arg-joined", "guard-in-another-list", "if-block-then-probe",
              "fallback-runs-probe", "cat-piped-to-head", "cat-non-task-file-to-jq", "cat-task-file-to-head",
              "quoted-semicolon-in-pattern", "tasks-dir-not-task-store", "docs-tasks-json", "then-body-reads-other-path",
-             "read-after-fi", "quoted-semicolon-before-probe"],
+             "read-after-fi", "quoted-semicolon-before-probe", "quoted-ampersand-in-pattern", "quoted-pipe-in-pattern",
+             "quoted-paren-in-pattern", "task-file-placeholder-to-head", "negated-test-then-read",
+             "negated-bracket-then-read", "string-test-n-then-read", "string-test-z-then-read"],
     )
     def test_positive_controls_are_flagged(self, unit):
         assert unit_is_bare_probe(unit), f"Arm A missed a bare probe: {unit!r}"
@@ -425,7 +437,11 @@ REGISTRY = (
     ("agents/pact-secretary.md", "Check for compact summary",
      ("Glob", "path {session_dir}", "pattern ./compact-summary.txt",
       "path {config_dir}/pact-sessions", "If Glob returns it, Read it", "Never test for either file",
-      "Treat a Glob error on either path as Glob returning nothing there: there is no summary to read, so continue."), 1),
+      "If that first Glob errors with Directory does not exist for {session_dir}, the injected directory is wrong:",
+      "resolve the session directory with the resolution step your pact-handoff-harvest skill defines",
+      "use the directory it returns as your session directory from here on, and run the same Glob once against it.",
+      "If the resolution step fails, or that Glob errors too, go on to the root check.",
+      "Treat any other Glob error on either path as Glob returning nothing there: there is no summary to read, so continue."), 1),
     ("skills/pact-handoff-harvest/SKILL.md", "Decide whether your section exists",
      ("pattern ./session_processed_tasks.md", "Grep", "output_mode count",
       "pattern ^## team={your team_id}", "is NOT 0: refuse and report"), 1),
@@ -492,6 +508,13 @@ def test_site_names_its_glob_probe(rel, anchor, required, count):
     for para in paras:
         missing = [s for s in required if _plain(s) not in _plain(para)]
         assert not missing, f"{rel} ({anchor!r}) lacks {missing}"
+
+
+def test_compact_names_the_docs_glob_as_code():
+    # The tool name and its parameter are code, so both mission strings backtick them.
+    text = _read("commands/comPACT.md")
+    backticked = "find them with the `Glob` tool, `pattern` `docs/{plans,preparation,architecture}/**/*.md`"
+    assert text.count(backticked) == 2, text.count(backticked)
 
 
 def test_harvest_skill_carries_no_grep_count():

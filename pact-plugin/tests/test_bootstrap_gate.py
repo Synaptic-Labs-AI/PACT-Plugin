@@ -4205,6 +4205,12 @@ class TestSummaryReadSettleSeat:
         assert decided == "False", stderr
         assert elapsed < 0.5
 
+    def test_a_timing_child_with_no_decision_fails_with_its_stderr(self):
+        silent = "import sys\nsys.stderr.write('child-stderr-marker')\n"
+        with pytest.raises(pytest.fail.Exception) as failure:
+            self._decide_in_child("./x", silent)
+        assert "child-stderr-marker" in str(failure.value)
+
     def test_the_timing_child_still_decides_where_the_memory_cap_is_refused(self):
         refuse = (
             "import resource\n"
