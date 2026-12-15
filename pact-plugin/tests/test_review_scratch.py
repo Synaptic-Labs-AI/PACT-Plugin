@@ -5101,3 +5101,401 @@ def test_an_unreadable_subdirectorys_age_bounds(tmp_path, capsys, clock, offset,
     finally:
         if drop.exists():
             os.chmod(drop, 0o700)
+
+
+# ---------------------------------------------------------------------------
+# r06: the leftover delete's re-stamp, a read-only marker's heartbeat, the
+# unjudged-root cache and its guards, a flat delete's re-stamp, a pasteable
+# exit-3 hint, and the stale-kept and creation-failure report lines.
+# ---------------------------------------------------------------------------
+
+
+def _clock_box(monkeypatch, start=NOW):
+    box = [start]
+    monkeypatch.setattr(review_scratch, "_now", lambda: box[0])
+    return box
+
+
+def _aside_stats_during_delete(monkeypatch, parent, box):
+    """Wrap os.unlink: at the first unlink inside an aside, move the clock 2 h on
+    (past the active window); record the aside's stat at every unlink."""
+    real_unlink = os.unlink
+    seen = []
+
+    def unlink_and_age(path, *args, **kwargs):
+        aside = [p for p in parent.iterdir() if p.name.startswith(review_scratch.SWEEPING_PREFIX)]
+        if aside:
+            if not seen:
+                box[0] = NOW + 2 * HOUR
+            seen.append(os.stat(aside[0], follow_symlinks=False))
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "unlink", unlink_and_age)
+    return seen
+
+
+def test_a_dead_leftovers_delete_re_stamps_its_aside(tmp_path, capsys, monkeypatch):
+    """N1: the leftover-aside delete passes touch, so a second sweeper reads a
+    delete that outlives the active window as active."""
+    real_kill = os.kill
+
+    def dead_pid(pid, sig):
+        if pid == 424242:
+            raise ProcessLookupError(pid)
+        return real_kill(pid, sig)
+
+    monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
+    box = _clock_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    leftover = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-424242-0badc0de"
+    for sub in ("a", "b"):
+        (leftover / "r01" / sub).mkdir(mode=0o700, parents=True)
+        (leftover / "r01" / sub / "f.txt").write_text("x", encoding="utf-8")
+        _age(leftover / "r01" / sub / "f.txt", 200)
+    seen = _aside_stats_during_delete(monkeypatch, parent, box)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(leftover)]
+    assert len(seen) >= 2, "the delete never reached a second file"
+    assert any(review_scratch._leftover_active(st, os.getpid()) for st in seen[1:]), (
+        "the leftover's aside looked abandoned mid-delete"
+    )
+
+
+def test_a_long_delete_inside_one_directory_is_re_stamped(tmp_path, capsys, monkeypatch):
+    """C6-3: with no subdirectory to enter, the delete still re-stamps the aside
+    every TOUCH_EVERY_ENTRIES entries."""
+    monkeypatch.setattr(review_scratch, "TOUCH_EVERY_ENTRIES", 2)
+    box = _clock_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(
+        parent, "0a1b2c3d", age_hours=200, files=tuple(f"f{i}.txt" for i in range(6))
+    )
+    seen = _aside_stats_during_delete(monkeypatch, parent, box)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(root)]
+    assert any(review_scratch._leftover_active(st, os.getpid()) for st in seen[1:]), (
+        "a flat delete past the active window was never re-stamped"
+    )
+
+
+@needs_non_root
+@pytest.mark.parametrize("command", ["begin", "end", "prune"])
+def test_a_read_only_marker_still_gets_its_heartbeat(tmp_path, capsys, monkeypatch, command):
+    """C6-1: the heartbeat opens the marker read-only, so a 0400 marker you own is
+    refreshed rather than warned about."""
+    monkeypatch.setattr(
+        review_scratch.shutil, "disk_usage", lambda _path: types.SimpleNamespace(free=50 * 1024 ** 3)
+    )
+    root = make_root(tmp_path)
+    rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0")
+    assert rc == 0, err
+    marker = root / review_scratch.SESSION_MARKER
+    os.utime(marker, (1_000_000, 1_000_000))
+    os.chmod(marker, 0o400)
+    argv = {
+        "begin": ("begin", "--root", str(root), "--label", "r02", "--min-free-gb", "0"),
+        "end": ("end", "--root", str(root), "--label", "r01"),
+        "prune": ("prune", "--root", str(root), "--keep", "1"),
+    }[command]
+    rc, _out, err = run(capsys, *argv)
+    assert rc == 0, err
+    assert "cannot refresh session marker" not in err
+    assert marker.stat().st_mtime > 1_000_000 + HOUR, "the read-only marker kept its old time"
+
+
+def _cache_fixture(tmp_path, monkeypatch):
+    """A parent holding the sweeper's own root and one stale root the walk limit
+    keeps unjudged; returns (parent, own, stale, walked) where walked lists the
+    displays judge_liveness_fd was called with."""
+    monkeypatch.setattr(review_scratch, "WALK_LIMIT", 1)
+    parent = sweep_parent_dir(tmp_path)
+    own = make_session_root(parent, OWN)
+    stale = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/a.txt", "r01/b.txt"))
+    real_judge = review_scratch.judge_liveness_fd
+    walked = []
+
+    def recording_judge(fd, display, now, threshold_s):
+        walked.append(display)
+        return real_judge(fd, display, now, threshold_s)
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", recording_judge)
+    return parent, own, stale, walked
+
+
+@pytest.mark.parametrize(
+    ("case", "walked_again"),
+    [("unchanged", False), ("changed", True), ("expired", True), ("first-time-kept", True)],
+)
+def test_an_unjudged_root_is_cached_until_it_changes_or_expires(
+    tmp_path, capsys, monkeypatch, case, walked_again
+):
+    """C6-2: a root the walk kept unjudged is recorded in the sweeper's own root;
+    the next sweep skips its walk but still names it, and walks it again once its
+    times change or the record reaches the orphan age (a hit keeps the first time)."""
+    box = _clock_box(monkeypatch)
+    parent, own, stale, walked = _cache_fixture(tmp_path, monkeypatch)
+    rc, _payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert (own / review_scratch.SWEEP_CACHE).is_file(), "the unjudged root was not recorded"
+    assert not (stale / review_scratch.SWEEP_CACHE).exists(), "the cache was written into the judged root"
+    if case == "changed":
+        os.utime(stale, (NOW - HOUR, NOW - HOUR))
+    elif case == "expired":
+        box[0] = NOW + 96 * HOUR
+    elif case == "first-time-kept":
+        box[0] = NOW + 50 * HOUR
+        rc, _payload, err = _sweep(capsys, parent)
+        assert rc == 0, err
+        assert "walk-limit (cached)" in err, err
+        box[0] = NOW + 97 * HOUR
+    walked.clear()
+    rc, _payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert stale.is_dir()
+    assert (str(stale) in walked) is walked_again, walked
+    kept = [x for x in err.splitlines() if x.startswith(f"{review_scratch.UNJUDGED_PREFIX}{stale} ")]
+    assert len(kept) == 1, err
+    suffix = "walk-limit; " if walked_again else "walk-limit (cached); "
+    assert f"without judging it: {suffix}" in kept[0], kept[0]
+
+
+def _write_cache(own, body):
+    path = own / review_scratch.SWEEP_CACHE
+    path.unlink(missing_ok=True)
+    path.write_bytes(body if isinstance(body, bytes) else json.dumps(body).encode("utf-8"))
+    return path
+
+
+@pytest.mark.parametrize(
+    "corruption",
+    [
+        "not-json", "a-list", "record-not-dict", "float-ino", "string-when", "future-when",
+        "no-reason", "symlink", "oversized", "foreign-owner",
+    ],
+)
+def test_a_doubtful_sweep_cache_means_a_full_walk(tmp_path, capsys, clock, monkeypatch, corruption):
+    """C6-2 guards: a cache that is not a JSON object of well-typed records, a
+    symlink, or larger than SWEEP_CACHE_MAX_BYTES reads as empty, so the root is
+    walked; the same record well-formed is a hit (the control)."""
+    parent, own, stale, walked = _cache_fixture(tmp_path, monkeypatch)
+    st = stale.stat()
+    good = {
+        "dev": st.st_dev, "ino": st.st_ino, "mtime_ns": st.st_mtime_ns,
+        "ctime_ns": st.st_ctime_ns, "reason": "walk-limit", "when": NOW,
+    }
+    _write_cache(own, {stale.name: good})
+    rc, _payload, err = _sweep(capsys, parent, "--dry-run")
+    assert rc == 0, err
+    assert str(stale) not in walked, "control: a well-formed record was not a hit"
+    body = {
+        "not-json": b"{not json",
+        "a-list": [good],
+        "record-not-dict": {stale.name: list(good.values())},
+        "future-when": {stale.name: dict(good, when=NOW + HOUR)},  # recorded "after" now
+        "foreign-owner": {stale.name: good},
+        "float-ino": {stale.name: dict(good, ino=float(st.st_ino))},  # equal in value, not an int
+        "string-when": {stale.name: dict(good, when=str(NOW))},
+        "no-reason": {stale.name: {k: v for k, v in good.items() if k != "reason"}},
+        "symlink": None,
+        "oversized": None,
+    }[corruption]
+    if corruption == "symlink":
+        real = own / "elsewhere.json"
+        real.write_text(json.dumps({stale.name: good}), encoding="utf-8")
+        (own / review_scratch.SWEEP_CACHE).unlink()
+        (own / review_scratch.SWEEP_CACHE).symlink_to(real)
+    elif corruption == "oversized":
+        # Valid JSON then padding: the bounded read alone would still parse it.
+        valid = json.dumps({stale.name: good}).encode("utf-8")
+        _write_cache(own, valid + b" " * 64)
+        monkeypatch.setattr(review_scratch, "SWEEP_CACHE_MAX_BYTES", len(valid))
+    else:
+        _write_cache(own, body)
+    if corruption == "foreign-owner":
+        cache_ino = (own / review_scratch.SWEEP_CACHE).stat().st_ino
+        real_fstat = os.fstat
+
+        def foreign_cache(fd):
+            st = real_fstat(fd)
+            if st.st_ino != cache_ino:
+                return st
+            return types.SimpleNamespace(st_mode=st.st_mode, st_uid=os.geteuid() + 1, st_size=st.st_size)
+
+        monkeypatch.setattr(review_scratch.os, "fstat", foreign_cache)
+    walked.clear()
+    rc, _payload, err = _sweep(capsys, parent, "--dry-run")
+    assert rc == 0, err
+    assert str(stale) in walked, "a doubtful cache skipped the walk"
+    assert "(cached)" not in err
+
+
+def test_a_dry_run_never_writes_the_sweep_cache(tmp_path, capsys, clock, monkeypatch):
+    """C6-2: --dry-run reads the cache but never writes it."""
+    parent, own, _stale, _walked = _cache_fixture(tmp_path, monkeypatch)
+    rc, _payload, err = _sweep(capsys, parent, "--dry-run")
+    assert rc == 0, err
+    assert not (own / review_scratch.SWEEP_CACHE).exists()
+
+
+def test_an_unsafe_own_root_gets_no_sweep_cache(tmp_path, capsys, clock, monkeypatch):
+    """C6-2: the cache lives only in an own root that passes the candidate safety check."""
+    parent, own, _stale, _walked = _cache_fixture(tmp_path, monkeypatch)
+    os.chmod(own, 0o770)
+    rc, _payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert not (own / review_scratch.SWEEP_CACHE).exists()
+
+
+def test_the_sweep_cache_is_removed_when_no_record_is_left(tmp_path, capsys, clock, monkeypatch):
+    """C6-2: once the cached root is gone, the next sweep removes the cache file."""
+    parent, own, stale, _walked = _cache_fixture(tmp_path, monkeypatch)
+    rc, _payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert (own / review_scratch.SWEEP_CACHE).is_file()
+    shutil.rmtree(stale)
+    rc, _payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert not (own / review_scratch.SWEEP_CACHE).exists()
+
+
+def test_an_unchanged_sweep_cache_is_not_rewritten(tmp_path, capsys, clock, monkeypatch):
+    """C6-2: a sweep whose records match the cache leaves the file in place."""
+    parent, own, _stale, _walked = _cache_fixture(tmp_path, monkeypatch)
+    rc, _payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    before = (own / review_scratch.SWEEP_CACHE).stat().st_ino
+    rc, _payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert (own / review_scratch.SWEEP_CACHE).stat().st_ino == before, "an unchanged cache was rewritten"
+
+
+def test_a_failing_aside_stamp_warns_once(tmp_path, capsys, clock, monkeypatch):
+    """C6-3: a refresh that fails is warned about once per aside, not per directory."""
+    real_utime = os.utime
+
+    def failing_utime(path, *args, **kwargs):
+        if isinstance(path, int):
+            raise OSError(errno.EPERM, "Operation not permitted")
+        return real_utime(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "utime", failing_utime)
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/a/f.txt", "r01/b/f.txt"))
+    rc, _payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert err.count("cannot refresh the sweep aside's time") == 1, err
+
+
+def test_the_exit3_hint_runs_as_printed(tmp_path, capsys, clock, monkeypatch):
+    """C6-4: the pasteable sweep command parses as printed: no placeholder, and
+    the CLI accepts it."""
+    import shlex
+
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
+    parent = sweep_parent_dir(tmp_path)
+    root = parent / f"pact-review-{OWN}"
+    rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "15")
+    assert rc == review_scratch.BELOW_THRESHOLD, err
+    match = re.search(r"run: (python3 .*? --orphan-hours \S+)", err)
+    assert match, err
+    command = match.group(1)
+    assert "<" not in command and ">" not in command, command
+    argv = shlex.split(command)
+    assert argv[0] == "python3" and argv[1] == os.path.abspath(review_scratch.__file__)
+    rc, _payload_out, sweep_err = run(capsys, *argv[2:])
+    assert rc == 0, sweep_err
+
+
+def _stale_root_that_cannot_move(parent, monkeypatch, how):
+    """A stale root whose move aside fails: the rename raises, or the aside name is
+    taken (stat finds it) or cannot be checked (stat raises)."""
+    stale = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    monkeypatch.setattr(review_scratch.os, "urandom", lambda n: b"\xde\xad\xbe\xef"[:n])
+    aside = f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-{os.getpid()}-deadbeef"
+    if how == "rename-failed":
+        real_rename = os.rename
+
+        def failing_rename(src, dst, *args, **kwargs):
+            if src == stale.name and dst == aside:
+                raise OSError(errno.EXDEV, "Invalid cross-device link")
+            return real_rename(src, dst, *args, **kwargs)
+
+        monkeypatch.setattr(review_scratch.os, "rename", failing_rename)
+        return stale, "rename failed: "
+    if how == "name-taken":
+        (parent / aside).mkdir(mode=0o700)
+        os.utime(parent / aside, (NOW, NOW))  # a live sweeper's aside: kept, never removed
+        return stale, f"sweep name in use: {aside}"
+    real_stat = os.stat
+
+    def failing_stat(path, *args, **kwargs):
+        if path == aside:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "stat", failing_stat)
+    return stale, f"sweep name in use: {aside}: "
+
+
+@pytest.mark.parametrize("how", ["rename-failed", "name-taken", "name-unreadable"])
+def test_a_stale_root_kept_by_a_failed_move_is_reported_in_begin(tmp_path, capsys, clock, monkeypatch, how):
+    """S6-1: begin's output names a stale root its sweep could not move aside."""
+    monkeypatch.setattr(
+        review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=50 * 1024 ** 3)
+    )
+    parent = sweep_parent_dir(tmp_path)
+    stale, reason = _stale_root_that_cannot_move(parent, monkeypatch, how)
+    root = parent / f"pact-review-{OWN}"
+    rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0")
+    assert rc == 0, err
+    assert stale.is_dir()
+    line = [x for x in err.splitlines() if x.startswith(f"{review_scratch.UNJUDGED_PREFIX}{stale} ")]
+    assert len(line) == 1, err
+    assert line[0].startswith(f"{review_scratch.UNJUDGED_PREFIX}{stale} although it is stale: {reason}"), line[0]
+
+
+def test_an_exit3_count_leaves_out_stale_kept_roots(tmp_path, capsys, clock, monkeypatch):
+    """S6-1: a stale root kept by a failed move is not counted as kept without judging."""
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
+    parent = sweep_parent_dir(tmp_path)
+    stale, _reason = _stale_root_that_cannot_move(parent, monkeypatch, "rename-failed")
+    root = parent / f"pact-review-{OWN}"
+    rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "15")
+    assert rc == review_scratch.BELOW_THRESHOLD, err
+    assert f"{stale} although it is stale" in err
+    assert "without judging them" not in err
+
+
+@pytest.mark.parametrize("raised", ["oserror", "refusal"])
+def test_a_creation_failure_after_the_sweep_carries_the_sweep_report(
+    tmp_path, capsys, clock, monkeypatch, raised
+):
+    """B6-2: a round-start begin that swept and then fails to create the round
+    still prints the sweep summary and each sweep warning, one line each."""
+    monkeypatch.setattr(review_scratch, "WALK_LIMIT", 1)
+    monkeypatch.setattr(
+        review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=50 * 1024 ** 3)
+    )
+    real_ensure = review_scratch.ensure_private_child
+
+    def failing_ensure(parent_fd, name, display_path):
+        if name == "r01":
+            if raised == "refusal":
+                raise review_scratch.Refusal(f"refused {display_path}")
+            raise OSError(errno.EIO, "I/O error", display_path)
+        return real_ensure(parent_fd, name, display_path)
+
+    monkeypatch.setattr(review_scratch, "ensure_private_child", failing_ensure)
+    parent = sweep_parent_dir(tmp_path)
+    stale = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    root = parent / f"pact-review-{OWN}"
+    rc, out, err = run(capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0")
+    assert rc == (review_scratch.REFUSED if raised == "refusal" else review_scratch.USAGE), err
+    assert out == ""
+    lines = err.splitlines()
+    assert any(x.startswith(f"review-scratch: sweep parent={parent} ") for x in lines), err
+    assert any(
+        x.startswith(f"{review_scratch.UNJUDGED_PREFIX}{stale} without judging it: walk-limit") for x in lines
+    ), err

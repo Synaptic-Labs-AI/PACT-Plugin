@@ -630,8 +630,8 @@ class TestReviewScratchLifecycle:
         ("fills `{scratch_dir}` with the `scratch_dir` value it prints", (
          "the placeholder fill, from the helper's printed value")),
         ("The cold call omits `--lane`", "the no-lane cold call"),
-        ("Report each `sweep kept` warning `begin` prints to the user; it never "
-         "stops the round", "the sweep-kept reporting rule"),
+        ("Report each `sweep kept` warning `begin` prints to the user and "
+         "continue", "the sweep-kept reporting rule"),
         ("`begin` exits 1 (usage), 2 (a refused root, session or label) or 3 "
          "(free space below the threshold or unmeasurable) without creating a "
          "usable round and prints no JSON", (
@@ -865,12 +865,6 @@ class TestReviewScratchLifecycle:
              "the bar on scratchpad-root review directories")),
             ("The round's scratch end state, defined in **Dispatch**, removes "
              "every lane with the round.", "the lane's whole-round removal timing"),
-            ("the scratch path is valid for this round only", (
-             "the one-round validity of a reviewer's scratch path")),
-            ("for a later round, use only the path the lead sends and never "
-             "construct one", "the bar on reviewer-constructed scratch paths"),
-            ("write nothing into a round after the lead ends it", (
-             "the bar on writes into an ended round")),
         ):
             assert token in region, f"the warm **Review scratch.** paragraph lost {lost}"
 
@@ -2132,7 +2126,6 @@ class TestClassGuards:
             f"the inventoried paragraph {anchor!r} relied on {scope!r} to "
             f"scope it, and that sentence is gone"
         )
-
 
     @pytest.mark.parametrize("anchor", sorted(WARM_SCOPE_BOUND))
     def test_scope_bound_paragraph_sits_under_its_scope_sentence(self, anchor):

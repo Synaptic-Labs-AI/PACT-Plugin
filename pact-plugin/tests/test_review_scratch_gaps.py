@@ -383,7 +383,6 @@ def test_pause_says_a_long_pause_can_lose_the_kept_round():
     assert "paused longer than the orphan age (96 h by default) can lose that kept round to another session's sweep" in prune[0]
 
 
-
 def _stale_parent(tmp_path, marker=True):
     parent = tmp_path / "parent"
     parent.mkdir(mode=0o700)
