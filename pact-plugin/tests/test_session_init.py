@@ -3386,7 +3386,8 @@ class TestRecoveryFrameNamesAReadableSurface:
             "compact",
             re.compile(
                 r"\S After bootstrap, recover session state: "
-                r"\(1\) Read .+? for prior context "
+                r"\(1\) Glob `.+?` for pattern `\./compact-summary\.txt` and Read .+? only if "
+                r"Glob returns it, for prior context "
                 r"\(if it is absent, .+?\), "
                 r"\(2\) Run TaskList to find in-progress work, "
                 r"\(3\) read the task files of in-progress tasks for "
@@ -7630,7 +7631,7 @@ class TestCompactionSeats:
         context = self._run_real_hook(tmp_path)
         assert context.startswith(f"{self.MARKER}{self.CLAUSE}\n\n{self.RAN}\n\n")
         assert self.INVOKE not in context and self.WAIT not in context
-        assert "Recover session state: (1) Read " in context
+        assert "Recover session state: (1) Glob " in context
         assert f"{self.TASK_FILES}{self._step_at_root()} Re-engage secretary: " in context
 
     def test_a_compaction_keeps_the_recorded_start_and_rewrites_both_files_byte_identically(self, monkeypatch, tmp_path):

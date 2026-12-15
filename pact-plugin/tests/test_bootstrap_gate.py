@@ -4026,8 +4026,8 @@ class TestCanonicalSecretarySpawnAdversarial:
 
 
 class TestSummaryReadSettleSeat:
-    """bootstrap_gate settles staged compaction summaries before a Read or Bash
-    that names one. Every other call pays one string test: no filesystem access
+    """bootstrap_gate settles staged compaction summaries before a Read, Glob or
+    Bash that names one. Every other call pays one string test: no filesystem access
     and no import. The seat never changes the gate's decision."""
 
     SESSION_DIR = "/sessions/proj/sid"
@@ -4045,8 +4045,11 @@ class TestSummaryReadSettleSeat:
         ("Read", {"file_path": "/sessions/proj/sid/compact-summary.txt"}),
         ("Bash", {"command": "cat /sessions/proj/sid/compact-summary.txt"}),
         ("Bash", {"command": "mv compact-summary.txt compact-summary-2026-09-14T01-24-47.txt"}),
-    ], ids=["read", "bash-cat", "bash-mv"])
-    def test_a_read_or_bash_naming_the_summary_settles_with_the_read_wait(self, monkeypatch, tool_name, tool_input):
+        ("Glob", {"pattern": "./compact-summary.txt", "path": "/sessions/proj/sid"}),
+        ("Glob", {"pattern": "./*.txt", "path": "/sessions/proj/sid/compact-summary.txt"}),
+        ("Glob", {"pattern": "./compact-summary*", "path": "/sessions/proj/sid"}),
+    ], ids=["read", "bash-cat", "bash-mv", "glob", "glob-name-in-path", "glob-wildcard"])
+    def test_a_read_glob_or_bash_naming_the_summary_settles_with_the_read_wait(self, monkeypatch, tool_name, tool_input):
         import bootstrap_gate
         from shared import compaction_owner
 
@@ -4060,7 +4063,8 @@ class TestSummaryReadSettleSeat:
         ("Edit", {"file_path": "/sessions/proj/sid/compact-summary.txt", "old_string": "a", "new_string": "b"}),
         ("Write", {"file_path": "compact-summary.txt", "content": ""}),
         ("Agent", {"prompt": "read compact-summary.txt"}),
-    ], ids=["read-other-file", "edit", "write", "agent"])
+        ("Glob", {"pattern": "./notes.md", "path": "/sessions/proj/sid"}),
+    ], ids=["read-other-file", "edit", "write", "agent", "glob-other-file"])
     def test_any_other_call_costs_one_string_test_and_no_filesystem_or_import(self, monkeypatch, tool_name, tool_input):
         import builtins
         import os
@@ -4098,6 +4102,20 @@ class TestSummaryReadSettleSeat:
         seen = []
         monkeypatch.setattr(compaction_owner, "settle", lambda *a, **k: seen.append((a, k)) or [])
         frame = {**_make_input(tool_name="Read"), "tool_input": {"file_path": str(session_dir / "compact-summary.txt")}}
+        code, output = _run_main(frame, capsys)
+        assert code == 0
+        assert "permissionDecision" not in json.dumps(output)
+        [(args, kwargs)] = seen
+        assert Path(args[0]) == session_dir
+        assert kwargs == {"wait_s": compaction_owner.READ_WAIT_S}
+
+    def test_the_gate_settles_before_it_answers_a_summary_glob(self, monkeypatch, tmp_path, capsys):
+        from shared import compaction_owner
+
+        session_dir = _setup_pact_session(monkeypatch, tmp_path)
+        seen = []
+        monkeypatch.setattr(compaction_owner, "settle", lambda *a, **k: seen.append((a, k)) or [])
+        frame = {**_make_input(tool_name="Glob"), "tool_input": {"pattern": "./compact-summary.txt", "path": str(session_dir)}}
         code, output = _run_main(frame, capsys)
         assert code == 0
         assert "permissionDecision" not in json.dumps(output)

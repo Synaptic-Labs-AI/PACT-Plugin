@@ -747,12 +747,12 @@ def _check_tool_allowed(input_data: dict) -> str | None:
 
 
 # The tools a read of the compaction summary arrives as: the lead's recovery
-# Read, and the secretary's Read or Bash.
-_SUMMARY_READ_TOOLS = frozenset({"Read", "Bash"})
+# Read, and the secretary's Glob, Read or Bash.
+_SUMMARY_READ_TOOLS = frozenset({"Read", "Glob", "Bash"})
 
 
 def _settle_before_summary_read(input_data: dict) -> None:
-    """Settle staged compaction summaries before a Read or Bash that names one.
+    """Settle staged compaction summaries before a Read, Glob or Bash that names one.
 
     postcompact_archive stages each summary instead of writing
     compact-summary.txt, because in every capture the transcript records that

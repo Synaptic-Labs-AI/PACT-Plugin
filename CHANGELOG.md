@@ -18,6 +18,24 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
+## v4.9.6: probe for possibly-missing files with Glob and Grep
+
+### Summary
+
+Stops PACT instructions from causing tool errors when an agent checks for a file that is usually missing. Agents used `ls`, `Read` or `grep -c` for these checks, and each fails when the file is absent. The instructions now say to check with the `Glob` tool, and to look for a line with the `Grep` tool in count mode, both of which return an empty result instead of an error.
+
+### What landed
+
+- The agent-teams skill and the orchestrator persona carry one rule for probing a file that may not exist: `Glob` on a directory certain to exist, with a pattern that contains a `/`; `Grep` count mode for a line in a file `Glob` has shown; and `Glob` a background command's result file before reading it.
+- Each instruction that checks for such a file names the tool inline: the secretary's compaction-summary check (with a pattern that cannot match other sessions' summaries), the harvest ledger's section count, the harvest prune and orphan-recovery lookups, the auditor's decision-log check, the docs and plan checks in `/PACT:comPACT`, `/PACT:orchestrate` and `/PACT:plan-mode`, the review doc in `/PACT:peer-review`, and the fallback target in `/PACT:pin-memory`.
+- The harvest ledger step now handles a missing ledger file: it writes the file with your section instead of refusing.
+- The bootstrap gate settles a staged compaction summary before a `Glob` that names it, as it already did for `Read` and `Bash`, and the post-compaction recovery instruction tells the team-lead to `Glob` for the summary before reading it.
+- The existing pin tests for the ledger count, the prune lookup and the post-compaction instruction now read the new wording.
+
+### Why
+
+A transcript scan found more than a thousand missing-path tool errors in two weeks, mostly agents polling for background results and the secretary and harvest checks above. They read as failures to tools that count tool errors, although nothing had gone wrong.
+
 ## v4.9.5: peer discovery, split consultation cap, routing guidance
 
 ### Summary

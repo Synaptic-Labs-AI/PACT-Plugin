@@ -945,6 +945,10 @@ SHELL_COMMANDS = {
         "sleep 60": "counted",
         "done": "counted",
         "echo \"TIMED OUT after 30 minutes — still pending:\"; printf '%s\\n' \"$OUT\"; exit 1": "counted",
+        # Named by the file-probe rule as a form not to probe with, and a form
+        # to keep; the placeholder reads as a redirect, so as written it counts.
+        "grep -c": "read",
+        "cat <task file> | jq ...": "counted",
     },
 }
 # Commands the lead files named before their git and gh lists moved into

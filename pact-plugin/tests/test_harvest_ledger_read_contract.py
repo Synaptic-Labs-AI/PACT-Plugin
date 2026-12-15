@@ -6,9 +6,10 @@ third class was added: deleting any one of them leaves the other two green.
 
 1. `TestExistenceCountSurvivesTruncation` — the section-existence decision is a
    COUNT OVER HEADER LINES, whose answer is complete by construction at any file
-   size, and not a search of whatever prefix a read returned. The arm EXTRACTS
-   the command from Step 8 and RUNS it against a ledger larger than the read cut
-   with the target section past that cut. The contrast against a
+   size, and not a search of whatever prefix a read returned. The arms EXTRACT
+   the `Grep` call from Step 8, check it counts over the whole file, and apply
+   its pattern to a ledger larger than the read cut with the target section
+   past that cut. The contrast against a
    search-what-you-read strategy on the SAME fixture is what makes the property
    measured rather than asserted: the count answers 1 where the prefix search
    answers 0.
@@ -27,18 +28,16 @@ third class was added: deleting any one of them leaves the other two green.
    without naming it.
 
 WHY THE EXTRACTION RATHER THAN A PHRASE PIN: these arms fail if the mechanism is
-removed OR reworded away, because they consume the command rather than matching
+removed OR reworded away, because they consume the call rather than matching
 prose around it. A phrase pin over the same text disarms silently when the text
 is correctly reworded, which is a green check that has stopped checking.
 """
 
-import os
 import re
 import subprocess
 from pathlib import Path
 
 import pytest
-from clock_shift.clock_shift_env import carry_clock_shift
 
 SKILL_FILE = (
     Path(__file__).resolve().parents[1]
@@ -75,13 +74,12 @@ UNION_ANCHOR = "UNION of every `Processed task IDs` line"
 # added here, which is the point of a coupling pin.
 UNION_SITES = 3
 
-# The WHOLE command, not just its quoted pattern. Extracting only the pattern
-# and then applying it to a file the ARM chose leaves nothing reading what the
-# SKILL's command searches — measured: rewriting Step 8 to
-# `head -2000 "{ledger path}" | grep -c '...'`, a literal revert to counting
-# over the read prefix, left all eleven arms in this file green.
-_GREP_C_COMMAND = re.compile(r"`([^`]*grep -c '[^']+'[^`]*)`")
-_GREP_C = re.compile(r"grep -c '([^']+)'")
+# The Grep call Step 8 names: its `pattern` value, which the arms below count
+# with. Extracting it from the shipped text rather than restating it here is
+# what makes a reworded or removed count red instead of silently passing.
+_GREP_PATTERN = re.compile(r"`pattern` `(\^## team=[^`]+)`")
+# The sentence that carries the Grep call, from its tool name to its end.
+_GREP_CALL = re.compile(r"count with the `Grep` tool:[^\n]*?\.(?=\s)")
 _SYSTEM_GREP = Path("/usr/bin/grep")
 
 
@@ -102,9 +100,9 @@ def region(text, start_heading, end_heading):
 
 
 def extract_existence_pattern(skill_text, team_id):
-    """The `grep -c` pattern Step 8 names, with its placeholder substituted.
+    """The `Grep` count pattern Step 8 names, with its placeholder substituted.
 
-    Returns `None` when Step 8 carries no `grep -c` — which is the pre-fix
+    Returns `None` when Step 8 carries no count pattern — which is the pre-fix
     state, where existence was decided by searching what had been read. Every
     arm below fails on `None` rather than skipping, so a revert to that state
     reddens instead of quietly passing.
@@ -112,40 +110,36 @@ def extract_existence_pattern(skill_text, team_id):
     step8 = region(skill_text, "### Step 8", "### Step 9")
     if not step8:
         return None
-    found = _GREP_C.findall(step8)
-    # A SECOND `grep -c` would make `search` silently pick whichever came
+    found = _GREP_PATTERN.findall(step8)
+    # A SECOND count pattern would make `search` silently pick whichever came
     # first, and the arms would then measure a command nobody meant to test.
     # Ambiguity is a failure, not a fallback — measured on the sibling arm in
     # this stage, where a looser pattern fell through to a different command
     # and every assertion stayed green.
     assert len(found) <= 1, (
-        f"{len(found)} `grep -c` commands in a {len(step8)}-char Step 8: {found}"
+        f"{len(found)} count patterns in a {len(step8)}-char Step 8: {found}"
     )
     if not found:
         return None
     return found[0].replace("{your team_id}", team_id)
 
 
-def extract_existence_command(skill_text, team_id, ledger_path):
-    """The whole shell command Step 8 names, ready to run.
+def extract_grep_call(skill_text):
+    """The Step 8 sentence that names the `Grep` count, backticks stripped.
 
-    The pattern alone cannot express this file's thesis. The claim is that the
-    count is taken over the WHOLE FILE; a command that truncates its input
-    first carries an identical pattern, so only running the command as written
-    can tell the two apart.
+    Returns `None` when Step 8 names no such call. Ambiguity is a failure:
+    two calls would let the arms measure whichever came first.
     """
     step8 = region(skill_text, "### Step 8", "### Step 9")
     if not step8:
         return None
-    found = _GREP_C_COMMAND.findall(step8)
+    found = _GREP_CALL.findall(step8)
     assert len(found) <= 1, (
-        f"{len(found)} `grep -c` commands in a {len(step8)}-char Step 8: {found}"
+        f"{len(found)} `Grep` count calls in a {len(step8)}-char Step 8: {found}"
     )
     if not found:
         return None
-    return (found[0]
-            .replace("{your team_id}", team_id)
-            .replace("{ledger path}", str(ledger_path)))
+    return found[0].replace("`", "")
 
 
 def count_matches(pattern, text):
@@ -178,7 +172,7 @@ def skill_text():
 def pattern(skill_text):
     found = extract_existence_pattern(skill_text, TARGET_TEAM)
     assert found is not None, (
-        "Step 8 names no `grep -c` existence test. The section-existence "
+        "Step 8 names no `Grep` existence count. The section-existence "
         "decision has reverted to a search of what was read, which answers "
         "'not found' for a section that is there but past the read cut."
     )
@@ -260,7 +254,7 @@ class TestExistenceCountSurvivesTruncation:
         step8 = region(skill_text, "### Step 8", "### Step 9")
         assert step8, "Step 8 region is empty — nothing was read"
         routing = step8[step8.find("`1`:"):]
-        one, rest = routing.split("`0`:", 1)
+        one, rest = routing.split("`0` (", 1)
         zero, two_plus = rest.split("`2` or more:", 1)
 
         # ASSERT WHAT EACH BRANCH ADMITS, NOT WHICH TOKENS IT MENTIONS. A
@@ -315,38 +309,47 @@ class TestExistenceCountSurvivesTruncation:
         assert grep_count(ledger) == 1
         assert grep_count(prefix) == 0
 
-    def test_the_shipped_command_counts_over_the_whole_file(self, tmp_path, skill_text):
-        """THE THESIS OF THIS FILE, executed as written rather than modelled.
+    def test_the_shipped_call_counts_over_the_whole_file(self, tmp_path, skill_text, pattern):
+        """THE THESIS OF THIS FILE: the shipped call counts over the whole file.
 
-        Every other arm here applies the extracted PATTERN to a file the arm
-        chose, so none of them reads what the shipped command searches. A
-        command that truncates its own input carries an identical pattern and
-        is invisible to all of them — measured: rewriting Step 8 to
-        `head -2000 "{ledger path}" | grep -c '...'` left all eleven green.
-
-        This runs the command Step 8 actually names, against a ledger whose
-        target section sits past the read cut, under `/bin/sh` with `PATH`
-        pinned so `grep` is the system binary rather than an operator's shim.
+        Every other arm applies the extracted PATTERN to a file the arm chose.
+        A call that limits its own input carries an identical pattern and is
+        invisible to them, so this arm reads the call itself: it must name the
+        ledger path and count mode, and none of the parameters that read only
+        part of a file.
         """
+        call = extract_grep_call(skill_text)
+        assert call is not None, (
+            "Step 8 names no `Grep` count call; the section-existence decision "
+            "has reverted to a search of what was read"
+        )
+        assert "path {ledger path}" in call, call
+        assert "output_mode count" in call, call
+        for limiter in ("head_limit", "offset"):
+            assert limiter not in call, f"{limiter} limits the count: {call!r}"
+        assert not re.search(r"\bhead\b", call), f"head limits the count: {call!r}"
+
         ledger = tmp_path / "session_processed_tasks.md"
         build_oversized_ledger(ledger, [TARGET_HEADER])
-        command = extract_existence_command(skill_text, TARGET_TEAM, ledger)
-        assert command is not None, (
-            "Step 8 names no `grep -c` existence command; the section-existence "
-            "decision has reverted to a search of what was read"
-        )
+        assert count_matches(pattern, ledger.read_text()) == 1
 
-        done = subprocess.run(
-            ["/bin/sh", "-c", command],
-            capture_output=True, text=True,
-            env=carry_clock_shift({"PATH": "/usr/bin:/bin", "HOME": os.environ["HOME"]}),
-        )
-        assert done.returncode in (0, 1), done.stderr
-        assert done.stdout.strip() == "1", (
-            f"the shipped command answered {done.stdout.strip()!r} for a section "
-            f"that IS present but sits past line {READ_CUT}. It is counting over "
-            f"part of the file, not over the file: {command!r}"
-        )
+    def test_absent_ledger_is_written_before_the_count_routes(self, skill_text):
+        # The absent-ledger branch precedes the count, so it sits before the
+        # first routing clause and is never read as part of the exists branch.
+        step8 = region(skill_text, "### Step 8", "### Step 9")
+        assert step8, "Step 8 region is empty — nothing was read"
+        first_route = step8.find("`1`:")
+        assert first_route != -1, "no `1`: routing clause in Step 8"
+        before = step8[:first_route]
+        assert "./session_processed_tasks.md" in before
+        assert "write it" in before
+
+    def test_a_grep_error_is_refused_after_the_counts(self, skill_text):
+        step8 = region(skill_text, "### Step 8", "### Step 9")
+        assert step8, "Step 8 region is empty — nothing was read"
+        two_plus = step8.find("`2` or more:")
+        assert two_plus != -1, "no `2` or more: routing clause in Step 8"
+        assert "is NOT `0`: refuse and report" in step8[two_plus:]
 
 
 class TestUnionRuleIsCoupledAcrossItsThreeSites:

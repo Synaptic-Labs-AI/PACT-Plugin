@@ -37,7 +37,7 @@ If the hook allows an edit with a note that it could not locate the Pinned secti
 
 ## Process
 
-**Target file**: the path on the `Project memory file:` line of the SessionStart context. If the context has no such line, run `python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" project-file` and use the path it prints. If either source says the file is unavailable, stop and tell the user; do not create or edit any CLAUDE.md. Only if the command itself fails to run, use `$CLAUDE_PROJECT_DIR/.claude/CLAUDE.md` if it exists, otherwise `$CLAUDE_PROJECT_DIR/CLAUDE.md`; if neither exists, create `$CLAUDE_PROJECT_DIR/.claude/CLAUDE.md`. If the target file does not exist, create it.
+**Target file**: the path on the `Project memory file:` line of the SessionStart context. If the context has no such line, run `python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" project-file` and use the path it prints. If either source says the file is unavailable, stop and tell the user; do not create or edit any CLAUDE.md. Only if the command itself fails to run, use `$CLAUDE_PROJECT_DIR/.claude/CLAUDE.md` if it exists, otherwise `$CLAUDE_PROJECT_DIR/CLAUDE.md`; if neither exists, create `$CLAUDE_PROJECT_DIR/.claude/CLAUDE.md`. Check each with `Glob`: `path` the project directory, `pattern` `./.claude/CLAUDE.md`, then `./CLAUDE.md`. If the target file does not exist, create it.
 
 ### Adding a pin
 

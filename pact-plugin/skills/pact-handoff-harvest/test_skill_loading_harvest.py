@@ -645,8 +645,8 @@ class TestLedgerPruneRulings:
 
     def test_id_less_header_resolves_only_on_exactly_one_match(self, skill_content):
         bullet = _prune_bullet(skill_content)
-        assert "glob `{config_dir}/pact-sessions/*/XXXXXXXX-*`" in bullet
-        assert "exactly one match is the session directory, continue with it as if the header had named it" in bullet
+        assert "`pattern` `*/XXXXXXXX-*/session-journal.jsonl`" in bullet
+        assert "exactly one match is a file in the session directory, continue with that directory as if the header had named it" in bullet
         assert "no match means the session cannot be located from this config root: it stays" in bullet
 
     def test_equal_ts_is_not_later(self, skill_content):

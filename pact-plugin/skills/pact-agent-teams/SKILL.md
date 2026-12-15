@@ -660,6 +660,14 @@ If task complexity differs significantly from what was delegated:
 
 When running Bash commands that touch config-root paths, use simple standalone commands — one per `Bash` call. Do **not** add redirects (`2>/dev/null`), compound operators (`;`, `&&`, `||`), pipe chains (`|`), or command substitution (`` `...` ``, `$(...)`). Claude Code's Bash permission patterns are fragile and may not match compound commands, causing unnecessary permission prompts.
 
+## Probing for Files That May Not Exist
+
+- To learn whether a file that may not exist exists, including a background command's result file, use the `Glob` tool. Set `path` to a directory certain to exist and put the uncertain part in `pattern`, with at least one `/` in it: `./<name>` for a file directly in `path`. Zero matches means absent. `Read` only a path `Glob` returned.
+- `Glob` matches files, never directories. To learn whether a directory exists, glob a file that lives in it.
+- To learn whether a file contains a line, use the `Grep` tool with `output_mode` `count` on a file `Glob` has shown exists. Zero matches means absent.
+- Do not probe with `ls`, `stat`, `test`, `cat`, `Read` or `grep -c`. A read of the form `cat <task file> | jq ...` is not a probe; keep it.
+- Before reading a background command's result file, `Glob` it; zero matches means it is not written yet. Wait for the harness's completion notice when it gives one; otherwise `Glob` the result file and `Read` it only once `Glob` returns it.
+
 ## Before Completing
 
 Before returning your final output:
