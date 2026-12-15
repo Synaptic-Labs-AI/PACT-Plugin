@@ -46,6 +46,10 @@ SKILL_FILE = (
     / "SKILL.md"
 )
 
+# `head` in command position (line start, or after | ; & ( or a backtick), so
+# prose that uses the word "head" passes and a head probe of the ledger reds.
+HEAD_COMMAND = re.compile(r"(?:^|[|;&(`])\s*head(?:\s|$)", re.M)
+
 # The `Read` tool's default line budget. THIS IS A MODEL OF THE READ CUT, NOT
 # THE TOOL: the arms below simulate truncation as a first-N-lines prefix, so
 # they measure the property (a header count is complete regardless of file
@@ -335,8 +339,21 @@ class TestExistenceCountSurvivesTruncation:
             "path", "pattern", "output_mode"], params
         # A limiter may sit in any sentence of Step 8, not only the call's own.
         step8 = region(skill_text, "### Step 8", "### Step 9")
-        for limiter in (r"\bhead_limit\b", r"\boffset\b", r"\bhead\b"):
-            assert not re.search(limiter, step8), f"{limiter} limits the count in Step 8"
+        for limiter in (r"\bhead_limit\b", r"\boffset\b", HEAD_COMMAND.pattern):
+            assert not re.search(limiter, step8, re.M), f"{limiter} limits the count in Step 8"
+
+    @pytest.mark.parametrize("text, is_command", [
+        ("`head -5 \"{ledger path}\"`", True),
+        ("grep x f | head -20", True),
+        ("run $(head -n 1 f)", True),
+        ("x; head f", True),
+        ("head -c 100 f", True),
+        ("the section head stays", False),
+        ("a `## team=` header", False),
+        ("`head_limit` 0", False),
+    ])
+    def test_head_is_banned_as_a_command_not_as_a_word(self, text, is_command):
+        assert bool(HEAD_COMMAND.search(text)) is is_command, text
 
     def test_absent_ledger_is_written_before_the_count_routes(self, skill_text):
         # The absent-ledger branch precedes the count, so it sits before the

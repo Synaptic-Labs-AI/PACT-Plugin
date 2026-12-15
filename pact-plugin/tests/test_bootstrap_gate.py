@@ -4057,10 +4057,12 @@ class TestSummaryReadSettleSeat:
         ("Grep", {"pattern": "x", "path": "/sessions/proj/sid"}),
         ("Grep", {"pattern": "x"}),
         ("Grep", {"pattern": "x", "path": "/sessions/proj/sid/compact-summary.txt", "glob": "*.md"}),
+        ("Grep", {"pattern": "x", "path": "/sessions/proj/sid", "glob": "*.md,*.txt"}),
+        ("Grep", {"pattern": "x", "path": "/sessions/proj/sid", "glob": "!*.md"}),
     ], ids=["read", "bash-cat", "bash-mv", "glob", "glob-name-in-path", "glob-wildcard",
             "glob-unnamed-wildcard", "glob-nested-unnamed-wildcard", "glob-brace", "glob-nested-brace",
             "grep-path", "grep-glob", "grep-directory-no-glob", "grep-no-path",
-            "grep-path-with-other-glob"])
+            "grep-path-with-other-glob", "grep-glob-list", "grep-glob-exclusion-of-other"])
     def test_a_read_glob_grep_or_bash_naming_the_summary_settles_with_the_read_wait(self, monkeypatch, tool_name, tool_input):
         import bootstrap_gate
         from shared import compaction_owner
@@ -4123,6 +4125,40 @@ class TestSummaryReadSettleSeat:
         frame = {"tool_name": "Grep", "tool_input": {"pattern": "x", "path": path}, "cwd": str(tmp_path)}
         bootstrap_gate._settle_before_summary_read(frame)
         assert calls == []
+
+    # Each row was measured against the Grep tool on a directory holding
+    # compact-summary.txt, a.md and b.py; "settles" is whether the summary was searched,
+    # except the last two rows, which settle without reaching it (the harmless direction).
+    @pytest.mark.parametrize("glob, settles", [
+        ("*.md,*.txt", True),
+        ("*.md *.txt", True),
+        ("!*.md", True),
+        ("!*.md,!*.py", True),
+        ("*.{md,txt}", True),
+        ("{x,compact-summary}.txt", True),
+        (" ", True),
+        ("{a,b}.md", False),
+        ("{a,compact-summary}.md", False),
+        ("!compact-summary.txt", False),
+        ("!*.txt", False),
+        ("*.md,!*.txt", False),
+        ("*.md !*.txt", False),
+        ("*.txt,!compact*", True),
+        ("!", True),
+    ], ids=["comma-list", "space-list", "exclusion-of-other", "exclusions-of-others", "brace-list",
+            "brace-with-comma-naming-summary", "blank", "brace-with-comma-other", "brace-other-name",
+            "exclusion-naming-summary", "exclusion-matching-summary", "include-other-exclude-summary",
+            "space-include-other-exclude-summary", "later-exclusion-over-settles", "bare-bang-over-settles"])
+    def test_a_grep_glob_is_split_and_judged_as_the_grep_tool_reads_it(self, glob, settles):
+        import bootstrap_gate
+
+        assert bootstrap_gate._grep_glob_may_match_summary(glob) is settles
+
+    def test_a_grep_glob_past_the_length_bound_settles_unchecked(self):
+        import bootstrap_gate
+
+        assert bootstrap_gate._grep_glob_may_match_summary("!x" + ",!x" * 400) is True
+        assert bootstrap_gate._grep_glob_may_match_summary("x," * 512 + "y") is True
 
     @pytest.mark.parametrize("alternatives, settles", [(256, False), (257, True)],
                              ids=["at-expansion-bound-checked", "past-expansion-bound-settles"])

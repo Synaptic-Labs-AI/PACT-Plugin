@@ -162,7 +162,7 @@ PATHLIKE = re.compile(r"[/{~$]|\.\w{1,5}\b|<[^<>]*\bfile>")
 CONDITION = re.compile(r"^\s*(?:if|elif|while|until|!)\s")
 # The paths an if/elif condition tests; a command in its then-body that reads one
 # of them is guarded by that test.
-TESTED_PATH = re.compile(r"(?:test|\[\[?)\s+-[abcdefghkprsuwxGLNOS]\s+(\S+)")
+TESTED_PATH = re.compile(r"(?:test|\[\[?)\s+-[bcdefghkprsuwxGLNOS]\s+(\S+)")
 # An -a, -o or ! inside one test joins it with another test.
 COMPOUND_TEST = re.compile(r"\s(?:-a|-o|!)\s")
 BODY_END = re.compile(r"^\s*(?:fi|else|elif)\b")
@@ -367,6 +367,7 @@ class TestArmAShellShapeLint:
             "if test -f /a && ! test -f /b; then cat /b; fi",
             "if test -f /a || test -f /b; then cat /a; fi",
             "if [ -f /a -o -f /b ]; then cat /a; fi",
+            "if test -a /a/b; then cat /a/b; fi",
         ],
         ids=["ls", "grep-c", "cat", "fenced-test-f", "stat", "double-bracket", "test-x", "and-only",
              "grep-q", "head", "wc-l", "grep-q-e", "grep-e-dash-pattern", "grep-e-before-q",
@@ -378,7 +379,7 @@ class TestArmAShellShapeLint:
              "quoted-paren-in-pattern", "task-file-placeholder-to-head", "negated-test-then-read",
              "negated-bracket-then-read", "string-test-n-then-read", "string-test-z-then-read",
              "compound-and-negated-then-read", "compound-or-then-read",
-             "one-test-or-then-read"],
+             "one-test-or-then-read", "test-a-then-read"],
     )
     def test_positive_controls_are_flagged(self, unit):
         assert unit_is_bare_probe(unit), f"Arm A missed a bare probe: {unit!r}"
@@ -421,6 +422,11 @@ class TestArmAShellShapeLint:
     def test_negative_controls_pass(self, unit):
         assert not unit_is_bare_probe(unit), f"Arm A flagged a non-probe: {unit!r}"
 
+    def test_a_dash_a_is_and_not_a_file_test(self):
+        # -a is the AND of COMPOUND_TEST, so it must not also name a tested path.
+        assert TESTED_PATH.findall("if test -a /a/b") == []
+        assert COMPOUND_TEST.search("if test -a /a/b")
+
     def test_a_fenced_probe_is_seen_line_by_line(self):
         text = "intro\n" + FENCE + "bash\nX=1\nls -la \"$X\"/f.txt\n" + FENCE + "\n"
         assert [u for _, u in units(text) if unit_is_bare_probe(u)] == ['ls -la "$X"/f.txt']
@@ -444,16 +450,38 @@ REGISTRY = (
     ("protocols/pact-state-recovery.md", "When debugging session start failures that produce no per-session directory",
      ("check for this log with the Glob tool", "path {config_dir}/pact-sessions", "pattern ./_session_init_failures.log",
       "Read it only if Glob returns it"), 1),
+    # Secretary step 4: one clause per outcome, each with its next action.
     ("agents/pact-secretary.md", "Check for compact summary",
-     ("Glob", "path {session_dir}", "pattern ./compact-summary.txt",
-      "path {config_dir}/pact-sessions", "If Glob returns it, Read it", "Never test for either file",
-      "where {session_dir} is the session directory your Session context injected.",
-      "Resolve the session directory again only on the Directory does not exist branch below.",
-      "If that first Glob errors with Directory does not exist for {session_dir}, the injected directory is wrong:",
-      "resolve the session directory with the resolution step your pact-handoff-harvest skill defines",
-      "use the directory it returns as your session directory from here on, and run the same Glob once against it.",
-      "If the resolution step fails, or that Glob errors too, go on to the root check.",
-      "Treat any other Glob error on either path as Glob returning nothing there: there is no summary to read, so continue."), 1),
+     ("Take your session directory {session_dir} from your Session context.",
+      "If your Session context injected none, resolve the session directory with the resolution step your "
+      "pact-handoff-harvest skill defines and use the directory it returns;",
+      "if that step fails, you have no session directory, so skip the session check and go to the root check."), 1),
+    ("agents/pact-secretary.md", "**Session check.**",
+     ("Run Glob with path {session_dir} and pattern ./compact-summary.txt, and take the first of these that applies:",
+      "If Glob returns it, Read it and process it as below. Skip the root check.",
+      "If Glob returns nothing, go to the root check.",
+      "If that first Glob errors with Directory does not exist for an injected {session_dir}, the injected "
+      "directory is wrong: resolve the session directory with the resolution step your pact-handoff-harvest "
+      "skill defines, use the directory it returns as your session directory from here on, and run the same "
+      "Glob once against it.",
+      "If that Glob returns it, Read it and process it as below, and skip the root check.",
+      "If the resolution step fails, or that Glob returns nothing or errors, go on to the root check.",
+      "On any other Glob error, including Directory does not exist for a directory the resolution step "
+      "returned, go to the root check.",
+      "**Root check**, run ONCE: Glob with path {config_dir}/pact-sessions and pattern ./compact-summary.txt.",
+      "If Glob returns it, Read it and process it as below. If Glob returns nothing or errors, there is no "
+      "summary to read: go on to step 5."), 1),
+    ("agents/pact-secretary.md", "To process a summary you read",
+     ("compare it against pact-memory context", "include the findings in the session briefing",
+      "and archive it as described below."), 1),
+    ("agents/pact-secretary.md", "Never test for either file",
+     ("Never test for either file with ls, stat, test or Read",
+      "never shorten the pattern to a bare compact-summary.txt"), 1),
+    ("agents/pact-secretary.md", "**Archive that file. Never delete it.**",
+     ("Use the session directory you settled on above: the injected one, or the one the resolution step returned.",), 1),
+    ("agents/pact-secretary.md", "The file is single-use",
+     ("If that resolution step itself fails, or the move fails, leave the file where it is and report that in "
+      "the briefing.",), 1),
     ("skills/pact-handoff-harvest/SKILL.md", "Decide whether your section exists",
      ("pattern ./session_processed_tasks.md", "Grep", "output_mode count",
       "pattern ^## team={your team_id}", "is NOT 0: refuse and report"), 1),

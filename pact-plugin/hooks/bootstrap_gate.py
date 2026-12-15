@@ -812,13 +812,43 @@ def _may_match_summary(pattern: str) -> bool:
     )
 
 
+def _grep_glob_may_match_summary(glob: str) -> bool:
+    """True when a Grep glob can let the summary through, as the Grep tool reads it.
+
+    The tool splits the glob on whitespace, then on commas outside braces, and a part
+    that starts with ! excludes. When any part includes, the summary is reached only
+    through an including part that may match it. When every part excludes, every
+    other file is searched, so it is reached unless an exclusion matches it. A glob
+    longer than _MAX_PATTERN_LENGTH settles unchecked.
+    """
+    if len(glob) > _MAX_PATTERN_LENGTH:
+        return True
+    parts = []
+    for token in glob.split():
+        depth, start = 0, 0
+        for index, char in enumerate(token):
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth = max(depth - 1, 0)
+            elif char == "," and depth == 0:
+                parts.append(token[start:index])
+                start = index + 1
+        parts.append(token[start:])
+    parts = [part for part in parts if part]
+    including = [part for part in parts if not part.startswith("!")]
+    if including:
+        return any(_may_match_summary(part) for part in including)
+    return not any(_may_match_summary(part[1:]) for part in parts)
+
+
 def _grep_may_read_summary(tool_input, cwd) -> bool:
     """True when a Grep's path or glob can reach the summary.
 
     Its pattern is a regex over file contents and names no file. A path naming the
-    summary settles, and a glob is judged as a Glob pattern is. With no glob, a Grep
-    over a directory, or with no path (the working directory), searches every file
-    in it, so only a path naming an existing other file stays unsettled.
+    summary settles, and a glob is judged by _grep_glob_may_match_summary. With no
+    glob, a Grep over a directory, or with no path (the working directory), searches
+    every file in it, so only a path naming an existing other file stays unsettled.
     """
     if not isinstance(tool_input, dict):
         return False
@@ -826,7 +856,7 @@ def _grep_may_read_summary(tool_input, cwd) -> bool:
     if isinstance(path, str) and _SUMMARY_STEM in path:
         return True
     if isinstance(glob, str):
-        return _may_match_summary(glob)
+        return _grep_glob_may_match_summary(glob)
     if not isinstance(path, str) or not path:
         return True
     return not os.path.isfile(os.path.join(cwd if isinstance(cwd, str) else "", path))
