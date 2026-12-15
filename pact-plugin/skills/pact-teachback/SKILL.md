@@ -139,7 +139,7 @@ SendMessage(
         "TEACHBACK-PAYLOAD-END "
         "The payload is a verbatim copy of metadata.teachback_submit; fields you did not write are omitted. "
         "Idling on awaiting_lead_completion. "
-        "boundary-drain: [inbox empty | reconciled <n> directive(s) — <one-line summary>]"
+        "boundary-drain: [inbox empty | reconciled <n> directive(s) — <one-line summary> | unavailable — <reason>]"
     ),
     summary="Teachback submitted: <topic>"
 )

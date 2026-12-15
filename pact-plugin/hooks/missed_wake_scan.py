@@ -7,8 +7,15 @@ Summary: UserPromptSubmit + SessionStart hook — lead-side missed-wake SURFACER
          intentional_wait.reason == "awaiting_lead_completion" past the
          staleness threshold and SURFACES an actionable additionalContext
          prompt naming what to check and the responses available.
-         Also writes a once-per-(task,since) forensic `missed_wake` journal
+         Also writes a once-per-(task_id, since, reason) forensic `missed_wake` journal
          event (GC-proof record), deduped by reading the journal — no marker.
+         The same scan surfaces a SINGLE teammate idling on
+         "awaiting_peer_response" past the threshold: it sent the lead its
+         blocked question and cannot re-send, so the lead must answer or
+         route it. Its forensic event is a `missed_wake` carrying that reason,
+         whose `since` is the wait's anchor (covers_since, else since). A wait
+         with a valid covers_since writes one record however often it is
+         re-SET; without one, each re-SET is a new wait and a new record.
 Used by: hooks.json UserPromptSubmit + SessionStart registration.
 
 WHY SURFACE (not just record): a missed-wake alarm that only writes a journal
@@ -50,8 +57,9 @@ DEDUP — NO MARKER (current-stale-state IS the dedup):
   reminder, not a #897-class cry-wolf.
 - FORENSIC EMIT: the `missed_wake` journal event is KEPT (GC-proof recovery
   record) but deduped via a JOURNAL READ — read this session's existing
-  missed_wake events and emit only for (task_id, since) not already recorded
-  (once-per-(task,since); re-arms on a fresh `since`). The kept journal record IS
+  missed_wake events and emit only for (task_id, since, reason) not already
+  recorded (once per key; re-arms on a fresh `since`; for a peer wait, `since`
+  is its `covers_since` anchor). The kept journal record IS
   the dedup state; single-writer (lead-process) makes read-then-emit race-free.
   No filesystem marker exists anywhere in this hook.
 
@@ -97,6 +105,12 @@ _SUPPRESS_OUTPUT = json.dumps({"suppressOutput": True})
 # expected_resolver=="lead" wait, to scope the alarm to the documented gap.
 _MISSED_WAKE_REASON = "awaiting_lead_completion"
 
+# A teammate blocked on the answer to its question: it sent the lead the
+# question itself (asked of a peer, resolver peer, or of the lead, resolver lead)
+# and never re-sends, so a wait the lead missed stays stale until the lead acts.
+# find_mutual_waits covers two or more peer-resolved owners; this covers the rest.
+_PEER_WAIT_REASON = "awaiting_peer_response"
+
 # additionalContext events whose hookEventName the platform expects echoed back.
 # The hook is registered ONLY on these two; the firing event is read from stdin.
 _SURFACE_EVENTS = ("UserPromptSubmit", "SessionStart")
@@ -135,8 +149,9 @@ def find_stale_missed_wakes(tasks: list, now: "datetime | None" = None) -> list:
 
 
 def _wait_fields(task: dict) -> "tuple[str, str, str, str]":
-    """Extract (task_id, owner, since, subject) for a stale task. Strings only;
-    empty where absent. Pure."""
+    """Extract (task_id, owner, since, subject) for a stale task. task_id is a
+    string; owner, since and subject are returned as stored, empty where
+    absent. Pure."""
     task_id = str(task.get("id") or "")
     owner = task.get("owner") or ""
     subject = task.get("subject") or ""
@@ -146,12 +161,18 @@ def _wait_fields(task: dict) -> "tuple[str, str, str, str]":
 
 
 def _emitted_keys() -> set:
-    """Build the set of (task_id, since) already recorded as missed_wake events in
-    THIS session's journal — the JOURNAL-READ dedup state (no filesystem marker).
+    """Build the set of (task_id, since, reason) already recorded as missed_wake
+    events in THIS session's journal — the JOURNAL-READ dedup state (no
+    filesystem marker). The reason is part of the key so a lead-completion
+    record cannot suppress a peer-wait record that shares its `since` string.
+    An event with no reason is keyed with reason None; emit_forensic reads that
+    as awaiting_lead_completion, the only reason written before the peer-wait
+    alarm existed.
 
     read_events never raises (returns [] on any error / missing journal), so the
     worst case is an empty set → at most one duplicate forensic emit, never a
-    crash. Single-writer (lead-process) makes this read-then-emit race-free.
+    crash. An event whose task_id, since or reason is unhashable is skipped.
+    Single-writer (lead-process) makes this read-then-emit race-free.
     """
     keys = set()
     for ev in read_events("missed_wake"):
@@ -160,19 +181,27 @@ def _emitted_keys() -> set:
         task_id = ev.get("task_id")
         since = ev.get("since")
         if task_id and since:
-            keys.add((task_id, since))
+            try:
+                keys.add((task_id, since, ev.get("reason") or None))
+            except TypeError:
+                # An unhashable value in one event skips that event, not the set.
+                continue
     return keys
 
 
-def emit_forensic(stale: list, now: "datetime | None" = None) -> None:
-    """Write a once-per-(task,since) forensic `missed_wake` journal event for each
-    stale wait NOT already recorded (JOURNAL-READ dedup — no marker).
+def emit_forensic(
+    stale: list, now: "datetime | None" = None, reason: str = _MISSED_WAKE_REASON
+) -> None:
+    """Write a once-per-(task_id, since, reason) forensic `missed_wake` journal event
+    for each stale wait NOT already recorded (JOURNAL-READ dedup — no marker).
+    For a peer wait, `since` is its `covers_since` anchor (see _anchor_keyed).
 
     Called only when `stale` is non-empty (journal read/write happens ONLY when a
     stale wait exists, per the livelock contract). Best-effort: a writability
     precondition (get_journal_path()) gates the read+write so a non-resolvable
-    context is a clean no-op; individual append failures are tolerated. Never
-    raises (caller preserves the exit-0 contract).
+    context is a clean no-op; each record is written in its own try, so one
+    that raises does not stop the rest. Never raises (caller preserves the
+    exit-0 contract).
     """
     try:
         if not stale:
@@ -184,38 +213,42 @@ def emit_forensic(stale: list, now: "datetime | None" = None) -> None:
             return
         emitted = _emitted_keys()
         for task in stale:
-            task_id, owner, since, subject = _wait_fields(task)
-            if not task_id or not owner or not since:
+            # One try per record: a record that raises is skipped, never the
+            # records after it.
+            try:
+                task_id, owner, since, subject = _wait_fields(task)
+                if not task_id or not since:
+                    continue
+                if (task_id, since, reason) in emitted:
+                    continue
+                if reason == _MISSED_WAKE_REASON and (task_id, since, None) in emitted:
+                    continue
+                # Defense in depth: owner/subject are sanitized at WRITE, as
+                # build_surface sanitizes them at render, so no defense depends on
+                # the consumer. No current consumer renders missed_wake.
+                # task_id + since are kept RAW as the dedup key: they are matched
+                # against the raw (task_id, since, reason) that _emitted_keys()
+                # reads back, and sanitizing them would entangle dedup with the
+                # sanitizer and break convergence.
+                # An absent, non-string or all-control-char owner sanitizes to
+                # empty, which the journal's non-empty `agent` schema rejects:
+                # record it as 'unknown', as build_surface renders it.
+                safe_owner = (
+                    _sanitize_member_name(owner) if isinstance(owner, str) else ""
+                ) or "unknown"
+                safe_subject = _sanitize_member_name(subject) if isinstance(subject, str) else ""
+                fields = {"task_id": task_id, "agent": safe_owner, "since": since}
+                if safe_subject:
+                    fields["task_subject"] = safe_subject
+                fields["reason"] = reason
+                if now is not None:
+                    fields["ts"] = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                append_event(make_event("missed_wake", **fields))
+                # Track within this fire so two stale waits sharing a key
+                # — impossible in practice, but cheap — cannot double-emit.
+                emitted.add((task_id, since, reason))
+            except Exception:
                 continue
-            if (task_id, since) in emitted:
-                continue
-            # R2-F1 (defense-in-depth): owner/subject sanitized at WRITE for
-            # safe-by-construction symmetry with build_surface (closes the
-            # asymmetric-defense pattern the F31 lesson warns against) — no current
-            # consumer renders missed_wake, but this avoids relying on that.
-            # task_id + since are kept RAW as the dedup key — they are matched
-            # against the raw (task_id, since) that _emitted_keys() reads back;
-            # sanitizing them would entangle dedup with the sanitizer and break
-            # convergence (security #64).
-            safe_owner = _sanitize_member_name(owner)
-            if not safe_owner:
-                # Pathological all-control-char owner sanitizes to empty, which the
-                # journal's non-empty `agent` schema would reject anyway — skip the
-                # forensic event EXPLICITLY rather than attempt a doomed write. The
-                # SURFACE still alerts (build_surface falls back to 'unknown'). Do
-                # NOT mark (task_id, since) emitted, so a later valid value records.
-                continue
-            safe_subject = _sanitize_member_name(subject) if subject else ""
-            fields = {"task_id": task_id, "agent": safe_owner, "since": since}
-            if safe_subject:
-                fields["task_subject"] = safe_subject
-            fields["reason"] = _MISSED_WAKE_REASON
-            if now is not None:
-                fields["ts"] = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            append_event(make_event("missed_wake", **fields))
-            # Track within this fire so two stale waits sharing a (task_id, since)
-            # — impossible in practice, but cheap — cannot double-emit.
-            emitted.add((task_id, since))
     except Exception:
         # Best-effort forensic record; never break the surface path or exit-0.
         pass
@@ -284,7 +317,7 @@ _UNFLAGGED_EVENT = "unflagged_background_wait"
 def _unflagged_emitted_keys() -> set:
     """(agent, registered_at) pairs already recorded THIS session.
 
-    A DISTINCT dedup key from missed_wake's (task_id, since): a record covers
+    A DISTINCT dedup key from missed_wake's (task_id, since, reason): a record covers
     a LIST of tasks, so a per-task key would emit once per held task for one
     launch. `registered_at` is a timestamp on a per-agent record, so the pair
     is unique per launch.
@@ -483,31 +516,197 @@ def find_mutual_waits(tasks: list, now: "datetime | None" = None) -> list:
     return waiting if len(owners) >= 2 else []
 
 
-def build_mutual_surface(mutual: list) -> "str | None":
-    """Lead-facing text for a candidate mutual wait. Names it as a candidate."""
+def _asked_the_lead(task: dict) -> bool:
+    """True when a task's wait is awaiting_peer_response: that teammate sent the
+    lead its `question:`, so the lead is its resolver. Never raises."""
+    metadata = task.get("metadata") if isinstance(task, dict) else None
+    wait = metadata.get("intentional_wait") if isinstance(metadata, dict) else None
+    return isinstance(wait, dict) and wait.get("reason") == _PEER_WAIT_REASON
+
+
+def _anchored_age(task: dict, now: datetime) -> str:
+    """`~Nmin` idle since the wait's scope anchor (`covers_since`, else
+    `since`), or `stale` when no age can be read. A re-stamped `since` never
+    resets it while `covers_since` is valid."""
+    try:
+        from shared.background_work import wait_scope_anchor
+    except Exception:
+        wait_scope_anchor = None
+    metadata = task.get("metadata")
+    wait = metadata.get("intentional_wait") if isinstance(metadata, dict) else None
+    if not isinstance(wait, dict):
+        return "stale"
+    anchor = wait_scope_anchor(wait)[0] if wait_scope_anchor else None
+    age = _age_minutes(anchor.isoformat() if anchor else (wait.get("since") or ""), now)
+    return f"~{age}min" if age is not None else "stale"
+
+
+def build_mutual_surface(mutual: list, now: "datetime | None" = None) -> "str | None":
+    """Lead-facing text for a candidate mutual wait. Names it as a candidate,
+    with each waiter's age from the same anchor the finder gates on."""
     if not mutual:
         return None
+    now = now or datetime.now(timezone.utc)
     lines = []
+    asked = False
+    unasked = False
     for task in mutual:
         task_id = _sanitize_member_name(str(task.get("id") or "")) or "?"
         owner = _sanitize_member_name(task.get("owner") or "") or "unknown"
         subject = _sanitize_member_name(task.get("subject") or "")
         label = f"#{task_id} ({owner}"
         label += f": {subject}" if subject else ""
-        lines.append(f"- Task {label})")
+        label += f") — idle {_anchored_age(task, now)}"
+        # A teammate on awaiting_peer_response has sent the lead its question,
+        # so for it the lead IS the resolver: mark it, never say nobody waits.
+        if _asked_the_lead(task):
+            asked = True
+            label += " — sent you a `question:`"
+        else:
+            unasked = True
+        lines.append(f"- Task {label}")
     if not lines:
         return None
+    if asked:
+        waiting_on_you = (
+            "\nEach task marked as having sent you a `question:` is waiting "
+            "on you: read that teammate's `question:` message (it names the "
+            "peer it asked; if you cannot find it, ask the teammate), then "
+            "answer it or route it to a teammate who can. "
+        )
+        if unasked:
+            waiting_on_you += (
+                "The others will not resolve themselves and no teammate can see "
+                "this — each one can only see its own wait. "
+            )
+    else:
+        waiting_on_you = (
+            "\nNobody here is waiting on you, so this will not resolve itself "
+            "and no teammate can see it — each one can only see its own wait. "
+        )
     return (
         "POSSIBLE MUTUAL WAIT — every one of these is idling on a PEER and "
-        "none has moved past the staleness threshold:\n"
+        "none has resolved its wait:\n"
         + "\n".join(lines)
-        + "\nNobody here is waiting on you, so this will not resolve itself "
-        "and no teammate can see it — each one can only see its own wait. "
-        "This is a CANDIDATE, not a proven cycle: the flag records that a "
+        + waiting_on_you
+        + "This is a CANDIDATE, not a proven cycle: the flag records that a "
         "peer is expected, never which peer, so two agents waiting on a third "
         "look identical to two waiting on each other. Ask each what it is "
         "waiting for. Waits on `user` or `external` CANNOT appear here at "
         "all, so this finding never rules a deadlock out."
+    )
+
+
+def find_stale_peer_waits(
+    tasks: list, mutual: "list | None" = None, now: "datetime | None" = None
+) -> list:
+    """Tasks idling on awaiting_peer_response past the staleness threshold,
+    excluding any task already in a find_mutual_waits result.
+
+    Gate: in_progress, a well-formed wait (validate_wait), the exact reason,
+    an expected_resolver of peer or lead (the two a `question:` wait uses),
+    and wait_stale (the existing 30-minute threshold) measured from
+    wait_scope_anchor, as find_mutual_waits does: `covers_since`, falling back
+    to `since` when it is absent or invalid. A blocked teammate re-SETs
+    `since` each time it wakes without the answer, so a `since` clock would
+    never age into this alarm. A task the mutual surface already names is
+    left to that surface, so one wait is not reported twice; another stale
+    peer wait of the same owner is still reported here. Tasks are matched on
+    str(id), so an id of any type matches except None: an id of None matches
+    nothing, so a None-id task stays on this alarm even when the mutual
+    surface also names it. Never raises on a malformed task: a raise here
+    drops every lead surface.
+    """
+    try:
+        from shared.background_work import wait_scope_anchor
+    except Exception:
+        return []
+    mutual_ids = {
+        str(t["id"]) for t in mutual or []
+        if isinstance(t, dict) and t.get("id") is not None
+    }
+    stale = []
+    for task in tasks or []:
+        if not isinstance(task, dict):
+            continue
+        if task.get("status") != "in_progress":
+            continue
+        metadata = task.get("metadata")
+        if not isinstance(metadata, dict):
+            continue
+        wait = metadata.get("intentional_wait")
+        if not isinstance(wait, dict) or not validate_wait(wait):
+            continue
+        if wait.get("reason") != _PEER_WAIT_REASON:
+            continue
+        if wait.get("expected_resolver") not in ("peer", "lead"):
+            continue
+        anchor, _ = wait_scope_anchor(wait)
+        if anchor is None:
+            continue
+        if not wait_stale({**wait, "since": anchor.isoformat()}, _now=now):
+            continue
+        task_id = task.get("id")
+        if task_id is not None and str(task_id) in mutual_ids:
+            continue
+        stale.append(task)
+    return stale
+
+
+def _anchor_keyed(task: dict) -> dict:
+    """A copy of a peer-wait task whose wait `since` is replaced by its anchor:
+    the raw `covers_since` when wait_scope_anchor accepts it, else `since`.
+
+    emit_forensic dedups on (task_id, since, reason). A blocked teammate
+    re-SETs `since` on every wake, so keying on it would write one record per
+    re-SET; keying on a valid `covers_since` writes one record per wait.
+    Without one the key falls back to `since`, so each re-SET is a new wait
+    and a new record. The raw string is kept, not a reformatted datetime, so
+    the key read back from the journal matches.
+    Never raises; returns the task unchanged when the anchor cannot be read.
+    """
+    try:
+        from shared.background_work import wait_scope_anchor
+
+        metadata = task.get("metadata")
+        wait = metadata.get("intentional_wait") if isinstance(metadata, dict) else None
+        if not isinstance(wait, dict):
+            return task
+        _, anchor_class = wait_scope_anchor(wait)
+        key = wait.get("covers_since") if anchor_class is None else wait.get("since")
+        return {**task, "metadata": {**metadata, "intentional_wait": {**wait, "since": key}}}
+    except Exception:
+        return task
+
+
+def build_peer_wait_surface(stale: list, now: "datetime | None" = None) -> "str | None":
+    """Lead-facing text for single stale peer waits, or None when there are none.
+    Teammate-authored fields are sanitized as in build_surface. The age shown
+    runs from the same anchor the finder gates on, never from a re-stamped
+    `since`."""
+    if not stale:
+        return None
+    now = now or datetime.now(timezone.utc)
+    lines = []
+    for task in stale:
+        task_id, owner, _, subject = _wait_fields(task)
+        task_id = _sanitize_member_name(task_id)
+        owner = _sanitize_member_name(owner)
+        subject = _sanitize_member_name(subject)
+        age_str = _anchored_age(task, now)
+        label = f"#{task_id or '?'} ({owner or 'unknown'}"
+        label += f": {subject}" if subject else ""
+        label += ")"
+        lines.append(f"- Task {label} — idle {age_str} on awaiting_peer_response")
+    return (
+        "PACT peer-wait alarm: the teammate(s) below are blocked on the answer "
+        "to a `question:` past the staleness threshold. An idle teammate cannot "
+        "self-wake and does not re-send its question, so the wait will not "
+        "resolve itself. ACTION: read the teammate's `question:` message to you "
+        "(it names the peer it asked, or says the question is for you; if you "
+        "cannot find it, ask the teammate), then answer it or route it to a "
+        "teammate who can. Re-shows every turn until the wait clears.\n"
+        + "\n".join(lines)
     )
 
 
@@ -651,7 +850,19 @@ def run_surface(input_data: dict, now: "datetime | None" = None) -> "str | None"
                 parts.append(surface)
         mutual = find_mutual_waits(tasks, now=now)
         if mutual:
-            surface = build_mutual_surface(mutual)
+            surface = build_mutual_surface(mutual, now=now)
+            if surface:
+                parts.append(surface)
+        peer_waits = find_stale_peer_waits(tasks, mutual=mutual, now=now)
+        # Every stale peer wait writes one record, whichever surface names it:
+        # the single ones above, plus mutual-set teammates that asked the lead.
+        recorded = peer_waits + [t for t in mutual if _asked_the_lead(t)]
+        if recorded:
+            emit_forensic(
+                [_anchor_keyed(t) for t in recorded], now=now, reason=_PEER_WAIT_REASON
+            )
+        if peer_waits:
+            surface = build_peer_wait_surface(peer_waits, now=now)
             if surface:
                 parts.append(surface)
 
@@ -682,7 +893,8 @@ def run_surface(input_data: dict, now: "datetime | None" = None) -> "str | None"
     # An in-process teammate's compaction arrives lead-shaped, and nothing at
     # this point can tell it from the lead's, so the scan runs for both. The
     # clause lets a teammate that receives this surface set it aside.
-    if input_data.get("hook_event_name") == "SessionStart" and input_data.get("source") == "compact":
+    if (input_data.get("hook_event_name") == "SessionStart"
+            and input_data.get("source") == "compact"):
         surface = f"{COMPACTION_TEAMMATE_CLAUSE}\n\n{surface}"
     return surface
 

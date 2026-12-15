@@ -18,6 +18,28 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
+## v4.9.5: peer discovery, split consultation cap, routing guidance
+
+### Summary
+
+Makes peer-to-peer consultation reachable by default. The agent-teams skill now states how a teammate finds the team roster, splits the one-message-per-peer cap into capped updates and uncapped questions, and adds a who-to-ask table and a rule for waiting on a peer's answer. Every dispatch template now names the peers. The missed-wake scan now also surfaces a single teammate stuck waiting on a peer's answer.
+
+### What landed
+
+- The agent-teams skill tells a teammate where to find the team roster (a `Team config:` path, a roster tool, a teammate list injected at spawn, or the peer names in its dispatch) and to ask the team-lead when it has none.
+- Peer messages start with `question:` or `update:`. Updates keep the one-per-peer-per-task limit; a question and its answer do not count against it.
+- A who-to-ask table covers every specialist role. A teammate blocked on an answer sets a wait, asks the peer, and sends the team-lead a copy; the team-lead answers or routes the question on its next turn, a warm reviewer's only among that round's warm reviewers. Messages to and from the secretary keep their own forms.
+- A teammate waiting on a peer's answer sets its wait to `awaiting_peer_response`; a wait on another teammate's deliverable uses `awaiting_blocker_resolution`.
+- A teammate with no team config path reports its inbox drain as `boundary-drain: unavailable — <reason>` instead of skipping it.
+- Every dispatch template names the teammate's peers and, when a team config exists, its path, including the secretary spawn at session start, which gains the `{team_config_path}` placeholder. A warm reviewer in `/PACT:peer-review` may consult only the round's other warm reviewers and the team-lead.
+- The missed-wake scan alerts the team-lead when a single teammate has waited more than 30 minutes on the answer to a `question:`, and the mutual-wait alarm shows each waiter's age and marks each teammate that asked one. Each such wait writes one journal record while its `covers_since` is valid, even when its owner is unreadable (a wait without a valid `covers_since` writes a new record each time it is re-SET), and the alert shows at the team-lead's next prompt or session start (startup, resume or compaction).
+- The scope contract no longer describes peer messaging as beyond PACT's model, and the peer-injection hook no longer claims its list replaces naming peers in dispatches.
+- New pin tests guard these rules and the alert.
+
+### Why
+
+Teammates fell back to routing every question through the team-lead because nothing required a roster to reach them and the one-message cap contradicted the consultation the skill asked for. On Claude Code, PACT's spawn hook already injects the peer list, so this change makes that contract explicit, and the team-lead supplies the team-config path in every dispatch: the inbox drain reads its directory, and adapters without such a hook get a roster from it.
+
 ## v4.9.4: tests for four unexercised branches and two unpinned guards
 
 ### Summary

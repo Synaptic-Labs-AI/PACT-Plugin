@@ -30,6 +30,7 @@ arms while reverting it to the previous behaviour killed zero of 124.
 
 from __future__ import annotations
 
+import re
 import ast
 import json
 from datetime import datetime, timedelta, timezone
@@ -42,7 +43,8 @@ from fixtures.role_frames import captured_lead_userpromptsubmit_qualified
 
 SOURCE = Path(__file__).resolve().parents[1] / "hooks" / "missed_wake_scan.py"
 ENTRY_POINT = "run_surface"
-FINDERS = ("find_stale_missed_wakes", "find_mutual_waits", "find_unanchored_waits")
+FINDERS = ("find_stale_missed_wakes", "find_mutual_waits", "find_unanchored_waits",
+           "find_stale_peer_waits")
 
 AGED_MIN = 90     # past the 30-minute staleness threshold
 FRESH_MIN = 2     # well inside it
@@ -352,3 +354,544 @@ class TestTheMutualWaitSurfaceReachesTheLead:
             "surface, so a single malformed task hid the lead's alarm for a "
             "real aged peer pair: %r" % (out,)
         )
+
+
+def _peer_wait(task_id, owner, since=AGED_MIN, reason="awaiting_peer_response",
+               status="in_progress") -> dict:
+    wait = {"reason": reason, "expected_resolver": "peer", "since": _ago(since),
+            "covers_since": _ago(since)}
+    return {"id": task_id, "owner": owner, "subject": "s", "status": status,
+            "metadata": {"intentional_wait": wait}}
+
+
+@pytest.fixture
+def fire_now():
+    """The clock run_surface sees; None is the wall clock."""
+    return None
+
+
+@pytest.fixture
+def fire(monkeypatch, tmp_path, fire_now):
+    """run(tasks) drives run_surface over tasks with an in-memory journal."""
+    from shared import pact_context
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(pact_context, "get_team_name", lambda: None)
+    journal = []
+    monkeypatch.setattr(
+        mw, "read_events",
+        lambda et: [e for e in journal if e.get("type") == et])
+    monkeypatch.setattr(mw, "append_event", lambda e: journal.append(e) or True)
+    monkeypatch.setattr(mw, "get_journal_path", lambda: str(tmp_path / "j.jsonl"))
+
+    def run(tasks):
+        monkeypatch.setattr(mw, "get_task_list", lambda: tasks)
+        return mw.run_surface(
+            captured_lead_userpromptsubmit_qualified(), now=fire_now) or ""
+
+    run.journal = journal
+    run.monkeypatch = monkeypatch
+    return run
+
+
+class TestSinglePeerWaitReachesTheLead:
+    """A single teammate blocked on a peer's answer. It sent the lead its
+    question and never re-sends, and an idle teammate cannot self-wake, so a
+    question the lead missed leaves the wait stale with nothing else to surface
+    it: find_mutual_waits needs two or more owners."""
+
+    def test_a_single_stale_peer_wait_surfaces_once(self, fire):
+        tasks = [_peer_wait("7", "alice")]
+        out = fire(tasks)
+        assert "PACT peer-wait alarm" in out, out
+        assert out.count("- Task #7 (alice") == 1, out
+        fire(tasks)  # a second prompt re-shows the surface but records nothing new
+        events = [e for e in fire.journal if e.get("type") == "missed_wake"]
+        assert len(events) == 1, events
+        assert events[0].get("reason") == "awaiting_peer_response", events
+
+    def test_a_RESET_wait_writes_one_record_keyed_on_its_anchor(self, fire):
+        """A blocked teammate re-SETs `since` on every wake; the anchor stays.
+        Two runs with one covers_since and two different `since` values are
+        one wait, so they write one journal record, keyed on the anchor."""
+        anchor = _ago(AGED_MIN)
+
+        def restamped(minutes):
+            task = _peer_wait("7", "alice", since=minutes)
+            task["metadata"]["intentional_wait"]["covers_since"] = anchor
+            return task
+
+        assert "PACT peer-wait alarm" in fire([restamped(2)])
+        assert "PACT peer-wait alarm" in fire([restamped(1)])
+        events = [e for e in fire.journal if e.get("type") == "missed_wake"]
+        assert len(events) == 1, events
+        assert events[0].get("since") == anchor, events
+
+    def test_a_fresh_peer_wait_does_not_surface(self, fire):
+        out = fire([_peer_wait("7", "alice", since=FRESH_MIN)])
+        assert "PACT peer-wait alarm" not in out, out
+
+    def test_a_task_in_a_mutual_set_is_not_double_reported(self, fire):
+        """A mutual-set task is reported once, inside the mutual surface, and
+        that surface still sends the lead to the teammate's question: it must
+        not say nobody is waiting on the lead."""
+        tasks = [_peer_wait("7", "alice"), _peer_wait("8", "bob")]
+        out = fire(tasks)
+        assert "POSSIBLE MUTUAL WAIT" in out, out
+        assert "PACT peer-wait alarm" not in out, out
+        assert out.count("- Task #7 (alice") == 1, out
+        assert out.count("- Task #8 (bob") == 1, out
+        assert "Nobody here is waiting on you" not in out, out
+        assert re.search(
+            r"- Task #7 \(alice: s\) — idle ~\d+min — sent you a `question:`", out), out
+        assert "answer it or route it to a teammate who can" in out, out
+        assert "if you cannot find it, ask the teammate" in out, out
+        mutual = mw.find_mutual_waits(tasks)
+        assert mw.find_stale_peer_waits(tasks, mutual=mutual) == []
+
+    def test_a_SECOND_wait_of_a_mutual_owner_surfaces_once(self, fire):
+        """Exclusion is by task, not owner: alice's paired wait stays with the
+        mutual surface, and her other stale peer wait, which the pair does not
+        list, is surfaced once and recorded once. #10's expected_resolver=lead
+        on awaiting_peer_response is a question asked of the lead itself (the
+        skill's waiting rule): find_mutual_waits does not list it, and the
+        per-task exclusion lets it still reach the single alarm."""
+        other = _peer_wait("10", "alice")
+        other["metadata"]["intentional_wait"]["expected_resolver"] = "lead"
+        tasks = [_peer_wait("7", "alice"), _peer_wait("8", "bob"), other]
+        mutual = mw.find_mutual_waits(tasks)
+        assert other not in mutual, mutual
+        assert mw.find_stale_peer_waits(tasks, mutual=mutual) == [other]
+        out = fire(tasks)
+        assert "POSSIBLE MUTUAL WAIT" in out and "PACT peer-wait alarm" in out, out
+        assert out.count("#10 (alice") == 1 and out.count("#7 (alice") == 1, out
+        alarm = out.split("PACT peer-wait alarm", 1)[1]
+        assert "#10 (alice" in alarm, out
+        assert "Task #7 (alice" not in alarm and "Task #8 (bob" not in alarm, out
+        fire(tasks)
+        events = [e for e in fire.journal if e.get("type") == "missed_wake"]
+        assert sorted(e["task_id"] for e in events) == ["10", "7", "8"], events
+
+    def test_an_INT_id_mutual_task_stays_off_the_single_alarm(self):
+        """Exclusion matches str(id), so an int-id task in the mutual set, or an
+        equal copy of it, is not on the single alarm; a task outside the set is."""
+        import copy
+
+        pair = [_peer_wait(7, "alice"), _peer_wait(8, "bob")]
+        other = _peer_wait(10, "carol")
+        other["metadata"]["intentional_wait"]["expected_resolver"] = "lead"
+        tasks = pair + [other]
+        mutual = mw.find_mutual_waits(tasks)
+        assert [t["id"] for t in mutual] == [7, 8], mutual
+        assert mw.find_stale_peer_waits(tasks, mutual=mutual) == [other]
+        copies = copy.deepcopy(mutual)
+        assert mw.find_stale_peer_waits(tasks, mutual=copies) == [other]
+
+    def test_ONE_asker_beside_another_peer_resolver_is_marked(self, fire):
+        """One teammate asked the lead; the other waits on a peer for another
+        reason. The asker is marked and the lead is told to answer or route it;
+        only the other one is described as unable to resolve itself."""
+        tasks = [_peer_wait("7", "alice"),
+                 _peer_wait("8", "bob", reason="awaiting_blocker_resolution")]
+        out = fire(tasks)
+        assert re.search(
+            r"- Task #7 \(alice: s\) — idle ~\d+min — sent you a `question:`", out), out
+        assert re.search(r"- Task #8 \(bob: s\) — idle ~\d+min\n", out), out
+        assert "answer it or route it" in out, out
+        assert "Nobody here is waiting on you" not in out, out
+        assert "The others will not resolve themselves" in out, out
+        events = [e for e in fire.journal if e.get("type") == "missed_wake"]
+        assert [e["task_id"] for e in events] == ["7"], events
+
+    def test_a_mutual_set_with_no_question_keeps_the_nobody_waiting_line(self, fire):
+        """Peer waits on another reason never sent the lead a question."""
+        tasks = [_peer_wait("7", "alice", reason="awaiting_blocker_resolution"),
+                 _peer_wait("8", "bob", reason="awaiting_blocker_resolution")]
+        out = fire(tasks)
+        assert "Nobody here is waiting on you" in out, out
+        assert "sent you a `question:`" not in out, out
+
+    def test_a_non_peer_reason_is_ignored(self, fire):
+        out = fire([_peer_wait("7", "alice", reason="awaiting_blocker_resolution")])
+        assert "PACT peer-wait alarm" not in out, out
+        assert mw.find_stale_peer_waits(
+            [_peer_wait("7", "alice", reason="awaiting_lead_completion")]) == []
+
+    def test_a_malformed_task_does_not_raise(self):
+        malformed = {"id": "3", "status": "in_progress", "owner": "carol",
+                     "metadata": ["not", "a", "dict"]}
+        assert mw.find_stale_peer_waits([malformed, None, "x"]) == []
+
+
+
+NOW = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+
+
+def _peer_wait_at(task_id, owner, age, since=None):
+    """A peer wait aged exactly `age` before NOW. `since` overrides the
+    stamp, for malformed values; covers_since always equals since."""
+    stamp = since if since is not None else (NOW - age).isoformat()
+    wait = {"reason": "awaiting_peer_response", "expected_resolver": "peer",
+            "since": stamp, "covers_since": stamp}
+    return {"id": task_id, "owner": owner, "subject": "s",
+            "status": "in_progress", "metadata": {"intentional_wait": wait}}
+
+
+class TestSinglePeerWaitAdversarial:
+    """Edges of the single-peer-wait alarm. Every arm passes a fixed clock, so
+    the threshold is hit exactly, not raced against the wall clock."""
+
+    @pytest.mark.parametrize("resolver, alarms", [
+        ("peer", True), ("lead", True),
+        ("user", False), ("external", False), ("other", False), (None, False)])
+    def test_only_a_question_resolver_reaches_the_single_alarm(
+            self, resolver, alarms):
+        """A question: wait resolves by peer or lead. A wait on the same reason
+        resolved by the user or an external party sent the lead no question,
+        so the alarm stays off; a missing resolver is not a well-formed wait."""
+        task = _peer_wait_at("7", "alice", timedelta(minutes=90))
+        wait = task["metadata"]["intentional_wait"]
+        if resolver is None:
+            del wait["expected_resolver"]
+        else:
+            wait["expected_resolver"] = resolver
+        found = mw.find_stale_peer_waits([task], mutual=[], now=NOW)
+        assert (task in found) is alarms, found
+
+    @pytest.fixture
+    def fire_now(self):
+        return NOW
+
+    def test_a_wait_aged_EXACTLY_the_threshold_is_stale(self):
+        """wait_stale compares age >= threshold, so the boundary minute fires."""
+        at = _peer_wait_at("7", "alice", timedelta(minutes=30))
+        assert mw.find_stale_peer_waits([at], now=NOW) == [at]
+
+    def test_a_wait_one_second_UNDER_the_threshold_is_not_stale(self):
+        under = _peer_wait_at("7", "alice", timedelta(minutes=30) - timedelta(seconds=1))
+        assert mw.find_stale_peer_waits([under], now=NOW) == []
+
+    def test_a_MALFORMED_since_is_skipped_without_raising(self, fire):
+        """validate_wait rejects an unparseable since before any age check, so
+        the wait is not surfaced and the other alarms still render."""
+        bad = _peer_wait_at("7", "alice", None, since="not-a-time")
+        good = _peer_wait_at("9", "dave", timedelta(minutes=90))
+        assert mw.find_stale_peer_waits([bad], now=NOW) == []
+        out = fire([bad, good])
+        assert "- Task #9 (dave" in out, out
+        assert "#7 (alice" not in out, out
+
+    def test_exclusion_is_PER_TASK_not_all_or_nothing(self):
+        """Only tasks the mutual list names are excluded: with alice's #7 and
+        bob's #8 listed, carol's aged #9 still comes back."""
+        old = timedelta(minutes=90)
+        tasks = [_peer_wait_at("7", "alice", old), _peer_wait_at("8", "bob", old),
+                 _peer_wait_at("9", "carol", old)]
+        pair = tasks[:2]
+        single = mw.find_stale_peer_waits(tasks, mutual=pair, now=NOW)
+        assert [t["owner"] for t in single] == ["carol"], single
+
+    def test_DEDUP_two_runs_one_event_and_a_new_anchor_records_a_second(self, fire):
+        """The peer record is keyed on the wait's anchor: a second scan of the
+        same wait records nothing, and a wait with a new covers_since is a new
+        wait and records a fresh event."""
+        first = _peer_wait_at("7", "alice", timedelta(minutes=90))
+        fire([first])
+        fire([first])
+        events = [e for e in fire.journal if e.get("type") == "missed_wake"]
+        assert len(events) == 1, events
+        new_anchor = _peer_wait_at("7", "alice", timedelta(minutes=45))
+        fire([new_anchor])
+        events = [e for e in fire.journal if e.get("type") == "missed_wake"]
+        assert len(events) == 2, events
+        assert {e.get("reason") for e in events} == {"awaiting_peer_response"}
+
+    def test_a_RESTAMPED_wait_ages_from_covers_since(self):
+        """A teammate woken without its answer re-SETs a fresh since and
+        carries covers_since forward; the alarm must still fire."""
+        restamped = _peer_wait_at("7", "alice", timedelta(minutes=2))
+        restamped["metadata"]["intentional_wait"]["covers_since"] = (
+            NOW - timedelta(minutes=90)).isoformat()
+        assert mw.find_stale_peer_waits([restamped], now=NOW) == [restamped]
+
+    def test_a_FRESH_anchor_over_an_old_since_is_not_stale(self):
+        """The anchor, not since, decides: an old since under a fresh
+        covers_since does not fire."""
+        wait = _peer_wait_at("7", "alice", timedelta(minutes=90))
+        wait["metadata"]["intentional_wait"]["covers_since"] = (
+            NOW - timedelta(minutes=2)).isoformat()
+        assert mw.find_stale_peer_waits([wait], now=NOW) == []
+
+    @pytest.mark.parametrize("anchor", [None, "not-a-time"], ids=["absent", "malformed"])
+    def test_an_absent_or_malformed_anchor_falls_back_to_since(self, anchor):
+        wait = _peer_wait_at("7", "alice", timedelta(minutes=90))
+        iw = wait["metadata"]["intentional_wait"]
+        if anchor is None:
+            del iw["covers_since"]
+        else:
+            iw["covers_since"] = anchor
+        assert mw.find_stale_peer_waits([wait], now=NOW) == [wait]
+
+    def test_the_surface_tells_the_lead_to_ANSWER_OR_ROUTE(self, fire):
+        out = fire([_peer_wait_at("7", "alice", timedelta(minutes=90))])
+        assert "then answer it or route it to a teammate who can" in out, out
+        assert "- Task #7 (alice: s) — idle ~90min on awaiting_peer_response" in out, out
+
+
+    @staticmethod
+    def _lead_wait_at(task_id, owner, age):
+        stamp = (NOW - age).isoformat()
+        wait = {"reason": "awaiting_lead_completion", "expected_resolver": "lead",
+                "since": stamp, "covers_since": stamp}
+        return {"id": task_id, "owner": owner, "subject": "s",
+                "status": "in_progress", "metadata": {"intentional_wait": wait}}
+
+    @pytest.mark.parametrize("bad_owner", [["x"], {"k": 1}])
+    def test_an_UNHASHABLE_owner_in_the_mutual_set_does_not_blank_the_surface(
+            self, fire, bad_owner):
+        """A list owner rides into the mutual result (only string owners are
+        counted toward the pair) and must not raise when the single-wait finder
+        builds its exclusion set: every other alarm still reaches the lead."""
+        old = timedelta(minutes=90)
+        odd = _peer_wait_at("9", bad_owner, old)
+        tasks = [_peer_wait_at("7", "alice", old), _peer_wait_at("8", "bob", old),
+                 odd, self._lead_wait_at("4", "carol", old)]
+        mutual = mw.find_mutual_waits(tasks, now=NOW)
+        assert odd in mutual, mutual
+        assert mw.find_stale_peer_waits(tasks, mutual=mutual, now=NOW) is not None
+        out = fire(tasks)
+        assert "PACT missed-wake alarm" in out and "#4 (carol" in out, out
+        assert "POSSIBLE MUTUAL WAIT" in out, out
+
+    def test_a_LEAD_record_with_the_same_since_does_not_suppress_the_peer_record(self, fire):
+        """The dedup key carries the reason: a missed_wake record for the same
+        task and since under awaiting_lead_completion is a different record."""
+        wait = _peer_wait_at("7", "alice", timedelta(minutes=90))
+        anchor = wait["metadata"]["intentional_wait"]["covers_since"]
+        fire.journal.append({"type": "missed_wake", "task_id": "7", "since": anchor,
+                             "reason": "awaiting_lead_completion"})
+        fire([wait])
+        peer = [e for e in fire.journal if e.get("type") == "missed_wake"
+                and e.get("reason") == "awaiting_peer_response"]
+        assert len(peer) == 1, fire.journal
+
+    def test_a_LEGACY_record_without_reason_counts_as_a_lead_record(self, fire):
+        """A record written before reason was recorded is a lead-completion
+        record: it still dedups the lead alarm and does not suppress a peer
+        record with the same task and since."""
+        lead = self._lead_wait_at("4", "carol", timedelta(minutes=90))
+        lead_since = lead["metadata"]["intentional_wait"]["since"]
+        peer = _peer_wait_at("7", "alice", timedelta(minutes=90))
+        peer_anchor = peer["metadata"]["intentional_wait"]["covers_since"]
+        fire.journal.extend([
+            {"type": "missed_wake", "task_id": "4", "since": lead_since},
+            {"type": "missed_wake", "task_id": "7", "since": peer_anchor},
+        ])
+        out = fire([lead, peer])
+        assert "PACT missed-wake alarm" in out, out
+        new = fire.journal[2:]
+        assert [e for e in new if e.get("task_id") == "4"] == [], new
+        assert [e.get("reason") for e in new if e.get("task_id") == "7"] == [
+            "awaiting_peer_response"], new
+
+
+    def _records(self, journal):
+        return [e for e in journal if e.get("type") == "missed_wake"]
+
+    def test_MUTUAL_peer_waiters_each_write_ONE_record_across_runs(self, fire):
+        """A mutual pair that asked the lead leaves a forensic record per
+        waiter, keyed on its anchor, and a second scan adds nothing."""
+        old = timedelta(minutes=90)
+        pair = [_peer_wait_at("7", "alice", old), _peer_wait_at("8", "bob", old)]
+        assert "POSSIBLE MUTUAL WAIT" in fire(pair)
+        fire(pair)
+        records = self._records(fire.journal)
+        assert sorted(e.get("task_id") for e in records) == ["7", "8"], records
+        assert {e.get("reason") for e in records} == {"awaiting_peer_response"}
+        anchor = pair[0]["metadata"]["intentional_wait"]["covers_since"]
+        assert records[0].get("since") == anchor, records
+
+    def test_MUTUAL_waiters_on_ANOTHER_reason_write_no_record(self, fire):
+        """Only a waiter that sent the lead a question is a stale peer wait."""
+        old = timedelta(minutes=90)
+        pair = [_peer_wait_at("7", "alice", old), _peer_wait_at("8", "bob", old)]
+        for task in pair:
+            task["metadata"]["intentional_wait"]["reason"] = "awaiting_blocker_resolution"
+        assert "POSSIBLE MUTUAL WAIT" in fire(pair)
+        assert self._records(fire.journal) == [], fire.journal
+
+    def test_a_MUTUAL_waiter_left_SINGLE_does_not_write_a_second_record(self, fire):
+        """The mutual record and the single record share one key, so a pair
+        that breaks up leaves the remaining waiter with its one record."""
+        old = timedelta(minutes=90)
+        alice = _peer_wait_at("7", "alice", old)
+        fire([alice, _peer_wait_at("8", "bob", old)])
+        assert "PACT peer-wait alarm" in fire([alice])
+        records = [e for e in self._records(fire.journal) if e.get("task_id") == "7"]
+        assert len(records) == 1, fire.journal
+
+    def test_an_ALL_MARKED_mutual_set_has_no_OTHERS_sentence(self, fire):
+        old = timedelta(minutes=90)
+        out = fire([_peer_wait_at("7", "alice", old), _peer_wait_at("8", "bob", old)])
+        assert "sent you a `question:`" in out, out
+        assert "answer it or route it" in out, out
+        assert "The others" not in out, out
+
+    def test_the_MUTUAL_header_says_no_wait_has_resolved(self):
+        """The header states what the finder checks (each wait is still open),
+        not a claim about the staleness threshold, which every listed wait is past."""
+        pair = [_peer_wait_at("7", "alice", timedelta(minutes=90)),
+                _peer_wait_at("8", "bob", timedelta(minutes=90))]
+        out = mw.build_mutual_surface(pair, now=NOW)
+        assert out.startswith("POSSIBLE MUTUAL WAIT — every one of these is idling "
+                              "on a PEER and none has resolved its wait:\n"), out
+        assert "staleness threshold" not in out, out
+
+    def test_MUTUAL_lines_show_each_waiters_age_from_covers_since(self):
+        """Each mutual line shows its own age from covers_since, so a re-stamped
+        since does not reset it; a wait with no readable time shows 'stale'."""
+        asker = _peer_wait_at("7", "alice", timedelta(minutes=90))
+        asker["metadata"]["intentional_wait"]["since"] = NOW.isoformat()
+        other = _peer_wait_at("8", "bob", timedelta(minutes=120))
+        other["metadata"]["intentional_wait"]["reason"] = "awaiting_blocker_resolution"
+        broken = _peer_wait_at("9", "carol", timedelta(0), since="not-a-time")
+        out = mw.build_mutual_surface([asker, other, broken], now=NOW)
+        assert "- Task #7 (alice: s) — idle ~90min — sent you a `question:`" in out, out
+        assert "- Task #8 (bob: s) — idle ~120min\n" in out, out
+        assert "- Task #9 (carol: s) — idle stale" in out, out
+
+    def test_a_MUTUAL_record_is_keyed_on_covers_since_and_a_reset_writes_none(self, fire):
+        """A mutual waiter whose since was re-stamped is still one wait: its
+        record carries covers_since, and a later re-SET adds nothing."""
+        old, anchor = timedelta(minutes=90), (NOW - timedelta(minutes=90)).isoformat()
+
+        def pair(stamp_minutes):
+            tasks = [_peer_wait_at("7", "alice", old), _peer_wait_at("8", "bob", old)]
+            for task in tasks:
+                wait = task["metadata"]["intentional_wait"]
+                wait["since"] = (NOW - timedelta(minutes=stamp_minutes)).isoformat()
+                wait["covers_since"] = anchor
+            return tasks
+
+        assert "POSSIBLE MUTUAL WAIT" in fire(pair(40))
+        fire(pair(35))
+        records = self._records(fire.journal)
+        assert len(records) == 2, records
+        assert {e.get("since") for e in records} == {anchor}, records
+
+
+    def test_UNHASHABLE_journal_values_do_not_suppress_other_records(self, fire):
+        """A malformed earlier event (unhashable reason, task_id or since) is
+        skipped on its own: every stale wait still writes its record, and a
+        well-formed earlier record still dedups its wait."""
+        old = timedelta(minutes=90)
+        peer = _peer_wait_at("7", "alice", old)
+        lead = self._lead_wait_at("4", "carol", old)
+        done = self._lead_wait_at("5", "dave", old)
+        anchor = peer["metadata"]["intentional_wait"]["covers_since"]
+        done_since = done["metadata"]["intentional_wait"]["since"]
+        fire.journal.extend([
+            {"type": "missed_wake", "task_id": "7", "since": anchor, "reason": ["r"]},
+            {"type": "missed_wake", "task_id": ["7"], "since": anchor},
+            {"type": "missed_wake", "task_id": "4", "since": {"at": 1}},
+            {"type": "missed_wake", "task_id": "5", "since": done_since,
+             "reason": "awaiting_lead_completion"},
+        ])
+        out = fire([peer, lead, done])
+        assert "PACT missed-wake alarm" in out and "PACT peer-wait alarm" in out, out
+        new = fire.journal[4:]
+        assert sorted((e.get("task_id"), e.get("reason")) for e in new) == [
+            ("4", "awaiting_lead_completion"), ("7", "awaiting_peer_response")], new
+
+    def test_a_record_that_RAISES_does_not_stop_later_records(self, fire):
+        """One failed append loses only its own record; the next run writes it,
+        and a third run writes nothing."""
+        old = timedelta(minutes=90)
+        tasks = [self._lead_wait_at("4", "carol", old),
+                 self._lead_wait_at("5", "dave", old)]
+        calls = []
+
+        def flaky(event):
+            calls.append(event)
+            if len(calls) == 1:
+                raise OSError("disk full")
+            fire.journal.append(event)
+            return True
+
+        fire.monkeypatch.setattr(mw, "append_event", flaky)
+        assert "PACT missed-wake alarm" in fire(tasks)
+        assert len(self._records(fire.journal)) == 1, fire.journal
+        fire(tasks)
+        fire(tasks)
+        records = self._records(fire.journal)
+        assert sorted(e.get("task_id") for e in records) == ["4", "5"], records
+
+
+    def test_REAL_JOURNAL_three_rescans_write_one_peer_record(self, monkeypatch, tmp_path):
+        """No journal fake: the session dir comes from a real context file, so
+        the record is written to and read back from the journal on disk. Three
+        scans of one wait re-stamped each time leave one record keyed on its
+        covers_since."""
+        import json
+        from shared import pact_context
+        from shared.pact_context import project_slug
+
+        sid, project = "rj-sid", "/real/journal/project"
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setenv("CLAUDE_PROJECT_DIR", project)
+        session_dir = tmp_path / "pact-sessions" / project_slug(project) / sid
+        session_dir.mkdir(parents=True)
+        (session_dir / "pact-session-context.json").write_text(
+            json.dumps({"session_id": sid, "project_dir": project}))
+        pact_context.reset_for_tests()
+        pact_context.init({"session_id": sid})
+        assert mw.get_journal_path().startswith(str(session_dir)), mw.get_journal_path()
+
+        anchor = (NOW - timedelta(minutes=90)).isoformat()
+        for minutes in (40, 20, 5):
+            task = _peer_wait_at("7", "alice", timedelta(minutes=90))
+            wait = task["metadata"]["intentional_wait"]
+            wait["since"] = (NOW - timedelta(minutes=minutes)).isoformat()
+            wait["covers_since"] = anchor
+            monkeypatch.setattr(mw, "get_task_list", lambda t=task: [t])
+            out = mw.run_surface(captured_lead_userpromptsubmit_qualified(), now=NOW) or ""
+            assert "PACT peer-wait alarm" in out, out
+
+        lines = Path(mw.get_journal_path()).read_text(encoding="utf-8").splitlines()
+        records = [e for e in map(json.loads, lines) if e.get("type") == "missed_wake"]
+        assert len(records) == 1, records
+        assert records[0].get("since") == anchor, records
+        assert records[0].get("reason") == "awaiting_peer_response", records
+        assert records[0].get("task_id") == "7", records
+
+
+    @pytest.mark.parametrize("relative", [
+        "hooks/missed_wake_scan.py", "hooks/shared/session_journal.py"])
+    def test_no_line_in_the_hook_EXCEEDS_100_characters(self, relative):
+        """Every line, comments and docstrings included, with no allowlist."""
+        path = Path(__file__).resolve().parents[1] / relative
+        long = [(n, len(line)) for n, line in enumerate(
+            path.read_text(encoding="utf-8").splitlines(), 1) if len(line) > 100]
+        assert long == [], f"{relative}: (line, width) over 100: {long}"
+
+
+    def test_a_NONE_id_single_wait_is_not_matched_to_a_NONE_id_mutual_task(self):
+        """An id of None matches nothing: a different None-id stale peer wait
+        stays on the single alarm beside a None-id mutual task. Pinned at the
+        find_stale_peer_waits level, where the guard lives; find_mutual_waits
+        does list None-id tasks, so run_surface can reach this state."""
+        old = timedelta(minutes=90)
+        mutual = [_peer_wait_at(None, "alice", old), _peer_wait_at("8", "bob", old)]
+        single = _peer_wait_at(None, "carol", old)
+        found = mw.find_stale_peer_waits(mutual + [single], mutual=mutual, now=NOW)
+        assert single in found, found
+        assert [t["owner"] for t in found] == ["alice", "carol"], found
+
+
+    def test_the_single_alarm_says_a_question_may_be_for_the_lead(self, fire):
+        """A blocked teammate may have asked the lead itself, so the alarm must
+        not send the lead looking only for a named peer."""
+        out = fire([_peer_wait_at("7", "alice", timedelta(minutes=90))])
+        alarm = out.split("PACT peer-wait alarm", 1)
+        assert len(alarm) == 2, out
+        assert "it names the peer it asked, or says the question is for you" in alarm[1], out

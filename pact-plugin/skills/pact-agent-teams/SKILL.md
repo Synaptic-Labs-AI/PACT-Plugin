@@ -152,10 +152,11 @@ Immediately BEFORE composing any protocol-boundary message — a teachback submi
 notify, a HANDOFF notify, a blocker report, or any report that initiates a
 lead-resolved wait (e.g., a staged-work report preceding `awaiting_lead_commit`) —
 you MUST drain your inbox: read `inboxes/{your-name}.json` in the team
-directory the platform names in your context — the directory holding the
-`Team config:` path you were given — and reconcile any directives it contains
-into your deliverable FIRST. A directive delivered while you are
-mid-turn does not render in your context until a later turn boundary; the boundary
+directory — the directory holding the `Team config:` path the platform or the
+team-lead gave you — and reconcile any directives it contains
+into your deliverable FIRST. If you have no `Team config:` path, the drain cannot
+run: report it as unavailable (below) rather than skipping it silently. A directive
+delivered while you are mid-turn does not render in your context until a later turn boundary; the boundary
 message is the team-lead's basis for acting on your work, and the drain is your
 last chance to look before they act on your word. This rule applies identically
 under in-process and tmux teammateMode.
@@ -170,9 +171,9 @@ Drain mechanics — all four points are load-bearing:
   `timestamp`, and `type` (act on `from` + `text`; other fields vary by platform
   version). An empty list means nothing is awaiting delivery to you.
 - **Best-effort, fail-safe.** The inbox write is asynchronous: an empty read is NOT
-  a guarantee nothing is in flight, and a read error or missing file means "report
-  the drain as unavailable and proceed", never "block". The drain narrows the miss
-  window; the team-lead's directive-reflection check is the backstop.
+  a guarantee nothing is in flight, and a read error, a missing file, or no
+  `Team config:` path means "report the drain as unavailable and proceed", never
+  "block". The drain narrows the miss window; the team-lead's directive-reflection check is the backstop.
 - **Idempotent reconciliation.** Any message you read from the inbox file will ALSO
   render in your context at a later turn boundary. Reconcile so re-processing is
   harmless: apply the directive to the deliverable once; when the same message
@@ -180,8 +181,10 @@ Drain mechanics — all four points are load-bearing:
   counter-confirm it (see §Counter-Confirm Suppression).
 
 **State the drain in the boundary message.** Every protocol-boundary message MUST
-carry a one-line drain report: `boundary-drain: inbox empty` or
-`boundary-drain: reconciled <n> directive(s) — <one-line summary>`. This tells the
+carry a one-line drain report: `boundary-drain: inbox empty`,
+`boundary-drain: reconciled <n> directive(s) — <one-line summary>`, or
+`boundary-drain: unavailable — <reason>`, where the reason is `no team config path`,
+`missing file`, or `read error`. This tells the
 team-lead the deliverable already reflects mid-turn directives, or exactly which
 ones it reflects. A boundary message without a drain report tells the team-lead the
 drain may not have run.
@@ -231,7 +234,7 @@ If ANY precondition is unmet, KEEP WORKING. Do not write `metadata.handoff` to "
 2. **Notify the team-lead**:
    ```
    SendMessage(to="team-lead",
-     message="[{sender}→team-lead] Task complete. HANDOFF-PAYLOAD-BEGIN produced: <what the task delivered> decisions: <each key decision and its rationale> reasoning_chain: <how the decisions connect, when written> uncertainty: <what could be wrong, prioritized> integration: <what downstream agents need> open_questions: <what is still unresolved> HANDOFF-PAYLOAD-END The payload above is a verbatim copy of metadata.handoff. boundary-drain: [inbox empty | reconciled <n> directive(s) — <one-line summary>]",
+     message="[{sender}→team-lead] Task complete. HANDOFF-PAYLOAD-BEGIN produced: <what the task delivered> decisions: <each key decision and its rationale> reasoning_chain: <how the decisions connect, when written> uncertainty: <what could be wrong, prioritized> integration: <what downstream agents need> open_questions: <what is still unresolved> HANDOFF-PAYLOAD-END The payload above is a verbatim copy of metadata.handoff. boundary-drain: [inbox empty | reconciled <n> directive(s) — <one-line summary> | unavailable — <reason>]",
      summary="Task complete: [brief]")
    ```
 
@@ -317,10 +320,11 @@ Items 1-2 and 4-6 are required. Item 3 (reasoning chain) is recommended — incl
 
 ## Peer Communication
 
-Use `SendMessage(to="teammate-name")` for direct coordination.
-Discover teammates via the `Team config:` path the platform names in your
-context, or from peer names
-in your task description.
+Use `SendMessage(to="teammate-name")` for direct coordination. Peer messaging starts with discovery: you need the team roster.
+
+**Find the roster.** The platform must make the roster reachable from your context, through any of: a `Team config:` path, a roster tool, or a teammate list injected at spawn. The peer names in your dispatch are a fourth source. When a team config exists, the team-lead puts the team-config path in every spawn prompt or task description, even when the platform injects a roster; when no team config exists, the peer names in your dispatch are your roster. If you have none of these, ask the team-lead for the path before you treat the team-lead as your only route to a peer.
+
+**Read it by name.** From the team config file, resolve names from its `members[]`; from a roster tool or an injected list, take the names from its own output. Assume no fixed shape, count, or size: the roster changes as teammates start and stop, and a list injected at spawn is a snapshot. A name can outlive its agent, so a listed member is not proof of a live process.
 
 **Message a peer when:**
 - Your work produces something an active peer needs (API schema, interface contract, shared config)
@@ -334,7 +338,28 @@ in your task description.
 
 Keep messages actionable — state what you did/found, what they need to know, and
 any action needed from them.
-Message each peer at most once per task — share your output when complete, not progress updates. If you need ongoing coordination, route through the team-lead.
+
+**Who to ask.** Send to the roster name of the teammate holding the role; if no teammate holds it, ask the team-lead. If your dispatch limits whom you may consult, that limit overrides the roster and the table below; it does not change your inbox drain.
+
+| Question is about | Ask |
+|---|---|
+| Design, interfaces, contracts, trade-offs | architect |
+| Research, external docs, API or library behaviour | preparer |
+| Test strategy, coverage, flaky tests | test-engineer |
+| Implementation detail in a domain | that domain's coder: backend-coder, frontend-coder, database-engineer, n8n |
+| Runtime behaviour of the running app | qa-engineer |
+| Security-sensitive code, auth, credentials | security-engineer |
+| Whether in-flight code matches the design | auditor |
+| Release, CI, packaging, build scripts, infrastructure | devops-engineer |
+| Session history, memory, past decisions, HANDOFFs | secretary |
+| None of these, cross-cutting, or above your authority | team-lead |
+
+**Message kinds.** After the `[{sender}→{recipient}]` prefix, start every peer message with `question:` or `update:`. Messages to the team-lead keep their own forms, except the blocked question in **Waiting on an answer**; messages to and from the secretary (`Query:`, `Save:`, and the secretary's replies) keep their own forms too.
+- `update:` — output or news the peer did not ask for. At most one per peer per task: share output when complete, not progress.
+- `question:` — a question, its answer, and clarifying follow-ups on that same question. The answer replies under `question:`. A question exchange does not count against the update limit.
+- Ongoing back-and-forth that is not one question routes through the team-lead.
+
+**Waiting on an answer.** An idle peer wakes on your message; a busy peer reads it at its next idle boundary. Keep working if you can. If you cannot continue without the answer, first SET `intentional_wait{reason=awaiting_peer_response, expected_resolver=peer, since=<canonical_since() output>, covers_since=<the same value as since>}`, then send the peer your `question:`, then send the team-lead a copy, starting `question:` and naming the peer you asked. SET the wait before you send, so no one reads your question while no wait is set. When that peer is the secretary, send it as `Query:` instead; the team-lead's copy still starts `question:`. On its next turn the team-lead answers it or routes it to a teammate who can answer. A peer's answer is not another teammate's deliverable, so the exception for a wait on another teammate's deliverable does not apply: keep `expected_resolver=peer`. If the question is for the team-lead itself, as in the routing table's last row, ask no peer: SET the same wait with `expected_resolver=lead`, then send the team-lead the question, starting `question:` and saying it is for the team-lead. That question starts a wait the team-lead resolves, so end it with your `boundary-drain:` line. If you wake and the answer has not arrived, re-SET the wait with a fresh `since` and `covers_since` carried forward unchanged; never re-send the question, to the team-lead or to the peer. If the team-lead misses it, the missed-wake scan surfaces your wait at the team-lead's next prompt or session start after 30 minutes from its `covers_since`, so a re-SET does not restart that clock. A question you did not need to continue, still unanswered when you write your HANDOFF, goes in the HANDOFF's `open_questions`.
 
 ## Idle Discipline
 
@@ -440,6 +465,8 @@ in-process teammate does not arm a watcher: it SETs `intentional_wait`
 with `expected_resolver` naming the lead and ends the turn. An Agent-tool
 subagent does not arm a watcher; it puts what the lead needs in its final
 report.
+A wait on another teammate's deliverable uses the `reason`
+`awaiting_blocker_resolution`, never `awaiting_peer_response`.
 
 A `DUPLICATE` exit (exit code 5) means a live watcher from this session or one of its
 in-process agents already watches the same task and predicate. If you armed
@@ -555,7 +582,7 @@ still cannot poll while idle; this rule fires ON wake, whatever woke you.
 
 | Field | Required | Accepted values |
 |-------|----------|-----------------|
-| `reason` | yes | Non-empty string. Prefer `KNOWN_REASONS` from `shared.intentional_wait`: `awaiting_teachback_approved`, `awaiting_lead_commit`, `awaiting_amendment_review`, `awaiting_post_handoff_decision`, `awaiting_peer_response`, `awaiting_user_decision`, `awaiting_blocker_resolution`, `awaiting_lead_takeover`. Free-form permitted. |
+| `reason` | yes | Non-empty string. Prefer `KNOWN_REASONS` from `shared.intentional_wait`: `awaiting_teachback_approved`, `awaiting_lead_commit`, `awaiting_amendment_review`, `awaiting_post_handoff_decision`, `awaiting_peer_response`, `awaiting_user_decision`, `awaiting_blocker_resolution`, `awaiting_lead_completion`, `awaiting_lead_takeover`. Free-form permitted. Use `awaiting_peer_response` only while you are blocked on the answer to a `question:` you sent, with `expected_resolver` `peer`, or `lead` when the question is for the team-lead. A wait on another teammate's deliverable uses `awaiting_blocker_resolution`. |
 | `expected_resolver` | yes | Non-empty string. Prefer `KNOWN_RESOLVERS`: `lead`, `peer`, `user`, `external`. Free-form permitted. |
 | `since` | yes | tz-aware ISO-8601 UTC timestamp, seconds precision. |
 | `covers_since` | on every SET | tz-aware ISO-8601 UTC timestamp. On a SET that starts a wait (the first SET, or any SET after a CLEAR), write the same value as `since`. When you re-SET a wait you are still holding, write `covers_since` again with its existing value in the same `TaskUpdate` — the write replaces the whole wait object, so leaving the field out deletes it. If it is already missing, write the value `since` held BEFORE you overwrite it. |
@@ -567,7 +594,7 @@ Unknown keys are preserved (forward-compat).
 The `wait_stale` primitive in `shared.intentional_wait` considers the flag stale after 30
 minutes from `since`. The `missed_wake_scan` hook surfaces `awaiting_lead_completion` waits stale past
 this threshold to the team-lead. It also surfaces a wait with `expected_resolver` `peer` once two or
-more owners are each past 30 minutes from `covers_since` (or from `since` when `covers_since` is absent or invalid), and a wait with no valid `covers_since` that
+more owners are each past 30 minutes from `covers_since` (or from `since` when `covers_since` is absent or invalid), a single wait on `awaiting_peer_response` with `expected_resolver` `peer` or `lead` past 30 minutes from `covers_since` (or from `since` when `covers_since` is absent or invalid) that is not already in such a pair, and a wait with no valid `covers_since` that
 covers a background launch. No hook surfaces any other stale wait; the team-lead may inspect it by
 reading the task file. If your wait genuinely takes longer, re-SET with a fresh `since` so
 later inspection reflects the real duration.

@@ -14,8 +14,8 @@ The platform delivers this output into context once per context window: at
 spawn, and after each compaction. A member the check misses at spawn gets no
 block until it next compacts; its role and team are still in its spawn prompt.
 
-Replaces the manual pattern of listing peer names in task descriptions.
-Agents automatically know who else is on the team.
+Gives each member the team's peer list at spawn and after compaction. The
+list is a snapshot: dispatches still name the peers a teammate may consult.
 
 SACROSANCT: every raisable path in main() is wrapped in try/except that
 defaults to passthrough (exit 0 with suppressOutput). A hook bug must

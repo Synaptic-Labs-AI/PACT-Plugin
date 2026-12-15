@@ -76,6 +76,7 @@ If teammate A produces info teammate B needs, prefer direct A→B `SendMessage` 
 
 - **DON'T** relay design notes, query results, or HANDOFF excerpts from one teammate to another — that's a routing hop with no team-lead-owned decision in it. Send direct.
 - **DO** ask the team-lead to choose which of two teammates should take a task, or to arbitrate a scope conflict — those are decisions the team-lead owns.
+- A `question:` message to the team-lead is not a CC-summary: its sender is blocked on it, and it needs an answer or a routing.
 
 ### Teammate-Side Discipline — Verify Before Acting + Assume Eventually-Seen
 
@@ -109,6 +110,7 @@ Before resending an apparently-unacknowledged message, verify the addressee has 
 
 - Peer-to-peer: do not assume a peer saw your message before their next tool call. Peer's in-flight action runs to completion before they read inbound.
 - Prefer peer-to-peer for context forwarding — see [the team-lead-side Forwarding-Chain Hygiene rule](#forwarding-chain-hygiene). If your work produces info another teammate would benefit from, send directly to them with a brief CC-summary to the team-lead.
+- For who answers what, the `question:`/`update:` message kinds, and waiting on a peer, see [Peer Communication](../skills/pact-agent-teams/SKILL.md#peer-communication).
 - Apply the **Pre-Send Self-Check** above before any outbound `SendMessage` — the questions are universal to any sender, not team-lead-only.
 
 ### Algedonic-Signal Latency Caveat
