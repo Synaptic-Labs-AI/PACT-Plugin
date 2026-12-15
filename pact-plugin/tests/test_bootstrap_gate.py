@@ -4026,8 +4026,8 @@ class TestCanonicalSecretarySpawnAdversarial:
 
 
 class TestSummaryReadSettleSeat:
-    """bootstrap_gate settles staged compaction summaries before a Read, Glob or
-    Bash that names one. Every other call pays one string test: no filesystem access
+    """bootstrap_gate settles staged compaction summaries before a Read, Glob, Grep
+    or Bash that names one. Every other call pays one string test: no filesystem access
     and no import. The seat never changes the gate's decision."""
 
     SESSION_DIR = "/sessions/proj/sid"
@@ -4052,9 +4052,16 @@ class TestSummaryReadSettleSeat:
         ("Glob", {"pattern": "*/*summary.txt", "path": "/sessions"}),
         ("Glob", {"pattern": "./{compact,x}-summary.txt", "path": "/sessions/proj/sid"}),
         ("Glob", {"pattern": "./{notes.md,{x,compact}-summary.txt}", "path": "/sessions/proj/sid"}),
+        ("Grep", {"pattern": "x", "path": "/sessions/proj/sid/compact-summary.txt"}),
+        ("Grep", {"pattern": "x", "path": "/sessions/proj/sid", "glob": "compact*.txt"}),
+        ("Grep", {"pattern": "x", "path": "/sessions/proj/sid"}),
+        ("Grep", {"pattern": "x"}),
+        ("Grep", {"pattern": "x", "path": "/sessions/proj/sid/compact-summary.txt", "glob": "*.md"}),
     ], ids=["read", "bash-cat", "bash-mv", "glob", "glob-name-in-path", "glob-wildcard",
-            "glob-unnamed-wildcard", "glob-nested-unnamed-wildcard", "glob-brace", "glob-nested-brace"])
-    def test_a_read_glob_or_bash_naming_the_summary_settles_with_the_read_wait(self, monkeypatch, tool_name, tool_input):
+            "glob-unnamed-wildcard", "glob-nested-unnamed-wildcard", "glob-brace", "glob-nested-brace",
+            "grep-path", "grep-glob", "grep-directory-no-glob", "grep-no-path",
+            "grep-path-with-other-glob"])
+    def test_a_read_glob_grep_or_bash_naming_the_summary_settles_with_the_read_wait(self, monkeypatch, tool_name, tool_input):
         import bootstrap_gate
         from shared import compaction_owner
 
@@ -4071,8 +4078,11 @@ class TestSummaryReadSettleSeat:
         ("Glob", {"pattern": "./notes.md", "path": "/sessions/proj/sid"}),
         ("Glob", {"pattern": "./compact*.md", "path": "/sessions/proj/sid"}),
         ("Glob", {"pattern": "./{notes,x}-summary.txt", "path": "/sessions/proj/sid"}),
+        ("Grep", {"pattern": "x", "path": "/project/src", "glob": "*.md"}),
+        ("Grep", {"pattern": "compact-summary|.*", "path": "/project/src", "glob": "*.py"}),
     ], ids=["read-other-file", "edit", "write", "agent", "glob-other-file",
-            "glob-wildcard-other-file", "glob-brace-other-file"])
+            "glob-wildcard-other-file", "glob-brace-other-file", "grep-glob-other-file",
+            "grep-pattern-naming-summary"])
     def test_any_other_call_costs_one_string_test_and_no_filesystem_or_import(self, monkeypatch, tool_name, tool_input):
         import builtins
         import os
@@ -4101,6 +4111,17 @@ class TestSummaryReadSettleSeat:
         bootstrap_gate._settle_before_summary_read({"tool_name": tool_name, "tool_input": tool_input})
         monkeypatch.undo()
         assert touched == []
+        assert calls == []
+
+    @pytest.mark.parametrize("relative", [False, True], ids=["absolute", "relative-to-cwd"])
+    def test_a_glob_less_grep_of_another_existing_file_does_not_settle(self, monkeypatch, tmp_path, relative):
+        import bootstrap_gate
+
+        (tmp_path / "notes.md").write_text("x")
+        path = "notes.md" if relative else str(tmp_path / "notes.md")
+        calls = self._spy(monkeypatch)
+        frame = {"tool_name": "Grep", "tool_input": {"pattern": "x", "path": path}, "cwd": str(tmp_path)}
+        bootstrap_gate._settle_before_summary_read(frame)
         assert calls == []
 
     @pytest.mark.parametrize("alternatives, settles", [(256, False), (257, True)],
@@ -4210,6 +4231,12 @@ class TestSummaryReadSettleSeat:
         with pytest.raises(pytest.fail.Exception) as failure:
             self._decide_in_child("./x", silent)
         assert "child-stderr-marker" in str(failure.value)
+
+    def test_a_timing_child_with_a_malformed_decision_fails_with_its_stderr(self):
+        one_token = "import sys\nprint('True')\nsys.stderr.write('malformed-line-marker')\n"
+        with pytest.raises(pytest.fail.Exception) as failure:
+            self._decide_in_child("./x", one_token)
+        assert "malformed-line-marker" in str(failure.value)
 
     def test_the_timing_child_still_decides_where_the_memory_cap_is_refused(self):
         refuse = (

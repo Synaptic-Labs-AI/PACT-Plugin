@@ -750,8 +750,8 @@ def _check_tool_allowed(input_data: dict) -> str | None:
 
 
 # The tools a read of the compaction summary arrives as: the lead's recovery
-# Read, and the secretary's Glob, Read or Bash.
-_SUMMARY_READ_TOOLS = frozenset({"Read", "Glob", "Bash"})
+# Read, the secretary's Glob, Read or Bash, and a Grep over the file.
+_SUMMARY_READ_TOOLS = frozenset({"Read", "Glob", "Grep", "Bash"})
 # The name without its extension, so the archive rename compact-summary-<ts>.txt also settles.
 _SUMMARY_STEM = COMPACT_SUMMARY_NAME.rsplit(".", 1)[0]
 
@@ -812,8 +812,28 @@ def _may_match_summary(pattern: str) -> bool:
     )
 
 
+def _grep_may_read_summary(tool_input, cwd) -> bool:
+    """True when a Grep's path or glob can reach the summary.
+
+    Its pattern is a regex over file contents and names no file. A path naming the
+    summary settles, and a glob is judged as a Glob pattern is. With no glob, a Grep
+    over a directory, or with no path (the working directory), searches every file
+    in it, so only a path naming an existing other file stays unsettled.
+    """
+    if not isinstance(tool_input, dict):
+        return False
+    path, glob = tool_input.get("path"), tool_input.get("glob")
+    if isinstance(path, str) and _SUMMARY_STEM in path:
+        return True
+    if isinstance(glob, str):
+        return _may_match_summary(glob)
+    if not isinstance(path, str) or not path:
+        return True
+    return not os.path.isfile(os.path.join(cwd if isinstance(cwd, str) else "", path))
+
+
 def _settle_before_summary_read(input_data: dict) -> None:
-    """Settle staged compaction summaries before a Read, Glob or Bash that names one.
+    """Settle staged compaction summaries before a Read, Glob, Grep or Bash that names one.
 
     postcompact_archive stages each summary instead of writing
     compact-summary.txt, because in every capture the transcript records that
@@ -822,6 +842,8 @@ def _settle_before_summary_read(input_data: dict) -> None:
     summary in place before the read opens the file. Every other call pays one
     string test, plus a pattern match for a Glob: any Glob wildcard able to match the
     summary settles, so a broad * Glob waits too, but only while a stage is pending.
+    A Grep is judged by its path and its glob alone, as _grep_may_read_summary says;
+    only a glob-less Grep checks the filesystem, to tell a file from a directory.
     A Glob past the bounds above (pattern length, brace expansions, expansion
     passes) settles unchecked, so the match does bounded work.
     The import sits after those tests and inside the try, so a broken
@@ -829,10 +851,14 @@ def _settle_before_summary_read(input_data: dict) -> None:
     the decision.
     """
     try:
-        if input_data.get("tool_name") not in _SUMMARY_READ_TOOLS:
+        tool_name = input_data.get("tool_name")
+        if tool_name not in _SUMMARY_READ_TOOLS:
             return
         tool_input = input_data.get("tool_input")
-        if _SUMMARY_STEM not in json.dumps(tool_input):
+        if tool_name == "Grep":
+            if not _grep_may_read_summary(tool_input, input_data.get("cwd")):
+                return
+        elif _SUMMARY_STEM not in json.dumps(tool_input):
             # A Glob wildcard can match the summary without spelling its name.
             pattern = tool_input.get("pattern") if isinstance(tool_input, dict) else None
             if not (isinstance(pattern, str) and _may_match_summary(pattern)):

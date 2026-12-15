@@ -356,7 +356,7 @@ class TestExistenceCountSurvivesTruncation:
         end = before.find("skip the count", start)
         assert end != -1, "the absent-ledger branch does not end at 'skip the count'"
         branch = before[start + len(head):end]
-        assert branch.lstrip().startswith("write it"), branch
+        assert branch.lstrip().startswith("write it with the Write tool,"), branch
         assert not re.search(r"\b(?:refuse|never|not|no|don't)\b", branch, re.I), branch
 
     def test_a_read_only_step_takes_an_absent_ledger_as_an_empty_set(self, skill_text):

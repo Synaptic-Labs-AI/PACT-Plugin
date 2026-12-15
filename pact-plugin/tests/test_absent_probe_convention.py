@@ -163,6 +163,8 @@ CONDITION = re.compile(r"^\s*(?:if|elif|while|until|!)\s")
 # The paths an if/elif condition tests; a command in its then-body that reads one
 # of them is guarded by that test.
 TESTED_PATH = re.compile(r"(?:test|\[\[?)\s+-[abcdefghkprsuwxGLNOS]\s+(\S+)")
+# An -a, -o or ! inside one test joins it with another test.
+COMPOUND_TEST = re.compile(r"\s(?:-a|-o|!)\s")
 BODY_END = re.compile(r"^\s*(?:fi|else|elif)\b")
 # cat of a task file piped to jq is a read of a file that exists, not a probe. A task
 # file is the task store's <config dir>/tasks/<team>/<id>.json, or the <task file> placeholder.
@@ -280,9 +282,12 @@ def commands(unit: str):
             tested = set()
         condition = bool(CONDITION.match(head))
         if re.match(r"^\s*(?:if|elif)\s", head):
-            # A negated condition proves absence, so it guards no read.
+            # A negated or compound condition does not prove one path exists, so it
+            # guards no read.
             negated = re.match(r"^\s*(?:if|elif)\s+!", head)
-            tested = set() if negated else {p.strip("\"'") for p in TESTED_PATH.findall(" ".join(cmds))}
+            compound = len(cmds) > 1 or COMPOUND_TEST.search(head)
+            tested = set() if negated or compound else {
+                p.strip("\"'") for p in TESTED_PATH.findall(head)}
         for i, cmd in enumerate(cmds):
             reads_tested = bool(tested) and not condition and bool(
                 {p.strip("\"'") for p in _operands(cmd)} & tested)
@@ -359,6 +364,9 @@ class TestArmAShellShapeLint:
             "if ! [ -f /a/b ]; then cat /a/b; fi",
             'if [ -n "$P" ]; then cat "$P"; fi',
             'if test -z "$P"; then cat "$P"; fi',
+            "if test -f /a && ! test -f /b; then cat /b; fi",
+            "if test -f /a || test -f /b; then cat /a; fi",
+            "if [ -f /a -o -f /b ]; then cat /a; fi",
         ],
         ids=["ls", "grep-c", "cat", "fenced-test-f", "stat", "double-bracket", "test-x", "and-only",
              "grep-q", "head", "wc-l", "grep-q-e", "grep-e-dash-pattern", "grep-e-before-q",
@@ -368,7 +376,9 @@ class TestArmAShellShapeLint:
              "quoted-semicolon-in-pattern", "tasks-dir-not-task-store", "docs-tasks-json", "then-body-reads-other-path",
              "read-after-fi", "quoted-semicolon-before-probe", "quoted-ampersand-in-pattern", "quoted-pipe-in-pattern",
              "quoted-paren-in-pattern", "task-file-placeholder-to-head", "negated-test-then-read",
-             "negated-bracket-then-read", "string-test-n-then-read", "string-test-z-then-read"],
+             "negated-bracket-then-read", "string-test-n-then-read", "string-test-z-then-read",
+             "compound-and-negated-then-read", "compound-or-then-read",
+             "one-test-or-then-read"],
     )
     def test_positive_controls_are_flagged(self, unit):
         assert unit_is_bare_probe(unit), f"Arm A missed a bare probe: {unit!r}"
@@ -437,6 +447,8 @@ REGISTRY = (
     ("agents/pact-secretary.md", "Check for compact summary",
      ("Glob", "path {session_dir}", "pattern ./compact-summary.txt",
       "path {config_dir}/pact-sessions", "If Glob returns it, Read it", "Never test for either file",
+      "where {session_dir} is the session directory your Session context injected.",
+      "Resolve the session directory again only on the Directory does not exist branch below.",
       "If that first Glob errors with Directory does not exist for {session_dir}, the injected directory is wrong:",
       "resolve the session directory with the resolution step your pact-handoff-harvest skill defines",
       "use the directory it returns as your session directory from here on, and run the same Glob once against it.",

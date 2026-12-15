@@ -389,7 +389,7 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
         "paths", "session_journal", "session_registry",
         "session_state",
     }),  # compaction_owner reached via the function-level import that settles
-         # staged compaction summaries before a Read, Glob or Bash names one.
+         # staged compaction summaries before a Read, Glob, Grep or Bash names one.
          # #1023 SHRANK this closure: the carve-out's binding 5 no longer
          # imports bootstrap_marker_writer (it reads the gate-local
          # _secretary_in_members JOIN witness via the already-top-level
