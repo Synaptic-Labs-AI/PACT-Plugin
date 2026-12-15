@@ -157,7 +157,12 @@ PROBE = re.compile(
 )
 PATHLIKE = re.compile(r"[/{~$]|\.\w{1,5}\b")
 # Only a fallback makes a probe exit 0 on absence; X && Y still fails when X does.
-GUARD = re.compile(r"\|\||^\s*(?:if|elif|while|until)\b")
+# A guard covers only the commands of its own list: an || covers every command
+# before it in that and-or list, and an if/elif/while/until condition covers its list.
+CONDITION = re.compile(r"^\s*(?:if|elif|while|until|!)\s")
+# cat of a task file piped to jq is a read of a file that exists, not a probe.
+TASK_FILE_READ = re.compile(r"(?:/tasks/|<task file>)")
+PIPE_TO_JQ = re.compile(r"\\?\|\s*jq\b")
 SPAN = re.compile(r"`([^`\n]+)`")
 
 
@@ -217,18 +222,31 @@ def grep_file_operands(rest: str) -> str:
     return " ".join(files)
 
 
+def commands(unit: str):
+    """(command, guarded) for each command of a unit, split on ; and newlines into
+    and-or lists and on && and || within a list."""
+    for and_or in re.split(r";|\n", unit):
+        parts = re.split(r"(\|\||&&)", and_or)
+        cmds, ops = parts[0::2], parts[1::2]
+        condition = bool(CONDITION.match(and_or))
+        for i, cmd in enumerate(cmds):
+            yield cmd, condition or "||" in ops[i:]
+
+
 def unit_is_bare_probe(unit: str) -> bool:
-    if GUARD.search(unit):
-        return False
-    for m in PROBE.finditer(unit):
-        rest = m.group("rest")
-        if m.group("head") == "grep":
-            rest = grep_file_operands(rest)
-        if not PATHLIKE.search(rest):
+    for cmd, guarded in commands(unit):
+        if guarded:
             continue
-        if m.group("head") == "cat" and m.group("after").lstrip().startswith("|"):
-            continue
-        return True
+        for m in PROBE.finditer(cmd):
+            rest = m.group("rest")
+            if m.group("head") == "grep":
+                rest = grep_file_operands(rest)
+            if not PATHLIKE.search(rest):
+                continue
+            if (m.group("head") == "cat" and TASK_FILE_READ.search(m.group("rest"))
+                    and PIPE_TO_JQ.match(cmd[m.end("rest"):])):
+                continue
+            return True
     return False
 
 
@@ -265,11 +283,18 @@ class TestArmAShellShapeLint:
             "grep -qA3 '^x' /a/b.txt",
             "grep -A 3 -q '^x' /a/b.txt",
             "grep -q --max-count=1 '^x' /a/b.txt",
+            "ls /a/b.txt; foo || true",
+            "if true; then :; fi; ls /a/b.txt",
+            "foo || ls /a/b.txt",
+            "cat /a/b.txt | head",
+            "cat {session_dir}/x.json | jq .",
+            'cat "$HOME/.claude/tasks/t/1.json" | head -5',
         ],
         ids=["ls", "grep-c", "cat", "fenced-test-f", "stat", "double-bracket", "test-x", "and-only",
              "grep-q", "head", "wc-l", "grep-q-e", "grep-e-dash-pattern", "grep-e-before-q",
              "grep-long-quiet", "grep-long-count", "grep-long-silent", "grep-attached-arg",
-             "grep-arg-then-file", "grep-long-arg-joined"],
+             "grep-arg-then-file", "grep-long-arg-joined", "guard-in-another-list", "if-block-then-probe",
+             "fallback-runs-probe", "cat-piped-to-head", "cat-non-task-file-to-jq", "cat-task-file-to-head"],
     )
     def test_positive_controls_are_flagged(self, unit):
         assert unit_is_bare_probe(unit), f"Arm A missed a bare probe: {unit!r}"
@@ -292,10 +317,17 @@ class TestArmAShellShapeLint:
             "cmd | grep --max-count 1 --quiet a/b",
             "cmd | grep --context 2 -c a/b",
             "cmd | grep --quiet a/b",
+            "ls /a/b.txt || true; echo done",
+            "test -f /a/b && echo A || echo B",
+            "if test -f /a/b && grep -q x /a/b; then",
+            'cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{taskId}.json" | jq .metadata',
+            "cat <task file> | jq ...",
         ],
         ids=["cat-pipe", "guarded-test", "string-test", "if-guard", "bare-ls-word", "bare-test-word",
              "or-fallback", "until-guard", "grep-q-stdin", "head-stdin", "grep-short-arg-stdin",
-             "grep-m-arg-stdin", "grep-long-arg-stdin", "grep-context-arg-stdin", "grep-long-quiet-stdin"],
+             "grep-m-arg-stdin", "grep-long-arg-stdin", "grep-context-arg-stdin", "grep-long-quiet-stdin",
+             "fallback-in-own-list", "and-or-fallback", "if-condition-and-list", "task-file-to-jq",
+             "task-file-placeholder-to-jq"],
     )
     def test_negative_controls_pass(self, unit):
         assert not unit_is_bare_probe(unit), f"Arm A flagged a non-probe: {unit!r}"
@@ -317,6 +349,12 @@ class TestArmAShellShapeLint:
 
 # (file, anchor, required substrings, expected paragraph count)
 REGISTRY = (
+    ("protocols/pact-protocols.md", "When debugging session start failures that produce no per-session directory",
+     ("check for this log with the Glob tool", "path {config_dir}/pact-sessions", "pattern ./_session_init_failures.log",
+      "Read it only if Glob returns it"), 1),
+    ("protocols/pact-state-recovery.md", "When debugging session start failures that produce no per-session directory",
+     ("check for this log with the Glob tool", "path {config_dir}/pact-sessions", "pattern ./_session_init_failures.log",
+      "Read it only if Glob returns it"), 1),
     ("agents/pact-secretary.md", "Check for compact summary",
      ("Glob", "path {session_dir}", "pattern ./compact-summary.txt",
       "path {config_dir}/pact-sessions", "If Glob returns it, Read it", "Never test for either file",

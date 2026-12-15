@@ -4109,24 +4109,94 @@ class TestSummaryReadSettleSeat:
         import bootstrap_gate
 
         assert bootstrap_gate._MAX_BRACE_EXPANSIONS == 256
-        pattern = "./{" + ",".join(f"n{i}" for i in range(alternatives)) + "}-summary.txt"
+        pattern = "./{" + ",".join(["q"] * alternatives) + "}-summary.txt"  # under the length bound
         assert bootstrap_gate._may_match_summary(pattern) is settles
+
+    @pytest.mark.parametrize("pattern, settles", [("./" + "x" * 1022, False), ("./" + "x" * 1023, True)],
+                             ids=["at-length-bound-checked", "past-length-bound-settles"])
+    def test_a_glob_past_the_length_bound_settles_unchecked(self, pattern, settles):
+        import bootstrap_gate
+
+        assert bootstrap_gate._MAX_PATTERN_LENGTH == 1024
+        assert bootstrap_gate._may_match_summary(pattern) is settles
+
+    # One leading {z} costs one pass: 1 makes 4096 passes, 2 makes 4097.
+    @pytest.mark.parametrize("leading, settles", [(1, False), (2, True)],
+                             ids=["at-pass-bound-checked", "past-pass-bound-settles"])
+    def test_a_glob_past_the_pass_bound_settles_unchecked(self, leading, settles):
+        import bootstrap_gate
+
+        assert bootstrap_gate._MAX_EXPANSION_PASSES == 4096
+        pattern = "./" + "{z}" * leading + "{a,b}" * 8 + "{c}" * 14 + "x"
+        assert bootstrap_gate._may_match_summary(pattern) is settles
+
+    @pytest.mark.parametrize("pattern, settles", [
+        ("./compact-summar[^x].txt", True),
+        ("./compact-summar[^y].txt", False),
+        ("./compact-summar[!x].txt", True),
+        ("./compact-summar[!y].txt", False),
+    ], ids=["caret-negation-matches", "caret-negation-excludes", "bang-negation-matches",
+            "bang-negation-excludes"])
+    def test_a_leading_caret_in_a_bracket_negates_it_as_glob_reads_it(self, pattern, settles):
+        import bootstrap_gate
+
+        assert bootstrap_gate._may_match_summary(pattern) is settles
+
+    # Run in a child with a time limit and, where the platform allows it, a 2 GiB
+    # address-space cap, so a removed bound fails in seconds instead of hanging the
+    # suite or exhausting memory. macOS often refuses RLIMIT_AS; the timeout still holds.
+    _DECIDE = (
+        "import resource, sys, time\n"
+        "try:\n"
+        "    resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))\n"
+        "except (ValueError, OSError):\n"
+        "    pass\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import bootstrap_gate\n"
+        "pattern = sys.stdin.read()\n"
+        "start = time.monotonic()\n"
+        "decided = bootstrap_gate._may_match_summary(pattern)\n"
+        "print(decided, time.monotonic() - start)\n"
+    )
+
+    def _decide_in_child(self, pattern, source):
+        import subprocess
+
+        import bootstrap_gate
+
+        hooks = str(Path(bootstrap_gate.__file__).parent)
+        try:
+            child = subprocess.run([CHILD_PYTHON, "-c", source, hooks], input=pattern,
+                                   capture_output=True, text=True, timeout=10)
+        except subprocess.TimeoutExpired:
+            pytest.fail("the settle check ran past 10 s")
+        decided, elapsed = child.stdout.split() if child.stdout else ("", "inf")
+        return decided, float(elapsed), child.stderr[-2000:]
 
     @pytest.mark.parametrize("pattern, settles", [
         ("./" + "{a,b,c,d,e,f,g,h,i,j}" * 6 + "x", True),
         ("./" + "{a,b,c,d,e,f,g,h,i,j}" * 7 + "x", True),
-        ("./" + "{a}" * 2000 + "x", False),
+        ("./" + "{a}" * 80000 + "x", True),
+        ("./" + "{a,b}" * 8 + "{c}" * 300, True),
+        ("./" + "{a}" * 300 + "x", False),
         ("./{" + ",".join(f"n{i}" for i in range(20000)) + "}" + "x" * 200000, True),
-    ], ids=["six-groups-of-ten", "seven-groups-of-ten", "two-thousand-single-groups",
-            "one-huge-group-long-tail"])
-    def test_a_many_alternative_glob_is_decided_in_well_under_a_second(self, pattern, settles):
-        import time
+    ], ids=["six-groups-of-ten", "seven-groups-of-ten", "eighty-thousand-single-groups",
+            "many-passes-under-length-bound", "three-hundred-single-groups", "one-huge-group-long-tail"])
+    def test_a_costly_glob_is_decided_in_well_under_a_second(self, pattern, settles):
+        decided, elapsed, stderr = self._decide_in_child(pattern, self._DECIDE)
+        assert decided == str(settles), stderr
+        assert elapsed < 0.5
 
-        import bootstrap_gate
-
-        start = time.monotonic()
-        assert bootstrap_gate._may_match_summary(pattern) is settles
-        assert time.monotonic() - start < 0.5
+    def test_the_timing_child_still_decides_where_the_memory_cap_is_refused(self):
+        refuse = (
+            "import resource\n"
+            "def _refuse(*args):\n"
+            "    raise ValueError('not allowed')\n"
+            "resource.setrlimit = _refuse\n"
+        )
+        decided, elapsed, stderr = self._decide_in_child("./" + "{a}" * 80000 + "x", refuse + self._DECIDE)
+        assert decided == "True", stderr
+        assert elapsed < 0.5
 
     def test_the_gate_settles_before_it_answers_a_summary_read(self, monkeypatch, tmp_path, capsys):
         from shared import compaction_owner

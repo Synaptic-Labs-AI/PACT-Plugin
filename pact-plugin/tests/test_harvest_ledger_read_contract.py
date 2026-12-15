@@ -326,6 +326,13 @@ class TestExistenceCountSurvivesTruncation:
         )
         assert "path {ledger path}" in call, call
         assert "output_mode count" in call, call
+        # Allow-list: the call carries exactly these parameters and nothing else, so
+        # any added parameter (a limiter, glob, type, -i, multiline) reds.
+        raw = _GREP_CALL.findall(region(skill_text, "### Step 8", "### Step 9"))[0]
+        params = raw.split("tool:", 1)[1].strip()
+        assert re.fullmatch(r"`\w+` `[^`]+`(?:, `\w+` `[^`]+`)*\.", params), params
+        assert [name for name, _ in re.findall(r"`(\w+)` `([^`]+)`", params)] == [
+            "path", "pattern", "output_mode"], params
         # A limiter may sit in any sentence of Step 8, not only the call's own.
         step8 = region(skill_text, "### Step 8", "### Step 9")
         for limiter in (r"\bhead_limit\b", r"\boffset\b", r"\bhead\b"):
@@ -343,7 +350,7 @@ class TestExistenceCountSurvivesTruncation:
         # The branch, from its condition to "skip the count", must write the
         # ledger and carry no refusal or negation: a bare "write it" token is
         # also satisfied by "do not write it".
-        head = "At this step, if Glob returns nothing, the ledger is absent:"
+        head = "(a) If Glob returns nothing, the ledger is absent:"
         start = before.find(head)
         assert start != -1, f"no {head!r} clause before the count routes"
         end = before.find("skip the count", start)
@@ -353,21 +360,29 @@ class TestExistenceCountSurvivesTruncation:
         assert not re.search(r"\b(?:refuse|never|not|no|don't)\b", branch, re.I), branch
 
     def test_a_read_only_step_takes_an_absent_ledger_as_an_empty_set(self, skill_text):
+        # The read-only rule: absence (nothing, or the platform-given directory
+        # missing) is an empty set and writes nothing; any other error refuses.
         step8 = region(skill_text, "### Step 8", "### Step 9")
         assert step8, "Step 8 region is empty — nothing was read"
-        assert ("At a step that only reads the ledger, an absent ledger means your "
-                "processed set is empty.") in step8
+        plain = step8.replace("`", "")
+        head = "At a step that only reads the ledger, take the first of these three that applies:"
+        start = plain.find(head)
+        assert start != -1, f"no {head!r} clause in Step 8"
+        rule = plain[start:plain.find("At this step,", start)]
+        assert ("if Glob returns nothing, or errors with Directory does not exist for that "
+                "platform-given directory itself, your processed set is empty, so write nothing "
+                "and skip the count;") in rule, rule
+        assert "on any other Glob error, or an error on any other path, refuse and report;" in rule, rule
 
     def test_a_missing_memory_directory_is_absence_and_any_other_glob_error_refuses(self, skill_text):
         step8 = region(skill_text, "### Step 8", "### Step 9")
         assert step8, "Step 8 region is empty — nothing was read"
         plain = step8.replace("`", "")
-        assert ("If Glob errors with Directory does not exist for that platform-given directory "
-                "itself, the ledger is absent too: at a step that only reads the ledger, handle it "
-                "as in (a); at this step, write it the same way with the Write tool") in plain
+        assert ("(b) If Glob errors with Directory does not exist for that platform-given directory "
+                "itself, the ledger is absent too: write it the same way with the Write tool") in plain
         # The refusal arm: the sentence that opens on any other Glob error must
         # refuse and never write, so a version that drops either reddens.
-        head = "Any other Glob error, or an error on any other path,"
+        head = "(c) **Any other Glob error, or an error on any other path,"
         start = plain.find(head)
         assert start != -1, f"no {head!r} sentence in Step 8"
         sentence = plain[start:plain.find(".", start) + 1]
@@ -379,9 +394,9 @@ class TestExistenceCountSurvivesTruncation:
         assert step8, "Step 8 region is empty — nothing was read"
         plain = step8.replace("`", "")
         markers = (
-            "Then take the first of these four branches that applies.",
-            "(a) At a step that only reads the ledger, an absent ledger means your processed set is empty.",
-            "At this step, if Glob returns nothing, the ledger is absent:",
+            "At a step that only reads the ledger, take the first of these three that applies:",
+            "At this step, take the first of these four branches that applies.",
+            "(a) If Glob returns nothing, the ledger is absent:",
             "(b) If Glob errors with Directory does not exist",
             "(c) **Any other Glob error",
             "(d) If Glob returns the ledger, count with the Grep tool",
@@ -390,7 +405,6 @@ class TestExistenceCountSurvivesTruncation:
         positions = [plain.find(m) for m in markers]
         assert -1 not in positions, dict(zip(markers, positions))
         assert positions == sorted(positions), dict(zip(markers, positions))
-        assert "an absent ledger means your processed set is empty. Write nothing there" in plain
 
     def test_a_grep_error_is_refused_after_the_counts(self, skill_text):
         step8 = region(skill_text, "### Step 8", "### Step 9")

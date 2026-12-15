@@ -756,22 +756,27 @@ _SUMMARY_READ_TOOLS = frozenset({"Read", "Glob", "Bash"})
 _SUMMARY_STEM = COMPACT_SUMMARY_NAME.rsplit(".", 1)[0]
 
 
-# Most brace expansions a Glob pattern may have before the settle check stops
-# expanding it and settles anyway.
+# Bounds on the settle check's pattern work. Past any of them the check stops and
+# settles anyway: settling is harmless, and finishing the work is not.
+_MAX_PATTERN_LENGTH = 1024
 _MAX_BRACE_EXPANSIONS = 256
+_MAX_EXPANSION_PASSES = 4096
 
 
 def _brace_expand(pattern: str) -> "list[str] | None":
     """Expand Glob braces, innermost group first, so nested groups expand too.
 
-    Returns None once the expansions would exceed _MAX_BRACE_EXPANSIONS, so the
-    work is bounded by that count whatever the pattern holds. Every pending string
+    Returns None once the expansions would exceed _MAX_BRACE_EXPANSIONS or the
+    loop would run more than _MAX_EXPANSION_PASSES passes. Every pending string
     yields at least one expansion, so pending plus finished plus a group's
     alternatives is a lower bound on the expansions, checked before the group is
-    expanded.
+    expanded. Each pass costs time linear in the string it searches, which the
+    caller bounds by _MAX_PATTERN_LENGTH.
     """
     pending, expanded = [pattern], []
-    while pending:
+    for _ in range(_MAX_EXPANSION_PASSES):
+        if not pending:
+            return expanded
         current = pending.pop()
         group = re.search(r"\{([^{}]*)\}", current)
         if not group:
@@ -783,20 +788,23 @@ def _brace_expand(pattern: str) -> "list[str] | None":
             return None
         head, tail = current[: group.start()], current[group.end():]
         pending.extend(head + alt + tail for alt in alternatives)
-    return expanded
+    return expanded if not pending else None
 
 
 def _may_match_summary(pattern: str) -> bool:
     """True when a Glob pattern's last segment, in any brace expansion, matches the summary.
 
-    A pattern with more than _MAX_BRACE_EXPANSIONS expansions settles without
-    being checked: settling is harmless, and expanding it is not.
+    A pattern longer than _MAX_PATTERN_LENGTH, or one _brace_expand gives up on,
+    settles without being checked. A leading ^ in a bracket negates it, as Glob
+    reads it; fnmatch spells that !.
     """
+    if len(pattern) > _MAX_PATTERN_LENGTH:
+        return True
     expansions = _brace_expand(pattern)
     if expansions is None:
         return True
     return any(
-        fnmatch.fnmatchcase(COMPACT_SUMMARY_NAME, expanded.rsplit("/", 1)[-1])
+        fnmatch.fnmatchcase(COMPACT_SUMMARY_NAME, expanded.rsplit("/", 1)[-1].replace("[^", "[!"))
         for expanded in expansions
     )
 
@@ -811,8 +819,8 @@ def _settle_before_summary_read(input_data: dict) -> None:
     summary in place before the read opens the file. Every other call pays one
     string test, plus a pattern match for a Glob: any Glob wildcard able to match the
     summary settles, so a broad * Glob waits too, but only while a stage is pending.
-    A Glob whose braces expand past _MAX_BRACE_EXPANSIONS settles unchecked, so the
-    match costs at most that many expansions.
+    A Glob past the bounds above (pattern length, brace expansions, expansion
+    passes) settles unchecked, so the match does bounded work.
     The import sits after those tests and inside the try, so a broken
     module can never reach this gate's decision. Never raises, and never changes
     the decision.
