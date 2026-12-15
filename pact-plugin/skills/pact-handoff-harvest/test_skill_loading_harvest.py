@@ -654,6 +654,12 @@ class TestLedgerPruneRulings:
         bullet = _prune_bullet(skill_content)
         assert "A project is a run of letters, digits, `_` and `-`; any other shape counts as no project." in bullet
 
+    def test_a_find_line_with_a_session_folder_outside_the_shape_stays_and_is_reported(self, skill_content):
+        bullet = _prune_bullet(skill_content)
+        assert ("A line whose session folder name holds any character other than letters, digits "
+                "and `-` cannot be verified either: the section stays; report that line to the "
+                "team-lead.") in bullet
+
     def test_equal_ts_is_not_later(self, skill_content):
         bullet = _prune_bullet(skill_content)
         assert "Equal `ts` values are not later: a tie means not complete, the section stays" in bullet

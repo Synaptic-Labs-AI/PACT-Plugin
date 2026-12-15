@@ -186,7 +186,7 @@ Report the findings surface, not only completion: for an external reviewer, read
 - `Glob` matches files, never directories. To learn whether a directory exists, glob a file that lives in it.
 - To learn whether a file contains a line, use the `Grep` tool with `output_mode` `count` on a file `Glob` has shown exists. Zero matches means absent.
 - Do not probe with `ls`, `stat`, `test`, `cat`, `head`, `wc -l`, `grep -q`, `grep -c` or `Read`. A read of the form `cat <task file> | jq ...` is not a probe; keep it.
-- Never treat a background command's output file existing as the command having finished: the file exists from launch. Wait for the harness's completion notice when it gives one. Otherwise have the command write a marker only at its end, such as `<command> > out 2>&1; echo rc=$? > out.done`, `Glob` for `./out.done`, and `Read` the output only once `Glob` returns the marker. If you run in-process you get no notice and cannot `Glob` while idle: check within the same turn, or SET `intentional_wait` naming the job before you idle, per the agent-teams skill's Wait Discipline for Self-Started Work.
+- Never treat a background command's output file existing as the command having finished: the file exists from launch. Wait for the harness's completion notice when it gives one. Otherwise have the command write a marker only at its end, such as `<command> > out 2>&1; echo rc=$? > out.done`, `Glob` for `./out.done`, and `Read` the output only once `Glob` returns the marker.
 
 ---
 

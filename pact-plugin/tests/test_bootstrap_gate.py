@@ -4103,17 +4103,30 @@ class TestSummaryReadSettleSeat:
         assert touched == []
         assert calls == []
 
-    @pytest.mark.parametrize("braces, expands, settles", [(8, True, False), (9, False, True)],
-                             ids=["eight-braces-expand", "nine-braces-settle-unexpanded"])
-    def test_a_glob_past_eight_braces_settles_without_expanding(self, monkeypatch, braces, expands, settles):
+    @pytest.mark.parametrize("alternatives, settles", [(256, False), (257, True)],
+                             ids=["at-expansion-bound-checked", "past-expansion-bound-settles"])
+    def test_a_glob_past_the_expansion_bound_settles_unchecked(self, alternatives, settles):
         import bootstrap_gate
 
-        expanded = []
-        real_expand = bootstrap_gate._brace_expand
-        monkeypatch.setattr(bootstrap_gate, "_brace_expand", lambda p: expanded.append(p) or real_expand(p))
-        pattern = "./" + "{a,b}" * braces + "x"
+        assert bootstrap_gate._MAX_BRACE_EXPANSIONS == 256
+        pattern = "./{" + ",".join(f"n{i}" for i in range(alternatives)) + "}-summary.txt"
         assert bootstrap_gate._may_match_summary(pattern) is settles
-        assert bool(expanded) is expands
+
+    @pytest.mark.parametrize("pattern, settles", [
+        ("./" + "{a,b,c,d,e,f,g,h,i,j}" * 6 + "x", True),
+        ("./" + "{a,b,c,d,e,f,g,h,i,j}" * 7 + "x", True),
+        ("./" + "{a}" * 2000 + "x", False),
+        ("./{" + ",".join(f"n{i}" for i in range(20000)) + "}" + "x" * 200000, True),
+    ], ids=["six-groups-of-ten", "seven-groups-of-ten", "two-thousand-single-groups",
+            "one-huge-group-long-tail"])
+    def test_a_many_alternative_glob_is_decided_in_well_under_a_second(self, pattern, settles):
+        import time
+
+        import bootstrap_gate
+
+        start = time.monotonic()
+        assert bootstrap_gate._may_match_summary(pattern) is settles
+        assert time.monotonic() - start < 0.5
 
     def test_the_gate_settles_before_it_answers_a_summary_read(self, monkeypatch, tmp_path, capsys):
         from shared import compaction_owner

@@ -152,7 +152,7 @@ class TestPopulation:
 
 PROBE = re.compile(
     r"(?:^\s*|[;&|({]\s*|\b(?:then|do|else)\s+)"
-    r"(?P<head>ls|stat|cat|head|wc\s+-l|(?:test|\[\[?)\s+-[abcdefghkprsuwxGLNOS]|grep(?=[^;&|)]*\s-[A-Za-z]*[cq][A-Za-z]*(?:\s|$)))"
+    r"(?P<head>ls|stat|cat|head|wc\s+-l|(?:test|\[\[?)\s+-[abcdefghkprsuwxGLNOS]|grep(?=[^;&|)]*\s(?:-(?:(?![efABCmdD])[A-Za-z])*[cq]\S*|--(?:quiet|silent|count))(?:\s|$)))"
     r"(?=\s)(?P<rest>[^;&|)]*)(?P<after>.?.?)"
 )
 PATHLIKE = re.compile(r"[/{~$]|\.\w{1,5}\b")
@@ -176,20 +176,40 @@ def units(text: str):
                 yield no, m.group(1)
 
 
+# grep options that take an argument: the last one in a short cluster takes the
+# next token unless the cluster carries it; a long one takes it unless joined by =.
+GREP_ARG_SHORT = "efABCmdD"
+GREP_ARG_LONG = re.compile(
+    r"--(?:regexp|file|after-context|before-context|context|max-count|directories|devices"
+    r"|include|exclude|exclude-dir|exclude-from|label|binary-files)$"
+)
+
+
 def grep_file_operands(rest: str) -> str:
-    """The operands of a grep that name files: -e/-f take the next token as the
-    pattern source, and otherwise the first operand is the pattern."""
+    """The operands of a grep that name files: an option's argument is skipped,
+    -e/-f (or --regexp/--file) supply the pattern, and otherwise the first
+    operand is the pattern."""
     try:
         tokens = shlex.split(rest)
     except ValueError:
         return rest
-    files, has_pattern, takes_arg = [], False, False
+    files, has_pattern, takes_arg, options_end = [], False, False, False
     for token in tokens:
         if takes_arg:
             takes_arg = False
-        elif token.startswith("-") and len(token) > 1:
-            if re.fullmatch(r"-[A-Za-z]*[ef]", token):
-                has_pattern = takes_arg = True
+        elif token == "--" and not options_end:
+            options_end = True
+        elif token.startswith("--") and not options_end:
+            name = token.split("=", 1)[0]
+            if name in ("--regexp", "--file"):
+                has_pattern = True
+            takes_arg = "=" not in token and bool(GREP_ARG_LONG.match(name))
+        elif token.startswith("-") and len(token) > 1 and not options_end:
+            for at, letter in enumerate(token[1:], 1):
+                if letter in GREP_ARG_SHORT:
+                    has_pattern = has_pattern or letter in "ef"
+                    takes_arg = at == len(token) - 1
+                    break
         elif not has_pattern:
             has_pattern = True
         else:
@@ -239,9 +259,17 @@ class TestArmAShellShapeLint:
             "grep -q -e '^x' {session_dir}/notes.md",
             "grep -q -e -x /a/b.txt",
             "grep -e '^x' -q /a/b.txt",
+            "grep --quiet '^x' /a/b.txt",
+            "grep --count '^x' {session_dir}/notes.md",
+            "grep --silent '^x' /a/b.txt",
+            "grep -qA3 '^x' /a/b.txt",
+            "grep -A 3 -q '^x' /a/b.txt",
+            "grep -q --max-count=1 '^x' /a/b.txt",
         ],
         ids=["ls", "grep-c", "cat", "fenced-test-f", "stat", "double-bracket", "test-x", "and-only",
-             "grep-q", "head", "wc-l", "grep-q-e", "grep-e-dash-pattern", "grep-e-before-q"],
+             "grep-q", "head", "wc-l", "grep-q-e", "grep-e-dash-pattern", "grep-e-before-q",
+             "grep-long-quiet", "grep-long-count", "grep-long-silent", "grep-attached-arg",
+             "grep-arg-then-file", "grep-long-arg-joined"],
     )
     def test_positive_controls_are_flagged(self, unit):
         assert unit_is_bare_probe(unit), f"Arm A missed a bare probe: {unit!r}"
@@ -259,9 +287,15 @@ class TestArmAShellShapeLint:
             "until test -f /a/b; do sleep 1; done",
             "echo \"$TOKEN\" | grep -qE '^\\d+:[A-Za-z0-9_-]{35}$'",
             "git log --oneline | head -20",
+            "cmd | grep -A 3 -q a/b",
+            "cmd | grep -m 1 --count x.y",
+            "cmd | grep --max-count 1 --quiet a/b",
+            "cmd | grep --context 2 -c a/b",
+            "cmd | grep --quiet a/b",
         ],
         ids=["cat-pipe", "guarded-test", "string-test", "if-guard", "bare-ls-word", "bare-test-word",
-             "or-fallback", "until-guard", "grep-q-stdin", "head-stdin"],
+             "or-fallback", "until-guard", "grep-q-stdin", "head-stdin", "grep-short-arg-stdin",
+             "grep-m-arg-stdin", "grep-long-arg-stdin", "grep-context-arg-stdin", "grep-long-quiet-stdin"],
     )
     def test_negative_controls_pass(self, unit):
         assert not unit_is_bare_probe(unit), f"Arm A flagged a non-probe: {unit!r}"
@@ -285,7 +319,8 @@ class TestArmAShellShapeLint:
 REGISTRY = (
     ("agents/pact-secretary.md", "Check for compact summary",
      ("Glob", "path {session_dir}", "pattern ./compact-summary.txt",
-      "path {config_dir}/pact-sessions", "If Glob returns it, Read it", "Never test for either file"), 1),
+      "path {config_dir}/pact-sessions", "If Glob returns it, Read it", "Never test for either file",
+      "Treat a Glob error on either path as Glob returning nothing there: there is no summary to read, so continue."), 1),
     ("skills/pact-handoff-harvest/SKILL.md", "Decide whether your section exists",
      ("pattern ./session_processed_tasks.md", "Grep", "output_mode count",
       "pattern ^## team={your team_id}", "is NOT 0: refuse and report"), 1),
@@ -295,7 +330,8 @@ REGISTRY = (
     ("skills/pact-handoff-harvest/SKILL.md", "**Existence.**",
      ("pattern {project}/{session_id}/session-journal.jsonl", "path {config_dir}/pact-sessions",
       "are the last two folder names of the session directory",
-      "whether it came from the header or from the find line"), 1),
+      "whether it came from the header or from the find line",
+      "A Glob error, such as {config_dir}/pact-sessions not existing, means the section cannot be verified: it stays."), 1),
     ("skills/pact-handoff-harvest/SKILL.md", "Look for session-journal.jsonl in",
      ("pattern {project}/*/session-journal.jsonl", "path {config_dir}/pact-sessions",
       "process the matches it returned and report the truncation to the team-lead",
@@ -360,7 +396,12 @@ CONVENTION_PHRASES = (
     " the file exists from launch.",
     "Otherwise have the command write a marker only at its end",
     "Read the output only once Glob returns the marker.",
-    "check within the same turn, or SET intentional_wait naming the job before you idle",
+)
+# The in-process clause applies to a teammate only, so the orchestrator copy omits it.
+IN_PROCESS_CLAUSE = (
+    " If you run in-process you get no notice and cannot `Glob` while idle: check within the same"
+    " turn, or SET `intentional_wait` naming the job before you idle, per the agent-teams skill's"
+    " Wait Discipline for Self-Started Work."
 )
 
 
@@ -387,9 +428,16 @@ class TestConvention:
         missing = [p for p in CONVENTION_PHRASES if _plain(p) not in body]
         assert not missing, f"{rel}: convention lacks {missing}"
 
-    def test_the_two_copies_are_byte_identical(self):
+    def test_the_agent_teams_copy_carries_the_in_process_clause(self):
+        assert IN_PROCESS_CLAUSE in "\n".join(convention_bullets(CONVENTION_COPIES[0]))
+
+    def test_the_orchestrator_copy_omits_the_in_process_clause(self):
+        body = _plain("\n".join(convention_bullets(CONVENTION_COPIES[1])))
+        assert "in-process" not in body and "intentional_wait" not in body, body
+
+    def test_the_two_copies_differ_only_by_the_in_process_clause(self):
         a, b = (convention_bullets(rel) for rel in CONVENTION_COPIES)
-        assert a == b, "the two convention copies diverged"
+        assert [line.replace(IN_PROCESS_CLAUSE, "") for line in a] == b, "the two convention copies diverged"
 
 
 # ---------------------------------------------------------------- Arm C
