@@ -37,8 +37,12 @@ process. It writes no journal row and
 claims NO emitted-marker. It prints one stderr line,
   PACT handoff emit deferred: reason=session_context_unavailable frame=<lead|teammate|unknown> source=agent_handoff_emitter task_id=<id>
 and, for frame=lead only, appends a handoff_emit_deferred entry to
-<config>/pact-sessions/_session_init_failures.log. It exits 0 with
-suppressOutput. Re-dispatching TaskCompleted after the context is persisted
+<config>/pact-sessions/_session_init_failures.log. The platform can fire
+TaskCompleted more than once for one completion (once per matching frame; an
+in-process teammate completion fires as both the teammate and the lead frame),
+and each fire writes its own line and, for frame=lead, its own entry. Group
+entries by task_id: repeats for one task are one event, not several losses.
+It exits 0 with suppressOutput. Re-dispatching TaskCompleted after the context is persisted
 emits exactly once (the marker is content-keyed and was never claimed).
 frame=teammate is the normal path for a separate-process teammate, whose
 HANDOFF is journaled by the lead-side emit; frame=lead or frame=unknown can

@@ -73,7 +73,9 @@ def note_deferral(
 ) -> None:
     """Failure-log entry, LEAD FRAME ONLY. A teammate or unknown frame writes
     nothing: a tmux teammate defers on every completion by design. Never
-    raises."""
+    raises. One entry per call. One completion can produce several, one per
+    TaskCompleted fire and one from the lead-side emit; readers group by
+    task_id."""
     if frame != FRAME_LEAD:
         return
     try:
