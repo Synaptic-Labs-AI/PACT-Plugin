@@ -23,6 +23,8 @@ import review_scratch  # pyright: ignore[reportMissingImports]  # conftest adds 
 from helpers import CHILD_PYTHON
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "review_scratch.py"
+# Captured before the autouse isolation fixture repoints the temp dir at tmp_path.
+REAL_TEMPDIR = tempfile.gettempdir()
 
 
 def make_root(tmp_path, name="pact-review-test"):
@@ -115,6 +117,10 @@ def test_retention_boundaries(tmp_path, capsys, keep, expected):
         make_round(root, f"r{index}", mtime=1_700_000_000)
     rc, _out, _err = run(capsys, "prune", "--root", str(root), "--keep", str(keep))
     assert rc == 0
+    if keep == 0:
+        # --keep 0 removes every child and then the root itself.
+        assert not root.exists()
+        return
     assert round_names(root) == sorted(expected)
 
 
@@ -586,6 +592,8 @@ def test_group_writable_target_round_is_refused(tmp_path, capsys):
         ("begin", "--root", str(root), "--label", "r1", "--min-free-gb", "0"),
         ("end", "--root", str(root), "--label", "r1"),
     ):
+        # Not private (begin re-privatizes the root): end's strict check applies.
+        os.chmod(root, 0o755)
         rc, out, err = run(capsys, *argv)
         assert rc == 2
         assert "refused" in err
@@ -595,6 +603,7 @@ def test_group_writable_target_round_is_refused(tmp_path, capsys):
 
 def test_unsafe_candidate_round_is_skipped_and_reported(tmp_path, capsys):
     root = make_root(tmp_path)
+    os.chmod(root, 0o755)  # not private: the strict child check applies
     unsafe = make_round(root, "r0", files=("keep.txt",))
     make_round(root, "r1", mtime=2_000)
     os.utime(unsafe, (1_000, 1_000))
@@ -1049,12 +1058,16 @@ def test_mismatched_session_marker_is_refused(tmp_path, capsys, command):
 def test_markerless_root_is_warned_about_by_end_and_prune(tmp_path, capsys):
     root = make_root(tmp_path)
     make_round(root, "r1", files=("x.txt",))
+    marker = root / review_scratch.SESSION_MARKER
     rc, _out, err = run(capsys, "end", "--root", str(root), "--label", "r1")
     assert rc == 0
     assert "no session marker" in err
+    assert marker.read_text(encoding="utf-8").strip() == "test"
+    marker.unlink()
     rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
     assert rc == 0
     assert "no session marker" in err
+    assert marker.read_text(encoding="utf-8").strip() == "test"
 
 
 def test_rnn_named_non_directory_is_reported(tmp_path, capsys):
@@ -1190,6 +1203,7 @@ def test_empty_marker_is_treated_as_absent(tmp_path, capsys):
     rc, _out, err = run(capsys, "end", "--root", str(root), "--label", "r1")
     assert rc == 0
     assert "no session marker" in err
+    assert (root / ".pact-review-session").read_text(encoding="utf-8").strip() == "test"
     rc, _out, _err = run(
         capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
     )
@@ -1588,6 +1602,7 @@ def test_retained_tmp_clear_retries_once(tmp_path, capsys, monkeypatch):
 
 def test_prune_report_carries_skipped_labels(tmp_path, capsys):
     root = make_root(tmp_path)
+    os.chmod(root, 0o755)  # not private: the strict child check applies
     unsafe = make_round(root, "r0")
     os.chmod(unsafe, 0o770)
     foreign = tmp_path / "foreign"
@@ -1817,7 +1832,7 @@ def test_tmpdir_default_boundary_is_100_bytes(capsys):
         base = Path(
             tempfile.mkdtemp(
                 prefix="pact-pr-",
-                dir=os.path.realpath(tempfile.gettempdir()),
+                dir=os.path.realpath(REAL_TEMPDIR),
             )
         )
     except OSError as exc:
@@ -1923,6 +1938,7 @@ def test_symlinked_lane_marker_is_skipped_and_reported(tmp_path, capsys):
 
 def test_prune_safe_candidate_fills_the_slot_an_unsafe_one_cannot(tmp_path, capsys):
     root = make_root(tmp_path)
+    os.chmod(root, 0o755)  # not private: the strict child check applies
     unsafe = make_round(root, "r3", mtime=3_000, files=("keep.txt",))
     safe_new = make_round(root, "r2", mtime=2_000)
     safe_old = make_round(root, "r1", mtime=1_000)
@@ -2355,7 +2371,7 @@ def test_swapped_intermediate_symlink_is_refused_not_followed(
 
 
 def test_exit3_manual_sweep_quotes_the_parent_path(tmp_path, capsys, monkeypatch):
-    """The suggested find command shell-quotes a user-controlled parent, so a
+    """The suggested sweep command shell-quotes a user-controlled parent, so a
     space cannot break the command; the raw path stays unexecutable prose."""
     parent = tmp_path / "with space"
     parent.mkdir(mode=0o700)
@@ -2370,8 +2386,8 @@ def test_exit3_manual_sweep_quotes_the_parent_path(tmp_path, capsys, monkeypatch
     )
     assert rc == 3
     assert out == ""
-    assert f"find '{parent}'" in err
-    assert f"find {parent} " not in err
+    assert f"--parent '{parent}'" in err
+    assert f"--parent {parent} " not in err
 
 
 # ---------------------------------------------------------------------------
@@ -2646,8 +2662,8 @@ def _retarget_after_the_round_check(tmp_path, link, victim_parent, monkeypatch):
     the seam the fix pins: every later step must still use the real root."""
     real_check = review_scratch.check_dir_safety
 
-    def retargeting_check(path, role):
-        real_check(path, role)
+    def retargeting_check(path, role, **kwargs):
+        real_check(path, role, **kwargs)
         if role == "round":
             fresh = tmp_path / "link.new"
             fresh.symlink_to(victim_parent, target_is_directory=True)
@@ -3419,3 +3435,293 @@ def test_rollback_keeps_a_genuine_lane_tmp_failure(
     assert f"failed={lane_tmp}" in err, (
         "a lane tmp that survived the rollback must still be reported"
     )
+
+
+# ---------------------------------------------------------------------------
+# Dead-session sweep, heartbeat, private-root relaxation and whole-root removal.
+# Smoke arms, one per new path; the exhaustive matrix lives elsewhere.
+# ---------------------------------------------------------------------------
+
+NOW = 2_000_000_000
+HOUR = 3600
+
+
+@pytest.fixture(autouse=True)
+def _isolate_temp_dirs(tmp_path, monkeypatch):
+    """No arm may reach the real temp directory: begin sweeps dirname(root)."""
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.delenv("PACT_REVIEW_ORPHAN_HOURS", raising=False)
+
+
+def sweep_parent_dir(tmp_path):
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700)
+    return parent
+
+
+def make_session_root(parent, tag, age_hours=None, marker=True, files=("r01/lane/f.txt",)):
+    """A hex-named root whose FILES are aged; directory times are irrelevant."""
+    root = parent / f"pact-review-{tag}"
+    root.mkdir(mode=0o700)
+    paths = []
+    if marker:
+        paths.append(root / review_scratch.SESSION_MARKER)
+        paths[-1].write_text(tag + "\n", encoding="utf-8")
+    for relative in files:
+        target = root / relative
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        target.write_text("x", encoding="utf-8")
+        paths.append(target)
+    if age_hours is not None:
+        stamp = NOW - age_hours * HOUR
+        for path in paths:
+            os.utime(path, (stamp, stamp))
+    return root
+
+
+def test_sweep_removes_stale_and_keeps_own_fresh_and_no_evidence(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    parent = sweep_parent_dir(tmp_path)
+    stale = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    stale_unmarked = make_session_root(parent, "0a1b2c3e", age_hours=200, marker=False)
+    own = make_session_root(parent, "11111111", age_hours=200)
+    fresh = make_session_root(parent, "22222222", age_hours=1)
+    no_evidence = make_session_root(parent, "33333333", marker=False, files=())
+    (no_evidence / "r01" / "lane").mkdir(parents=True)
+    other_name = make_session_root(parent, "not-hex", age_hours=200)
+    rc, out, err = run(
+        capsys, "sweep", "--session", "11111111", "--parent", str(parent)
+    )
+    assert rc == 0, err
+    payload = json.loads(out)
+    assert sorted(payload["swept"]) == sorted([str(stale), str(stale_unmarked)])
+    assert payload["dry_run"] is False
+    assert not stale.exists() and not stale_unmarked.exists()
+    assert own.is_dir() and fresh.is_dir() and no_evidence.is_dir() and other_name.is_dir()
+    reasons = {os.path.basename(item["path"]): item["reason"] for item in payload["skipped"]}
+    assert reasons["pact-review-11111111"] == "own session"
+    assert reasons["pact-review-22222222"].startswith("live: ")
+    assert reasons["pact-review-33333333"] == "no-evidence"
+    assert reasons["pact-review-not-hex"] == "name is not a session tag"
+    assert not [name for name in os.listdir(parent) if name.startswith(".pact-review-sweeping-")]
+    assert "review-scratch: sweep parent=" in err
+
+
+def test_sweep_dry_run_and_zero_hours_delete_nothing(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    parent = sweep_parent_dir(tmp_path)
+    stale = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    rc, out, _err = run(
+        capsys, "sweep", "--session", "11111111", "--parent", str(parent), "--dry-run"
+    )
+    assert rc == 0
+    assert json.loads(out)["swept"] == [str(stale)]
+    assert stale.is_dir()
+    rc, out, err = run(
+        capsys, "sweep", "--session", "11111111", "--parent", str(parent),
+        "--orphan-hours", "0",
+    )
+    assert rc == 0
+    assert json.loads(out)["swept"] == []
+    assert "(disabled)" in err
+    assert stale.is_dir()
+
+
+def test_sweep_without_parent_is_a_usage_error(tmp_path, capsys):
+    with pytest.raises(SystemExit) as exc:
+        review_scratch.main(["sweep", "--session", "11111111"])
+    assert exc.value.code == review_scratch.USAGE
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-1", "soon"])
+def test_bad_orphan_hours_env_fails_begin_before_anything_is_touched(
+    tmp_path, capsys, monkeypatch, value
+):
+    monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", value)
+    root = tmp_path / "pact-review-test"
+    rc, out, _err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == review_scratch.USAGE
+    assert out == ""
+    assert not root.exists()
+
+
+def test_begin_sweeps_a_stale_sibling_and_reports_it(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    parent = sweep_parent_dir(tmp_path)
+    stale = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    root = parent / "pact-review-11111111"
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 0, err
+    assert json.loads(out)["swept"] == [str(stale)]
+    assert not stale.exists()
+    assert (root / "r01" / "tmp").is_dir()
+
+
+def test_begin_exit_is_unchanged_by_a_sweep_failure(tmp_path, capsys, monkeypatch):
+    def failing_sweep(*_args, **_kwargs):
+        return {
+            "swept": [],
+            "skipped": [],
+            "failed": [{"path": "/x/pact-review-0a1b2c3d", "error": "boom"}],
+        }
+
+    monkeypatch.setattr(review_scratch, "sweep_parent", failing_sweep)
+    root = make_root(tmp_path)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 0, err
+    assert json.loads(out)["swept"] == []
+    assert "sweep failed /x/pact-review-0a1b2c3d: boom" in err
+    assert (root / "r01" / "tmp").is_dir()
+
+    def raising_sweep(*_args, **_kwargs):
+        raise review_scratch.Refusal("parent gate")
+
+    monkeypatch.setattr(review_scratch, "sweep_parent", raising_sweep)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r02", "--min-free-gb", "0"
+    )
+    assert rc == 0, err
+    assert "sweep skipped: parent gate" in err
+    assert (root / "r02" / "tmp").is_dir()
+
+
+@pytest.mark.parametrize("command", ["begin", "end", "prune"])
+def test_heartbeat_refreshes_the_marker(tmp_path, capsys, monkeypatch, command):
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    root = make_root(tmp_path)
+    marker = root / review_scratch.SESSION_MARKER
+    marker.write_text("test\n", encoding="utf-8")
+    os.utime(marker, (1_000, 1_000))
+    argv = {
+        "begin": ("begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"),
+        "end": ("end", "--root", str(root), "--label", "r01"),
+        "prune": ("prune", "--root", str(root), "--keep", "1"),
+    }[command]
+    rc, _out, err = run(capsys, *argv)
+    assert rc == 0, err
+    assert marker.stat().st_mtime == NOW
+
+
+def test_symlinked_marker_is_refused_by_the_heartbeat(tmp_path, capsys):
+    root = make_root(tmp_path)
+    target = tmp_path / "elsewhere"
+    target.write_text("test\n", encoding="utf-8")
+    os.utime(target, (1_000, 1_000))
+    (root / review_scratch.SESSION_MARKER).symlink_to(target)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
+    assert rc == review_scratch.REFUSED
+    assert target.stat().st_mtime == 1_000
+
+
+@pytest.mark.parametrize("command", ["end", "prune"])
+def test_group_writable_round_is_deleted_inside_a_private_root(tmp_path, capsys, command):
+    root = make_root(tmp_path)
+    agent_round = make_round(root, "r01", files=("clone/f.txt",))
+    os.chmod(agent_round, 0o775)
+    argv = {
+        "end": ("end", "--root", str(root), "--label", "r01"),
+        "prune": ("prune", "--root", str(root), "--keep", "0"),
+    }[command]
+    rc, _out, err = run(capsys, *argv)
+    assert rc == 0, err
+    assert not agent_round.exists()
+
+
+def test_keep_zero_removes_the_root_with_strays_and_marker(tmp_path, capsys):
+    root = make_root(tmp_path)
+    (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
+    make_round(root, "r01", files=("x.txt",))
+    stray = root / "c7"
+    stray.mkdir(mode=0o775)
+    (stray / "y.txt").write_text("y", encoding="utf-8")
+    (root / "loose.txt").write_text("z", encoding="utf-8")
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    assert rc == 0, err
+    assert "root=removed" in err
+    assert not root.exists()
+
+
+def test_keep_zero_leaves_a_root_holding_an_unsafe_child(tmp_path, capsys):
+    root = make_root(tmp_path)
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    (root / "r5").symlink_to(foreign, target_is_directory=True)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    assert rc == 0
+    assert "root=left" in err
+    assert (root / "r5").is_symlink()
+    assert (root / review_scratch.SESSION_MARKER).is_file()
+
+
+def test_recreated_marker_survives_a_failed_time_update(tmp_path, capsys, monkeypatch):
+    """A utime failure after a full write warns and keeps the new marker."""
+    root = make_root(tmp_path)
+
+    def failing_utime(*_args, **_kwargs):
+        raise OSError(errno.EROFS, "read-only")
+
+    monkeypatch.setattr(review_scratch.os, "utime", failing_utime)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
+    assert rc == 0, err
+    assert "cannot refresh session marker" in err
+    marker = root / review_scratch.SESSION_MARKER
+    assert marker.read_text(encoding="utf-8").strip() == "test"
+
+
+def test_sweep_example_keeps_the_tmpdir_expansion(capsys):
+    """The pasteable sweep example must expand TMPDIR; without the dollar sign
+    the parent is a relative path and the pasted command exits 2."""
+    assert '--parent "${TMPDIR:-/tmp}"' in review_scratch.EXAMPLES["sweep"]
+    with pytest.raises(SystemExit) as exc:
+        review_scratch.main(["sweep", "--help"])
+    assert exc.value.code == 0
+    assert '"${TMPDIR:-/tmp}"' in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        review_scratch.main(["sweep", "--session", "3f2a9c1e"])
+    assert '--parent "${TMPDIR:-/tmp}"' in capsys.readouterr().err
+
+
+def test_exit3_begin_always_reports_the_sweep(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    parent = sweep_parent_dir(tmp_path)
+    fresh = make_session_root(parent, "22222222", age_hours=1)
+    monkeypatch.setattr(
+        review_scratch.shutil,
+        "disk_usage",
+        lambda _path: types.SimpleNamespace(free=5 * 1024 ** 3),
+    )
+    root = parent / "pact-review-11111111"
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "15"
+    )
+    assert rc == 3
+    assert out == ""
+    assert "review-scratch: sweep parent=" in err
+    assert "pact-review-22222222(live: " in err
+    assert fresh.is_dir()
+
+
+def test_sweep_ignores_hardlinked_entries_when_judging(tmp_path, capsys, monkeypatch):
+    """A git clone's objects share an inode with the source repo, whose use keeps
+    freshening it; a hardlinked entry must never make a dead root look live."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    parent = sweep_parent_dir(tmp_path)
+    stale = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    outside = tmp_path / "source-object"
+    outside.write_text("shared object", encoding="utf-8")
+    linked = stale / "r01" / "lane" / "clone-object"
+    os.link(outside, linked)
+    os.utime(outside, (NOW, NOW))  # fresh, and the same inode as the linked entry
+    rc, out, err = run(capsys, "sweep", "--session", "11111111", "--parent", str(parent))
+    assert rc == 0, err
+    assert json.loads(out)["swept"] == [str(stale)]
+    assert not stale.exists()
+    assert outside.read_text(encoding="utf-8") == "shared object"
+    assert outside.stat().st_nlink == 1

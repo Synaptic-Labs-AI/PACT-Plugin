@@ -18,6 +18,25 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
+## v4.9.6: sweep dead sessions' review scratch, remove the whole root at wrap-up
+
+### Summary
+
+Review scratch that sessions leave behind when they end without wrap-up no longer stays in the temp directory forever. The review-scratch helper now removes other sessions' review roots once nothing in them has been written for 96 hours. It also removes group-writable rounds that agents created themselves inside a private root, and removes the whole root at wrap-up.
+
+### What landed
+
+- `review_scratch.py sweep --session TAG --parent DIR [--orphan-hours H] [--dry-run]`, also run by every `begin` before it measures free space. A root is removed only when all of these hold: it is a real, private, same-device directory you own; it is named `pact-review-` plus 8 hex characters; it is not your own session; its marker, if it has one, matches the name; it holds at least one counted file; and no counted file in it is newer than the orphan age (`PACT_REVIEW_ORPHAN_HOURS`, default 96; 0 disables the sweep). A counted file is a non-directory with a single link whose time is at most an hour in the future: directory times and hardlinked files, such as a git clone's objects shared with the source repository, are never evidence, and a root with nothing counted is kept. It is renamed aside and re-checked before it is deleted. A sweep failure never changes `begin`'s exit code.
+- `begin`, `end` and `prune` refresh the root's session marker on every call, and recreate it when it is missing, so a live session always has a fresh file.
+- Inside a private root, `end` and `prune` delete rounds and lanes that are group- or other-writable.
+- `prune --keep 0` removes every child of the root, then the root itself.
+- Reviewers are told a scratch path is valid for one round only. Wrap-up runs the sweep after its prune.
+- The free-space refusal points at `sweep` instead of a manual `find`.
+
+### Why
+
+On one host, the roots of three ended sessions held 9.3 GB. The space came from sessions that never reached wrap-up, rounds and clones that reviewers created themselves, and directories the old prune ignored.
+
 ## v4.9.5: peer discovery, split consultation cap, routing guidance
 
 ### Summary

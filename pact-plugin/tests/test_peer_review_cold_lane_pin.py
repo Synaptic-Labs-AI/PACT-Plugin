@@ -862,6 +862,12 @@ class TestReviewScratchLifecycle:
              "the bar on scratchpad-root review directories")),
             ("The round's scratch end state, defined in **Dispatch**, removes "
              "every lane with the round.", "the lane's whole-round removal timing"),
+            ("the scratch path is valid for this round only", (
+             "the one-round validity of a reviewer's scratch path")),
+            ("for a later round, use only the path the lead sends and never "
+             "construct one", "the bar on reviewer-constructed scratch paths"),
+            ("write nothing into a round after the lead ends it", (
+             "the bar on writes into an ended round")),
         ):
             assert token in region, f"the warm **Review scratch.** paragraph lost {lost}"
 

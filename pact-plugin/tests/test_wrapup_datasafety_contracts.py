@@ -186,6 +186,12 @@ class TestStep3ReviewScratchSweep:
         assert "if a round is still live, prune with `--keep 1` instead" in step3, (
             "step 3 lost the live-round keep-1 fallback"
         )
+        assert (
+            "Then run the same script's `sweep --session 3f2a9c1e --parent "
+        ) in step3, (
+            "step 3 lost the dead-session sweep — roots of sessions that ended "
+            "without wrap-up would never be reclaimed"
+        )
 
     def test_step3_precedes_step4(self, wrapup_content):
         # DESIGN-INTENT: the sweep stays in workspace cleanup; moving it past
