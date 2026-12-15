@@ -9,10 +9,12 @@ Invoked from command prose, never by a reviewer:
   prune  --root R --session TAG --keep N
   sweep  --session TAG --parent DIR [--orphan-hours 96] [--dry-run]
 
---session is required and must match the root: the root basename is
+--session is required and must match the root (sweep, which takes no root,
+requires exactly 8 lowercase hex characters, else exit 1): the root basename is
 "pact-review-<tag>". A `.pact-review-session` marker inside the root records
 the tag; a marker that disagrees with --session is refused, and a root without
-a marker is adopted by begin and warned about by end/prune.
+a marker is adopted by begin; end and prune warn about it and then recreate it
+through the heartbeat.
 
 Missing parent components of the root are created 0o700 along with it. Each
 lane is registered by a marker file inside the round, so a later begin clears
@@ -23,33 +25,51 @@ sweep removes OTHER sessions' roots under DIR (a begin without --lane, the
 round-start begin, also runs it on the root's parent before it measures free
 space; a lane begin does not). A candidate is a same-device
 directory you own, not group- or other-writable, named "pact-review-" plus 8
-hex characters, not your own tag, whose marker matches its name; a root
+lowercase hex characters, not your own tag, whose marker matches its name; a root
 with no marker must hold at least one rNN round directory (else it is kept as
-no-marker), while a leftover aside name needs none. It is removed only when it holds at least one counted entry and
+no-marker), while a leftover aside name needs none. A root is removed only when it holds at least one counted entry and
 none is newer than the orphan age (default 96 h, --orphan-hours or
 PACT_REVIEW_ORPHAN_HOURS; 0 disables, and any other value below 24 h is a
 usage error; a lane begin never reads it). Each directory's non-directory
 entries are judged before its subdirectories, and the walk stops at the first
 fresh counted entry; one that visits more than 1000000 entries keeps the root
-(walk-limit). A subdirectory it cannot open, list, or stat an entry in is
-abandoned and judged by its own mtime: fresh (and at most 1 h in the future)
-keeps the root, otherwise it is no evidence. A session idle past the orphan
-age loses its retained rounds to another session's sweep. A leftover aside name that
-passed the PID/activity gate is removed even with no counted entry.
+(walk-limit). A subdirectory it is not permitted to open, list, or stat an
+entry in (EACCES/EPERM) is abandoned and judged by its own mtime: fresh (and at
+most 1 h in the future) keeps the root, otherwise it is no evidence. Any other
+error keeps the root unjudged. A session idle past the orphan age can lose its
+root, retained rounds included, to another session's sweep. A root or aside the
+sweep keeps without reaching a liveness verdict (walk-limit, a mount point, an unreadable or
+unopenable entry, a bad marker, descriptor exhaustion or any other error, also
+on the re-check after the rename) prints "sweep kept PATH without judging it:
+REASON" on stderr, in begin's output too, and begin's exit-3 refusal counts
+them: no idle age removes such a root. A leftover aside name that
+passed the PID/activity gate is judged like a root but needs no marker or rNN
+directory: a fresh counted entry, the walk limit or an error still keeps it, and
+one with no counted entry at all is removed.
 A counted entry is a non-directory with a single link whose mtime is at most
 1 h in the future. Directory times are compared only for an unreadable
 subdirectory, and a hardlinked entry
 (a git clone's objects share their inode with the source repo, which keeps
 freshening it) is never evidence either way. It is renamed aside to
 ".pact-review-sweeping-<tag>-<pid>-<random 8 hex>", re-checked, then deleted
-through its pinned descriptor. A file written after that re-check, by a
+through its pinned descriptor, whose time the delete refreshes at every
+directory it enters so a long delete stays active. A root that is not stale on
+that re-check is renamed back without replacing anything (renameat2
+RENAME_NOREPLACE on Linux, renameatx_np RENAME_EXCL on macOS, and a
+check-then-rename on other platforms or where the call or its flag is
+unsupported); when its name was taken meanwhile it stays aside with a warning. A
+leftover aside is deleted where it is, never renamed. A file written after that re-check, by a
 process already holding a descriptor or working directory inside the tree,
 is deleted with it. A leftover aside name is skipped while its PID is alive
 and it changed within the last hour; PIDs are read in this PID namespace, so
 a sweeper in another namespace sharing the parent can look dead. begin, end and prune refresh the root's marker times on
-every call (the heartbeat), recreating a missing marker. Inside a private root
-(no group/other bits), end and prune also delete rounds and lanes that carry
-group/other write. prune --keep 0 removes every child and then the root.
+every call (the heartbeat), recreating a missing or blank marker. Inside a
+private root (no group/other bits) only a round's or lane's owner is checked, so
+begin reuses or prunes, and end and prune delete, rounds and lanes that carry
+group/other write. prune --keep 0 removes every child it may remove (in a
+private root this includes a file named like a round) and then the root; a child
+it will not remove is reported and keeps the root (root=left, exit 0 unless a
+deletion failed).
 
 Every deletion is confined to realpath(root): a candidate is removed only when
 it is a real directory whose parent resolves to the root. Symlinked entries are
@@ -61,7 +81,8 @@ iterator's), so a tree deeper than RLIMIT_NOFILE reports leftovers at exit 4
 rather than crashing.
 
 Exit codes: 0 ok, 1 usage or environment error (including a malformed or
-out-of-range orphan age, which makes begin exit 1 too), 2 safety refusal (an unsafe
+out-of-range orphan age, which makes a round-start begin (no --lane) exit 1
+too; a lane begin never reads it), 2 safety refusal (an unsafe
 root, label, lane, or a session marker that does not match; a malformed --label
 or --lane is a refusal, not a usage error), 3 free space below the threshold OR
 free space could not be measured (fail closed), 4 a deletion failed after one
@@ -74,9 +95,9 @@ round, and also on an exit-4 begin (the round is usable). It prints no JSON on
 exit 1, 2 or 3; end and prune print no JSON at all. sweep prints one JSON
 line {swept, skipped, failed, dry_run} on exit 0 and 4. Every report line and
 warning goes to stderr. The payload keys are root, round_dir, scratch_dir,
-tmp, tmpdir_len and pruned, plus lane and lane_tmp (both null when --lane is
-omitted) and, only with --lane, lane_tmp_len, and swept (the other sessions'
-roots the sweep removed).
+tmp, tmpdir_len, pruned and swept (the other sessions' roots the sweep removed;
+empty on a lane begin), plus lane and lane_tmp (both null when --lane is
+omitted) and, only with --lane, lane_tmp_len.
 """
 
 import argparse
@@ -115,7 +136,9 @@ TMPDIR_WARN_BYTES = 100
 DEFAULT_ORPHAN_HOURS = 96.0
 FUTURE_SLACK_SECONDS = 3600  # an mtime further ahead than this is ignored
 SWEEPING_PREFIX = ".pact-review-sweeping-"
+SWEEP_TAG_RE = re.compile(r"[0-9a-f]{8}")
 SWEEP_ROOT_RE = re.compile(r"pact-review-([0-9a-f]{8})")
+UNJUDGED_PREFIX = "review-scratch: warning: sweep kept "
 # The PID is bounded so it always fits a pid_t; the random suffix keeps two
 # sweepers from ever targeting one name.
 SWEEP_LEFTOVER_RE = re.compile(r"\.pact-review-sweeping-([0-9a-f]{8})-([0-9]{1,10})-([0-9a-f]{8})")
@@ -179,7 +202,7 @@ def build_parser():
 
     begin = subs.add_parser(
         "begin",
-        help="create a round, prune old rounds, check free space",
+        help="create a round, prune old rounds, sweep other sessions' dead roots (without --lane), check free space",
         epilog=f"Example:\n  {EXAMPLES['begin']}",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -218,8 +241,11 @@ def build_parser():
             "Remove other sessions' review roots under --parent once no counted "
             "entry in them is newer than the orphan age. A counted entry is a "
             "non-directory with a single link whose mtime is at most 1 h in the "
-            "future; directories and hardlinked entries are never evidence, and "
-            "a root with no counted entry is kept."
+            "future; hardlinked entries are never evidence, a directory's time "
+            "counts only for a subdirectory the walk is not permitted to read, and "
+            "a root with no counted entry is kept while an abandoned sweep aside "
+            "with none is removed, and a root or aside kept without a verdict is "
+            "reported as 'sweep kept PATH without judging it'."
         ),
         epilog=f"Example:\n  {EXAMPLES['sweep']}",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -873,8 +899,11 @@ def open_dir_at(parent_fd, name):
         return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
 
 
-def clear_dir_fd(fd, display_path, failures, warnings):
+def clear_dir_fd(fd, display_path, failures, warnings, touch=None):
     """Remove every entry of an open directory, never following a symlink.
+
+    touch, when given, is called each time the walk enters a subdirectory; the
+    sweep uses it to keep its aside's time current while a long delete runs.
 
     Explicit stack, not recursion: a deep round (the probe round held a
     1500-deep tree) must not hit Python's recursion limit and leave the tree
@@ -949,6 +978,8 @@ def clear_dir_fd(fd, display_path, failures, warnings):
                 os.close(child_fd)
                 failures.append((entry_path, f"{type(exc).__name__}: {exc}"))
                 continue
+            if touch is not None:
+                touch()
             stack.append(
                 {
                     "fd": child_fd,
@@ -1376,7 +1407,7 @@ def judge_liveness_fd(root_fd, display, now, threshold_s):
     Only non-directory entries are compared, by their own lstat mtime; one
     more than FUTURE_SLACK_SECONDS ahead is ignored, and so is one with more
     than one link, whose mtime another tree can refresh. No counted entry
-    means no evidence, and the root is kept. Each directory's non-directory
+    returns no-evidence; the caller keeps a root but removes an abandoned aside. Each directory's non-directory
     entries are judged before any of its subdirectories is entered, so a live
     root's marker returns fresh first. The walk returns at the first fresh
     counted entry; one that visits more than WALK_LIMIT entries stops and
@@ -1463,11 +1494,12 @@ def judge_liveness_fd(root_fd, display, now, threshold_s):
     return ("stale", "") if counted else ("no-evidence", "")
 
 
-def remove_pinned_tree(parent_fd, name, fd, display, warnings):
+def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
     """Delete a pinned directory: clear through fd, then rmdir name if dev/ino match.
 
     Owns fd and closes it before the rmdir (Darwin fails EBUSY on an open
-    directory); the caller never closes it again.
+    directory); the caller never closes it again. touch is passed to
+    clear_dir_fd.
     """
     failures = []
     try:
@@ -1475,7 +1507,7 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings):
             failures = []
             try:
                 os.fchmod(fd, 0o700)
-                clear_dir_fd(fd, display, failures, warnings)
+                clear_dir_fd(fd, display, failures, warnings, touch)
             except OSError as exc:
                 failures.append((display, f"{type(exc).__name__}: {exc}"))
             if not failures:
@@ -1505,6 +1537,12 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings):
 
 RENAME_NOREPLACE = 1  # Linux renameat2 flag
 RENAME_EXCL = 0x4  # macOS renameatx_np flag
+# errnos meaning the call or its flag is unsupported here; the rename-back falls back.
+NOREPLACE_UNSUPPORTED = frozenset(
+    code
+    for code in (getattr(errno, name, None) for name in ("ENOSYS", "EINVAL", "ENOTSUP", "EOPNOTSUPP"))
+    if code is not None
+)
 _noreplace_call = []  # filled once: [callable or None]
 
 
@@ -1535,8 +1573,8 @@ def _native_noreplace():
 def _rename_noreplace_at(src, dst, dir_fd):
     """Rename src to dst under dir_fd without replacing dst.
 
-    Returns True when done, False when no native call exists or the filesystem
-    rejects it (ENOSYS/EINVAL), so the caller falls back; raises FileExistsError
+    Returns True when done, False when no native call exists or the call or its
+    flag is unsupported (NOREPLACE_UNSUPPORTED), so the caller falls back; raises FileExistsError
     when dst exists and OSError for any other failure.
     """
     native = _native_noreplace()
@@ -1548,7 +1586,7 @@ def _rename_noreplace_at(src, dst, dir_fd):
     if fn(dir_fd, os.fsencode(src), dir_fd, os.fsencode(dst), flag) == 0:
         return True
     err = ctypes.get_errno()
-    if err in (errno.ENOSYS, errno.EINVAL):
+    if err in NOREPLACE_UNSUPPORTED:
         return False
     raise OSError(err, os.strerror(err), dst)
 
@@ -1588,6 +1626,19 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
     def fail(path, error):
         result["failed"].append({"path": path, "error": error})
 
+    def unjudged(reason, kept=display):
+        """Keep a root no liveness verdict was reached for, and say so on stderr."""
+        warnings.append(unjudged_warning(kept, reason))
+        return skip(reason)
+
+    def stamp(fd):
+        """Refresh an aside's time so a concurrent sweeper reads it as active."""
+        try:
+            now = _now()
+            os.utime(fd, times=(now, now))
+        except OSError:
+            pass
+
     root_match = SWEEP_ROOT_RE.fullmatch(name)
     leftover_match = SWEEP_LEFTOVER_RE.fullmatch(name)
     if root_match:
@@ -1604,7 +1655,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
     except FileNotFoundError:
         return skip("vanished")
     except OSError as exc:
-        return skip(f"unreadable: {exc}")
+        return unjudged(f"unreadable: {exc}")
     reason = _candidate_unsafe(st, parent_dev)
     if reason is not None:
         return skip(reason)
@@ -1615,7 +1666,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
     try:
         fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
     except OSError as exc:
-        return skip(f"cannot open: {exc}")
+        return unjudged(f"cannot open: {exc}")
     owned = True
     try:
         fst = os.fstat(fd)
@@ -1627,7 +1678,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         try:
             found = read_session_marker_at(fd, display)
         except Refusal as exc:
-            return skip(f"marker: {exc}")
+            return unjudged(f"marker: {exc}")
         if found is not None and found != tag:
             return skip("marker mismatch")
         # A leftover's sweeper-made name is its evidence: a half-finished deletion
@@ -1636,7 +1687,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             try:
                 helper_made = _has_round_dir(fd)
             except OSError as exc:
-                return skip(f"cannot judge: {display}: {exc}")
+                return unjudged(f"cannot judge: {display}: {exc}")
             if not helper_made:
                 return skip("no-marker")
         verdict, detail = judge_liveness_fd(fd, display, _now(), threshold_s)
@@ -1645,16 +1696,20 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             verdict = "stale"
         if verdict == "fresh":
             return skip(f"live: {detail}")
-        if verdict in ("no-evidence", "walk-limit"):
+        if verdict == "no-evidence":
             return skip(verdict)
+        if verdict == "walk-limit":
+            return unjudged(verdict)
         if verdict != "stale":
-            return skip(f"cannot judge: {detail}")
+            return unjudged(f"cannot judge: {detail}")
         if dry_run:
             result["swept"].append(display)
             return None
         if kind == "leftover":
             owned = False
-            failures = remove_pinned_tree(parent_fd, name, fd, display, warnings)
+            failures = remove_pinned_tree(
+                parent_fd, name, fd, display, warnings, touch=lambda: stamp(fd)
+            )
             if failures:
                 for path, error in failures:
                     fail(path, error)
@@ -1682,12 +1737,9 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             return fail(display, f"inode mismatch after rename to {new}: {exc}")
         if (st2.st_dev, st2.st_ino) != (fst.st_dev, fst.st_ino):
             return fail(display, f"inode mismatch after rename to {new}")
-        # Stamp the leftover so a concurrent sweeper reads it as active (_leftover_active).
-        try:
-            now = _now()
-            os.utime(fd, times=(now, now))
-        except OSError:
-            pass
+        # Stamp the aside so a concurrent sweeper reads it as active (_leftover_active);
+        # the delete below re-stamps it at every directory it enters.
+        stamp(fd)
 
         verdict, detail = judge_liveness_fd(fd, new_display, _now(), threshold_s)
         if verdict != "stale":
@@ -1704,10 +1756,16 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                 return skip(taken)
             except OSError as exc:
                 return fail(display, f"rename back failed, left as {pdisp}/{new}: {exc}")
+            if verdict == "walk-limit":
+                return unjudged("walk-limit after rename")
+            if verdict == "error":
+                return unjudged(f"cannot judge after rename: {detail}")
             return skip(f"live after rename: {detail or verdict}")
 
         owned = False
-        failures = remove_pinned_tree(parent_fd, new, fd, new_display, warnings)
+        failures = remove_pinned_tree(
+            parent_fd, new, fd, new_display, warnings, touch=lambda: stamp(fd)
+        )
         if failures:
             for path, error in failures:
                 fail(path, error)
@@ -1751,6 +1809,14 @@ def sweep_parent(parent, own_session, orphan_hours, dry_run, warnings):
     return result
 
 
+def unjudged_warning(path, reason):
+    """The line for a root the sweep kept without reaching a liveness verdict."""
+    return (
+        f"{UNJUDGED_PREFIX}{path} without judging it: {reason}; "
+        "remove it by hand once its session is dead"
+    )
+
+
 def sweep_summary_line(pdisp, hours, dry_run, result):
     base = (
         f"review-scratch: sweep parent={pdisp} orphan_hours={hours:g} "
@@ -1769,8 +1835,8 @@ def sweep_summary_line(pdisp, hours, dry_run, result):
 
 
 def cmd_sweep(args):
-    if not SESSION_RE.fullmatch(args.session):
-        raise Refusal(f"session must match [a-z0-9][a-z0-9-]{{0,63}}: {args.session!r}")
+    if not SWEEP_TAG_RE.fullmatch(args.session):
+        raise UsageError(f"sweep --session must be exactly 8 lowercase hex characters: {args.session!r}")
     hours = resolve_orphan_hours(args.orphan_hours)
     warnings = []
     result = sweep_parent(args.parent, args.session, hours, args.dry_run, warnings)
@@ -2163,12 +2229,24 @@ def cmd_begin(args):
                 else:
                     sweep_hint = (
                         f"; other sessions' review roots under {parent} are swept after "
-                        f"{orphan_hours:g} h idle; to sweep now with a shorter idle age "
-                        f"(at least {MIN_ORPHAN_HOURS:g} h) run: "
-                        f"python3 {shlex.quote(os.path.abspath(__file__))} sweep "
-                        f"--session {args.session} --parent {shlex.quote(parent)} "
-                        f"--orphan-hours <hours>"
+                        f"{orphan_hours:g} h idle"
                     )
+                    if SWEEP_TAG_RE.fullmatch(args.session):
+                        sweep_hint += (
+                            f"; to sweep now with a shorter idle age "
+                            f"(at least {MIN_ORPHAN_HOURS:g} h) run: "
+                            f"python3 {shlex.quote(os.path.abspath(__file__))} sweep "
+                            f"--session {args.session} --parent {shlex.quote(parent)} "
+                            f"--orphan-hours <hours>"
+                        )
+                    unjudged_count = sum(
+                        line.startswith(UNJUDGED_PREFIX) for line in sweep_warnings
+                    )
+                    if unjudged_count:
+                        sweep_hint += (
+                            f"; the sweep kept {unjudged_count} root(s) without judging them "
+                            "(listed above), and no idle age removes those"
+                        )
                 write_exit3(
                     f"review-scratch: refused: {free / GIB:.1f} GiB free at {root_real}, threshold "
                     f"{threshold_gb:g} GiB after pruning {len(pruned)} round(s) "

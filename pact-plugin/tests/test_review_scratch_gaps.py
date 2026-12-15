@@ -184,8 +184,8 @@ def test_sweep_never_removes_a_directory_swapped_in_before_the_rmdir(
     real_clear = review_scratch.clear_dir_fd
     swapped = []
 
-    def clear_then_swap(fd, display_path, failures, warnings):
-        real_clear(fd, display_path, failures, warnings)
+    def clear_then_swap(fd, display_path, failures, warnings, touch=None):
+        real_clear(fd, display_path, failures, warnings, touch)
         if not swapped:
             os.rename(display_path, display_path + "-pinned")
             os.mkdir(display_path, 0o700)
@@ -328,11 +328,13 @@ def _failing_native(err):
     return (native, review_scratch.RENAME_NOREPLACE)
 
 
-@pytest.mark.parametrize("native", [None, "ENOSYS", "EINVAL"])
+@pytest.mark.parametrize("native", [None, "ENOSYS", "EINVAL", "ENOTSUP", "EOPNOTSUPP"])
 def test_without_native_no_replace_the_rename_back_checks_first(
     tmp_path, capsys, clock, monkeypatch, native
 ):
-    """F39: no native call, or one the filesystem rejects, falls back to check-then-rename."""
+    """F39: no native call, or one whose call or flag is unsupported, falls back to check-then-rename."""
+    if native is not None and not hasattr(errno, native):
+        pytest.skip(f"errno.{native} does not exist on this platform")
     found = None if native is None else _failing_native(getattr(errno, native))
     monkeypatch.setattr(review_scratch, "_native_noreplace", lambda: found)
     _sweep_a_root_recreated_during_the_recheck(tmp_path, capsys, monkeypatch)
@@ -373,9 +375,180 @@ def test_task_b_template_and_list_carry_the_one_round_rule():
     assert len(carries) == 1 and ONE_ROUND in carries[0]
 
 
-def test_pause_says_a_long_pause_loses_the_kept_round():
+def test_pause_says_a_long_pause_can_lose_the_kept_round():
     """F38: the keep-1 prune paragraph says a pause past the orphan age loses that round."""
     lines = (COMMANDS / "pause.md").read_text(encoding="utf-8").splitlines()
     prune = [line for line in lines if "--keep 1" in line]
     assert len(prune) == 1
-    assert "paused longer than the orphan age (96 h by default) loses that kept round to another session's sweep" in prune[0]
+    assert "paused longer than the orphan age (96 h by default) can lose that kept round to another session's sweep" in prune[0]
+
+
+
+def _stale_parent(tmp_path, marker=True):
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700)
+    root = make_session_root(parent, "0a1b2c3d", files=("r01/old.txt", "r01/sub/old.txt"))
+    if not marker:
+        (root / review_scratch.SESSION_MARKER).unlink()
+    return parent, root
+
+
+def test_sweep_refuses_a_session_that_is_not_8_hex(tmp_path, capsys, clock):
+    """F42: a loose tag such as aaaaaaaa-6fce would drop the own-session skip."""
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700)
+    own = make_session_root(parent, "aaaaaaaa", files=("r01/old.txt",))
+    rc, out, err = run(capsys, "sweep", "--session", "aaaaaaaa-6fce", "--parent", str(parent))
+    assert rc == review_scratch.USAGE, err
+    assert "exactly 8 lowercase hex" in err
+    assert own.is_dir()
+
+
+def test_a_non_hex_begin_gets_no_pasteable_sweep_command(tmp_path, capsys, monkeypatch):
+    """F42: sweep refuses a non-hex tag, so begin's exit-3 hint never prints one."""
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
+    root = tmp_path / "pact-review-test"
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--session", "test", "--label", "r01", "--min-free-gb", "15"
+    )
+    assert rc == review_scratch.BELOW_THRESHOLD, err
+    assert "are swept after 96 h idle" in err
+    assert " sweep --session" not in err
+
+
+def _unjudged_cases():
+    def walk_limit(monkeypatch, root, parent):
+        monkeypatch.setattr(review_scratch, "WALK_LIMIT", 1)
+        return "walk-limit"
+
+    def mount_point(monkeypatch, root, parent):
+        sub_ino = (root / "r01" / "sub").stat().st_ino
+        real_stat = os.stat
+
+        def other_device(path, *args, **kwargs):
+            st = real_stat(path, *args, **kwargs)
+            return _fake_stat(st, st_dev=st.st_dev + 1) if st.st_ino == sub_ino else st
+
+        monkeypatch.setattr(review_scratch.os, "stat", other_device)
+        return f"cannot judge: mount point at {root / 'r01' / 'sub'}"
+
+    def fd_exhaustion(monkeypatch, root, parent):
+        real_open = os.open
+
+        def no_fds(path, *args, **kwargs):
+            if path == root.name:
+                raise OSError(errno.EMFILE, "Too many open files")
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(review_scratch.os, "open", no_fds)
+        return "cannot open: [Errno 24] Too many open files"
+
+    def unreadable_entry(monkeypatch, root, parent):
+        real_stat = os.stat
+
+        def denied(path, *args, **kwargs):
+            if path == root.name:
+                raise PermissionError(errno.EACCES, "Permission denied")
+            return real_stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(review_scratch.os, "stat", denied)
+        return "unreadable: [Errno 13] Permission denied"
+
+    def bad_marker(monkeypatch, root, parent):
+        marker = root / review_scratch.SESSION_MARKER
+        marker.unlink()
+        marker.mkdir()
+        return "marker: session marker must be a regular file"
+
+    def round_probe(monkeypatch, root, parent):
+        (root / review_scratch.SESSION_MARKER).unlink()
+
+        def broken(_fd):
+            raise OSError(errno.EIO, "I/O error")
+
+        monkeypatch.setattr(review_scratch, "_has_round_dir", broken)
+        return f"cannot judge: {root}: [Errno 5] I/O error"
+
+    def after_rename(monkeypatch, root, parent):
+        real_judge = review_scratch.judge_liveness_fd
+        calls = []
+
+        def stale_then_limit(fd, display, now, threshold_s):
+            calls.append(display)
+            return real_judge(fd, display, now, threshold_s) if len(calls) == 1 else ("walk-limit", "")
+
+        monkeypatch.setattr(review_scratch, "judge_liveness_fd", stale_then_limit)
+        return "walk-limit after rename"
+
+    def after_rename_error(monkeypatch, root, parent):
+        real_judge = review_scratch.judge_liveness_fd
+        calls = []
+
+        def stale_then_error(fd, display, now, threshold_s):
+            calls.append(display)
+            if len(calls) == 1:
+                return real_judge(fd, display, now, threshold_s)
+            return ("error", "mount point at X")
+
+        monkeypatch.setattr(review_scratch, "judge_liveness_fd", stale_then_error)
+        return "cannot judge after rename: mount point at X"
+
+    return [
+        walk_limit, mount_point, fd_exhaustion, unreadable_entry, bad_marker, round_probe,
+        after_rename, after_rename_error,
+    ]
+
+
+@pytest.mark.parametrize("case", _unjudged_cases(), ids=lambda case: case.__name__)
+def test_sweep_names_every_root_it_keeps_without_judging(tmp_path, capsys, clock, monkeypatch, case):
+    """F43: each path that keeps a root without a liveness verdict prints the root
+    and its reason, so an operator can remove it by hand."""
+    parent, root = _stale_parent(tmp_path)
+    reason = case(monkeypatch, root, parent)
+    rc, out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(parent))
+    assert rc == 0, err
+    assert root.is_dir()
+    line = [x for x in err.splitlines() if x.startswith(review_scratch.UNJUDGED_PREFIX)]
+    assert len(line) == 1, err
+    assert line[0].startswith(f"{review_scratch.UNJUDGED_PREFIX}{root} without judging it: {reason}"), line[0]
+
+
+def test_an_exit3_begin_names_the_roots_kept_without_judging(tmp_path, capsys, clock, monkeypatch):
+    """F43: the free-space refusal lists each unjudged root and says no idle age removes it."""
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
+    monkeypatch.setattr(review_scratch, "WALK_LIMIT", 1)
+    parent, stale = _stale_parent(tmp_path)
+    root = parent / f"pact-review-{OWN}"
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01", "--min-free-gb", "15"
+    )
+    assert rc == review_scratch.BELOW_THRESHOLD, err
+    assert f"{review_scratch.UNJUDGED_PREFIX}{stale} without judging it: walk-limit" in err
+    assert "the sweep kept 1 root(s) without judging them (listed above)" in err
+    assert stale.is_dir()
+
+
+def test_a_running_delete_keeps_its_aside_active(tmp_path, capsys, monkeypatch):
+    """F46: the deleting sweeper re-stamps the aside at each directory it enters, so a
+    delete that outlives LEFTOVER_ACTIVE_SECONDS still reads as active."""
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700)
+    make_session_root(parent, "0a1b2c3d", files=("r01/a/f1.txt", "r01/b/f2.txt"))
+    clock = [NOW]
+    monkeypatch.setattr(review_scratch, "_now", lambda: clock[0])
+    real_unlink = os.unlink
+    seen = []
+
+    def unlink_and_age(path, *args, **kwargs):
+        aside = [p for p in parent.iterdir() if p.name.startswith(review_scratch.SWEEPING_PREFIX)]
+        if aside and not seen:
+            clock[0] = NOW + 2 * HOUR  # the delete has now run past the active window
+        if aside:
+            seen.append(os.stat(aside[0], follow_symlinks=False))
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "unlink", unlink_and_age)
+    rc, out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(parent))
+    assert rc == 0, err
+    assert len(seen) >= 2, "the delete never reached a second file"
+    assert review_scratch._leftover_active(seen[-1], os.getpid()), "the aside looked abandoned mid-delete"

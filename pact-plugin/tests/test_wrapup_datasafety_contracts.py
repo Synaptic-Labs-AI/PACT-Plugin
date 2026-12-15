@@ -177,6 +177,13 @@ class TestStep3ReviewScratchSweep:
             "step 3 lost the post-failure report-and-continue rule"
         )
         assert (
+            "A `root=left` on its report line means it kept the root because of "
+            "an entry it would not remove"
+        ) in step3, (
+            "step 3 no longer tells the lead that keep 0 can exit 0 with the "
+            "root kept, so a stranded root goes unreported"
+        )
+        assert (
             "Run this only after every review round has reached its scratch "
             "end state as the peer-review command's Cold Reviewer Lane defines it"
         ) in step3, (
@@ -192,6 +199,24 @@ class TestStep3ReviewScratchSweep:
         ) in step3, (
             "step 3 lost the dead-session sweep — roots of sessions that ended "
             "without wrap-up would never be reclaimed"
+        )
+        assert "report a non-zero exit and each `sweep kept` warning it prints" in step3, (
+            "step 3 no longer tells the lead to report roots the sweep kept "
+            "without judging them — no idle age ever removes those"
+        )
+
+    def test_refresh_says_a_long_idle_session_can_lose_the_kept_round(self):
+        # DESIGN-INTENT: refresh keeps one round for the resumed session; the
+        # sweep can still remove it once the session idles past the orphan age.
+        lines = (WRAPUP_PATH.parent / "refresh.md").read_text(encoding="utf-8").splitlines()
+        prune = [line for line in lines if "--keep 1" in line]
+        assert len(prune) == 1, "refresh.md no longer has exactly one keep-1 prune line"
+        assert (
+            "A session that stays idle longer than the orphan age (96 h by default) "
+            "can lose that kept round to another session's sweep"
+        ) in prune[0], (
+            "refresh.md lost the sentence that a long-idle session can lose its "
+            "kept round to another session's sweep"
         )
 
     def test_step3_precedes_step4(self, wrapup_content):

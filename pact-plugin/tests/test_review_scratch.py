@@ -753,6 +753,7 @@ def test_deletion_never_re_resolves_a_path_by_name(tmp_path, capsys, monkeypatch
     assert rmdir_dir_fds and all(fd is not None for fd in rmdir_dir_fds)
     assert not (root / "r1").exists()
 
+
 def test_negative_keep_is_a_usage_error(tmp_path, capsys):
     root = make_root(tmp_path)
     make_round(root, "r1")
@@ -1689,6 +1690,7 @@ def test_missing_intermediate_parents_are_created_private(tmp_path, capsys):
     assert stat.S_IMODE(os.stat(root).st_mode) == 0o700
 
 
+@needs_non_root
 def test_read_only_round_and_nested_directory_are_deleted(tmp_path, capsys):
     """0o500 (read+execute) trees delete only because each open directory fd is
     fchmodded to 0o700 before its entries are unlinked; deleting either fchmod
@@ -2387,7 +2389,7 @@ def test_exit3_manual_sweep_quotes_the_parent_path(tmp_path, capsys, monkeypatch
     space cannot break the command; the raw path stays unexecutable prose."""
     parent = tmp_path / "with space"
     parent.mkdir(mode=0o700)
-    root = parent / "pact-review-test"
+    root = parent / "pact-review-0a1b2c3d"  # an 8-hex tag: only then does the hint print the sweep command
     monkeypatch.setattr(
         review_scratch.shutil,
         "disk_usage",
@@ -4940,7 +4942,7 @@ def test_the_free_space_hint_names_the_orphan_floor(tmp_path, capsys, monkeypatc
     monkeypatch.setattr(
         review_scratch.shutil, "disk_usage", lambda _path: types.SimpleNamespace(free=1)
     )
-    root = make_root(tmp_path)
+    root = make_root(tmp_path, name="pact-review-0a1b2c3d")  # an 8-hex tag, so the hint prints the command
     rc, out, err = run(
         capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "15"
     )
@@ -5073,6 +5075,7 @@ def test_keep_zero_filters_the_stray_warning_scan_rounds_wrote(tmp_path, capsys,
     assert "odd" not in err
     assert os.path.join(os.path.realpath(root), "r7") not in err, "the stray warning scan_rounds wrote leaked"
     assert not root.exists()
+
 
 @needs_non_root
 @pytest.mark.parametrize(
