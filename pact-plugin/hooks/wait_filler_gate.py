@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """
 Location: pact-plugin/hooks/wait_filler_gate.py
-Summary: PreToolUse hook (matcher: Bash) that denies bare `true`/`sleep <N>`
-    filler commands — the turn-manufacturing no-ops a waiting agent emits
-    under the filler-call compulsion — with a count-and-escalate gradient
-    (issue #1657) whose computed tier 3 carries a PACT-WAIT-OUTLET: a
-    ready-to-run arm command for the structural wait watcher
-    (hooks/pact_wait.py).
+Summary: PreToolUse hook (matcher: Bash) that denies filler commands — bare
+    `true`/`sleep <N>` and the INERT CLASS of commands that provably do
+    nothing (literal echo/printf, a python3 heredoc that only prints
+    constants) — the turn-manufacturing no-ops a waiting agent emits under
+    the filler-call compulsion, with a count-and-escalate gradient (issue
+    #1657) whose computed tier 3 carries a PACT-WAIT-OUTLET: a ready-to-run
+    arm command for the structural wait watcher (hooks/pact_wait.py). For a
+    lead frame the denial also ends the turn (TURN END below): when a
+    watcher this session launched is running, or at the second filler
+    denial in one turn.
 Used by: pact-plugin/hooks/hooks.json PreToolUse "Bash" matcher entry.
 
-A command is denied iff, after normalization, it IS nothing but a filler
-no-op. Normalization, in order:
+A command is denied iff it IS nothing but a filler no-op: a bare true/sleep
+after the normalization below, or, in a PACT session, a member of the INERT
+CLASS (section below). Normalization, in order:
   1. Strip leading AND trailing whitespace (including ALL trailing
      newlines). A newline remaining after that strip is interior — the
      command is composed — allow.
@@ -53,12 +58,47 @@ timeout) before ending the turn. An in-process teammate, whose background
 completion wakes no one, gets no arm command: it SETs
 metadata.intentional_wait naming the lead and ends the turn. An Agent-tool
 subagent gets no arm command: it ends the turn and reports. A frame with
-no PACT team gets the no-command text. The tier-3 verdict is ALWAYS a
-denial. acceptance_stall_gate.py owns the separate terminal-turn response;
-an allowed inert no-op only ever manufactured the next one.
+no PACT team gets the no-command text.
+
+TURN END (lead frames only). Every filler verdict is a denial. For a LEAD
+frame (no agent_type, or a lead spelling) the denial also ends the turn —
+exit 0 with top-level continue:false and stopReason, the shape
+acceptance_stall_gate.py uses — in two cases:
+  END-W  a pact_wait watcher launched by THIS session holds its lock
+         (shared/turn_scope.live_session_watcher reads the holder record's
+         session, a watch deadline still ahead, and probes the flock).
+         Checked first, whatever the filler state says.
+  END-R  filler was already denied in the same turn, whatever the command
+         and at any tier, and a team resolves: the turn is the uuid of the
+         transcript line that opened it (shared/turn_scope.turn_opener), and
+         the state section keeps "turn" and "turn_denials" for it. The team
+         is resolved only when the first two hold, so a session with no PACT
+         team never has its turn ended by this row. It ends the turn even
+         mid-task; when no teammate message is coming, the lead waits for
+         the user's next prompt.
+END-W likewise ends the turn at the first filler denial, even mid-task.
+Any other lead state, every teammate or subagent frame, and any error while
+deciding either case give today's deny at exit 2. An error never reaches the
+fail-open allow. Teammate frames never read the transcript or lock files.
+shared/turn_scope.py is loaded by file path on the deny branch only.
+
+INERT CLASS. Besides bare true/sleep, a command that provably does nothing is
+filler for every role of a PACT session: true, :, echo or printf with literal words joined only
+by ;, && or || (no $, backtick, <, >, *, ?, [, {, ~, (, ), # or ! anywhere,
+and for printf no % and no argument starting with -), or a python3 stdin
+heredoc whose program is only pass, constant expressions and print() of
+constants. Anything the classifier cannot prove inert — a parse error, a
+limit, an unknown shape — is allowed. A prefix test runs first, so a command
+that does not start with true, :, echo, printf or python3 costs one
+str.startswith call; ast and shlex load lazily. The team is resolved only
+after a command classifies inert; with no PACT team, or an error resolving
+one, an inert command is allowed (bare true/sleep are denied in every
+session). The gradient keys inert filler on its words with whitespace
+collapsed.
 
 STATE: one JSON file per session_id at
-<CLAUDE_CONFIG_DIR>/pact-filler-state/<session_id>.json, agent_type
+<config root>/pact-filler-state/<session_id>.json (the root
+shared/paths.get_claude_config_dir resolves, as pact_wait does), agent_type
 sections inside (in-process teammates share the lead's session_id in
 PreToolUse frames, so the section keeps their counters distinct; a
 plain consumer frame keys on ""). Written through
@@ -66,8 +106,10 @@ shared/state_file.py's locked_update, loaded BY FILE PATH (importing the
 `shared` package costs ~134 ms against this hook's ~40 ms budget); all
 state I/O sits on the deny branch only — the allow fast-path is
 byte-identical to the pre-gradient hook. Unbounded-growth caps: 64 pair
-keys per section, 32 sections per file; past a cap the call degrades to
-the stateless tier-1 deny without persisting.
+keys per section, 32 sections per file. Past the pair cap a new command
+gets the tier-1 text and no pair counter, but the total and the turn's
+denials are still written; past the section cap the call degrades to the
+stateless tier-1 deny without persisting.
 
 Fail direction: OPEN at the matcher level, TIER-1-DENY at the state
 level. Any internal error before the filler verdict — malformed stdin, a
@@ -106,6 +148,16 @@ _DENY_REASON = (
     "compose it with real work or end the turn."
 )
 
+# The tier-1 text for an inert command: it names what was denied, where
+# _DENY_REASON (frozen) names a bare true/sleep.
+_INERT_DENY_REASON = (
+    "Passive waiting is the protocol — end the turn with no tool call; "
+    "teammate messages arrive as their own turns. A no-op command (echo or "
+    "printf of fixed text, :, true, or a python3 heredoc that only prints "
+    "constants) manufactures the next turn without producing new "
+    "information; compose it with real work or end the turn."
+)
+
 _FILLER_PATTERN = re.compile(
     r"\A(true|sleep[ \t]+(([0-9]+(\.[0-9]*)?|\.[0-9]+)[smhd]?|infinity))\Z"
 )
@@ -127,7 +179,9 @@ _SATURATION_TOTAL = 6
 _MAX_TRACKED_PAIRS = 64
 _MAX_AGENT_SECTIONS = 32
 _FILLER_STATE_DIRNAME = "pact-filler-state"
-_SAFE_SESSION_ID = re.compile(r"[A-Za-z0-9_-]+")
+# Identical to pact_wait._HOLDER_SESSION (pinned equal by a test): a session
+# id pact_wait would not record can never match a watcher's record.
+_SAFE_SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 # The tier-3 arm command's deadline default (seconds); the agent edits it
 # when the expected wait differs.
@@ -350,6 +404,117 @@ def _load_locked_update():
         return None
 
 
+def _config_root() -> "str | None":
+    """The config root shared/paths.get_claude_config_dir resolves, exactly as
+    pact_wait resolves it; None on any failure. An explicit non-home
+    CLAUDE_CONFIG_DIR is returned as set (the resolver returns it unchanged),
+    which keeps pathlib off the no-team inert path; any other value goes
+    through shared/paths.py, loaded by file path."""
+    raw = (os.environ.get("CLAUDE_CONFIG_DIR") or "").strip()
+    if raw and not raw.startswith("~"):
+        return raw
+    try:
+        import importlib.util
+
+        path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "shared", "paths.py"
+        )
+        spec = importlib.util.spec_from_file_location("_pact_paths", path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return str(module.get_claude_config_dir())
+    except Exception:
+        return None
+
+
+def _filler_state_root() -> "str | None":
+    """<config root>/pact-filler-state (so the lock scan reads the root the
+    watcher wrote); None on any failure."""
+    root = _config_root()
+    return None if root is None else os.path.join(root, _FILLER_STATE_DIRNAME)
+
+
+_CONTEXT_MAX_BYTES = 65536
+_REGISTRY_TAIL_BYTES = 65536
+
+
+def _read_regular(path: str, limit: int, tail: bool = False) -> bytes:
+    """At most limit bytes of a regular file (its last bytes when tail is
+    set), never following a final symlink; raises OSError otherwise."""
+    import stat
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError(f"not a regular file: {path}")
+        if tail and info.st_size > limit:
+            os.lseek(fd, info.st_size - limit, os.SEEK_SET)
+        return os.read(fd, limit)
+    finally:
+        os.close(fd)
+
+
+def _may_have_pact_team(input_data) -> bool:
+    """Standard-library necessary condition for _tier3_frame_identity to
+    resolve a team, so an inert command outside a PACT session is allowed
+    without importing the shared package. True when any of wait_identity's
+    routes has its input: (a) this session's context file under
+    pact-sessions/*/<session_id>/ names a team, or tasks/<session_id> exists;
+    (b) the frame carries a team_name; (c) the teammate registry's tail
+    names this session. Any error gives False. The name@team agent_id route
+    is left out because no hook may read agent_id: a frame whose only team
+    route is its agent_id gets the inert command allowed.
+    The resume census and the /clear carry-over, which can find a team
+    through another session's records, run only inside get_team_name after
+    this session's own context names a team, so route (a) covers them."""
+    import stat
+
+    try:
+        team = input_data.get("team_name")
+        if isinstance(team, str) and team:
+            return True
+        session_id = input_data.get("session_id")
+        if not isinstance(session_id, str) or not session_id:
+            return False
+        # The folder name pact_context.init derives from the frame's id.
+        folder_id = re.sub(r"[^A-Za-z0-9_-]+", "_", session_id)
+        root = _config_root()
+        if root is None:
+            return False
+        if os.path.isdir(os.path.join(root, "tasks", folder_id.lower())):
+            return True
+        sessions = os.path.join(root, "pact-sessions")
+        with os.scandir(sessions) as entries:
+            for entry in entries:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                folder = os.path.join(entry.path, folder_id)
+                try:
+                    if not stat.S_ISDIR(os.lstat(folder).st_mode):
+                        continue
+                    data = json.loads(_read_regular(
+                        os.path.join(folder, "pact-session-context.json"),
+                        _CONTEXT_MAX_BYTES,
+                    ))
+                except (OSError, ValueError, RecursionError):
+                    continue
+                team_name = data.get("team_name") if isinstance(data, dict) else None
+                if isinstance(team_name, str) and team_name:
+                    return True
+        registry = _read_regular(
+            os.path.join(sessions, ".teammate-registry.jsonl"),
+            _REGISTRY_TAIL_BYTES,
+            tail=True,
+        )
+        return session_id.encode() in registry
+    except Exception:
+        return False
+
+
 def _compute_gradient(section, key: str):
     """Pure tier arithmetic for one agent_type section. No I/O, so
     the gradient is unit-testable without a filesystem.
@@ -386,8 +551,23 @@ def _compute_gradient(section, key: str):
 
 
 def _escalate(input_data, normalized):
-    """Gradient verdict for a filler-matched command: the deny reason.
-    The tier-3 reason carries the PACT-WAIT-OUTLET arm command.
+    """The deny reason alone, for a frame whose turn is not known. See
+    _escalate_verdict."""
+    return _escalate_verdict(input_data, normalized, None)[0]
+
+
+def _escalate_verdict(input_data, normalized, turn, base=None):
+    """Gradient verdict for a filler-matched command:
+    (reason, tier, prior, team_resolved). The tier-3 reason carries the
+    PACT-WAIT-OUTLET arm command.
+
+    `normalized` is the gradient key text: the normalized exact filler, or
+    the inert command's words with whitespace collapsed. `turn` is the uuid
+    of the transcript line that opened the current turn, or None when it is not known; `prior` is
+    the number of filler denials this agent section already took in that
+    turn (0 when the turn is not known). `base` is the tier-1 text, _DENY_REASON
+    unless the caller names another (the inert-command text). `team_resolved` is True only at
+    tier 3 when a team resolved and the text is not the no-team text.
 
     FAIL DIRECTION: any state failure — missing/unsafe session_id,
     unresolvable state module, unreadable file, corrupt JSON, lock
@@ -396,6 +576,8 @@ def _escalate(input_data, normalized):
     matcher-level fail-open one branch up owns that) and never deny
     harder than tier 1.
     """
+    base = _DENY_REASON if base is None else base
+    degraded = (base, 1, 0, False)
     session_id = input_data.get("session_id")
     agent_type = input_data.get("agent_type")
     agent_key = agent_type if isinstance(agent_type, str) else ""
@@ -404,25 +586,19 @@ def _escalate(input_data, normalized):
             # Unreachable while _is_filler_command and _normalize_filler
             # share one pure chain; guarded so the pairing cannot rot into
             # a crash if they ever diverge. Degrades, never denies harder.
-            return _DENY_REASON
+            return degraded
         if not isinstance(session_id, str) or not _SAFE_SESSION_ID.fullmatch(
             session_id
         ):
             # No session identity, or one that cannot be a filename:
             # never persist, deny at the frozen tier 1 (today's denial).
-            return _DENY_REASON
+            return degraded
         locked_update = _load_locked_update()
         if locked_update is None:
-            return _DENY_REASON
-        # Config root from the environment ONLY, with no literal
-        # fallback: this is a degraded path that must not import the
-        # resolver (shared package), and the unset-env case degrades to
-        # the stateless tier-1 deny above rather than naming a root the
-        # install may not use (test_hook_emitted_config_root contract).
-        config_root = os.environ.get("CLAUDE_CONFIG_DIR")
-        if not config_root:
-            return _DENY_REASON
-        root = os.path.join(config_root, _FILLER_STATE_DIRNAME)
+            return degraded
+        root = _filler_state_root()
+        if root is None:
+            return degraded
         state_path = os.path.join(root, session_id + ".json")
         key = _pair_key(normalized)
 
@@ -459,9 +635,12 @@ def _escalate(input_data, normalized):
                 section.get("pairs") if isinstance(section, dict) else None
             )
             pairs = dict(raw_pairs) if isinstance(raw_pairs, dict) else {}
-            if key not in pairs and len(pairs) >= _MAX_TRACKED_PAIRS:
-                return text, False, None
-            pairs[key] = new_count
+            # Past the pair cap only the pair counter is skipped, at the
+            # tier-1 text: the total and the turn's denials still count.
+            if key in pairs or len(pairs) < _MAX_TRACKED_PAIRS:
+                pairs[key] = new_count
+            else:
+                tier = 1
             # Preserve unknown keys: copy the section and overwrite the
             # two known fields, so a rewrite by an OLDER hook never
             # strips fields a NEWER version wrote.
@@ -473,13 +652,26 @@ def _escalate(input_data, normalized):
             # the session at tier 1 after a downgrade; any value above 0
             # would re-open that release's retired allowance.
             new_section[_LEGACY_BUDGET_FIELD] = 0
+            prior = 0
+            if turn is not None:
+                stored_turn = new_section.get("turn")
+                stored = new_section.get("turn_denials")
+                if (
+                    stored_turn == turn
+                    and isinstance(stored, int)
+                    and not isinstance(stored, bool)
+                    and stored >= 0
+                ):
+                    prior = stored
+                new_section["turn"] = turn
+                new_section["turn_denials"] = prior + 1
             data[agent_key] = new_section
-            return (json.dumps(data), True, (tier, new_count, new_total))
+            return (json.dumps(data), True, (tier, new_count, new_total, prior))
 
         result = locked_update(state_path, _apply, root, timeout=2.0)
         if result is None:
-            return _DENY_REASON
-        tier, new_count, new_total = result
+            return degraded
+        tier, new_count, new_total, prior = result
         if tier >= _MAX_TIER:
             # Role-branched text, resolved through ONE identity pass (the
             # sibling launch advisory's resolution): a frame with no PACT
@@ -508,23 +700,31 @@ def _escalate(input_data, normalized):
                 template = _TIER3_TEAMMATE_SEPARATE_PROCESS_REASON
             else:
                 template = _TIER3_TEAMMATE_REASON
-            return template.format(
-                command=command, count=new_count, total=new_total
+            return (
+                template.format(command=command, count=new_count, total=new_total),
+                tier,
+                prior,
+                template is not _TIER3_NO_TEAM_REASON,
             )
         if tier == 2:
-            return _DENY_REASON + _TIER2_SUFFIX.format(
-                count=new_count,
-                plural="" if new_count == 1 else "s",
-                total=new_total,
+            return (
+                base + _TIER2_SUFFIX.format(
+                    count=new_count,
+                    plural="" if new_count == 1 else "s",
+                    total=new_total,
+                ),
+                tier,
+                prior,
+                False,
             )
-        return _DENY_REASON
+        return base, tier, prior, False
     except Exception as error:  # noqa: BLE001 — fail-direction catch-all
         print(
             f"wait_filler_gate: filler-state error — denying at tier 1 "
             f"(fail-direction): {error}",
             file=sys.stderr,
         )
-        return _DENY_REASON
+        return degraded
 
 
 # --- Background-launch advisory (a SECOND, INDEPENDENT concern) -------------
@@ -703,6 +903,14 @@ def _tier3_frame_identity(input_data):
         return "", "", False
 
 
+def _pact_team_resolves(input_data) -> bool:
+    """True iff a PACT team resolves for the frame; False on any error."""
+    try:
+        return bool(_tier3_frame_identity(input_data)[0])
+    except Exception:
+        return False
+
+
 def _normalize_filler(command: str) -> "str | None":
     """The normalization chain from the module docstring, returning the
     reduced command when it matches the anchored filler pattern and None
@@ -733,6 +941,230 @@ def _is_filler_command(command: str) -> bool:
     return _normalize_filler(command) is not None
 
 
+# --- Inert class: commands that provably do nothing --------------------------
+# Every failure, exception or limit below means "not inert", so the command is
+# allowed: the class only adds denials of commands that do nothing.
+_INERT_MAX_BYTES = 4096
+_INERT_MAX_SEGMENTS = 16
+_INERT_MAX_STATEMENTS = 64
+_INERT_MAX_ARGS = 64
+_INERT_PREFIXES = ("true", ":", "echo", "printf", "python3")
+_INERT_SHELL_WORDS = frozenset({"true", ":", "echo", "printf"})
+_INERT_SHELL_EXCLUDED = frozenset("$`<>*?[{~()#!")
+_INERT_OPERATORS = frozenset({";", "&&", "||"})
+_INERT_PRINT_KEYWORDS = frozenset({"sep", "end", "flush"})
+_INERT_HEREDOC_OPENER = re.compile(
+    r"python3(?:[ \t]+-)?[ \t]*<<(-?)[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]{0,31})\2[ \t]*"
+)
+
+
+def _shell_tokens(command: str) -> list:
+    """POSIX words of command, with ;, & and | runs as separate tokens.
+    Raises ValueError on an unbalanced quote."""
+    import shlex
+
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
+    lexer.whitespace_split = True
+    return list(lexer)
+
+
+def _is_inert_shell(command: str) -> bool:
+    """true, :, echo or printf with literal words, joined by ;, && or ||."""
+    stripped = command.strip()
+    if "\n" in stripped or any(char in _INERT_SHELL_EXCLUDED for char in stripped):
+        return False
+    segments: list = [[]]
+    for token in _shell_tokens(stripped):
+        if token and set(token) <= set(";&|"):
+            if token not in _INERT_OPERATORS or not segments[-1]:
+                return False
+            segments.append([])
+            if len(segments) > _INERT_MAX_SEGMENTS + 1:
+                return False
+        else:
+            segments[-1].append(token)
+    if not segments[-1]:
+        # Only one trailing ";" may close the command.
+        if len(segments) == 1 or not stripped.endswith(";") or stripped.endswith(";;"):
+            return False
+        segments.pop()
+    if len(segments) > _INERT_MAX_SEGMENTS:
+        return False
+    # printf turns a % argument into a conversion and an option such as -v
+    # into an assignment: either makes it more than printing literal words.
+    return all(
+        segment[0] in _INERT_SHELL_WORDS
+        and len(segment) - 1 <= _INERT_MAX_ARGS
+        and not (segment[0] == "printf" and any(
+            "%" in arg or arg.startswith("-")
+            for arg in segment[1:]
+        ))
+        for segment in segments
+    )
+
+
+def _is_inert_constant(node) -> bool:
+    import ast
+
+    return isinstance(node, ast.Constant) and (
+        node.value is None or type(node.value) in (str, int, float, bool)
+    )
+
+
+def _is_inert_python(code: str) -> bool:
+    """True iff code is only pass, constant expressions and print() calls
+    whose arguments are constants."""
+    import ast
+
+    tree = ast.parse(code, mode="exec")
+    if not 1 <= len(tree.body) <= _INERT_MAX_STATEMENTS:
+        return False
+    for statement in tree.body:
+        if isinstance(statement, ast.Pass):
+            continue
+        if not isinstance(statement, ast.Expr):
+            return False
+        value = statement.value
+        if isinstance(value, ast.Constant):
+            continue
+        if not (
+            isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Name)
+            and value.func.id == "print"
+            and all(_is_inert_constant(arg) for arg in value.args)
+            and all(
+                keyword.arg in _INERT_PRINT_KEYWORDS
+                and isinstance(keyword.value, ast.Constant)
+                for keyword in value.keywords
+            )
+        ):
+            return False
+    return True
+
+
+def _inert_python_code(command: str) -> "str | None":
+    """The program of a python3 stdin heredoc, or None when the command is not
+    that shape or carries anything that could expand."""
+    stripped = command.strip()
+    if "\n" not in stripped:
+        return None
+    lines = stripped.split("\n")
+    opener = _INERT_HEREDOC_OPENER.fullmatch(lines[0])
+    if opener is None:
+        return None
+    strip_tabs, quote, tag = opener.groups()
+    body = lines[1:]
+    while body and not body[-1].strip():
+        body.pop()
+
+    def terminator(line):
+        line = line.rstrip()
+        return line.lstrip("\t") if strip_tabs else line
+
+    if not body or terminator(body[-1]) != tag:
+        return None
+    code_lines = body[:-1]
+    if any(terminator(line) == tag for line in code_lines):
+        return None
+    if strip_tabs:
+        code_lines = [line.lstrip("\t") for line in code_lines]
+    code = "\n".join(code_lines)
+    if not quote and any(char in code for char in "$`\\"):
+        return None
+    return code
+
+
+def _is_inert_command(command: str) -> bool:
+    """True iff the command provably does nothing: true, :, echo or printf
+    with literal words joined by ;, && or ||, or a python3 stdin heredoc
+    whose program only prints constants. A cheap prefix test runs
+    first, so every other command costs one str.startswith call."""
+    if not command.lstrip().startswith(_INERT_PREFIXES):
+        return False
+    try:
+        if len(command.encode("utf-8", "surrogatepass")) > _INERT_MAX_BYTES:
+            return False
+        if not command.strip().startswith("python3"):
+            return _is_inert_shell(command)
+        code = _inert_python_code(command)
+        return code is not None and _is_inert_python(code)
+    except Exception:
+        return False
+
+
+# --- Lead turn end -------------------------------------------------------------
+_END_W_REASON = (
+    "PACT-WAIT-END: this filler call was denied and your turn is ended. A "
+    "watcher in this session is still running; when it finishes, it reports "
+    "to whoever launched it, you or a teammate. Do not arm another for the "
+    "same task."
+)
+_END_R_REASON = (
+    "PACT-WAIT-END: this filler call was denied and your turn is ended, "
+    "because filler was already denied in this turn. Your next turn starts "
+    "with the next teammate message, or with the user's next prompt if none "
+    "is coming."
+)
+
+
+def _load_turn_scope():
+    """`shared/turn_scope.py`, loaded by file path, or None. Same path-import
+    discipline as _load_locked_update; loaded on the deny branch only."""
+    try:
+        import importlib.util
+
+        path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "shared",
+            "turn_scope.py",
+        )
+        spec = importlib.util.spec_from_file_location("_pact_turn_scope", path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except Exception:
+        return None
+
+
+def _frame_turn(turn_scope, input_data) -> "str | None":
+    """The uuid of the line that opened the frame's turn, or None."""
+    if turn_scope is None:
+        return None
+    try:
+        return turn_scope.turn_opener(turn_scope.transcript_tail(input_data))
+    except Exception:
+        return None
+
+
+def _lead_end_reason(turn_scope, input_data, prior, team_resolved, turn):
+    """END-W, END-R or None (today's deny) for a lead frame's denied filler.
+    END-R needs a known turn, an earlier filler denial in it and a resolved
+    team, at any tier; the team is resolved only when the first two hold.
+    Any error gives None: a deny, never an allow."""
+    try:
+        if turn_scope is None:
+            return None
+        session_id = input_data.get("session_id")
+        if not isinstance(session_id, str) or not _SAFE_SESSION_ID.fullmatch(
+            session_id
+        ):
+            return None
+        root = _filler_state_root()
+        if root is None:
+            return None
+        if turn_scope.live_session_watcher(root, session_id):
+            return _END_W_REASON
+        if turn is None or prior < 1:
+            return None
+        if team_resolved or _tier3_frame_identity(input_data)[0]:
+            return _END_R_REASON
+        return None
+    except Exception:
+        return None
+
+
 def main() -> None:
     try:
         try:
@@ -751,7 +1183,18 @@ def main() -> None:
 
         tool_input = input_data.get("tool_input")
         command = tool_input.get("command") if isinstance(tool_input, dict) else None
-        if not isinstance(command, str) or not _is_filler_command(command):
+        is_filler = isinstance(command, str) and _is_filler_command(command)
+        # An inert command is filler only in a PACT session: the team is
+        # resolved after it classifies inert, and no team (or an error
+        # resolving one) allows it.
+        inert_team = (
+            not is_filler
+            and isinstance(command, str)
+            and _is_inert_command(command)
+            and _may_have_pact_team(input_data)
+            and _pact_team_resolves(input_data)
+        )
+        if not is_filler and not inert_team:
             # ALLOW. The background advisory rides this branch and only this
             # branch; it did not participate in reaching it. The gradient's
             # state I/O all sits on the deny branch below — this fast path
@@ -773,8 +1216,37 @@ def main() -> None:
         # _escalate degrades to the frozen tier-1 advisory (fail-direction
         # invariant) — only a failure in the reporting below can reach the
         # outer matcher-level fail-open.
-        normalized = _normalize_filler(command)
-        reason = _escalate(input_data, normalized)
+        # Inert commands key on their words, so a respelling with other
+        # spacing does not start a fresh count.
+        key_text = (
+            _normalize_filler(command) if is_filler else " ".join(command.split())
+        )
+        lead = not is_teammate_frame(input_data)
+        # Teammate frames never read the transcript or the lock directory.
+        turn_scope = _load_turn_scope() if lead else None
+        turn = _frame_turn(turn_scope, input_data) if lead else None
+        reason, _tier, prior, team_resolved = _escalate_verdict(
+            input_data, key_text, turn,
+            base=_DENY_REASON if is_filler else _INERT_DENY_REASON,
+        )
+        if lead:
+            ended = _lead_end_reason(
+                turn_scope, input_data, prior, team_resolved or inert_team, turn
+            )
+            if ended is not None:
+                # Exit 0 so the harness reads continue:false, the shape
+                # acceptance_stall_gate uses to end a turn.
+                print(ended, file=sys.stderr)
+                print(json.dumps({
+                    "continue": False,
+                    "stopReason": ended,
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": ended,
+                    },
+                }))
+                sys.exit(0)
         # The reason rides stdout JSON (the surface the 2026-10-24 channel
         # probe confirmed this harness parses at exit 2) and is mirrored to
         # stderr for harnesses reported to ignore stdout at exit 2.

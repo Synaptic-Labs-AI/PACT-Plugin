@@ -1322,6 +1322,38 @@ def test_same_directory_alias_shares_lock_identity(tmp_path):
     assert first == alias
 
 
+def test_second_name_for_one_team_directory_is_a_duplicate(tmp_path, monkeypatch):
+    """Two names for one team directory (here a symlink, as a case-spelling
+    alias is on a case-insensitive filesystem) collide on a held lock: the
+    second arm exits 5 while the first watches."""
+    config, tasks_base = tmp_path / "config", tmp_path / "tasks"
+    _write_task(tasks_base, "team-a", "7", {"metadata": {}})
+    (tasks_base / "team-alias").symlink_to(tasks_base / "team-a", target_is_directory=True)
+    env = _launcher_env(config, "session-one", "101")
+    incumbent = _watch(tasks_base, env, _NO_EXPIRY, wait=False)
+    try:
+        _await_incumbent_lock(
+            monkeypatch, config, tasks_base, "session-one", "101", proc=incumbent
+        )
+        second = subprocess.run(
+            [
+                CHILD_PYTHON, str(HOOKS_DIR / "pact_wait.py"),
+                "--team", "team-alias", "--task", "7", "--predicate", "handoff",
+                "--tasks-base-dir", str(tasks_base), "--deadline", "0.5",
+            ],
+            capture_output=True, text=True, env=env, timeout=120, check=False,
+        )
+        assert second.returncode == pact_wait.EXIT_DUPLICATE, second.stderr
+        assert pact_wait._watcher_inode_lock_path(
+            "team-alias", "7", "handoff", tasks_base_dir=str(tasks_base)
+        ) == pact_wait._watcher_inode_lock_path(
+            "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+        )
+    finally:
+        incumbent.terminate()
+        incumbent.communicate(timeout=60)
+
+
 def test_distinct_case_sensitive_directories_have_independent_locks(tmp_path):
     (tmp_path / "Team-A").mkdir()
     (tmp_path / "team-a").mkdir()
@@ -1866,6 +1898,13 @@ def test_different_identities_remain_independent_while_one_is_held(
 # --- lock faults, holder record, and transient blocker reads -----------------
 
 
+@pytest.fixture
+def keep_lock_files(monkeypatch):
+    """The watcher removes its lock file on exit; tests that read the holder
+    record or the file after the watch returns keep it."""
+    monkeypatch.setattr(pact_wait, "_unlink_if_named", lambda *_args: None)
+
+
 def _lock_world(tmp_path, monkeypatch):
     """A redirected config root and tasks base for in-process lock arms."""
     config = tmp_path / "config"
@@ -2138,7 +2177,7 @@ def test_malformed_holder_record_reads_as_unknown(
     assert "pwned" not in diagnostic and "`id`" not in diagnostic
 
 
-def test_lock_file_content_alone_never_rejects_a_watcher(tmp_path, monkeypatch):
+def test_lock_file_content_alone_never_rejects_a_watcher(tmp_path, monkeypatch, keep_lock_files):
     """A holder record left by a dead watcher is not a lock: the next arm
     watches normally and replaces the record with its own."""
     config, tasks_base = _lock_world(tmp_path, monkeypatch)
@@ -2157,7 +2196,9 @@ def test_lock_file_content_alone_never_rejects_a_watcher(tmp_path, monkeypatch):
     assert json.loads(path.read_text(encoding="utf-8"))["pid"] == os.getpid()
 
 
-def test_acquiring_a_watcher_lock_renews_its_age_for_the_reaper(tmp_path, monkeypatch):
+def test_acquiring_a_watcher_lock_renews_its_age_for_the_reaper(
+    tmp_path, monkeypatch, keep_lock_files
+):
     """A lock file older than the reaper's TTL is fresh again once a watcher
     has taken it, so the reaper leaves it."""
     import session_end
@@ -2261,6 +2302,7 @@ def test_lock_taken_on_a_recreated_name_is_retaken_on_the_live_file(
 
 def test_holder_record_replaces_a_longer_earlier_record(tmp_path, monkeypatch):
     config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     path = pact_wait._watcher_lock_path(
         "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
     )
@@ -2270,6 +2312,53 @@ def test_holder_record_replaces_a_longer_earlier_record(tmp_path, monkeypatch):
         assert set(json.loads(path.read_text(encoding="utf-8"))) == {
             "pid", "locked_at",
         }
+
+
+def test_holder_record_names_the_launching_session(tmp_path, monkeypatch):
+    """The filler gate tells a watcher of this session by this key."""
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "  session-A_1  ")
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    path.parent.mkdir(parents=True)
+    with pact_wait._hold_watcher_lock(path, config):
+        record = json.loads(path.read_text(encoding="utf-8"))
+    assert set(record) == {"pid", "locked_at", "session"}
+    assert record["session"] == "session-A_1"
+
+
+@pytest.mark.parametrize("session", ["a b", "x" * 65, "../x", ""])
+def test_holder_record_omits_a_session_id_of_another_shape(
+    tmp_path, monkeypatch, session
+):
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session)
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    path.parent.mkdir(parents=True)
+    with pact_wait._hold_watcher_lock(path, config):
+        assert set(json.loads(path.read_text(encoding="utf-8"))) == {
+            "pid", "locked_at",
+        }
+
+
+def test_holder_record_worst_case_fits_the_read_bound(tmp_path, monkeypatch):
+    """Widest pid, end second and session id still fit the bytes the
+    DUPLICATE diagnostic and the filler gate read back."""
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s" * 64)
+    monkeypatch.setattr(pact_wait.os, "getpid", lambda: 4_294_967_295)
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    path.parent.mkdir(parents=True)
+    with pact_wait._hold_watcher_lock(path, config, 99_999_999_999):
+        size = len(path.read_bytes())
+        record = pact_wait._holder_record(path)
+    assert size <= pact_wait._HOLDER_RECORD_MAX_BYTES, size
+    assert record["session"] == "s" * 64
 
 
 def _duplicate_bound(tasks_base, capsys) -> int:
@@ -2367,10 +2456,11 @@ def test_holder_wait_returns_at_its_bound_while_the_lock_is_still_held(
             released.communicate(timeout=60)
 
 
-def test_holder_record_is_never_empty_while_it_is_rewritten(tmp_path, monkeypatch):
+def test_holder_record_is_never_empty_while_it_is_rewritten(tmp_path, monkeypatch, keep_lock_files):
     """A new holder writes its record over the old one and then cuts the
     file to its length, so a reader at any step reads a whole record."""
     config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     path = pact_wait._watcher_lock_path(
         "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
     )
@@ -2428,7 +2518,7 @@ def test_config_root_that_cannot_be_resolved_degrades_to_an_unlocked_watch(
     assert "LOCK UNAVAILABLE" in capsys.readouterr().err
 
 
-def test_target_that_cannot_be_watched_takes_no_lock(tmp_path, monkeypatch):
+def test_target_that_cannot_be_watched_takes_no_lock(tmp_path, monkeypatch, keep_lock_files):
     config, tasks_base = _lock_world(tmp_path, monkeypatch)
     _write_task(tasks_base, "team-a", "7", _handoff_task("delivered"))
     for team, task, predicate in (
@@ -2460,16 +2550,96 @@ def test_task_id_spellings_that_reach_one_file_share_their_locks(tmp_path):
     ))
 
 
-def test_lock_replaced_on_both_attempts_degrades_to_an_unlocked_watch(
+def test_lock_replaced_on_all_but_the_last_attempt_is_held(tmp_path, monkeypatch):
+    """A name replaced on every attempt but the last: the watcher ends up
+    holding the file the name reaches, so a contender is refused."""
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    pauses = []
+    monkeypatch.setattr(pact_wait.time, "sleep", pauses.append)
+    original = _unlink_after_first_lock(
+        monkeypatch, times=pact_wait._REPLACED_ATTEMPT_LIMIT - 1
+    )
+    with pact_wait._hold_watcher_lock(path, config):
+        assert path.exists()
+        with pytest.raises(state_file.AlreadyLocked):
+            with original(path, config):
+                raise AssertionError("a contender took the watcher's identity")
+    assert pauses == [pact_wait._REPLACED_RETRY_PAUSE_SECONDS] * (
+        pact_wait._REPLACED_ATTEMPT_LIMIT - 1
+    )
+
+
+def test_lock_replaced_on_every_attempt_is_refused_not_run_unprotected(
     tmp_path, monkeypatch, capsys
 ):
+    """A name replaced on every attempt: the arm is refused as a duplicate
+    and never polls without its lock."""
     config, tasks_base = _lock_world(tmp_path, monkeypatch)
-    _write_task(tasks_base, "team-a", "7", _handoff_task("delivered"))
-    _unlink_after_first_lock(monkeypatch, times=2)
+    _write_task(tasks_base, "team-a", "7", {"metadata": {}})
+    monkeypatch.setattr(pact_wait.time, "sleep", lambda _seconds: None)
+    _unlink_after_first_lock(monkeypatch, times=pact_wait._REPLACED_ATTEMPT_LIMIT)
+    polled = []
+    monkeypatch.setattr(pact_wait, "_poll_deliverable", lambda *args: polled.append(args))
     assert pact_wait.wait_for_deliverable(
         "team-a", "7", "handoff", 1, tasks_base_dir=str(tasks_base)
-    ) == pact_wait.EXIT_FIRED
-    assert "LOCK UNAVAILABLE" in capsys.readouterr().err
+    ) == pact_wait.EXIT_DUPLICATE
+    err = capsys.readouterr().err
+    assert "DUPLICATE" in err and "LOCK UNAVAILABLE" not in err
+    assert polled == []
+
+
+_TAKE_RACE = """
+import os, random, sys, time
+import pact_wait
+from shared import state_file
+from pathlib import Path
+base, mine = Path(sys.argv[2]), Path(sys.argv[2]) / "marks" / str(os.getpid())
+lock = base / ("wait-sess-1-" + "a" * 64 + ".lock")
+pact_wait._CONTENDED_RETRY_PAUSE_SECONDS = 0.0005
+overlaps = faults = taken = 0
+for _ in range(int(sys.argv[3])):
+    try:
+        held = pact_wait._take_watcher_lock(lock, base, time.time() + 60)
+    except state_file.AlreadyLocked:
+        continue
+    except OSError:
+        faults += 1
+        continue
+    taken += 1
+    mine.touch()
+    overlaps += len(os.listdir(mine.parent)) > 1
+    time.sleep(random.random() * 0.001)
+    mine.unlink()
+    held.close()
+print(overlaps, faults, taken)
+"""
+
+
+def test_concurrent_arms_never_hold_one_identity_together(tmp_path):
+    """Several processes take and release one lock name as fast as they
+    can, each removing the name on release: no two ever hold it at once,
+    none falls back to an unprotected watch, and the name is gone after."""
+    (tmp_path / "marks").mkdir()
+    procs = [
+        subprocess.Popen(
+            [CHILD_PYTHON, "-c", _TAKE_RACE, str(HOOKS_DIR), str(tmp_path), "150"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            env=dict(os.environ, PYTHONPATH=str(HOOKS_DIR)),
+        )
+        for _ in range(4)
+    ]
+    results = []
+    for proc in procs:
+        out, err = proc.communicate(timeout=120)
+        assert proc.returncode == 0, err
+        results.append([int(value) for value in out.split()])
+    assert sum(r[0] for r in results) == 0, results
+    assert sum(r[1] for r in results) == 0, results
+    assert sum(r[2] for r in results) > 0, results
+    assert not (tmp_path / ("wait-sess-1-" + "a" * 64 + ".lock")).exists()
 
 
 def test_symlink_retarget_changes_both_lock_keys(tmp_path):
@@ -2520,7 +2690,7 @@ def _injected_holder(monkeypatch, path, config, *, release, unlink=False):
 
 @pytest.mark.parametrize("unlink", [False, True])
 def test_momentary_lock_holder_does_not_refuse_the_watch(
-    tmp_path, monkeypatch, capsys, unlink
+    tmp_path, monkeypatch, capsys, unlink, keep_lock_files
 ):
     """Real lock file: a holder that lets go within the pause (the reaper's
     instant on a stale lock) is not reported as a duplicate; the watch runs
@@ -2590,7 +2760,7 @@ def _lock_arm(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("holders", [1, 2, 5])
 def test_shared_holders_leaving_one_per_pause_do_not_refuse_the_watch(
-    tmp_path, monkeypatch, capsys, holders
+    tmp_path, monkeypatch, capsys, holders, keep_lock_files
 ):
     """No watcher holds the lock, only holder waits that each let go a pause
     apart: a re-arm waits them out and watches, where one pause alone would
@@ -2951,3 +3121,164 @@ def test_a_lock_that_cannot_be_opened_is_refused_after_one_pause(tmp_path, monke
     with pytest.raises(state_file.AlreadyLocked):
         pact_wait._take_watcher_lock(tmp_path / "absent.lock", tmp_path)
     assert sleeps == [pact_wait._CONTENDED_RETRY_PAUSE_SECONDS]
+
+
+# --- lock file names and removal on exit ------------------------------------
+
+
+def test_lock_name_carries_the_launching_session(tmp_path, monkeypatch):
+    """wait-<session>-<64 hex>.lock for a usable session id; the old
+    wait-<64 hex>.lock when it is unset or unusable in a file name. Both
+    lock families follow the same rule."""
+    _config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    (tasks_base / "team-a").mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sess-1_A")
+    for path in pact_wait._watcher_lock_paths(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    ):
+        name = path.name
+        assert name.startswith("wait-sess-1_A-") and name.endswith(".lock"), name
+        assert len(name) == len("wait-sess-1_A-") + 64 + len(".lock"), name
+        assert wait_target.is_holder_wait_command(wait_target.holder_wait_command(path, 60))
+    for session in (None, "", "has space", "s" * 65, "../x"):
+        if session is None:
+            monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+        else:
+            monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session)
+        path = pact_wait._watcher_lock_path(
+            "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+        )
+        assert len(path.name) == len("wait-") + 64 + len(".lock"), (session, path.name)
+
+
+@pytest.mark.parametrize("session", ["sess-1", None])
+def test_a_finished_watch_leaves_no_lock_file(tmp_path, monkeypatch, session):
+    """The watcher removes every lock file it took before it lets go."""
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    if session:
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session)
+    else:
+        monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    _write_task(tasks_base, "team-a", "7", _handoff_task("delivered"))
+    assert pact_wait.wait_for_deliverable(
+        "team-a", "7", "handoff", 1, tasks_base_dir=str(tasks_base)
+    ) == pact_wait.EXIT_FIRED
+    state = config / "pact-filler-state"
+    assert state.is_dir()
+    assert list(state.iterdir()) == []
+
+
+def test_lock_removed_on_exit_is_retaken_by_an_arm_that_opened_it_first(
+    tmp_path, monkeypatch
+):
+    """A holds the lock and removes it on exit. B opened the old file before
+    the removal and takes its lock after A lets go: B sees that the name no
+    longer reaches that file and re-opens it, so a third arm C finds B and is
+    refused. A holder wait blocked on A's file returns when A lets go."""
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    held_a = pact_wait._take_watcher_lock(path, config, time.time() + 600)
+    holder = subprocess.Popen(
+        wait_target.holder_wait_command(path, 60), shell=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    time.sleep(0.5)
+    assert holder.poll() is None, holder.communicate()
+    real_flock = state_file.fcntl.flock
+    released = []
+
+    def release_a_first(fd, operation):
+        if not released:
+            released.append(True)
+            held_a.close()
+            assert not path.exists()
+        return real_flock(fd, operation)
+
+    monkeypatch.setattr(state_file.fcntl, "flock", release_a_first)
+    held_b = pact_wait._take_watcher_lock(path, config, time.time() + 600)
+    monkeypatch.setattr(state_file.fcntl, "flock", real_flock)
+    try:
+        assert released
+        assert holder.wait(timeout=30) == 0, holder.communicate()
+        assert path.exists()
+        monkeypatch.setattr(pact_wait.time, "sleep", lambda _seconds: None)
+        with pytest.raises(state_file.AlreadyLocked):
+            pact_wait._take_watcher_lock(path, config)
+    finally:
+        held_b.close()
+    assert not path.exists()
+
+
+def test_watcher_exit_never_removes_a_name_it_no_longer_holds(tmp_path, monkeypatch):
+    """A's file was removed from outside and B now holds a new file at the
+    name: A's exit leaves B's file in place."""
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    held_a = pact_wait._take_watcher_lock(path, config, time.time() + 600)
+    path.unlink()
+    held_b = pact_wait._take_watcher_lock(path, config, time.time() + 600)
+    try:
+        held_a.close()
+        assert path.exists()
+    finally:
+        held_b.close()
+    assert not path.exists()
+
+
+def test_a_stopped_watcher_removes_its_lock_files(tmp_path):
+    """SIGTERM (how a background task is stopped) unwinds the watch, so the
+    watcher's lock files are gone once it exits."""
+    config = tmp_path / "config"
+    tasks = tmp_path / "tasks"
+    _write_task(tasks, "team-a", "7", {"id": "7", "status": "in_progress", "metadata": {}})
+    env = {**os.environ, "CLAUDE_CONFIG_DIR": str(config), "CLAUDE_CODE_SESSION_ID": "sess-1"}
+    watcher = subprocess.Popen(
+        [CHILD_PYTHON, str(HOOKS_DIR / "pact_wait.py"), "--team", "team-a",
+         "--task", "7", "--predicate", "handoff", "--tasks-base-dir", str(tasks),
+         "--deadline", "120"],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    state = config / "pact-filler-state"
+    try:
+        deadline = time.monotonic() + 30
+        while not (state.is_dir() and any(
+            json.loads(p.read_text() or "{}").get("session") == "sess-1"
+            for p in state.glob("wait-sess-1-*.lock")
+        )):
+            assert watcher.poll() is None, watcher.communicate()
+            assert time.monotonic() < deadline, "the watcher never took its lock"
+            time.sleep(0.05)
+    finally:
+        watcher.terminate()
+        _out, err = watcher.communicate(timeout=60)
+    assert watcher.returncode == 128 + 15, err
+    assert list(state.iterdir()) == []
+
+
+def test_sigterm_handler_ignores_a_second_sigterm_during_cleanup():
+    import signal
+
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        with pytest.raises(SystemExit) as exc:
+            pact_wait._stop_on_sigterm(signal.SIGTERM, None)
+        assert exc.value.code == 128 + signal.SIGTERM
+        assert signal.getsignal(signal.SIGTERM) == signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def test_holder_wait_on_a_removed_lock_returns_at_once(tmp_path):
+    """The watcher has exited and removed its lock: the holder wait exits 0
+    straight away, with nothing on stderr."""
+    path = tmp_path / ("wait-" + "a" * 64 + ".lock")
+    done = subprocess.run(
+        wait_target.holder_wait_command(path, 60), shell=True,
+        capture_output=True, text=True, timeout=30,
+    )
+    assert (done.returncode, done.stderr) == (0, "")

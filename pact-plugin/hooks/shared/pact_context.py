@@ -2191,7 +2191,7 @@ def is_lead(input_data: dict) -> bool:
     it is the field that carries the lead/teammate signal on every hook event
     where this predicate is READ — SessionStart, UserPromptSubmit, PreToolUse,
     PostToolUse (including the ``TaskCreate`` / ``TaskUpdate``-matched frames),
-    and PostCompact. ONE EXCEPTION, captured live: an in-process teammate's
+    TaskCompleted, and PostCompact. ONE EXCEPTION, captured live: an in-process teammate's
     compaction frames (PreCompact, SessionStart with ``source: compact``, and
     PostCompact) fire in the lead's process carrying the LEAD's ``agent_type``,
     so this predicate returns True for them. ``shared/compaction_owner.py``
@@ -2205,10 +2205,11 @@ def is_lead(input_data: dict) -> bool:
     resolve, which is exactly why this one keys on ``agent_type`` alone.
 
     Capture scope (Claude Code 2.1.167). Verbatim tmux stdin was captured for
-    SessionStart, UserPromptSubmit, PostToolUse, and TaskCompleted — note
-    TaskCompleted was captured for the #917 emit-path, NOT because is_lead is
-    read there (it is not; the TaskCompleted hook gates on ``team_name`` +
-    journal writability, not this predicate). PreToolUse was captured later
+    SessionStart, UserPromptSubmit, PostToolUse, and TaskCompleted. The
+    TaskCompleted hook (``agent_handoff_emitter``) reads this predicate: to
+    skip the emit for a frame with a non-lead ``agent_type``, and through
+    ``shared/frame_role.classify_frame`` to label its no-context deferral line.
+    PreToolUse was captured later
     (Claude Code 2.1.177), and PostCompact was captured for a lead on 2026-08-26
     and, with PreCompact and SessionStart(compact), for an in-process teammate
     and a lead on 2026-09-14. The captured

@@ -738,6 +738,7 @@ WHOLE_TEXT_PARSES = frozenset({
     ("scripts/check_pin_caps.py", "_resolve_pins", "content"),
     # Python source, through `ast.parse`.
     ("hooks/shared/merge_guard_common.py", "_python_reaching", "code"),
+    ("hooks/wait_filler_gate.py", "_is_inert_python", "code"),
     ("skills/pact-coding-standards/scripts/check_unused_imports.py", "find_unused_imports", "source"),
     ("skills/pact-memory/scripts/working_memory.py", "_parse_section", "content"),
     ("skills/pact-memory/scripts/working_memory.py", "sync_retrieved_to_claude_md", "content"),

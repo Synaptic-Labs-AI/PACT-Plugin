@@ -1364,6 +1364,47 @@ def cleanup_old_tasks(
     return reaped, skipped
 
 
+_LOCK_RECORD_MAX_BYTES = 256
+
+
+def _read_lock_record(source) -> dict:
+    """The holder record pact_wait writes at the start of a watcher lock file
+    (a path, read without locking, or a held descriptor), or {} when it
+    cannot be read as a JSON object."""
+    try:
+        if isinstance(source, int):
+            raw = os.pread(source, _LOCK_RECORD_MAX_BYTES, 0)
+        else:
+            flags = (
+                os.O_RDONLY
+                | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_CLOEXEC", 0)
+                | getattr(os, "O_NONBLOCK", 0)
+            )
+            fd = os.open(source, flags)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    return {}
+                raw = os.read(fd, _LOCK_RECORD_MAX_BYTES)
+            finally:
+                os.close(fd)
+        record = json.JSONDecoder().raw_decode(raw.decode("utf-8"))[0]
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def _watch_ended(record: dict) -> bool:
+    """True iff the record's numeric 'until' is in the past. A record with no
+    usable until falls back to the age rule."""
+    until = record.get("until")
+    return (
+        isinstance(until, (int, float))
+        and not isinstance(until, bool)
+        and until < time.time()
+    )
+
+
 def cleanup_old_filler_state(
     state_base_dir: str | None = None,
     max_age_days: int = _FILLER_STATE_MAX_AGE_DAYS,
@@ -1385,10 +1426,12 @@ def cleanup_old_filler_state(
       file atomically on every update, so mtime tracks the last touch
       exactly — no child-mtime walk is needed (unlike the teams reaper).
     - Watcher locks (`wait-*.lock`) have their own, shorter TTL: the smaller
-      of `max_age_days` and `_WATCHER_LOCK_MAX_AGE_DAYS`. One younger than
-      that is left alone without being opened or locked, so this reaper
-      never makes a watcher arming at the same moment see its lock as held.
-      One past the TTL is
+      of `max_age_days` and `_WATCHER_LOCK_MAX_AGE_DAYS`, or none once the
+      holder record's `until` has passed. One younger than the TTL whose
+      record names no passed `until` is left alone without being locked, so
+      this reaper never makes a watcher arming at the same moment see its
+      lock as held (its record is read, without a lock, to learn `until`).
+      One past the TTL or its `until` is
       reaped only while holding its own inode's nonblocking flock. A live
       holder skips cleanup; after acquiring, the reaper rechecks that the
       pathname still names the same regular file and that it is still past
@@ -1438,7 +1481,11 @@ def cleanup_old_filler_state(
                     unlocked_age_days = (
                         time.time() - entry.stat(follow_symlinks=False).st_mtime
                     ) / 86400
-                    if unlocked_age_days <= lock_max_age_days:
+                    # A lock whose recorded watch deadline has passed is
+                    # reaped at any age, once unheld; otherwise the age rule.
+                    if unlocked_age_days <= lock_max_age_days and not (
+                        _watch_ended(_read_lock_record(entry))
+                    ):
                         continue
                     with state_file.hold_lock_nonblocking(
                         entry, base, create=False
@@ -1457,7 +1504,9 @@ def cleanup_old_filler_state(
                             skipped += 1
                             continue
                         age_days = (time.time() - locked.st_mtime) / 86400
-                        if age_days > lock_max_age_days:
+                        if age_days > lock_max_age_days or _watch_ended(
+                            _read_lock_record(lock_fd)
+                        ):
                             entry.unlink()
                             reaped += 1
                 except state_file.AlreadyLocked:
