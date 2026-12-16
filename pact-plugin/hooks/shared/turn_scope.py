@@ -11,7 +11,7 @@ load hides no edge from the hook import oracle (tests/test_hook_infra_classifier
 - turn_opener(tail): the uuid of the newest transcript line that opens a turn.
 - live_session_watcher(state_root, session_id): whether a pact_wait watcher
   launched by that session holds its lock right now, with its watch deadline
-  still ahead.
+  still ahead; it opens only that session's lock names.
 """
 
 from __future__ import annotations
@@ -24,10 +24,7 @@ import stat
 import time
 
 TAIL_BYTES = 4 * 1024 * 1024
-LOCK_SCAN_LIMIT = 256
 RECORD_MAX_BYTES = 256
-
-_LOCK_NAME = re.compile(r"wait-[0-9a-f]{64}\.lock")
 
 
 def transcript_tail(frame) -> bytes | None:
@@ -147,24 +144,26 @@ def _held_by_session(path: str, session_id: str) -> bool:
 def live_session_watcher(state_root: str, session_id: str) -> bool:
     """True iff a watcher lock under state_root names session_id as its
     holder's session, carries a watch deadline still ahead, and is held
-    exclusively. Scans at most LOCK_SCAN_LIMIT
-    lock files, non-recursively; an entry that cannot be read is skipped, and
-    a directory that cannot be listed gives False."""
+    exclusively. Only this session's lock names (wait-<session_id>-<64 hex>.lock,
+    as pact_wait writes them) are opened, so other sessions' locks, however
+    many, cost a name comparison and hide nothing. Non-recursive; an entry
+    that cannot be read is skipped, and a directory that cannot be listed
+    gives False."""
     if not session_id:
         return False
+    # Anchored on the fixed hex tail: a session id may itself contain "-".
+    own_lock = re.compile(
+        "wait-" + re.escape(session_id) + r"-[0-9a-f]{64}\.lock"
+    )
     try:
         entries = os.scandir(state_root)
     except OSError:
         return False
-    scanned = 0
     with entries:
         try:
             for entry in entries:
-                if not _LOCK_NAME.fullmatch(entry.name):
+                if not own_lock.fullmatch(entry.name):
                     continue
-                scanned += 1
-                if scanned > LOCK_SCAN_LIMIT:
-                    return False
                 try:
                     if _held_by_session(entry.path, session_id):
                         return True

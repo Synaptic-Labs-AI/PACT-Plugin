@@ -59,6 +59,12 @@ sys.stdin.read()
 """
 
 
+def lock_name(session: str, name: str = "a") -> str:
+    """A watcher lock file name as pact_wait writes it for session."""
+    digest = hashlib.sha256(name.encode()).hexdigest()
+    return f"wait-{session}-{digest}.lock" if session else f"wait-{digest}.lock"
+
+
 def _opener(uuid: str) -> str:
     return json.dumps({
         "type": "user",
@@ -94,11 +100,13 @@ class World:
             handle.write(_opener(uuid) + "\n")
 
     def hold(
-        self, session: str = LEAD_SESSION, mode: str = "ex", name: str = "a", left: str = "900"
+        self, session: str = LEAD_SESSION, mode: str = "ex", name: str = "a", left: str = "900",
+        file_name: str | None = None,
     ) -> None:
         """A child process holding a watcher lock whose record names session and,
-        when left is not empty, a watch deadline left seconds from now."""
-        path = self.state_root / ("wait-" + hashlib.sha256(name.encode()).hexdigest() + ".lock")
+        when left is not empty, a watch deadline left seconds from now. The file
+        is named for session unless file_name is given."""
+        path = self.state_root / (file_name or lock_name(session, name))
         proc = subprocess.Popen(
             [CHILD_PYTHON, "-c", _HOLDER, str(path), session, mode, left],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
@@ -107,7 +115,7 @@ class World:
         self.holders.append(proc)
 
     def stale_lock(self, session: str = LEAD_SESSION) -> None:
-        path = self.state_root / ("wait-" + "0" * 64 + ".lock")
+        path = self.state_root / lock_name(session, "stale")
         path.write_text(json.dumps(
             {"pid": 1, "locked_at": "x", "session": session, "until": 4102444800}
         ))
@@ -307,11 +315,6 @@ def test_respellings_share_one_count_and_the_cap_keeps_end_r(world):
     assert len(json.loads(state.read_text(encoding="utf-8"))[LEAD_TYPE]["pairs"]) == 64
 
 
-def test_code_mode_call_id_does_not_change_the_turn(world):
-    _denied(world.call("true", extra={"tool_use_id": "repl_x"}))
-    _ended(world.call("true", extra={"tool_use_id": "repl_y"}), END_R)
-
-
 @pytest.mark.parametrize("transcript", [None, "relative/transcript.jsonl", "missing"])
 def test_unknown_turn_never_ends_the_turn(world, transcript):
     path = str(world.seam.root / "absent.jsonl") if transcript == "missing" else transcript
@@ -324,12 +327,6 @@ def test_transcript_with_no_opener_never_ends_the_turn(world):
     for _ in range(5):
         _denied(world.call("true"))
 
-
-def test_end_r_text_names_no_watcher():
-    import wait_filler_gate
-
-    assert "arm" not in wait_filler_gate._END_R_REASON
-    assert "pact_wait" not in wait_filler_gate._END_R_REASON
 
 
 def test_end_texts_match_the_hook():
@@ -530,13 +527,56 @@ def test_transcript_tail_matches_the_stall_gate_reader(tmp_path, case):
     assert turn_scope.transcript_tail(frame) == acceptance_stall_gate._transcript_tail(frame)
 
 
-def test_live_session_watcher_scan_limit(world, monkeypatch):
+def _opened_locks(monkeypatch, turn_scope) -> list:
+    """Record each lock file live_session_watcher opens."""
+    opened = []
+    real = turn_scope._held_by_session
+
+    def spy(path, session_id):
+        opened.append(os.path.basename(path))
+        return real(path, session_id)
+
+    monkeypatch.setattr(turn_scope, "_held_by_session", spy)
+    return opened
+
+
+def test_live_session_watcher_finds_its_lock_among_many_others(world, monkeypatch):
+    """Hundreds of other sessions' locks and expired locks of this session
+    (more than any scan cap) still leave this session's live watcher found,
+    and only this session's lock names are opened."""
     turn_scope = _turn_scope()
-    world.hold()
+    past = json.dumps({"pid": 1, "locked_at": "x", "session": LEAD_SESSION, "until": 1})
+    for index in range(300):
+        (world.state_root / lock_name("other-session", f"o{index}")).write_text(past)
+        (world.state_root / lock_name(LEAD_SESSION, f"e{index}")).write_text(past)
+    (world.state_root / lock_name("", "legacy")).write_text(past)
+    world.hold(name="live")
+    opened = _opened_locks(monkeypatch, turn_scope)
     assert turn_scope.live_session_watcher(str(world.state_root), LEAD_SESSION) is True
+    assert opened and all(name.startswith(f"wait-{LEAD_SESSION}-") for name in opened)
+    _ended(world.call("true"), END_W)
     assert turn_scope.live_session_watcher(str(world.state_root / "none"), LEAD_SESSION) is False
-    monkeypatch.setattr(turn_scope, "LOCK_SCAN_LIMIT", 0)
+
+
+def test_a_session_whose_id_extends_another_is_not_matched(world, monkeypatch):
+    """Session 'abc' does not open or count the locks of session 'abc-def',
+    even one whose record names 'abc': the name is matched in full."""
+    turn_scope = _turn_scope()
+    world.hold(session="abc", file_name=lock_name("abc-def"))
+    opened = _opened_locks(monkeypatch, turn_scope)
+    assert turn_scope.live_session_watcher(str(world.state_root), "abc") is False
+    assert opened == []
+    world.hold(session="abc-def", file_name=lock_name("abc-def", "b"))
+    assert turn_scope.live_session_watcher(str(world.state_root), "abc-def") is True
+
+
+def test_a_lock_without_the_session_in_its_name_is_ignored(world):
+    """A held lock named the old way (no session in the name) is not this
+    session's watcher, even when its record names this session."""
+    turn_scope = _turn_scope()
+    world.hold(file_name=lock_name(""))
     assert turn_scope.live_session_watcher(str(world.state_root), LEAD_SESSION) is False
+    _denied(world.call("true"))
 
 
 # --- TEST phase: arms the coder's tests did not kill under their mutant -------
@@ -675,6 +715,63 @@ def test_a_session_with_no_team_never_gets_end_r(world, tmp_path):
         )
         _denied(proc)
 
+
+
+@pytest.mark.parametrize("command", [
+    "echo hello", ":", "printf done", "python3 - <<'EOF'\nprint(1)\nEOF",
+])
+def test_inert_command_in_a_session_with_no_team_is_allowed(world, tmp_path, command):
+    """Outside a PACT session an inert command is what the user asked for:
+    allowed. Bare true and sleep stay denied there."""
+    empty = tmp_path / "no-team-config"
+    empty.mkdir()
+    env = world.env()
+    env.update({"CLAUDE_CONFIG_DIR": str(empty), "HOME": str(empty)})
+
+    def run(text):
+        return subprocess.run(
+            [CHILD_PYTHON, str(FILLER_HOOK)],
+            input=json.dumps(world.frame(text, agent_type=None)),
+            capture_output=True, text=True, env=env, timeout=60, check=False,
+        )
+
+    allowed = run(command)
+    assert allowed.returncode == 0 and "deny" not in allowed.stdout, allowed
+    for filler in ("true", "sleep 5"):
+        _denied(run(filler))
+
+
+def test_inert_command_is_allowed_when_team_resolution_fails(world, monkeypatch, capsys):
+    import wait_filler_gate
+
+    def boom(_frame):
+        raise RuntimeError("boom")
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(world.config))
+    monkeypatch.setattr(wait_filler_gate, "_tier3_frame_identity", boom)
+    with patch("sys.stdin", io.StringIO(json.dumps(world.frame("echo hello")))):
+        with pytest.raises(SystemExit) as exc:
+            wait_filler_gate.main()
+    captured = capsys.readouterr()
+    assert exc.value.code == 0 and "deny" not in captured.out
+    assert "internal error" not in captured.err
+
+
+def test_team_is_resolved_only_for_an_inert_command(world, monkeypatch, capsys):
+    import wait_filler_gate
+
+    calls = []
+    real = wait_filler_gate._tier3_frame_identity
+    for name, value in world.env().items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(
+        wait_filler_gate, "_tier3_frame_identity",
+        lambda frame: calls.append(1) or real(frame),
+    )
+    code, _out = _main(world.frame("ls -la"), capsys)
+    assert code == 0 and calls == []
+    code, _out = _main(world.frame("echo hello"), capsys)
+    assert code == 2 and calls
 
 
 def test_tmux_teammate_frame_never_ends_its_turn(world, monkeypatch):

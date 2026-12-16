@@ -314,3 +314,37 @@ def test_only_lock_files_get_the_held_lock_exemption(tmp_path):
         assert cleanup_old_filler_state(state_base_dir=str(root)) == (1, 0)
     assert not stale.exists()
 
+
+def _lock_with_record(root: Path, name: str, record: str, age_days: float = 0.1) -> Path:
+    path = _touch(root, name, age_days)
+    path.write_text(record, encoding="utf-8")
+    stamp = time.time() - age_days * 86400
+    os.utime(path, (stamp, stamp))
+    return path
+
+
+def test_watcher_lock_whose_watch_has_ended_is_reaped_at_any_age(tmp_path):
+    """An unheld lock whose recorded until has passed goes on the next run,
+    however young; one whose until is ahead, or whose record names none or
+    cannot be read, keeps the day rule."""
+    root = tmp_path / "pact-filler-state"
+    ended = _lock_with_record(root, "wait-s-ended.lock", '{"pid": 1, "until": 1}')
+    ahead = _lock_with_record(
+        root, "wait-s-ahead.lock", '{"pid": 1, "until": %d}' % (time.time() + 600)
+    )
+    no_until = _lock_with_record(root, "wait-s-none.lock", '{"pid": 1}')
+    torn = _lock_with_record(root, "wait-s-torn.lock", '{"pid": 1, "unt')
+    flag = _lock_with_record(root, "wait-s-bool.lock", '{"pid": 1, "until": true}')
+    assert cleanup_old_filler_state(state_base_dir=str(root)) == (1, 0)
+    assert not ended.exists()
+    assert ahead.exists() and no_until.exists() and torn.exists() and flag.exists()
+
+
+def test_held_watcher_lock_whose_watch_has_ended_is_kept(tmp_path):
+    root = tmp_path / "pact-filler-state"
+    ended = _lock_with_record(root, "wait-s-held.lock", '{"pid": 1, "until": 1}')
+    with state_file.hold_lock_nonblocking(ended, root):
+        assert cleanup_old_filler_state(state_base_dir=str(root)) == (0, 1)
+        assert ended.exists()
+    assert cleanup_old_filler_state(state_base_dir=str(root)) == (1, 0)
+    assert not ended.exists()

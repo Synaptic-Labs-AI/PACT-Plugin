@@ -13,8 +13,9 @@ Summary: PreToolUse hook (matcher: Bash) that denies filler commands — bare
     denial in one turn.
 Used by: pact-plugin/hooks/hooks.json PreToolUse "Bash" matcher entry.
 
-A command is denied iff, after normalization, it IS nothing but a filler
-no-op. Normalization, in order:
+A command is denied iff it IS nothing but a filler no-op: a bare true/sleep
+after the normalization below, or, in a PACT session, a member of the INERT
+CLASS (section below). Normalization, in order:
   1. Strip leading AND trailing whitespace (including ALL trailing
      newlines). A newline remaining after that strip is interior — the
      command is composed — allow.
@@ -75,21 +76,25 @@ acceptance_stall_gate.py uses — in two cases:
          team never has its turn ended by this row. It ends the turn even
          mid-task; when no teammate message is coming, the lead waits for
          the user's next prompt.
+END-W likewise ends the turn at the first filler denial, even mid-task.
 Any other lead state, every teammate or subagent frame, and any error while
 deciding either case give today's deny at exit 2. An error never reaches the
 fail-open allow. Teammate frames never read the transcript or lock files.
 shared/turn_scope.py is loaded by file path on the deny branch only.
 
 INERT CLASS. Besides bare true/sleep, a command that provably does nothing is
-filler for every role: true, :, echo or printf with literal words joined only
+filler for every role of a PACT session: true, :, echo or printf with literal words joined only
 by ;, && or || (no $, backtick, <, >, *, ?, [, {, ~, (, ), # or ! anywhere,
 and for printf no % and no argument starting with -), or a python3 stdin
 heredoc whose program is only pass, constant expressions and print() of
 constants. Anything the classifier cannot prove inert — a parse error, a
 limit, an unknown shape — is allowed. A prefix test runs first, so a command
 that does not start with true, :, echo, printf or python3 costs one
-str.startswith call; ast and shlex load lazily. The gradient keys inert
-filler on its words with whitespace collapsed.
+str.startswith call; ast and shlex load lazily. The team is resolved only
+after a command classifies inert; with no PACT team, or an error resolving
+one, an inert command is allowed (bare true/sleep are denied in every
+session). The gradient keys inert filler on its words with whitespace
+collapsed.
 
 STATE: one JSON file per session_id at
 <config root>/pact-filler-state/<session_id>.json (the root
@@ -794,6 +799,14 @@ def _tier3_frame_identity(input_data):
         return "", "", False
 
 
+def _pact_team_resolves(input_data) -> bool:
+    """True iff a PACT team resolves for the frame; False on any error."""
+    try:
+        return bool(_tier3_frame_identity(input_data)[0])
+    except Exception:
+        return False
+
+
 def _normalize_filler(command: str) -> "str | None":
     """The normalization chain from the module docstring, returning the
     reduced command when it matches the anchored filler pattern and None
@@ -1066,9 +1079,16 @@ def main() -> None:
         tool_input = input_data.get("tool_input")
         command = tool_input.get("command") if isinstance(tool_input, dict) else None
         is_filler = isinstance(command, str) and _is_filler_command(command)
-        if not is_filler and (
-            not isinstance(command, str) or not _is_inert_command(command)
-        ):
+        # An inert command is filler only in a PACT session: the team is
+        # resolved after it classifies inert, and no team (or an error
+        # resolving one) allows it.
+        inert_team = (
+            not is_filler
+            and isinstance(command, str)
+            and _is_inert_command(command)
+            and _pact_team_resolves(input_data)
+        )
+        if not is_filler and not inert_team:
             # ALLOW. The background advisory rides this branch and only this
             # branch; it did not participate in reaching it. The gradient's
             # state I/O all sits on the deny branch below — this fast path
@@ -1104,7 +1124,7 @@ def main() -> None:
         )
         if lead:
             ended = _lead_end_reason(
-                turn_scope, input_data, prior, team_resolved, turn
+                turn_scope, input_data, prior, team_resolved or inert_team, turn
             )
             if ended is not None:
                 # Exit 0 so the harness reads continue:false, the shape

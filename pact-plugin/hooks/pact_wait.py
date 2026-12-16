@@ -49,12 +49,15 @@ watch, released on every return or exception. The lock file's content (the
 holder's pid and the UTC time it took the lock) is written for the DUPLICATE
 diagnostic, and the launching session id, which the filler gate reads to tell
 whether this session has a watcher running; it decides no exclusion, and lock
-existence is not liveness. A lock
+existence is not liveness. A lock file is named
+wait-<session>-<digest>.lock (wait-<digest>.lock with no usable session id),
+and the watcher removes it on exit while still holding it; an arm that opened
+the old file re-opens the name. A lock
 found held is tried once more after a 0.2 s pause before the arm is refused,
 so the reaper's momentary hold on a stale lock file is not read as a watcher;
 a true duplicate is refused 0.2 s later than it otherwise would be. A lock
-file left behind is removed by the filler-state TTL reaper once it is a day
-old and unheld. Exclusion is auxiliary to the wait: when a lock file cannot be created
+file left behind (a killed watcher) is removed by the filler-state TTL reaper
+once it is unheld and its recorded deadline has passed, or it is a day old. Exclusion is auxiliary to the wait: when a lock file cannot be created
 or opened, the watcher says so on stderr and polls without it.
 
 Exclusion is per launching session: the lock keys include the session id and
@@ -88,6 +91,7 @@ import json
 import math
 import os
 import re
+import signal
 import stat
 import sys
 import time
@@ -244,14 +248,26 @@ def _launcher_identity() -> list | None:
     return values if any(values) else None
 
 
+def _launch_session() -> str:
+    """The launching session id when it can sit in a file name, else ""."""
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
+    return session if _HOLDER_SESSION.fullmatch(session) else ""
+
+
 def _lock_path_for_identity(identity: list, task_id: str, predicate_name: str):
+    """wait-<session>-<digest>.lock, or wait-<digest>.lock when no usable
+    session id is set. The digest already keys on the launcher, so the name
+    prefix changes no exclusion; it lets the filler gate open only its own
+    session's locks."""
     key = [identity, sanitize_task_id(task_id), predicate_name]
     launcher = _launcher_identity()
     if launcher is not None:
         key.append(launcher)
     serialized = json.dumps(key, separators=(",", ":"))
     digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
-    return get_claude_config_dir() / "pact-filler-state" / f"wait-{digest}.lock"
+    session = _launch_session()
+    name = f"wait-{session}-{digest}.lock" if session else f"wait-{digest}.lock"
+    return get_claude_config_dir() / "pact-filler-state" / name
 
 
 def _watcher_lock_path(
@@ -406,6 +422,16 @@ def _names_locked_file(lock_fd: int, path) -> bool:
     )
 
 
+def _unlink_if_named(lock_fd: int, path) -> None:
+    """Remove path while lock_fd still holds the file it names. Nothing else
+    can name a new file there while the lock is held, so the check and the
+    unlink cannot race a second holder; any error leaves the file for the
+    reaper."""
+    with suppress(OSError):
+        if _names_locked_file(lock_fd, path):
+            os.unlink(path)
+
+
 def _record_holder(lock_fd: int, until: float | None = None) -> None:
     """Write this process's pid, the UTC time it took the lock and, when
     given, the epoch second its watch ends (`until`) into the lock file,
@@ -421,8 +447,8 @@ def _record_holder(lock_fd: int, until: float | None = None) -> None:
     }
     if until is not None:
         fields["until"] = math.ceil(until)
-    session = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
-    if _HOLDER_SESSION.fullmatch(session):
+    session = _launch_session()
+    if session:
         fields["session"] = session
     record = json.dumps(fields).encode("ascii")
     # New bytes first, then the cut: a concurrent reader never sees an empty file.
@@ -513,6 +539,10 @@ def _take_watcher_lock(path, root, until: float | None = None) -> ExitStack:
             )
             if _names_locked_file(lock_fd, path):
                 _record_holder(lock_fd, until)
+                # Runs before the lock's own release (LIFO): the name goes
+                # while the lock is still held, so expired locks do not pile
+                # up, and an arm that opened this inode first re-opens.
+                held.callback(_unlink_if_named, lock_fd, path)
                 return held
         except state_file.AlreadyLocked:
             if _held_exclusively(path):
@@ -653,6 +683,12 @@ def wait_for_deliverable(
         )
 
 
+def _stop_on_sigterm(signum, _frame):
+    """A stopped watcher unwinds like a finished one, so its ExitStack still
+    removes the lock files it holds."""
+    raise SystemExit(128 + signum)
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint. Returns the exit code per the module exit contract;
     unexpected exceptions propagate (traceback + exit 1, deliberately
@@ -664,6 +700,7 @@ def main(argv: list[str] | None = None) -> int:
             f"--task is still the placeholder {wait_target.TASK_ID_PLACEHOLDER}: "
             "substitute the id of the task you are waiting on"
         )
+    signal.signal(signal.SIGTERM, _stop_on_sigterm)
     return wait_for_deliverable(
         args.team,
         args.task,

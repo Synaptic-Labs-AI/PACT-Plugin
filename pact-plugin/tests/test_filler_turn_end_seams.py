@@ -3,7 +3,7 @@
 The watcher seam runs the real pact_wait.py as the lock holder and the real
 wait_filler_gate.py as the reader, with CLAUDE_CONFIG_DIR set and with it
 unset (HOME pointed at a temporary directory). The other arms pin the
-transcript guards, the lock-scan and inert-class caps at their exact
+transcript guards, the inert-class cap at its exact
 boundaries, and the parsing of a partial last transcript line.
 """
 
@@ -187,39 +187,6 @@ def test_a_truncated_first_line_is_skipped():
 
 
 # --- caps at their exact boundaries --------------------------------------------
-
-
-def test_the_lock_scan_still_reads_the_lock_at_the_limit(tmp_path, monkeypatch):
-    """With LOCK_SCAN_LIMIT=1 and one held lock of this session, the one lock
-    scanned is the limit itself and is read."""
-    turn_scope = _turn_scope()
-    lock = tmp_path / ("wait-" + "a" * 64 + ".lock")
-    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        record = {"pid": 1, "locked_at": "x", "until": int(time.time()) + 600, "session": SESSION}
-        os.write(fd, json.dumps(record).encode())
-        holder = subprocess.Popen(
-            [CHILD_PYTHON, "-c",
-             "import fcntl, os, sys; fd = os.open(sys.argv[1], os.O_RDWR); "
-             "fcntl.flock(fd, fcntl.LOCK_EX); print('held', flush=True); sys.stdin.read()",
-             str(lock)],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-        )
-        try:
-            assert holder.stdout.readline().strip() == "held"
-            monkeypatch.setattr(turn_scope, "LOCK_SCAN_LIMIT", 1)
-            assert turn_scope.live_session_watcher(str(tmp_path), SESSION) is True
-            monkeypatch.setattr(turn_scope, "LOCK_SCAN_LIMIT", 0)
-            assert turn_scope.live_session_watcher(str(tmp_path), SESSION) is False
-        finally:
-            holder.stdin.close()
-            holder.wait(timeout=30)
-    finally:
-        os.close(fd)
-
-
-def test_the_lock_scan_limit_is_256():
-    assert _turn_scope().LOCK_SCAN_LIMIT == 256
 
 
 @pytest.mark.parametrize("length, inert", [(4096, True), (4097, False)])
