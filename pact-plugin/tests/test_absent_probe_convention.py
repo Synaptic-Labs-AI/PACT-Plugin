@@ -687,17 +687,17 @@ REGISTRY = (
      ("find '{config_dir}/pact-sessions/' -mindepth 2 -maxdepth 2 -type d -name 'XXXXXXXX-*'",
       "exits 0 when none match", "or a non-zero exit mean the section cannot be verified: it stays"), 1),
     ("skills/pact-handoff-harvest/SKILL.md", "**Existence.**",
-     ("pattern {project}/{session_id}/session-journal.jsonl", "path {config_dir}/pact-sessions",
+     ("pattern ./{project}/{session_id}/session-journal.jsonl", "path {config_dir}/pact-sessions",
       "are the last two folder names of the session directory",
       "whether it came from the header or from the find line",
       "A Glob error, such as {config_dir}/pact-sessions not existing, means the section cannot be verified: it stays."), 1),
     ("skills/pact-handoff-harvest/SKILL.md", "Look for session-journal.jsonl in",
-     ("pattern {project}/*/session-journal.jsonl", "path {config_dir}/pact-sessions",
+     ("pattern ./{project}/*/session-journal.jsonl", "path {config_dir}/pact-sessions",
       "If Glob reports its results truncated, set them aside and split the search by the first character"
       " of the session folder name",
-      "plus one with {project}/[!0-9a-f]*/session-journal.jsonl for a folder that starts with any other character",
+      "plus one with ./{project}/[!0-9a-f]*/session-journal.jsonl for a folder that starts with any other character",
       "add a Glob for a folder named exactly that prefix",
-      "plus one with {project}/0[!0-9a-f]*/session-journal.jsonl for a next character outside 0-9 and a-f",
+      "plus one with ./{project}/0[!0-9a-f]*/session-journal.jsonl for a next character outside 0-9 and a-f",
       "A search with [!0-9a-f] in its pattern is not split further: if it is truncated, process the matches it"
       " returned and report to the team-lead that it was truncated, naming its pattern.",
       "Keep splitting the other searches until none is truncated, then process every match of the untruncated"
@@ -736,7 +736,7 @@ REGISTRY = (
     ("commands/plan-mode.md", "Orchestrator should check for existing plan",
      ("with Glob, path the repository root, pattern ./docs/plans/*.md; zero matches means no plan exists",), 1),
     ("commands/peer-review.md", "Spawn result.",
-     ("Check whether the review doc exists with Glob, path the repository root,"
+     ("check whether the review doc exists with Glob, path the repository root,"
       " pattern ./docs/review/<review doc file name>, before you Read it; zero matches means it does not exist.",), 1),
     ("commands/pin-memory.md", "Target file",
      ("Check the first with Glob: path the project directory, pattern ./.claude/CLAUDE.md.",
@@ -803,6 +803,22 @@ def test_secretary_sends_no_read_error_to_the_root_check():
 
 def test_harvest_skill_carries_no_grep_count():
     assert "grep -c" not in _read("skills/pact-handoff-harvest/SKILL.md")
+
+
+def test_every_glob_pattern_built_from_a_project_starts_with_dot_slash():
+    # An unanchored pattern starting with the project name can read as a Glob
+    # construct; ./ keeps it a path under the search root.
+    spans = re.findall(r"`([^`]*\{project\}/[^`]*)`", _read("skills/pact-handoff-harvest/SKILL.md"))
+    patterns = [s for s in spans if "pact-sessions/" not in s]
+    assert len(patterns) == 7, patterns
+    assert not [p for p in patterns if not p.startswith("./{project}/")], patterns
+
+
+def test_peer_review_checks_the_review_doc_before_creating_it():
+    para = _anchored("commands/peer-review.md", "Spawn result.")[0]
+    check = _plain(para).find("check whether the review doc exists with Glob")
+    create = _plain(para).find("create the review doc with that section if it does not exist yet")
+    assert -1 < check < create, (check, create)
 
 
 CONVENTION_HEADING = "Probing for Files That May Not Exist"

@@ -827,7 +827,7 @@ def _settle_before_summary_read(input_data: dict) -> None:
     file other than the summary does not (_grep_may_read_summary). When unsure, it
     settles: settling is harmless while no stage is pending.
     Cost: a Read or Bash pays one string test, a Glob or Grep a realpath of its
-    root, and a Grep of one path a file test.
+    root and one of <config>/pact-sessions, and a Grep of one path a file test.
     Never raises, and never changes the decision.
     """
     try:

@@ -654,24 +654,21 @@ class TestLedgerPruneRulings:
 
     def test_a_project_name_outside_the_shape_counts_as_no_project(self, skill_content):
         bullet = _prune_bullet(skill_content)
-        head, tail = "A project is a folder name that is not empty, is not `.` or `..`, and holds none of ", \
-            "; any other name counts as no project."
+        head, tail = "A project is a run of letters, digits, ", "; any other shape counts as no project."
         start = bullet.find(head)
         assert start != -1, f"no {head!r} sentence in the prune bullet"
         end = bullet.find(tail, start)
-        assert end != -1, bullet[start:start + 300]
-        banned = re.findall(r"`([^`]+)`", bullet[start + len(head):end])
-        # Exactly the Glob metacharacters and path separators: a wider set drops
-        # real project names, a narrower one lets a name rewrite the Glob pattern.
-        assert sorted(banned) == sorted(["/", "\\", "*", "?", "[", "]", "{", "}", ",", "!"]), banned
-
-        def is_project(name):
-            return name not in ("", ".", "..") and not any(c in name for c in banned)
-
-        for name in ("example.com", "my app", "PACT-prompt", "a_b.c"):
-            assert is_project(name), name
-        for name in ("", ".", "..", "a/b", "a\\b", "a*", "a?b", "[a]", "{a,b}", "!a"):
-            assert not is_project(name), name
+        assert end != -1, bullet[start:start + 200]
+        extra = re.findall(r"`([^`]+)`", bullet[start + len(head):end])
+        # The session-dir builder writes only these characters into the project
+        # folder, so a wider set admits names that never reach disk, such as #h,
+        # which an unanchored Glob pattern reads as matching every project.
+        assert sorted(extra) == ["-", "_"], extra
+        shape = re.compile("[A-Za-z0-9%s]+" % re.escape("".join(extra)))
+        for name in ("example_com", "a-b", "PACT-prompt"):
+            assert shape.fullmatch(name), name
+        for name in ("example.com", "#h", ".", "..", "", "my app", "a/b"):
+            assert not shape.fullmatch(name), name
 
     def test_a_find_line_with_a_session_folder_outside_the_shape_stays_and_is_reported(self, skill_content):
         bullet = _prune_bullet(skill_content)

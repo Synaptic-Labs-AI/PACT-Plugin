@@ -95,15 +95,13 @@ UNION_SITES = 3
 # with. Extracting it from the shipped text rather than restating it here is
 # what makes a reworded or removed count red instead of silently passing.
 _GREP_PATTERN = re.compile(r"`pattern` `(\^## team=[^`]+)`")
-# Grep parameters Step 8's Glob call does not share; none may appear outside the
-# Grep call itself.
-_GREP_ONLY_PARAMS = frozenset({
-    "glob", "output_mode", "-A", "-B", "-C", "context", "-n", "-i", "type",
-    "head_limit", "offset", "multiline"})
-# A code span whose first token is one of them, with any joined or following value.
+# A code span whose first token is any flag (`-A`, `-U`, `--context=3`,
+# `--ignore-case`) or a Grep-only parameter name in any case or with a space
+# for its underscore, with any joined or following value. `Glob` is the tool,
+# so glob is matched in lower case only.
+_GREP_ONLY_NAMES = r"output[_ ]mode|context|type|head[_ ]limit|offset|multiline"
 _GREP_ONLY_SPAN = re.compile(
-    r"(?:-[ABCni](?![A-Za-z-])|(?:%s)(?![\w-]))"
-    % "|".join(sorted(p for p in _GREP_ONLY_PARAMS if not p.startswith("-"))))
+    rf"(?:-{{1,2}}[A-Za-z]|glob(?![\w-])|(?i:{_GREP_ONLY_NAMES})(?![\w-]))")
 # The sentence that carries the Grep call, from its tool name to its end.
 _GREP_CALL = re.compile(r"count with the `Grep` tool:[^\n]*?\.(?=\s)")
 
@@ -213,9 +211,11 @@ class TestExistenceCountSurvivesTruncation:
         # that the pattern is ANCHORED — an unanchored `## team=` would also
         # match the header quoted inside prose, inflating the count.
         assert pattern.startswith("^## team="), pattern
-        assert not set(pattern) & set(r".*[]\+?(){}|$"), (
-            f"pattern carries a regex metacharacter, so the Python count and "
-            f"the shell `grep -c` no longer agree by construction: {pattern!r}"
+        # Not skipped without rg: where rg is absent (CI) the count rests on the
+        # Python stand-in, which is exact only while the text after ^ is plain.
+        assert re.fullmatch(r"\^[^.^$*+?()\[\]{}|\\]+", pattern), (
+            f"pattern carries a regex metacharacter after its ^, so the Python "
+            f"stand-in no longer counts it as the Grep tool would: {pattern!r}"
         )
 
     def test_fixture_exceeds_the_read_cut(self, tmp_path):
@@ -321,11 +321,12 @@ class TestExistenceCountSurvivesTruncation:
         ripgrep. The real-ripgrep test below is skipped wherever rg is not
         installed, CI included, so CI checks the pattern only through this
         Python stand-in, which holds only as far as the fullmatch precondition."""
-        assert re.fullmatch(r"\^[^.*\[\]\\+?(){}|$^]+", pattern), pattern
+        # The plain-text precondition is pinned once, in test_extracted_pattern_is_portable.
         ledger, prefix = self._ledger_and_prefix(tmp_path)
 
         def count(path):
-            return len(re.findall("^" + re.escape(pattern[1:]), path.read_text(), re.M))
+            # The pattern as the Grep tool takes it, not an escaped copy.
+            return count_matches(pattern, path.read_text())
 
         assert count(ledger) == 1
         assert count(prefix) == 0
@@ -380,10 +381,11 @@ class TestExistenceCountSurvivesTruncation:
         # with its value joined or following (`-A 3`, `-C2`, `-i true`).
         assert not [c for c in code_text(rest) if _GREP_ONLY_SPAN.match(c.strip())], rest
         # -n and type stay legal as bare words: Step 8 says `sed -n` and "agent type".
-        for name in ("glob", "output_mode", "context", "head_limit", "offset", "multiline"):
-            assert not re.search(rf"(?<![\w-]){name}(?![\w-])", rest), f"{name} outside the Step 8 call"
-        for flag in ("-A", "-B", "-C", "-i"):
-            assert not re.search(rf"(?<![\w-]){flag}(?![A-Za-z-])", rest), f"{flag} outside the Step 8 call"
+        # glob stays case-sensitive: `Glob` is the tool.
+        bare = re.compile(
+            r"(?<![\w-])(?:glob|(?i:output[_ ]mode|context|head[_ ]limit|offset|multiline))(?![\w-])"
+            r"|(?<![\w-])(?:-[ABCiU]|--[A-Za-z][\w-]*)(?![A-Za-z-])")
+        assert not bare.findall(rest), f"Grep parameters outside the Step 8 call: {bare.findall(rest)}"
         code = code_text(step8)
         # Non-empty control: Step 8 carries the Grep call in code spans, so an
         # empty list means the scan is broken, not that the text is clean.
