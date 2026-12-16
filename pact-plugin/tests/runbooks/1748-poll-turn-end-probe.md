@@ -3673,3 +3673,88 @@ preparation, measured transcript, bootstrap, F/T/H, timing, census, and R5
 mechanism remain live-unverified for R16. No trust action, launch, installed or
 manager mutation, prompt, permission change, repair, repeat, PR, peer review,
 merge, push, or inferred product defect/PASS occurred.
+
+## R17 Execution evidence — Task #194, 2026-12-16
+
+Evidence root: `/tmp/pact-1748-r17-live`. The R17 validator ran before any
+parser control, preparation, or installed mutation. Exact accepted bytes passed
+for Tasks #78/#112/#114/#118/#123/#182. The five pinned R15 records, raw
+accepted Task #188, and all four R16 STOP records matched their required
+SHA-256 values. All three immutable runbook reads matched both Git blob id and
+content hash (`preflight-identity.json`).
+
+R5 commit `d1d6de7268b771facc9963142bee18979645d5c9` and its exact eight-path
+change set passed. All four patched, stock, and current target hashes matched.
+Pre-run HEAD was exactly R16 evidence commit
+`66c35f10334d8b287efc8349e736754dba40b054`, with empty tracked status. The
+fresh 25-row closure matched the pinned R15 normalized rows, independently
+rederived installed/stock and R5 hashes, and contained only the two expected
+hook differences.
+
+The corrected operator gate passed completely. The exact `.bin/claude` entry
+was a mode-0777 symlink of size 43 with literal target
+`../@anthropic-ai/claude-code/bin/claude.exe`. Lexical normalization and
+containment matched R17.3; all six named containing components were
+non-symlink directories. The direct target was a non-symlink regular mode-0755
+executable of 411,100,672 bytes with SHA-256
+`1159d8c5981163c3c988f8f543f0314ae2decee19d9c97926bad203ce93fb5ca`. The
+operator was not executed.
+
+Channel A baseline verification passed at
+`2026-12-16T04:29:22.521403+00:00`: all 1,185 stock payload files matched bytes
+and executable modes, both source controls were true, and no missing, extra, or
+mismatched files existed. Channel B passed at
+`2026-12-16T04:29:22.591036+00:00` with the exact `.orphaned_at` hash and
+mtime_ns pin unchanged, valid timestamp shape, and no manager mutation.
+
+### Historical-command identity STOP — all arms NOT RUN
+
+The sole failed identity group was the raw Task #84 observer-line binding at
+`2026-12-16T04:29:40.440710+00:00`. Reading raw line 5040 with
+`bytes.splitlines(keepends=True)[5039]` produced SHA-256
+`a8ea4fdd294b7c6d247637186c8bb97ef1ee17de2748db369bbecd2fbf8168c8`, not the
+required `1c5a870fd1f64c2441f9ef74c3883b4a8b8b06f54dd1f4272f58a4a81527b92c`
+(`historical-command-stop.json`). The validator set
+`four_preflights_carry_forward=false` and returned failure. No hash variant,
+alternate oracle, evidence repair, or validator retry was attempted.
+
+Under R17.3/R17.4 this mismatch requires STOP with six NOT RUN. No pinned
+census/parser input was copied into R17 and no parser control executed; fresh
+parser status is 0/5 NOT RUN. Preparation launches, human trust confirmations,
+patch rounds, measured launches, bootstrap prompts, holds, scheduling,
+releases, and live Poll windows all remained at zero. This is an acceptance
+identity failure, not a product defect finding.
+
+| Team | Arm | Principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | ------------------ | ------------------ | ------- |
+| 1 | F | raw observer line 5040 hash differs from its R17 pin | NOT RUN | **NOT RUN** |
+| 1 | T | no preparation, measured launch, pair, teammate, hold, or release | NOT RUN | **NOT RUN** |
+| 1 | H | dependent on the stopped provenance gate | NOT RUN | **NOT RUN** |
+| 2 | F | no preparation or measured launch | NOT RUN | **NOT RUN** |
+| 2 | T | no preparation, measured launch, pair, teammate, hold, or release | NOT RUN | **NOT RUN** |
+| 2 | H | dependent on the stopped provenance gate | NOT RUN | **NOT RUN** |
+
+### Independent cleanup and overall verdict
+
+Final Channel A verification again passed over all 1,185 stock payload files;
+the full pre-run manifest also matched exactly
+(`post-probe-tree-verification.json`,
+`final-pre-run-manifest-verification.json`). Final Channel B passed at
+`2026-12-16T04:30:07.370410+00:00` with the complete marker pin stable and no
+manager mutation. No installed mutation occurred, so no restoration or
+restored-label smoke run was required.
+
+Target cleanup passed at `2026-12-16T04:30:50.715296+00:00`: no matching R17
+process or tmux session existed. Trust cleanup passed at
+`2026-12-16T04:30:51.548905+00:00`: neither exact R17 project key existed, no
+acceptance-created entries required removal, and no configuration write
+occurred. All three cleanup surfaces pass independently of the arm verdict.
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED. Mechanism-level PASS is not
+established.** Exact counts are 0 PASS, 0 FAIL, 0 INVALID, and 6 NOT RUN. The
+operator-link/target correction passed, but the historical command-line pin did
+not; four-preflight carry-forward, parser controls, preparation, measured
+transcript, bootstrap, F/T/H, timing, census, and R5 mechanism remain
+live-unverified for R17. No trust action, launch, installed or manager mutation,
+prompt, permission change, repair, repeat, PR, peer review, merge, push, or
+inferred product defect/PASS occurred.
