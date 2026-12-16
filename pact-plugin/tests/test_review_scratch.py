@@ -5119,7 +5119,8 @@ def _clock_box(monkeypatch, start=NOW):
 
 def _aside_stats_during_delete(monkeypatch, parent, box):
     """Wrap os.unlink: at the first unlink inside an aside, move the clock 2 h on
-    (past the active window); record the aside's stat at every unlink."""
+    (past the active window); record the aside's stat and the PID its name
+    carries at every unlink, the pair a second sweeper's gate reads."""
     real_unlink = os.unlink
     seen = []
 
@@ -5128,16 +5129,17 @@ def _aside_stats_during_delete(monkeypatch, parent, box):
         if aside:
             if not seen:
                 box[0] = NOW + 2 * HOUR
-            seen.append(os.stat(aside[0], follow_symlinks=False))
+            match = review_scratch.SWEEP_LEFTOVER_RE.fullmatch(aside[0].name)
+            assert match, f"aside name the gate cannot parse: {aside[0].name}"
+            seen.append((os.stat(aside[0], follow_symlinks=False), int(match.group(2))))
         return real_unlink(path, *args, **kwargs)
 
     monkeypatch.setattr(review_scratch.os, "unlink", unlink_and_age)
     return seen
 
 
-def test_a_dead_leftovers_delete_re_stamps_its_aside(tmp_path, capsys, monkeypatch):
-    """N1: the leftover-aside delete passes touch, so a second sweeper reads a
-    delete that outlives the active window as active."""
+def _dead_leftover(monkeypatch, parent):
+    """A leftover aside from a dead sweeper (PID 424242) holding two stale files."""
     real_kill = os.kill
 
     def dead_pid(pid, sig):
@@ -5146,21 +5148,57 @@ def test_a_dead_leftovers_delete_re_stamps_its_aside(tmp_path, capsys, monkeypat
         return real_kill(pid, sig)
 
     monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
-    box = _clock_box(monkeypatch)
-    parent = sweep_parent_dir(tmp_path)
     leftover = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-424242-0badc0de"
     for sub in ("a", "b"):
         (leftover / "r01" / sub).mkdir(mode=0o700, parents=True)
         (leftover / "r01" / sub / "f.txt").write_text("x", encoding="utf-8")
         _age(leftover / "r01" / sub / "f.txt", 200)
+    return leftover
+
+
+def test_a_dead_leftovers_delete_re_stamps_its_aside(tmp_path, capsys, monkeypatch):
+    """N1: a dead sweeper's leftover is moved into an aside named with this
+    sweeper's PID before its delete, and the delete re-stamps it, so a second
+    sweeper's gate, reading the PID in the aside's name, finds it active past
+    the active window."""
+    box = _clock_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    leftover = _dead_leftover(monkeypatch, parent)
     seen = _aside_stats_during_delete(monkeypatch, parent, box)
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert payload["swept"] == [str(leftover)]
     assert len(seen) >= 2, "the delete never reached a second file"
-    assert any(review_scratch._leftover_active(st, os.getpid()) for st in seen[1:]), (
-        "the leftover's aside looked abandoned mid-delete"
+    assert any(review_scratch._leftover_active(st, pid) for st, pid in seen[1:]), (
+        "the aside being deleted looked abandoned to a second sweeper mid-delete"
     )
+
+
+def test_a_second_sweeper_leaves_a_dead_leftover_being_deleted(tmp_path, capsys, monkeypatch):
+    """N1: a second sweeper started during the first one's delete of a dead
+    leftover reports it as "sweeper running" and removes nothing; only the
+    first sweeper lists it, under the leftover's own path."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    parent = sweep_parent_dir(tmp_path)
+    leftover = _dead_leftover(monkeypatch, parent)
+    real_unlink = os.unlink
+    inner = []
+
+    def unlink_with_second_sweeper(path, *args, **kwargs):
+        if not inner:
+            inner.append(None)  # once, and never from inside the second sweep
+            inner[0] = review_scratch.sweep_parent(str(parent), "22222222", 96.0, False, [])
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "unlink", unlink_with_second_sweeper)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    second = inner[0]
+    assert second["swept"] == [] and second["failed"] == [], second
+    assert [item["reason"] for item in second["skipped"]] == ["sweeper running"], second
+    assert payload["swept"] == [str(leftover)]
+    assert payload["failed"] == []
+    assert list(parent.iterdir()) == []
 
 
 def test_a_long_delete_inside_one_directory_is_re_stamped(tmp_path, capsys, monkeypatch):
@@ -5176,7 +5214,7 @@ def test_a_long_delete_inside_one_directory_is_re_stamped(tmp_path, capsys, monk
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert payload["swept"] == [str(root)]
-    assert any(review_scratch._leftover_active(st, os.getpid()) for st in seen[1:]), (
+    assert any(review_scratch._leftover_active(st, pid) for st, pid in seen[1:]), (
         "a flat delete past the active window was never re-stamped"
     )
 
@@ -5752,9 +5790,15 @@ def test_a_root_that_vanishes_before_the_aside_rename_is_skipped_silently(
     assert "although it is stale" not in err and payload["failed"] == []
 
 
-def test_an_aside_name_taken_after_its_check_is_never_replaced(tmp_path, capsys, clock, monkeypatch):
+@pytest.mark.parametrize("native", [True, False], ids=["no-replace-call", "fallback-rename"])
+def test_an_aside_name_taken_after_its_check_is_never_replaced(
+    tmp_path, capsys, clock, monkeypatch, native
+):
     """Cold r07 nitpick: an empty directory that takes the aside name between the
-    check and the rename is not replaced; the root is kept as stale."""
+    check and the rename is not replaced; the root is kept as stale. Without a
+    no-replace call, the check just before the fallback os.rename catches it."""
+    if not native:
+        monkeypatch.setattr(review_scratch, "_native_noreplace", lambda: None)
     parent = sweep_parent_dir(tmp_path)
     root = make_session_root(parent, "0a1b2c3d", age_hours=200)
     real = review_scratch._rename_noreplace_at
@@ -5771,7 +5815,8 @@ def test_an_aside_name_taken_after_its_check_is_never_replaced(tmp_path, capsys,
     monkeypatch.setattr(review_scratch, "_rename_noreplace_at", squat_first)
     rc, _payload, err = _sweep(capsys, parent)
     assert rc == 0, err
-    assert root.is_dir() and (parent / squats[0]).is_dir()
+    assert (root / review_scratch.SESSION_MARKER).is_file(), "the root was moved or deleted"
+    assert (parent / squats[0]).is_dir() and list((parent / squats[0]).iterdir()) == []
     assert f"{root} although it is stale: sweep name in use: {squats[0]}" in err, err
 
 
@@ -5847,3 +5892,83 @@ def test_a_failed_move_back_is_a_failure_naming_where_it_was_left(tmp_path, caps
         f"rename back failed, left as {parent}/{calls[0][1]}: "
     ), payload
     assert (parent / calls[0][1]).is_dir()
+
+
+# ---------------------------------------------------------------------------
+# Cold r08: depth-limited walk, and a sweep that raises after removing roots.
+# ---------------------------------------------------------------------------
+
+
+def test_a_tree_deeper_than_the_depth_limit_is_kept_as_walk_limit_and_cached(
+    tmp_path, capsys, clock, monkeypatch
+):
+    """Cold r08 A: a walk that would open a directory more than WALK_DEPTH_LIMIT
+    levels below the root keeps it as walk-limit, a lasting reason, so the next
+    sweep names it from the cache; a shallower stale root is still swept."""
+    monkeypatch.setattr(review_scratch, "WALK_DEPTH_LIMIT", 2)
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    deep = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/d/d/d/f.txt",))
+    shallow = make_session_root(parent, "0b1b2c3d", age_hours=200, files=("r01/d/f.txt",))
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(shallow)]
+    assert _reasons(payload)[deep.name] == "walk-limit"
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload)[deep.name] == "walk-limit (cached)"
+    assert deep.is_dir()
+
+
+def test_the_depth_limit_is_128():
+    """Cold r08 A: deep enough for a real review tree, shallow enough that the
+    walk's one descriptor per level stays far below the open-file limit."""
+    assert review_scratch.WALK_DEPTH_LIMIT == 128
+
+
+def _raise_on_second_root(monkeypatch, parent, error):
+    """Two stale roots; _sweep_one removes the first (in name order) and raises
+    on the second. Returns (first, second)."""
+    first = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    second = make_session_root(parent, "0b1b2c3d", age_hours=200)
+    real = review_scratch._sweep_one
+
+    def raise_on_second(parent_fd, pdisp, name, *args, **kwargs):
+        if name == second.name:
+            raise error
+        return real(parent_fd, pdisp, name, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "_sweep_one", raise_on_second)
+    return first, second
+
+
+def test_begin_names_the_roots_a_raising_sweep_already_removed(tmp_path, capsys, monkeypatch):
+    """Cold r08 open question: a sweep that raises after removing a root is one
+    warning naming what it removed, and begin's own report lists it as swept;
+    begin keeps its own exit."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    parent = sweep_parent_dir(tmp_path)
+    first, second = _raise_on_second_root(monkeypatch, parent, RuntimeError("boom"))
+    root = parent / f"pact-review-{OWN}"
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 0, err
+    assert f"review-scratch: warning: sweep stopped: boom; already swept: {first}\n" in err
+    assert "sweep skipped" not in err
+    assert json.loads(out)["swept"] == [str(first)]
+    assert not first.exists() and second.is_dir()
+    assert (root / "r01" / "tmp").is_dir()
+
+
+def test_the_sweep_command_names_the_roots_it_removed_before_raising(tmp_path, capsys, monkeypatch):
+    """Cold r08 sibling: the sweep command writes the same warning before it
+    fails, so a refusal partway still names what was removed."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    parent = sweep_parent_dir(tmp_path)
+    first, _second = _raise_on_second_root(monkeypatch, parent, review_scratch.Refusal("boom"))
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 2, err
+    assert payload == {}
+    assert f"review-scratch: warning: sweep stopped: boom; already swept: {first}\n" in err
+    assert not first.exists()

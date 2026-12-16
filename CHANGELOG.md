@@ -27,7 +27,7 @@ Review roots that sessions leave behind when they end without wrap-up no longer 
 ### What landed
 
 - `review_scratch.py sweep --session TAG --parent DIR [--orphan-hours H] [--dry-run]` removes only those of other sessions' review roots under DIR that it judges idle for longer than the orphan age. A `begin` without `--lane` also runs it. Set the age with `--orphan-hours` (refused with `--lane`) or `PACT_REVIEW_ORPHAN_HOURS`: 0 disables the sweep, and any other value below 24 is refused. `--session` must be 8 lowercase hex characters.
-- A root the sweep keeps without judging it, including one with no file it can date, is reported as `sweep kept PATH without judging it`; no idle age removes it, so remove it by hand once its session has ended.
+- A root the sweep keeps without judging it, including one with no file it can date or one more than 128 directories deep, is reported as `sweep kept PATH without judging it`; no idle age removes it, so remove it by hand once its session has ended. A sweep that stops on an error says which roots it had already removed.
 - Inside a private root, `begin`, `end` and `prune` no longer refuse or skip a round that is group- or other-writable.
 - `prune --keep 0` also removes the root, unless it reports `root=left`. Wrap-up runs it when no review round is live (otherwise `--keep 1`), then `sweep`.
 - Reviewers are told a scratch path is valid for one round only. Pause and refresh say a session idle past the orphan age can lose its kept round.
