@@ -73,10 +73,10 @@ the worktree; "observed" names every test that went red):
                                                                                          PREPARE row only (1 failed; the paragraph's
                                                                                          "If Glob finds nothing" keeps Arm C quiet)
   Population rename               skills/pact-handoff-harvest -> renamed dir              population test + 5 harvest rows + no-grep-c test (7 failed)
-  Revert to main (edfea499)       every instruction .md at the branch point              33 failed, 76 passed: Arm A, every Arm B row except the
-                                                                                         secretary single-use row (its clause predates the branch),
-                                                                                         the docs-glob test, no-grep-c, convention, Arm C; the
-                                                                                         controls stay green
+  Revert to the merge base        every instruction .md at the merge base with main      every test that reads an instruction file except the
+                                                                                         secretary single-use row (its clause predates the branch)
+                                                                                         and test_secretary_sends_no_read_error_to_the_root_check;
+                                                                                         the population test and the controls stay green
 """
 
 from __future__ import annotations
@@ -618,7 +618,12 @@ class TestArmAShellShapeLint:
 
     def test_no_instruction_file_carries_a_bare_probe(self):
         hits = arm_a_violations()
-        assert not hits, "bare existence probes (use Glob / Grep count):\n" + "\n".join(hits)
+        assert not hits, (
+            "bare existence probes. Read a file that always exists with the Read tool; "
+            "check one that may be missing with the Glob tool, and a line in it with the "
+            "Grep tool in count mode once Glob shows it exists. A || true guard is not "
+            "the fix: it hides the error the tool call still pays.\n" + "\n".join(hits)
+        )
 
 
 # ---------------------------------------------------------------- Arm B
@@ -738,7 +743,15 @@ REGISTRY = (
     ("commands/peer-review.md", "Spawn result.",
      ("check whether the review doc exists with Glob, path the repository root,"
       " pattern ./docs/review/<review doc file name>, before you Read it; zero matches means it does not exist.",
-      "If Glob or the Read errors, report the error to the user and do not create or overwrite the review doc.",), 1),
+      "If Glob or the Read errors, give the user the error, the subagent's agentId and every placeholder value it was"
+      " dispatched with, and stop: do not create or overwrite the review doc.",
+      "Otherwise, record the subagent's agentId at once",), 1),
+    ("commands/bootstrap.md", "Last-resort fallback for {plugin_root}",
+     ("check the plugin's protocols link with Glob, path <config dir>/protocols/pact-plugin,",
+      "where <config dir> is the absolute path in $CLAUDE_CONFIG_DIR when it is set and otherwise the absolute"
+      " path of the .claude folder in your home folder, never a path that starts with ~, and pattern ./pact-protocols.md.",
+      "If Glob returns the file, use",
+      "On zero matches or a Glob error, stop and report the issue to the user rather than continuing with a broken path.",), 1),
     ("commands/pin-memory.md", "Target file",
      ("Check the first with Glob: path the project directory, pattern ./.claude/CLAUDE.md.",
       "Check the second with Glob: path the project directory, pattern ./CLAUDE.md."), 1),
@@ -818,9 +831,21 @@ def test_every_glob_pattern_built_from_a_project_starts_with_dot_slash():
 def test_peer_review_checks_the_review_doc_before_creating_it():
     para = _anchored("commands/peer-review.md", "Spawn result.")[0]
     check = _plain(para).find("check whether the review doc exists with Glob")
-    error = _plain(para).find("If Glob or the Read errors, report the error to the user and do not create or overwrite")
+    error = _plain(para).find("If Glob or the Read errors, give the user the error, the subagent's agentId and every"
+                              " placeholder value it was dispatched with, and stop: do not create or overwrite")
+    record = _plain(para).find("Otherwise, record the subagent's agentId at once")
     create = _plain(para).find("create the review doc with that section if it does not exist yet")
-    assert -1 < check < error < create, (check, error, create)
+    assert -1 < check < error < record < create, (check, error, record, create)
+
+
+def test_bootstrap_checks_the_plugin_link_before_using_it():
+    para = _anchored("commands/bootstrap.md", "Last-resort fallback for {plugin_root}")[0]
+    check = _plain(para).find("check the plugin's protocols link with Glob")
+    use = _plain(para).find("If Glob returns the file, use")
+    stop = _plain(para).find("On zero matches or a Glob error, stop and report")
+    assert -1 < check < use < stop, (check, use, stop)
+    # The Glob path is written out absolute: the only ~ in the paragraph is the one that forbids it.
+    assert _plain(para).count("~") == 1, _plain(para)
 
 
 CONVENTION_HEADING = "Probing for Files That May Not Exist"
