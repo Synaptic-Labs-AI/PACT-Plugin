@@ -3585,18 +3585,54 @@ def test_sweep_without_parent_is_a_usage_error(tmp_path, capsys):
     assert exc.value.code == review_scratch.USAGE
 
 
-@pytest.mark.parametrize("value", ["nan", "inf", "-1", "soon"])
-def test_bad_orphan_hours_env_fails_begin_before_anything_is_touched(
-    tmp_path, capsys, monkeypatch, value
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("nan", "orphan age must be a finite number >= 0 hours: nan"),
+        ("inf", "orphan age must be a finite number >= 0 hours: inf"),
+        ("-1", "orphan age must be a finite number >= 0 hours: -1.0"),
+        ("12", "orphan age must be 0 (disabled) or at least 24 hours: 12"),
+    ],
+)
+def test_a_bad_orphan_hours_env_costs_a_round_start_begin_only_its_sweep(
+    tmp_path, capsys, monkeypatch, value, message
 ):
+    """Cold r11 suggestion 1: a bad PACT_REVIEW_ORPHAN_HOURS skips begin's sweep
+    with a warning naming the variable; the round is created and begin's exit
+    is its own. A stale sibling root is left alone."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
     monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", value)
-    root = tmp_path / "pact-review-test"
-    rc, out, _err = run(
-        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
+    parent = sweep_parent_dir(tmp_path)
+    stale = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    root = parent / f"pact-review-{OWN}"
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01",
+        "--min-free-gb", "0",
     )
-    assert rc == review_scratch.USAGE
-    assert out == ""
-    assert not root.exists()
+    assert rc == 0, err
+    assert (
+        f"review-scratch: warning: sweep skipped: {message} (from PACT_REVIEW_ORPHAN_HOURS)\n"
+    ) in err
+    assert json.loads(out)["swept"] == []
+    assert stale.is_dir()
+    assert (root / "r01" / "tmp").is_dir()
+
+
+def test_a_non_numeric_orphan_hours_env_costs_a_round_start_begin_only_its_sweep(
+    tmp_path, capsys, monkeypatch
+):
+    """Cold r11 suggestion 1, the parse error: the message already names the variable."""
+    monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "abc")
+    root = make_root(tmp_path, f"pact-review-{OWN}")
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01",
+        "--min-free-gb", "0",
+    )
+    assert rc == 0, err
+    assert (
+        "review-scratch: warning: sweep skipped: PACT_REVIEW_ORPHAN_HOURS is not a number: 'abc'\n"
+    ) in err
+    assert (root / "r01" / "tmp").is_dir()
 
 
 def test_begin_sweeps_a_stale_sibling_and_reports_it(tmp_path, capsys, monkeypatch):
@@ -4748,17 +4784,24 @@ def test_an_orphan_age_below_the_floor_is_a_usage_error(tmp_path, capsys, monkey
     assert rc == review_scratch.USAGE
     assert payload == {}
     assert "at least 24 hours" in err
-    monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", value)
-    rc, payload, _err = _sweep(capsys, parent)
-    assert rc == review_scratch.USAGE
+    assert "PACT_REVIEW_ORPHAN_HOURS" not in err, "a flag error named the variable"
     root = parent / f"pact-review-{OWN}"
-    rc, out, _err = run(
+    rc, out, err = run(
         capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01",
-        "--min-free-gb", "0",
+        "--min-free-gb", "0", f"--orphan-hours={value}",
     )
     assert rc == review_scratch.USAGE
     assert out == ""
+    assert "at least 24 hours" in err
     assert stale.is_dir() and not root.exists()
+    # Cold r11: the variable costs begin only its sweep, but the sweep command
+    # has nothing else to do, so there it stays a usage error.
+    monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", value)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == review_scratch.USAGE
+    assert payload == {}
+    assert "(from PACT_REVIEW_ORPHAN_HOURS)" in err
+    assert stale.is_dir()
 
 
 def test_an_orphan_age_at_the_floor_is_accepted(tmp_path, capsys, clock):
@@ -5161,8 +5204,12 @@ def test_a_lane_begin_ignores_a_malformed_orphan_age(tmp_path, capsys, monkeypat
     rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r01", *lane, "--min-free-gb", "0")
     assert rc == 0, err
     rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r02", "--min-free-gb", "0")
-    assert rc == review_scratch.USAGE
-    assert "PACT_REVIEW_ORPHAN_HOURS" in err
+    # Cold r11: a round-start begin reads it, and a bad value skips only its sweep.
+    assert rc == 0, err
+    assert (
+        "review-scratch: warning: sweep skipped: PACT_REVIEW_ORPHAN_HOURS is not a number: 'soon'\n"
+    ) in err
+    assert (root / "r02").is_dir()
 
 
 def test_keep_zero_filters_the_stray_warning_scan_rounds_wrote(tmp_path, capsys, monkeypatch):
@@ -6027,18 +6074,41 @@ def test_the_depth_limit_is_128():
     assert review_scratch.WALK_DEPTH_LIMIT == 128
 
 
-@pytest.mark.parametrize("moved", [False, True], ids=["same-aside", "renamed-by-another-sweeper"])
-def test_a_root_the_sweep_cannot_delete_is_reported_once_then_cached(tmp_path, capsys, monkeypatch, moved):
+@pytest.mark.parametrize(
+    ("origin", "moved"),
+    [("root", False), ("root", True), ("leftover", False)],
+    ids=["same-aside", "renamed-by-another-sweeper", "adopted-leftover"],
+)
+def test_a_root_the_sweep_cannot_delete_is_reported_once_then_cached(
+    tmp_path, capsys, monkeypatch, origin, moved
+):
     """Cold r09 suggestion 2: a dead root holding a file the sweep cannot delete
     fails once (exit 4); the aside it is left under is recorded in the sweeper's
     own cache, so the next sweep within the orphan age names it from the cache
     without renaming or deleting again, and exits 0. Cold r10: the record still
     holds when another sweeper has since renamed the aside (it matches on device
-    and inode), and the line names the current aside and the root it came from."""
+    and inode), and the line names the current aside and the root it came from.
+    Cold r11 N11-1: for a dead sweeper's leftover adopted into a new aside, the
+    line names the session root its tag carries, never the older aside."""
     box = _clock_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
-    root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
+    root = parent / "pact-review-0a1b2c3d"
+    real_kill = os.kill
+
+    def dead_pid(pid, sig):
+        if pid in (424242, 999999):
+            raise ProcessLookupError(pid)
+        return real_kill(pid, sig)
+
+    monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
+    if origin == "root":
+        source = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
+    else:
+        source = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-424242-0badc0de"
+        (source / "r01").mkdir(mode=0o700, parents=True)
+        (source / "r01" / "f.txt").write_text("x", encoding="utf-8")
+        _age(source / "r01" / "f.txt", 200)
     real_unlink = os.unlink
 
     def undeletable(path, *args, **kwargs):
@@ -6057,21 +6127,13 @@ def test_a_root_the_sweep_cannot_delete_is_reported_once_then_cached(tmp_path, c
     monkeypatch.setattr(review_scratch, "_rename_noreplace_at", recording_rename)
     rc, payload, err = _sweep(capsys, parent)
     assert rc == review_scratch.DELETE_FAILED, err
-    assert len(renames) == 1 and renames[0][0] == root.name
+    assert len(renames) == 1 and renames[0][0] == source.name
     aside = parent / renames[0][1]
     error = "PermissionError: [Errno 13] Permission denied: 'f.txt'"
     assert payload["failed"] == [{"path": str(aside / "r01" / "f.txt"), "error": error}]
-    assert aside.is_dir() and not root.exists()
+    assert aside.is_dir() and not root.exists() and not source.exists()
 
     if moved:  # another sweeper (now dead) took the aside under its own name
-        real_kill = os.kill
-
-        def dead_pid(pid, sig):
-            if pid == 999999:
-                raise ProcessLookupError(pid)
-            return real_kill(pid, sig)
-
-        monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
         moved_to = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-999999-deadbeef"
         os.rename(aside, moved_to)
         _age(moved_to, 200)
@@ -6084,7 +6146,8 @@ def test_a_root_the_sweep_cannot_delete_is_reported_once_then_cached(tmp_path, c
     assert renames == [], "the cached aside was moved again"
     assert _reasons(payload)[aside.name] == f"cannot delete: {error} (cached)"
     assert (
-        f"review-scratch: warning: sweep kept {aside} (moved aside from {root}) although it "
+        f"review-scratch: warning: sweep kept {aside} (moved aside from the dead session root "
+        f"{root}) although it "
         f"is stale: cannot delete: {error} (cached); an earlier sweep could not delete it, "
         f"so remove {aside} by hand"
     ) in err
@@ -6152,3 +6215,39 @@ def test_a_dry_run_sweep_that_raises_names_what_it_would_sweep(tmp_path, capsys,
     assert f"review-scratch: warning: sweep stopped: boom; would sweep: {first}\n" in err
     assert "already swept" not in err
     assert first.is_dir()
+
+
+@pytest.mark.parametrize("swept_first", [True, False], ids=["after-a-removal", "nothing-removed"])
+def test_the_sweep_command_writes_its_kept_warnings_before_raising(
+    tmp_path, capsys, monkeypatch, swept_first
+):
+    """Cold r11 suggestion 2: a sweep that raises partway still writes the
+    'sweep kept' lines it collected, before the 'sweep stopped' line, and exits
+    through the error."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    parent = sweep_parent_dir(tmp_path)
+    kept = make_session_root(parent, "0a0a0a0a", marker=False, files=())  # kept as no-marker
+    if swept_first:
+        first, _second = _raise_on_second_root(monkeypatch, parent, review_scratch.Refusal("boom"))
+    else:
+        raising = make_session_root(parent, "0f0f0f0f", age_hours=200)
+        real = review_scratch._sweep_one
+
+        def raise_on_it(parent_fd, pdisp, name, *args, **kwargs):
+            if name == raising.name:
+                raise review_scratch.Refusal("boom")
+            return real(parent_fd, pdisp, name, *args, **kwargs)
+
+        monkeypatch.setattr(review_scratch, "_sweep_one", raise_on_it)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 2, err
+    assert payload == {}
+    kept_line = f"review-scratch: warning: sweep kept {kept} without judging it: "
+    assert kept_line in err, err
+    assert kept.is_dir()
+    if swept_first:
+        stopped = f"review-scratch: warning: sweep stopped: boom; already swept: {first}\n"
+        assert stopped in err
+        assert err.index(kept_line) < err.index(stopped), "the kept line came after the stop line"
+    else:
+        assert "sweep stopped" not in err

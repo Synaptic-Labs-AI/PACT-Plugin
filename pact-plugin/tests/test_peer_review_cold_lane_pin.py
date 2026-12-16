@@ -630,9 +630,8 @@ class TestReviewScratchLifecycle:
         ("fills `{scratch_dir}` with the `scratch_dir` value it prints", (
          "the placeholder fill, from the helper's printed value")),
         ("The cold call omits `--lane`", "the no-lane cold call"),
-        ("Report each `sweep kept`, `sweep failed`, `sweep stopped` and "
-         "`sweep skipped` warning `begin` prints to the user and continue",
-         "the sweep-kept reporting rule"),
+        ("Report every warning line `begin` prints to the user and continue",
+         "the rule to report every warning begin prints"),
         ("`begin` exits 1 (usage), 2 (a refused root, session or label) or 3 "
          "(free space below the threshold or unmeasurable) without creating a "
          "usable round and prints no JSON", (

@@ -203,9 +203,12 @@ class TestStep3ReviewScratchSweep:
         assert "Then run the same script's `prune --session 3f2a9c1e --root" in step3, (
             "step 3 no longer prunes after the sweep"
         )
-        assert "report a non-zero exit and each `sweep kept` warning, and continue the session" in step3, (
-            "step 3 no longer tells the lead to report roots the sweep kept "
-            "without judging them — no idle age ever removes those"
+        assert (
+            "report a non-zero exit and every warning line the sweep prints, and "
+            "continue the session"
+        ) in step3, (
+            "step 3 no longer tells the lead to report every warning the sweep "
+            "prints — a kept root is never removed by any idle age"
         )
 
     def test_the_sweep_runs_before_the_keep_0_prune(self, step3):

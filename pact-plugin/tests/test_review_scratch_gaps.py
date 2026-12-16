@@ -524,6 +524,26 @@ def test_an_exit3_hint_names_what_disabled_the_sweep(tmp_path, capsys, monkeypat
     assert f"; the sweep is disabled ({source})" in err, err
 
 
+def test_an_exit3_begin_with_a_bad_orphan_age_env_says_why_the_sweep_did_not_run(
+    tmp_path, capsys, monkeypatch
+):
+    """Cold r11: a bad PACT_REVIEW_ORPHAN_HOURS skips begin's sweep, so its exit-3
+    hint names that error, and no sweep summary line reports an age never used."""
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
+    monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "12")
+    rc, out, err = run(
+        capsys, "begin", "--root", str(tmp_path / f"pact-review-{OWN}"), "--session", OWN,
+        "--label", "r01", "--min-free-gb", "15",
+    )
+    message = "orphan age must be 0 (disabled) or at least 24 hours: 12 (from PACT_REVIEW_ORPHAN_HOURS)"
+    assert rc == review_scratch.BELOW_THRESHOLD, err
+    assert out == ""
+    assert f"; the sweep did not run ({message})" in err, err
+    assert f"review-scratch: warning: sweep skipped: {message}\n" in err, err
+    assert "review-scratch: sweep parent=" not in err, "a skipped sweep printed a summary line"
+    assert "are swept after" not in err
+
+
 def _unjudged_cases():
     def walk_limit(monkeypatch, root, parent):
         monkeypatch.setattr(review_scratch, "WALK_LIMIT", 1)
