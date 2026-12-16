@@ -945,6 +945,8 @@ def test_bootstrap_checks_the_plugin_link_before_using_it():
     use = _plain(para).find("If Glob returns the file, use")
     stop = _plain(para).find("On zero matches or a Glob error, stop and report")
     assert -1 < check < get < use < stop, (check, get, use, stop)
+    # The plugin root it hands on is the printed absolute path, never a $ form.
+    assert "$" not in _plain(para)[use:], _plain(para)[use:]
     # The Glob path is written out absolute: the only ~ in the paragraph is the one that forbids it.
     assert _plain(para).count("~") == 1, _plain(para)
 
