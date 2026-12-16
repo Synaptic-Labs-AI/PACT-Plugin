@@ -6,7 +6,8 @@ skills/pact-agent-teams/SKILL.md and agents/pact-orchestrator.md replaces those
 probes with the Glob tool (existence) and the Grep tool in count mode (a line in
 a file Glob has shown exists). This module pins that convention in three arms
 over every LLM-loaded instruction file (agents/, commands/, protocols/ including
-the SSOT, skills/**):
+the SSOT, skills/**); Arms A and C also read every string literal in hooks/**/*.py,
+the text hooks send to the model, docstrings excluded:
 
 * Arm A, shell-shape lint: no inline code span and no fenced line runs
   a probe command (ls, stat, cat, head, tail, wc, less, more, file, du, nl,
@@ -44,6 +45,13 @@ the worktree; "observed" names every test that went red):
                                                                                          [quoted-space-hash-pattern] (1 failed)
   A  read operands to stage end   stage_is_probe reads tokens[i + 1:] per qualifying probe word
                                                                                          [grep-q] (1 failed)
+  A  quadratic term in the scan   stage_is_probe rereads tokens[j:] for every j, or for the first half or tenth
+                                                                                         [sudo-x] + [grep-q] + [cat] (3 failed each)
+  A/C drop the hook strings       instruction_texts returns the Markdown files only       both hook-string controls (2 failed)
+  A/C drop constant substitution  hook_texts renders every f-string placeholder as {x}    hook Arm C control + post-compaction step test (2 failed)
+  C  hook prose probe             session_init: "(1) Read <dir>/<summary> if it exists"  Arm C live test + post-compaction step test (2 failed)
+  A  hook shell probe             session_init: new string "Run `cat {session_dir}/compact-summary.txt` first."
+                                                                                         test_no_instruction_file_carries_a_bare_probe (1 failed)
   A  cut at every probe word      HEAD's stage_is_probe: any probe word ends the previous operands
                                                                                          [grep-q-test-pattern] + [grep-qF-test-pattern] + [grep-c-bracket-pattern] + [wc-test-operand] (4 failed)
   A  basename of every token      _command_word returns os.path.basename(word)           [path-operand-ends-in-probe-name] (1 failed)
@@ -81,6 +89,7 @@ the worktree; "observed" names every test that went red):
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 import shlex
@@ -100,6 +109,57 @@ def population(root: Path = PLUGIN_ROOT) -> list[Path]:
         files.extend(sorted((root / sub).glob("*.md")))
     files.extend(sorted((root / "skills").rglob("*.md")))
     return files
+
+
+def _str_constants(trees) -> dict[str, str]:
+    """Module-level NAME = "text" assignments whose name has one value across the hooks."""
+    seen: dict[str, set] = {}
+    for tree in trees:
+        for node in tree.body:
+            if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Name)
+                    and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)):
+                seen.setdefault(node.targets[0].id, set()).add(node.value.value)
+    return {name: next(iter(vals)) for name, vals in seen.items() if len(vals) == 1}
+
+
+def hook_texts(root: Path = PLUGIN_ROOT) -> list[tuple[str, str]]:
+    """(file:line, text) for each string literal in hooks/**/*.py, docstrings excluded.
+
+    An f-string's placeholder becomes the text of the str constant it names, so an
+    emitted path held in a constant stays visible, and {x} otherwise.
+    """
+    files = sorted((root / "hooks").rglob("*.py"))
+    trees = [ast.parse(p.read_text(encoding="utf-8")) for p in files]
+    consts = _str_constants(trees)
+    out = []
+    for path, tree in zip(files, trees):
+        rel = path.relative_to(root).as_posix()
+        skip = set()
+        for node in ast.walk(tree):
+            body = getattr(node, "body", None)
+            if isinstance(body, list) and body and isinstance(body[0], ast.Expr) \
+                    and isinstance(body[0].value, ast.Constant):
+                skip.add(id(body[0].value))
+            if isinstance(node, ast.JoinedStr):
+                skip.update(id(v) for v in node.values)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.JoinedStr):
+                text = "".join(
+                    v.value if isinstance(v, ast.Constant)
+                    else consts.get(v.value.id, "{x}") if isinstance(v.value, ast.Name) else "{x}"
+                    for v in node.values)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in skip:
+                text = node.value
+            else:
+                continue
+            out.append((f"{rel}:{node.lineno}", text))
+    return out
+
+
+def instruction_texts(root: Path = PLUGIN_ROOT) -> list[tuple[str, str]]:
+    texts = [(p.relative_to(root).as_posix(), p.read_text(encoding="utf-8")) for p in population(root)]
+    return texts + hook_texts(root)
 
 
 EDITED_SITES = (
@@ -421,10 +481,10 @@ def unit_is_bare_probe(unit: str) -> bool:
 
 def arm_a_violations(root: Path = PLUGIN_ROOT) -> list[str]:
     hits = []
-    for path in population(root):
-        for no, unit in units(path.read_text(encoding="utf-8")):
+    for label, text in instruction_texts(root):
+        for no, unit in units(text):
             if unit_is_bare_probe(unit):
-                hits.append(f"{path.relative_to(root).as_posix()}:{no}: {unit.strip()[:160]}")
+                hits.append(f"{label}:{no}: {unit.strip()[:160]}")
     return hits
 
 
@@ -597,21 +657,20 @@ class TestArmAShellShapeLint:
         assert not unit_is_bare_probe(unit), f"Arm A flagged a non-probe: {unit!r}"
 
     @pytest.mark.parametrize("word", ["sudo -x ", "grep -q ", "cat "], ids=["sudo-x", "grep-q", "cat"])
-    def test_scan_time_grows_linearly_with_unit_length(self, word):
-        # Four times the words takes about four times as long when the scan is
-        # linear and about sixteen times when it is quadratic. The ratio does not
-        # depend on runner speed; the best of five runs damps a busy runner.
-        def best(n):
-            unit = word * n
-            times = []
-            for _ in range(5):
-                start = time.perf_counter()
-                assert not unit_is_bare_probe(unit)
-                times.append(time.perf_counter() - start)
-            return min(times)
+    def test_scan_cpu_time_grows_well_below_quadratically(self, word):
+        # Four times the words costs about 4x the CPU time when the scan is linear,
+        # 16x when it is quadratic and 6x for a quadratic term a tenth its size; this
+        # fails at 5x. Process CPU time, taken in alternating pairs, is not inflated
+        # by other processes on a busy runner.
+        def cpu(unit):
+            start = time.process_time()
+            assert not unit_is_bare_probe(unit)
+            return time.process_time() - start
 
-        short, long = best(1000), best(4000)
-        assert long / short < 8, f"{long / short:.1f}x the time for 4x the words ({short:.4f} s, {long:.4f} s)"
+        short_unit, long_unit = word * 1000, word * 4000
+        pairs = [(cpu(short_unit), cpu(long_unit)) for _ in range(5)]
+        short, long = min(s for s, _ in pairs), min(lg for _, lg in pairs)
+        assert long / short < 5, f"{long / short:.1f}x the CPU time for 4x the words ({short:.4f} s, {long:.4f} s)"
 
     def test_a_dash_a_is_and_not_a_file_test(self):
         # -a is the AND of COMPOUND_TEST, so it must not also name a tested path.
@@ -986,14 +1045,13 @@ def _probe_named(para: str) -> bool:
 
 def arm_c_violations(root: Path = PLUGIN_ROOT) -> list[str]:
     hits = []
-    for path in population(root):
-        rel = path.relative_to(root).as_posix()
-        for para in paragraphs(path.read_text(encoding="utf-8")):
+    for label, text in instruction_texts(root):
+        for para in paragraphs(text):
             if not any(lit in para for lit in PATH_LITERALS):
                 continue
             if not EXISTENCE_PHRASE.search(para) or _probe_named(para):
                 continue
-            hits.append(f"{rel}: {_plain(para).strip()[:200]}")
+            hits.append(f"{label}: {_plain(para).strip()[:200]}")
     return hits
 
 
@@ -1016,3 +1074,27 @@ def test_arm_c_flags_a_probe_whose_only_glob_is_negated(tmp_path):
 def test_no_paragraph_checks_an_optional_path_without_glob():
     hits = arm_c_violations()
     assert not hits, "existence checks of optional paths that name no Glob / Grep count:\n" + "\n".join(hits)
+
+
+def _plant_hook(tmp_path, source):
+    (tmp_path / "hooks").mkdir()
+    (tmp_path / "hooks" / "x.py").write_text(source, encoding="utf-8")
+
+
+def test_arm_a_flags_a_probe_in_a_hook_string(tmp_path):
+    _plant_hook(tmp_path, 'MSG = f"Run `ls {session_dir}/compact-summary.txt` first."\n')
+    assert len(arm_a_violations(tmp_path)) == 1
+
+
+def test_arm_c_flags_a_prose_probe_in_a_hook_string(tmp_path):
+    # Arm C needs a listed path, so the planted sentence names compact-summary.txt
+    # through a constant, the way session_init.py builds its instruction.
+    _plant_hook(tmp_path, 'NAME = "compact-summary.txt"\n'
+                          'MSG = f"Read `{session_dir}/{NAME}` if it exists."\n')
+    assert len(arm_c_violations(tmp_path)) == 1
+
+
+def test_hook_texts_hold_the_post_compaction_step():
+    texts = [t for label, t in hook_texts() if label.startswith("hooks/session_init.py:")]
+    assert any("Glob" in t and "./compact-summary.txt" in t for t in texts), (
+        "the post-compaction step in hooks/session_init.py is not among the hook texts")
