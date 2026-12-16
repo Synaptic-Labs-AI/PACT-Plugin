@@ -39,7 +39,8 @@ END_W = (
 END_R = (
     "PACT-WAIT-END: this filler call was denied and your turn is ended, "
     "because filler was already denied in this turn. Your next turn starts "
-    "with the next teammate message or user prompt."
+    "with the next teammate message, or with the user's next prompt if none "
+    "is coming."
 )
 
 _HOLDER = """
@@ -308,7 +309,7 @@ def test_respellings_share_one_count_and_the_cap_keeps_end_r(world):
 
 def test_code_mode_call_id_does_not_change_the_turn(world):
     _denied(world.call("true", extra={"tool_use_id": "repl_x"}))
-    _ended(world.call("true", extra={"tool_use_id": "repl_x"}), END_R)
+    _ended(world.call("true", extra={"tool_use_id": "repl_y"}), END_R)
 
 
 @pytest.mark.parametrize("transcript", [None, "relative/transcript.jsonl", "missing"])
@@ -325,8 +326,10 @@ def test_transcript_with_no_opener_never_ends_the_turn(world):
 
 
 def test_end_r_text_names_no_watcher():
-    assert "arm" not in END_R
-    assert "pact_wait" not in END_R
+    import wait_filler_gate
+
+    assert "arm" not in wait_filler_gate._END_R_REASON
+    assert "pact_wait" not in wait_filler_gate._END_R_REASON
 
 
 def test_end_texts_match_the_hook():
@@ -452,15 +455,20 @@ def test_stall_and_filler_gates_on_one_frame_deny_and_end(world):
     world.seam.add_gate(1)
     world.hold()
     frame = world.frame("echo still waiting")
-    filler = world.run(frame)
-    stall = world.run(frame, STALL_HOOK)
-    outputs = [json.loads(p.stdout) for p in (filler, stall) if p.stdout.strip()]
-    assert any(o.get("continue") is False for o in outputs)
-    assert all(
-        o.get("hookSpecificOutput", {}).get("permissionDecision") in (None, "deny")
-        for o in outputs
-    )
-    assert filler.returncode == 0
+    _ended(world.run(frame), END_W)
+    # The stall gate decides on its own count: the first two counted calls
+    # run, the third and fourth are denied, the fifth ends the turn.
+    verdicts = []
+    for _ in range(5):
+        stall = world.run(frame, STALL_HOOK)
+        assert stall.returncode == 0, stall.stderr
+        verdicts.append(json.loads(stall.stdout))
+    assert verdicts[0] == verdicts[1] == {"suppressOutput": True}
+    for denied in verdicts[2:4]:
+        assert "continue" not in denied
+        assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert verdicts[4]["continue"] is False
+    assert verdicts[4]["stopReason"].startswith("PACT acceptance-stall:")
 
 
 # --- turn_scope ----------------------------------------------------------------

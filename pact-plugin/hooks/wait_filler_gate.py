@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """
 Location: pact-plugin/hooks/wait_filler_gate.py
-Summary: PreToolUse hook (matcher: Bash) that denies bare `true`/`sleep <N>`
-    filler commands — the turn-manufacturing no-ops a waiting agent emits
-    under the filler-call compulsion — with a count-and-escalate gradient
-    (issue #1657) whose computed tier 3 carries a PACT-WAIT-OUTLET: a
-    ready-to-run arm command for the structural wait watcher
-    (hooks/pact_wait.py).
+Summary: PreToolUse hook (matcher: Bash) that denies filler commands — bare
+    `true`/`sleep <N>` and the INERT CLASS of commands that provably do
+    nothing (literal echo/printf, a python3 heredoc that only prints
+    constants) — the turn-manufacturing no-ops a waiting agent emits under
+    the filler-call compulsion, with a count-and-escalate gradient (issue
+    #1657) whose computed tier 3 carries a PACT-WAIT-OUTLET: a ready-to-run
+    arm command for the structural wait watcher (hooks/pact_wait.py). For a
+    lead frame the denial also ends the turn (TURN END below): when a
+    watcher this session launched is running, or at the second filler
+    denial in one turn.
 Used by: pact-plugin/hooks/hooks.json PreToolUse "Bash" matcher entry.
 
 A command is denied iff, after normalization, it IS nothing but a filler
@@ -68,7 +72,9 @@ acceptance_stall_gate.py uses — in two cases:
          transcript line that opened it (shared/turn_scope.turn_opener), and
          the state section keeps "turn" and "turn_denials" for it. The team
          is resolved only when the first two hold, so a session with no PACT
-         team never has its turn ended by this row.
+         team never has its turn ended by this row. It ends the turn even
+         mid-task; when no teammate message is coming, the lead waits for
+         the user's next prompt.
 Any other lead state, every teammate or subagent frame, and any error while
 deciding either case give today's deny at exit 2. An error never reaches the
 fail-open allow. Teammate frames never read the transcript or lock files.
@@ -978,7 +984,8 @@ _END_W_REASON = (
 _END_R_REASON = (
     "PACT-WAIT-END: this filler call was denied and your turn is ended, "
     "because filler was already denied in this turn. Your next turn starts "
-    "with the next teammate message or user prompt."
+    "with the next teammate message, or with the user's next prompt if none "
+    "is coming."
 )
 
 

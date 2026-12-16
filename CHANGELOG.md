@@ -39,7 +39,7 @@ The filler gate now ends the lead's turn instead of only denying the call, in tw
 
 A lead that had already been told to stop kept making filler calls with no teachback pending: the exact-call lock denied a bare `true` six times and the turn never ended, and varied `python3` print no-ops were never denied at all. Counting a turn's denials whatever the command ends that loop at its second call.
 
-Stated limits: reads used as filler (`ListAgents`, `TaskList`, `Read`) are never denied; no-ops outside the closed inert class (an environment prefix, a `$` in a string, `cat` heredocs, `REPL` JavaScript) are allowed; a watcher an in-process teammate launched counts as the lead's, so the turn-end text says only that a watcher this session launched will report; a user line carrying a tool result never opens a turn; a turn whose opening line the transcript does not show yet can merge two turns' denials; and the lock scan stops at 256 files.
+Stated limits: a lead's second filler denial in one turn ends that turn even mid-task; when no teammate message is coming, the lead waits for the user's next prompt; reads used as filler (`ListAgents`, `TaskList`, `Read`) are never denied; no-ops outside the closed inert class (an environment prefix, a `$` in a string, `cat` heredocs, `REPL` JavaScript) are allowed; a watcher an in-process teammate launched counts as the lead's, so the turn-end text says only that a watcher this session launched will report; a user line carrying a tool result never opens a turn; a turn whose opening line the transcript does not show yet can merge two turns' denials; and the lock scan stops at 256 files.
 
 ## v4.9.5: peer discovery, split consultation cap, routing guidance
 
