@@ -4576,6 +4576,9 @@ def test_the_recheck_after_the_rename_reads_directory_times(tmp_path, capsys, cl
     assert rc == 0, err
     assert len(calls) == 2
     assert payload["swept"] == []
+    aside = re.escape(os.path.join(str(parent), review_scratch.SWEEPING_PREFIX)) + rf"0a1b2c3d-{os.getpid()}-[0-9a-f]{{8}}"
+    assert [s["path"] for s in payload["skipped"]] == [str(root)], payload
+    assert re.fullmatch(f"live after rename: {aside}{re.escape(os.sep)}r02", payload["skipped"][0]["reason"]), payload
     assert (root / "r02").is_dir() and (root / "r01" / "lane" / "f.txt").is_file()
     assert [name for name in os.listdir(parent) if name.startswith(review_scratch.SWEEPING_PREFIX)] == []
 
@@ -7010,8 +7013,9 @@ def test_a_cache_record_with_a_plain_time_is_kept(tmp_path, when):
 @pytest.mark.parametrize("command", ["begin", "sweep"])
 def test_a_cache_record_dated_beyond_any_float_does_not_stop_the_sweep(tmp_path, capsys, monkeypatch, command):
     """Cold r14: a record whose time overflows a float (10**400) is dropped, so
-    begin and the sweep command both walk and remove the stale root it names."""
-    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    begin and the sweep command both walk and remove the stale root it names.
+    The clock is a float, as time.time() is, so an unchecked 10**400 overflows."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: float(NOW))
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
     stale = make_session_root(parent, "0a1b2c3d", age_hours=200)
@@ -7098,21 +7102,74 @@ def test_the_finish_hint_carries_a_non_default_orphan_age(tmp_path, capsys, monk
     assert f"to finish it run: {finish}{suffix}\n" in err, err
 
 
+def _changelog_entry(version):
+    text = (Path(__file__).resolve().parents[2] / "CHANGELOG.md").read_text(encoding="utf-8")
+    start = text.index(f"## v{version}:")
+    end = text.find("\n## ", start + 1)
+    return " ".join(text[start:end if end != -1 else None].split())
+
+
+def test_the_changelog_states_only_single_link_files_keep_a_root_live():
+    """Cold r15: a hardlinked file is never evidence, so the release note must not
+    say any file keeps a root live."""
+    entry = _changelog_entry("4.9.6")
+    assert "A root stays live while any single-link file in it, or any directory below it, changed" in entry
+    assert "any file in it" not in entry
+
+
+def test_a_root_with_no_marker_and_no_round_warns_once_and_is_never_deleted(tmp_path, capsys, clock):
+    """Cold r15 item 7: the no-marker keep is recorded in the sweeper's cache, so a
+    later round-start begin skips it quietly while its times are unchanged; the
+    sweep command still names it, a change to the root warns again, and no step
+    deletes it."""
+    parent = sweep_parent_dir(tmp_path)
+    stuck = make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("junk/f.txt",))
+    kept = f"review-scratch: warning: sweep kept {stuck} without judging it: no-marker"
+    advice = "; remove it by hand once its session is dead"
+
+    def stuck_lines(err):
+        return [line for line in err.splitlines() if str(stuck) in line]
+
+    rc, out, err = _begin_own(capsys, parent)
+    assert rc == 0, err
+    assert stuck_lines(err) == [kept + advice], err
+    cache = json.loads((parent / f"pact-review-{OWN}" / review_scratch.SWEEP_CACHE).read_text(encoding="utf-8"))
+    assert cache[stuck.name]["reason"] == "no-marker"
+
+    rc, out, err = _begin_own(capsys, parent)
+    assert rc == 0, err
+    assert stuck_lines(err) == [], err
+    assert json.loads(out)["swept"] == []
+
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload)[stuck.name] == "no-marker (cached)"
+    assert stuck_lines(err) == [kept + " (cached)" + advice], err
+
+    (stuck / "junk2").mkdir(mode=0o700)  # the root's times change, so the record no longer matches
+    rc, out, err = _begin_own(capsys, parent)
+    assert rc == 0, err
+    assert stuck_lines(err) == [kept + advice], err
+    assert (stuck / "junk" / "f.txt").is_file() and (stuck / "junk2").is_dir()
+
+
 @pytest.mark.parametrize(
     "argv, phrases, gone",
     [
         ([], [
+            "sweep other sessions' dead roots (without --lane), check free space",
             "a read-only marker you own is still refreshed",
             "end and prune warn and recreate a missing or blank marker",
             "a same-device bind mount, or a mount at the deletion target itself, is not detected",
-        ], []),
+        ], ["20 s"]),
         (["begin"], [
             "Missing parent components of the root are created 0o700",
             "never a reviewer's clone that happens to contain a tmp/ directory",
             "begin refuses (exit 2, 'root moved while begin was opening it ... re-run begin') and creates no round",
             "Its 20 s time budget covers only the liveness walks",
             "A root whose walk stopped is recorded in this session's own root, so this session's next begin visits it last.",
-        ], ["visited after the others by the next budgeted sweep"]),
+            "an OS error or refusal inside the sweep stops it with a warning",
+        ], ["visited after the others by the next budgeted sweep", "an error inside the sweep stops it"]),
         (["end"], ["a part it could not remove is reported (exit 4)"], []),
         (["prune"], [
             "With --keep 0 it removes every child it may remove",
@@ -7127,7 +7184,13 @@ def test_the_finish_hint_carries_a_non_default_orphan_age(tmp_path, capsys, monk
             "times over 1 h ahead and the root's own time never count, so a root of only old directories is idle",
             "In an earlier sweeper's aside only files, and subdirectories the walk cannot read, count.",
             "A record only keeps a root or aside or orders the next visit; a missing or malformed one reads as no record.",
-        ], ["a directory's time counts only for a subdirectory the walk is not permitted to read"]),
+            "A root with nothing to date is kept (no-evidence); an aside with nothing to date is removed.",
+            "Every root or aside kept without a verdict",
+            "is reported as 'sweep kept PATH without judging it'",
+            "The no-marker, walk-limit, mount-point and no-evidence keeps are also recorded in .pact-review-sweep-cache in your own root",
+            "a round-start begin then skips a no-marker root without the warning",
+        ], [
+            "mount-point and no-evidence keeps are reported","a directory's time counts only for a subdirectory the walk is not permitted to read"]),
     ],
     ids=["main", "begin", "end", "prune", "sweep"],
 )

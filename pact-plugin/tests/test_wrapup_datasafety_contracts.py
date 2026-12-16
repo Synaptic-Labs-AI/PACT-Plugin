@@ -227,8 +227,8 @@ class TestStep3ReviewScratchSweep:
         prune = [line for line in lines if "--keep 1" in line]
         assert len(prune) == 1, "refresh.md no longer has exactly one keep-1 prune line"
         assert (
-            "A session that stays idle longer than the orphan age (96 h by default) "
-            "can lose that kept round to another session's sweep"
+            "Tell the user that a session idle longer than the orphan age (96 h by default) "
+            "can lose that kept round to another session's sweep."
         ) in prune[0], (
             "refresh.md lost the sentence that a long-idle session can lose its "
             "kept round to another session's sweep"

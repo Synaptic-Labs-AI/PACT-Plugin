@@ -54,6 +54,7 @@ SWEEP_TAG_RE = re.compile(r"[0-9a-f]{8}")
 SWEEP_ROOT_RE = re.compile(r"pact-review-([0-9a-f]{8})")
 UNJUDGED_PREFIX = "review-scratch: warning: sweep kept "
 UNJUDGED_MARK = " without judging it: "
+NO_MARKER_REASON = "no-marker"  # no marker and no rNN directory: maybe not the helper's
 NO_EVIDENCE_REASON = "no-evidence"  # no counted file at all: no age to judge
 CANNOT_DELETE_REASON = "cannot delete"  # a stale aside whose delete failed
 # The PID is bounded to ten digits; one too large for a pid_t reads as alive
@@ -162,8 +163,8 @@ delete always finish. A root whose walk stopped is recorded in this session's
 own root, so this session's next begin visits it last. One warning lists the
 roots left, and an exit-3 refusal gives the sweep command that finishes them.
 An invalid PACT_REVIEW_ORPHAN_HOURS or --session skips the sweep with a
-warning; an error inside the sweep stops it with a warning, and begin keeps its
-own exit.
+warning; an OS error or refusal inside the sweep stops it with a warning, and
+begin keeps its own exit.
 
 Output: one JSON object on stdout when the round is created (also on exit 4),
 none on exit 1, 2 or 3. Keys: root, round_dir, scratch_dir, tmp, tmpdir_len,
@@ -194,13 +195,18 @@ holds an rNN directory.
 A root is idle when no single-link file and no directory below it changed
 within the orphan age; times over 1 h ahead and the root's own time never
 count, so a root of only old directories is idle. A root with nothing to date
-is kept (no-evidence). In an earlier sweeper's aside only files, and
-subdirectories the walk cannot read, count.
+is kept (no-evidence); an aside with nothing to date is removed. In an earlier
+sweeper's aside only files, and subdirectories the walk cannot read, count.
 
-Walk-limit (over 1000000 entries or 128 deep), mount-point and no-evidence
-keeps are reported as 'sweep kept PATH without judging it' and recorded in
-.pact-review-sweep-cache in your own root. A record only keeps a root or aside
-or orders the next visit; a missing or malformed one reads as no record.
+Every root or aside kept without a verdict (for example group-writable, a
+foreign marker, no marker and no rNN directory, walk-limit over 1000000 entries
+or 128 deep, mount-point, no-evidence) is reported as 'sweep kept PATH without
+judging it'. The no-marker, walk-limit, mount-point and no-evidence keeps are
+also recorded in .pact-review-sweep-cache in your own root; while the root is
+unchanged within the orphan age the next sweep reuses the record, and a
+round-start begin then skips a no-marker root without the warning. A record
+only keeps a root or aside or orders the next visit; a missing or malformed one
+reads as no record.
 
 An idle root is renamed aside to .pact-review-sweeping-TAG-PID-HEX, re-checked
 and deleted; a heartbeat before the re-check renames it back, and when its name
@@ -231,7 +237,7 @@ def build_parser():
         "begin",
         help=(
             "create a round, prune old rounds, sweep other sessions' dead roots "
-            "(without --lane; only its liveness walks share a 20 s budget), check free space"
+            "(without --lane), check free space"
         ),
         description=HELP_BEGIN,
         epilog=f"Example:\n  {EXAMPLES['begin']}",
@@ -1983,7 +1989,17 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             except OSError as exc:
                 return unjudged(f"cannot judge: {display}: {exc}")
             if not helper_made:
-                return unjudged("no-marker")
+                cached = cache_in.get(name)
+                if (
+                    cached is not None
+                    and cached["reason"] == NO_MARKER_REASON
+                    and _sweep_cache_hit(cached, fst, _now(), threshold_s)
+                ):
+                    cache_out[name] = cached  # keeps its first time, so it expires at the orphan age
+                    reason = f"{NO_MARKER_REASON} (cached)"
+                    # A round-start begin (the only caller with a deadline) does not repeat it.
+                    return skip(reason) if deadline is not None else unjudged(reason)
+                return unjudged_walk(NO_MARKER_REASON, fd)
         cached = _cached_record(cache_in, name, kind, fst)
         if (
             cached is not None
