@@ -95,6 +95,11 @@ UNION_SITES = 3
 # with. Extracting it from the shipped text rather than restating it here is
 # what makes a reworded or removed count red instead of silently passing.
 _GREP_PATTERN = re.compile(r"`pattern` `(\^## team=[^`]+)`")
+# Grep parameters Step 8's Glob call does not share; none may appear outside the
+# Grep call itself.
+_GREP_ONLY_PARAMS = frozenset({
+    "glob", "output_mode", "-A", "-B", "-C", "context", "-n", "-i", "type",
+    "head_limit", "offset", "multiline"})
 # The sentence that carries the Grep call, from its tool name to its end.
 _GREP_CALL = re.compile(r"count with the `Grep` tool:[^\n]*?\.(?=\s)")
 
@@ -353,19 +358,23 @@ class TestExistenceCountSurvivesTruncation:
             "Step 8 names no `Grep` count call; the section-existence decision "
             "has reverted to a search of what was read"
         )
-        assert "path {ledger path}" in call, call
-        assert "output_mode count" in call, call
-        # Allow-list: the call carries exactly these parameters and nothing else, so
-        # any added parameter (a limiter, glob, type, -i, multiline) reds.
-        raw = _GREP_CALL.findall(region(skill_text, "### Step 8", "### Step 9"))[0]
-        params = raw.split("tool:", 1)[1].strip()
-        assert re.fullmatch(r"`\w+` `[^`]+`(?:, `\w+` `[^`]+`)*\.", params), params
-        assert [name for name, _ in re.findall(r"`(\w+)` `([^`]+)`", params)] == [
-            "path", "pattern", "output_mode"], params
-        # A limiter may sit in any sentence of Step 8, not only the call's own.
+        # Allow-list: the call is exactly these three parameters with exactly these
+        # values, and its pattern is the one every other arm counts with, so a
+        # renamed, added, dropped or re-valued parameter reds.
         step8 = region(skill_text, "### Step 8", "### Step 9")
-        for limiter in (r"\bhead_limit\b", r"\boffset\b"):
-            assert not re.search(limiter, step8, re.M), f"{limiter} limits the count in Step 8"
+        raw = _GREP_CALL.findall(step8)[0]
+        params = raw.split("tool:", 1)[1].strip()
+        assert re.fullmatch(r"`[\w-]+` `[^`]+`(?:, `[\w-]+` `[^`]+`)*\.", params), params
+        assert re.findall(r"`([\w-]+)` `([^`]+)`", params) == [
+            ("path", "{ledger path}"), ("pattern", _GREP_PATTERN.findall(step8)[0]),
+            ("output_mode", "count")], params
+        # Fail closed outside the call too: a Grep parameter that Step 8's Glob call
+        # does not also use may not appear anywhere else in Step 8, as a code span
+        # or as a bare word, so a later sentence cannot add one to the count.
+        rest = step8.replace(raw, "")
+        assert not [c for c in code_text(rest) if c.strip() in _GREP_ONLY_PARAMS], rest
+        for name in ("glob", "output_mode", "context", "head_limit", "offset", "multiline"):
+            assert not re.search(rf"(?<![\w-]){name}(?![\w-])", rest), f"{name} outside the Step 8 call"
         code = code_text(step8)
         # Non-empty control: Step 8 carries the Grep call in code spans, so an
         # empty list means the scan is broken, not that the text is clean.
@@ -447,6 +456,21 @@ class TestExistenceCountSurvivesTruncation:
         sentence = plain[start:plain.find(".", start) + 1]
         assert "is NOT absence: refuse and report" in sentence, sentence
         assert "never write a new ledger on it" in sentence, sentence
+
+    def test_a_ledger_creating_write_error_stops_and_reports(self, skill_text):
+        # Write refuses to overwrite an unread file, which happens when Glob
+        # wrongly reported the ledger absent: the pass must stop, not retry.
+        step8 = region(skill_text, "### Step 8", "### Step 9")
+        assert step8, "Step 8 region is empty — nothing was read"
+        plain = step8.replace("`", "")
+        head = "If the Write in (a) or (b) errors,"
+        start = plain.find(head)
+        assert start != -1, f"no {head!r} sentence in Step 8"
+        assert plain.find("(b) If Glob errors") < start < plain.find("(c) **Any other Glob error"), start
+        sentence = plain[start:plain.find(".", start) + 1]
+        assert sentence == (
+            "If the Write in (a) or (b) errors, stop: write nothing else to the ledger, "
+            "report the error to the team-lead, and never retry under another file name."), sentence
 
     def test_the_four_ledger_branches_run_in_order_before_the_count_routes(self, skill_text):
         step8 = region(skill_text, "### Step 8", "### Step 9")
