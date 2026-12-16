@@ -100,6 +100,10 @@ _GREP_PATTERN = re.compile(r"`pattern` `(\^## team=[^`]+)`")
 _GREP_ONLY_PARAMS = frozenset({
     "glob", "output_mode", "-A", "-B", "-C", "context", "-n", "-i", "type",
     "head_limit", "offset", "multiline"})
+# A code span whose first token is one of them, with any joined or following value.
+_GREP_ONLY_SPAN = re.compile(
+    r"(?:-[ABCni](?![A-Za-z-])|(?:%s)(?![\w-]))"
+    % "|".join(sorted(p for p in _GREP_ONLY_PARAMS if not p.startswith("-"))))
 # The sentence that carries the Grep call, from its tool name to its end.
 _GREP_CALL = re.compile(r"count with the `Grep` tool:[^\n]*?\.(?=\s)")
 
@@ -372,9 +376,14 @@ class TestExistenceCountSurvivesTruncation:
         # does not also use may not appear anywhere else in Step 8, as a code span
         # or as a bare word, so a later sentence cannot add one to the count.
         rest = step8.replace(raw, "")
-        assert not [c for c in code_text(rest) if c.strip() in _GREP_ONLY_PARAMS], rest
+        # A span is banned when its first token is a Grep-only parameter, alone or
+        # with its value joined or following (`-A 3`, `-C2`, `-i true`).
+        assert not [c for c in code_text(rest) if _GREP_ONLY_SPAN.match(c.strip())], rest
+        # -n and type stay legal as bare words: Step 8 says `sed -n` and "agent type".
         for name in ("glob", "output_mode", "context", "head_limit", "offset", "multiline"):
             assert not re.search(rf"(?<![\w-]){name}(?![\w-])", rest), f"{name} outside the Step 8 call"
+        for flag in ("-A", "-B", "-C", "-i"):
+            assert not re.search(rf"(?<![\w-]){flag}(?![A-Za-z-])", rest), f"{flag} outside the Step 8 call"
         code = code_text(step8)
         # Non-empty control: Step 8 carries the Grep call in code spans, so an
         # empty list means the scan is broken, not that the text is clean.

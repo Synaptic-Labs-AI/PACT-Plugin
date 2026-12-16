@@ -6,6 +6,8 @@ Ensures SKILL.md exists, has valid YAML frontmatter, includes all three workflow
 variants, supporting sections, keyword routing, and critical protocol references.
 """
 
+import re
+
 import pytest
 from pathlib import Path
 import yaml
@@ -652,7 +654,24 @@ class TestLedgerPruneRulings:
 
     def test_a_project_name_outside_the_shape_counts_as_no_project(self, skill_content):
         bullet = _prune_bullet(skill_content)
-        assert "A project is a run of letters, digits, `_` and `-`; any other shape counts as no project." in bullet
+        head, tail = "A project is a folder name that is not empty, is not `.` or `..`, and holds none of ", \
+            "; any other name counts as no project."
+        start = bullet.find(head)
+        assert start != -1, f"no {head!r} sentence in the prune bullet"
+        end = bullet.find(tail, start)
+        assert end != -1, bullet[start:start + 300]
+        banned = re.findall(r"`([^`]+)`", bullet[start + len(head):end])
+        # Exactly the Glob metacharacters and path separators: a wider set drops
+        # real project names, a narrower one lets a name rewrite the Glob pattern.
+        assert sorted(banned) == sorted(["/", "\\", "*", "?", "[", "]", "{", "}", ",", "!"]), banned
+
+        def is_project(name):
+            return name not in ("", ".", "..") and not any(c in name for c in banned)
+
+        for name in ("example.com", "my app", "PACT-prompt", "a_b.c"):
+            assert is_project(name), name
+        for name in ("", ".", "..", "a/b", "a\\b", "a*", "a?b", "[a]", "{a,b}", "!a"):
+            assert not is_project(name), name
 
     def test_a_find_line_with_a_session_folder_outside_the_shape_stays_and_is_reported(self, skill_content):
         bullet = _prune_bullet(skill_content)

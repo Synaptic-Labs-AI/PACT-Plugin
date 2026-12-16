@@ -703,7 +703,8 @@ REGISTRY = (
       "Keep splitting the other searches until none is truncated, then process every match of the untruncated"
       " searches.",
       "If any Glob in this step errors, skip this recovery and report the error to the team-lead.",
-      "If that name is not a run of letters, digits, _ and -, skip this recovery and report the name to the team-lead"), 1),
+      "If that name is not a project by the rule in item 1 (**Address**) of the prune in Consolidation Step 3,"
+      " skip this recovery and report the name to the team-lead"), 1),
     ("agents/pact-auditor.md", "decision-logs/{feature}-{domain}.md exists and is non-empty",
      ("check with Glob, path the repository root, pattern ./docs/decision-logs/{feature}-{domain}.md,"
       " then Read the file Glob returns to check it is non-empty.",
