@@ -163,15 +163,16 @@ A begin without --lane first sweeps the root's parent (see sweep --help). Its
 20 s time budget covers only the liveness walks: no walk starts once it is
 spent and a running walk stops, keeping its root; a rename's re-check and a
 delete always finish, so a begin deletes every dead root it judged within the
-budget before returning and can take the budget plus all of those deletes. A
-root whose walk needs more than the budget is never finished by begin, only by
-the sweep command. A root whose walk stopped is recorded in this session's own
-root, so this session's next begin visits it last. One warning lists the roots
-left, and an exit-3 refusal gives the sweep command that finishes them; when
-none was left but the sweep kept roots without judging them, it gives the sweep
-command that re-checks them instead. An invalid PACT_REVIEW_ORPHAN_HOURS or
---session skips the sweep with a warning; an OS error or refusal inside the
-sweep stops it with a warning, and begin keeps its own exit.
+budget before returning and can take the budget plus a re-check and a delete of
+every dead root it judged within it. A root whose walk needs more than the
+budget is never finished by begin, only by the sweep command. A root whose walk
+stopped is recorded in this session's own root, so this session's next begin
+visits it last. One warning lists the roots left, and an exit-3 refusal gives
+the sweep command that finishes them; when none was left but the sweep kept
+roots without judging them, it gives the sweep command that re-checks them
+instead. An invalid PACT_REVIEW_ORPHAN_HOURS or --session skips the sweep with
+a warning; an OS error or refusal inside the sweep stops it with a warning, and
+begin keeps its own exit.
 
 Output: one JSON object on stdout when the round is created (also on exit 4),
 none on exit 1, 2 or 3. Keys: root, round_dir, scratch_dir, tmp, tmpdir_len,
@@ -206,7 +207,8 @@ A root is idle when no single-link file and no directory below it changed
 within the orphan age; times over 1 h ahead and the root's own time never
 count, so a root of only old directories is idle. A root with nothing to date
 is kept (no-evidence); an aside with nothing to date is removed. In an earlier
-sweeper's aside only files, and subdirectories the walk cannot read, count.
+sweeper's aside only files count; a subdirectory the walk cannot read keeps the
+aside when its own time is within the orphan age, and otherwise does not count.
 
 Every root or aside kept without a verdict (for example group-writable, a
 foreign marker, no marker and no rNN directory, walk-limit over 1000000 entries
@@ -223,13 +225,15 @@ An idle root is renamed aside to .pact-review-sweeping-TAG-PID-HEX, re-checked
 and deleted; a heartbeat that reaches the moved root itself before the re-check
 (its session already held it open) renames it back; a begin that starts after
 the move makes a fresh root at the name instead, so the aside is still deleted,
-with a warning that the old root's rounds are lost; and when its name was taken
-meanwhile it stays aside with a warning. A leftover aside is skipped while its
-PID lives and it changed within 1 h; one found live is renamed back to
-pact-review-TAG when its own marker names TAG, the run is not --dry-run and
-that name is free. An aside whose delete fails exits 4 and is kept while the
-entry it could not remove remains or, when the aside itself could not be
-removed, while its device, inode and times are unchanged.
+with a warning that the old root's rounds are lost when a directory is at the
+name just before or just after the delete (the warning names a non-directory
+there as one instead); and when its name was taken meanwhile it stays aside
+with a warning. A leftover aside is skipped while its PID lives and it changed
+within 1 h; one found live is renamed back to pact-review-TAG when its own
+marker names TAG, the run is not --dry-run and that name is free. An aside
+whose delete fails exits 4 and is kept while the entry it could not remove
+remains or, when the aside itself could not be removed, while its device, inode
+and times are unchanged.
 
 Not closed: a file a process inside the tree writes after the re-check is
 deleted; without no-replace renames an empty directory made at the aside name
@@ -315,9 +319,9 @@ def validate_root(root, session):
     if not SESSION_RE.fullmatch(session):
         raise Refusal(f"session must match [a-z0-9][a-z0-9-]{{0,63}}: {session!r}")
     if not os.path.isabs(root):
-        raise Refusal(f"root must be an absolute path: {root}")
+        raise UsageError(f"root must be an absolute path: {root}")
     if ".." in root.split(os.sep):
-        raise Refusal(f"root must not contain a '..' component: {root}")
+        raise UsageError(f"root must not contain a '..' component: {root}")
     root = os.path.normpath(root)
     if root == os.sep:
         raise Refusal("root must not be /")
@@ -1412,6 +1416,8 @@ def rmdir_root(root_real, root_st):
 
 
 def _pid_alive(pid):
+    if pid < 1:
+        return False  # 0 and below signal a process group, never one sweeper
     if pid == os.getpid():
         return True
     try:
@@ -1446,7 +1452,7 @@ def open_sweep_parent(parent):
     allows; every later step is relative to the returned descriptor.
     """
     if not os.path.isabs(parent) or ".." in parent.split(os.sep):
-        raise Refusal(f"sweep parent must be an absolute path without '..': {parent}")
+        raise UsageError(f"sweep parent must be an absolute path without '..': {parent}")
     display = os.path.normpath(parent)
     try:
         fd = os.open(display, os.O_RDONLY | os.O_DIRECTORY)
@@ -1677,6 +1683,30 @@ def _rename_noreplace_at(src, dst, dir_fd):
     if err in NOREPLACE_UNSUPPORTED:
         return False
     raise OSError(err, os.strerror(err), dst)
+
+
+def _entry_at(dir_fd, name):
+    """What is at name, not followed: "directory", "other" (a file, a symlink or
+    an entry that cannot be inspected), or None when the name is free."""
+    try:
+        st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return "other"
+    return "directory" if stat.S_ISDIR(st.st_mode) else "other"
+
+
+def fresh_root_warning(deleted, path, kind):
+    """The sweep's warning for an aside it deleted while its original name was
+    taken again: by a fresh root (kind "directory") or by anything else."""
+    head = f"review-scratch: warning: sweep deleted {deleted}, judged idle past the orphan age"
+    if kind == "directory":
+        return (
+            f"{head}, while its session has made a fresh root at {path}; "
+            f"that session's earlier rounds are lost"
+        )
+    return f"{head}, while a non-directory entry is at {path}"
 
 
 def _name_taken_at(dir_fd, name):
@@ -2171,9 +2201,11 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
 
         # A begin that started after the move made a fresh root at the session's
         # name, and its heartbeat landed there, not here: this aside is still
-        # judged dead and deleted, but the loss of its rounds is reported.
+        # judged dead and deleted, but the loss of its rounds is reported. The
+        # name is checked before and after the delete, since a long delete gives
+        # the session time to return.
         fresh_root = ROOT_PREFIX + tag
-        refreshed_elsewhere = _name_taken_at(parent_fd, fresh_root)
+        taken_before = _entry_at(parent_fd, fresh_root)
         owned = False
         failures = remove_pinned_tree(
             parent_fd, new, fd, new_display, warnings, touch=lambda: stamp(fd)
@@ -2205,12 +2237,9 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                 cache_out[new] = record
         else:
             result["swept"].append(display)
-            if refreshed_elsewhere:
-                warnings.append(
-                    f"review-scratch: warning: sweep deleted {new_display}, judged idle past "
-                    f"the orphan age, while its session has made a fresh root at "
-                    f"{os.path.join(pdisp, fresh_root)}; that session's earlier rounds are lost"
-                )
+            taken = _entry_at(parent_fd, fresh_root) or taken_before
+            if taken is not None:
+                warnings.append(fresh_root_warning(new_display, os.path.join(pdisp, fresh_root), taken))
         return None
     finally:
         if owned:

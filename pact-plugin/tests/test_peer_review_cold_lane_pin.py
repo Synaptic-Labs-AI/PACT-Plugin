@@ -689,9 +689,15 @@ class TestReviewScratchLifecycle:
          "it in the review doc and tell the user: the round is most likely gone to another session's sweep after "
          "it sat idle past the orphan age, but it may reappear if that sweep moves the root back", (
          "the absent-round disclosure")),
-        ("this round-start `begin` can take its 20 s sweep budget plus the time to delete every dead root it "
-         "judged within that budget", (
-         "the round-start begin delete-time clause")),
+        ("this round-start `begin` can take its 20 s sweep budget plus a re-check and a delete of every dead root "
+         "it judged within it, so run it with a shell timeout of at least 10 minutes", (
+         "the round-start begin delete-time clause and its shell timeout")),
+        ("If `begin` is killed before it prints its JSON, the round was not created: re-run the same `begin` with "
+         "the same label", (
+         "the killed-begin re-run rule")),
+        ("The re-run's sweep finishes the interrupted delete, unless the killed `begin` is still running (it then "
+         "finishes the delete itself) or its process ID was reused within the hour (a later sweep then finishes it)", (
+         "who finishes a killed begin's delete")),
         ("If `end` exits 4, record the leftover path it reports in the review doc and continue", (
          "the exit-4 non-fatal path")),
         ("If `end` exits 1 or 2, record the refusal and the round path in the "
@@ -716,7 +722,10 @@ class TestReviewScratchLifecycle:
         assert "another session's sweep removed the round after it sat idle" not in _paragraph(
             self.DISPATCH_MARKER
         ), "the Dispatch paragraph again says absent= always means the sweep removed the round"
-        for old in ("the round is gone: most likely", "can take as long as deleting a dead root"):
+        for old in (
+            "the round is gone: most likely", "can take as long as deleting a dead root",
+            "plus the time to delete every dead root it judged within that budget",
+        ):
             assert old not in _paragraph(self.DISPATCH_MARKER), (
                 f"the Dispatch paragraph still carries the replaced wording {old!r}"
             )
