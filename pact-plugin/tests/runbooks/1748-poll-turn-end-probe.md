@@ -3518,3 +3518,78 @@ bootstrap, secretary path, F/T/H, timing, direct-file delivery, and R5 mechanism
 remain live-unverified. No observer/user-proxy trust action, preparation prompt,
 repair, repeat, launch, installed mutation, permission change, PR, peer review,
 merge, push, or inferred product defect/PASS occurred.
+
+## R15 Execution evidence — Task #182, 2026-12-16
+
+Evidence root: `/tmp/pact-1748-r15-live`. R15 separated exact shipped-payload
+identity from the plugin-manager lifecycle marker. The fresh comparator required
+both the 1,185-row source census and a known-present
+`.claude-plugin/plugin.json` control. Channel A baseline verification passed at
+`2026-12-16T02:27:39.104099+00:00`: all 1,185 stock Git `25030f89` files matched
+installed bytes and executable modes, with no missing files, extras, or
+mismatches (`installed-baseline-verification.json`).
+
+Channel B also passed at `2026-12-16T02:27:45.254811+00:00`. Exact root
+`.orphaned_at` was a non-symlink regular file with mode 0644, 13 ASCII digits
+`1797313872912`, and SHA-256
+`bf483bc4e714d1ebf2a23a7c85ef35822638f0eb049e6fa38d493b8e657c444b`.
+Its decoded timestamp was `2026-12-15T05:51:12.912000+00:00`, non-future and
+0.168 ms from the measured mtime. Raw bytes, hash, size, mode, and mtime_ns were
+pinned. The `.in_use` census contained directory `.in_use` and file
+`.in_use/2090870`; no manager metadata was added, edited, deleted, or restored
+(`manager-metadata-baseline.json`). The independently re-derived 25-file
+acceptance import closure passed with only the two expected prepatch differences
+in `hooks/task_lifecycle_gate.py` and `hooks/wait_filler_gate.py`
+(`import-closure-prepatch.json`).
+
+### Missing accepted-preflight reference STOP — all arms NOT RUN
+
+Four-preflight identity revalidation could not complete. The accepted Task #123
+evidence root and its `live-backup` directory still existed, but the required
+file `/tmp/pact-1748-task123-live.cSpxMC/live-backup/manifest.json` was absent.
+`validate_preflight_identity.py` raised `FileNotFoundError` while loading that
+manifest, before writing an R15 preflight-identity verdict. Task #182 step 2 and
+R15.4 require any identity or parser failure to STOP with six NOT RUN. No
+substitute oracle, evidence repair, retry, or alternate baseline was attempted.
+
+The subsequent parser-control and tree-snapshot commands did not execute after
+the failed identity gate. Fresh R15 parser-control status is therefore NOT RUN,
+not inherited PASS; the four preflights were not revalidated. Zero preparation
+launches, human trust confirmations, patch rounds, measured launches, bootstrap
+prompts, holds, scheduling operations, releases, or live Poll windows occurred.
+This is an acceptance-evidence availability failure, not a product defect
+finding.
+
+| Team | Arm | Principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | ------------------ | ------------------ | ------- |
+| 1 | F | accepted preflight patch-hash manifest absent before preparation | NOT RUN | **NOT RUN** |
+| 1 | T | no preparation, measured launch, pair, teammate, hold, or release | NOT RUN | **NOT RUN** |
+| 1 | H | dependent on the stopped pre-preparation gate | NOT RUN | **NOT RUN** |
+| 2 | F | no preparation or measured launch | NOT RUN | **NOT RUN** |
+| 2 | T | no preparation, measured launch, pair, teammate, hold, or release | NOT RUN | **NOT RUN** |
+| 2 | H | dependent on the stopped pre-preparation gate | NOT RUN | **NOT RUN** |
+
+### Independent cleanup and overall verdict
+
+Final Channel A verification passed over all 1,185 stock payload files with no
+missing, extra, byte, or mode differences (`post-probe-tree-verification.json`).
+Final Channel B verification passed with the complete `.orphaned_at` pin stable
+and no manager mutation (`manager-metadata-final.json`). No installed mutation
+occurred, so no file restoration or restored-label smoke run was required.
+Installed cleanup passes under R15's two-channel contract.
+
+Target cleanup passed at `2026-12-16T02:31:34.987714+00:00`: no matching R15
+process or tmux session existed (`target-cleanup-verification.json`). Trust
+cleanup passed at `2026-12-16T02:31:35.561604+00:00`: neither exact R15 project
+key existed, no acceptance-created entries required removal, and no
+configuration write occurred (`trust-cleanup-verification.json`). All three
+cleanup surfaces pass independently of the arm verdict.
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED. Mechanism-level PASS is not
+established.** Exact counts are 0 PASS, 0 FAIL, 0 INVALID, and 6 NOT RUN. The
+four preflights, five parser controls, human-only preparation, recursive
+manifests, measured transcript, bootstrap, secretary path, F/T/H, timing,
+direct-file delivery, and R5 mechanism remain live-unverified for R15. No trust
+action, launch, installed or manager mutation, prompt, permission change,
+repair, repeat, PR, peer review, merge, push, or inferred product defect/PASS
+occurred.
