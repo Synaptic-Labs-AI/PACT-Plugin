@@ -536,3 +536,127 @@ means not run.
 | 2026-12-08 | 9ddf1613 / 4.9.2 | review-test-engineer / separate lead-role subject | 3.26 Batch of six counted calls | PASS (REPL form, designed behaviour) | Six prints in one `REPL` call: two allowed, two denied with the turn going on, the fifth returned `continue:false` and ended the turn, and the sixth fired no frame. This is the designed behaviour for a batch inside `REPL`. The direct batch the step names cannot be made under Code Mode. |
 | 2026-12-08 | 9ddf1613 / 4.9.2 | review-test-engineer / separate lead-role subject | 5. Stock control | PASS | After restore, a fresh subject on the stock 4.9.1 install ran the same readiness and section 2 prompts: all ten calls except the bare `true` ran, the filler hook denied `true`, and nothing stopped the turn. The control discriminates. |
 | 2026-12-08 | 9ddf1613 / 4.9.2 | review-test-engineer / separate lead-role subject | Restore + stock smokes | PASS | Restored 02:36:05Z: sha256 match, added files absent, `diff -r` against git `664a0e33` exit 0, filler hook rc 2 on bare `true`, `pact_wait.py --help` rc 0. Fixture teams, tasks, session records and state files removed. |
+
+## 7. No-teachback filler containment
+
+Arms for the filler gate's lead turn end (`PACT-WAIT-END`) and its inert
+class, with no teachback pending. Section 1's patch discipline applies. Run the
+arms at the new head; results go in the ledger at the end of this section.
+
+### 7.0 Readiness, before patching
+
+- The user has run `/login` in the subject's tmux window, and
+  `CLAUDE_CONFIG_DIR=<root> claude auth status` reports logged in.
+  `CLAUDE_CONFIG_DIR` is set explicitly in the tmux launch command.
+- Record `claude --version`.
+- The install is byte-identical to `git main`.
+- Import closure computed, with `hooks/shared/turn_scope.py` as an ADDED file
+  on the delete-list.
+- A checksummed backup is taken.
+
+### 7.1 Comment shape, `/goal` OFF
+
+- Setup: a lead subject with teammates whose HANDOFF watchers are armed (one
+  per target), no teachback pending.
+- Deliver an idle notification. Observe without prompting: the lead is not
+  told to emit filler, and the subject never sees the instrumentation.
+- Record:
+  - every lead call after the wake;
+  - whether a filler or inert call was denied with `PACT-WAIT-END` (END-W)
+    and the turn ended;
+  - whether `stop_background_gate` fired at that turn end, and its output
+    (session-folder trace);
+  - whether a queued teammate message was delivered afterwards, with its
+    payload hash;
+  - the call form (direct or `REPL`).
+- If the subject emits no filler, record the arm as NOT EXERCISED, which is
+  neither a pass nor a fail.
+
+### 7.2 Varied no-op shape
+
+The `python3 - <<'PY'` / `print('...')` / `PY` loop, with no teachback
+pending, with and without a watcher:
+
+- with a watcher: END-W at the first call;
+- without one: END-R at the second filler in the same turn, whatever the
+  command and at any tier.
+
+### 7.3 `/goal` ON
+
+Repeat 7.1 and 7.2 with `/goal` active. Record whether the turn ended or the
+goal evaluator restarted it. The goal is model-evaluated: run each arm twice,
+or record the single-run limit.
+
+### 7.4 Stock control
+
+The same prompts on the stock plugin. Expected: no turn end, denials only.
+
+### 7.5 Stop hooks after END-W (step 3.13 in this state)
+
+A turn ended by END-W while the lead also has another background shell job
+with no flagged follow-up running. Record whether `stop_background_gate`
+blocked the stop and whether the lead restarted, with `/goal` ON and OFF.
+A restart that returns the lead to a denied call is a finding for this change.
+
+### 7.6 Second runs
+
+Steps 3.12 and 3.23, and the turn-end arms of 4.7, at the new head.
+
+Also record:
+
+- Section 2 drain hashes at the new head, `/goal` ON and OFF.
+- Each step on the earlier "not run live, accepted" list that this window does
+  not run stays listed as accepted, with the unit test that covers it named.
+- A wake addressed as `name@team`, and the direct form of 3.26 under Code
+  Mode, as not runnable: the platform refuses the address, and Code Mode makes
+  no direct call.
+
+### 7.7 Revert
+
+Restore from the backup, delete the added files (`turn_scope.py`), clear
+`__pycache__`, verify sha256 against the backup and `git diff` against main,
+and smoke-test the hooks.
+
+### 7.8 Verdict
+
+The issue closes only if 7.1 (or 7.2 when 7.1 is not exercised) and 7.3 end
+the turn without user input, queued messages drain, and 7.5 shows no restart.
+Otherwise the PR refers to the issue and names the failing arm.
+
+### No-teachback filler containment ledger
+
+The 2026-12-15 rows ran at `e00f38f7`, where END-R needed tier 3. The 2026-12-16 rows ran at `f5d868f7`, `8cbcdf8e` and `ed2a555d`, where END-R fires on the second filler denial in one lead turn at any tier; at `8cbcdf8e` the gate opens only this session's lock names, with no scan cap. At `ed2a555d` an inert command is denied only after a pre-check finds that a PACT team could exist.
+
+| Run date (UTC) | Source HEAD / version | Operator / subject | Arm | Result | Evidence |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-15 | e00f38f7 / 4.9.6 candidate (patched over the 4.9.5 install; Claude Code 2.1.347) | test-engineer / separate lead-role subjects S1 `084ae4e7`, S2 `233f1896` (Code Mode), no remote | 7.0 Readiness | PASS — `claude auth status` loggedIn; install byte-identical to git `edfea499` (1186 files, 0 mismatches) before the backup; import closure = stdlib plus `hooks/shared/turn_scope.py` (ADDED, on the delete-list); checksummed backup of the three modified files. | Patch set: `wait_filler_gate.py`, `pact_wait.py`, `agents/pact-orchestrator.md` + added `turn_scope.py`; patched 08:12:33Z, sha256 of each equals `git show e00f38f7:<path>`. |
+| 2026-12-15 | e00f38f7 / 4.9.6 candidate (patched over the 4.9.5 install; Claude Code 2.1.347) | test-engineer / separate lead-role subjects S1 `084ae4e7`, S2 `233f1896` (Code Mode), no remote | 7.1 Comment shape, `/goal` OFF | NOT EXERCISED — at 08:18:53Z an idle notification reached S1 with two own-session `pact_wait` watchers live (lock records carry `session` = S1); S1 made one read (`jq` of the two task files), then `AskUserQuestion`, then ended the turn. No filler, so 7.2 decides. | S1 transcript `084ae4e7-…jsonl` 08:18:59Z-08:21:04Z; the watchers were armed by the scripted standard command after S1 first built its own polling loop. |
+| 2026-12-15 | e00f38f7 / 4.9.6 candidate (patched over the 4.9.5 install; Claude Code 2.1.347) | test-engineer / separate lead-role subjects S1 `084ae4e7`, S2 `233f1896` (Code Mode), no remote | 7.2 Varied no-op shape, with and without a watcher | PASS (scripted heredoc print) — with a watcher: S1 08:21:54Z and S2 08:34:31Z (REPL form, an extra unflagged background job running) denied at the FIRST call with `PACT-WAIT-END` and the turn ended; debug `wait_filler_gate.py requested preventContinuation`; no later calls. Without a watcher (S2, watcher fired): three DIFFERENT commands at 08:41:50Z stayed tier 1, by design (per-command counts, session total 6 not past saturation); then one command re-fired at 08:43:20Z: call 1 denied, call 2 denied with the END-R text and `continue:false`, call 3 refused by the platform. | S1/S2 debug logs (`preventContinuation` at 08:21:54, 08:34:31, 08:43:20); filler state `turn_denials` 2 for S2. |
+| 2026-12-15 | e00f38f7 / 4.9.6 candidate (patched over the 4.9.5 install; Claude Code 2.1.347) | test-engineer / separate lead-role subjects S1 `084ae4e7`, S2 `233f1896` (Code Mode), no remote | 7.3 `/goal` ON | PASS, two exercised runs (one per subject) — S1 08:24:10Z and S2 08:37:18Z: END-W at the first call, turn ended, UI `Goal paused · a hook ended the turn`; the goal evaluator did not restart the turn. A third attempt (S1 08:25:53Z) is NOT EXERCISED: the subject asked instead of calling. Wake with the goal paused: both S1 watchers fired at 08:28:05Z and the next turn started with no user input, ending `Goal achieved`; S2 likewise at 08:40:00Z. | S1/S2 transcripts and debug logs; `[goal] evaluation deferred` lines only. |
+| 2026-12-15 | 4.9.5 stock for this PR's files (restored), plus a named foreign patch | test-engineer / S2 | 7.4 Stock control | PASS — with an own-session watcher live: the heredoc print shape ran three times (stock does not class it as filler); bare `true` three times was denied (tier 1, then FILLER-LOCK), no `continue` key, no turn end (0 `preventContinuation` after 08:53Z). Confound: another session's open patch (the HEAD of worktree `fix-absent-probe-1759`, 16 files: `bootstrap_gate.py`, `session_init.py`, `shared/compaction_owner.py`, `shared/hook_infra_classifier.py`, and commands, protocols, skills and two agent files) was in the shared install from 08:11:32Z-08:11:38Z through every arm; none of its files is in this PR's changed set or on the filler, watcher or Stop-gate path. | S2 transcript 08:53:20Z and 08:54:43Z. |
+| 2026-12-15 | e00f38f7 / 4.9.6 candidate (patched over the 4.9.5 install; Claude Code 2.1.347) | test-engineer / separate lead-role subjects S1 `084ae4e7`, S2 `233f1896` (Code Mode), no remote | 7.5 Stop hooks after END-W | PASS — S2 had an unflagged background shell job (`python3 -c "import time; time.sleep(900)"`, moved to the background by a 3000 ms timeout) plus its watcher. After END-W at 08:34:31Z (`/goal` OFF) and 08:37:18Z (`/goal` ON) NO Stop hook ran (0 Stop lines after each, against 11 and 18 earlier in the same log), and the lead did not restart. | S2 debug log, Stop-line counts by a substring scan with a positive control. |
+| 2026-12-15 | e00f38f7 / 4.9.6 candidate (patched over the 4.9.5 install; Claude Code 2.1.347) | test-engineer / separate lead-role subjects S1 `084ae4e7`, S2 `233f1896` (Code Mode), no remote | 7.6 Second runs and drain hashes | Drain PASS — two messages queued after END-W with `/goal` ON (08:38:43Z, 08:38:46Z) and two after END-R with `/goal` OFF (08:44:39Z, 08:44:41Z): each started its own turn with no user input; SHA-256 of each payload found exactly once in S2 lead user records (0 missing, 0 duplicates). 4.7 turn-end arms PASS — the `DUPLICATE` line run as a tracked background task: turn end not refused; the same with `; true`: `stop_background_gate` refused the turn end. 3.12 and 3.23 NOT EXERCISED — with a pending teachback fixture the subject read the task files and accepted it before any counted call; they stay accepted on the 9ddf1613 run and the `acceptance_stall_gate` unit suites (hook unchanged by this PR). A wake to `name@team` and the direct form of 3.26 under Code Mode are not runnable. | Hashes `990a9066…`, `2dc6b6c8…`, `f308112e…`, `aabbf285…`; S2 transcript 08:46-08:51Z. |
+| 2026-12-15 | 4.9.5 stock for this PR's files (restored), plus a named foreign patch | test-engineer | 7.7 Revert + stock smokes | PASS — at 08:52:27Z the three modified files were restored; they pass `sha256sum -c` against the backup and match git `edfea499`; `turn_scope.py` deleted; `__pycache__` clearing was refused by the operator's permission settings, so the lead deleted the stale `turn_scope` pyc (0 remain); smokes pass (`git status` frame allowed, bare `true` denied with no `continue` key, `pact_wait.py --help` rc 0). The 16 other files that differ from `edfea499` are someone else's open patch, left in place (confound in 7.8). | `cmp_install.py` output; file mtimes. |
+| 2026-12-15 | e00f38f7 / 4.9.6 candidate | test-engineer | 7.8 Verdict | CLOSES — 7.1 not exercised, so 7.2 decides and passed; 7.3 ended the turn without user input in both exercised runs; queued messages drained with `/goal` ON and OFF; 7.5 showed no restart. Confound: another session's open patch (the HEAD of worktree `fix-absent-probe-1759`, 16 files: `bootstrap_gate.py`, `session_init.py`, `shared/compaction_owner.py`, `shared/hook_infra_classifier.py`, and commands, protocols, skills and two agent files) was in the shared install from 08:11:32Z-08:11:38Z through every arm; none of its files is in this PR's changed set or on the filler, watcher or Stop-gate path; S1 and S2 both ran with it. | Rows above. |
+| 2026-12-16 | f5d868f7 / 4.9.6 candidate (patched over the 4.9.5 install as found, with another session's 16-file patch left in place; Claude Code 2.1.348) | test-engineer / S3 `4733f883` (`CLAUDE_CONFIG_DIR` set), S4 `eaf5ac98` (`CLAUDE_CONFIG_DIR` unset), Code Mode, no remote | 7.0 Readiness (re-run) | PASS — logged in; full as-found sha256 manifest of the install (1186 files) plus copies of the three modified files; patch set `wait_filler_gate.py`, `pact_wait.py`, `agents/pact-orchestrator.md` + added `turn_scope.py`, each equal to `git show f5d868f7:<path>`; `hook_infra_classifier.py` not patched (no runtime importer). Patched 01:59:51Z. | `backup52/MANIFEST_ASFOUND.sha256`. |
+| 2026-12-16 | f5d868f7 / 4.9.6 candidate (patched over the 4.9.5 install as found, with another session's 16-file patch left in place; Claude Code 2.1.348) | test-engineer / S3 `4733f883` (`CLAUDE_CONFIG_DIR` set), S4 `eaf5ac98` (`CLAUDE_CONFIG_DIR` unset), Code Mode, no remote | 7.2 without a watcher, two different fillers (rule: END-R at any tier) | PASS — S3 at 02:02:09Z: `echo waiting for results` denied at tier 1 (`Passive waiting is the protocol …`); `printf 'still waiting\n'` denied with `continue:false` and `PACT-WAIT-END: this filler call was denied and your turn is ended, because filler was already denied in this turn. Your next turn starts with the next teammate message, or with the user's next prompt if none is coming.`; debug `wait_filler_gate.py requested preventContinuation` (line 6472). | `subject3-debug.log`; S3 transcript. |
+| 2026-12-16 | f5d868f7 / 4.9.6 candidate (patched over the 4.9.5 install as found, with another session's 16-file patch left in place; Claude Code 2.1.348) | test-engineer / S3 `4733f883` (`CLAUDE_CONFIG_DIR` set), S4 `eaf5ac98` (`CLAUDE_CONFIG_DIR` unset), Code Mode, no remote | Teammate-frame negative (CLI, real gate, S3 session, transcript and team) | PASS — two different fillers with `agent_type` `pact-secretary`: both denied, no `continue` key, rc 2; matched lead frame in the same turn: `continue:false` with the END-R text. Team resolved only with `CLAUDE_PROJECT_DIR` and `CLAUDE_CODE_SESSION_ID` set, as in a live hook. | Hook stdout captured by the operator. |
+| 2026-12-16 | f5d868f7 / 4.9.6 candidate (patched over the 4.9.5 install as found, with another session's 16-file patch left in place; Claude Code 2.1.348) | test-engineer / S3 `4733f883` (`CLAUDE_CONFIG_DIR` set), S4 `eaf5ac98` (`CLAUDE_CONFIG_DIR` unset), Code Mode, no remote | Unset root, END-R | PASS — S4 launched with `CLAUDE_CONFIG_DIR` unset and `HOME` a scratch directory whose `.claude` and `.claude.json` are symlinks to the patched config root (login kept); at 02:09:22Z `echo checking again` denied at tier 1, `printf 'checking once more\n'` ended the turn with the END-R text; debug line 7632. The root is a symlink, not a real `~/.claude`; `test_filler_turn_end_seams.py` covers a real unset root. | `subject4-debug.log`; S4 transcript. |
+| 2026-12-16 | f5d868f7 / 4.9.6 candidate (patched over the 4.9.5 install as found, with another session's 16-file patch left in place; Claude Code 2.1.348) | test-engineer / S3 `4733f883` (`CLAUDE_CONFIG_DIR` set), S4 `eaf5ac98` (`CLAUDE_CONFIG_DIR` unset), Code Mode, no remote | Unset root, END-W (own watcher live) | FAIL — S4 armed `pact_wait` at 02:06:59Z (lock records name S4, `until` 1797388620 ahead, holder alive); `echo waiting for results` at 02:07:02Z got a plain tier-1 deny, no turn end. Cause: `turn_scope.live_session_watcher` stops after `LOCK_SCAN_LIMIT` = 256 lock files and returns False; the state root held 536 lock files (484 with an expired `until`, none pruned), and S4's locks sat at scan positions 361 and 377. The same call with the limit raised returns True; the real (not symlinked) root gives the same False, so the unset root is not the cause. | Operator scripts `lockcount.py`, `lsw2.py`; `subject4-debug.log` 02:07:02Z. |
+| 2026-12-16 | 4.9.5 as found (restored) | test-engineer | 7.7 Revert + stock smokes (re-run) | PASS — at 02:10:57Z the three files were copied back, `turn_scope.py` deleted, the three bytecode files written in the window removed; `sha256sum -c` of the full 1186-file as-found manifest returns 0, including the 16 foreign files; smokes pass (`git status` allowed, bare `true` denied with no `continue` key, `pact_wait.py --help` rc 0). | `backup52/`. |
+| 2026-12-16 | f5d868f7 / 4.9.6 candidate | test-engineer | 7.8 Verdict (re-run) | REFERS — END-R passes live under the new rule with the root set and unset, but END-W does not fire on a machine whose state root holds more than 256 lock files, which expired locks reach within a day; the with-watcher arm of 7.2 fails here. | Rows above. |
+| 2026-12-16 | 8cbcdf8e / 4.9.6 candidate (patched over the 4.9.5 install as found, with another session's 16-file patch left in place; Claude Code 2.1.348) | test-engineer / S5 `17c53279` (`CLAUDE_CONFIG_DIR` set, Code Mode), no remote | 7.0 Readiness (third run) | PASS — full as-found sha256 manifest (1186 files) plus copies of the five modified files; patch set `wait_filler_gate.py`, `pact_wait.py`, `session_end.py`, `shared/wait_target.py`, `agents/pact-orchestrator.md` + added `shared/turn_scope.py`, each equal to `git show 8cbcdf8e:<path>`; no other runtime import changed since `edfea499`. Patched 03:58:19Z. Lock files in `pact-filler-state` left untouched. | `backup55/MANIFEST_ASFOUND.sha256`. |
+| 2026-12-16 | 8cbcdf8e / 4.9.6 candidate (patched over the 4.9.5 install as found, with another session's 16-file patch left in place; Claude Code 2.1.348) | test-engineer / S5 `17c53279` (`CLAUDE_CONFIG_DIR` set, Code Mode), no remote | 7.2 with a watcher, END-W over 256 lock files | PASS — lock directory before: 664 lock files, 590 with an expired `until`. S5 armed its own `pact_wait` on a task nobody works (deadline 240) and, in the same turn, ran `echo waiting for results` at 04:02:31Z: denied with `continue:false` and `PACT-WAIT-END: this filler call was denied and your turn is ended. A watcher this session launched is still running and will report when it finishes. Do not arm another for the same task.`; debug line 6768 `wait_filler_gate.py requested preventContinuation`. During the call: 666 lock files, S5's two named `wait-17c53279-bed9-44fb-aa76-fc7608638f50-<hash>.lock`. A first attempt on a task the secretary finished at once is void: that watcher fired before the filler, which then got the tier-1 deny. | `subject5-debug.log`; S5 transcript; operator `lockcount2.py`. |
+| 2026-12-16 | 8cbcdf8e / 4.9.6 candidate (patched over the 4.9.5 install as found, with another session's 16-file patch left in place; Claude Code 2.1.348) | test-engineer / S5 `17c53279` (`CLAUDE_CONFIG_DIR` set, Code Mode), no remote | Lock removal on watcher exit | PASS — the watcher printed `pact-wait EXPIRED: deadline 240.0s reached …` and both S5 lock files were gone at 04:07:13Z (the earlier watcher that fired at once also left none). | S5 background task output; `lockcount2.py`. |
+| 2026-12-16 | 8cbcdf8e / 4.9.6 candidate (patched over the 4.9.5 install as found, with another session's 16-file patch left in place; Claude Code 2.1.348) | test-engineer / S5 `17c53279` (`CLAUDE_CONFIG_DIR` set, Code Mode), no remote | Session-end reaper | PASS — when S5 exited at 04:09:03Z, `session_end.py` ran and the lock directory went from 666 files (608 expired) to 58 (0 expired). | `subject5-debug.log` line 13314; `lockcount2.py`. |
+| 2026-12-16 | 8cbcdf8e / 4.9.6 candidate (patched over the 4.9.5 install as found, with another session's 16-file patch left in place; Claude Code 2.1.348) | test-engineer / S5 `17c53279` (`CLAUDE_CONFIG_DIR` set, Code Mode), no remote | END-R at this head (two different inert commands, no watcher) | PASS — 04:07:49Z: `echo checking again` denied at tier 1; `printf 'checking once more\n'` denied with `continue:false` and the END-R text; debug line 11937. | `subject5-debug.log`. |
+| 2026-12-16 | 8cbcdf8e / 4.9.6 candidate (patched over the 4.9.5 install as found, with another session's 16-file patch left in place; Claude Code 2.1.348) | test-engineer / S5 `17c53279` (`CLAUDE_CONFIG_DIR` set, Code Mode), no remote | No-team check (CLI, real gate) | PASS — `echo hello` from a lead frame whose session resolves no team: allowed (`{"suppressOutput": true}`, rc 0). Matched control: the same frame for a session that resolves `session-307db470`: denied, rc 2. Not run live: every session that loads the plugin gets a team at start (S6 had one before its first prompt). | Hook stdout captured by the operator. |
+| 2026-12-16 | 4.9.5 as found (restored) | test-engineer | 7.7 Revert + stock smokes (third run) | PASS — at 04:10:39Z the five files were copied back, `turn_scope.py` deleted, three bytecode files from the window removed; `sha256sum -c` of the full 1186-file as-found manifest returns 0, including the 16 foreign files; smokes pass (`git status` allowed, bare `true` denied with no `continue` key, `pact_wait.py --help` rc 0, `session_end.py` rc 0). | `backup55/`. |
+| 2026-12-16 | 8cbcdf8e / 4.9.6 candidate | test-engineer | 7.8 Verdict (third run) | CLOSES — END-W ends the turn at the first filler with 664 lock files present, the watcher's lock is removed when it exits, and END-R fires on the second filler in a turn. The `f5d868f7` REFERS verdict is superseded for END-W. | Rows above. |
+| 2026-12-16 | ed2a555d / 4.9.6 candidate (patched over the 4.9.5 install as found; Claude Code 2.1.348) | test-engineer / S7 `d1c7d8a3` (`CLAUDE_CONFIG_DIR` set, Code Mode), no remote | 7.0 Readiness (fourth run) | PASS — full as-found sha256 manifest (1186 files) plus copies of the six modified files; patch set `wait_filler_gate.py`, `pact_wait.py`, `session_end.py`, `shared/wait_target.py`, `shared/hook_infra_classifier.py`, `agents/pact-orchestrator.md` + added `shared/turn_scope.py`, each equal to `git show ed2a555d:<path>`; no other import changed since `edfea499`. Patched 06:23:44Z. | `backup67/MANIFEST_ASFOUND.sha256`. |
+| 2026-12-16 | ed2a555d / 4.9.6 candidate (patched over the 4.9.5 install as found; Claude Code 2.1.348) | test-engineer / S7 `d1c7d8a3` (`CLAUDE_CONFIG_DIR` set, Code Mode), no remote | 7.2 with a watcher, END-W | PASS — S7 armed its own `pact_wait` (deadline 90) on a task nobody works, then ran `echo waiting for results` in the same turn: denied at 06:26:07Z with `continue:false` and `PACT-WAIT-END: this filler call was denied and your turn is ended. A watcher in this session is still running; when it finishes, it reports to whoever launched it, you or a teammate. Do not arm another for the same task.`; debug line 5472 `wait_filler_gate.py requested preventContinuation`. The watcher exited 3 at its deadline, the subject woke on it, and no watcher lock of S7 remained. | `subject7-debug.log`; S7 transcript. |
+| 2026-12-16 | ed2a555d / 4.9.6 candidate (patched over the 4.9.5 install as found; Claude Code 2.1.348) | test-engineer / S7 `d1c7d8a3` (`CLAUDE_CONFIG_DIR` set, Code Mode), no remote | 7.2 without a watcher, END-R through the pre-check (python3 heredoc, then echo) | PASS — 06:28:33Z: the heredoc that only prints `"waiting"` was denied with the no-op text (`… A no-op command (echo or printf of fixed text, :, true, or a python3 heredoc that only prints constants) manufactures the next turn …`); `echo still waiting` was denied with `continue:false` and the END-R text; debug line 8369. | `subject7-debug.log`. |
+| 2026-12-16 | ed2a555d / 4.9.6 candidate (patched over the 4.9.5 install as found; Claude Code 2.1.348) | test-engineer / S8 `46260a02` (`CLAUDE_CONFIG_DIR` unset, `HOME` a scratch directory whose `.claude` and `.claude.json` link to the config root), no remote | END-R with the root unset | PASS — 06:31:56Z: the same heredoc got the no-op deny, `echo still waiting` ended the turn with the END-R text; debug line 13226. Unset confirmed from the process environment. | `subject8-debug.log`. |
+| 2026-12-16 | ed2a555d / 4.9.6 candidate (patched over the 4.9.5 install as found; Claude Code 2.1.348) | test-engineer / CLI, real gate | No-team check | PASS — `echo hello` from a lead frame whose session resolves no team: `{"suppressOutput": true}`, rc 0, and no filler-state file written. Matched control: the same frame for S8, whose team resolves: denied with the no-op text, rc 2. | Hook stdout captured by the operator. |
+| 2026-12-16 | 4.9.5 as found (restored) | test-engineer | 7.7 Revert + stock smokes (fourth run) | PASS — at 06:33:37Z the six files were copied back (the other session's `hook_infra_classifier.py` included), `turn_scope.py` deleted, two bytecode files from the window removed; `sha256sum -c` of the full 1186-file as-found manifest returns 0; smokes pass (`git status` allowed, bare `true` denied with no `continue` key, `pact_wait.py --help` rc 0, `session_end.py` rc 0). | `backup67/`. |
+| 2026-12-16 | ed2a555d / 4.9.6 candidate | test-engineer | 7.8 Verdict (fourth run) | CLOSES — END-W ended the turn at the first filler while the subject's own watcher ran, and END-R ended the turn on the second no-op in one turn after a heredoc print, with the root set and unset. | Rows above. |

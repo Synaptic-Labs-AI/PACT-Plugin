@@ -123,7 +123,7 @@ def _env(root: Path) -> dict:
 def _launch(frame: dict, event: str = "PreToolUse") -> dict:
     frame = {k: v for k, v in frame.items() if k != "_meta"}
     frame.update(hook_event_name=event, tool_name="Bash",
-                 tool_input={"command": "echo hi", "run_in_background": True})
+                 tool_input={"command": "npm run dev", "run_in_background": True})
     return frame
 
 
