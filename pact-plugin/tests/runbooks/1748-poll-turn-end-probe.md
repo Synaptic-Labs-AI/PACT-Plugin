@@ -4048,3 +4048,83 @@ All parser, preparation, tool-surface, patched, timing, delivery, census, and
 F/T/H mechanism behavior remains unverified for R20. No launch, trust or
 permission change, installed or manager mutation, prompt, repair, retry, PR, peer
 review, merge, push, or inferred product defect/PASS occurred.
+
+## R21 Execution evidence — Task #218, 2026-12-16
+
+Evidence root: `/tmp/pact-1748-r21-live`. The complete R21 validator passed at
+`2026-12-16T09:51:16.267543+00:00` before construction-aware inspection, parser
+controls, preparation, or installed mutation. All 18 check groups passed:
+accepted tasks, R15 tooling, R16/R17/R18/R19 STOP records, raw Task #212 plus
+all five exact R20 records, the R21 design identity and 12 original markers,
+both fresh cwds, immutable runbooks, R5 commit/path/source identities, required
+HEAD `4bdfdfe7e926d9003b06b8147413d8939fba40e5`, tracked cleanliness, the dual
+historical-line contract, exact operator link/target/parents, the fresh 25-file
+closure, and both installed channels. Four-preflight carry-forward was true. The
+operator was not executed during validation.
+
+### Construction-aware decoder STOP — no parser controls or launches
+
+Exactly one read-only construction-aware diagnostic round then inspected the
+pinned target through a memory mapping. It decoded only mode-related embedded
+JavaScript/string resources, JavaScript string escapes and literal chains, and
+enumerated encoded label forms. It did not execute the operator, target,
+extracted code, package scripts, or a session and did not write inside the
+package. Target, package, and extraction-root identities matched before and
+after inspection. The target remained mode 0755, 411100672 bytes, SHA-256
+`1159d8c5981163c3c988f8f543f0314ae2decee19d9c97926bad203ce93fb5ca`.
+
+The decoder reproduced preserved record-1 range `386708551-386716758` and
+SHA-256 `1e7dfe02adf9f26d42c4c44b340d533a9a1b3ec998a646a4b3de3eb1d9fb78af`,
+including the default anchor and accept/plan/auto siblings. It examined 223
+mode-scoped resources and derived 19 label candidates, but recovered **zero**
+constructions for the UI-observed/raw-missed `bypass permissions on`
+sensitivity control and **zero** candidates for `manual mode on`. Consequently
+no candidate-specific in-memory negative control could run. The independent
+default anchor remained valid, but that does not satisfy the missing negative
+control or supply manual construction. Decoder validity failed, and no exact
+manual construction or explicit non-expanding default state-selection chain
+could PASS. The diagnostic and semantic verdict are in
+`construction-diagnostic-round.json` (SHA-256
+`dbbf7a71ceff54e5319554eb7f8c1309cdfaa6954d5cd40e875064c3db278f8b`) and
+`construction-semantic-verdict.json`; mode-scoped support is preserved in
+`construction-resources.json`, `construction-candidates.json`, and
+`selection-chain-windows.json`.
+
+STOP occurred before any parser control, preparation, trust selection, prompt,
+installed mutation, measured launch, or acceptance arm. No second diagnostic,
+repair, retry, external source, live fallback, permission change, or
+product-defect inference was permitted or occurred. The result is an
+inconclusive decoder/control outcome, not evidence that either UI label is
+unrelated, unsafe, permission-expanding, or absent under every construction.
+
+| Team | Arm | Principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | ------------------ | ------------------ | ------- |
+| 1 | F | failed decoder controls before parser or launch | NOT RUN | **NOT RUN** |
+| 1 | T | no preparation, bootstrap, pair, teammate, hold, or release | NOT RUN | **NOT RUN** |
+| 1 | H | dependent on the construction-aware STOP | NOT RUN | **NOT RUN** |
+| 2 | F | no preparation or measured launch | NOT RUN | **NOT RUN** |
+| 2 | T | dependent on the construction-aware STOP | NOT RUN | **NOT RUN** |
+| 2 | H | dependent on the construction-aware STOP | NOT RUN | **NOT RUN** |
+
+### Independent cleanup and overall verdict
+
+No installed mutation occurred. Final Channel A passed over all 1,185 stock
+payload files, and the full pre-run manifest matched exactly. Final Channel B
+passed at `2026-12-16T09:57:22.498592+00:00` with the complete `.orphaned_at`
+pin stable, the same `.in_use` census, and no manager mutation. Target cleanup
+found no R21 process or tmux session. Both exact R21 trust keys were absent; no
+trust entry had been created and no trust configuration write occurred. All six
+restored-label smoke checks passed. Static, installed, target, and trust cleanup
+pass independently of the arm verdict (`post-probe-tree-verification.json`,
+`final-tree-manifest-verification.json`, `manager-metadata-final.json`,
+`target-cleanup-verification.json`, `trust-cleanup-verification.json`, and
+`smoke-restored.json`).
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED. Mechanism-level PASS is not
+established.** Exact counts are 0 PASS, 0 FAIL, 0 INVALID, and 6 NOT RUN. The
+identity chain passed, but the mandatory construction-aware decoder controls
+failed before semantic PASS. All parser, preparation, tool-surface, patched,
+timing, delivery, census, and F/T/H mechanism behavior remains unverified for
+R21. No launch, trust or permission change, installed or manager mutation,
+prompt, repair, retry, PR, peer review, merge, push, or inferred product
+defect/PASS occurred.
