@@ -663,7 +663,7 @@ When running Bash commands that touch config-root paths, use simple standalone c
 ## Probing for Files That May Not Exist
 
 - To learn whether a file that may not exist exists, including a background command's completion marker, use the `Glob` tool. Set `path` to a directory certain to exist and put the uncertain part in `pattern`, with at least one `/` in it: `./<name>` for a file directly in `path`. Zero matches means absent. `Read` only a path `Glob` returned.
-- Put every folder that may not exist in `pattern`, never in `path`. The one exception is a file this step, or the phase it closes, has just written: set `path` to that file's folder, and an error that the directory does not exist means the file is missing.
+- Put every folder that may not exist in `pattern`, never in `path`. There are two exceptions. For a file this step, or the phase it closes, has just written, set `path` to that file's folder; an error that the directory does not exist means the file is missing. For the protocols link PACT creates, `protocols/pact-plugin` in the config folder, give the link itself as `path`, because `Glob` does not follow a link inside `pattern`; an error that the directory does not exist means the link is missing.
 - `Glob` matches files, never directories. To learn whether a directory exists, glob a file that lives in it.
 - To learn whether a file contains a line, use the `Grep` tool with `output_mode` `count` on a file `Glob` has shown exists. Zero matches means absent.
 - Do not probe with `ls`, `stat`, `test`, `cat`, `head`, `wc -l`, `grep -q`, `grep -c` or `Read`. A read of the form `cat <task file> | jq ...` is not a probe; keep it.

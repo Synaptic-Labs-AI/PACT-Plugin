@@ -438,6 +438,29 @@ class TestExistenceCountSurvivesTruncation:
         assert step8, "Step 8 region is empty — nothing was read"
         assert step8 == STEP8_TEXT, _word_diff(STEP8_TEXT, step8)
 
+    def test_the_step8_grep_call_carries_no_limiting_parameter(self, skill_text):
+        # Runs where rg is absent (CI): the call itself, read as parameters.
+        step8 = region(skill_text, "### Step 8", "### Step 9")
+        assert step8, "Step 8 region is empty — nothing was read"
+        head = "count with the `Grep` tool: "
+        start = step8.find(head)
+        assert start != -1, f"no {head!r} call in Step 8"
+        call = step8[start + len(head):step8.find(". ", start)]
+        assert re.fullmatch(r"`[^`]+` `[^`]+`(?:, `[^`]+` `[^`]+`)*", call), (
+            f"the Step 8 Grep call holds text other than its parameters; the count "
+            f"must read the whole file, so it takes no limit in any form: {call!r}"
+        )
+        params = dict(re.findall(r"`([^`]+)` `([^`]+)`", call))
+        assert sorted(params) == ["output_mode", "path", "pattern"], (
+            f"the Step 8 Grep call takes {sorted(params)}; the count must read the "
+            f"whole file, so it takes no head_limit, offset or other limiting parameter"
+        )
+        assert params["output_mode"] == "count", params
+        for limit in ("head_limit", "offset"):
+            assert limit not in step8, (
+                f"Step 8 names {limit}; the existence count must read the whole file"
+            )
+
     def test_absent_ledger_is_written_before_the_count_routes(self, skill_text):
         # The absent-ledger branch precedes the count, so it sits before the
         # first routing clause and is never read as part of the exists branch.

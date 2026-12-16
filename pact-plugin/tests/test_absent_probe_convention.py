@@ -866,8 +866,11 @@ CONVENTION_PHRASES = (
     "put the uncertain part in pattern, with at least one / in it: ./<name> for a file directly in path",
     "Zero matches means absent. Read only a path Glob returned.",
     "Put every folder that may not exist in pattern, never in path.",
-    "The one exception is a file this step, or the phase it closes, has just written: set path to that"
-    " file's folder, and an error that the directory does not exist means the file is missing.",
+    "There are two exceptions. For a file this step, or the phase it closes, has just written, set path to"
+    " that file's folder; an error that the directory does not exist means the file is missing.",
+    "For the protocols link PACT creates, protocols/pact-plugin in the config folder, give the link itself as"
+    " path, because Glob does not follow a link inside pattern; an error that the directory does not exist"
+    " means the link is missing.",
     "Glob matches files, never directories. To learn whether a directory exists, glob a file that lives in it.",
     "use the Grep tool with output_mode count on a file Glob has shown exists",
     "Do not probe with ls, stat, test, cat, head, wc -l, grep -q, grep -c or Read.",
@@ -877,6 +880,15 @@ CONVENTION_PHRASES = (
     "Otherwise have the command write its output and a marker, the marker only at its end, in a scratch"
     " directory and never under the config root,",
     "Read the output only once Glob returns the marker.",
+)
+# The whole path bullet: the rule, then exactly two exceptions.
+EXCEPTION_BULLET = (
+    "Put every folder that may not exist in `pattern`, never in `path`. There are two exceptions.",
+    " For a file this step, or the phase it closes, has just written, set `path` to that file's folder;"
+    " an error that the directory does not exist means the file is missing.",
+    " For the protocols link PACT creates, `protocols/pact-plugin` in the config folder, give the link"
+    " itself as `path`, because `Glob` does not follow a link inside `pattern`; an error that the"
+    " directory does not exist means the link is missing.",
 )
 # The in-process clause applies to a teammate only, so the orchestrator copy omits it.
 IN_PROCESS_CLAUSE = (
@@ -908,6 +920,16 @@ class TestConvention:
         body = _plain("\n".join(bullets))
         missing = [p for p in CONVENTION_PHRASES if _plain(p) not in body]
         assert not missing, f"{rel}: convention lacks {missing}"
+
+    @pytest.mark.parametrize("rel", CONVENTION_COPIES)
+    def test_the_path_bullet_names_exactly_two_exceptions(self, rel):
+        # A phrase pin stays green when a third exception is added beside the
+        # two, such as a general one for any folder that may be a link.
+        bullet = _plain(convention_bullets(rel)[1])
+        assert bullet == _plain("- " + "".join(EXCEPTION_BULLET)), (
+            f"{rel}: the path bullet must name exactly the two exceptions, the file this step"
+            f" just wrote and the protocols link, and no other: {bullet!r}"
+        )
 
     def test_the_agent_teams_copy_carries_the_in_process_clause(self):
         assert IN_PROCESS_CLAUSE in "\n".join(convention_bullets(CONVENTION_COPIES[0]))
