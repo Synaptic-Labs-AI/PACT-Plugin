@@ -324,6 +324,7 @@ try:
     from shared.task_utils import is_teachback_subject as _is_teachback_subject
     from shared.task_utils import normalize_task_id as _norm_id
     from shared.task_utils import (
+        fold_team_name,
         iter_team_task_jsons,
         open_blocker_ids,
         read_task_json,
@@ -996,7 +997,10 @@ def _read_task_without_context(task_id: object, input_data: dict) -> dict:
     PostToolUse(TaskUpdate) response carries no task, so the lead-side
     deferral could never see the owner or the HANDOFF. Candidates: the team
     whose config.json leadSessionId equals the session_id, then the store
-    named by the session_id itself. Only existing dirs count, and when both
+    named by the session_id itself. Each candidate is checked in the order
+    read_task_json reads it (the folded name first, then the name as given),
+    and the name of the existing dir is what gets read, so the check and the
+    read name one store. Only existing dirs count, and when the candidates
     exist and differ the store is ambiguous and nothing is read (the
     BOTH-DISAGREE rule of resolve_task_dir). The read is named-store-only.
     Never raises."""
@@ -1005,10 +1009,13 @@ def _read_task_without_context(task_id: object, input_data: dict) -> dict:
         if not isinstance(session_id, str) or not session_id.strip():
             return {}
         names = []
-        for name in (pact_context.identity_matched_team(session_id), session_id):
-            store = task_dir_for(name) if name else None
-            if store is not None and store.is_dir() and name not in names:
-                names.append(name)
+        for candidate in (pact_context.identity_matched_team(session_id), session_id):
+            for name in (fold_team_name(candidate), candidate) if candidate else ():
+                store = task_dir_for(name) if name else None
+                if store is not None and store.is_dir():
+                    if name not in names:
+                        names.append(name)
+                    break
         if len(names) != 1:
             return {}
         task = read_task_json(str(task_id), names[0], base_fallback=False)

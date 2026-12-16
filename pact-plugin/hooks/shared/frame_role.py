@@ -35,8 +35,10 @@ def classify_frame(input_data: dict[str, Any]) -> str:
                teams/*/config.json leadSessionId (in-process teammate, or a
                lead launched without --agent).
     teammate = no lead signal AND a non-blank stdin teammate_name.
-    unknown  = anything else, including any error. Such a frame cannot be a
-               PACT session, so the callers print and log nothing for it.
+    unknown  = anything else, including any error. Stdin does not identify
+               such a frame as a PACT session (a lead started without --agent
+               before its team config exists is one), so the callers print
+               and log nothing for it.
     Never reads the context file. Never raises.
     """
     try:

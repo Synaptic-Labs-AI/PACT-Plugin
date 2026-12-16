@@ -178,8 +178,9 @@ def test_context_present_frame_without_agent_type_keeps_the_emit(tmp_path):
 # --- Frames reached by the team-config leg, and the unknown frame -----------
 
 def test_lead_without_agent_type_or_teammate_name_is_lead_by_team_config(tmp_path):
-    """A lead launched without --agent: no agent_type, no teammate_name, but
-    its session_id is the team's leadSessionId. It prints frame=lead and
+    """An inferred frame, not a recorded one: a lead launched without --agent
+    would carry no agent_type and no teammate_name, with a session_id that is
+    the team's leadSessionId. It prints frame=lead and
     writes no failure-log entry: only an agent_type lead spelling writes."""
     home = _home(tmp_path, lead_session=SID)
     result = _run(EMITTER, home, _emitter_payload())
@@ -192,7 +193,10 @@ def test_lead_without_agent_type_or_teammate_name_is_lead_by_team_config(tmp_pat
 
 
 def test_no_role_and_no_matching_team_is_unknown_and_silent(tmp_path):
-    """frame=unknown cannot be a PACT session: no line, no entry."""
+    """frame=unknown: no lead agent_type, no team whose leadSessionId is this
+    session, and no teammate_name, so stdin does not identify a PACT session
+    (a lead started without --agent before its team config exists is one):
+    no line, no entry."""
     home = _home(tmp_path, lead_session="some-other-session")
     result = _run(EMITTER, home, _emitter_payload())
     assert result.returncode == 0, result.stderr
@@ -264,6 +268,83 @@ def test_b2_no_context_with_two_candidate_task_stores_reads_neither(tmp_path):
     assert _token_lines(result) == [] and _failures(home) == []
 
 
+@pytest.mark.parametrize("where, expected", [
+    ("team", 1), ("session", 1), ("config", 0), ("none", 0)])
+def test_b2_no_context_reads_only_the_named_store(tmp_path, where, expected):
+    """The task is in the team store, or in the store named by the session_id
+    with no team store (one line, one entry each); or only at the config
+    root's tasks/7.json beside an empty team store, or in no store at all:
+    the gate never falls back to the root, so those print nothing."""
+    home = _home(tmp_path, lead_session=SID)
+    tasks = home / ".claude" / "tasks"
+    if where == "session":
+        (tasks / TEAM).rename(tasks / SID)
+    elif where == "config":
+        (tasks / TEAM / "7.json").rename(tasks / "7.json")
+    elif where == "none":
+        (tasks / TEAM).rename(tmp_path / "moved")
+    result = _run(GATE, home, B2_PAYLOAD)
+    assert result.returncode == 0, result.stderr
+    assert (len(_token_lines(result)), len(_failures(home))) == (expected, expected)
+
+
+@pytest.mark.parametrize("subject, lines", [
+    ("architect: TEACHBACK for x", 0), ("architect: build x", 1)])
+def test_emitter_no_context_line_skips_a_teachback_subject(tmp_path, subject, lines):
+    """The emitter's no-context line is skipped for a teachback subject and
+    printed for any other (control), in a lead frame."""
+    home = _home(tmp_path, lead_session=SID)
+    result = _run(EMITTER, home, _emitter_payload(agent_type=LEAD_AGENT_TYPE,
+                                                  task_subject=subject))
+    assert result.returncode == 0, result.stderr
+    assert len(_token_lines(result)) == lines, result.stderr
+
+
+@pytest.mark.parametrize("session_id", [None, "", "   "])
+def test_b2_no_context_with_a_blank_session_id_reads_no_store(tmp_path, session_id):
+    """A blank or missing session_id names no store, even when a store dir
+    with that exact name holds the task: no line, no entry. Two checks give
+    this: the lookup's own session_id guard and task_dir_for's name
+    validation; removing either one alone leaves the result unchanged."""
+    home = _home(tmp_path, lead_session=SID)
+    tasks = home / ".claude" / "tasks"
+    if session_id:
+        (tasks / TEAM).rename(tasks / session_id)
+    payload = dict(B2_PAYLOAD)
+    payload.pop("session_id")
+    if session_id is not None:
+        payload["session_id"] = session_id
+    result = _run(GATE, home, payload)
+    assert result.returncode == 0, result.stderr
+    assert _token_lines(result) == [] and _failures(home) == []
+
+
+# Case-sensitive filesystem required (Linux CI): the stores differ only by case.
+@pytest.mark.parametrize("stores, expected", [
+    ({"mixed-team": True}, 1), ({"Mixed-Team": True}, 1),
+    ({"mixed-team": False, "Mixed-Team": True}, 0)])
+def test_b2_no_context_reads_the_store_the_reader_would(tmp_path, stores, expected):
+    """A team dir named Mixed-Team leads this session. The gate reads the
+    folded store first, then the name as given, the reader's own order: a
+    folded-only or raw-only store is read (one line, one entry); with both,
+    the folded one wins, and its record has no HANDOFF, so nothing prints."""
+    home = _home(tmp_path)
+    claude = home / ".claude"
+    (claude / "tasks" / TEAM).rename(tmp_path / "moved")
+    team = claude / "teams" / "Mixed-Team"
+    team.mkdir(parents=True)
+    (team / "config.json").write_text(json.dumps({"leadSessionId": SID}), encoding="utf-8")
+    for name, has_handoff in stores.items():
+        record = {"id": "7", "owner": "architect", "subject": "coverage subject",
+                  "status": "completed",
+                  "metadata": {"handoff": HANDOFF} if has_handoff else {}}
+        (claude / "tasks" / name).mkdir(parents=True)
+        (claude / "tasks" / name / "7.json").write_text(json.dumps(record), encoding="utf-8")
+    result = _run(GATE, home, B2_PAYLOAD)
+    assert result.returncode == 0, result.stderr
+    assert (len(_token_lines(result)), len(_failures(home))) == (expected, expected)
+
+
 # './.' sanitises to '..' once and to '' twice, so it pins that the gate passes
 # its RAW id.
 @pytest.mark.parametrize("raw_id, rendered", [("../7", "7"), ("a/b", "ab"), ("./.", "..")])
@@ -309,8 +390,10 @@ def test_two_emitter_fires_and_a_b2_fire_journal_exactly_one_row(tmp_path):
     assert len(_markers(home)) == 1
 
 
-# --- Re-dispatch with the platform's full TaskCompleted shape ---------------
-# The real payload carries team_name and teammate_name. With both present, a
+# --- Re-dispatch with team_name and teammate_name in the payload ------------
+# A constructed frame: the recorded teammate TaskCompleted carries team_name
+# and teammate_name, the recorded lead one carries neither, and this frame
+# pairs a lead agent_type with both. With both present, a
 # deferral that claimed the marker from stdin would hold the exact key the
 # later emit needs. The arm pins that the deferral claims nothing even when
 # the key is derivable, and that the re-dispatch then emits exactly once.

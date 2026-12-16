@@ -100,8 +100,10 @@ should re-measure rather than cite it.
   with the unpatched 4.9.5 plugin, 2026-12-16: a teammate's turn-end
   TaskCompleted fire wrote an `agent_handoff` row for task 69 at 03:40:36Z
   while task 69 still read `in_progress` at 03:40:40Z, so the fire does not
-  complete the task; and the P2/P3 captures showed every turn-end fire in the
-  teammate's own frame. `agent_handoff_emitter` skips its handoff emit on an
+  complete the task. Two live probes recorded each hook's stdin, one across
+  three completion paths and one where a teammate ended its turn twice on an
+  in-progress task; every in-process teammate TaskCompleted frame they
+  recorded (10) carried the teammate's own `agent_type`. `agent_handoff_emitter` skips its handoff emit on an
   owned task for every frame with a non-blank, non-lead `agent_type` that
   passes `is_canonical_journal_frame`: in-process teammates and Agent-tool
   subagents. That is harmless for both, because the lead-side emit writes the

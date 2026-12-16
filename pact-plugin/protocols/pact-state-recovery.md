@@ -139,7 +139,7 @@ After a compaction, if a PACT workflow you started is still in progress in `Task
 
 - `session_init.py`, on malformed or incomplete stdin: `malformed_json`, `missing_session_id`, `non_string_session_id`, `empty_session_id`, `sentinel_session_id`, `other`
 - `pin_caps_gate.py`: `pin_caps_gate_baseline_read`, `pin_caps_gate_decision`, `pin_caps_gate_unexpected`
-- `task_lifecycle_gate.py`, on a task completion by a lead started with `--agent`, with no persisted session context: `handoff_emit_deferred`
+- `task_lifecycle_gate.py`, on an eligible task completion (the task has an owner, is not a teachback or signal task, and carries a HANDOFF) by a lead started with `--agent`, with no persisted session context: `handoff_emit_deferred`
 
 When a session start left no per-session directory, or a HANDOFF is missing from the journal, inspect this log with `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/pact-sessions/_session_init_failures.log" | tail -20`. Each entry records a UTC timestamp, classification, truncated error text (≤200 chars), cwd, and source. Count several `handoff_emit_deferred` entries for one task id as one event.
 

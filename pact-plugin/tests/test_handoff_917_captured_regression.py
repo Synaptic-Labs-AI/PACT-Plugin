@@ -92,8 +92,9 @@ def _marker_files(home: Path) -> list[str]:
 def _task_data(subject: str) -> dict:
     """Disk-shape task record both paths read (b1 via read_task_json, b2 via
     its disk-fallback). owner + subject define the occupant; handoff present so
-    both paths reach the marker claim; the no-context deferral at the top
-    is the only thing that stops an unwritable fire, before any claim."""
+    both paths reach the marker claim; the no-context deferral (b1 before its
+    task read, b2 after its eligibility checks) is the only thing that stops
+    an unwritable fire, before any claim."""
     return {
         "id": TASK_ID,
         "owner": OWNER,

@@ -248,8 +248,10 @@ class TestHandoffTypeGateParity:
 
 def test_writability_check_precedes_marker_claim_in_source():
     """Source-ordering pin (relational): BOTH call sites must perform the
-    no-context deferral ("if not get_journal_path():") at the top, BEFORE the
-    already_emitted() marker claim in their source, and exactly ONCE. Backstops
+    no-context deferral ("if not get_journal_path():") BEFORE the
+    already_emitted() marker claim in their source, and exactly ONCE. The
+    deferral sits at a different point in each: b1 checks before it reads the
+    task, b2 after its eligibility checks (owner, teachback, signal, handoff). Backstops
     the behavioral defer-test against a refactor that keeps both symbols but
     reorders them. Fails if a future edit drops the gate from either path, or
     re-adds a second get_journal_path() check before the claim: the context is

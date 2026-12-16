@@ -150,6 +150,7 @@ def _scan_ast_for_emission_sinks(source: str) -> list[str]:
     Empty list ⇒ no sinks (pure journal-writer / pure validator).
     """
     tree = ast.parse(source)
+    names = _stderr_names(tree)
     sinks: list[str] = []
 
     for node in ast.walk(tree):
@@ -166,10 +167,12 @@ def _scan_ast_for_emission_sinks(source: str) -> list[str]:
                     sinks.append(
                         f"sys.{attr.value.attr}.write at line {node.lineno}"
                     )
+                elif attr.attr == "write" and _is_stderr(attr.value, names):
+                    sinks.append(f"sys.stderr.write at line {node.lineno}")
 
             # print(...) with systemMessage-shaped argument
             if isinstance(node.func, ast.Name) and node.func.id == "print":
-                if _is_print_to_stderr(node):
+                if _is_print_to_stderr(node, names):
                     sinks.append(f"print(file=sys.stderr) at line {node.lineno}")
                 for arg in node.args:
                     dump = ast.dump(arg)
@@ -189,7 +192,7 @@ def _scan_ast_for_emission_sinks(source: str) -> list[str]:
                 isinstance(node.func, ast.Attribute)
                 and node.func.attr == "exit"
                 and isinstance(node.func.value, ast.Name)
-                and node.func.value.id == "sys"
+                and node.func.value.id in names[0]
                 and len(node.args) == 1
                 and isinstance(node.args[0], ast.Constant)
                 and node.args[0].value == 2
@@ -199,16 +202,43 @@ def _scan_ast_for_emission_sinks(source: str) -> list[str]:
     return sinks
 
 
-def _is_print_to_stderr(node: ast.Call) -> bool:
-    """True iff `node` is a print call carrying the keyword file=sys.stderr."""
-    return any(
-        kw.arg == "file"
-        and isinstance(kw.value, ast.Attribute)
-        and kw.value.attr == "stderr"
-        and isinstance(kw.value.value, ast.Name)
-        and kw.value.value.id == "sys"
-        for kw in node.keywords
+def _stderr_names(tree: ast.AST) -> tuple[set[str], set[str]]:
+    """The names a module binds to sys and to sys.stderr, from its imports
+    anywhere in the file: (`sys` and each `import sys as X`), and (each
+    `from sys import stderr [as Y]`, plus `stderr` for `from sys import *`).
+    Blind spots: stderr held in a local variable or an attribute (self.err),
+    getattr(sys, "stderr"), sys.__stderr__, os.write(2, ...),
+    contextlib.redirect_stdout(sys.stderr), logging handlers, a helper defined
+    in another module, and `from sys import exit` for the blocking-exit sink."""
+    sys_names, stderr_names = {"sys"}, set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            sys_names.update(a.asname for a in node.names if a.name == "sys" and a.asname)
+        elif isinstance(node, ast.ImportFrom) and node.module == "sys" and not node.level:
+            for a in node.names:
+                if a.name == "stderr":
+                    stderr_names.add(a.asname or "stderr")
+                elif a.name == "*":
+                    stderr_names.add("stderr")
+    return sys_names, stderr_names
+
+
+def _is_stderr(expr: ast.AST, names: tuple[set[str], set[str]]) -> bool:
+    """True iff `expr` is sys.stderr under one of the module's bindings."""
+    sys_names, stderr_names = names
+    if isinstance(expr, ast.Name):
+        return expr.id in stderr_names
+    return (
+        isinstance(expr, ast.Attribute)
+        and expr.attr == "stderr"
+        and isinstance(expr.value, ast.Name)
+        and expr.value.id in sys_names
     )
+
+
+def _is_print_to_stderr(node: ast.Call, names: tuple[set[str], set[str]]) -> bool:
+    """True iff `node` is a print call whose file= keyword is sys.stderr."""
+    return any(kw.arg == "file" and _is_stderr(kw.value, names) for kw in node.keywords)
 
 
 # Each livelock-class hook's stderr lines, pinned by IDENTITY, mapped to the
@@ -234,12 +264,14 @@ def _stderr_print_identities(source: str) -> list[str]:
     when the first argument is a str or f-string whose FIRST part is a
     literal, 'call:<func name>' when it is a call, else 'other:<line>'."""
     identities: list[str] = []
-    for node in ast.walk(ast.parse(source)):
+    tree = ast.parse(source)
+    names = _stderr_names(tree)
+    for node in ast.walk(tree):
         if not (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
             and node.func.id == "print"
-            and _is_print_to_stderr(node)
+            and _is_print_to_stderr(node, names)
         ):
             continue
         first = node.args[0] if node.args else None
@@ -976,6 +1008,52 @@ class TestLayer4_CounterTestByRevert:
         assert _stderr_allowlist_failures(mutated, allowlist) == [
             f"non-print stderr sink sys.stderr.write at line {line}"
         ]
+
+    @pytest.mark.parametrize(
+        "rogue",
+        [
+            'import sys as _s\nprint("rogue", file=_s.stderr)\n',
+            'from sys import stderr\nprint("rogue", file=stderr)\n',
+            'from sys import stderr as err\nprint("rogue", file=err)\n',
+            'from sys import *\nprint("rogue", file=stderr)\n',
+        ],
+    )
+    def test_allowlist_rejects_a_stderr_print_through_an_import_alias(self, rogue):
+        """Target: TestLayer1a_ASTSinkScan::test_agent_handoff_emitter_stderr_sinks_are_allowlisted.
+
+        Revert shape: the real emitter source plus one rogue print to stderr
+        bound by an import other than `import sys`. CONTROL: the unmutated
+        source passes."""
+        source = (_HOOKS_DIR / "agent_handoff_emitter.py").read_text(encoding="utf-8")
+        assert _stderr_allowlist_failures(source) == []
+        assert _stderr_allowlist_failures(source + "\n" + rogue) == [
+            "unlisted stderr print literal:rogue"
+        ]
+
+    def test_allowlist_rejects_a_stderr_write_through_a_from_import(self):
+        """Target: TestLayer1a_ASTSinkScan::test_stderr_prints_match_the_identity_allowlist.
+
+        Revert shape: `from sys import stderr as err` then err.write."""
+        source = (_HOOKS_DIR / "agent_handoff_emitter.py").read_text(encoding="utf-8")
+        mutated = source + '\nfrom sys import stderr as err\nerr.write("rogue")\n'
+        line = mutated.count("\n")
+        assert _stderr_allowlist_failures(mutated) == [
+            f"non-print stderr sink sys.stderr.write at line {line}"
+        ]
+
+    def test_a_blocking_exit_through_an_import_alias_is_a_sink(self):
+        """Revert shape: sys.exit(2) under `import sys as _s`."""
+        assert _scan_ast_for_emission_sinks("import sys as _s\n_s.exit(2)\n") == [
+            "sys.exit(2) at line 2"
+        ]
+
+    def test_a_file_name_not_bound_to_stderr_is_not_a_stderr_sink(self):
+        """CONTROL for the alias arms: a print to a name no sys import binds
+        is not counted, so the arms above red on the import, not the name."""
+        assert _scan_ast_for_emission_sinks('print("x", file=stderr)\n') == []
+        assert _scan_ast_for_emission_sinks(
+            'from os import stderr\nprint("x", file=stderr)\n'
+        ) == []
 
     def test_stop_background_gate_allowlist_rejects_any_stderr_print(self):
         """Target: TestLayer1a_ASTSinkScan::test_stderr_prints_match_the_identity_allowlist[stop_background_gate.py].

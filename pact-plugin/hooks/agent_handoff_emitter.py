@@ -44,9 +44,11 @@ process. It writes no journal row and
 claims NO emitted-marker. It prints one stderr line,
   PACT handoff emit deferred: reason=session_context_unavailable frame=<lead|teammate> source=agent_handoff_emitter task_id=<id>
 except for frame=unknown (no lead agent_type, no team whose leadSessionId is
-this session, no teammate_name), which cannot be a PACT session and prints
-nothing. It writes NO failure-log entry: it cannot read the task, so it cannot
-tell whether a row would have been written. The --agent lead's own completion
+this session, no teammate_name), which stdin does not identify as a PACT
+session, and prints nothing. A lead started without --agent whose team config
+does not exist yet is such a frame, so its completion prints no line. It
+writes NO failure-log entry: it cannot read the task, so it cannot tell
+whether a row would have been written. The --agent lead's own completion
 passes through task_lifecycle_gate._emit_lead_side_agent_handoff, which checks
 eligibility first and is the one writer of the handoff_emit_deferred entry.
 The platform can fire TaskCompleted more than once for one task: an in-process
@@ -63,7 +65,11 @@ exactly once (the marker is content-keyed and was never claimed); an
 in-process teammate or Agent-tool subagent frame on an owned task is skipped
 instead, and the lead-side emit writes that row.
 frame=teammate is the normal path for a separate-process teammate, whose
-HANDOFF is journaled by the lead-side emit; frame=lead can mean a lost row.
+HANDOFF is journaled by the lead-side emit. frame=lead also fires at an
+in-process teammate's turn end, which is not a completion and loses nothing,
+so a frame=lead line alone does not show a lost row: a row is missing only
+when the task is completed and has none. A HANDOFF on a task that is never
+completed gets no row and is not harvested: it is not accepted work.
 
 The transition signal is `hook_event_name`. The disk-status read is a
 fallback only — used when stdin lacks `hook_event_name`. The disk-state
@@ -172,7 +178,9 @@ def main() -> None:
         # and DEFER. No marker is claimed, so a later fire with context (the
         # lead-side emit, or a host re-dispatch) emits exactly once. A tmux
         # teammate takes this path on every completion by design. A frame
-        # classified unknown cannot be a PACT session and stays silent. No
+        # classified unknown is not identified by stdin as a PACT session (a
+        # lead started without --agent before its team config exists is one)
+        # and stays silent. No
         # failure-log entry here: the task is unreadable, so eligibility is
         # unknown; the lead-side emit, which checks it first, writes the entry.
         # This is also the #917 marker-claim precondition: it runs before
