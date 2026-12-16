@@ -396,7 +396,7 @@ TaskUpdate(taskId, owner="secretary")
 
 **Handling existing plans**:
 
-If a plan already exists for this feature slug (check with `Glob`, `path` the repository's `docs/plans` folder, `pattern` `./{feature-slug}-plan*.md`; a `Directory does not exist` error means no plan exists):
+If a plan already exists for this feature slug (check with `Glob`, `path` the repository root, `pattern` `./docs/plans/{feature-slug}-plan*.md`; zero matches means no plan exists):
 1. Check the existing plan's status and use `AskUserQuestion` tool when user input is needed:
    - **PENDING APPROVAL**: Ask user with options: "Overwrite existing plan" / "Rename new plan" / "Cancel"
    - **APPROVED**: Ask user with options: "Overwrite (plan not yet started)" / "Cancel"
@@ -697,7 +697,7 @@ If during Phase 0 analysis you determine:
 After the user approves the plan:
 
 1. User runs `/PACT:orchestrate {same task}`
-2. Orchestrator should check for existing plan in `docs/plans/` with `Glob`, `path` the repository's `docs/plans` folder, `pattern` `./*.md`; a `Directory does not exist` error means no plan exists
+2. Orchestrator should check for existing plan in `docs/plans/` with `Glob`, `path` the repository root, `pattern` `./docs/plans/*.md`; zero matches means no plan exists
 3. If plan exists, use it as the implementation specification
 4. Specialists receive relevant sections of the plan as context
 

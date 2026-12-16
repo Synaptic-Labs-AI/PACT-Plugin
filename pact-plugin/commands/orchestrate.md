@@ -269,7 +269,7 @@ Sequential execution is the exception requiring explicit justification. When ass
 
 1. **Set up worktree**: If already in a worktree for this feature, reuse it. Otherwise, invoke `/PACT:worktree-setup` with the feature branch name. This creates both the feature branch and its worktree. All subsequent phases work in the worktree.
 2. **Session team**: The `{team_name}` team is provisioned automatically by the platform — use it for dispatches; you do not create it.
-3. **Check for plan** in `docs/plans/` matching this task: `Glob`, `path` the repository's `docs/plans` folder, `pattern` `./*.md`; a `Directory does not exist` error means no plan exists
+3. **Check for plan** in `docs/plans/` matching this task: `Glob`, `path` the repository root, `pattern` `./docs/plans/*.md`; zero matches means no plan exists
 
 ### Plan Status Handling
 
@@ -870,7 +870,7 @@ JSON
 {"session_dir":"{session_dir}","exact":{"type":"commit","sha":"{short_sha}","phase":"CODE"}}
 JSON
   ```
-- [ ] **Emit `artifact_paths` for auditor decision-logs (conditional, capture-if-present)** — if a concurrent auditor produced decision-log artifacts, check with `Glob`, `path` the worktree's `docs/decision-logs` folder, `pattern` `./{feature}-*.md` (a `Directory does not exist` error means none is present); when ≥1 is present, write a path-only `artifact_paths` event (`workflow=code-auditor`) so they harvest. Unlike PREPARE/ARCHITECT, this is **capture-if-present, not flag-if-missing**: the auditor is optional, so absence is normal — emit nothing and do NOT flag a missing artifact.
+- [ ] **Emit `artifact_paths` for auditor decision-logs (conditional, capture-if-present)** — if a concurrent auditor produced decision-log artifacts, check with `Glob`, `path` the worktree, `pattern` `./docs/decision-logs/{feature}-*.md`; when ≥1 is present, write a path-only `artifact_paths` event (`workflow=code-auditor`) so they harvest. Unlike PREPARE/ARCHITECT, this is **capture-if-present, not flag-if-missing**: the auditor is optional, so absence is normal — emit nothing and do NOT flag a missing artifact.
   ```bash
   set -e
   trap 'rc=$?; echo "[JOURNAL WRITE FAILED] orchestrate.md (bash line $LINENO): \"${BASH_COMMAND%%$'\''\n'\''*}\" exit=$rc" >&2; exit $rc' ERR

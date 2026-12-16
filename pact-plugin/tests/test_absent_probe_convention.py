@@ -38,6 +38,12 @@ the worktree; "observed" names every test that went red):
   A  scan only the first word     stage_is_probe stops after word 0                      every wrapper arm, doas and unlisted-wrapper included (24 failed)
   A  drop comment stripping       commands(unit) instead of commands(_strip_comments(unit))
                                                                                          [comment-with-paren] + the live sweep (2 failed)
+  A  drop quote tracking          _strip_comments treats every # after a space as a comment
+                                                                                         [quoted-space-hash-pattern] (1 failed)
+  A  read operands to stage end   stage_is_probe rebuilds the rest of the stage per probe word
+                                                                                         the grep-q and cat timing rows (2 failed)
+  A  drop the basename match      _command_word keeps the full path                      [full-path-ls] + [full-path-grep] (2 failed)
+  A  drop the grep family         GREP_WORDS = {"grep"}                                   the egrep, fgrep, zgrep and rg arms (7 failed)
   B  delete secretary Glob clause secretary Session check: drop "Run Glob with path {session_dir} and pattern ./compact-summary.txt,"
                                                                                          test_site_names_its_glob_probe[agents/pact-secretary.md::**Session check.**] (1 failed)
   B  invert anchoring             secretary: ./compact-summary.txt -> compact-summary.txt (both)
@@ -67,6 +73,7 @@ the worktree; "observed" names every test that went red):
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 import time
@@ -164,9 +171,11 @@ class TestPopulation:
 
 # ---------------------------------------------------------------- Arm A
 
-# Every command that reads or stats a path and errors when it is absent. test, [
-# and [[ count only with a file operator; grep only with -q or -c (or their long forms).
+# The commands the lint covers, matched on a word's basename: ls, stat, cat, head,
+# tail, wc, less, more, file, du, nl; test, [ and [[ with a file operator; grep,
+# egrep, fgrep, zgrep and rg with -q or -c (or their long forms).
 PROBE_WORDS = frozenset({"ls", "stat", "cat", "head", "tail", "wc", "less", "more", "file", "du", "nl"})
+GREP_WORDS = frozenset({"grep", "egrep", "fgrep", "zgrep", "rg"})
 TEST_WORDS = frozenset({"test", "[", "[["})
 TEST_FILE_OP = re.compile(r"-[abcdefghkprsuwxGLNOS]$")
 GREP_QUIET_OR_COUNT = re.compile(r"(?:^|\s)(?:-(?:(?![efABCmdD])[A-Za-z])*[cq]\S*|--(?:quiet|silent|count))(?:\s|$)")
@@ -317,25 +326,30 @@ def _words(text: str) -> list[str]:
         return text.split()
 
 
+def _command_word(token: str) -> str:
+    return os.path.basename(re.split(r"[(`{]", token)[-1])
+
+
 def stage_is_probe(stage: str, piped_to: str) -> bool:
     """True when any word of a pipeline stage is a probe command with a path-like
-    operand after it, whatever words come before it: a wrapper needs no list."""
-    words = _words(stage)
-    for i, token in enumerate(words):
-        word = re.split(r"[(`{]", token)[-1]
-        rest = words[i + 1:]
+    operand after it, whatever words come before it: a wrapper needs no list. A
+    probe word's operands run to the next probe word, so each word is read once."""
+    tokens = _words(stage)
+    words = [_command_word(token) for token in tokens]
+    starts = [i for i, w in enumerate(words) if w in PROBE_WORDS or w in GREP_WORDS or w in TEST_WORDS]
+    for at, i in enumerate(starts):
+        word = words[i]
+        rest = tokens[i + 1:starts[at + 1] if at + 1 < len(starts) else len(tokens)]
         if word in TEST_WORDS:
             if not (rest and TEST_FILE_OP.match(rest[0])):
                 continue
             operands = " ".join(rest[1:])
-        elif word == "grep":
+        elif word in GREP_WORDS:
             if not GREP_QUIET_OR_COUNT.search(" ".join(rest)):
                 continue
             operands = grep_file_operands(shlex.join(rest))
-        elif word in PROBE_WORDS:
-            operands = " ".join(rest)
         else:
-            continue
+            operands = " ".join(rest)
         if not PATHLIKE.search(operands):
             continue
         if word == "cat" and TASK_FILE_READ.search(operands) and re.match(r"\s*jq\b", piped_to):
@@ -455,6 +469,16 @@ class TestArmAShellShapeLint:
             "grep -q '#x' /a/b.txt",
             "ls /a/b.txt # list it",
             "sudo -u root -g wheel tail /a/b.log",
+            "/bin/ls /a/b.txt",
+            "/usr/bin/grep -q x /a/b.txt",
+            "egrep -q x /a/b.txt",
+            "fgrep -c x /a/b.txt",
+            "zgrep -q x /a/b.gz",
+            "rg -c x /a/b.txt",
+            "rg -q x /a/b.txt",
+            "rg --count x /a/b.txt",
+            "rg --quiet x /a/b.txt",
+            "grep -q ' #x' /a/b.txt",
         ],
         ids=["ls", "grep-c", "cat", "fenced-test-f", "stat", "double-bracket", "test-x", "and-only",
              "grep-q", "head", "wc-l", "grep-q-e", "grep-e-dash-pattern", "grep-e-before-q",
@@ -468,7 +492,9 @@ class TestArmAShellShapeLint:
              "compound-and-negated-then-read", "compound-or-then-read",
              "one-test-or-then-read", "test-a-then-read",
              "tail", "wc-c", "less", "more", "file", "du", "nl", "sudo", "sudo-option-arg", "env-assignment", "timeout", "nice", "nohup", "command", "exec", "time", "stdbuf", "xargs", "chained-wrappers",
-             "doas", "unlisted-wrapper", "quoted-hash-pattern", "probe-before-comment", "wrapper-two-option-args"],
+             "doas", "unlisted-wrapper", "quoted-hash-pattern", "probe-before-comment", "wrapper-two-option-args",
+             "full-path-ls", "full-path-grep", "egrep-q", "fgrep-c", "zgrep-q", "rg-c", "rg-q", "rg-long-count",
+             "rg-long-quiet", "quoted-space-hash-pattern"],
     )
     def test_positive_controls_are_flagged(self, unit):
         assert unit_is_bare_probe(unit), f"Arm A missed a bare probe: {unit!r}"
@@ -508,6 +534,9 @@ class TestArmAShellShapeLint:
             "cmd  # then cat /a/b.txt",
             "grep -q '#x' -",
             "# exit (2): context file missing/unreadable",
+            "rg x /a/b.txt",
+            "egrep x /a/b.txt",
+            "find /a -name b.txt",
         ],
         ids=["cat-pipe", "guarded-test", "string-test", "if-guard", "bare-ls-word", "bare-test-word",
              "or-fallback", "until-guard", "grep-q-stdin", "head-stdin", "grep-short-arg-stdin",
@@ -517,15 +546,14 @@ class TestArmAShellShapeLint:
              "config-dir-task-store-to-jq", "quoted-semicolon-with-fallback",
              "tail-stdin", "wrapper-non-probe", "du-no-path", "env-non-probe",
              "comment-line", "trailing-comment", "quoted-hash-pattern-stdin",
-             "comment-with-paren"],
+             "comment-with-paren", "rg-no-count", "egrep-no-quiet", "find-not-covered"],
     )
     def test_negative_controls_pass(self, unit):
         assert not unit_is_bare_probe(unit), f"Arm A flagged a non-probe: {unit!r}"
 
-    def test_a_long_non_matching_unit_scans_in_linear_time(self):
-        # The scan walks the words once; a regex over wrapper grammar backtracked
-        # exponentially on input of this shape.
-        unit = "sudo -x " * 5000
+    @pytest.mark.parametrize("unit", ["sudo -x " * 5000, "grep -q " * 5000, "cat " * 5000],
+                             ids=["sudo-x5000", "grep-q-x5000", "cat-x5000"])
+    def test_a_long_unit_without_a_probe_scans_in_under_a_second(self, unit):
         start = time.monotonic()
         assert not unit_is_bare_probe(unit)
         assert time.monotonic() - start < 1.0
@@ -630,41 +658,40 @@ REGISTRY = (
       " searches.",
       "If that name is not a run of letters, digits, _ and -, skip this recovery and report the name to the team-lead"), 1),
     ("agents/pact-auditor.md", "decision-logs/{feature}-{domain}.md exists and is non-empty",
-     ("check with Glob, path the repository's docs/decision-logs folder, pattern ./{feature}-{domain}.md,",
-      "and Read it only if Glob returns it; a Directory does not exist error means it is absent."), 1),
+     ("check with Glob, path the repository root, pattern ./docs/decision-logs/{feature}-{domain}.md,"
+      " then Read the file Glob returns to check it is non-empty.",
+      "Emit YELLOW with the expected path if it is absent or empty."), 1),
     ("protocols/pact-audit.md", "decision-logs/{feature}-{domain}.md exists and is non-empty",
-     ("check with Glob, path the repository's docs/decision-logs folder, pattern ./{feature}-{domain}.md,",
-      "and Read it only if Glob returns it; a Directory does not exist error means it is absent."), 1),
+     ("check with Glob, path the repository root, pattern ./docs/decision-logs/{feature}-{domain}.md,"
+      " then Read the file Glob returns to check it is non-empty.",
+      "Emit YELLOW with the expected path if it is absent or empty."), 1),
     ("protocols/pact-protocols.md", "decision-logs/{feature}-{domain}.md exists and is non-empty",
-     ("check with Glob, path the repository's docs/decision-logs folder, pattern ./{feature}-{domain}.md,",
-      "and Read it only if Glob returns it; a Directory does not exist error means it is absent."), 1),
+     ("check with Glob, path the repository root, pattern ./docs/decision-logs/{feature}-{domain}.md,"
+      " then Read the file Glob returns to check it is non-empty.",
+      "Emit YELLOW with the expected path if it is absent or empty."), 1),
     ("commands/comPACT.md", "briefly if they exist",
-     ("find them with the Glob tool, path each of those folders in the worktree in turn, pattern ./**/*.md;",
-      "a Directory does not exist error means that folder is absent."), 2),
+     ("find them with the Glob tool, path the worktree, pattern ./docs/plans/**/*.md, then ./docs/preparation/**/*.md, then ./docs/architecture/**/*.md;"
+      " zero matches means that folder holds none.",), 2),
     ("protocols/pact-workflows.md", "briefly if they exist",
-     ("find them with Glob, path each of those folders in the repository in turn, pattern ./**/*.md;",
-      "a Directory does not exist error means that folder is absent"), 1),
+     ("find them with Glob, path the repository root, pattern ./docs/plans/**/*.md, then ./docs/preparation/**/*.md, then ./docs/architecture/**/*.md;"
+      " zero matches means that folder holds none",), 1),
     ("protocols/pact-protocols.md", "briefly if they exist",
-     ("find them with Glob, path each of those folders in the repository in turn, pattern ./**/*.md;",
-      "a Directory does not exist error means that folder is absent"), 1),
+     ("find them with Glob, path the repository root, pattern ./docs/plans/**/*.md, then ./docs/preparation/**/*.md, then ./docs/architecture/**/*.md;"
+      " zero matches means that folder holds none",), 1),
     ("commands/orchestrate.md", "Check for plan** in",
-     ("Glob, path the repository's docs/plans folder, pattern ./*.md; a Directory does not exist error means no plan exists",), 1),
+     ("Glob, path the repository root, pattern ./docs/plans/*.md; zero matches means no plan exists",), 1),
     ("commands/plan-mode.md", "If a plan already exists for this feature slug",
-     ("check with Glob, path the repository's docs/plans folder, pattern ./{feature-slug}-plan*.md;",
-      "a Directory does not exist error means no plan exists"), 1),
+     ("check with Glob, path the repository root, pattern ./docs/plans/{feature-slug}-plan*.md; zero matches means no plan exists",), 1),
     ("commands/plan-mode.md", "Orchestrator should check for existing plan",
-     ("with Glob, path the repository's docs/plans folder, pattern ./*.md; a Directory does not exist error means no plan exists",), 1),
+     ("with Glob, path the repository root, pattern ./docs/plans/*.md; zero matches means no plan exists",), 1),
     ("commands/peer-review.md", "Spawn result.",
-     ("Check whether the review doc exists with Glob, path the repository's docs/review folder,"
-      " pattern ./<review doc file name>, before you Read it;",
-      "a Directory does not exist error means it does not exist."), 1),
+     ("Check whether the review doc exists with Glob, path the repository root,"
+      " pattern ./docs/review/<review doc file name>, before you Read it; zero matches means it does not exist.",), 1),
     ("commands/pin-memory.md", "Target file",
-     ("Check the first with Glob: path the project directory's .claude folder, pattern ./CLAUDE.md;",
-      "a Directory does not exist error means it does not exist.",
+     ("Check the first with Glob: path the project directory, pattern ./.claude/CLAUDE.md.",
       "Check the second with Glob: path the project directory, pattern ./CLAUDE.md."), 1),
     ("commands/orchestrate.md", "Emit artifact_paths for auditor decision-logs",
-     ("Glob, path the worktree's docs/decision-logs folder, pattern ./{feature}-*.md",
-      "(a Directory does not exist error means none is present)"), 1),
+     ("check with Glob, path the worktree, pattern ./docs/decision-logs/{feature}-*.md; when ≥1 is present",), 1),
     ("commands/plan-mode.md", "Plan-doc self-check",
      ("run Glob with path the repository's docs/plans folder and pattern ./{feature-slug}-plan.md,"
       " then Read the file Glob returns.",
@@ -674,7 +701,9 @@ REGISTRY = (
      ("run Glob with path the repository's docs/review folder and pattern ./<review doc file name>,"
       " then Read the file Glob returns.",
       "Zero matches or a Directory does not exist error means missing, and a Read that shows the file empty"
-      " means empty."), 1),
+      " means empty.",
+      "An empty or missing review doc is a failure to investigate (the summary did not land), not a no-op"
+      " — resolve it before continuing."), 1),
     ("commands/orchestrate.md", "for a PREPARE phase that",
      ("Check it with Glob, path the worktree's docs/preparation folder, pattern ./{feature}.md,"
       " then Read the file Glob returns:",
@@ -709,8 +738,9 @@ def test_site_names_its_glob_probe(rel, anchor, required, count):
 def test_compact_names_the_docs_glob_as_code():
     # The tool name and its parameter are code, so both mission strings backtick them.
     text = _read("commands/comPACT.md")
-    backticked = ("find them with the `Glob` tool, `path` each of those folders in the worktree in turn,"
-                  " `pattern` `./**/*.md`; a `Directory does not exist` error means that folder is absent.")
+    backticked = ("find them with the `Glob` tool, `path` the worktree, `pattern` `./docs/plans/**/*.md`, then"
+                  " `./docs/preparation/**/*.md`, then `./docs/architecture/**/*.md`; zero matches means that folder"
+                  " holds none.")
     assert text.count(backticked) == 2, text.count(backticked)
 
 
@@ -731,9 +761,9 @@ CONVENTION_PHRASES = (
     " use the Glob tool.",
     "put the uncertain part in pattern, with at least one / in it: ./<name> for a file directly in path",
     "Zero matches means absent. Read only a path Glob returned.",
-    "If the file may sit under a folder that .gitignore ignores or whose name starts with ., set path to that"
-    " folder or one inside it, never to a folder above it: a search from above can miss such files.",
-    "If that Glob errors because the directory does not exist, the file is absent.",
+    "Put every folder that may not exist in pattern, never in path.",
+    "Only for a file this step has just written under a folder that .gitignore ignores or whose name starts"
+    " with ., set path to that folder; then an error that the directory does not exist means the file is missing.",
     "Glob matches files, never directories. To learn whether a directory exists, glob a file that lives in it.",
     "use the Grep tool with output_mode count on a file Glob has shown exists",
     "Do not probe with ls, stat, test, cat, head, wc -l, grep -q, grep -c or Read.",

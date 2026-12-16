@@ -1201,7 +1201,7 @@ Invoke multiple specialists when:
 ### Specialist instructions (injected when invoking specialist)
 
 - Work directly from task description
-- Check docs/plans/, docs/preparation/, docs/architecture/ briefly if they exist (find them with `Glob`, `path` each of those folders in the repository in turn, `pattern` `./**/*.md`; a `Directory does not exist` error means that folder is absent)—reference relevant context
+- Check docs/plans/, docs/preparation/, docs/architecture/ briefly if they exist (find them with `Glob`, `path` the repository root, `pattern` `./docs/plans/**/*.md`, then `./docs/preparation/**/*.md`, then `./docs/architecture/**/*.md`; zero matches means that folder holds none)—reference relevant context
 - Do not create new documentation artifacts
 - Smoke tests only: Verify it compiles, runs, and happy path doesn't crash (no comprehensive unit tests—that's TEST phase work)
 - For parallel dispatch or novel domains: include "Send progress signals per the agent-teams skill Progress Signals section" in dispatch prompt
@@ -2019,7 +2019,7 @@ The auditor emits RED and YELLOW as soon as it has them, and does not compress t
 3. **Cross-agent consistency** — When parallel coders: compatible interfaces? Consistent naming? No semantic overlap?
 4. **Cross-cutting gaps** — Error handling patterns, security basics, performance red flags
 5. **Requirement alignment** — Solving the right problem as specified?
-6. **Decision-log presence (per-PR audit cycle only)** — Verify `docs/decision-logs/{feature}-{domain}.md` exists and is non-empty: check with `Glob`, `path` the repository's `docs/decision-logs` folder, `pattern` `./{feature}-{domain}.md`, and `Read` it only if `Glob` returns it; a `Directory does not exist` error means it is absent. Emit YELLOW with the expected path if absent. Advisory only; does not block merge. Not checked during concurrent-with-CODE observation cycles: the log is often legitimately authored in TEST/docs phase, so a per-CODE check produces false-positive advisories. YELLOW (not RED) prevents pressuring teammates to fabricate shallow decision-logs — advisory nudges elicit missing logs; RED on a missing artifact elicits empty ones.
+6. **Decision-log presence (per-PR audit cycle only)** — Verify `docs/decision-logs/{feature}-{domain}.md` exists and is non-empty: check with `Glob`, `path` the repository root, `pattern` `./docs/decision-logs/{feature}-{domain}.md`, then `Read` the file `Glob` returns to check it is non-empty. Emit YELLOW with the expected path if it is absent or empty. Advisory only; does not block merge. Not checked during concurrent-with-CODE observation cycles: the log is often legitimately authored in TEST/docs phase, so a per-CODE check produces false-positive advisories. YELLOW (not RED) prevents pressuring teammates to fabricate shallow decision-logs — advisory nudges elicit missing logs; RED on a missing artifact elicits empty ones.
 
 **NOT audited**: Code style, test coverage (TEST phase), code cleanliness mid-work, micro-optimization.
 
