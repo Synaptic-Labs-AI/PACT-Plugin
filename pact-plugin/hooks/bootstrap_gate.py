@@ -795,6 +795,14 @@ def _brace_expand(pattern: str) -> "list[str] | None":
     return expanded if not pending else None
 
 
+# An unescaped [ followed by a leading ^ or !, the ^ or ! optionally escaped.
+_BRACKET_START = re.compile(r"(?<!\\)\[(\\?)([!^])")
+
+
+def _fnmatch_bracket_start(match: "re.Match[str]") -> str:
+    return "[/" + match.group(2) if match.group(1) else "[!"
+
+
 def _may_match_summary(pattern: str) -> bool:
     """True when a Glob pattern's last segment, in any brace expansion, may match the summary.
 
@@ -802,17 +810,22 @@ def _may_match_summary(pattern: str) -> bool:
     _MAX_PATTERN_LENGTH, one _brace_expand gives up on, one that starts with !
     (Glob then returns every file the rest does not match), and one holding ( or ),
     which this matcher does not judge. The caller's root check still decides. A
-    leading ^ in a bracket negates it, as Glob reads it; fnmatch spells that !. Glob
-    honors a backslash escape and fnmatch does not, so backslashes are dropped before
-    matching. Each segment is also tried folded to lower case, so the name in any
-    case may match: folding only adds settles.
+    leading ^ in a bracket negates it, as Glob reads it; fnmatch spells that !. An
+    escaped leading ^ or ! is a literal member, which fnmatch cannot spell first, so
+    a / (never in a file name) goes before it. Glob honors a backslash escape and
+    fnmatch does not, so backslashes are then dropped before matching. Each segment
+    is also tried folded to lower case, so the name in any case may match: folding
+    only adds settles.
     """
     if len(pattern) > _MAX_PATTERN_LENGTH or pattern.startswith("!") or "(" in pattern or ")" in pattern:
         return True
     expansions = _brace_expand(pattern)
     if expansions is None:
         return True
-    segments = (expanded.rsplit("/", 1)[-1].replace("\\", "").replace("[^", "[!") for expanded in expansions)
+    segments = (
+        _BRACKET_START.sub(_fnmatch_bracket_start, expanded.rsplit("/", 1)[-1]).replace("\\", "")
+        for expanded in expansions
+    )
     return any(
         fnmatch.fnmatchcase(COMPACT_SUMMARY_NAME, segment)
         or fnmatch.fnmatchcase(COMPACT_SUMMARY_NAME, segment.lower())

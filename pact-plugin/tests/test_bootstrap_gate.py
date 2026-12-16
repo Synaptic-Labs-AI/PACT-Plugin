@@ -4364,8 +4364,13 @@ class TestSummaryReadSettleSeat:
         ("./compact-summar[^y].txt", False),
         ("./compact-summar[!x].txt", True),
         ("./compact-summar[!y].txt", False),
+        ("./compact-summar[\\^y].txt", True),
+        ("./compact-summar[\\^x].txt", False),
+        ("./compact-summar[\\!y].txt", True),
+        ("./compact-summar[\\!x].txt", False),
     ], ids=["caret-negation-matches", "caret-negation-excludes", "bang-negation-matches",
-            "bang-negation-excludes"])
+            "bang-negation-excludes", "escaped-caret-is-literal-matches", "escaped-caret-is-literal-excludes",
+            "escaped-bang-is-literal-matches", "escaped-bang-is-literal-excludes"])
     def test_a_leading_caret_in_a_bracket_negates_it_as_glob_reads_it(self, pattern, settles):
         import bootstrap_gate
 

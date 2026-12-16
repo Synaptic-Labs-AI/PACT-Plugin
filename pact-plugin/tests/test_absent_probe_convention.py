@@ -680,7 +680,7 @@ REGISTRY = (
       "no lines means there is no section to prune",
       "A Grep error means the sections cannot be enumerated: prune nothing and report the error to the team-lead."), 1),
     ("skills/pact-handoff-harvest/SKILL.md", "**Address.**",
-     ("find '{config_dir}/pact-sessions' -mindepth 2 -maxdepth 2 -type d -name 'XXXXXXXX-*'",
+     ("find '{config_dir}/pact-sessions/' -mindepth 2 -maxdepth 2 -type d -name 'XXXXXXXX-*'",
       "exits 0 when none match", "or a non-zero exit mean the section cannot be verified: it stays"), 1),
     ("skills/pact-handoff-harvest/SKILL.md", "**Existence.**",
      ("pattern {project}/{session_id}/session-journal.jsonl", "path {config_dir}/pact-sessions",
@@ -805,8 +805,8 @@ CONVENTION_PHRASES = (
     "put the uncertain part in pattern, with at least one / in it: ./<name> for a file directly in path",
     "Zero matches means absent. Read only a path Glob returned.",
     "Put every folder that may not exist in pattern, never in path.",
-    "Only for a file this step has just written under a folder that .gitignore ignores or whose name starts"
-    " with ., set path to that folder; then an error that the directory does not exist means the file is missing.",
+    "Only for a file this step, or the phase it closes, has just written under a folder that .gitignore ignores"
+    " or whose name starts with ., set path to that folder; then an error that the directory does not exist means the file is missing.",
     "Glob matches files, never directories. To learn whether a directory exists, glob a file that lives in it.",
     "use the Grep tool with output_mode count on a file Glob has shown exists",
     "Do not probe with ls, stat, test, cat, head, wc -l, grep -q, grep -c or Read.",
