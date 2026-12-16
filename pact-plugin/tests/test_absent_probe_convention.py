@@ -691,7 +691,6 @@ REGISTRY = (
       "A Glob error, such as {config_dir}/pact-sessions not existing, means the section cannot be verified: it stays."), 1),
     ("skills/pact-handoff-harvest/SKILL.md", "Look for session-journal.jsonl in",
      ("pattern {project}/*/session-journal.jsonl", "path {config_dir}/pact-sessions",
-      "Glob returns the oldest journals first, so a truncated result always leaves out the newest.",
       "If Glob reports its results truncated, set them aside and split the search by the first character"
       " of the session folder name",
       "plus one with {project}/[!0-9a-f]*/session-journal.jsonl for a folder that starts with any other character",

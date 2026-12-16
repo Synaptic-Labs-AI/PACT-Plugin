@@ -794,20 +794,28 @@ def _grep_may_read_summary(tool_input, cwd) -> bool:
     Its pattern is a regex over file contents and names no file, and its glob is
     not read. A search root _search_root_may_hold_summary rules out never settles.
     Otherwise it settles, except for a path naming one existing file other than
-    the summary, which is all the Grep reads. A relative path with no string cwd
-    to resolve it against settles.
+    the summary, which is all the Grep reads. A path whose name, or whose resolved
+    path, names the summary settles, so a link to the summary under another name
+    does. A relative path with no string cwd to resolve it against settles.
     """
     if not isinstance(tool_input, dict):
         return False
     path = tool_input.get("path")
     if not _search_root_may_hold_summary(path, cwd):
         return False
-    if not isinstance(path, str) or not path or _SUMMARY_STEM in path.lower():
+    if not isinstance(path, str) or not path:
         return True
     path = os.path.expanduser(path)
     if not os.path.isabs(path) and not isinstance(cwd, str):
         return True
-    return not os.path.isfile(os.path.join(cwd if isinstance(cwd, str) else "", path))
+    full = os.path.join(cwd if isinstance(cwd, str) else "", path)
+    try:
+        resolved = os.path.realpath(full)
+    except (OSError, ValueError):
+        return True
+    if _SUMMARY_STEM in path.lower() or _SUMMARY_STEM in resolved.lower():
+        return True
+    return not os.path.isfile(full)
 
 
 def _settle_before_summary_read(input_data: dict) -> None:

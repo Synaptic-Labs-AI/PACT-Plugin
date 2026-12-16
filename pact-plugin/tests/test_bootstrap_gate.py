@@ -4214,8 +4214,8 @@ class TestSummaryReadSettleSeat:
         assert bootstrap_gate._grep_may_read_summary({"pattern": "x", "path": "notes.md"}, None) is True
 
     # Every pattern and glob settles when the root may hold the summary: the gate no
-    # longer reads patterns. The first two Glob rows reached the summary in the Glob
-    # tool while an earlier pattern reader ruled them out.
+    # longer reads patterns. The first Glob row reached the summary in the Glob tool
+    # while an earlier pattern reader ruled it out.
     @pytest.mark.parametrize("tool_name, tool_input", [
         ("Glob", {"pattern": "./{compact-summar[y,z].txt}"}),
         ("Glob", {"pattern": "./{\\{,compact-summar[y]}.txt}"}),
@@ -4240,6 +4240,21 @@ class TestSummaryReadSettleSeat:
         frame = {"tool_name": tool_name, "tool_input": {**tool_input, "path": str(root)}, "cwd": str(project)}
         bootstrap_gate._settle_before_summary_read(frame)
         assert len(calls) == (1 if where == "in-sessions" else 0)
+
+    @pytest.mark.parametrize("name", ["compact-summary.txt", "notes.md"], ids=["named", "link-under-other-name"])
+    def test_a_grep_of_an_existing_summary_settles(self, monkeypatch, tmp_path, name):
+        import bootstrap_gate
+
+        sid = tmp_path / "pact-sessions" / "proj" / "sid"
+        sid.mkdir(parents=True)
+        (sid / "compact-summary.txt").write_text("x")
+        if name != "compact-summary.txt":
+            (sid / name).symlink_to(sid / "compact-summary.txt")
+        calls = self._spy(monkeypatch)
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+        frame = {"tool_name": "Grep", "tool_input": {"pattern": "x", "path": str(sid / name)}, "cwd": "/elsewhere"}
+        bootstrap_gate._settle_before_summary_read(frame)
+        assert len(calls) == 1
 
     def test_a_negated_glob_in_a_session_directory_settles(self, monkeypatch):
         import bootstrap_gate
