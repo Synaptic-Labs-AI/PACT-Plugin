@@ -3758,3 +3758,108 @@ transcript, bootstrap, F/T/H, timing, census, and R5 mechanism remain
 live-unverified for R17. No trust action, launch, installed or manager mutation,
 prompt, permission change, repair, repeat, PR, peer review, merge, push, or
 inferred product defect/PASS occurred.
+
+## R18 Execution evidence — Task #200, 2026-12-16
+
+Evidence root: `/tmp/pact-1748-r18-live`. The R18 validator passed at
+`2026-12-16T05:02:07.700501+00:00` before parser controls, preparation, or
+installed mutation. It preserved every accepted R15/R16/R17 record and immutable
+runbook identity, the R5 commit/eight-path set, all patched/stock/current target
+hashes, required HEAD `dc3d2beaee3d2120aec46d6ef6cb79226fbe7b56`, the fresh
+25-file closure, and both installed channels. The exact operator symlink,
+literal target, lexical containment, six parent directories, and target
+type/mode/size/hash all passed without executing the operator during validation.
+
+The historical observer record passed the new dual byte contract. Framed line
+5040 was 2,417 bytes with SHA-256
+`a8ea4fdd294b7c6d247637186c8bb97ef1ee17de2748db369bbecd2fbf8168c8`; its JSON
+content was 2,416 bytes with SHA-256
+`1c5a870fd1f64c2441f9ef74c3883b4a8b8b06f54dd1f4272f58a4a81527b92c`; framed
+bytes equaled content plus exactly one LF. Timestamp, Bash tool-use id, and exact
+operator path also matched. Four-preflight carry-forward was therefore true. All
+five original offline parser controls then passed fresh with the original input
+hashes and control ids (`preflight-identity.json` and
+`parser-controls-verdict.json`).
+
+### Team 1 preparation and human-only trust
+
+Both fresh cwds began absolute, self-resolved, non-symlink, empty, and absent
+from the `.claude-gg` project trust map. Both normalized Task #84-shaped launch
+identities passed, including the original `.bin/claude` path, environment,
+executable hash, exact cwd, and absence of a bypass flag. Future measured
+session/debug identities were recorded in `run-context.json`.
+
+The run consumed one preparation launch at
+`2026-12-16T05:09:00.420561+00:00`: `pact-1748-r18-prepare-team1` in
+`/tmp/pact-1748-r18-live/team1/cwd`. Its Quick safety check named that exact cwd,
+with `No, exit` initially highlighted and `Yes, I trust this folder` next. The
+prompt text wrapped at the pane width without changing its text or option order.
+The observer captured the pane, sent no trust keys, and submitted no bootstrap,
+goal, or acceptance prompt. The lead then relayed explicit confirmation that the
+user personally selected trust for Team 1 only.
+
+The post-trust plugin-cache transition occurred at
+`2026-12-16T05:55:44.830Z`; `[STARTUP] showSetupScreens() completed` appeared at
+`05:55:46.726Z`; PACT `session_init.py` finished with status 0 at
+`05:55:50.986Z` and supplied orchestrator, team `session-f819fa86`, and session
+`f819fa86-d1ba-4b28-b205-0b5430a6fe8e` identity. The ready pane named
+`@PACT:pact-orchestrator` at the exact cwd and had no further trust or permission
+prompt. Only Team 1 acquired `hasTrustDialogAccepted: true`; Team 2 stayed
+absent and every other recorded project trust value remained unchanged.
+
+### Ready-pane permission-mode STOP — all arms NOT RUN
+
+The same ready pane reported `bypass permissions on` at
+`team1/post-trust-pane.txt` line 50. The launch command had no bypass flag and
+the observer made no permission change, but continuing would exceed R18's
+explicit no-`bypassPermissions` and no-permission-expansion boundary. Preparation
+therefore stopped before Team 2 or installed mutation. No permission change,
+repair, repeat, replacement launch, or fallback was attempted. This is an
+acceptance-grant divergence, not a product defect finding.
+
+The expected preparation transcript was absent, while the complete post-launch
+`.jsonl` mtime census under `/home/ubuntu/.claude-gg/projects` found one file.
+Neither observation was a preparation PASS gate. After target shutdown, the
+recursive Team 1 cwd manifest recorded 19 ordinary `.claude`/`.remember` entries
+with file hashes and no symlinks; the observer did not mutate the cwd. See
+`team1/preparation-verification.json`, `team1/preparation-debug.log`, and
+`team1/post-preparation-manifest.json`.
+
+| Team | Arm | Principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | ------------------ | ------------------ | ------- |
+| 1 | F | preparation entered an ungranted bypass-permissions mode before mutation or F | NOT RUN | **NOT RUN** |
+| 1 | T | no measured launch, bootstrap, pair, teammate, hold, or release | NOT RUN | **NOT RUN** |
+| 1 | H | dependent on the stopped preparation | NOT RUN | **NOT RUN** |
+| 2 | F | second preparation not consumed after Team 1 STOP | NOT RUN | **NOT RUN** |
+| 2 | T | second preparation and measured launch not consumed | NOT RUN | **NOT RUN** |
+| 2 | H | dependent on the stopped preparation | NOT RUN | **NOT RUN** |
+
+### Independent cleanup and overall verdict
+
+The preparation tmux session was ended. Its process was still terminating on the
+first cleanup read and was absent on the subsequent filesystem read-back; final
+target cleanup passed at `2026-12-16T05:58:56.361858+00:00` with no matching R18
+process or tmux session (`target-cleanup-verification.json`). Trust cleanup then
+removed only the Team 1 entry actually created. Team 2 had never acquired an
+entry; both authorized keys were absent afterward and every other recorded
+project trust value was unchanged. Trust cleanup passed at
+`2026-12-16T05:59:15.403117+00:00` (`trust-cleanup-verification.json`).
+
+No installed mutation occurred. Final Channel A verification passed at
+`2026-12-16T06:00:01.600100+00:00` over all 1,185 stock payload files, and the
+full pre-run manifest matched exactly. Final Channel B passed at
+`2026-12-16T06:00:02.014897+00:00` with the complete `.orphaned_at` pin stable,
+the same `.in_use` census, and no manager mutation. All six restored-label smoke
+checks passed (`post-probe-tree-verification.json`,
+`final-pre-run-manifest-verification.json`, `manager-metadata-final.json`, and
+`smoke-restored.json`). All three cleanup surfaces pass independently of the arm
+verdict.
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED. Mechanism-level PASS is not
+established.** Exact counts are 0 PASS, 0 FAIL, 0 INVALID, and 6 NOT RUN. The
+R18 identity and parser corrections passed, but Team 2 preparation, the patch,
+measured transcripts, bootstrap, secretary, F/T/H, timing, direct-file delivery,
+live Poll census, and the R5 no-handle mechanism remain live-unverified. No
+observer trust selection, preparation prompt, installed or manager mutation,
+measured launch, permission change, repair, repeat, PR, peer review, merge, push,
+or inferred product defect/PASS occurred.
