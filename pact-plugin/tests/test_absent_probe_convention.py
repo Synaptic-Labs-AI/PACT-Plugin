@@ -737,7 +737,8 @@ REGISTRY = (
      ("with Glob, path the repository root, pattern ./docs/plans/*.md; zero matches means no plan exists",), 1),
     ("commands/peer-review.md", "Spawn result.",
      ("check whether the review doc exists with Glob, path the repository root,"
-      " pattern ./docs/review/<review doc file name>, before you Read it; zero matches means it does not exist.",), 1),
+      " pattern ./docs/review/<review doc file name>, before you Read it; zero matches means it does not exist.",
+      "If Glob or the Read errors, report the error to the user and do not create or overwrite the review doc.",), 1),
     ("commands/pin-memory.md", "Target file",
      ("Check the first with Glob: path the project directory, pattern ./.claude/CLAUDE.md.",
       "Check the second with Glob: path the project directory, pattern ./CLAUDE.md."), 1),
@@ -817,8 +818,9 @@ def test_every_glob_pattern_built_from_a_project_starts_with_dot_slash():
 def test_peer_review_checks_the_review_doc_before_creating_it():
     para = _anchored("commands/peer-review.md", "Spawn result.")[0]
     check = _plain(para).find("check whether the review doc exists with Glob")
+    error = _plain(para).find("If Glob or the Read errors, report the error to the user and do not create or overwrite")
     create = _plain(para).find("create the review doc with that section if it does not exist yet")
-    assert -1 < check < create, (check, create)
+    assert -1 < check < error < create, (check, error, create)
 
 
 CONVENTION_HEADING = "Probing for Files That May Not Exist"
