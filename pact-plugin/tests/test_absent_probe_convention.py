@@ -43,7 +43,7 @@ the worktree; "observed" names every test that went red):
   A  drop quote tracking          _strip_comments treats every # after a space as a comment
                                                                                          [quoted-space-hash-pattern] (1 failed)
   A  read operands to stage end   stage_is_probe reads tokens[i + 1:] per qualifying probe word
-                                                                                         [grep-q-x5000] (1 failed)
+                                                                                         [grep-q] (1 failed)
   A  cut at every probe word      HEAD's stage_is_probe: any probe word ends the previous operands
                                                                                          [grep-q-test-pattern] + [grep-qF-test-pattern] + [grep-c-bracket-pattern] + [wc-test-operand] (4 failed)
   A  basename of every token      _command_word returns os.path.basename(word)           [path-operand-ends-in-probe-name] (1 failed)
@@ -596,15 +596,22 @@ class TestArmAShellShapeLint:
     def test_negative_controls_pass(self, unit):
         assert not unit_is_bare_probe(unit), f"Arm A flagged a non-probe: {unit!r}"
 
-    @pytest.mark.parametrize("unit", ["sudo -x " * 5000, "grep -q " * 5000, "cat " * 5000],
-                             ids=["sudo-x5000", "grep-q-x5000", "cat-x5000"])
-    def test_a_long_unit_without_a_probe_scans_in_under_ten_seconds(self, unit):
-        # A linear scan takes well under a tenth of a second; a scan that rereads
-        # operands per word took 54 s on grep-q-x5000, so a loaded CI runner stays far below this.
-        start = time.monotonic()
-        assert not unit_is_bare_probe(unit)
-        elapsed = time.monotonic() - start
-        assert elapsed < 10.0, f"{elapsed:.1f} s to scan a {len(unit)}-character unit"
+    @pytest.mark.parametrize("word", ["sudo -x ", "grep -q ", "cat "], ids=["sudo-x", "grep-q", "cat"])
+    def test_scan_time_grows_linearly_with_unit_length(self, word):
+        # Four times the words takes about four times as long when the scan is
+        # linear and about sixteen times when it is quadratic. The ratio does not
+        # depend on runner speed; the best of five runs damps a busy runner.
+        def best(n):
+            unit = word * n
+            times = []
+            for _ in range(5):
+                start = time.perf_counter()
+                assert not unit_is_bare_probe(unit)
+                times.append(time.perf_counter() - start)
+            return min(times)
+
+        short, long = best(1000), best(4000)
+        assert long / short < 8, f"{long / short:.1f}x the time for 4x the words ({short:.4f} s, {long:.4f} s)"
 
     def test_a_dash_a_is_and_not_a_file_test(self):
         # -a is the AND of COMPOUND_TEST, so it must not also name a tested path.

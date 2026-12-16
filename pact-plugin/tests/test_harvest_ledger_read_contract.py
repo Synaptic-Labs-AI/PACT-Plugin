@@ -240,11 +240,11 @@ def extract_existence_pattern(skill_text, team_id):
 
 
 def count_matches(pattern, text):
-    """`grep -c` semantics in Python: lines matching `pattern`.
+    """Lines of `text` matching `pattern`, as the Grep tool's count mode counts them.
 
-    Equivalent to the extracted command only while the pattern uses no BRE
-    metacharacter beyond a leading `^`; `test_extracted_pattern_is_portable`
-    pins that precondition. Where rg is on PATH, an arm below also counts the
+    Python `re` stands in for the ripgrep engine behind the Grep tool, and
+    counts the same only while the pattern is a leading `^` and plain text;
+    `test_extracted_pattern_is_portable` pins that precondition. Where rg is on PATH, an arm below also counts the
     pattern with ripgrep, the engine behind the `Grep` tool; CI has no rg.
     """
     return len(re.findall(pattern, text, flags=re.MULTILINE))
