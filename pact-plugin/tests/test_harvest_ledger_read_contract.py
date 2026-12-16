@@ -309,7 +309,9 @@ class TestExistenceCountSurvivesTruncation:
         """Runs everywhere, CI included: the pattern is a `^` anchor and literal
         text, so Python `re` counts it as the ripgrep-backed `Grep` tool would.
         This checks that precondition and the known answers; it does not run
-        ripgrep."""
+        ripgrep. The real-ripgrep test below is skipped wherever rg is not
+        installed, CI included, so CI checks the pattern only through this
+        Python stand-in, which holds only as far as the fullmatch precondition."""
         assert re.fullmatch(r"\^[^.*\[\]\\+?(){}|$^]+", pattern), pattern
         ledger, prefix = self._ledger_and_prefix(tmp_path)
 

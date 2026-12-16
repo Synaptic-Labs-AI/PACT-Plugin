@@ -17,7 +17,7 @@ the SSOT, skills/**):
   cat F | jq is a read, not a probe.
 * Arm B, per-site pins: every edited site names Glob (or Grep count) with the
   path/pattern split it needs, and the two convention copies carry the same
-  five bullets.
+  six bullets.
 * Arm C, paragraph arm: a paragraph naming a known optional path together with
   an existence phrase must also name Glob, or Grep with count. This catches a
   NEW probe site written in prose, which Arm B cannot know about. A probe phrased
@@ -40,8 +40,14 @@ the worktree; "observed" names every test that went red):
                                                                                          [comment-with-paren] + the live sweep (2 failed)
   A  drop quote tracking          _strip_comments treats every # after a space as a comment
                                                                                          [quoted-space-hash-pattern] (1 failed)
-  A  read operands to stage end   stage_is_probe rebuilds the rest of the stage per probe word
-                                                                                         the grep-q and cat timing rows (2 failed)
+  A  read operands to stage end   stage_is_probe reads tokens[i + 1:] per qualifying probe word
+                                                                                         [grep-q-x5000] (1 failed)
+  A  cut at every probe word      HEAD's stage_is_probe: any probe word ends the previous operands
+                                                                                         [grep-q-test-pattern] + [grep-qF-test-pattern] + [grep-c-bracket-pattern] + [wc-test-operand] (4 failed)
+  A  basename of every token      _command_word returns os.path.basename(word)           [path-operand-ends-in-probe-name] (1 failed)
+  A  both of the two rows above   the path-ends-in-a-probe-name rows also go red          the four above + [ls-path-ends-cat] + [cat-path-ends-head]
+                                                                                         + [ls-path-ends-file] + [grep-path-ends-ls] + [test-path-ends-cat]
+                                                                                         + [path-operand-ends-in-probe-name] (10 failed)
   A  drop the basename match      _command_word keeps the full path                      [full-path-ls] + [full-path-grep] (2 failed)
   A  drop the grep family         GREP_WORDS = {"grep"}                                   the egrep, fgrep, zgrep and rg arms (7 failed)
   B  delete secretary Glob clause secretary Session check: drop "Run Glob with path {session_dir} and pattern ./compact-summary.txt,"
@@ -327,26 +333,49 @@ def _words(text: str) -> list[str]:
 
 
 def _command_word(token: str) -> str:
-    return os.path.basename(re.split(r"[(`{]", token)[-1])
+    """The command a token names: its basename when it has no folder or sits in a
+    bin folder (/bin/ls), else the token itself, so a path operand that ends in a
+    probe name (/a/b/cat) names no command."""
+    word = re.split(r"[(`{]", token)[-1]
+    folder = os.path.dirname(word)
+    return os.path.basename(word) if not folder or os.path.basename(folder) == "bin" else word
+
+
+def _qualifies(word: str, first: str, has_path: bool, has_quiet: bool) -> bool:
+    """Whether a probe word starts a probe that can count: a test word with a file
+    operator, a grep-family word with -q or -c, any other probe word with a path."""
+    if word in TEST_WORDS:
+        return bool(TEST_FILE_OP.match(first))
+    if word in GREP_WORDS:
+        return has_quiet
+    return has_path
 
 
 def stage_is_probe(stage: str, piped_to: str) -> bool:
     """True when any word of a pipeline stage is a probe command with a path-like
     operand after it, whatever words come before it: a wrapper needs no list. A
-    probe word's operands run to the next probe word, so each word is read once."""
+    probe's operands run to the next word that starts a qualifying probe, so a probe
+    word used as an operand (grep -q test F) does not cut them, and the scan from
+    the right reads each word a bounded number of times."""
     tokens = _words(stage)
     words = [_command_word(token) for token in tokens]
-    starts = [i for i, w in enumerate(words) if w in PROBE_WORDS or w in GREP_WORDS or w in TEST_WORDS]
-    for at, i in enumerate(starts):
+    starts, end, has_path, has_quiet = [], len(tokens), False, False
+    for i in range(len(tokens) - 1, -1, -1):
         word = words[i]
-        rest = tokens[i + 1:starts[at + 1] if at + 1 < len(starts) else len(tokens)]
-        if word in TEST_WORDS:
-            if not (rest and TEST_FILE_OP.match(rest[0])):
+        if word in PROBE_WORDS or word in GREP_WORDS or word in TEST_WORDS:
+            first = tokens[i + 1] if i + 1 < end else ""
+            if _qualifies(word, first, has_path, has_quiet):
+                starts.append((i, end))
+                end, has_path, has_quiet = i, False, False
                 continue
+        token = tokens[i]
+        has_path = has_path or bool(PATHLIKE.search(token)) or token.endswith("file>")
+        has_quiet = has_quiet or bool(GREP_QUIET_OR_COUNT.search(token))
+    for i, stop in reversed(starts):
+        word, rest = words[i], tokens[i + 1:stop]
+        if word in TEST_WORDS:
             operands = " ".join(rest[1:])
         elif word in GREP_WORDS:
-            if not GREP_QUIET_OR_COUNT.search(" ".join(rest)):
-                continue
             operands = grep_file_operands(shlex.join(rest))
         else:
             operands = " ".join(rest)
@@ -479,6 +508,15 @@ class TestArmAShellShapeLint:
             "rg --count x /a/b.txt",
             "rg --quiet x /a/b.txt",
             "grep -q ' #x' /a/b.txt",
+            "grep -q test /a/b.txt",
+            "grep -qF 'test' notes.md",
+            "grep -c '[' /a/b.txt",
+            "wc -l test /a/b.txt",
+            "ls /a/b/cat",
+            "cat {session_dir}/head",
+            "ls ~/.claude/x/file",
+            "grep -q x /a/ls",
+            "test -f /a/b/cat",
         ],
         ids=["ls", "grep-c", "cat", "fenced-test-f", "stat", "double-bracket", "test-x", "and-only",
              "grep-q", "head", "wc-l", "grep-q-e", "grep-e-dash-pattern", "grep-e-before-q",
@@ -494,7 +532,10 @@ class TestArmAShellShapeLint:
              "tail", "wc-c", "less", "more", "file", "du", "nl", "sudo", "sudo-option-arg", "env-assignment", "timeout", "nice", "nohup", "command", "exec", "time", "stdbuf", "xargs", "chained-wrappers",
              "doas", "unlisted-wrapper", "quoted-hash-pattern", "probe-before-comment", "wrapper-two-option-args",
              "full-path-ls", "full-path-grep", "egrep-q", "fgrep-c", "zgrep-q", "rg-c", "rg-q", "rg-long-count",
-             "rg-long-quiet", "quoted-space-hash-pattern"],
+             "rg-long-quiet", "quoted-space-hash-pattern",
+             "grep-q-test-pattern", "grep-qF-test-pattern", "grep-c-bracket-pattern", "wc-test-operand",
+             "ls-path-ends-cat", "cat-path-ends-head", "ls-path-ends-file", "grep-path-ends-ls",
+             "test-path-ends-cat"],
     )
     def test_positive_controls_are_flagged(self, unit):
         assert unit_is_bare_probe(unit), f"Arm A missed a bare probe: {unit!r}"
@@ -537,6 +578,7 @@ class TestArmAShellShapeLint:
             "rg x /a/b.txt",
             "egrep x /a/b.txt",
             "find /a -name b.txt",
+            "cp /a/b/file /c/d.txt",
         ],
         ids=["cat-pipe", "guarded-test", "string-test", "if-guard", "bare-ls-word", "bare-test-word",
              "or-fallback", "until-guard", "grep-q-stdin", "head-stdin", "grep-short-arg-stdin",
@@ -546,7 +588,8 @@ class TestArmAShellShapeLint:
              "config-dir-task-store-to-jq", "quoted-semicolon-with-fallback",
              "tail-stdin", "wrapper-non-probe", "du-no-path", "env-non-probe",
              "comment-line", "trailing-comment", "quoted-hash-pattern-stdin",
-             "comment-with-paren", "rg-no-count", "egrep-no-quiet", "find-not-covered"],
+             "comment-with-paren", "rg-no-count", "egrep-no-quiet", "find-not-covered",
+             "path-operand-ends-in-probe-name"],
     )
     def test_negative_controls_pass(self, unit):
         assert not unit_is_bare_probe(unit), f"Arm A flagged a non-probe: {unit!r}"
