@@ -464,8 +464,10 @@ def _may_have_pact_team(input_data) -> bool:
     without importing the shared package. True when any of wait_identity's
     routes has its input: (a) this session's context file under
     pact-sessions/*/<session_id>/ names a team, or tasks/<session_id> exists;
-    (b) the frame carries a team_name, or an agent_id with '@'; (c) the
-    teammate registry's tail names this session. Any error gives False.
+    (b) the frame carries a team_name; (c) the teammate registry's tail
+    names this session. Any error gives False. The name@team agent_id route
+    is left out because no hook may read agent_id: a frame whose only team
+    route is its agent_id gets the inert command allowed.
     The resume census and the /clear carry-over, which can find a team
     through another session's records, run only inside get_team_name after
     this session's own context names a team, so route (a) covers them."""
@@ -473,10 +475,7 @@ def _may_have_pact_team(input_data) -> bool:
 
     try:
         team = input_data.get("team_name")
-        agent_id = input_data.get("agent_id")
-        if (isinstance(team, str) and team) or (
-            isinstance(agent_id, str) and "@" in agent_id
-        ):
+        if isinstance(team, str) and team:
             return True
         session_id = input_data.get("session_id")
         if not isinstance(session_id, str) or not session_id:

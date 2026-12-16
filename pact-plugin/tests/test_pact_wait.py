@@ -2593,7 +2593,6 @@ def test_lock_replaced_on_every_attempt_is_refused_not_run_unprotected(
 
 _TAKE_RACE = """
 import os, random, sys, time
-sys.path.insert(0, sys.argv[1])
 import pact_wait
 from shared import state_file
 from pathlib import Path
@@ -2628,6 +2627,7 @@ def test_concurrent_arms_never_hold_one_identity_together(tmp_path):
         subprocess.Popen(
             [CHILD_PYTHON, "-c", _TAKE_RACE, str(HOOKS_DIR), str(tmp_path), "150"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            env=dict(os.environ, PYTHONPATH=str(HOOKS_DIR)),
         )
         for _ in range(4)
     ]

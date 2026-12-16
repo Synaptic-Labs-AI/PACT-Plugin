@@ -828,11 +828,11 @@ def test_inert_prefilter_admits_every_frame_wait_identity_resolves(
     rather than silently letting inert commands through in a PACT session."""
     env, _config = _identity_world(tmp_path, **world)
     probe = (
-        "import sys, json; sys.path.insert(0, sys.argv[2]); "
+        "import sys, json; "
         "import wait_filler_gate as g; "
         "print(json.dumps(g._may_have_pact_team(json.loads(sys.argv[1]))))"
     )
-    result = _run(["-c", probe, json.dumps(frame), str(_HOOKS)], env)
+    result = _run(["-c", probe, json.dumps(frame)], dict(env, PYTHONPATH=str(_HOOKS)))
     assert result.returncode == 0, result.stderr
     admitted = json.loads(result.stdout)
     if store_team:

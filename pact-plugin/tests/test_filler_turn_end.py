@@ -833,15 +833,16 @@ _SHARED_DUMP = (
     "import atexit, os, runpy, sys; hook = sys.argv[1]; "
     "atexit.register(lambda: print('SHARED=' + str(any("
     "m == 'shared' or m.startswith('shared.') for m in sys.modules)), file=sys.stderr)); "
-    "sys.argv = [hook]; sys.path.insert(0, os.path.dirname(hook)); "
-    "runpy.run_path(hook, run_name='__main__')"
+    "sys.argv = [hook]; runpy.run_path(hook, run_name='__main__')"
 )
 
 
 def _run_dumping_shared(env, frame):
     return subprocess.run(
         [CHILD_PYTHON, "-c", _SHARED_DUMP, str(FILLER_HOOK)], input=json.dumps(frame),
-        capture_output=True, text=True, env=env, timeout=60, check=False,
+        capture_output=True, text=True, timeout=60, check=False,
+        # The hook's own directory, as running it as a script would give.
+        env=dict(env, PYTHONPATH=str(FILLER_HOOK.parent)),
     )
 
 
@@ -902,7 +903,8 @@ def test_inert_prefilter_route_a_session_id_store(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("frame, admitted", [
     ({"team_name": "t"}, True),
-    ({"agent_id": "coder@t"}, True),
+    # agent_id is never read, so a name@team id alone admits nothing.
+    ({"agent_id": "coder@t"}, False),
     ({"agent_id": "abackend-coder-0123456789abcdef"}, False),
     ({"team_name": ""}, False),
 ])
