@@ -672,9 +672,21 @@ class TestLedgerPruneRulings:
 
     def test_a_find_line_with_a_session_folder_outside_the_shape_stays_and_is_reported(self, skill_content):
         bullet = _prune_bullet(skill_content)
-        assert ("A line whose session folder name holds any character other than letters, digits "
-                "and `-` cannot be verified either: the section stays; report that line to the "
-                "team-lead.") in bullet
+        head = "A line whose session folder name holds any character other than letters, digits, "
+        tail = " cannot be verified either: the section stays; report that line to the team-lead."
+        start = bullet.find(head)
+        assert start != -1, f"no {head!r} sentence in the prune bullet"
+        end = bullet.find(tail, start)
+        assert end != -1, bullet[start:start + 200]
+        extra = re.findall(r"`([^`]+)`", bullet[start + len(head):end])
+        # The same character set as the project rule: a session folder name
+        # with _ is accepted, and anything else outside it stays and is reported.
+        assert sorted(extra) == ["-", "_"], extra
+        shape = re.compile("[A-Za-z0-9%s]+" % re.escape("".join(extra)))
+        for name in ("0123abcd-0000-4000-8000-0123456789ab", "a_b", "a-b_c"):
+            assert shape.fullmatch(name), name
+        for name in ("a.b", "a b", "#h", ".", "..", "", "a/b"):
+            assert not shape.fullmatch(name), name
 
     def test_equal_ts_is_not_later(self, skill_content):
         bullet = _prune_bullet(skill_content)

@@ -737,7 +737,9 @@ REGISTRY = (
     ("commands/orchestrate.md", "Check for plan** in",
      ("Glob, path the repository root, pattern ./docs/plans/*.md; zero matches means no plan exists",), 1),
     ("commands/plan-mode.md", "If a plan already exists for this feature slug",
-     ("check with Glob, path the repository root, pattern ./docs/plans/{feature-slug}-plan*.md; zero matches means no plan exists",), 1),
+     ("check with Glob, path the repository root, pattern ./docs/plans/{feature-slug}-plan.md;"
+      " a match is the existing plan, zero matches means no plan exists,",
+      "and on a Glob error stop and report the error to the user without writing the plan"), 1),
     ("commands/plan-mode.md", "Orchestrator should check for existing plan",
      ("with Glob, path the repository root, pattern ./docs/plans/*.md; zero matches means no plan exists",), 1),
     ("commands/peer-review.md", "Spawn result.",
@@ -779,16 +781,16 @@ REGISTRY = (
       "zero matches or a Directory does not exist error means missing, and a Read that shows the file empty means empty",
       "run Glob with path the worktree's docs/preparation folder and pattern ./**/*, and write",
       "If Glob finds nothing or errors because the directory does not exist, do NOT emit",
-      "If Glob reports its result truncated, do NOT emit a partial event: report to the user that the folder"
-      " holds more files than one Glob returns, and emit nothing."), 1),
+      "If Glob reports its result truncated, emit the paths it returned and tell the user the list is incomplete.",
+      "On any other Glob error, report the error to the user and do NOT emit."), 1),
     ("commands/orchestrate.md", "for an ARCHITECT phase that",
      ("Check it with Glob, path the worktree's docs/architecture folder, pattern ./{feature}.md,"
       " then Read the file Glob returns:",
       "zero matches or a Directory does not exist error means missing, and a Read that shows the file empty means empty",
       "run Glob with path the worktree's docs/architecture folder and pattern ./**/*, and write",
       "If Glob finds nothing or errors because the directory does not exist, do NOT emit",
-      "If Glob reports its result truncated, do NOT emit a partial event: report to the user that the folder"
-      " holds more files than one Glob returns, and emit nothing."), 1),
+      "If Glob reports its result truncated, emit the paths it returned and tell the user the list is incomplete.",
+      "On any other Glob error, report the error to the user and do NOT emit."), 1),
 )
 
 
@@ -864,11 +866,8 @@ CONVENTION_PHRASES = (
     "put the uncertain part in pattern, with at least one / in it: ./<name> for a file directly in path",
     "Zero matches means absent. Read only a path Glob returned.",
     "Put every folder that may not exist in pattern, never in path.",
-    "There are two exceptions. For a file this step, or the phase it closes, has just written,"
-    " set path to that file's folder.",
-    "For a folder that may be a symbolic link, set path to that folder, because Glob does not follow a link"
-    " inside pattern.",
-    "In both cases an error that the directory does not exist means the file is missing.",
+    "The one exception is a file this step, or the phase it closes, has just written: set path to that"
+    " file's folder, and an error that the directory does not exist means the file is missing.",
     "Glob matches files, never directories. To learn whether a directory exists, glob a file that lives in it.",
     "use the Grep tool with output_mode count on a file Glob has shown exists",
     "Do not probe with ls, stat, test, cat, head, wc -l, grep -q, grep -c or Read.",
