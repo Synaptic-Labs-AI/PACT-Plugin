@@ -396,7 +396,7 @@ TaskUpdate(taskId, owner="secretary")
 
 **Handling existing plans**:
 
-If a plan already exists for this feature slug (check with `Glob`, `path` the repository root, `pattern` `./docs/plans/{feature-slug}-plan.md`; a match is the existing plan, zero matches means no plan exists, and on a `Glob` error stop and report the error to the user without writing the plan):
+If a plan already exists for this feature slug (check with `Glob`, `path` the repository root, `pattern` `./docs/plans/{feature-slug}-plan.md`; a match is the existing plan, zero matches means no plan exists, and on a `Glob` error stop and report the error to the user without writing the plan; before acting on zero matches, run `test -e '<repository root>/docs/plans/{feature-slug}-plan.md' && echo PRESENT || echo ABSENT`, and on `PRESENT` treat the plan as existing):
 1. Check the existing plan's status and use `AskUserQuestion` tool when user input is needed:
    - **PENDING APPROVAL**: Ask user with options: "Overwrite existing plan" / "Rename new plan" / "Cancel"
    - **APPROVED**: Ask user with options: "Overwrite (plan not yet started)" / "Cancel"
@@ -404,7 +404,7 @@ If a plan already exists for this feature slug (check with `Glob`, `path` the re
    - **IMPLEMENTED**: Previous version completed; create new version with date suffix (no question needed)
    - **SUPERSEDED**: Safe to overwrite (no question needed)
 2. If creating a new version:
-   - Try the names `{feature-slug}-plan-{YYYY-MM-DD}.md`, then `{feature-slug}-plan-{YYYY-MM-DD}-v2.md`, `-v3.md` and so on. Check each with `Glob`, `path` the repository root, `pattern` `./docs/plans/<name>`: a match means try the next name, and zero matches means use that name. If `Glob` errors, stop and report the error to the user without writing the plan.
+   - Try the names `{feature-slug}-plan-{YYYY-MM-DD}.md`, then `{feature-slug}-plan-{YYYY-MM-DD}-v2.md`, `-v3.md` and so on. Check each with `Glob`, `path` the repository root, `pattern` `./docs/plans/<name>`: a match means try the next name, and zero matches means use that name. Before using it, run `test -e '<repository root>/docs/plans/<name>' && echo PRESENT || echo ABSENT`; `PRESENT` means try the next name. If `Glob` errors, stop and report the error to the user without writing the plan.
 3. Update the old plan's status to SUPERSEDED if overwriting
 
 **Use this structure:**

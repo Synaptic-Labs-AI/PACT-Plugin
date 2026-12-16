@@ -833,7 +833,8 @@ def _settle_before_summary_read(input_data: dict) -> None:
     compaction_owner.FRESH_S whose owner is not yet known for up to
     compaction_owner.READ_WAIT_S, ending the pass at the first one still unknown.
     So while a summary is pending, a Glob or Grep with no path in a session whose
-    cwd is at or above <config>/pact-sessions can wait that long per summary.
+    cwd is at, inside or above <config>/pact-sessions can wait that long per
+    summary.
     Never raises, and never changes the decision.
     """
     try:

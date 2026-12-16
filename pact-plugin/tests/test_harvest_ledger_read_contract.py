@@ -153,7 +153,10 @@ STEP8_TEXT = (
     '- **Decide whether your section exists with a count, never by searching what you '
     'read.** First check that the ledger exists with the `Glob` tool: `path` the '
     'agent-memory directory the platform gave you, the directory `{ledger path}` sits in and '
-    'never one built from your agent type, and `pattern` `./session_processed_tasks.md`. At '
+    'never one built from your agent type, and `pattern` `./session_processed_tasks.md`. When '
+    "`Glob` returns nothing, run one standalone `find '<the agent-memory directory Glob searched>' "
+    "-maxdepth 1 -name session_processed_tasks.md` before acting on it; if it prints a path, treat "
+    '`Glob` as having returned the ledger. At '
     'a step that only reads the ledger, take the first of these three that applies: if '
     '`Glob` returns nothing, or errors with `Directory does not exist` for that '
     'platform-given directory itself, your processed set is empty, so write nothing and skip '
