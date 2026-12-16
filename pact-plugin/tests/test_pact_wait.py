@@ -2550,16 +2550,96 @@ def test_task_id_spellings_that_reach_one_file_share_their_locks(tmp_path):
     ))
 
 
-def test_lock_replaced_on_both_attempts_degrades_to_an_unlocked_watch(
+def test_lock_replaced_on_all_but_the_last_attempt_is_held(tmp_path, monkeypatch):
+    """A name replaced on every attempt but the last: the watcher ends up
+    holding the file the name reaches, so a contender is refused."""
+    config, tasks_base = _lock_world(tmp_path, monkeypatch)
+    path = pact_wait._watcher_lock_path(
+        "team-a", "7", "handoff", tasks_base_dir=str(tasks_base)
+    )
+    pauses = []
+    monkeypatch.setattr(pact_wait.time, "sleep", pauses.append)
+    original = _unlink_after_first_lock(
+        monkeypatch, times=pact_wait._REPLACED_ATTEMPT_LIMIT - 1
+    )
+    with pact_wait._hold_watcher_lock(path, config):
+        assert path.exists()
+        with pytest.raises(state_file.AlreadyLocked):
+            with original(path, config):
+                raise AssertionError("a contender took the watcher's identity")
+    assert pauses == [pact_wait._REPLACED_RETRY_PAUSE_SECONDS] * (
+        pact_wait._REPLACED_ATTEMPT_LIMIT - 1
+    )
+
+
+def test_lock_replaced_on_every_attempt_is_refused_not_run_unprotected(
     tmp_path, monkeypatch, capsys
 ):
+    """A name replaced on every attempt: the arm is refused as a duplicate
+    and never polls without its lock."""
     config, tasks_base = _lock_world(tmp_path, monkeypatch)
-    _write_task(tasks_base, "team-a", "7", _handoff_task("delivered"))
-    _unlink_after_first_lock(monkeypatch, times=2)
+    _write_task(tasks_base, "team-a", "7", {"metadata": {}})
+    monkeypatch.setattr(pact_wait.time, "sleep", lambda _seconds: None)
+    _unlink_after_first_lock(monkeypatch, times=pact_wait._REPLACED_ATTEMPT_LIMIT)
+    polled = []
+    monkeypatch.setattr(pact_wait, "_poll_deliverable", lambda *args: polled.append(args))
     assert pact_wait.wait_for_deliverable(
         "team-a", "7", "handoff", 1, tasks_base_dir=str(tasks_base)
-    ) == pact_wait.EXIT_FIRED
-    assert "LOCK UNAVAILABLE" in capsys.readouterr().err
+    ) == pact_wait.EXIT_DUPLICATE
+    err = capsys.readouterr().err
+    assert "DUPLICATE" in err and "LOCK UNAVAILABLE" not in err
+    assert polled == []
+
+
+_TAKE_RACE = """
+import os, random, sys, time
+sys.path.insert(0, sys.argv[1])
+import pact_wait
+from shared import state_file
+from pathlib import Path
+base, mine = Path(sys.argv[2]), Path(sys.argv[2]) / "marks" / str(os.getpid())
+lock = base / ("wait-sess-1-" + "a" * 64 + ".lock")
+pact_wait._CONTENDED_RETRY_PAUSE_SECONDS = 0.0005
+overlaps = faults = taken = 0
+for _ in range(int(sys.argv[3])):
+    try:
+        held = pact_wait._take_watcher_lock(lock, base, time.time() + 60)
+    except state_file.AlreadyLocked:
+        continue
+    except OSError:
+        faults += 1
+        continue
+    taken += 1
+    mine.touch()
+    overlaps += len(os.listdir(mine.parent)) > 1
+    time.sleep(random.random() * 0.001)
+    mine.unlink()
+    held.close()
+print(overlaps, faults, taken)
+"""
+
+
+def test_concurrent_arms_never_hold_one_identity_together(tmp_path):
+    """Several processes take and release one lock name as fast as they
+    can, each removing the name on release: no two ever hold it at once,
+    none falls back to an unprotected watch, and the name is gone after."""
+    (tmp_path / "marks").mkdir()
+    procs = [
+        subprocess.Popen(
+            [CHILD_PYTHON, "-c", _TAKE_RACE, str(HOOKS_DIR), str(tmp_path), "150"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        for _ in range(4)
+    ]
+    results = []
+    for proc in procs:
+        out, err = proc.communicate(timeout=120)
+        assert proc.returncode == 0, err
+        results.append([int(value) for value in out.split()])
+    assert sum(r[0] for r in results) == 0, results
+    assert sum(r[1] for r in results) == 0, results
+    assert sum(r[2] for r in results) > 0, results
+    assert not (tmp_path / ("wait-sess-1-" + "a" * 64 + ".lock")).exists()
 
 
 def test_symlink_retarget_changes_both_lock_keys(tmp_path):

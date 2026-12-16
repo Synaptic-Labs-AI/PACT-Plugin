@@ -148,6 +148,14 @@ _CONTENDED_RETRY_PAUSE_SECONDS = 0.2
 # retried up to this many pauses before the arm is refused.
 _SHARED_HOLDER_PAUSE_LIMIT = 10
 
+# A lock taken on a file whose name was removed or re-created between the open
+# and the lock is dropped and taken again, after this pause, up to this many
+# attempts in all. Every watcher removes its lock name on exit, so a name can
+# change under an arm; a name that changes on every attempt is being taken by
+# other watchers, and the arm is refused as a duplicate, never run unprotected.
+_REPLACED_ATTEMPT_LIMIT = 5
+_REPLACED_RETRY_PAUSE_SECONDS = 0.05
+
 # Bound on the holder record read back for the DUPLICATE diagnostic.
 _HOLDER_RECORD_MAX_BYTES = 256
 _HOLDER_TIME_SHAPE = re.compile(r"[0-9T:.+-]{1,40}\Z")
@@ -528,9 +536,10 @@ def _take_watcher_lock(path, root, until: float | None = None) -> ExitStack:
     only shared (holder waits letting go). state_file.AlreadyLocked is
     raised when it is still held after that. A lock taken on a file whose
     name was unlinked or re-created between the open and the lock is dropped
-    and the open repeated once; a second mismatch raises OSError."""
-    exclusive_pauses = shared_pauses = 0
-    replaced = False
+    and the open repeated after _REPLACED_RETRY_PAUSE_SECONDS; when that
+    happens on all _REPLACED_ATTEMPT_LIMIT attempts, AlreadyLocked is raised,
+    so the arm is refused as a duplicate rather than run unprotected."""
+    exclusive_pauses = shared_pauses = replaced = 0
     while True:
         held = ExitStack()
         try:
@@ -559,11 +568,13 @@ def _take_watcher_lock(path, root, until: float | None = None) -> ExitStack:
             held.close()
             raise
         held.close()
-        if replaced:
-            raise OSError(
-                f"watcher lock {path} was replaced while it was being taken"
+        replaced += 1
+        if replaced >= _REPLACED_ATTEMPT_LIMIT:
+            raise state_file.AlreadyLocked(
+                f"watcher lock {path} was replaced on each of {replaced} "
+                "attempts to take it"
             )
-        replaced = True
+        time.sleep(_REPLACED_RETRY_PAUSE_SECONDS)
 
 
 @contextmanager
