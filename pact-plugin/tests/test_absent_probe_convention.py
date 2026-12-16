@@ -654,7 +654,9 @@ REGISTRY = (
       "**Root check**, run ONCE: Glob with path {config_dir}/pact-sessions and pattern ./compact-summary.txt.",
       "If Glob returns it, Read it."
       " If the Read returns it, process it as below; if the Read errors, leave the file where it is, report the error and the file's path in the session briefing, and go on to step 5.",
-      "If Glob returns nothing or errors, there is no summary to read: go on to step 5."), 1),
+      "If Glob returns nothing, or errors with Directory does not exist for {config_dir}/pact-sessions, there is no"
+      " summary to read: go on to step 5.",
+      "On any other Glob error, report the error in the session briefing and go on to step 5."), 1),
     ("agents/pact-secretary.md", "To process a summary you read",
      ("compare it against pact-memory context", "include the findings in the session briefing",
       "and archive it as described below."), 1),
@@ -700,19 +702,23 @@ REGISTRY = (
       " returned and report to the team-lead that it was truncated, naming its pattern.",
       "Keep splitting the other searches until none is truncated, then process every match of the untruncated"
       " searches.",
+      "If any Glob in this step errors, skip this recovery and report the error to the team-lead.",
       "If that name is not a run of letters, digits, _ and -, skip this recovery and report the name to the team-lead"), 1),
     ("agents/pact-auditor.md", "decision-logs/{feature}-{domain}.md exists and is non-empty",
      ("check with Glob, path the repository root, pattern ./docs/decision-logs/{feature}-{domain}.md,"
       " then Read the file Glob returns to check it is non-empty.",
-      "Emit YELLOW with the expected path if it is absent or empty."), 1),
+      "Emit YELLOW with the expected path if it is absent or empty.",
+      "If Glob or the Read errors, emit YELLOW naming the expected path and the error."), 1),
     ("protocols/pact-audit.md", "decision-logs/{feature}-{domain}.md exists and is non-empty",
      ("check with Glob, path the repository root, pattern ./docs/decision-logs/{feature}-{domain}.md,"
       " then Read the file Glob returns to check it is non-empty.",
-      "Emit YELLOW with the expected path if it is absent or empty."), 1),
+      "Emit YELLOW with the expected path if it is absent or empty.",
+      "If Glob or the Read errors, emit YELLOW naming the expected path and the error."), 1),
     ("protocols/pact-protocols.md", "decision-logs/{feature}-{domain}.md exists and is non-empty",
      ("check with Glob, path the repository root, pattern ./docs/decision-logs/{feature}-{domain}.md,"
       " then Read the file Glob returns to check it is non-empty.",
-      "Emit YELLOW with the expected path if it is absent or empty."), 1),
+      "Emit YELLOW with the expected path if it is absent or empty.",
+      "If Glob or the Read errors, emit YELLOW naming the expected path and the error."), 1),
     ("commands/comPACT.md", "briefly if they exist",
      ("find them with the Glob tool, path the worktree, pattern ./docs/plans/**/*.md, then ./docs/preparation/**/*.md, then ./docs/architecture/**/*.md;"
       " zero matches means that folder holds none.",), 2),

@@ -4256,6 +4256,26 @@ class TestSummaryReadSettleSeat:
         bootstrap_gate._settle_before_summary_read(frame)
         assert len(calls) == 1
 
+    # The link row settles on its given name alone: it resolves to another existing
+    # file. The NUL row settles because realpath raises on it.
+    @pytest.mark.parametrize("name", ["link-named-summary", "nul-byte"])
+    def test_a_grep_path_settles_on_its_given_name_or_an_unresolvable_path(self, monkeypatch, tmp_path, name):
+        import bootstrap_gate
+
+        sid = tmp_path / "pact-sessions" / "proj" / "sid"
+        sid.mkdir(parents=True)
+        if name == "link-named-summary":
+            (sid / "notes.md").write_text("x")
+            (sid / "compact-summary.txt").symlink_to(sid / "notes.md")
+            path = str(sid / "compact-summary.txt")
+        else:
+            path = str(sid) + "/notes\0.md"
+        calls = self._spy(monkeypatch)
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+        frame = {"tool_name": "Grep", "tool_input": {"pattern": "x", "path": path}, "cwd": "/elsewhere"}
+        bootstrap_gate._settle_before_summary_read(frame)
+        assert len(calls) == 1
+
     def test_a_negated_glob_in_a_session_directory_settles(self, monkeypatch):
         import bootstrap_gate
 
