@@ -145,9 +145,10 @@ PACT_REVIEW_* value), a root, round or lane begin cannot create (including an
 unreadable root), or an internal error (with a traceback); 2 a safety refusal,
 including a root of /, a wrong root name, the home directory, a symlinked,
 non-directory or unsafe root, an unreadable root for end and prune, a marker
-naming another session, and a missing, unopenable or unsafe sweep parent; 3
-free space below the threshold or unmeasurable (begin, fail closed); 4 a
-deletion failed after one retry. Reports and warnings go to stderr.
+naming another session, and a missing, unopenable or unsafe sweep parent (not
+checked when the sweep is disabled); 3 free space below the threshold or
+unmeasurable (begin, fail closed); 4 a deletion failed after one retry. Reports
+and warnings go to stderr.
 """
 
 HELP_BEGIN = """\
@@ -174,14 +175,15 @@ every dead root it judged within it. A root whose walk needs more than the
 budget is never finished by begin, only by the sweep command. A root whose walk
 stopped is recorded in this session's own root: while the root's own times are
 unchanged and the record is within the orphan age, this session's next begin
-skips it without a walk, and after that visits it last; the sweep command
-judges it and drops the record. One warning lists the roots the budget left and
-another the roots skipped as recorded overruns, and an exit-3 refusal gives the
-sweep command that finishes them; when none was left but the sweep kept roots
-without judging them, it gives the sweep command that re-checks them instead.
-An invalid PACT_REVIEW_ORPHAN_HOURS or --session skips the sweep with a
-warning; an OS error or refusal inside the sweep stops it with a warning, and
-begin keeps its own exit.
+skips it without a walk, and after that visits it last; a sweep command without
+--dry-run judges it and drops the record (--dry-run writes no cache, so the
+record stays). One warning lists the roots the budget left and another the
+roots skipped as recorded overruns, and an exit-3 refusal gives the sweep
+command that finishes them; when none was left but the sweep kept roots without
+judging them, it gives the sweep command that re-checks them instead. An
+invalid PACT_REVIEW_ORPHAN_HOURS or --session skips the sweep with a warning;
+an OS error or refusal inside the sweep stops it with a warning, and begin
+keeps its own exit.
 
 Output: one JSON object on stdout when the round is created (also on exit 4),
 none on exit 1, 2 or 3. Keys: root, round_dir, scratch_dir, tmp, tmpdir_len,
@@ -205,12 +207,14 @@ Prints no JSON.
 HELP_SWEEP = """\
 Remove other sessions' review roots under --parent idle past the orphan age (96
 h; set by --orphan-hours or PACT_REVIEW_ORPHAN_HOURS, 0 disables, other values
-below 24 exit 1). A candidate is a same-device pact-review-<8 hex> directory
-you own, not group- or other-writable, whose marker names its tag or which
-holds an rNN directory. A moved-aside leftover that an interrupted sweep left
-behind (.pact-review-sweeping-*) is also a candidate: it is judged and, when
-idle, deleted. It reaches only entries directly under --parent, so sessions
-whose TMPDIR resolves to different directories never sweep each other.
+below 24 exit 1). A disabled sweep checks the --parent argument (a relative or
+'..' path exits 1) but never opens the parent, so a missing or unsafe parent is
+not refused. A candidate is a same-device pact-review-<8 hex> directory you
+own, not group- or other-writable, whose marker names its tag or which holds an
+rNN directory. A moved-aside leftover that an interrupted sweep left behind
+(.pact-review-sweeping-*) is also a candidate: it is judged and, when idle,
+deleted. It reaches only entries directly under --parent, so sessions whose
+TMPDIR resolves to different directories never sweep each other.
 
 A root is idle when no single-link file and no directory below it changed
 within the orphan age; a file with more than one hard link never counts, so
@@ -235,8 +239,9 @@ the orphan age the next sweep reuses the record, and a round-start begin then
 skips a no-marker root without the warning. A round-start begin's budget
 overrun is recorded too: it makes a later round-start begin skip that root
 while the record holds and visit it last once it lapses, and sweep itself
-always walks it. Any other record only keeps a root or aside; a missing or
-malformed one reads as no record.
+always walks it; a sweep without --dry-run then drops the record, and --dry-run
+writes no cache, so the record stays. Any other record only keeps a root or
+aside; a missing or malformed one reads as no record.
 
 An idle root is renamed aside to .pact-review-sweeping-TAG-PID-HEX, re-checked
 and deleted; a heartbeat that reaches the moved root itself before the re-check
@@ -1463,14 +1468,19 @@ def _has_round_dir(fd):
         )
 
 
+def check_sweep_parent_arg(parent):
+    """The --parent argument check, with no disk access: absolute, no '..'."""
+    if not os.path.isabs(parent) or ".." in parent.split(os.sep):
+        raise UsageError(f"sweep parent must be an absolute path without '..': {parent}")
+
+
 def open_sweep_parent(parent):
     """Open the directory the sweep scans and gate it (owner and sticky/private).
 
     A symlinked parent is followed on purpose (macOS /tmp), as validate_root
     allows; every later step is relative to the returned descriptor.
     """
-    if not os.path.isabs(parent) or ".." in parent.split(os.sep):
-        raise UsageError(f"sweep parent must be an absolute path without '..': {parent}")
+    check_sweep_parent_arg(parent)
     display = os.path.normpath(parent)
     try:
         fd = os.open(display, os.O_RDONLY | os.O_DIRECTORY)
@@ -2421,6 +2431,10 @@ def cmd_sweep(args):
     if not SWEEP_TAG_RE.fullmatch(args.session):
         raise UsageError(f"sweep --session must be exactly 8 lowercase hex characters: {args.session!r}")
     hours = resolve_orphan_hours(args.orphan_hours)
+    if hours == 0:
+        # A disabled sweep never touches the disk, but a malformed --parent is
+        # still the caller's mistake. begin does not come through here.
+        check_sweep_parent_arg(args.parent)
     warnings = []
     result = {"swept": [], "skipped": [], "failed": []}
     try:
