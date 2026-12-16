@@ -60,7 +60,7 @@ def classify_frame(input_data: dict[str, Any]) -> str:
 def deferral_line(source: str, frame: str, task_id: object) -> str:
     """The one-line stderr record. Pure; never raises."""
     try:
-        safe_id = report_safe(task_id if task_id else "unknown")
+        safe_id = report_safe("unknown" if task_id is None or task_id == "" else task_id)
     except Exception:
         safe_id = "unknown"
     return (

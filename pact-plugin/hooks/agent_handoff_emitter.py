@@ -82,7 +82,8 @@ revision that the occupant-only key suppressed. The marker
 machinery lives in shared/agent_handoff_marker.py (SSOT shared with
 task_lifecycle_gate.py's #869 lead-side emit).
 
-# livelock-safe: pure journal-writer; zero emission sinks. Writes at most
+# livelock-safe: journal-writer; its only emission sinks are the stderr
+# diagnostic lines pinned by identity in the livelock guard. Writes at most
 # one agent_handoff event per (team, task_id, occupant) via an O_EXCL
 # sidecar marker gated on (a) hook_event_name OR disk-status, (b)
 # handoff-presence in task_metadata, and exits 0 suppressOutput on every

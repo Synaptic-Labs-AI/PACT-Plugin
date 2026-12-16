@@ -7,9 +7,9 @@ Used by: session_init.py (R3 malformed-stdin gate) to record failures that
          ALL affected sessions (team-lead and teammates) without risking an
          unreapable `unknown-{hex}/` directory leak; pin_caps_gate.py
          (_FAIL_BASELINE_READ, _FAIL_DECISION, _FAIL_UNEXPECTED); and
-         agent_handoff_emitter.py plus task_lifecycle_gate.py, through
-         shared/frame_role.note_deferral, for a handoff emit deferred because
-         the session context is not yet persisted.
+         task_lifecycle_gate.py, through shared/frame_role.note_deferral, for
+         a lead-side handoff emit deferred because the session context is not
+         yet persisted (agent_handoff_emitter.py writes no entry).
 
 The normal session_journal.py writes into a per-session directory keyed by
 session_id. When session_init.py hits a malformed-stdin path it has no
@@ -83,7 +83,7 @@ def append_failure(
     source: str | None = None,
 ) -> None:
     """
-    Append a session_init failure record to the ring buffer log.
+    Append a hook failure record to the ring buffer log.
 
     Record fields:
         ts             — ISO 8601 UTC timestamp (matches session_journal)
@@ -94,7 +94,8 @@ def append_failure(
                          "pin_caps_gate_baseline_read",
                          "pin_caps_gate_decision",
                          "pin_caps_gate_unexpected" from pin_caps_gate;
-                         "handoff_emit_deferred" from frame_role)
+                         "handoff_emit_deferred" from task_lifecycle_gate,
+                         through frame_role.note_deferral)
         error          — free-form error detail, truncated to 200 chars;
                          None is tolerated and normalized to an empty string
         cwd            — current working directory (optional)
@@ -108,7 +109,7 @@ def append_failure(
     Fail-open contract: returns None on success AND on any failure. Never
     raises. Lock timeouts, missing directories, disk errors, JSON encode
     failures, and malformed existing content are all swallowed silently.
-    The log exists to observe session_init failures, not create new ones.
+    The log exists to observe hook failures, not create new ones.
 
     Args:
         classification: Short enum string identifying the failure kind.
@@ -117,7 +118,8 @@ def append_failure(
                sites may occasionally pass None unintentionally, and the
                ring buffer handles it gracefully rather than raising.
         cwd: Current working directory at the time of failure (optional).
-        source: Session source string from stdin input (optional).
+        source: Session source string from stdin input (optional); left
+                unset by note_deferral, which puts the hook name in error.
     """
     try:
         # Construct the record up front so any formatting failure (unlikely

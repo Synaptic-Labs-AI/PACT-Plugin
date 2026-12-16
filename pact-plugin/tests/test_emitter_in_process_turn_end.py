@@ -47,10 +47,11 @@ def _task(home: Path) -> Path:
 
 def _home(tmp_path: Path, *, context: bool = True,
           lead_session_id: str | None = SID,
-          owner: str | None = "architect") -> Path:
+          owner: str | None = "architect",
+          project_dir: str = f"/tmp/{SLUG}") -> Path:
     """Task 7 in progress with a stored handoff (owner None: no owner key);
-    optionally the persisted context, and a team config whose leadSessionId
-    is lead_session_id (None: no config at all)."""
+    optionally the persisted context (project_dir "": no journal path), and a
+    team config whose leadSessionId is lead_session_id (None: no config)."""
     home = tmp_path / "home"
     _task(home).parent.mkdir(parents=True)
     record = {
@@ -70,7 +71,7 @@ def _home(tmp_path: Path, *, context: bool = True,
         session_dir = _session_dir(home)
         session_dir.mkdir(parents=True)
         (session_dir / "pact-session-context.json").write_text(json.dumps({
-            "team_name": TEAM, "session_id": SID, "project_dir": f"/tmp/{SLUG}",
+            "team_name": TEAM, "session_id": SID, "project_dir": project_dir,
             "plugin_root": "", "started_at": "2026-01-01T00:00:00Z",
         }), encoding="utf-8")
     return home
@@ -235,3 +236,15 @@ def test_no_context_lead_agent_type_frame_writes_no_emitter_entry(tmp_path):
     for key in ("teammate_name", "team_name"):
         frame.pop(key)
     _assert_lead_deferral(_run(home, frame), home, [])
+
+
+def test_teammate_self_completion_without_a_journal_path_is_silent(tmp_path):
+    """The real gate on the teammate's own in-process completion, with a
+    context whose project_dir is empty: the lead-side emit has no journal and
+    the frame is not the lead's, so it prints no deferral line and writes no
+    failure-log entry. The control above, with a full context, writes the row."""
+    home = _home(tmp_path, project_dir="")
+    result = _self_complete(home)
+    assert PREFIX not in result.stdout + result.stderr
+    assert _failures(home) == []
+    assert _rows(home, "agent_handoff") == []

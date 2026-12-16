@@ -211,15 +211,22 @@ def _is_print_to_stderr(node: ast.Call) -> bool:
     )
 
 
-# The emitter's stderr lines, pinned by IDENTITY. A `literal:` entry matches a
-# print whose first argument starts with that text (the f-string remainder may
-# vary); a `call:` entry matches a print whose first argument is a call to that
-# function. Each entry is one terminal exit path, so each appears exactly once.
-_EMITTER_STDERR_ALLOWLIST = frozenset({
-    "literal:agent_handoff_emitter: missing required field(s)",
-    "literal:agent_handoff_emitter: resolved store",
-    "call:deferral_line",
-})
+# Each livelock-class hook's stderr lines, pinned by IDENTITY, mapped to the
+# number of prints that carry it. A `literal:` entry matches a print whose
+# first argument starts with that text (the f-string remainder may vary); a
+# `call:` entry matches a print whose first argument is a call to that
+# function. An empty allowlist means the hook prints nothing to stderr.
+_EMITTER_STDERR_ALLOWLIST = {
+    "literal:agent_handoff_emitter: missing required field(s)": 1,
+    "literal:agent_handoff_emitter: resolved store": 1,
+    "call:deferral_line": 1,
+}
+_STDERR_ALLOWLISTS = {
+    "agent_handoff_emitter.py": _EMITTER_STDERR_ALLOWLIST,
+    # A held-wait write error and the outer exception handler, each terminal.
+    "teammate_idle.py": {"literal:Hook warning (teammate_idle)": 2},
+    "stop_background_gate.py": {},
+}
 
 
 def _stderr_print_identities(source: str) -> list[str]:
@@ -249,7 +256,7 @@ def _stderr_print_identities(source: str) -> list[str]:
     return identities
 
 
-def _allowlist_entry_for(identity: str, allowlist: frozenset[str]) -> str | None:
+def _allowlist_entry_for(identity: str, allowlist: dict[str, int]) -> str | None:
     """The allowlist entry `identity` matches, or None."""
     for entry in allowlist:
         if entry.startswith("literal:"):
@@ -262,12 +269,17 @@ def _allowlist_entry_for(identity: str, allowlist: frozenset[str]) -> str | None
     return None
 
 
-def _emitter_stderr_allowlist_failures(
-    source: str, allowlist: frozenset[str] = _EMITTER_STDERR_ALLOWLIST
+def _stderr_allowlist_failures(
+    source: str, allowlist: dict[str, int] = _EMITTER_STDERR_ALLOWLIST
 ) -> list[str]:
-    """Every way `source`'s stderr prints break the allowlist: an identity no
-    entry matches, or an entry matched other than exactly once."""
-    failures: list[str] = []
+    """Every way `source`'s stderr output breaks the allowlist: a stderr write
+    that is not a print, an identity no entry matches, or an entry matched
+    other than its expected count. The livelock-safe marker exempts none."""
+    failures: list[str] = [
+        f"non-print stderr sink {sink}"
+        for sink in _scan_ast_for_emission_sinks(source)
+        if sink.startswith("sys.stderr.write")
+    ]
     counts = {entry: 0 for entry in allowlist}
     for identity in _stderr_print_identities(source):
         entry = _allowlist_entry_for(identity, allowlist)
@@ -276,8 +288,11 @@ def _emitter_stderr_allowlist_failures(
         else:
             counts[entry] += 1
     for entry, count in sorted(counts.items()):
-        if count != 1:
-            failures.append(f"allowlisted sink {entry} appears {count} times, expected 1")
+        if count != allowlist[entry]:
+            failures.append(
+                f"allowlisted sink {entry} appears {count} times, "
+                f"expected {allowlist[entry]}"
+            )
     return failures
 
 
@@ -339,7 +354,7 @@ class TestLayer1a_ASTSinkScan:
         blocking-decision, stream-write or exit(2) sink is a regression.
         """
         source = (_HOOKS_DIR / "agent_handoff_emitter.py").read_text(encoding="utf-8")
-        failures = _emitter_stderr_allowlist_failures(source)
+        failures = _stderr_allowlist_failures(source)
         assert not failures, (
             f"emitter stderr sinks drifted from the identity allowlist: {failures}"
         )
@@ -349,6 +364,16 @@ class TestLayer1a_ASTSinkScan:
         ]
         assert not other_sinks, (
             f"emitter gained a non-allowlisted emission sink: {other_sinks}"
+        )
+
+    @pytest.mark.parametrize("hook", sorted(_STDERR_ALLOWLISTS))
+    def test_stderr_prints_match_the_identity_allowlist(self, hook):
+        """Every livelock-class hook's stderr prints, by identity and count.
+        The `# livelock-safe:` marker does not cover a new stderr line."""
+        source = (_HOOKS_DIR / hook).read_text(encoding="utf-8")
+        failures = _stderr_allowlist_failures(source, _STDERR_ALLOWLISTS[hook])
+        assert not failures, (
+            f"{hook} stderr sinks drifted from the identity allowlist: {failures}"
         )
 
     def test_teammate_idle_opts_out_via_docstring_marker(self):
@@ -897,8 +922,8 @@ class TestLayer4_CounterTestByRevert:
         Revert shape: the real emitter source plus one rogue stderr print.
         CONTROL: the unmutated source passes, so the failure is the rogue."""
         source = (_HOOKS_DIR / "agent_handoff_emitter.py").read_text(encoding="utf-8")
-        assert _emitter_stderr_allowlist_failures(source) == []
-        failures = _emitter_stderr_allowlist_failures(
+        assert _stderr_allowlist_failures(source) == []
+        failures = _stderr_allowlist_failures(
             source + '\nprint("rogue", file=sys.stderr)\n'
         )
         assert failures == ["unlisted stderr print literal:rogue"], failures
@@ -908,7 +933,7 @@ class TestLayer4_CounterTestByRevert:
 
         Revert shape: one allowlisted sink printed twice."""
         source = (_HOOKS_DIR / "agent_handoff_emitter.py").read_text(encoding="utf-8")
-        failures = _emitter_stderr_allowlist_failures(
+        failures = _stderr_allowlist_failures(
             source
             + '\nprint(f"agent_handoff_emitter: resolved store {x}", file=sys.stderr)\n'
         )
@@ -916,6 +941,53 @@ class TestLayer4_CounterTestByRevert:
             "allowlisted sink literal:agent_handoff_emitter: resolved store "
             "appears 2 times, expected 1"
         ], failures
+
+    def test_teammate_idle_allowlist_rejects_a_third_warning(self):
+        """Target: TestLayer1a_ASTSinkScan::test_stderr_prints_match_the_identity_allowlist[teammate_idle.py].
+
+        Revert shape: the real hook source plus one more Hook warning print,
+        then one unlisted print. CONTROL: the unmutated source passes."""
+        allowlist = _STDERR_ALLOWLISTS["teammate_idle.py"]
+        source = (_HOOKS_DIR / "teammate_idle.py").read_text(encoding="utf-8")
+        assert _stderr_allowlist_failures(source, allowlist) == []
+        assert _stderr_allowlist_failures(
+            source + '\nprint(f"Hook warning (teammate_idle): {x}", file=sys.stderr)\n',
+            allowlist,
+        ) == [
+            "allowlisted sink literal:Hook warning (teammate_idle) "
+            "appears 3 times, expected 2"
+        ]
+        assert _stderr_allowlist_failures(
+            source + '\nprint("rogue", file=sys.stderr)\n', allowlist
+        ) == ["unlisted stderr print literal:rogue"]
+
+    @pytest.mark.parametrize("hook", sorted(_STDERR_ALLOWLISTS))
+    def test_allowlist_rejects_a_stderr_write(self, hook):
+        """Target: TestLayer1a_ASTSinkScan::test_stderr_prints_match_the_identity_allowlist.
+
+        Revert shape: the real hook source plus one sys.stderr.write, which
+        the print allowlist cannot see and the marker would otherwise excuse.
+        CONTROL: the unmutated source passes."""
+        allowlist = _STDERR_ALLOWLISTS[hook]
+        source = (_HOOKS_DIR / hook).read_text(encoding="utf-8")
+        assert _stderr_allowlist_failures(source, allowlist) == []
+        mutated = source + '\nsys.stderr.write("rogue")\n'
+        line = mutated.count("\n")
+        assert _stderr_allowlist_failures(mutated, allowlist) == [
+            f"non-print stderr sink sys.stderr.write at line {line}"
+        ]
+
+    def test_stop_background_gate_allowlist_rejects_any_stderr_print(self):
+        """Target: TestLayer1a_ASTSinkScan::test_stderr_prints_match_the_identity_allowlist[stop_background_gate.py].
+
+        Revert shape: the real hook source plus one stderr print.
+        CONTROL: the unmutated source passes."""
+        allowlist = _STDERR_ALLOWLISTS["stop_background_gate.py"]
+        source = (_HOOKS_DIR / "stop_background_gate.py").read_text(encoding="utf-8")
+        assert _stderr_allowlist_failures(source, allowlist) == []
+        assert _stderr_allowlist_failures(
+            source + '\nprint(f"stop: {x}", file=sys.stderr)\n', allowlist
+        ) == ["unlisted stderr print literal:stop: "]
 
     def test_an_unattested_blocking_stop_hook_turns_layer1a_red(
         self, tmp_path, monkeypatch

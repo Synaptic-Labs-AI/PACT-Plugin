@@ -127,9 +127,9 @@ PACT handoff emit deferred: reason=session_context_unavailable frame=<lead|teamm
 | Field | Values |
 |---|---|
 | `reason` | Always `session_context_unavailable`. |
-| `frame` | `lead`: the lead's session, which includes an in-process teammate (it shares the lead's session). `teammate`: a separate-process (tmux) teammate. |
+| `frame` | `lead`: the lead's session, which includes an in-process teammate (it shares the lead's session). `teammate`: a frame with a `teammate_name` that no team config matches to the lead's session: a separate-process (tmux) teammate, or an in-process teammate whose team config is missing or names an out-of-date lead session. |
 | `source` | `agent_handoff_emitter`: the TaskCompleted hook. `task_lifecycle_gate`: the lead-side emit at `TaskUpdate(status=completed)`. |
-| `task_id` | The task id, sanitized for logs; `unknown` when the frame has none. |
+| `task_id` | The task id, sanitized for logs; `unknown` when the id is missing or empty. |
 
 When it prints:
 
@@ -142,9 +142,10 @@ Failure log: only `task_lifecycle_gate` writes it, once per completion, alongsid
 
 What a host may do:
 
-- `frame=teammate`: nothing. The lead-side emit journals a tmux teammate's HANDOFF when the lead completes the task.
-- `frame=lead` from a frame whose `agent_type` is a PACT lead spelling or absent: a row may be missing. Once the session context is persisted, re-dispatch TaskCompleted for that task from that frame (for a `source=task_lifecycle_gate` line, from the lead's frame). No emitted-marker was claimed, so the re-dispatch writes exactly one row, and the content-keyed marker turns any further re-dispatch into a no-op.
-- `frame=lead` from an in-process teammate frame (its `agent_type` is the teammate's own, not a lead spelling): nothing. The emitter leaves these frames to the lead-side emit, which writes the row when the lead completes the task with `TaskUpdate(status=completed)`; re-dispatching the frame writes no row.
+- Once the session context is persisted, re-dispatching TaskCompleted for the task from the frame that printed the line is safe (for a `source=task_lifecycle_gate` line, use the lead's frame). No emitted-marker was claimed, so a re-dispatch writes at most one row, and the content-keyed marker turns any further re-dispatch into a no-op.
+- A re-dispatch writes the row for a frame whose `agent_type` is a PACT lead spelling or absent, and for an in-process teammate whose team config is missing (`frame=teammate`).
+- A re-dispatch writes no row for a tmux teammate, for an in-process teammate (`frame=lead`, or `frame=teammate` when its team config names an out-of-date lead session), or for a task with no HANDOFF. For those frames the lead-side emit writes the row when the lead completes the task with `TaskUpdate(status=completed)`.
+- An in-process teammate that completes its own task before the session context is persisted gets no row at completion. Only the emitter's stderr line records it: the lead-side emit does not run, no failure-log entry is written, and re-dispatching TaskCompleted writes no row. To write the row, once the session context is persisted, re-write the task's `metadata.handoff` with `TaskUpdate` from the lead or that teammate; the post-completion write emits the row once.
 - PACT does not retry inside the hook.
 
 ## Full Documentation

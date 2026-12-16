@@ -7,6 +7,8 @@ before the session context is persisted.
 
 import json
 
+import pytest
+
 from shared.failure_log import read_failures
 from shared.frame_role import (
     DEFERRAL_CLASSIFICATION,
@@ -61,22 +63,26 @@ class TestDeferralLine:
         line = deferral_line("s", FRAME_LEAD, "7\nPACT forged")
         assert "\n" not in line and line.endswith("task_id=7PACT forged")
 
-    def test_missing_task_id_reads_unknown(self):
-        assert deferral_line("s", FRAME_LEAD, None).endswith("task_id=unknown")
+    @pytest.mark.parametrize("task_id", [None, ""])
+    def test_missing_task_id_reads_unknown(self, task_id):
+        assert deferral_line("s", FRAME_LEAD, task_id).endswith("task_id=unknown")
+
+    def test_falsy_task_id_is_rendered(self):
+        assert deferral_line("s", FRAME_LEAD, 0).endswith("task_id=0")
 
 
 class TestNoteDeferral:
     def test_lead_frame_writes_one_entry(self):
-        note_deferral("agent_handoff_emitter", FRAME_LEAD, "7", "/w")
+        note_deferral("task_lifecycle_gate", FRAME_LEAD, "7", "/w")
         entries = read_failures()
         # source is the failure log's session source, so it stays unset; the
         # hook name is in the error text.
         assert [(e["classification"], e["source"], e["cwd"]) for e in entries] == [
             (DEFERRAL_CLASSIFICATION, None, "/w")
         ]
-        assert entries[0]["error"] == deferral_line("agent_handoff_emitter", FRAME_LEAD, "7")
+        assert entries[0]["error"] == deferral_line("task_lifecycle_gate", FRAME_LEAD, "7")
 
     def test_teammate_and_unknown_frames_write_nothing(self):
-        note_deferral("agent_handoff_emitter", FRAME_TEAMMATE, "7")
-        note_deferral("agent_handoff_emitter", FRAME_UNKNOWN, "7")
+        note_deferral("task_lifecycle_gate", FRAME_TEAMMATE, "7")
+        note_deferral("task_lifecycle_gate", FRAME_UNKNOWN, "7")
         assert read_failures() == []
