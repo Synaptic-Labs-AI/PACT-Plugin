@@ -150,6 +150,7 @@ KNOWN_MODULE_PATH_USES = Counter({
 # design: the count is edited with it.
 KNOWN_NAME_SITES = Counter({
     ("hooks/acceptance_stall_gate.py", "may_resolve_a_team"): 1,  # existence read
+    ("hooks/wait_filler_gate.py", "_may_have_pact_team"): 1,  # read (team_name check)
     ("hooks/dispatch_gate.py", "<module>"): 2,                   # message text
     ("hooks/dispatch_gate.py", "evaluate_dispatch"): 3,          # message text
     ("hooks/bootstrap_gate.py", "is_marker_set"): 1,             # docstring

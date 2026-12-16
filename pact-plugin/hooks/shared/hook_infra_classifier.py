@@ -90,8 +90,9 @@ SEAM_DEPENDENT_HOOKS: frozenset[str] = frozenset({
     # to it alone can break every seam the gate crosses.
     "acceptance_stall_launcher",
     # wait_filler_gate: the background-launch advisory reads team config and the
-    # session registry to tell a teammate from an Agent-tool subagent. That path
-    # never denies and fails open, so it is L2-only.
+    # session registry to tell a teammate from an Agent-tool subagent. The lead
+    # turn end reads pact_wait's lock files and the platform's transcript; see
+    # L3_LIVE_PROBE_HOOKS.
     "wait_filler_gate",
     # stop_background_gate: the Stop turn-end gate resolves the team from the
     # session context or the session registry, reads the task store and the
@@ -152,11 +153,16 @@ SEAM_DEPENDENT_HOOKS: frozenset[str] = frozenset({
 # changed transcript layout, every staged summary expires unmatched: it is
 # journaled as {unknown, expired}, but the lead's own summary is then parked as
 # unattributed and never becomes compact-summary.txt.
+#
+# wait_filler_gate ends the lead's turn when a watcher of this session holds its
+# lock (pact_wait's holder record) or when filler repeats in one turn (the
+# transcript line that opened it). On a broken lock or transcript seam both
+# fall back to a plain deny with no error, so the turn end silently never fires.
 L3_LIVE_PROBE_HOOKS: frozenset[str] = frozenset({
     "missed_wake_scan", "teammate_idle", "agent_handoff_emitter",
     "task_lifecycle_gate", "stop_background_gate", "validate_handoff",
     "session_init", "postcompact_archive", "bootstrap_gate",
-    "acceptance_stall_gate", "acceptance_stall_launcher",
+    "acceptance_stall_gate", "acceptance_stall_launcher", "wait_filler_gate",
 })
 
 # Seam-dependent hooks ASSESSED in the CODE-phase fails-silent check and HELD at

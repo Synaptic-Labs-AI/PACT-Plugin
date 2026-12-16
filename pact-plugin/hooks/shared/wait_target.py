@@ -416,10 +416,12 @@ def is_wait_watcher_command(command: Any) -> bool:
 # --- the holder wait: one builder, one classifier ---------------------------
 
 # Blocks until the lock on the named file is released or the given number
-# of seconds passes, then exits 0 either way.
+# of seconds passes, then exits 0 either way. A watcher removes its lock file
+# on exit, so a file already gone means the holder has exited: exit 0 too.
 _HOLDER_WAIT_CODE = (
     "import fcntl,os,signal,sys;signal.signal(signal.SIGALRM,lambda*_:os._exit(0));"
-    "signal.alarm(int(sys.argv[2]));fcntl.flock(open(sys.argv[1]),fcntl.LOCK_SH)"
+    "signal.alarm(int(sys.argv[2]));"
+    'exec("try:fcntl.flock(open(sys.argv[1]),fcntl.LOCK_SH)\\nexcept OSError:pass")'
 )
 HOLDER_WAIT_MAX_SECONDS = 86400
 _HOLDER_WAIT_SHAPE = re.compile(
@@ -429,7 +431,9 @@ _HOLDER_WAIT_SHAPE = re.compile(
     re.ASCII,
 )
 _HOLDER_WAIT_BOUND = re.compile(r"[1-9][0-9]{0,4}\Z", re.ASCII)
-_WATCHER_LOCK_NAME = re.compile(r"wait-[0-9a-f]{64}\.lock\Z")
+# pact_wait's lock names: wait-<session>-<digest>.lock, or wait-<digest>.lock
+# when the launcher has no usable session id.
+_WATCHER_LOCK_NAME = re.compile(r"wait-(?:[A-Za-z0-9_-]{1,64}-)?[0-9a-f]{64}\.lock\Z")
 _HOLDER_WAIT_PATH_MAX_BYTES = 4096
 
 

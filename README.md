@@ -665,7 +665,7 @@ When installed as a plugin, PACT lives in your plugin cache:
 │   └── cache/
 │       └── pact-plugin/
 │           └── PACT/
-│               └── 4.9.6/      # Plugin version
+│               └── 4.9.7/      # Plugin version
 │                   ├── agents/
 │                   ├── commands/
 │                   ├── skills/
