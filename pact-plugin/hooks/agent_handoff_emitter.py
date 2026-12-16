@@ -24,6 +24,11 @@ Emission invariant: write ONE event for each distinct handoff content, iff
 AND
 (2)  task_metadata.get("handoff") is truthy
 AND
+(2b) the frame is not an in-process frame (agent_id present) that passes
+     pact_context.is_canonical_journal_frame; those defer to the lead-side
+     emit at the real completion, because TaskCompleted also fires at an
+     in-process teammate's turn end
+AND
 (3)  the sidecar marker for this (team, task_id, occupant, handoff content)
      does not yet exist. The CONTENT term is what makes a post-completion
      HANDOFF revision emit again rather than be suppressed.
@@ -394,8 +399,9 @@ def main() -> None:
         # belongs to another store must write NEITHER event, and evaluating
         # that guard after this call left the snapshot in the journal under
         # the payload subject while the handoff was suppressed. The hardened
-        # exits below (signal gate, handoff-presence gate, marker gate) would make an after-the-emit call unreachable for
-        # exactly the tasks whose seam coverage matters here — self-completed
+        # exits below (signal gate, handoff-presence gate, marker gate) would
+        # make an after-the-emit call unreachable for exactly the tasks whose
+        # seam coverage matters here — self-completed
         # tasks with sibling metadata but no/malformed handoff, and signal
         # tasks (which DO snapshot; the agent_handoff suppression below is
         # untouched). Isolation from the handoff path is carried by the
@@ -421,6 +427,23 @@ def main() -> None:
             )
         except Exception:
             pass
+
+        # In-process frame. TaskCompleted also fires at a teammate's TURN END
+        # while it holds an in-progress task, so this fire may not be a
+        # completion. The lead-side emit
+        # (task_lifecycle_gate._emit_lead_side_agent_handoff) writes the row at
+        # the real completion and runs only in a canonical journal frame, so
+        # step aside only when this frame passes that same test: the two then
+        # fail closed together. If the test cannot resolve, keep this emit. The
+        # snapshot above still fires.
+        frame_agent_id = input_data.get("agent_id")
+        if (
+            isinstance(frame_agent_id, str)
+            and frame_agent_id.strip()
+            and pact_context.is_canonical_journal_frame(input_data)
+        ):
+            print(_SUPPRESS_OUTPUT)
+            sys.exit(0)
 
         # `or {}` handles explicit JSON null in addition to missing key —
         # .get("metadata", {}) returns None when the key is present with a

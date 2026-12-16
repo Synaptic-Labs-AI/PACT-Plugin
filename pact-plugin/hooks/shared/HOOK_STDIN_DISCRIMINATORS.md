@@ -93,6 +93,11 @@ should re-measure rather than cite it.
   `agent_id`. The member check reads only the exact shape of `agent_id`, to
   tell an in-process teammate from an Agent-tool subagent, and falls back to
   `agent_type` when the id is absent; lead versus teammate never keys on it.
+  On TaskCompleted, `agent_id` marks an in-process teammate or subagent frame.
+  Such a frame also fires at the teammate's TURN END while it holds an
+  in-progress task (documented platform behaviour), so it is not a completion
+  signal; `agent_handoff_emitter` skips its handoff emit there when
+  `is_canonical_journal_frame` holds, and the lead-side emit writes the row.
 - **`team_name`** — absent on most events; present on stdin only for a
   **teammate `TaskCompleted`** frame (see the table). It identifies the team,
   not the role, and it is NOT a "this is a teammate" flag you can rely on for
@@ -124,7 +129,7 @@ empty.
 | UserPromptSubmit | `agent_type` | lead spelling | *(no teammate fire path — see note)* | absent | no | lead: yes |
 | PreToolUse | `agent_type` | lead spelling | separate-process: `pact-<specialist>` · in-process: the member's name, with an `agent_id` | — | **no** | lead: yes · teammate: no |
 | PostToolUse (incl. `TaskCreate` / `TaskUpdate`) | `agent_type` | lead spelling | separate-process: `pact-<specialist>` · in-process: the member's name | — | **no** | lead: yes · teammate: no |
-| TaskCompleted | `agent_type` | lead spelling | `pact-<specialist>` | — | lead: **no** · teammate: **yes** (also `teammate_name`) | lead: yes · teammate: no |
+| TaskCompleted | `agent_type` | lead spelling | `pact-<specialist>`; teammate frame with `agent_id` may be a turn end, not a completion | — | lead: **no** · teammate: **yes** (also `teammate_name`) | lead: yes · teammate: no |
 | PreCompact | `agent_type` (an in-process teammate's frame carries the lead's value, so no field marks it as a teammate) | lead spelling | in-process: lead spelling · separate-process: `pact-<specialist>` (inferred) | — | no | not read |
 | PostCompact | `agent_type` (an in-process teammate's frame carries the lead's value, so no field marks it as a teammate) | lead spelling | in-process: lead spelling · separate-process: `pact-<specialist>` (inferred) | — | no | lead: yes · in-process: yes (the lead's journal) · separate-process: no |
 
