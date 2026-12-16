@@ -805,8 +805,8 @@ CONVENTION_PHRASES = (
     "put the uncertain part in pattern, with at least one / in it: ./<name> for a file directly in path",
     "Zero matches means absent. Read only a path Glob returned.",
     "Put every folder that may not exist in pattern, never in path.",
-    "Only for a file this step, or the phase it closes, has just written under a folder that .gitignore ignores"
-    " or whose name starts with ., set path to that folder; then an error that the directory does not exist means the file is missing.",
+    "Only for a file this step, or the phase it closes, has just written, set path to that file's folder;"
+    " then an error that the directory does not exist means the file is missing.",
     "Glob matches files, never directories. To learn whether a directory exists, glob a file that lives in it.",
     "use the Grep tool with output_mode count on a file Glob has shown exists",
     "Do not probe with ls, stat, test, cat, head, wc -l, grep -q, grep -c or Read.",

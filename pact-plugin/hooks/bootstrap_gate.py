@@ -840,9 +840,11 @@ def _grep_glob_may_match_summary(glob: str) -> bool:
     that starts with ! excludes. When any part includes, the summary is reached only
     through an including part that may match it. When every part excludes, every
     other file is searched, and _may_match_summary only says an exclusion may match,
-    so the glob may match unless an exclusion is the summary's bare name, which the
-    tool excludes at every depth. A glob longer than _MAX_PATTERN_LENGTH returns may
-    match without being split; the caller's root check still decides.
+    so the glob may match unless an exclusion is the summary's bare name or **/ and
+    that name, the two literal forms the tool excludes at every depth. Any other
+    exclusion, such as a path-prefixed name, still settles. A glob longer than
+    _MAX_PATTERN_LENGTH returns may match without being split; the caller's root
+    check still decides.
     """
     if len(glob) > _MAX_PATTERN_LENGTH:
         return True
@@ -862,7 +864,8 @@ def _grep_glob_may_match_summary(glob: str) -> bool:
     including = [part for part in parts if not part.startswith("!")]
     if including:
         return any(_may_match_summary(part) for part in including)
-    return COMPACT_SUMMARY_NAME not in (part[1:] for part in parts)
+    excluding_everywhere = (COMPACT_SUMMARY_NAME, "**/" + COMPACT_SUMMARY_NAME)
+    return not any(part[1:] in excluding_everywhere for part in parts)
 
 
 def _search_root_may_hold_summary(root, cwd) -> bool:

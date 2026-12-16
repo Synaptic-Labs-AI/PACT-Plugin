@@ -4306,7 +4306,11 @@ class TestSummaryReadSettleSeat:
         ("!*.txt", True),
         ("!*", True),
         ("!compact*", True),
-        ("!**/compact-summary.txt", True),
+        ("!**/compact-summary.txt", False),
+        ("!**/sub/compact-summary.txt", True),
+        ("!*.md,!**/compact-summary.txt", False),
+        ("*.md,!**/compact-summary.txt", False),
+        ("*.txt,!**/compact-summary.txt", True),
         ("!{" + ",".join(f"q{i}" for i in range(299)) + ",compact-summary}.txt", True),
         ("!{compact-summary.txt," + "{a,b}" * 9 + "}", True),
         ("!(*.py)", True),
@@ -4318,7 +4322,9 @@ class TestSummaryReadSettleSeat:
             "brace-with-comma-other", "brace-other-name", "exclusion-naming-summary", "upper-case-exclusion",
             "include-other-exclude-summary", "space-include-other-exclude-summary", "exclusions-naming-summary",
             "later-exclusion-over-settles", "bare-bang-over-settles", "wildcard-exclusion-over-settles",
-            "star-exclusion-over-settles", "prefix-exclusion-over-settles", "any-depth-exclusion-over-settles",
+            "star-exclusion-over-settles", "prefix-exclusion-over-settles", "any-depth-exclusion-of-summary",
+            "any-depth-path-prefixed-exclusion-keeps-nested", "exclusions-naming-summary-at-any-depth",
+            "include-other-exclude-summary-at-any-depth", "include-may-match-exclude-summary-at-any-depth",
             "over-length-exclusion-over-settles", "nested-brace-exclusion-tool-rejects",
             "bang-paren-exclusion", "at-paren-include-over-settles"])
     def test_a_grep_glob_is_split_and_judged_as_the_grep_tool_reads_it(self, glob, settles):
