@@ -268,13 +268,13 @@ def test_a_second_sweeper_leaves_a_live_sweepers_aside_alone(tmp_path, capsys, c
     real_judge = review_scratch.judge_liveness_fd
     second = []
 
-    def judge_with_a_concurrent_sweep(fd, display, now, threshold_s):
+    def judge_with_a_concurrent_sweep(fd, display, now, threshold_s, deadline):
         name = os.path.basename(display)
         if not second and name.startswith(review_scratch.SWEEPING_PREFIX):
             # Flag first: an inner sweeper that judges this aside must reach the real walk.
             second.append((name, None))
             second[0] = (name, review_scratch.sweep_parent(str(parent), "22222222", 96, False, []))
-        return real_judge(fd, display, now, threshold_s)
+        return real_judge(fd, display, now, threshold_s, deadline)
 
     monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge_with_a_concurrent_sweep)
     rc, out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(parent))
@@ -294,7 +294,7 @@ def _sweep_a_root_recreated_during_the_recheck(tmp_path, capsys, monkeypatch):
     parent.mkdir(mode=0o700)
     root = make_session_root(parent, "0a1b2c3d", files=("r01/old.txt",))
 
-    def judge_live_after_a_recreate(fd, display, now, threshold_s):
+    def judge_live_after_a_recreate(fd, display, now, threshold_s, deadline):
         if os.path.basename(display).startswith(review_scratch.SWEEPING_PREFIX):
             root.mkdir(mode=0o700)
             return ("fresh", "recreated")
@@ -601,9 +601,9 @@ def _unjudged_cases():
         real_judge = review_scratch.judge_liveness_fd
         calls = []
 
-        def stale_then_limit(fd, display, now, threshold_s):
+        def stale_then_limit(fd, display, now, threshold_s, deadline):
             calls.append(display)
-            return real_judge(fd, display, now, threshold_s) if len(calls) == 1 else ("walk-limit", "")
+            return real_judge(fd, display, now, threshold_s, deadline) if len(calls) == 1 else ("walk-limit", "")
 
         monkeypatch.setattr(review_scratch, "judge_liveness_fd", stale_then_limit)
         return "walk-limit after rename"
@@ -612,10 +612,10 @@ def _unjudged_cases():
         real_judge = review_scratch.judge_liveness_fd
         calls = []
 
-        def stale_then_error(fd, display, now, threshold_s):
+        def stale_then_error(fd, display, now, threshold_s, deadline):
             calls.append(display)
             if len(calls) == 1:
-                return real_judge(fd, display, now, threshold_s)
+                return real_judge(fd, display, now, threshold_s, deadline)
             return ("error", "mount point at X")
 
         monkeypatch.setattr(review_scratch, "judge_liveness_fd", stale_then_error)
