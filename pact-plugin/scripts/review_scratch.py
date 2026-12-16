@@ -176,14 +176,15 @@ budget is never finished by begin, only by the sweep command. A root whose walk
 stopped is recorded in this session's own root: while the root's own times are
 unchanged and the record is within the orphan age, this session's next begin
 skips it without a walk, and after that visits it last; a sweep command without
---dry-run judges it and drops the record (--dry-run writes no cache, so the
-record stays). One warning lists the roots the budget left and another the
-roots skipped as recorded overruns, and an exit-3 refusal gives the sweep
-command that finishes them; when none was left but the sweep kept roots without
-judging them, it gives the sweep command that re-checks them instead. An
-invalid PACT_REVIEW_ORPHAN_HOURS or --session skips the sweep with a warning;
-an OS error or refusal inside the sweep stops it with a warning, and begin
-keeps its own exit.
+--dry-run that finishes judges it and drops the record (--dry-run, or a sweep
+stopped by an error, writes no cache, so the record stays until a sweep that
+finishes drops it or it lapses at the orphan age). One warning lists the roots
+the budget left and another the roots skipped as recorded overruns, and an
+exit-3 refusal gives the sweep command that finishes them; when none was left
+but the sweep kept roots without judging them, it gives the sweep command that
+re-checks them instead. An invalid PACT_REVIEW_ORPHAN_HOURS or --session skips
+the sweep with a warning; an OS error or refusal inside the sweep stops it with
+a warning, and begin keeps its own exit.
 
 Output: one JSON object on stdout when the round is created (also on exit 4),
 none on exit 1, 2 or 3. Keys: root, round_dir, scratch_dir, tmp, tmpdir_len,
@@ -238,10 +239,12 @@ walk-limit, mount-point and no-evidence keeps are also recorded in
 the orphan age the next sweep reuses the record, and a round-start begin then
 skips a no-marker root without the warning. A round-start begin's budget
 overrun is recorded too: it makes a later round-start begin skip that root
-while the record holds and visit it last once it lapses, and sweep itself
-always walks it; a sweep without --dry-run then drops the record, and --dry-run
-writes no cache, so the record stays. Any other record only keeps a root or
-aside; a missing or malformed one reads as no record.
+while the record holds and visit it last once it lapses, and sweep itself walks
+it once the safety checks pass; a sweep without --dry-run that finishes then
+drops the record, while --dry-run and a sweep stopped by an error write no
+cache, so the record stays until a sweep that finishes drops it or it lapses at
+the orphan age. Any other record only keeps a root or aside; a missing or
+malformed one reads as no record.
 
 An idle root is renamed aside to .pact-review-sweeping-TAG-PID-HEX, re-checked
 and deleted; a heartbeat that reaches the moved root itself before the re-check
@@ -255,7 +258,9 @@ within 1 h; one found live is renamed back to pact-review-TAG when its own
 marker names TAG, the run is not --dry-run and that name is free. An aside
 whose delete fails exits 4 and is kept while the entry it could not remove
 remains or, when the aside itself could not be removed, while its device, inode
-and times are unchanged.
+and times are unchanged. That record is written only when you have your own
+root (pact-review-SESSION under --parent), so without one every sweep exits 4
+on that aside again, and it lapses at the orphan age.
 
 Not closed: a file a process inside the tree writes after the re-check is
 deleted; without no-replace renames an empty directory made at the aside name
@@ -1803,7 +1808,7 @@ def _read_sweep_cache(own_fd):
         ):
             return {}
         data = json.loads(os.read(fd, SWEEP_CACHE_MAX_BYTES + 1).decode("utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):  # too deeply nested reads as malformed
         return {}
     finally:
         os.close(fd)

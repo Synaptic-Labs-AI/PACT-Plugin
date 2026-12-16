@@ -4293,6 +4293,47 @@ def test_sweep_refuses_a_world_writable_non_sticky_parent(tmp_path, capsys, cloc
     assert (stale / "r01/lane/f.txt").is_file()
 
 
+@pytest.mark.parametrize(("owner", "refused"), [("foreign", True), ("root", False), ("self", False)])
+def test_sweep_refuses_a_private_parent_another_user_owns(tmp_path, capsys, clock, monkeypatch, owner, refused):
+    """Cold r25 suggestion 1: the parent's owner is checked apart from its mode. A
+    0o755 parent (not sticky, not group/other-writable) owned by another non-root
+    user is refused; the same parent owned by root or by the current user is swept."""
+    parent = sweep_parent_dir(tmp_path)
+    stale = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    parent_ino = os.stat(parent).st_ino
+    uid = {"foreign": os.geteuid() + 1000, "root": 0, "self": os.geteuid()}[owner]
+    assert owner != "foreign" or uid not in (0, os.geteuid())
+    real_fstat = os.fstat
+
+    class ParentStat:
+        def __init__(self, st):
+            self._st = st
+            self.st_uid = uid
+            self.st_mode = stat.S_IFDIR | 0o755
+
+        def __getattr__(self, name):
+            return getattr(self._st, name)
+
+    def fstat(fd):
+        st = real_fstat(fd)
+        return ParentStat(st) if st.st_ino == parent_ino else st
+
+    monkeypatch.setattr(review_scratch.os, "fstat", fstat)
+    rc, payload, err = _sweep(capsys, parent)
+    monkeypatch.setattr(review_scratch.os, "fstat", real_fstat)
+    if refused:
+        assert rc == review_scratch.REFUSED, err
+        assert payload == {}
+        assert err == (
+            "review-scratch: refused: sweep parent must be owned by root or the current user and be "
+            f"sticky or not group/other-writable: {parent}\n"
+        ), err
+        assert (stale / "r01/lane/f.txt").is_file()
+    else:
+        assert rc == 0, err
+        assert payload["swept"] == [str(stale)] and not stale.exists()
+
+
 def test_sweep_accepts_a_sticky_world_writable_parent(tmp_path, capsys, clock):
     """Positive control for the parent gate: /tmp's own shape (1777) is swept."""
     parent = sweep_parent_dir(tmp_path)
@@ -5851,6 +5892,7 @@ def test_keep_zero_filters_the_stray_warning_scan_rounds_wrote(tmp_path, capsys,
 
 
 @needs_non_root
+@pytest.mark.parametrize("kind", ["root", "leftover"])
 @pytest.mark.parametrize(
     ("offset", "kept"),
     [
@@ -5860,17 +5902,39 @@ def test_keep_zero_filters_the_stray_warning_scan_rounds_wrote(tmp_path, capsys,
         (HOUR + 1, False),
     ],
 )
-def test_an_unreadable_subdirectorys_age_bounds(tmp_path, capsys, clock, offset, kept):
-    """G2: an unreadable subdirectory counts as fresh from exactly the orphan age to 1 h ahead."""
+def test_an_unreadable_subdirectory_counts_from_exactly_the_orphan_age_to_1_h_ahead(
+    tmp_path, capsys, clock, monkeypatch, kind, offset, kept
+):
+    """G2, cold r25 nitpick 2: an unreadable subdirectory whose own time lies from
+    exactly the orphan age ago to 1 h ahead keeps the entry. In a root its time
+    already counts as a directory's, so the root rows pin the overall rule; in a
+    leftover aside only files count, so the leftover rows pin the bounds of the
+    unreadable-directory rule itself."""
+    real_kill = os.kill
+
+    def dead_pid(pid, sig):
+        if pid == 424242:
+            raise ProcessLookupError(pid)
+        return real_kill(pid, sig)
+
+    monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
     parent = sweep_parent_dir(tmp_path)
-    root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/old.txt", "r01/drop/f.txt"))
-    drop = root / "r01" / "drop"
+    if kind == "root":
+        entry = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/old.txt", "r01/drop/f.txt"))
+    else:
+        entry = _make_leftover(parent, "0a1b2c3d", 424242, 200)
+        (entry / "r01" / "drop").mkdir(mode=0o700)
+        (entry / "r01" / "drop" / "f.txt").write_text("x", encoding="utf-8")
+        _age(entry / "r01" / "drop" / "f.txt", 200)
+        _age(entry / "r01", 200)
+        _age(entry, 200)
+    drop = entry / "r01" / "drop"
     os.utime(drop, (NOW + offset, NOW + offset))
     os.chmod(drop, 0o300)
     try:
         rc, payload, err = _sweep(capsys, parent)
         assert rc == 0, err
-        assert root.is_dir() is kept, payload
+        assert entry.is_dir() is kept, payload
     finally:
         if drop.exists():
             os.chmod(drop, 0o700)
@@ -6083,7 +6147,7 @@ def _write_cache(own, body):
     "corruption",
     [
         "not-json", "a-list", "record-not-dict", "float-ino", "string-when", "future-when",
-        "no-reason", "symlink", "oversized", "foreign-owner",
+        "no-reason", "symlink", "oversized", "foreign-owner", "deep-nesting",
     ],
 )
 def test_a_doubtful_sweep_cache_means_a_full_walk(tmp_path, capsys, clock, monkeypatch, corruption):
@@ -6108,6 +6172,7 @@ def test_a_doubtful_sweep_cache_means_a_full_walk(tmp_path, capsys, clock, monke
         "foreign-owner": {stale.name: good},
         "float-ino": {stale.name: dict(good, ino=float(st.st_ino))},  # equal in value, not an int
         "string-when": {stale.name: dict(good, when=str(NOW))},
+        "deep-nesting": b"[" * 200_000,  # json.loads raises RecursionError, not ValueError
         "no-reason": {stale.name: {k: v for k, v in good.items() if k != "reason"}},
         "symlink": None,
         "oversized": None,
@@ -6140,6 +6205,21 @@ def test_a_doubtful_sweep_cache_means_a_full_walk(tmp_path, capsys, clock, monke
     assert rc == 0, err
     assert str(stale) in walked, "a doubtful cache skipped the walk"
     assert "(cached)" not in err
+
+
+def test_a_deeply_nested_sweep_cache_does_not_stop_begin(tmp_path, capsys, clock):
+    """Cold r25 nitpick 4: a cache nested deeper than the JSON parser recurses
+    reads as no record, as other corrupt caches do: a round-start begin still
+    sweeps a stale root, creates its round and exits 0 with no traceback."""
+    parent = sweep_parent_dir(tmp_path)
+    own = make_session_root(parent, OWN)
+    stale = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    _write_cache(own, b"[" * 200_000)
+    rc, out, err = _begin_own(capsys, parent)
+    assert rc == 0, err
+    assert "Traceback" not in err and "RecursionError" not in err, err
+    assert json.loads(out)["swept"] == [str(stale)] and not stale.exists()
+    assert (own / "r01" / "tmp").is_dir()
 
 
 def test_a_fifo_at_the_sweep_cache_path_reads_as_empty(tmp_path, capsys, clock, monkeypatch):
@@ -8137,9 +8217,14 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "round-start `begin` skips the root without checking it again and lists it in a `sweep skipped roots whose "
         "walk overran an earlier begin's time budget; left for the sweep command: PATHS` warning; once the record "
         "lapses, `begin` checks it last, so one large root cannot stall every round or starve the rest. A root "
-        "whose check needs more than 20 s is finished only by the `sweep` command, which has no budget and walks "
-        "every root recorded as a budget overrun; without `--dry-run` it then drops that record, and `--dry-run` "
-        "writes no cache, so the record stays. Roots kept for other recorded reasons stay unjudged as before.",
+        "whose check needs more than 20 s is finished only by the `sweep` command, which has no budget and walks a "
+        "root recorded as a budget overrun once the safety checks pass: a recorded root that has become unsafe, "
+        "whose marker names another session, or that has no marker and no `rNN` directory is kept, not walked. A "
+        "`sweep` without `--dry-run` that finishes then drops that record; `--dry-run` and a sweep stopped by an "
+        "error write no cache, so the record stays until a sweep that finishes drops it or it lapses at the orphan "
+        "age. Roots kept for other recorded reasons stay unjudged as before.",
+        "Whether the sweeper that moved a root aside still runs is read from the PID in the aside's name, so "
+        "sweepers that share a temp directory are assumed to share a PID namespace.",
         "No idle age removes one kept for one of these lasting reasons, so remove it by hand once its session has "
         "ended; a root kept for a one-off error (such as EMFILE while walking it) is judged again by a later sweep.",
         "Reviewers are told a scratch path is valid for one round only, and that writes only to hard-linked files do "
@@ -8151,7 +8236,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
         "exit-3-bullet", "delete-time", "moved-root-recheck", "fresh-root-warning", "caller-mistake-usage",
-        "hardlink-liveness", "wrapup-prune-only-waits", "orphan-hours-usage", "budget-overrun-skip",
+        "hardlink-liveness", "wrapup-prune-only-waits", "orphan-hours-usage", "budget-overrun-skip", "pid-namespace",
         "one-off-unjudged", "reviewer-hardlink", "pause-refresh-hardlink", "internal-error",
     ],
 )
@@ -8174,6 +8259,8 @@ def test_the_changelog_states_each_rule_the_code_holds(phrase):
     "a symlinked, non-directory, unsafe or unreadable root",
     "judges every root including recorded ones",
     "The `sweep` command checks `--parent` even when the sweep is disabled",
+    "walks every root recorded as a budget overrun",
+    "and `--dry-run` writes no cache, so the record stays.",
 ])
 def test_the_changelog_drops_each_rule_cycle_17_replaced(phrase):
     """Cold r17, r18: the wording a narrower, removed or repeated rule replaced is gone."""
@@ -8241,8 +8328,9 @@ def test_a_root_with_no_marker_and_no_round_warns_once_and_is_never_deleted(tmp_
             "Its 20 s time budget covers only the liveness walks",
             "A root whose walk stopped is recorded in this session's own root: while the root's own times are "
             "unchanged and the record is within the orphan age, this session's next begin skips it without a walk, "
-            "and after that visits it last; a sweep command without --dry-run judges it and drops the record (--dry-run "
-            "writes no cache, so the record stays).",
+            "and after that visits it last; a sweep command without --dry-run that finishes judges it and drops the "
+            "record (--dry-run, or a sweep stopped by an error, writes no cache, so the record stays until a sweep "
+            "that finishes drops it or it lapses at the orphan age).",
             "One warning lists the roots the budget left and another the roots skipped as recorded overruns",
             "an OS error or refusal inside the sweep stops it with a warning",
             "A root whose walk needs more than the budget is never finished by begin, only by the sweep command.",
@@ -8256,6 +8344,7 @@ def test_a_root_with_no_marker_and_no_round_warns_once_and_is_never_deleted(tmp_
             "so this session's next begin visits it last.", "One warning lists the roots left,",
             "can take as long as that delete", "after its own sweep.", "can take the budget plus all of those deletes",
             "the sweep command judges it and drops the record.",
+            "judges it and drops the record (--dry-run writes no cache, so the record stays).",
         ]),
         (["end"], ["a part it could not remove is reported (exit 4)"], []),
         (["prune"], [
@@ -8280,9 +8369,12 @@ def test_a_root_with_no_marker_and_no_round_warns_once_and_is_never_deleted(tmp_
             "In an earlier sweeper's aside only files count; a subdirectory the walk cannot read keeps the aside "
             "when its own time is within the orphan age, and otherwise does not count.",
             "A round-start begin's budget overrun is recorded too: it makes a later round-start begin skip that root "
-            "while the record holds and visit it last once it lapses, and sweep itself always walks it; a sweep without "
-            "--dry-run then drops the record, and --dry-run writes no cache, so the record stays. Any other "
-            "record only keeps a root or aside; a missing or malformed one reads as no record.",
+            "while the record holds and visit it last once it lapses, and sweep itself walks it once the safety checks "
+            "pass; a sweep without --dry-run that finishes then drops the record, while --dry-run and a sweep stopped "
+            "by an error write no cache, so the record stays until a sweep that finishes drops it or it lapses at the "
+            "orphan age. Any other record only keeps a root or aside; a missing or malformed one reads as no record.",
+            "That record is written only when you have your own root (pact-review-SESSION under --parent), so "
+            "without one every sweep exits 4 on that aside again, and it lapses at the orphan age.",
             "(96 h; set by --orphan-hours or PACT_REVIEW_ORPHAN_HOURS, 0 disables, other values below 24 exit 1). "
             "A disabled sweep checks the --parent argument (a relative or '..' path exits 1) but never opens the "
             "parent, so a missing or unsafe parent is not refused.",
@@ -8299,7 +8391,7 @@ def test_a_root_with_no_marker_and_no_round_warns_once_and_is_never_deleted(tmp_
             "only files, and subdirectories the walk cannot read, count",
             "mount-point and no-evidence keeps are reported","a directory's time counts only for a subdirectory the walk is not permitted to read",
             "A record only keeps a root or aside or orders the next visit", "sweep itself always walks it. Any other",
-            "--parent is checked even when disabled"]),
+            "--parent is checked even when disabled", "always walks it"]),
     ],
     ids=["main", "begin", "end", "prune", "sweep"],
 )
