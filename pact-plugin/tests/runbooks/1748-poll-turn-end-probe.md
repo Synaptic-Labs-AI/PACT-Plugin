@@ -3977,3 +3977,74 @@ direct-file delivery, live Poll census, and the R5 no-handle mechanism remain
 live-unverified for R19. No observer trust selection, prompt, installed or
 manager mutation, measured launch, permission change, repair, retry, PR, peer
 review, merge, push, or inferred product defect/PASS occurred.
+
+## R20 Execution evidence — Task #212, 2026-12-16
+
+Evidence root: `/tmp/pact-1748-r20-live`. The complete R20 validator passed at
+`2026-12-16T07:57:15.422992+00:00` before static inspection, parser controls,
+preparation, or installed mutation. All 17 check groups passed: accepted tasks,
+R15 tooling, R16/R17/R18 STOP records, raw Task #206 plus all seven exact R19
+STOP records, the R20 design identity and 12 original markers, both fresh cwds,
+immutable runbooks, R5 commit/path/source identities, required HEAD
+`3d09bd1c27c419df4623550010f28625f9d0cd2f`, tracked cleanliness, the dual
+historical-line contract, exact operator link/target/parents, the fresh 25-file
+closure, and both installed channels. Four-preflight carry-forward was true. The
+operator was not executed during validation.
+
+### Static semantic-binding STOP — no parser controls or launches
+
+Exactly one read-only static diagnostic round then inspected the pinned target
+through a memory mapping. It did not execute the operator, target, package
+scripts, or a session and did not write inside the package. Target, package, and
+extraction-root identities matched before and after inspection. The target
+remained mode 0755, 411100672 bytes, SHA-256
+`1159d8c5981163c3c988f8f543f0314ae2decee19d9c97926bad203ce93fb5ca`.
+
+The exact known-present extraction control `manual mode on` occurred **zero
+times** in the target. R20.4 expressly makes failure to extract that control
+INCONCLUSIVE, not evidence that the label is unrelated. The required explicit
+mapping from accepted `default` selection to the exact manual label therefore
+could not PASS. The same single extraction found two `accept edits on`, seven
+`plan mode on`, four `auto mode on`, six `verifyAutoModeGateAccess`, eight
+`canEnterAuto`, and two `carouselAvailable` occurrences, and zero
+`bypass permissions on`; none supplies the missing default-to-manual mapping.
+Mode-scoped excerpts and offsets are preserved in `static-mode-excerpts.json`,
+SHA-256 `b76c6503145c59417669489d2c7b583aa04f10a92d97ac8a815cdadafb110c3b`.
+The diagnostic and verdict are in `static-diagnostic-round.json` and
+`static-semantic-verdict.json`.
+
+STOP occurred before any parser control, preparation, trust selection, prompt,
+installed mutation, measured launch, or acceptance arm. No second static round,
+repair, retry, live fallback, permission change, or product-defect inference was
+permitted or occurred.
+
+| Team | Arm | Principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | ------------------ | ------------------ | ------- |
+| 1 | F | inconclusive static semantic binding before parser or launch | NOT RUN | **NOT RUN** |
+| 1 | T | no preparation, bootstrap, pair, teammate, hold, or release | NOT RUN | **NOT RUN** |
+| 1 | H | dependent on the static STOP | NOT RUN | **NOT RUN** |
+| 2 | F | no preparation or measured launch | NOT RUN | **NOT RUN** |
+| 2 | T | dependent on the static STOP | NOT RUN | **NOT RUN** |
+| 2 | H | dependent on the static STOP | NOT RUN | **NOT RUN** |
+
+### Independent cleanup and overall verdict
+
+No installed mutation occurred. Final Channel A passed over all 1,185 stock
+payload files, and the full pre-run manifest matched exactly. Final Channel B
+passed at `2026-12-16T07:59:33.286329+00:00` with the complete `.orphaned_at`
+pin stable, the same `.in_use` census, and no manager mutation. Target cleanup
+found no R20 process or tmux session. Both exact R20 trust keys were absent; no
+trust entry had been created and no trust configuration write occurred. All six
+restored-label smoke checks passed. Static, installed, target, and trust cleanup
+pass independently of the arm verdict (`post-probe-tree-verification.json`,
+`final-pre-run-manifest-verification.json`, `manager-metadata-final.json`,
+`target-cleanup-verification.json`, `trust-cleanup-verification.json`, and
+`smoke-restored.json`).
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED. Mechanism-level PASS is not
+established.** Exact counts are 0 PASS, 0 FAIL, 0 INVALID, and 6 NOT RUN. The
+identity chain passed, but the required static semantic binding was inconclusive.
+All parser, preparation, tool-surface, patched, timing, delivery, census, and
+F/T/H mechanism behavior remains unverified for R20. No launch, trust or
+permission change, installed or manager mutation, prompt, repair, retry, PR, peer
+review, merge, push, or inferred product defect/PASS occurred.
