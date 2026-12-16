@@ -746,14 +746,17 @@ class TestReviewScratchLifecycle:
         )
 
     def test_both_scratch_handoffs_say_hardlinked_writes_do_not_keep_a_round_alive(self):
-        """The cold prompt's SCRATCH text and the warm Task B handoff each
-        carry the hard-link sentence, so a reviewer does not count on git-object
-        writes to keep a round alive."""
+        """Only the warm reviewer surfaces carry the hard-link sentence: the
+        Task B description template and the Task B list item, so a warm
+        reviewer does not count on git-object writes to keep a round alive. The
+        cold prompt leaves it out by ruling: it is sent verbatim and the cold
+        reviewer lives one round."""
         sentence = ("Writes only to hard-linked files (such as git objects a clone shares with another "
                     "checkout) do not keep a round alive past the orphan age.")
         assert _peer_review_text().count(sentence) == 2, (
-            "peer-review.md no longer carries the hard-link sentence in both scratch handoffs"
+            "peer-review.md no longer carries the hard-link sentence in both warm scratch handoffs"
         )
+        assert sentence not in _prompt(), "the cold prompt now carries the hard-link sentence"
 
     def test_script_named_only_in_the_dispatch_paragraph(self):
         """Absence arm: the script has one home. A copy in a lifecycle step

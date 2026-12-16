@@ -146,14 +146,16 @@ deeper than RLIMIT_NOFILE allows reports leftovers (exit 4).
 
 Exit codes: 0 ok; 1 a usage error (a malformed --session, --label or --lane, a
 relative --root or --parent or one with a '..' component, or an invalid flag or
-PACT_REVIEW_* value), a root, round or lane begin cannot create (including an
-unreadable root), or an internal error (with a traceback); 2 a safety refusal,
-including a root of /, a wrong root name, the home directory, a symlinked,
-non-directory or unsafe root, an unreadable root for end and prune, a marker
-naming another session, and a missing, unopenable or unsafe sweep parent (not
-checked when the sweep is disabled); 3 free space below the threshold or
-unmeasurable (begin, fail closed); 4 a deletion failed after one retry. Reports
-and warnings go to stderr.
+PACT_REVIEW_* value, except that a round-start begin with an invalid
+PACT_REVIEW_ORPHAN_HOURS skips its sweep with a warning and keeps its own
+exit), a root, round or lane begin cannot create (including an unreadable
+root), or an internal error (with a traceback); 2 a safety refusal, including a
+root of /, a wrong root name, the home directory, a symlinked, non-directory or
+unsafe root, an unreadable root for end and prune, a marker naming another
+session, and a missing, unopenable or unsafe sweep parent (not checked when the
+sweep is disabled); 3 free space below the threshold or unmeasurable (begin,
+fail closed); 4 a deletion failed after one retry. Reports and warnings go to
+stderr.
 """
 
 HELP_BEGIN = """\
@@ -231,34 +233,36 @@ writes only to hard-linked files (such as git objects a clone shares with
 another checkout) do not keep a root alive; times over 1 h ahead and the root's
 own time never count, so a root of only old directories is idle. A root with
 nothing to date is kept (no-evidence); when it holds entries dated over 1 h
-ahead the warning says 'contents dated in the future', and no sweep removes it:
-remove it by hand. An aside with nothing to date is removed. In an earlier
-sweeper's aside only files count; a subdirectory the walk cannot read keeps the
-aside when its own time is within the orphan age, and otherwise does not count.
-So a root of only directories that a sweeper moved aside and then crashed
-before re-checking is deleted by a later sweep however recently its directories
-changed.
+ahead the warning says 'contents dated in the future', and it is kept while
+they are dated ahead: a later sweep removes it once those dates plus the orphan
+age pass, or remove it by hand once its session is dead. An aside with nothing
+to date is removed. In an earlier sweeper's aside only files count; a
+subdirectory the walk cannot read keeps the aside when its own time is within
+the orphan age, and otherwise does not count. So a root of only directories
+that a sweeper moved aside and then crashed before re-checking is deleted by a
+later sweep however recently its directories changed.
 
 Every root or aside kept without a verdict (for example group-writable, a
 foreign marker, no marker and no rNN directory, walk-limit over 1000000 entries
 or 128 deep, mount-point, no-evidence) is reported as 'sweep kept PATH without
 judging it'; one replaced by another directory between the sweep's stat and
 open is skipped without a warning ('changed during check'). The no-marker,
-walk-limit, mount-point and no-evidence keeps are also recorded in
-.pact-review-sweep-cache in your own root; while the root is unchanged within
-the orphan age the next sweep reuses the record, and a round-start begin then
-skips a no-marker root without the warning. A round-start begin's budget
-overrun is recorded too: it makes a later round-start begin skip that root
-while the record holds and visit it last once it lapses, and sweep itself walks
-it once the safety checks pass; a sweep without --dry-run that finishes then
-drops the record, while --dry-run and a sweep stopped by an error write no
-cache, so the record stays until a sweep that finishes drops it or it lapses at
-the orphan age. Any other record only keeps a root or aside; a missing or
-malformed one reads as no record, and a sweep without --dry-run that finishes
-first removes an empty directory at that name (a non-empty one stays), then
-replaces the file with its own records, or unlinks the file's name when it has
-none; it writes nothing when another sweep of this session changed the file
-after this one read it.
+group/other-writable, other-device, walk-limit, mount-point and no-evidence
+keeps are also recorded in .pact-review-sweep-cache in your own root; while the
+root is unchanged within the orphan age the next sweep reuses the record, and a
+round-start begin then skips a no-marker, group/other-writable or other-device
+root without the warning. A round-start begin's budget overrun is recorded too:
+it makes a later round-start begin skip that root while the record holds and
+visit it last once it lapses, and sweep itself walks it once the safety checks
+pass; a sweep without --dry-run that finishes then drops the record, while
+--dry-run and a sweep stopped by an error write no cache, so the record stays
+until a sweep that finishes drops it or it lapses at the orphan age. Any other
+record only keeps a root or aside; a missing or malformed one reads as no
+record, and a sweep without --dry-run that finishes first removes an empty
+directory at that name (a non-empty one stays), then replaces the file with its
+own records, or unlinks the file's name when it has none; it writes nothing
+when another sweep of this session changed the file after this one read it; a
+change between that check and the write is not covered.
 
 An idle root is renamed aside to .pact-review-sweeping-TAG-PID-HEX, re-checked
 and deleted; a heartbeat that reaches the moved root itself before the re-check
@@ -834,8 +838,16 @@ def _fchmod_private_dir(path, parent_fd=None, name=None):
     return fd
 
 
+class RootVanished(FileNotFoundError):
+    """The root this call created was gone when it came to open it."""
+
+
 def _ensure_private_dir(path):
-    """Create path and any missing parents 0o700, never following a leaf link."""
+    """Create path and any missing parents 0o700, never following a leaf link.
+
+    Raises RootVanished when this call created path and it was gone by the open
+    (another session's sweep moved or removed it); a missing parent stays OSError.
+    """
     missing = []
     probe = path
     while not os.path.lexists(probe):
@@ -844,14 +856,21 @@ def _ensure_private_dir(path):
             break
         missing.append(probe)
         probe = parent
-    for component in reversed(missing):
-        try:
-            os.mkdir(component, 0o700)
-        except FileExistsError:
-            continue
-        os.close(_fchmod_private_dir(component))
-    os.makedirs(path, mode=0o700, exist_ok=True)
-    os.close(_fchmod_private_dir(path))
+    created = False
+    try:
+        for component in reversed(missing):
+            try:
+                os.mkdir(component, 0o700)
+            except FileExistsError:
+                continue
+            created = created or component == path
+            os.close(_fchmod_private_dir(component))
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        os.close(_fchmod_private_dir(path))
+    except FileNotFoundError as exc:
+        if created and not os.path.lexists(path):
+            raise RootVanished(*exc.args) from exc
+        raise
 
 
 def ensure_private_root(path):
@@ -2044,12 +2063,27 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         if record is not None:
             cache_out[name] = record
 
-    def kept_unsafe(reason):
+    def kept_unsafe(reason, entry_st):
         """Report a root of this user's that the safety gate keeps for good; a
-        symlink, a non-directory or another user's entry is not reported."""
-        if reason in ("group/other-writable", "other device"):
-            return unjudged(reason)
-        return skip(reason)
+        symlink, a non-directory or another user's entry is not reported.
+        Recorded like a no-marker root, so a round-start begin warns once until
+        the record lapses at the orphan age; the sweep command reports it each run."""
+        if reason not in ("group/other-writable", "other device"):
+            return skip(reason)
+        cached = cache_in.get(name)
+        if (
+            cached is not None
+            and cached["reason"] == reason
+            and _sweep_cache_hit(cached, entry_st, _now(), threshold_s)
+        ):
+            cache_out[name] = cached  # keeps its first time, so it expires at the orphan age
+            reason = f"{reason} (cached)"
+            return skip(reason) if deadline is not None else unjudged(reason)
+        cache_out[name] = {
+            "dev": entry_st.st_dev, "ino": entry_st.st_ino, "mtime_ns": entry_st.st_mtime_ns,
+            "ctime_ns": entry_st.st_ctime_ns, "reason": reason, "when": _now(),
+        }
+        return unjudged(reason)
 
     def kept_stale(reason):
         """Keep a root judged stale that could not be moved aside, and say so."""
@@ -2124,7 +2158,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         return unjudged(f"unreadable: {exc}")
     reason = _candidate_unsafe(st, parent_dev)
     if reason is not None:
-        return kept_unsafe(reason)
+        return kept_unsafe(reason, st)
     # The PID is parsed only after the owner/mode gate, so a foreign name is never read.
     if leftover_match and _leftover_active(st, int(leftover_match.group(2))):
         keep_record(st)
@@ -2146,7 +2180,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             return skip("changed during check")
         reason = _candidate_unsafe(fst, parent_dev)
         if reason is not None:
-            return kept_unsafe(reason)
+            return kept_unsafe(reason, fst)
         try:
             found = read_session_marker_at(fd, display)
         except Refusal as exc:
@@ -2456,9 +2490,13 @@ def _no_evidence_reason(detail, suffix=""):
 
 def unjudged_warning(path, reason):
     """The line for a root the sweep kept without reaching a liveness verdict."""
+    later = (
+        ", or a later sweep removes it once those dates plus the orphan age pass"
+        if FUTURE_DETAIL in reason else ""
+    )
     return (
         f"{UNJUDGED_PREFIX}{path}{UNJUDGED_MARK}{reason}; "
-        "remove it by hand once its session is dead"
+        f"remove it by hand once its session is dead{later}"
     )
 
 
@@ -2779,6 +2817,8 @@ def cmd_begin(args):
     private = root_state is None or (root_state.st_mode & 0o077) == 0
     try:
         ensure_private_root(root_real)
+    except RootVanished:
+        raise Refusal(root_moved_refusal(root_real))
     except OSError as exc:
         raise UsageError(f"cannot create root {root_real}: {exc}")
     warnings = []
