@@ -96,11 +96,10 @@ should re-measure rather than cite it.
   On TaskCompleted, an in-process teammate frame carries the teammate's own
   `agent_type` (a non-lead value) and passes `is_canonical_journal_frame`.
   Such a frame also fires at the teammate's TURN END while it holds an
-  in-progress task, so it is not a completion signal. Measured on Claude Code
-  with the unpatched 4.9.5 plugin, 2026-12-16: a teammate's turn-end
-  TaskCompleted fire wrote an `agent_handoff` row for task 69 at 03:40:36Z
-  while task 69 still read `in_progress` at 03:40:40Z, so the fire does not
-  complete the task. Two live probes recorded each hook's stdin, one across
+  in-progress task, so it is not a completion signal. Measured live with the
+  4.9.5 plugin: a teammate's turn-end TaskCompleted fire wrote an
+  `agent_handoff` row for a task that still read `in_progress` after the
+  fire, so the fire does not complete the task. Two live probes recorded each hook's stdin, one across
   three completion paths and one where a teammate ended its turn twice on an
   in-progress task; every in-process teammate TaskCompleted fire they
   recorded (8) carried the teammate's own `agent_type`. `agent_handoff_emitter` skips its handoff emit on an
@@ -140,7 +139,7 @@ empty.
 | UserPromptSubmit | `agent_type` | lead spelling | *(no teammate fire path — see note)* | absent | no | lead: yes |
 | PreToolUse | `agent_type` | lead spelling | separate-process: `pact-<specialist>` · in-process: the member's name, with an `agent_id` | — | **no** | lead: yes · teammate: no |
 | PostToolUse (incl. `TaskCreate` / `TaskUpdate`) | `agent_type` | lead spelling | separate-process: `pact-<specialist>` · in-process: the member's name | — | **no** | lead: yes · teammate: no |
-| TaskCompleted | `agent_type` | lead spelling | separate-process (tmux): `pact-<specialist>` · in-process: the member's name, with an `agent_id` (canonical; the fire may be a turn end, not a completion) | — | lead: **no** · teammate: **yes** (also `teammate_name`) | lead: yes · teammate: no |
+| TaskCompleted | `agent_type` | lead spelling | separate-process (tmux): `pact-<specialist>` · in-process: the member's name, with an `agent_id` (canonical; the fire may be a turn end, not a completion) | — | lead: **no** · teammate: **yes** (also `teammate_name`) | lead: yes · in-process: yes (the lead's journal) · separate-process: no |
 | PreCompact | `agent_type` (an in-process teammate's frame carries the lead's value, so no field marks it as a teammate) | lead spelling | in-process: lead spelling · separate-process: `pact-<specialist>` (inferred) | — | no | not read |
 | PostCompact | `agent_type` (an in-process teammate's frame carries the lead's value, so no field marks it as a teammate) | lead spelling | in-process: lead spelling · separate-process: `pact-<specialist>` (inferred) | — | no | lead: yes · in-process: yes (the lead's journal) · separate-process: no |
 

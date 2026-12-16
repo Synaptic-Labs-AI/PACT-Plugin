@@ -2207,7 +2207,9 @@ def is_lead(input_data: dict) -> bool:
     Capture scope (Claude Code 2.1.167). Verbatim tmux stdin was captured for
     SessionStart, UserPromptSubmit, PostToolUse, and TaskCompleted. The
     TaskCompleted hook (``agent_handoff_emitter``) reads this predicate: to
-    skip the emit for a frame with a non-lead ``agent_type``, and through
+    skip the emit on an owned task for a frame that passes
+    ``is_canonical_journal_frame`` and carries a non-blank, non-lead
+    ``agent_type``, and through
     ``shared/frame_role.classify_frame`` to label its no-context deferral line.
     PreToolUse was captured later
     (Claude Code 2.1.177), and PostCompact was captured for a lead on 2026-08-26

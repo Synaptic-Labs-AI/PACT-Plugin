@@ -246,6 +246,7 @@ def test_b2_hook_process_defers_with_the_same_token(tmp_path):
     home = _home(tmp_path, lead_session=SID)
     result = _run(GATE, home, B2_PAYLOAD)
     assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"suppressOutput": True}
     assert _token_lines(result) == [
         f"{TOKEN} frame=lead source=task_lifecycle_gate task_id=7"
     ]
@@ -503,6 +504,21 @@ def test_b2_task_ids_sharing_a_long_prefix_log_two_entries(tmp_path):
         result = _run(GATE, home, _b2_payload(task_id))
         assert result.returncode == 0, result.stderr
     assert len(_failures(home)) == 2
+
+
+def test_b2_raw_ids_with_one_journal_form_log_one_entry(tmp_path):
+    """The dedupe key holds the journal-form task_id, not the raw stdin id:
+    '7' and '../7' journal as '7', so one session logs one entry for both."""
+    home = _home(tmp_path, lead_session=SID)
+    lines = []
+    for task_id in ("7", "../7"):
+        result = _run(GATE, home, _b2_payload(task_id))
+        assert result.returncode == 0, result.stderr
+        lines += _token_lines(result)
+    assert len(lines) == 2
+    assert [e["error"] for e in _failures(home)] == [
+        f"{TOKEN} frame=lead source=task_lifecycle_gate task_id=7"
+    ]
 
 
 def _note_deferrals(home, calls):
