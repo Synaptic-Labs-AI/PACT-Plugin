@@ -46,10 +46,18 @@ marker, descriptor exhaustion or any other error, also on the re-check after
 the rename) prints "sweep kept PATH without judging it:
 REASON" on stderr, in begin's output too (also when begin then fails to create
 the round), and begin's exit-3 refusal counts them: no idle age removes such a
-root. A sweep that raises partway is one warning, "sweep skipped: ERROR" or,
-once it has removed roots, "sweep stopped: ERROR; already swept: PATHS"
-(begin carries it and keeps its own exit; the sweep command writes it and
-then fails). The sweep records each root its walk kept for a lasting reason
+root. A sweep that raises partway is, in begin, one warning that keeps
+begin's own exit: "sweep skipped: ERROR", or "sweep stopped: ERROR; already
+swept: PATHS" once it has removed roots. The sweep command writes that
+"sweep stopped" line only when it has removed roots ("would sweep: PATHS"
+under --dry-run), then exits through the error itself (a refusal is exit 2).
+A begin whose --session is not 8 lowercase hex characters skips the sweep
+with a "sweep skipped" warning, since the sweep cannot recognise that
+session's own root. With an orphan age of 0 the sweep does nothing at all,
+not even open the parent. A stale aside whose delete fails is a failure
+(exit 4) that sweep; the aside is recorded in the cache below, and while the
+record holds each later sweep keeps it with "sweep kept PATH although it is
+stale: cannot delete: ERROR (cached); ... remove it by hand". The sweep records each root its walk kept for a lasting reason
 (walk-limit, a mount point, no-evidence; never a transient error such as a
 vanished path or descriptor exhaustion) in
 ".pact-review-sweep-cache" inside the sweeper's OWN root (never in the judged
@@ -78,7 +86,9 @@ active; a refresh that fails is warned about once. A root that is not stale on
 that re-check is renamed back without replacing anything (renameat2
 RENAME_NOREPLACE on Linux, renameatx_np RENAME_EXCL on macOS, and a
 check-then-rename on other platforms or where the call or its flag is
-unsupported); when its name was taken meanwhile it stays aside with a warning. A
+unsupported, which leaves a window: an empty directory created at the target
+between that check and the rename is replaced; the same check-then-rename
+fallback serves the rename aside); when its name was taken meanwhile it stays aside with a warning. A
 leftover aside is first renamed the same way into a new aside carrying this
 sweeper's PID, so only one sweeper deletes it and the refreshes keep it active
 to the others. A file written after that re-check, by a
@@ -165,6 +175,7 @@ SWEEP_ROOT_RE = re.compile(r"pact-review-([0-9a-f]{8})")
 UNJUDGED_PREFIX = "review-scratch: warning: sweep kept "
 UNJUDGED_MARK = " without judging it: "
 NO_EVIDENCE_REASON = "no-evidence"  # no counted file at all: no age to judge
+CANNOT_DELETE_REASON = "cannot delete"  # a stale aside whose delete failed
 # The PID is bounded so it always fits a pid_t; the random suffix keeps two
 # sweepers from ever targeting one name.
 SWEEP_LEFTOVER_RE = re.compile(r"\.pact-review-sweeping-([0-9a-f]{8})-([0-9]{1,10})-([0-9a-f]{8})")
@@ -282,7 +293,8 @@ def build_parser():
             "while a record in your own root's .pact-review-sweep-cache shows it "
             "unchanged within the orphan age, so its walk is skipped; only "
             "walk-limit (over 1000000 entries or 128 directories deep), mount-point "
-            "and no-evidence keeps are recorded); a stale "
+            "and no-evidence keeps, and a stale aside whose delete failed, are "
+            "recorded); a stale "
             "root that cannot be moved aside is reported as 'sweep kept PATH "
             "although it is stale' and retried next sweep."
         ),
@@ -1877,6 +1889,9 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         cached = cache_in.get(name)
         if cached is not None and _sweep_cache_hit(cached, fst, _now(), threshold_s):
             cache_out[name] = cached  # keeps its first time, so it expires at the orphan age
+            if cached["reason"].startswith(CANNOT_DELETE_REASON):
+                warnings.append(undeletable_warning(display, f"{cached['reason']} (cached)"))
+                return skip(f"{cached['reason']} (cached)")
             return unjudged(f"{cached['reason']} (cached)")
         verdict, detail = judge_liveness_fd(fd, display, _now(), threshold_s)
         if verdict == "no-evidence" and kind == "leftover":
@@ -1983,6 +1998,18 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         if failures:
             for path, error in failures:
                 fail(path, error)
+            # Recorded so later sweeps keep the aside, with a line saying so, instead
+            # of failing on it again at every sweep; a hit only ever keeps it.
+            try:
+                ast = os.stat(new, dir_fd=parent_fd, follow_symlinks=False)
+            except OSError:
+                return None
+            if (ast.st_dev, ast.st_ino) == (fst.st_dev, fst.st_ino):
+                cache_out[new] = {
+                    "dev": ast.st_dev, "ino": ast.st_ino, "mtime_ns": ast.st_mtime_ns,
+                    "ctime_ns": ast.st_ctime_ns,
+                    "reason": f"{CANNOT_DELETE_REASON}: {failures[0][1]}", "when": _now(),
+                }
         else:
             result["swept"].append(display)
         return None
@@ -2000,10 +2027,9 @@ def sweep_parent(parent, own_session, orphan_hours, dry_run, warnings, result=No
     """
     if result is None:
         result = {"swept": [], "skipped": [], "failed": []}
-    parent_fd, pdisp = open_sweep_parent(parent)  # validated even when disabled
     if orphan_hours == 0:
-        os.close(parent_fd)
-        return result
+        return result  # disabled: the parent is not even opened
+    parent_fd, pdisp = open_sweep_parent(parent)
     try:
         try:
             parent_dev = os.fstat(parent_fd).st_dev
@@ -2043,13 +2069,20 @@ def unjudged_warning(path, reason):
     )
 
 
-def sweep_stopped_warning(exc, result):
-    """The warning for a sweep that raised; names the roots it had already removed."""
+def sweep_stopped_warning(exc, result, dry_run=False):
+    """The warning for a sweep that raised; names the roots it had already removed
+    (under --dry-run, the roots it would have removed)."""
     if not result["swept"]:
         return f"review-scratch: warning: sweep skipped: {exc}"
+    done = "would sweep" if dry_run else "already swept"
+    return f"review-scratch: warning: sweep stopped: {exc}; {done}: {', '.join(result['swept'])}"
+
+
+def undeletable_warning(path, reason):
+    """The line for a stale aside an earlier sweep failed to delete, kept from the cache."""
     return (
-        f"review-scratch: warning: sweep stopped: {exc}; "
-        f"already swept: {', '.join(result['swept'])}"
+        f"{UNJUDGED_PREFIX}{path} although it is stale: {reason}; "
+        "an earlier sweep could not delete it, so remove it by hand"
     )
 
 
@@ -2085,7 +2118,7 @@ def cmd_sweep(args):
         result = sweep_parent(args.parent, args.session, hours, args.dry_run, warnings, result)
     except Exception as exc:
         if result["swept"]:
-            sys.stderr.write(sweep_stopped_warning(exc, result) + "\n")
+            sys.stderr.write(sweep_stopped_warning(exc, result, args.dry_run) + "\n")
         raise
     print(json.dumps({**result, "dry_run": bool(args.dry_run)}))
     sys.stderr.write(
@@ -2414,7 +2447,14 @@ def cmd_begin(args):
         parent = os.path.dirname(root_real)
         sweep_result = {"swept": [], "skipped": [], "failed": []}
         sweep_warnings = []
-        if sweeps:
+        if sweeps and not SWEEP_TAG_RE.fullmatch(args.session):
+            # The sweep tells this session's own root apart by its 8-hex tag; with
+            # any other tag it could sweep that root, so it is skipped, never risked.
+            sweep_warnings.append(
+                f"review-scratch: warning: sweep skipped: --session {args.session!r} is not "
+                "8 lowercase hex characters, so the sweep cannot recognise this session's own root"
+            )
+        elif sweeps:
             try:
                 sweep_result = sweep_parent(
                     parent, args.session, orphan_hours, False, sweep_warnings, sweep_result

@@ -403,6 +403,29 @@ def test_sweep_refuses_a_session_that_is_not_8_hex(tmp_path, capsys, clock):
     assert own.is_dir()
 
 
+def test_a_non_hex_begin_skips_the_sweep_and_keeps_its_own_root(tmp_path, capsys, clock):
+    """Cold r09 suggestion 1: begin accepts a tag sweep refuses; with such a tag
+    the sweep could not tell this session's own root apart, so begin skips it
+    with a warning and keeps its own exit. A stale foreign root is kept too."""
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700)
+    own = make_session_root(parent, "aaaaaaaa", files=("r01/old.txt",))
+    other = make_session_root(parent, "0a1b2c3d", files=("r01/old.txt",))
+    root = parent / "pact-review-aaaaaaaa-6fce"
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--session", "aaaaaaaa-6fce",
+        "--label", "r01", "--min-free-gb", "0",
+    )
+    assert rc == 0, err
+    assert (
+        "review-scratch: warning: sweep skipped: --session 'aaaaaaaa-6fce' is not 8 "
+        "lowercase hex characters, so the sweep cannot recognise this session's own root\n"
+    ) in err
+    assert json.loads(out)["swept"] == []
+    assert own.is_dir() and other.is_dir()
+    assert (root / "r01" / "tmp").is_dir()
+
+
 def test_a_non_hex_begin_gets_no_pasteable_sweep_command(tmp_path, capsys, monkeypatch):
     """F42: sweep refuses a non-hex tag, so begin's exit-3 hint never prints one."""
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))

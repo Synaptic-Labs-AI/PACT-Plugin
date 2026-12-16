@@ -352,7 +352,7 @@ def test_tmpdir_len_warning_boundary(tmp_path, capsys, monkeypatch):
     (TMPDIR=<scratch>/tmp pytest), where pytest's tmp_path sits several
     directories deeper.
     """
-    root_ok = make_root(tmp_path, "pact-review-ok")
+    root_ok = make_root(tmp_path, "pact-review-0a0a0a0a")  # 8 hex, so begin sweeps and warns about nothing
     ok_len = len(os.path.join(str(root_ok), "r01", "tmp"))
     monkeypatch.setattr(review_scratch, "TMPDIR_WARN_BYTES", ok_len)
     rc, _out, err = run(
@@ -362,7 +362,7 @@ def test_tmpdir_len_warning_boundary(tmp_path, capsys, monkeypatch):
     assert f"tmpdir_len={ok_len}" in err
     assert "review-scratch: warning:" not in err
 
-    root_warn = make_root(tmp_path, "pact-review-warn")
+    root_warn = make_root(tmp_path, "pact-review-0b0b0b0b")
     warn_len = len(os.path.join(str(root_warn), "r02", "tmp"))
     monkeypatch.setattr(review_scratch, "TMPDIR_WARN_BYTES", warn_len - 1)
     rc, _out, err = run(
@@ -3590,7 +3590,7 @@ def test_begin_exit_is_unchanged_by_a_sweep_failure(tmp_path, capsys, monkeypatc
         }
 
     monkeypatch.setattr(review_scratch, "sweep_parent", failing_sweep)
-    root = make_root(tmp_path)
+    root = make_root(tmp_path, "pact-review-11111111")  # 8 hex: begin skips the sweep for any other tag
     rc, out, err = run(
         capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
     )
@@ -4650,7 +4650,7 @@ def test_begin_exit_is_unchanged_by_an_unexpected_sweep_exception(tmp_path, caps
         raise RuntimeError("boom")
 
     monkeypatch.setattr(review_scratch, "sweep_parent", exploding_sweep)
-    root = make_root(tmp_path)
+    root = make_root(tmp_path, "pact-review-11111111")  # 8 hex: begin skips the sweep for any other tag
     rc, out, err = run(
         capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
     )
@@ -4731,7 +4731,7 @@ def test_an_unmarked_leftover_without_rounds_is_still_removed(tmp_path, capsys, 
 
 def test_begin_relaxes_a_group_writable_round_in_a_private_root(tmp_path, capsys):
     """F9: inside a private root begin judges rounds as end/prune do (owner only)."""
-    root = make_root(tmp_path)
+    root = make_root(tmp_path, "pact-review-11111111")  # 8 hex, so no sweep-skipped warning
     target = make_round(root, "r1", mtime=3_000, files=("keep.txt",))
     os.chmod(target, 0o770)
     rc, out, err = run(
@@ -4952,16 +4952,37 @@ def test_the_free_space_hint_names_the_orphan_floor(tmp_path, capsys, monkeypatc
     assert "shorter idle age (at least 24 h) run:" in err
 
 
-def test_a_disabled_sweep_still_validates_the_parent(tmp_path, capsys):
-    """F26: --orphan-hours 0 does not skip the parent gate."""
+@pytest.mark.parametrize("parent_name", ["open", "missing"])
+def test_a_disabled_sweep_never_opens_the_parent(tmp_path, capsys, parent_name):
+    """Cold r09 nitpick 3: --orphan-hours 0 does nothing, so a parent the gate
+    would refuse (group/other-writable and not sticky, or missing) is not read."""
+    parent = tmp_path / parent_name
+    if parent_name == "open":
+        parent.mkdir()
+        os.chmod(parent, 0o777)
+    rc, payload, err = _sweep(capsys, parent, "--orphan-hours", "0")
+    assert rc == 0, err
+    assert payload == {"swept": [], "skipped": [], "failed": [], "dry_run": False}
+    assert err.splitlines() == [
+        f"review-scratch: sweep parent={parent} orphan_hours=0 dry_run=no "
+        "swept=- skipped=- failed=- (disabled)"
+    ], err
+
+
+def test_a_disabled_begin_sweep_says_nothing_about_a_refusable_parent(tmp_path, capsys):
+    """Cold r09 nitpick 3: begin --orphan-hours 0 under a parent the sweep gate
+    would refuse prints no sweep warning."""
     parent = tmp_path / "open"
     parent.mkdir()
     os.chmod(parent, 0o777)
-    rc, payload, err = _sweep(capsys, parent, "--orphan-hours", "0")
-    assert rc == review_scratch.REFUSED, err
-    assert payload == {}
-    rc, payload, err = _sweep(capsys, tmp_path / "missing", "--orphan-hours", "0")
-    assert rc == review_scratch.REFUSED, err
+    root = parent / f"pact-review-{OWN}"
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0",
+        "--orphan-hours", "0",
+    )
+    assert rc == 0, err
+    assert "sweep skipped" not in err
+    assert (root / "r01" / "tmp").is_dir()
 
 
 @needs_non_root
@@ -5926,6 +5947,55 @@ def test_the_depth_limit_is_128():
     assert review_scratch.WALK_DEPTH_LIMIT == 128
 
 
+def test_a_root_the_sweep_cannot_delete_is_reported_once_then_cached(tmp_path, capsys, monkeypatch):
+    """Cold r09 suggestion 2: a dead root holding a file the sweep cannot delete
+    fails once (exit 4); the aside it is left under is recorded in the sweeper's
+    own cache, so the next sweep within the orphan age names it from the cache
+    without renaming or deleting again, and exits 0."""
+    box = _clock_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
+    real_unlink = os.unlink
+
+    def undeletable(path, *args, **kwargs):
+        if path == "f.txt" and kwargs.get("dir_fd") is not None:
+            raise PermissionError(errno.EACCES, "Permission denied", "f.txt")
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "unlink", undeletable)
+    real_rename = review_scratch._rename_noreplace_at
+    renames = []
+
+    def recording_rename(src, dst, dir_fd):
+        renames.append((src, dst))
+        return real_rename(src, dst, dir_fd)
+
+    monkeypatch.setattr(review_scratch, "_rename_noreplace_at", recording_rename)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == review_scratch.DELETE_FAILED, err
+    assert len(renames) == 1 and renames[0][0] == root.name
+    aside = parent / renames[0][1]
+    error = "PermissionError: [Errno 13] Permission denied: 'f.txt'"
+    assert payload["failed"] == [{"path": str(aside / "r01" / "f.txt"), "error": error}]
+    assert aside.is_dir() and not root.exists()
+
+    box[0] = NOW + 2 * HOUR  # past the aside's active window, inside the orphan age
+    renames.clear()
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["failed"] == [] and payload["swept"] == []
+    assert renames == [], "the cached aside was moved again"
+    assert _reasons(payload)[aside.name] == f"cannot delete: {error} (cached)"
+    assert (
+        f"review-scratch: warning: sweep kept {aside} although it is stale: "
+        f"cannot delete: {error} (cached); an earlier sweep could not delete it, "
+        "so remove it by hand"
+    ) in err
+    assert " without judging it: " not in err
+    assert (aside / "r01" / "f.txt").is_file()
+
+
 def _raise_on_second_root(monkeypatch, parent, error):
     """Two stale roots; _sweep_one removes the first (in name order) and raises
     on the second. Returns (first, second)."""
@@ -5972,3 +6042,17 @@ def test_the_sweep_command_names_the_roots_it_removed_before_raising(tmp_path, c
     assert payload == {}
     assert f"review-scratch: warning: sweep stopped: boom; already swept: {first}\n" in err
     assert not first.exists()
+
+
+def test_a_dry_run_sweep_that_raises_names_what_it_would_sweep(tmp_path, capsys, monkeypatch):
+    """Cold r09 T9-1: a dry run removes nothing, so its stop warning says
+    'would sweep', never 'already swept'."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    parent = sweep_parent_dir(tmp_path)
+    first, _second = _raise_on_second_root(monkeypatch, parent, review_scratch.Refusal("boom"))
+    rc, payload, err = _sweep(capsys, parent, "--dry-run")
+    assert rc == 2, err
+    assert payload == {}
+    assert f"review-scratch: warning: sweep stopped: boom; would sweep: {first}\n" in err
+    assert "already swept" not in err
+    assert first.is_dir()
