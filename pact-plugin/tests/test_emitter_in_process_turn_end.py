@@ -4,44 +4,36 @@ Summary: The teammate-side emitter steps aside for an in-process frame.
 
 TaskCompleted also fires at an in-process teammate's TURN END while it holds
 an in-progress task, so agent_handoff_emitter.py skips its agent_handoff emit
-for a frame that carries agent_id and passes
-pact_context.is_canonical_journal_frame; the lead-side emit
-(task_lifecycle_gate._emit_lead_side_agent_handoff) writes the row at the
-real completion. Every run is a REAL child process against a seeded home
-(persisted session context, team config with leadSessionId); nothing is
-patched in the child.
+for an owned task in a frame whose agent_type is a non-blank, non-lead value
+and that passes pact_context.is_canonical_journal_frame; the lead-side emit in
+task_lifecycle_gate.py writes the row at the real completion. Every run is a
+REAL hook child process against a seeded home (persisted session context,
+team config with leadSessionId); nothing is patched in the child. The
+in-process frames come from the recorded frames in fixtures/role_frames.py.
 """
 
-import inspect
 import json
 import subprocess
 from pathlib import Path
 
+from fixtures.role_frames import (
+    captured_posttooluse_teammate_inprocess_taskupdate_completed,
+    captured_taskcompleted_teammate_inprocess_turn_end,
+)
 from helpers import CHILD_PYTHON
 
 HOOKS_DIR = Path(__file__).resolve().parents[1] / "hooks"
 EMITTER = HOOKS_DIR / "agent_handoff_emitter.py"
+GATE = HOOKS_DIR / "task_lifecycle_gate.py"
 
 TEAM = "session-turnend"
 SID = "aaaaaaaa-1111-2222-3333-444444444444"
 SLUG = "turnend-project"
-AGENT_ID = "architect@session-turnend"
 LEAD = "PACT:pact-orchestrator"
 SUBJECT = "turn-end subject"
 HANDOFF = {"produced": "p", "decisions": "d", "reasoning_chain": "r",
            "uncertainty": "u", "integration": "i", "open_questions": "q"}
 PREFIX = "PACT handoff emit deferred: reason=session_context_unavailable"
-
-# The lead's acceptance-time call, run in its own child against the same home.
-LEAD_SIDE_EMIT = (
-    "import json, sys\n"
-    "sys.path.insert(0, sys.argv[1])\n"
-    "import shared.pact_context as ctx\n"
-    "ctx.init({'session_id': sys.argv[2]})\n"
-    "from task_lifecycle_gate import _emit_lead_side_agent_handoff\n"
-    "_emit_lead_side_agent_handoff(sys.argv[3], '7', 'architect', sys.argv[4],\n"
-    "                              {'handoff': json.loads(sys.argv[5])})\n"
-)
 
 
 def _env(home: Path) -> dict:
@@ -49,19 +41,25 @@ def _env(home: Path) -> dict:
             "PYTHONDONTWRITEBYTECODE": "1"}
 
 
-def _home(tmp_path: Path, *, context: bool = True, lead_session_id=SID) -> Path:
-    """Task 7 in progress with a stored handoff; optionally the persisted
-    context, and a team config whose leadSessionId is lead_session_id (None:
-    no config at all)."""
+def _task(home: Path) -> Path:
+    return home / ".claude" / "tasks" / TEAM / "7.json"
+
+
+def _home(tmp_path: Path, *, context: bool = True, lead_session_id=SID,
+          owner="architect") -> Path:
+    """Task 7 in progress with a stored handoff (owner None: no owner key);
+    optionally the persisted context, and a team config whose leadSessionId
+    is lead_session_id (None: no config at all)."""
     home = tmp_path / "home"
-    store = home / ".claude" / "tasks" / TEAM
-    store.mkdir(parents=True)
-    (store / "7.json").write_text(json.dumps({
-        "id": "7", "owner": "architect", "subject": SUBJECT,
-        "status": "in_progress",
+    _task(home).parent.mkdir(parents=True)
+    record = {
+        "id": "7", "subject": SUBJECT, "status": "in_progress",
         # notes: a sibling key, so the snapshot has a non-handoff payload.
         "metadata": {"handoff": HANDOFF, "notes": "mid-task"},
-    }), encoding="utf-8")
+    }
+    if owner is not None:
+        record["owner"] = owner
+    _task(home).write_text(json.dumps(record), encoding="utf-8")
     team = home / ".claude" / "teams" / TEAM
     team.mkdir(parents=True)
     if lead_session_id is not None:
@@ -81,18 +79,44 @@ def _session_dir(home: Path) -> Path:
     return home / ".claude" / "pact-sessions" / SLUG / SID
 
 
-def _run(home: Path, **frame):
-    payload = {
-        "hook_event_name": "TaskCompleted", "session_id": SID,
-        "task_id": "7", "task_subject": SUBJECT, "cwd": "/w", **frame,
-    }
+def _turn_end_frame(**overrides) -> dict:
+    """The recorded in-process turn-end TaskCompleted, bound to this home."""
+    frame = captured_taskcompleted_teammate_inprocess_turn_end()
+    frame.pop("_meta")
+    frame.update(session_id=SID, team_name=TEAM, task_id="7",
+                 task_subject=SUBJECT, teammate_name="architect", cwd="/w")
+    frame.update(overrides)
+    return frame
+
+
+def _hook(script: Path, home: Path, payload: dict):
     result = subprocess.run(
-        [CHILD_PYTHON, str(EMITTER)], input=json.dumps(payload),
+        [CHILD_PYTHON, str(script)], input=json.dumps(payload),
         capture_output=True, text=True, timeout=30, cwd=str(home), env=_env(home),
     )
     assert result.returncode == 0, result.stderr
+    return result
+
+
+def _run(home: Path, payload: dict):
+    result = _hook(EMITTER, home, payload)
     assert json.loads(result.stdout) == {"suppressOutput": True}
     return result
+
+
+def _self_complete(home: Path):
+    """The teammate's own TaskUpdate(status=completed) through the REAL gate:
+    the task file turns completed on disk, then the recorded in-process
+    PostToolUse frame fires (its tool_response carries no task, so the gate
+    reads the disk)."""
+    record = json.loads(_task(home).read_text(encoding="utf-8"))
+    record["status"] = "completed"
+    _task(home).write_text(json.dumps(record), encoding="utf-8")
+    frame = captured_posttooluse_teammate_inprocess_taskupdate_completed()
+    frame.pop("_meta")
+    frame.update(session_id=SID, cwd="/w",
+                 tool_input={"taskId": "7", "status": "completed"})
+    return _hook(GATE, home, frame)
 
 
 def _rows(home: Path, kind: str) -> list[dict]:
@@ -115,34 +139,63 @@ def _failures(home: Path) -> list[dict]:
 
 
 def test_in_process_turn_end_writes_no_handoff_row_but_still_snapshots(tmp_path):
+    """Also pins that the snapshot runs before the skip."""
     home = _home(tmp_path)
-    _run(home, agent_id=AGENT_ID, teammate_name="architect", team_name=TEAM)
+    _run(home, _turn_end_frame())
     assert _rows(home, "agent_handoff") == []
     assert _markers(home) == []
     assert [r.get("task_id") for r in _rows(home, "task_metadata_snapshot")] == ["7"]
 
 
-def test_lead_side_emit_after_the_turn_end_writes_exactly_one_row(tmp_path):
+def test_teammate_self_completion_through_the_real_gate_writes_exactly_one_row(tmp_path):
+    """Turn end (skipped), then the teammate's own completion in its own
+    in-process frame: the gate's lead-side emit is the only writer left, so
+    it must write the row."""
     home = _home(tmp_path)
-    _run(home, agent_id=AGENT_ID, teammate_name="architect", team_name=TEAM)
-    lead = subprocess.run(
-        [CHILD_PYTHON, "-c", LEAD_SIDE_EMIT, str(HOOKS_DIR), SID, TEAM,
-         SUBJECT, json.dumps(HANDOFF)],
-        capture_output=True, text=True, timeout=30, cwd=str(home), env=_env(home),
-    )
-    assert lead.returncode == 0, lead.stderr
+    _run(home, _turn_end_frame())
+    assert _rows(home, "agent_handoff") == []
+    _self_complete(home)
+    assert [r.get("task_id") for r in _rows(home, "agent_handoff")] == ["7"]
+    assert len(_markers(home)) == 1
+
+
+def test_lead_agent_type_frame_still_emits(tmp_path):
+    home = _home(tmp_path)
+    frame = _turn_end_frame(agent_type=LEAD)
+    for key in ("agent_id", "teammate_name", "team_name"):
+        frame.pop(key)
+    _run(home, frame)
     assert [r.get("task_id") for r in _rows(home, "agent_handoff")] == ["7"]
 
 
-def test_lead_frame_without_agent_id_still_emits(tmp_path):
+def test_blank_agent_type_is_not_an_in_process_frame(tmp_path):
     home = _home(tmp_path)
-    _run(home, agent_type=LEAD)
+    _run(home, _turn_end_frame(agent_type="  "))
+    assert [r.get("task_id") for r in _rows(home, "agent_handoff")] == ["7"]
+
+
+def test_lead_without_agent_type_keeps_the_emit(tmp_path):
+    """A lead launched without --agent: no agent_type, and its session is the
+    team's leadSessionId, so the frame is canonical but is not skipped."""
+    home = _home(tmp_path)
+    frame = _turn_end_frame()
+    for key in ("agent_type", "agent_id", "teammate_name", "team_name"):
+        frame.pop(key)
+    _run(home, frame)
+    assert [r.get("task_id") for r in _rows(home, "agent_handoff")] == ["7"]
+
+
+def test_unowned_task_keeps_the_emit(tmp_path):
+    """The lead-side emit never writes an unowned task, so the in-process
+    skip must not drop it: the stdin teammate_name fallback owns the row."""
+    home = _home(tmp_path, owner=None)
+    _run(home, _turn_end_frame())
     assert [r.get("task_id") for r in _rows(home, "agent_handoff")] == ["7"]
 
 
 def test_agent_id_frame_with_no_team_config_keeps_the_emit(tmp_path):
     home = _home(tmp_path, lead_session_id=None)
-    _run(home, agent_id=AGENT_ID, teammate_name="architect", team_name=TEAM)
+    _run(home, _turn_end_frame())
     assert [r.get("task_id") for r in _rows(home, "agent_handoff")] == ["7"]
 
 
@@ -151,37 +204,32 @@ def test_agent_id_frame_after_a_lead_resume_still_steps_aside(tmp_path):
     non-canonical: the persisted context records this session as the lead's,
     so the lead-side emit runs here too and this emit steps aside."""
     home = _home(tmp_path, lead_session_id="ffffffff-9999-8888-7777-666666666666")
-    _run(home, agent_id=AGENT_ID, teammate_name="architect", team_name=TEAM)
+    _run(home, _turn_end_frame())
     assert _rows(home, "agent_handoff") == []
 
 
-def _assert_lead_deferral(result, home: Path) -> None:
+def _assert_lead_deferral(result, home: Path, entries: list[str]) -> None:
     assert result.stderr.splitlines() == [
         f"{PREFIX} frame=lead source=agent_handoff_emitter task_id=7"
     ]
-    assert [e["classification"] for e in _failures(home)] == ["handoff_emit_deferred"]
+    assert [e["classification"] for e in _failures(home)] == entries
     assert _rows(home, "agent_handoff") == []
 
 
 def test_no_context_agent_id_frame_found_by_team_scan_defers_as_lead(tmp_path):
-    """Position is not behaviourally observable. With no context,
-    is_canonical_journal_frame is False for every non-lead frame, and lead
-    frames carry no agent_id, so the skip gate cannot pre-empt the deferral
-    in any real frame. The source-order test pins the position."""
+    """Lead by the team-config scan alone: the line, but no failure-log
+    entry (only a lead agent_type writes one)."""
     home = _home(tmp_path, context=False)
-    result = _run(home, agent_id=AGENT_ID, teammate_name="architect")
-    _assert_lead_deferral(result, home)
+    frame = _turn_end_frame()
+    frame.pop("team_name")
+    _assert_lead_deferral(_run(home, frame), home, [])
 
 
-
-def test_deferral_precedes_in_process_skip_in_source():
-    """The skip sits after the no-context deferral and after the snapshot."""
-    import agent_handoff_emitter
-
-    src = inspect.getsource(agent_handoff_emitter.main)
-    deferral = "if not get_journal_path():"
-    skip = "pact_context.is_canonical_journal_frame(input_data)"
-    assert src.count(deferral) == 1
-    assert src.count(skip) == 1
-    assert src.index(deferral) < src.index(skip)
-    assert src.index("emit_task_metadata_snapshot(") < src.index(skip)
+def test_no_context_lead_agent_type_frame_writes_one_failure_entry(tmp_path):
+    """Only a lead agent_type writes a failure-log entry. The frame keeps
+    agent_id to show it plays no part in the deferral."""
+    home = _home(tmp_path, context=False)
+    frame = _turn_end_frame(agent_type=LEAD)
+    for key in ("teammate_name", "team_name"):
+        frame.pop(key)
+    _assert_lead_deferral(_run(home, frame), home, ["handoff_emit_deferred"])

@@ -1,8 +1,8 @@
 """
 Location: pact-plugin/tests/test_handoff_deferral_coverage.py
 Summary: The arms the no-context deferral seam tests left open: which exits
-emit the deferral token and which do not, the two frames that reach
-frame=lead or frame=unknown with no team or role signal, a failure-log sink
+emit the deferral token and which do not, the frame that reaches frame=lead
+through the team config alone, the silent frame=unknown, a failure-log sink
 that cannot be written, a real lead-side (b2) hook process, concurrent emits,
 and the get_journal_path / get_session_dir equivalence the deferral check
 relies on.
@@ -161,30 +161,41 @@ def test_no_context_task_without_a_handoff_still_gets_the_token(tmp_path, exit_n
     assert [e["classification"] for e in _failures(home)] == ["handoff_emit_deferred"]
 
 
+# --- Context present: a lead launched without --agent keeps its emit -------
+# The in-process skip keys on a non-lead agent_type. A frame with NO
+# agent_type (the lead's own TaskCompleted when it was launched without
+# --agent) is canonical and not is_lead, yet it must keep the emit.
+
+def test_context_present_frame_without_agent_type_keeps_the_emit(tmp_path):
+    home = _home(tmp_path, context=True, lead_session=SID)
+    result = _run(EMITTER, home, _emitter_payload())
+    assert result.returncode == 0, result.stderr
+    assert [r.get("task_id") for r in _handoff_rows(home)] == ["7"]
+
+
 # --- Frames reached by the team-config leg, and the unknown frame -----------
 
 def test_lead_without_agent_type_or_teammate_name_is_lead_by_team_config(tmp_path):
     """A lead launched without --agent: no agent_type, no teammate_name, but
-    its session_id is the team's leadSessionId."""
+    its session_id is the team's leadSessionId. It prints frame=lead and
+    writes no failure-log entry: only an agent_type lead spelling writes."""
     home = _home(tmp_path, lead_session=SID)
     result = _run(EMITTER, home, _emitter_payload())
     assert result.returncode == 0, result.stderr
     assert _token_lines(result) == [
         f"{TOKEN} frame=lead source=agent_handoff_emitter task_id=7"
     ]
-    assert [(e["classification"], e["source"]) for e in _failures(home)] == [
-        ("handoff_emit_deferred", "agent_handoff_emitter")
-    ]
+    assert _failures(home) == []
     assert _handoff_rows(home) == [] and _markers(home) == []
 
 
-def test_no_role_and_no_matching_team_is_unknown_and_logs_nothing(tmp_path):
+def test_no_role_and_no_matching_team_is_unknown_and_silent(tmp_path):
+    """frame=unknown cannot be a PACT session: no line, no entry."""
     home = _home(tmp_path, lead_session="some-other-session")
     result = _run(EMITTER, home, _emitter_payload())
     assert result.returncode == 0, result.stderr
-    assert _token_lines(result) == [
-        f"{TOKEN} frame=unknown source=agent_handoff_emitter task_id=7"
-    ]
+    assert json.loads(result.stdout) == {"suppressOutput": True}
+    assert result.stderr == ""
     assert _failures(home) == []
     assert _handoff_rows(home) == [] and _markers(home) == []
 
@@ -226,9 +237,11 @@ def test_b2_hook_process_defers_with_the_same_token(tmp_path):
     assert _token_lines(result) == [
         f"{TOKEN} frame=lead source=task_lifecycle_gate task_id=7"
     ]
-    assert [(e["classification"], e["source"]) for e in _failures(home)] == [
-        ("handoff_emit_deferred", "task_lifecycle_gate")
+    # cwd comes from the hook's stdin; source stays the session source.
+    assert [(e["classification"], e["source"], e["cwd"]) for e in _failures(home)] == [
+        ("handoff_emit_deferred", None, "/w")
     ]
+    assert "source=task_lifecycle_gate" in _failures(home)[0]["error"]
     assert _handoff_rows(home) == [] and _markers(home) == []
 
 

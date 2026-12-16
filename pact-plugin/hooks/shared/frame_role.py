@@ -35,7 +35,8 @@ def classify_frame(input_data: dict[str, Any]) -> str:
                teams/*/config.json leadSessionId (in-process teammate, or a
                lead launched without --agent).
     teammate = no lead signal AND a non-blank stdin teammate_name.
-    unknown  = anything else, including any error.
+    unknown  = anything else, including any error. Such a frame cannot be a
+               PACT session, so the callers print and log nothing for it.
     Never reads the context file. Never raises.
     """
     try:
@@ -71,11 +72,15 @@ def deferral_line(source: str, frame: str, task_id: object) -> str:
 def note_deferral(
     source: str, frame: str, task_id: object, cwd: object = None
 ) -> None:
-    """Failure-log entry, LEAD FRAME ONLY. A teammate or unknown frame writes
-    nothing: a tmux teammate defers on every completion by design. Never
-    raises. One entry per call. One completion can produce several, one per
-    TaskCompleted fire and one from the lead-side emit; readers group by
-    task_id."""
+    """Failure-log entry. Call it only from a frame whose agent_type is a
+    PACT lead spelling (pact_context.is_lead); a frame classified lead by the
+    team-config scan alone (an in-process teammate, or a lead launched
+    without --agent) must not call it. A teammate or unknown frame writes
+    nothing here either. Never raises. One entry per call; one completion
+    can produce two, one per source; readers group by task_id.
+
+    The failure log's source field names the session source, so it is left
+    unset; the hook name is in the error text (source=<hook>)."""
     if frame != FRAME_LEAD:
         return
     try:
@@ -83,7 +88,6 @@ def note_deferral(
             classification=DEFERRAL_CLASSIFICATION,
             error=deferral_line(source, frame, task_id),
             cwd=cwd if isinstance(cwd, str) else None,
-            source=source,
         )
     except Exception:
         pass

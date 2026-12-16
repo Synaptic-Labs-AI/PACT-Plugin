@@ -24,10 +24,12 @@ Emission invariant: write ONE event for each distinct handoff content, iff
 AND
 (2)  task_metadata.get("handoff") is truthy
 AND
-(2b) the frame is not an in-process frame (agent_id present) that passes
-     pact_context.is_canonical_journal_frame; those defer to the lead-side
-     emit at the real completion, because TaskCompleted also fires at an
-     in-process teammate's turn end
+(2b) the frame is not an in-process teammate frame (a non-blank, non-lead
+     agent_type that passes pact_context.is_canonical_journal_frame) on an
+     OWNED task; those defer to the lead-side emit at the real completion,
+     because TaskCompleted also fires at an in-process teammate's turn end. A
+     frame with no agent_type and an unowned task keep this emit: the
+     lead-side emit needs an owner
 AND
 (3)  the sidecar marker for this (team, task_id, occupant, handoff content)
      does not yet exist. The CONTENT term is what makes a post-completion
@@ -40,18 +42,21 @@ context": in production it is "" exactly when pact_context.get_session_dir()
 is, and it is the name existing test harnesses patch to model a writable
 process. It writes no journal row and
 claims NO emitted-marker. It prints one stderr line,
-  PACT handoff emit deferred: reason=session_context_unavailable frame=<lead|teammate|unknown> source=agent_handoff_emitter task_id=<id>
-and, for frame=lead only, appends a handoff_emit_deferred entry to
-<config>/pact-sessions/_session_init_failures.log. The platform can fire
-TaskCompleted more than once for one completion (once per matching frame; an
-in-process teammate completion fires as both the teammate and the lead frame),
-and each fire writes its own line and, for frame=lead, its own entry. Group
+  PACT handoff emit deferred: reason=session_context_unavailable frame=<lead|teammate> source=agent_handoff_emitter task_id=<id>
+except for frame=unknown (no lead agent_type, no team whose leadSessionId is
+this session, no teammate_name), which cannot be a PACT session and prints
+nothing. Only a frame whose agent_type is a PACT lead spelling (an --agent
+lead) also appends a handoff_emit_deferred entry to
+<config>/pact-sessions/_session_init_failures.log; an in-process teammate or a
+lead launched without --agent prints frame=lead but writes no entry. The
+platform can fire TaskCompleted more than once for one completion (once per
+matching frame; an in-process teammate completion fires as both the teammate
+and the lead frame), and each fire writes its own line. Group lines and
 entries by task_id: repeats for one task are one event, not several losses.
 It exits 0 with suppressOutput. Re-dispatching TaskCompleted after the context is persisted
 emits exactly once (the marker is content-keyed and was never claimed).
 frame=teammate is the normal path for a separate-process teammate, whose
-HANDOFF is journaled by the lead-side emit; frame=lead or frame=unknown can
-mean a lost row.
+HANDOFF is journaled by the lead-side emit; frame=lead can mean a lost row.
 
 The transition signal is `hook_event_name`. The disk-status read is a
 fallback only — used when stdin lacks `hook_event_name`. The disk-state
@@ -108,7 +113,12 @@ from shared.agent_handoff_marker import (
     report_safe,
     sanitize_path_component,
 )
-from shared.frame_role import classify_frame, deferral_line, note_deferral
+from shared.frame_role import (
+    FRAME_UNKNOWN,
+    classify_frame,
+    deferral_line,
+    note_deferral,
+)
 from shared.session_journal import append_event, get_journal_path, make_event
 from shared.task_metadata_snapshot import emit_task_metadata_snapshot
 from shared.task_utils import read_task_json, resolve_task_dir, task_dir_for
@@ -153,8 +163,9 @@ def main() -> None:
         # name existing harnesses patch to model a writable process. Record why
         # and DEFER. No marker is claimed, so a later fire with context (the
         # lead-side emit, or a host re-dispatch) emits exactly once. A tmux
-        # teammate takes this path on every completion by design; only a lead
-        # frame writes the failure log.
+        # teammate takes this path on every completion by design. A frame
+        # classified unknown cannot be a PACT session and stays silent. Only a
+        # frame whose agent_type is a lead spelling writes the failure log.
         # This is also the #917 marker-claim precondition: it runs before
         # handoff_already_emitted, so a fire with no journal never claims the
         # O_EXCL marker. A journal that resolves but fails to write is handled by
@@ -165,16 +176,18 @@ def main() -> None:
         if not get_journal_path():
             frame = classify_frame(input_data)
             raw_id = input_data.get("task_id")
-            try:
-                print(
-                    deferral_line("agent_handoff_emitter", frame, raw_id),
-                    file=sys.stderr,
+            if frame != FRAME_UNKNOWN:
+                try:
+                    print(
+                        deferral_line("agent_handoff_emitter", frame, raw_id),
+                        file=sys.stderr,
+                    )
+                except Exception:
+                    pass
+            if pact_context.is_lead(input_data):
+                note_deferral(
+                    "agent_handoff_emitter", frame, raw_id, input_data.get("cwd")
                 )
-            except Exception:
-                pass
-            note_deferral(
-                "agent_handoff_emitter", frame, raw_id, input_data.get("cwd")
-            )
             print(_SUPPRESS_OUTPUT)
             sys.exit(0)
 
@@ -428,18 +441,23 @@ def main() -> None:
         except Exception:
             pass
 
-        # In-process frame. TaskCompleted also fires at a teammate's TURN END
-        # while it holds an in-progress task, so this fire may not be a
-        # completion. The lead-side emit
-        # (task_lifecycle_gate._emit_lead_side_agent_handoff) writes the row at
-        # the real completion and runs only in a canonical journal frame, so
-        # step aside only when this frame passes that same test: the two then
-        # fail closed together. If the test cannot resolve, keep this emit. The
-        # snapshot above still fires.
-        frame_agent_id = input_data.get("agent_id")
+        # In-process teammate frame. TaskCompleted also fires at a teammate's
+        # TURN END while it holds an in-progress task, so this fire may not be a
+        # completion. Such a frame carries the teammate's own agent_type (a
+        # non-lead value) and passes is_canonical_journal_frame. The lead-side
+        # emit (task_lifecycle_gate._emit_lead_side_agent_handoff) writes the
+        # row at the real completion and runs only in a canonical journal
+        # frame, so step aside only when this frame passes that same test: the
+        # two then fail closed together. Keep this emit when the test cannot
+        # resolve, when agent_type is absent (a lead launched without --agent),
+        # and for an unowned task (this emit's teammate_name fallback), which
+        # the lead-side emit never writes. The snapshot above still fires.
+        frame_agent_type = input_data.get("agent_type")
         if (
-            isinstance(frame_agent_id, str)
-            and frame_agent_id.strip()
+            isinstance(owner_value, str)
+            and isinstance(frame_agent_type, str)
+            and frame_agent_type.strip()
+            and not pact_context.is_lead(input_data)
             and pact_context.is_canonical_journal_frame(input_data)
         ):
             print(_SUPPRESS_OUTPUT)

@@ -69,8 +69,10 @@ class TestNoteDeferral:
     def test_lead_frame_writes_one_entry(self):
         note_deferral("agent_handoff_emitter", FRAME_LEAD, "7", "/w")
         entries = read_failures()
+        # source is the failure log's session source, so it stays unset; the
+        # hook name is in the error text.
         assert [(e["classification"], e["source"], e["cwd"]) for e in entries] == [
-            (DEFERRAL_CLASSIFICATION, "agent_handoff_emitter", "/w")
+            (DEFERRAL_CLASSIFICATION, None, "/w")
         ]
         assert entries[0]["error"] == deferral_line("agent_handoff_emitter", FRAME_LEAD, "7")
 
