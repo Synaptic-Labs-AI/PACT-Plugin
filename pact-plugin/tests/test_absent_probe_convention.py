@@ -662,9 +662,9 @@ class TestArmAShellShapeLint:
 
     @pytest.mark.parametrize("word", ["sudo -x ", "grep -q ", "cat "], ids=["sudo-x", "grep-q", "cat"])
     def test_scan_cpu_time_grows_well_below_quadratically(self, word):
-        # The longer input has eight times the words of the shorter, which is 30,000
-        # characters, and the limit is one and a half times that ratio. Each size is timed as the best of
-        # three alternating runs of process CPU time, which other processes do not inflate.
+        # The shorter input is 30,000 characters and the longer has eight times its words;
+        # the limit is one and a half times that ratio. Each size is timed as the best of
+        # three alternating runs of process CPU time.
         def cpu(unit):
             start = time.process_time()
             assert not unit_is_bare_probe(unit)
@@ -839,7 +839,10 @@ REGISTRY = (
       " second, find '<project directory>/' -maxdepth 1 -name 'CLAUDE.md'; for the first, find '<project directory>/'"
       " -maxdepth 1 -name '.claude', and only if that prints a path, find '<project directory>/.claude/' -maxdepth 1"
       " -name 'CLAUDE.md'.",
-      "A printed path means that file exists and no output means it does not; on a find error, stop and tell the user."), 1),
+      "For CLAUDE.md in the project directory, a printed path means the file exists and no output means it does not.",
+      "For .claude/CLAUDE.md, no output from the first find means the file does not exist, and a printed path from it"
+      " only means run the second find, whose printed path means the file exists and whose no output means it does not.",
+      "For either check, on a find error, stop and tell the user."), 1),
     ("commands/orchestrate.md", "Emit artifact_paths for auditor decision-logs",
      ("check with Glob, path the worktree, pattern ./docs/decision-logs/{feature}-*.md; when ≥1 is present",), 1),
     ("commands/plan-mode.md", "Try the names {feature-slug}-plan-{YYYY-MM-DD}.md",
