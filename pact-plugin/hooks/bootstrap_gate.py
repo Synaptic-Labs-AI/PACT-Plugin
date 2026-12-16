@@ -828,7 +828,12 @@ def _settle_before_summary_read(input_data: dict) -> None:
     settles: settling is harmless while no stage is pending.
     Cost: a Read or Bash pays one string test, a Glob or Grep a realpath of its
     root and one of <config>/pact-sessions, and a Grep of one path also a
-    realpath of that path and a file test.
+    realpath of that path and a file test. A call that settles also lists the
+    session folder, and polls each staged summary younger than
+    compaction_owner.FRESH_S whose owner is not yet known for up to
+    compaction_owner.READ_WAIT_S, ending the pass at the first one still unknown.
+    So while a summary is pending, a Glob or Grep with no path in a session whose
+    cwd is at or above <config>/pact-sessions can wait that long per summary.
     Never raises, and never changes the decision.
     """
     try:
