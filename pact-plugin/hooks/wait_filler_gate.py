@@ -148,6 +148,16 @@ _DENY_REASON = (
     "compose it with real work or end the turn."
 )
 
+# The tier-1 text for an inert command: it names what was denied, where
+# _DENY_REASON (frozen) names a bare true/sleep.
+_INERT_DENY_REASON = (
+    "Passive waiting is the protocol — end the turn with no tool call; "
+    "teammate messages arrive as their own turns. A no-op command (echo or "
+    "printf of fixed text, :, true, or a python3 heredoc that only prints "
+    "constants) manufactures the next turn without producing new "
+    "information; compose it with real work or end the turn."
+)
+
 _FILLER_PATTERN = re.compile(
     r"\A(true|sleep[ \t]+(([0-9]+(\.[0-9]*)?|\.[0-9]+)[smhd]?|infinity))\Z"
 )
@@ -536,7 +546,7 @@ def _escalate(input_data, normalized):
     return _escalate_verdict(input_data, normalized, None)[0]
 
 
-def _escalate_verdict(input_data, normalized, turn):
+def _escalate_verdict(input_data, normalized, turn, base=None):
     """Gradient verdict for a filler-matched command:
     (reason, tier, prior, team_resolved). The tier-3 reason carries the
     PACT-WAIT-OUTLET arm command.
@@ -545,7 +555,8 @@ def _escalate_verdict(input_data, normalized, turn):
     the inert command's words with whitespace collapsed. `turn` is the uuid
     of the transcript line that opened the current turn, or None when it is not known; `prior` is
     the number of filler denials this agent section already took in that
-    turn (0 when the turn is not known). `team_resolved` is True only at
+    turn (0 when the turn is not known). `base` is the tier-1 text, _DENY_REASON
+    unless the caller names another (the inert-command text). `team_resolved` is True only at
     tier 3 when a team resolved and the text is not the no-team text.
 
     FAIL DIRECTION: any state failure — missing/unsafe session_id,
@@ -555,7 +566,8 @@ def _escalate_verdict(input_data, normalized, turn):
     matcher-level fail-open one branch up owns that) and never deny
     harder than tier 1.
     """
-    degraded = (_DENY_REASON, 1, 0, False)
+    base = _DENY_REASON if base is None else base
+    degraded = (base, 1, 0, False)
     session_id = input_data.get("session_id")
     agent_type = input_data.get("agent_type")
     agent_key = agent_type if isinstance(agent_type, str) else ""
@@ -686,7 +698,7 @@ def _escalate_verdict(input_data, normalized, turn):
             )
         if tier == 2:
             return (
-                _DENY_REASON + _TIER2_SUFFIX.format(
+                base + _TIER2_SUFFIX.format(
                     count=new_count,
                     plural="" if new_count == 1 else "s",
                     total=new_total,
@@ -695,7 +707,7 @@ def _escalate_verdict(input_data, normalized, turn):
                 prior,
                 False,
             )
-        return _DENY_REASON, tier, prior, False
+        return base, tier, prior, False
     except Exception as error:  # noqa: BLE001 — fail-direction catch-all
         print(
             f"wait_filler_gate: filler-state error — denying at tier 1 "
@@ -1203,7 +1215,8 @@ def main() -> None:
         turn_scope = _load_turn_scope() if lead else None
         turn = _frame_turn(turn_scope, input_data) if lead else None
         reason, _tier, prior, team_resolved = _escalate_verdict(
-            input_data, key_text, turn
+            input_data, key_text, turn,
+            base=_DENY_REASON if is_filler else _INERT_DENY_REASON,
         )
         if lead:
             ended = _lead_end_reason(

@@ -106,6 +106,11 @@ def turn_opener(tail: bytes | None) -> str | None:
     return None
 
 
+class LockProbeError(Exception):
+    """The flock probe failed for a reason other than a held lock. Not an
+    OSError, so live_session_watcher does not skip it as an unreadable entry."""
+
+
 def _held_by_session(path: str, session_id: str) -> bool:
     """True when the lock file at path records session_id as its holder's
     session and a watch deadline still ahead, and a process holds it
@@ -132,9 +137,14 @@ def _held_by_session(path: str, session_id: str) -> bool:
             return False
         try:
             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except OSError:
-            # A watcher holds it exclusively for the life of its watch.
+        except BlockingIOError:
+            # EWOULDBLOCK/EAGAIN: a watcher holds it exclusively for the life
+            # of its watch.
             return True
+        except OSError as error:
+            # Any other failure says nothing about a holder; raised past the
+            # per-entry skip, so the gate gives its plain deny.
+            raise LockProbeError(str(error)) from error
         fcntl.flock(fd, fcntl.LOCK_UN)
         return False
     finally:
@@ -148,7 +158,8 @@ def live_session_watcher(state_root: str, session_id: str) -> bool:
     as pact_wait writes them) are opened, so other sessions' locks, however
     many, cost a name comparison and hide nothing. Non-recursive; an entry
     that cannot be read is skipped, and a directory that cannot be listed
-    gives False."""
+    gives False. A lock probe that fails other than by contention raises
+    LockProbeError."""
     if not session_id:
         return False
     # Anchored on the fixed hex tail: a session id may itself contain "-".

@@ -273,7 +273,7 @@ def test_second_varied_filler_in_one_turn_ends_the_turn_at_tier_one(world):
     ends at the second filler denial."""
     import wait_filler_gate
 
-    assert _denied(world.call("echo 1")) == wait_filler_gate._DENY_REASON
+    assert _denied(world.call("echo 1")) == wait_filler_gate._INERT_DENY_REASON
     _ended(world.call("echo 2"), END_R)
 
 
@@ -326,7 +326,6 @@ def test_transcript_with_no_opener_never_ends_the_turn(world):
     world.transcript.write_text(_tool_result("only-results") + "\n", encoding="utf-8")
     for _ in range(5):
         _denied(world.call("true"))
-
 
 
 def test_end_texts_match_the_hook():
@@ -439,11 +438,56 @@ def test_inert_outside_is_allowed(world, command):
     _allowed(world.call(command, agent_type="pact-backend-coder"))
 
 
-def test_inert_filler_from_a_teammate_gets_the_frozen_tier_one_text(world):
+@pytest.mark.parametrize("agent_type", ["pact-backend-coder", LEAD_TYPE])
+def test_inert_filler_gets_the_no_op_tier_one_text(world, agent_type):
+    """An inert denial names a no-op command, not a bare true/sleep; a bare
+    true keeps the frozen text. Tier 2 builds on the same no-op text."""
     import wait_filler_gate
 
-    reason = _denied(world.call("echo hi", agent_type="pact-backend-coder"))
-    assert reason == wait_filler_gate._DENY_REASON
+    reason = _denied(world.call("echo hi", agent_type=agent_type))
+    assert reason == wait_filler_gate._INERT_DENY_REASON
+    assert "true/sleep" not in reason and "echo" in reason
+    world.new_turn("turn-2")
+    assert _denied(world.call("true", agent_type=agent_type)) == wait_filler_gate._DENY_REASON
+    if agent_type != LEAD_TYPE:
+        again = _denied(world.call("echo hi", agent_type=agent_type))
+        assert again.startswith(wait_filler_gate._INERT_DENY_REASON + " This exact call")
+
+
+def test_lock_probe_error_other_than_contention_gives_the_plain_deny(
+    world, monkeypatch, capsys
+):
+    """A flock probe failing for any reason but a held lock says nothing
+    about a watcher: the lead gets the plain deny, never a turn end, even
+    with a held watcher and an earlier denial in the turn."""
+    import errno
+    import types
+
+    import wait_filler_gate
+
+    module = _turn_scope()
+
+    def broken_flock(_fd, operation):
+        raise OSError(errno.ENOLCK, "no locks available")
+
+    module.fcntl = types.SimpleNamespace(
+        flock=broken_flock, LOCK_SH=1, LOCK_NB=4, LOCK_UN=8
+    )
+    world.hold()
+    with pytest.raises(module.LockProbeError):
+        module.live_session_watcher(str(world.state_root), LEAD_SESSION)
+    for name, value in world.env().items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(wait_filler_gate, "_load_turn_scope", lambda: module)
+    for _ in range(2):
+        code, out = _main(world.frame("true"), capsys)
+        assert code == 2 and "continue" not in out
+
+
+def test_lock_probe_contention_reads_as_held(world):
+    module = _turn_scope()
+    world.hold()
+    assert module.live_session_watcher(str(world.state_root), LEAD_SESSION) is True
 
 
 def test_inert_filler_ends_the_lead_turn_with_a_watcher(world):
@@ -742,7 +786,6 @@ def test_a_session_with_no_team_never_gets_end_r(world, tmp_path):
             text=True, env=env, timeout=60, check=False,
         )
         _denied(proc)
-
 
 
 @pytest.mark.parametrize("command", [
