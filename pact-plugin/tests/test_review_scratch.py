@@ -542,9 +542,11 @@ def test_a_malformed_session_is_a_usage_error_for_every_root_command(tmp_path, c
          "lane must match [a-z0-9][a-z0-9-]*: 'Bad'"),
         (["prune", "--root", "/", "--session", "x", "--keep", "-1"], "--keep must be >= 0: -1"),
         (["end", "--root", "/", "--session", "x", "--label", "x1"], "label must match r<digits>: 'x1'"),
+        (["begin", "--root", "/", "--session", "x", "--label", "r01", "--keep", "-1", "--min-free-gb", "0"],
+         "--keep must be >= 0: -1"),
     ],
     ids=["relative-root-bad-session", "slash-root-bad-label", "slash-root-bad-lane", "slash-root-bad-keep",
-         "end-slash-root-bad-label"],
+         "end-slash-root-bad-label", "begin-slash-root-bad-keep"],
 )
 def test_a_caller_mistake_is_reported_before_any_safety_refusal(tmp_path, capsys, monkeypatch, argv, line):
     """Cold r22: the usage checks run before the root's safety checks, so a caller
@@ -554,6 +556,35 @@ def test_a_caller_mistake_is_reported_before_any_safety_refusal(tmp_path, capsys
     assert rc == review_scratch.USAGE, err
     assert err == f"review-scratch: error: {line}\n", err
     assert out == ""
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="mode 000 does not stop root")
+@pytest.mark.parametrize("command", ["begin", "end", "prune"])
+def test_an_unreadable_root_exits_1_for_begin_and_2_for_end_and_prune(tmp_path, capsys, command):
+    """Cold r23: begin reports a root it cannot open as one it cannot create
+    (exit 1); end and prune refuse it (exit 2). Nothing inside is touched."""
+    root = make_root(tmp_path)
+    kept = make_round(root, "r1", files=("keep.txt",))
+    real = os.path.realpath(root)
+    argv = {
+        "begin": ["--label", "r2", "--min-free-gb", "0", "--orphan-hours", "0"],
+        "end": ["--label", "r1"],
+        "prune": ["--keep", "0"],
+    }[command]
+    os.chmod(root, 0)
+    try:
+        rc, out, err = run(capsys, command, "--root", str(root), *argv)
+    finally:
+        os.chmod(root, 0o700)
+    denied = f"[Errno 13] Permission denied: {real!r}"
+    if command == "begin":
+        assert rc == review_scratch.USAGE, err
+        assert err == f"review-scratch: error: cannot create root {real}: {denied}\n", err
+    else:
+        assert rc == review_scratch.REFUSED, err
+        assert err == f"review-scratch: refused: cannot open root {real}: {denied}\n", err
+    assert out == ""
+    assert (kept / "keep.txt").is_file()
 
 
 @pytest.mark.parametrize(
@@ -5623,10 +5654,12 @@ def test_the_free_space_hint_offers_a_re_check_for_roots_kept_without_judging(tm
     command = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {parent}"
     suffix = f" --orphan-hours {hours or 96}"
     assert (
-        "; the sweep kept 1 root(s) without judging them (listed below), and no idle age removes those"
+        "; the sweep kept 1 root(s) without judging them (listed below); no idle age removes one kept for a "
+        "lasting reason, and a later sweep judges again one kept for a one-off error (such as EMFILE)"
         f"; to re-check them run: {command}{suffix}\n"
     ) in err, err
     assert "--orphan-hours 24" not in err, err
+    assert "and no idle age removes those" not in err, err
     assert kept.is_dir()
 
 
@@ -6843,6 +6876,13 @@ def _budget_line(*paths):
     )
 
 
+def _overrun_line(*paths):
+    return (
+        "review-scratch: warning: sweep skipped roots whose walk overran an earlier begin's time budget; "
+        f"left for the sweep command: {', '.join(str(p) for p in paths)}\n"
+    )
+
+
 def _asides(parent):
     return sorted(p.name for p in parent.iterdir() if p.name.startswith(review_scratch.SWEEPING_PREFIX))
 
@@ -6962,22 +7002,24 @@ def test_begins_sweep_reaches_the_roots_a_budget_stopped_walk_left_waiting(tmp_p
     assert _budget_line(big, small) in err
     assert _own_cache(parent)[big.name]["reason"] == "budget"
     clock[0] = 0.0
-    walks = _spend_budget_on_walk(monkeypatch, clock, 2)  # the second walk is the first one's re-check
+    walks = _spend_budget_on_walk(monkeypatch, clock, 3)  # never spent: small's walk and re-check only
     rc, out, err = run(
         capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--session", OWN,
         "--label", "r02", "--min-free-gb", "0",
     )
     assert rc == 0, err
-    assert os.path.basename(walks[0]) == small.name
+    assert [os.path.basename(walk) for walk in walks][:1] == [small.name]
+    assert all(big.name not in walk for walk in walks), "begin walked a root recorded as an overrun"
     assert json.loads(out)["swept"] == [str(small)]
     assert not small.exists() and big.is_dir()
-    assert _budget_line(big) in err
+    assert _overrun_line(big) in err
+    assert "left for the next sweep" not in err
 
 
-@pytest.mark.parametrize("second_run", ["begin-live", "begin-swept", "sweep-command-live"])
+@pytest.mark.parametrize("second_run", ["sweep-command-live", "sweep-command-swept"])
 def test_a_budget_record_goes_once_its_root_is_walked_to_a_verdict(tmp_path, capsys, monkeypatch, second_run):
-    """Cold r13: the "budget" record only orders the next budgeted sweep; once a
-    later sweep walks its root to a verdict, live or swept, the record is gone."""
+    """Cold r13, r23: the sweep command walks a root a "budget" record names to a
+    verdict, live or swept, and drops the record (a round-start begin skips it)."""
     monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
     clock = _monotonic_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
@@ -6990,20 +7032,60 @@ def test_a_budget_record_goes_once_its_root_is_walked_to_a_verdict(tmp_path, cap
     _spend_budget_on_walk(monkeypatch, clock, 0)  # never spent: the walk reaches its verdict
     if second_run.endswith("live"):
         _age(root / "r01" / "lane" / "f.txt", 0)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
     if second_run == "sweep-command-live":
-        rc, payload, err = _sweep(capsys, parent)
-        assert rc == 0, err
         assert _reasons(payload)[root.name].startswith("live: ")
     else:
-        rc, out, err = run(
-            capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--session", OWN,
-            "--label", "r02", "--min-free-gb", "0",
-        )
-        assert rc == 0, err
-        assert json.loads(out)["swept"] == ([] if second_run == "begin-live" else [str(root)])
+        assert payload["swept"] == [str(root)]
     assert root.is_dir() is second_run.endswith("live")
     assert "time budget" not in err
     assert root.name not in _own_cache(parent)
+
+
+@pytest.mark.parametrize("later", ["held", "root-changed", "record-expired"])
+def test_a_round_start_begin_skips_a_recorded_overrun_until_the_record_lapses(tmp_path, capsys, monkeypatch, later):
+    """Cold r23 suggestion 2: while the root's own times are unchanged and the
+    record is within the orphan age, a round-start begin does not walk again a
+    root whose walk overran an earlier budget: it names it in its own warning and
+    carries the record forward unchanged. A changed root or a lapsed record is
+    walked again; the sweep command always walks it, deletes it when idle and
+    drops the record."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    clock = _monotonic_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    _spend_budget_on_walk(monkeypatch, clock, 1)
+    rc, _out, err = _begin_own(capsys, parent)
+    assert rc == 0, err
+    record = _own_cache(parent)[root.name]
+    assert record["reason"] == "budget"
+    if later == "root-changed":
+        (root / "added.txt").write_text("x", encoding="utf-8")  # a direct child changes the root's own times
+        _age(root / "added.txt", 200)
+    elif later == "record-expired":
+        monkeypatch.setattr(review_scratch, "_now", lambda: NOW + (review_scratch.DEFAULT_ORPHAN_HOURS + 1) * 3600)
+    clock[0] = 0.0
+    walks = _spend_budget_on_walk(monkeypatch, clock, 0)  # never spent
+    rc, out, err = run(
+        capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--session", OWN,
+        "--label", "r02", "--min-free-gb", "0",
+    )
+    assert rc == 0, err
+    walked = any(os.path.basename(walk) == root.name for walk in walks)
+    if later == "held":
+        assert not walked, "begin walked a root recorded as an overrun"
+        assert _overrun_line(root) in err
+        assert "left for the next sweep" not in err
+        assert json.loads(out)["swept"] == [] and root.is_dir()
+        assert _own_cache(parent)[root.name] == record
+        rc, payload, err = _sweep(capsys, parent)
+        assert rc == 0, err
+        assert payload["swept"] == [str(root)] and not root.exists()
+        assert root.name not in _own_cache(parent)
+    else:
+        assert walked, "begin skipped a root whose record no longer holds"
+        assert "overran an earlier begin's time budget" not in err
 
 
 def test_a_budget_record_for_a_root_a_begin_does_not_reach_is_carried_forward(tmp_path, capsys, monkeypatch):
@@ -7045,16 +7127,19 @@ def test_a_budget_record_for_a_root_a_begin_does_not_reach_is_carried_forward(tm
     out, err = begin("r02")
     assert visited[0] == first.name
     assert out["swept"] == [str(first)]
-    assert _budget_line(second, big) in err
-    assert _own_cache(parent)[big.name]["reason"] == "budget"
+    assert _budget_line(second) in err
+    assert _overrun_line(big) in err
+    record = _own_cache(parent)[big.name]
+    assert record["reason"] == "budget"
     assert second.name not in _own_cache(parent)
-    # The third begin still visits the big root last: its record was carried forward.
+    # The third begin still skips the big root: its record was carried forward unchanged.
     visited.clear()
     clock[0] = 0.0
     out, err = begin("r03")
     assert visited[0] == second.name
     assert out["swept"] == [str(second)]
-    assert big.is_dir() and _budget_line(big) in err
+    assert big.is_dir() and _overrun_line(big) in err
+    assert _own_cache(parent)[big.name] == record
 
 
 def test_the_budget_line_names_only_the_roots_with_work_left(tmp_path, capsys, monkeypatch):
@@ -7139,6 +7224,44 @@ def test_an_exit3_begin_whose_sweep_ran_out_of_time_says_how_to_finish_it(tmp_pa
     assert err.count("--orphan-hours") == 1, err
     assert _budget_line(root) in err
     assert root.is_dir()
+
+
+@pytest.mark.parametrize("also_ran_out", [False, True], ids=["skipped-only", "ran-out-and-skipped"])
+def test_an_exit3_begin_names_the_roots_it_skipped_as_recorded_overruns(tmp_path, capsys, monkeypatch, also_ran_out):
+    """Cold r23: the free-space refusal counts the roots a round-start begin
+    skipped as recorded overruns apart from those its budget stopped, and gives
+    the one sweep command that finishes both."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    clock = _monotonic_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    big = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    _spend_budget_on_walk(monkeypatch, clock, 1)
+    rc, _out, err = _begin_own(capsys, parent)
+    assert rc == 0, err
+    assert _own_cache(parent)[big.name]["reason"] == "budget"
+    other = make_session_root(parent, "0b1b2c3d", age_hours=200) if also_ran_out else None
+    clock[0] = 0.0
+    walks = _spend_budget_on_walk(monkeypatch, clock, 1 if also_ran_out else 0)
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
+    rc, out, err = run(
+        capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--session", OWN,
+        "--label", "r02", "--min-free-gb", "15",
+    )
+    assert rc == review_scratch.BELOW_THRESHOLD, err
+    assert out == ""
+    assert all(big.name not in walk for walk in walks), "begin walked a root recorded as an overrun"
+    finish = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {parent}"
+    ran_out = (
+        f"stopped at its {review_scratch.SWEEP_BUDGET_SECONDS:g} s time budget with 1 root(s) left and "
+        if also_ran_out else ""
+    )
+    assert (
+        f"; the sweep {ran_out}skipped 1 root(s) whose walk overran an earlier begin's budget; "
+        f"to finish it run: {finish} --orphan-hours 96\n"
+    ) in err, err
+    assert _overrun_line(big) in err
+    assert (_budget_line(other) in err) is also_ran_out
+    assert big.is_dir()
 
 
 def test_an_exit3_begin_with_roots_left_and_unjudged_prints_only_the_finish_command(tmp_path, capsys, monkeypatch):
@@ -7887,14 +8010,26 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "A caller mistake is a usage error (exit 1), checked before any safety refusal: a malformed or too-long "
         "`--session`, `--label` or `--lane` (for `begin`, `end` and `prune` as for `sweep`), and a relative "
         "`--root` or `--parent` or one with a `..` component. A root of `/`, a wrong root name, the home "
-        "directory, a symlinked, non-directory, unsafe or unreadable root, a marker naming another session, and a "
-        "missing, unopenable or unsafe `--parent` stay safety refusals (exit 2).",
+        "directory, a symlinked, non-directory or unsafe root, an unreadable root for `end` and `prune` (for "
+        "`begin` it is a root it cannot create, exit 1), a marker naming another session, and a missing, "
+        "unopenable or unsafe `--parent` stay safety refusals (exit 2).",
         "A file with more than one hard link never counts, so an outside hard link cannot keep a root alive forever, "
         "and writes only to hard-linked files (such as git objects a clone shares with another checkout) do not keep "
         "it alive. A round an older plugin version has just created, which holds only directories, is therefore "
         "kept, unless a sweeper crashes after moving its root aside and before re-checking it: a later sweep judges "
         "that aside by its files only and deletes it.",
-        "only the prune waits for live rounds, since the sweep never touches this session's own rounds.",
+        "only the prune waits for live rounds, since the sweep never touches this session's own root; a leftover "
+        "aside of this session's tag is judged like any other. Wrap-up runs the sweep with a shell timeout of at "
+        "least 10 minutes and re-runs it if it is cut off.",
+        "Set the age with `--orphan-hours` (a usage error with `--lane`) or `PACT_REVIEW_ORPHAN_HOURS`.",
+        "While the root's own times are unchanged and the record is within the orphan age, that session's "
+        "round-start `begin` skips the root without checking it again and lists it in a `sweep skipped roots whose "
+        "walk overran an earlier begin's time budget; left for the sweep command: PATHS` warning; once the record "
+        "lapses, `begin` checks it last, so one large root cannot stall every round or starve the rest. A root "
+        "whose check needs more than 20 s is finished only by the `sweep` command, which has no budget, judges "
+        "every root including recorded ones, and drops the record.",
+        "No idle age removes one kept for one of these lasting reasons, so remove it by hand once its session has "
+        "ended; a root kept for a one-off error (such as EMFILE while walking it) is judged again by a later sweep.",
         "Reviewers are told a scratch path is valid for one round only, and that writes only to hard-linked files do "
         "not keep a round alive.",
         "Pause and refresh tell the lead to warn the user that a session idle past the orphan age can lose its kept "
@@ -7904,7 +8039,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
         "exit-3-bullet", "delete-time", "moved-root-recheck", "fresh-root-warning", "caller-mistake-usage",
-        "hardlink-liveness", "wrapup-prune-only-waits", "reviewer-hardlink", "pause-refresh-hardlink", "internal-error",
+        "hardlink-liveness", "wrapup-prune-only-waits", "orphan-hours-usage", "budget-overrun-skip",
+        "one-off-unjudged", "reviewer-hardlink", "pause-refresh-hardlink", "internal-error",
     ],
 )
 def test_the_changelog_states_each_rule_the_code_holds(phrase):
@@ -7921,6 +8057,9 @@ def test_the_changelog_states_each_rule_the_code_holds(phrase):
     "can take the budget plus a re-check and a delete of every dead root it judged within it",
     "is a usage error (exit 1) rather than a safety refusal (exit 2)",
     "re-run it with the same label: its sweep finishes the interrupted delete",
+    "(refused with `--lane`)", "so that session's next `begin` visits it last",
+    "No idle age removes it, so remove it by hand", "since the sweep never touches this session's own rounds",
+    "a symlinked, non-directory, unsafe or unreadable root",
 ])
 def test_the_changelog_drops_each_rule_cycle_17_replaced(phrase):
     """Cold r17, r18: the wording a narrower, removed or repeated rule replaced is gone."""
@@ -7973,10 +8112,11 @@ def test_a_root_with_no_marker_and_no_round_warns_once_and_is_never_deleted(tmp_
             "a same-device bind mount, or a mount at the deletion target itself, is not detected",
             "Exit codes: 0 ok; 1 a usage error (a malformed --session, --label or --lane, a relative --root or "
             "--parent or one with a '..' component, or an invalid flag or PACT_REVIEW_* value), a root, round or "
-            "lane begin cannot create, or an internal error (with a traceback); 2 a safety refusal, including a root "
-            "of /, a wrong root name, the home directory, a symlinked, non-directory, unsafe or unreadable root, a "
-            "marker naming another session, and a missing, unopenable or unsafe sweep parent;",
-        ], ["20 s", "1 usage or environment error", "2 safety refusal;"]),
+            "lane begin cannot create (including an unreadable root), or an internal error (with a traceback); 2 a "
+            "safety refusal, including a root of /, a wrong root name, the home directory, a symlinked, "
+            "non-directory or unsafe root, an unreadable root for end and prune, a marker naming another session, "
+            "and a missing, unopenable or unsafe sweep parent;",
+        ], ["20 s", "1 usage or environment error", "2 safety refusal;", "non-directory, unsafe or unreadable root"]),
         (["begin"], [
             "Missing parent components of the root are created 0o700",
             "never a reviewer's clone that happens to contain a tmp/ directory",
@@ -7984,7 +8124,10 @@ def test_a_root_with_no_marker_and_no_round_warns_once_and_is_never_deleted(tmp_
             "It checks this again just before creating the round (after the sweep, when begin runs one) and refuses "
             "the same way, with 'root moved before begin could create the round'.",
             "Its 20 s time budget covers only the liveness walks",
-            "A root whose walk stopped is recorded in this session's own root, so this session's next begin visits it last.",
+            "A root whose walk stopped is recorded in this session's own root: while the root's own times are "
+            "unchanged and the record is within the orphan age, this session's next begin skips it without a walk, "
+            "and after that visits it last; the sweep command judges it and drops the record.",
+            "One warning lists the roots the budget left and another the roots skipped as recorded overruns",
             "an OS error or refusal inside the sweep stops it with a warning",
             "A root whose walk needs more than the budget is never finished by begin, only by the sweep command.",
             "a rename's re-check and a delete always finish, so a begin deletes every dead root it judged within the "
@@ -7994,6 +8137,7 @@ def test_a_root_with_no_marker_and_no_round_warns_once_and_is_never_deleted(tmp_
             "roots without judging them, it gives the sweep command that re-checks them instead.",
         ], [
             "visited after the others by the next budgeted sweep", "an error inside the sweep stops it",
+            "so this session's next begin visits it last.", "One warning lists the roots left,",
             "can take as long as that delete", "after its own sweep.", "can take the budget plus all of those deletes",
         ]),
         (["end"], ["a part it could not remove is reported (exit 4)"], []),
@@ -8018,7 +8162,9 @@ def test_a_root_with_no_marker_and_no_round_warns_once_and_is_never_deleted(tmp_
             "by a later sweep however recently its directories changed.",
             "In an earlier sweeper's aside only files count; a subdirectory the walk cannot read keeps the aside "
             "when its own time is within the orphan age, and otherwise does not count.",
-            "A record only keeps a root or aside or orders the next visit; a missing or malformed one reads as no record.",
+            "A round-start begin's budget overrun is recorded too: it makes a later round-start begin skip that root "
+            "while the record holds and visit it last once it lapses, and sweep itself always walks it. Any other "
+            "record only keeps a root or aside; a missing or malformed one reads as no record.",
             "A root with nothing to date is kept (no-evidence); an aside with nothing to date is removed.",
             "Every root or aside kept without a verdict",
             "is reported as 'sweep kept PATH without judging it'",
@@ -8030,7 +8176,8 @@ def test_a_root_with_no_marker_and_no_round_warns_once_and_is_never_deleted(tmp_
         ], [
             "skipped silently", "different TMPDIR values", "a heartbeat before the re-check renames it back",
             "only files, and subdirectories the walk cannot read, count",
-            "mount-point and no-evidence keeps are reported","a directory's time counts only for a subdirectory the walk is not permitted to read"]),
+            "mount-point and no-evidence keeps are reported","a directory's time counts only for a subdirectory the walk is not permitted to read",
+            "A record only keeps a root or aside or orders the next visit"]),
     ],
     ids=["main", "begin", "end", "prune", "sweep"],
 )

@@ -632,8 +632,9 @@ class TestReviewScratchLifecycle:
         ("The cold call omits `--lane`", "the no-lane cold call"),
         ("Report every warning line `begin` prints to the user and continue",
          "the rule to report every warning begin prints"),
-        ("`begin` exits 1 (a usage error, including a malformed session, label or lane, or a relative root), "
-         "2 (a refused root: unsafe, misnamed, unreadable or holding another session's marker) or 3 "
+        ("`begin` exits 1 (a usage error, including a malformed session, label or lane, or a relative root, "
+         "or a root it cannot create, including an unreadable one), "
+         "2 (a refused root: unsafe, misnamed or holding another session's marker) or 3 "
          "(free space below the threshold or unmeasurable) without creating a "
          "usable round and prints no JSON", (
          "the begin failure contract — no usable round and no JSON on 1/2/3")),
@@ -730,10 +731,18 @@ class TestReviewScratchLifecycle:
             "the round is gone: most likely", "can take as long as deleting a dead root",
             "plus the time to delete every dead root it judged within that budget",
             "the round was not created", "2 (a refused root, session or label)", "`begin` exits 1 (usage)",
+            "unsafe, misnamed, unreadable or holding",
         ):
             assert old not in _paragraph(self.DISPATCH_MARKER), (
                 f"the Dispatch paragraph still carries the replaced wording {old!r}"
             )
+
+    def test_the_lane_name_mistake_is_not_called_a_refusal(self):
+        """Cold r23: a bad lane name exits 1, so the warm paragraph no longer
+        calls it a refusal."""
+        assert "a lane-name refusal" not in _peer_review_text(), (
+            "peer-review.md again calls a lane-name usage error a refusal"
+        )
 
     def test_both_scratch_handoffs_say_hardlinked_writes_do_not_keep_a_round_alive(self):
         """Cold r22: the cold prompt's SCRATCH text and the warm Task B handoff each
@@ -848,8 +857,8 @@ class TestReviewScratchLifecycle:
              "the lane shape and the reserved-tmp rule")),
             ("when the slug fails that shape or is reserved use `lane-1`, "
              "`lane-2`, … in dispatch order instead", "the lane slug fallback"),
-            ("a lane-name refusal caused by the name's shape or its reserved spelling "
-             "alone is a naming problem to fix with that fallback, not a safety "
+            ("a lane name with a bad shape or the reserved spelling is a usage error "
+             "(exit 1), a naming problem to fix with that fallback, not a safety "
              "failure to stop the round for", "the lane-name naming carve-out"),
             ("An exit-4 warm-lane `begin` is usable: dispatch that reviewer and "
              "record the leftover path it reports", "the warm exit-4 usable case"),

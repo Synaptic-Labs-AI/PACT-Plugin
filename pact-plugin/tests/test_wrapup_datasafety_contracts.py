@@ -198,13 +198,27 @@ class TestStep3ReviewScratchSweep:
         )
         assert (
             "The sweep does not wait for this: it never touches this session's "
-            "own review rounds."
+            "own root, where its live rounds are."
         ) in step3, (
             "step 3 no longer says the sweep runs whatever the state of this "
             "session's own rounds"
         )
+        assert (
+            "the first 8 characters of the session id), with a shell timeout of "
+            "at least 10 minutes; report a non-zero exit"
+        ) in step3, (
+            "step 3 lost the sweep's 10-minute shell timeout"
+        )
+        assert (
+            "If the sweep is cut off or moved to the background, no data is lost: "
+            "run the same sweep again, and a later sweep finishes any delete it "
+            "interrupted."
+        ) in step3, (
+            "step 3 lost the rule to re-run a sweep that was cut off"
+        )
         for old in ("Run this only after every review round",
-                    "if a round is still live, prune with"):
+                    "if a round is still live, prune with",
+                    "it never touches this session's own review rounds"):
             assert old not in step3, f"step 3 still carries the replaced wording {old!r}"
         assert (
             'run `python3 "{plugin_root}/scripts/review_scratch.py" sweep --session 3f2a9c1e '
