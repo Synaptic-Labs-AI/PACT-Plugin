@@ -7243,7 +7243,8 @@ def test_begin_refuses_a_root_moved_during_its_own_sweep(tmp_path, capsys, monke
     assert rc == review_scratch.REFUSED, err
     assert out == ""
     real = os.path.realpath(parent) + f"/pact-review-{OWN}"
-    assert f"review-scratch: refused: {review_scratch.root_moved_refusal(real)}; pruned=r01" in err, err
+    assert f"review-scratch: refused: {review_scratch.root_moved_refusal(real, before_round=True)}; pruned=r01" in err, err
+    assert "root moved before begin could create the round (most likely another session's sweep): " in err, err
     assert "review-scratch: sweep parent=" in err, err
     assert not (aside / "r02").exists(), "begin wrote a round into the moved root"
     assert not (root / "r02").exists(), "begin wrote a round into the directory now at the path"
@@ -7277,6 +7278,136 @@ def test_begin_prunes_nothing_in_a_root_moved_before_its_prune(tmp_path, capsys,
     assert out == ""
     assert (aside / "r01").is_dir(), "begin pruned a round of the moved root"
     assert "pruned=r01" not in err, err
+
+
+def test_a_root_moved_during_the_sweep_reports_what_the_prune_left(tmp_path, capsys, monkeypatch):
+    """Cold r20 (G20-1): the refusal before creating the round carries the
+    prune's failed= leftovers too, so a round begin could not delete is named."""
+    parent = sweep_parent_dir(tmp_path)
+    root = parent / f"pact-review-{OWN}"
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01",
+        "--min-free-gb", "0", "--orphan-hours", "0",
+    )
+    assert rc == 0, err
+    (root / "r01" / "stuck.txt").write_text("x", encoding="utf-8")
+    real_unlink = os.unlink
+
+    def stuck_unlink(path, *args, **kwargs):
+        if path == "stuck.txt":
+            raise PermissionError(errno.EACCES, "Permission denied", path)
+        return real_unlink(path, *args, **kwargs)
+
+    aside = parent / f"{review_scratch.SWEEPING_PREFIX}{OWN}-{os.getpid()}-0badc0de"
+    real_sweep = review_scratch.sweep_parent
+
+    def moved_by_a_sweeper(*args, **kwargs):
+        os.rename(root, aside)
+        return real_sweep(*args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "unlink", stuck_unlink)
+    monkeypatch.setattr(review_scratch, "sweep_parent", moved_by_a_sweeper)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r02",
+        "--keep", "0", "--min-free-gb", "0",
+    )
+    assert rc == review_scratch.REFUSED, err
+    assert out == ""
+    refusal = next(line for line in err.splitlines() if "root moved before begin could create the round" in line)
+    assert re.search(r"; failed=\S*/r01/stuck\.txt: PermissionError", refusal), refusal
+    assert not (aside / "r02").exists()
+
+
+def test_a_lane_begin_refuses_a_root_moved_before_the_round(tmp_path, capsys, monkeypatch):
+    """Cold r20: a begin --lane runs no sweep but still re-checks its root just
+    before creating the round; a root moved after its first check is refused."""
+    parent = sweep_parent_dir(tmp_path)
+    root = parent / f"pact-review-{OWN}"
+    aside = parent / f"{review_scratch.SWEEPING_PREFIX}{OWN}-{os.getpid()}-0badc0de"
+    real_measure = review_scratch.measure_free
+    swept = []
+
+    def moved_by_a_sweeper(path):
+        os.rename(root, aside)
+        return real_measure(path)
+
+    monkeypatch.setattr(review_scratch, "measure_free", moved_by_a_sweeper)
+    monkeypatch.setattr(review_scratch, "sweep_parent", lambda *a, **k: swept.append(a))
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01",
+        "--lane", "cold", "--min-free-gb", "0",
+    )
+    assert rc == review_scratch.REFUSED, err
+    assert out == ""
+    assert swept == []
+    real = os.path.realpath(parent) + f"/pact-review-{OWN}"
+    assert f"review-scratch: refused: {review_scratch.root_moved_refusal(real, before_round=True)}; pruned=-" in err, err
+    assert not (aside / "r01").exists(), "begin --lane wrote a round into the moved root"
+
+
+def _fresh_root_warning(parent, tag):
+    """The warning a sweep gives when it deletes a moved-aside root whose session
+    has since made a fresh root under the same name, as a pattern (the aside's
+    suffix is random)."""
+    aside = re.escape(f"{parent}/{review_scratch.SWEEPING_PREFIX}{tag}-{os.getpid()}-")
+    fresh = re.escape(f"{parent}/pact-review-{tag}")
+    return re.compile(
+        rf"^review-scratch: warning: sweep deleted {aside}[0-9a-f]{{8}}, judged idle past the "
+        rf"orphan age, while its session has made a fresh root at {fresh}; that session's "
+        rf"earlier rounds are lost$",
+        re.MULTILINE,
+    )
+
+
+@pytest.mark.parametrize("kind", ["root", "leftover"])
+@pytest.mark.parametrize("case", ["fresh-root", "no-fresh-root", "delete-failed"])
+def test_a_root_remade_after_the_move_is_kept_and_the_lost_rounds_are_warned(
+    tmp_path, capsys, clock, monkeypatch, kind, case
+):
+    """Cold r20: a begin that starts after the sweep moved its root aside makes a
+    fresh root at the name. The sweep still deletes the dead aside, keeps the
+    fresh root, and warns that the old root's rounds are lost; with no fresh root,
+    or when the delete fails, there is no such warning."""
+    tag = "0a1b2c3d"
+    parent = sweep_parent_dir(tmp_path)
+    if kind == "root":
+        moved = make_session_root(parent, tag, age_hours=200)
+    else:
+        moved = _dead_leftover(monkeypatch, parent)
+    real_judge = review_scratch.judge_liveness_fd
+    calls = []
+
+    def judge(*args, **kwargs):
+        calls.append(args[1])
+        if len(calls) == 2 and case != "no-fresh-root":  # the re-check after the rename
+            fresh = parent / f"pact-review-{tag}"
+            fresh.mkdir(mode=0o700)
+            (fresh / review_scratch.SESSION_MARKER).write_text(tag + "\n", encoding="utf-8")
+        return real_judge(*args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge)
+    if case == "delete-failed":
+        monkeypatch.setattr(
+            review_scratch, "remove_pinned_tree",
+            lambda parent_fd, name, fd, display, warnings, touch=None: [(display, "PermissionError: no")],
+        )
+    rc, payload, err = _sweep(capsys, parent)
+    assert len(calls) == 2, calls
+    warned = _fresh_root_warning(parent, tag).findall(err)
+    if case == "delete-failed":
+        assert rc == review_scratch.DELETE_FAILED, err
+        assert warned == [], err
+        return
+    assert rc == 0, err
+    assert payload["swept"] == [str(moved)], payload
+    asides = [p.name for p in parent.iterdir() if p.name.startswith(review_scratch.SWEEPING_PREFIX)]
+    assert asides == [], asides
+    if case == "fresh-root":
+        assert len(warned) == 1, err
+        assert (parent / f"pact-review-{tag}" / review_scratch.SESSION_MARKER).is_file()
+    else:
+        assert warned == [], err
+        assert "fresh root" not in err, err
 
 
 # --- Cold r13: begin's open-failure refusal, cache-entry validation, finish hint, --help ---
@@ -7573,13 +7704,20 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "suggests a shorter age. When the sweep was skipped the refusal says the sweep did not run, with an orphan "
         "age of 0 it names the flag or variable that disabled the sweep, and a `begin --lane`, which does not "
         "sweep, adds nothing about it.",
-        "always finish, so a round-start `begin` that judges a dead root within the budget deletes it before "
-        "returning and can take as long as that delete.",
-        "instead of writing a round into it; `begin` re-checks its root just before creating the round.",
+        "always finish, so a round-start `begin` deletes every dead root it judged within the budget before "
+        "returning and can take the budget plus all of those deletes.",
+        "instead of writing a round into it. It re-checks its root just before creating the round, after the sweep "
+        "when it runs one (a `begin --lane` re-checks too), and refuses with `root moved before begin could create "
+        "the round` when the root has moved since.",
+        "A sweep that deletes a moved-aside root whose session has since made a fresh root under the same name warns "
+        "`sweep deleted ASIDE, judged idle past the orphan age, while its session has made a fresh root at ROOT; "
+        "that session's earlier rounds are lost`. Only a heartbeat that reaches the moved root itself before the "
+        "sweep's re-check moves it back.",
+        "An internal error exits 1 with a traceback; `--help` now says so.",
     ],
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
-        "exit-3-bullet", "delete-time", "moved-root-recheck",
+        "exit-3-bullet", "delete-time", "moved-root-recheck", "fresh-root-warning", "internal-error",
     ],
 )
 def test_the_changelog_states_each_rule_the_code_holds(phrase):
@@ -7590,6 +7728,7 @@ def test_the_changelog_states_each_rule_the_code_holds(phrase):
 @pytest.mark.parametrize("phrase", [
     "`TMPDIR` values", "suggests `--orphan-hours 24`",
     "The exit-3 refusal always states", "with `--orphan-hours` when `begin` used a non-default age",
+    "can take as long as that delete", "`begin` re-checks its root just before creating the round.",
 ])
 def test_the_changelog_drops_each_rule_cycle_17_replaced(phrase):
     """Cold r17, r18: the wording a narrower, removed or repeated rule replaced is gone."""
@@ -7640,21 +7779,26 @@ def test_a_root_with_no_marker_and_no_round_warns_once_and_is_never_deleted(tmp_
             "a read-only marker you own is still refreshed",
             "end and prune warn and recreate a missing or blank marker",
             "a same-device bind mount, or a mount at the deletion target itself, is not detected",
-        ], ["20 s"]),
+            "Exit codes: 0 ok; 1 usage or environment error, or an internal error (with a traceback); 2 safety refusal;",
+        ], ["20 s", "1 usage or environment error; 2"]),
         (["begin"], [
             "Missing parent components of the root are created 0o700",
             "never a reviewer's clone that happens to contain a tmp/ directory",
             "begin refuses (exit 2, 'root moved while begin was opening it ... re-run begin') and creates no round. "
-            "It checks this again just before creating the round, after its own sweep.",
+            "It checks this again just before creating the round (after the sweep, when begin runs one) and refuses "
+            "the same way, with 'root moved before begin could create the round'.",
             "Its 20 s time budget covers only the liveness walks",
             "A root whose walk stopped is recorded in this session's own root, so this session's next begin visits it last.",
             "an OS error or refusal inside the sweep stops it with a warning",
             "A root whose walk needs more than the budget is never finished by begin, only by the sweep command.",
-            "a rename's re-check and a delete always finish, so a begin that judges a dead root within the budget "
-            "deletes it before returning and can take as long as that delete.",
+            "a rename's re-check and a delete always finish, so a begin deletes every dead root it judged within the "
+            "budget before returning and can take the budget plus all of those deletes.",
             "an exit-3 refusal gives the sweep command that finishes them; when none was left but the sweep kept "
             "roots without judging them, it gives the sweep command that re-checks them instead.",
-        ], ["visited after the others by the next budgeted sweep", "an error inside the sweep stops it"]),
+        ], [
+            "visited after the others by the next budgeted sweep", "an error inside the sweep stops it",
+            "can take as long as that delete", "after its own sweep.",
+        ]),
         (["end"], ["a part it could not remove is reported (exit 4)"], []),
         (["prune"], [
             "With --keep 0 it removes every child it may remove",
@@ -7664,6 +7808,9 @@ def test_a_root_with_no_marker_and_no_round_warns_once_and_is_never_deleted(tmp_
         (["sweep"], [
             "renamed back to pact-review-TAG when its own marker names TAG, the run is not --dry-run and that name is free",
             "when its name was taken meanwhile it stays aside with a warning",
+            "a heartbeat that reaches the moved root itself before the re-check (its session already held it open) "
+            "renames it back; a begin that starts after the move makes a fresh root at the name instead, so the aside "
+            "is still deleted, with a warning that the old root's rounds are lost",
             "when the aside itself could not be removed, while its device, inode and times are unchanged",
             "A root is idle when no single-link file and no directory below it changed within the orphan age",
             "times over 1 h ahead and the root's own time never count, so a root of only old directories is idle",
@@ -7678,7 +7825,7 @@ def test_a_root_with_no_marker_and_no_round_warns_once_and_is_never_deleted(tmp_
             "It reaches only entries directly under --parent, so sessions whose TMPDIR resolves to different directories never sweep each other.",
             "A moved-aside leftover that an interrupted sweep left behind (.pact-review-sweeping-*) is also a candidate: it is judged and, when idle, deleted.",
         ], [
-            "skipped silently", "different TMPDIR values",
+            "skipped silently", "different TMPDIR values", "a heartbeat before the re-check renames it back",
             "mount-point and no-evidence keeps are reported","a directory's time counts only for a subdirectory the walk is not permitted to read"]),
     ],
     ids=["main", "begin", "end", "prune", "sweep"],

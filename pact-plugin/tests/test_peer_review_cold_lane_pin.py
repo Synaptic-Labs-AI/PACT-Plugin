@@ -681,11 +681,16 @@ class TestReviewScratchLifecycle:
          "the bar on ending while a warm lane is live")),
         ("the same script's `end` with the same session tag, root and label", (
          "the paired end call, with the session tag")),
-        ("If `end` reports `absent=` for a round you began and did not end, the round is gone: most likely "
-         "another session's sweep removed it after it sat idle past the orphan age, but also check that the "
-         "label you passed is the round's; record it in the review doc and tell the user", (
+        ("`end` reports `absent=` (exit 0) whenever the round is missing under the root it was given: a wrong "
+         "label, a wrong `--root` (for example a different `TMPDIR`), or a root another session's sweep moved "
+         "aside, which may move back", (
+         "the three causes of absent=")),
+        ("If `end` reports `absent=` for a round you began and did not end, check the label and the root, record "
+         "it in the review doc and tell the user: the round is most likely gone to another session's sweep after "
+         "it sat idle past the orphan age, but it may reappear if that sweep moves the root back", (
          "the absent-round disclosure")),
-        ("this round-start `begin` can take as long as deleting a dead root it judges within its budget", (
+        ("this round-start `begin` can take its 20 s sweep budget plus the time to delete every dead root it "
+         "judged within that budget", (
          "the round-start begin delete-time clause")),
         ("If `end` exits 4, record the leftover path it reports in the review doc and continue", (
          "the exit-4 non-fatal path")),
@@ -711,6 +716,10 @@ class TestReviewScratchLifecycle:
         assert "another session's sweep removed the round after it sat idle" not in _paragraph(
             self.DISPATCH_MARKER
         ), "the Dispatch paragraph again says absent= always means the sweep removed the round"
+        for old in ("the round is gone: most likely", "can take as long as deleting a dead root"):
+            assert old not in _paragraph(self.DISPATCH_MARKER), (
+                f"the Dispatch paragraph still carries the replaced wording {old!r}"
+            )
 
     def test_script_named_only_in_the_dispatch_paragraph(self):
         """Absence arm: the script has one home. A copy in a lifecycle step

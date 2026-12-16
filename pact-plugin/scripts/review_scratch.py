@@ -138,9 +138,10 @@ bind mount, or a mount at the deletion target itself, is not detected. Inside a
 private root (no group/other bits) only a child's owner is checked. A tree
 deeper than RLIMIT_NOFILE allows reports leftovers (exit 4).
 
-Exit codes: 0 ok; 1 usage or environment error; 2 safety refusal; 3 free space
-below the threshold or unmeasurable (begin, fail closed); 4 a deletion failed
-after one retry. Reports and warnings go to stderr.
+Exit codes: 0 ok; 1 usage or environment error, or an internal error (with a
+traceback); 2 safety refusal; 3 free space below the threshold or unmeasurable
+(begin, fail closed); 4 a deletion failed after one retry. Reports and warnings
+go to stderr.
 """
 
 HELP_BEGIN = """\
@@ -155,21 +156,22 @@ clone that happens to contain a tmp/ directory.
 If another session's sweep moved or removed the root while begin was opening
 it, begin refuses (exit 2, 'root moved while begin was opening it ... re-run
 begin') and creates no round. It checks this again just before creating the
-round, after its own sweep.
+round (after the sweep, when begin runs one) and refuses the same way, with
+'root moved before begin could create the round'.
 
 A begin without --lane first sweeps the root's parent (see sweep --help). Its
 20 s time budget covers only the liveness walks: no walk starts once it is
 spent and a running walk stops, keeping its root; a rename's re-check and a
-delete always finish, so a begin that judges a dead root within the budget
-deletes it before returning and can take as long as that delete. A root whose
-walk needs more than the budget is never finished by begin, only by the sweep
-command. A root whose walk stopped is recorded in this session's own root, so
-this session's next begin visits it last. One warning lists the roots left, and
-an exit-3 refusal gives the sweep command that finishes them; when none was
-left but the sweep kept roots without judging them, it gives the sweep command
-that re-checks them instead. An invalid PACT_REVIEW_ORPHAN_HOURS or --session
-skips the sweep with a warning; an OS error or refusal inside the sweep stops
-it with a warning, and begin keeps its own exit.
+delete always finish, so a begin deletes every dead root it judged within the
+budget before returning and can take the budget plus all of those deletes. A
+root whose walk needs more than the budget is never finished by begin, only by
+the sweep command. A root whose walk stopped is recorded in this session's own
+root, so this session's next begin visits it last. One warning lists the roots
+left, and an exit-3 refusal gives the sweep command that finishes them; when
+none was left but the sweep kept roots without judging them, it gives the sweep
+command that re-checks them instead. An invalid PACT_REVIEW_ORPHAN_HOURS or
+--session skips the sweep with a warning; an OS error or refusal inside the
+sweep stops it with a warning, and begin keeps its own exit.
 
 Output: one JSON object on stdout when the round is created (also on exit 4),
 none on exit 1, 2 or 3. Keys: root, round_dir, scratch_dir, tmp, tmpdir_len,
@@ -218,10 +220,13 @@ skips a no-marker root without the warning. A record only keeps a root or aside
 or orders the next visit; a missing or malformed one reads as no record.
 
 An idle root is renamed aside to .pact-review-sweeping-TAG-PID-HEX, re-checked
-and deleted; a heartbeat before the re-check renames it back, and when its name
-was taken meanwhile it stays aside with a warning. A leftover aside is skipped
-while its PID lives and it changed within 1 h; one found live is renamed back
-to pact-review-TAG when its own marker names TAG, the run is not --dry-run and
+and deleted; a heartbeat that reaches the moved root itself before the re-check
+(its session already held it open) renames it back; a begin that starts after
+the move makes a fresh root at the name instead, so the aside is still deleted,
+with a warning that the old root's rounds are lost; and when its name was taken
+meanwhile it stays aside with a warning. A leftover aside is skipped while its
+PID lives and it changed within 1 h; one found live is renamed back to
+pact-review-TAG when its own marker names TAG, the run is not --dry-run and
 that name is free. An aside whose delete fails exits 4 and is kept while the
 entry it could not remove remains or, when the aside itself could not be
 removed, while its device, inode and times are unchanged.
@@ -2164,6 +2169,11 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                 return unjudged_walk(f"{NO_EVIDENCE_REASON} after rename", fd)
             return skip(f"live after rename: {detail}")
 
+        # A begin that started after the move made a fresh root at the session's
+        # name, and its heartbeat landed there, not here: this aside is still
+        # judged dead and deleted, but the loss of its rounds is reported.
+        fresh_root = ROOT_PREFIX + tag
+        refreshed_elsewhere = _name_taken_at(parent_fd, fresh_root)
         owned = False
         failures = remove_pinned_tree(
             parent_fd, new, fd, new_display, warnings, touch=lambda: stamp(fd)
@@ -2195,6 +2205,12 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                 cache_out[new] = record
         else:
             result["swept"].append(display)
+            if refreshed_elsewhere:
+                warnings.append(
+                    f"review-scratch: warning: sweep deleted {new_display}, judged idle past "
+                    f"the orphan age, while its session has made a fresh root at "
+                    f"{os.path.join(pdisp, fresh_root)}; that session's earlier rounds are lost"
+                )
         return None
     finally:
         if owned:
@@ -2254,7 +2270,7 @@ def sweep_parent(parent, own_session, orphan_hours, dry_run, warnings, result=No
     return result
 
 
-def ensure_root_at_path(root_fd, root_real):
+def ensure_root_at_path(root_fd, root_real, before_round=False):
     """Refuse (exit 2) unless root_real still names the root begin holds open:
     another session's sweep may have moved it aside to delete it."""
     try:
@@ -2263,11 +2279,17 @@ def ensure_root_at_path(root_fd, root_real):
         path_st = None
     pinned_st = os.fstat(root_fd)
     if path_st is None or (path_st.st_dev, path_st.st_ino) != (pinned_st.st_dev, pinned_st.st_ino):
-        raise Refusal(root_moved_refusal(root_real))
+        raise Refusal(root_moved_refusal(root_real, before_round))
 
 
-def root_moved_refusal(root):
-    """begin's refusal when its root left its path while begin was opening it."""
+def root_moved_refusal(root, before_round=False):
+    """begin's refusal when its root left its path: while begin was opening it,
+    or (before_round) later, before begin could create the round."""
+    if before_round:
+        return (
+            f"root moved before begin could create the round (most likely another "
+            f"session's sweep): {root}; re-run begin"
+        )
     return (
         f"root moved while begin was opening it (another session's sweep took it): "
         f"{root}; re-run begin"
@@ -2670,13 +2692,15 @@ def cmd_begin(args):
     try:
         check_dir_safety_fd(root_fd, "root", root_real)
         refresh_session_marker_at(root_fd, root_real, args.session, warnings)
-        # Another session's sweep may have moved this root aside after the open;
-        # one that moved it before the heartbeat above may delete it. So the
-        # prune and clear below run only if the root is still at its path, and
-        # the check is repeated just before the round is created, after this
-        # begin's own sweep. A sweep that moves the root between that last check
-        # and the round's creation re-checks after its rename, finds the new
-        # round, and moves the root back.
+        # Another session's sweep may have moved this root aside after the open.
+        # The heartbeat above reaches the moved root through root_fd, so a sweep
+        # whose re-check comes after it moves the root back; one whose re-check
+        # came first deletes it. So the prune and clear below run only if the
+        # root is still at its path, and the check is repeated just before the
+        # round is created (after the sweep, when this begin runs one). A sweep
+        # that moves the root between that last check and the round's creation
+        # moves it back when its re-check sees the heartbeat; when the heartbeat
+        # failed, only when the round was created before that re-check.
         ensure_root_at_path(root_fd, root_real)
         for path, _, _ in doomed:
             removed = safe_remove_at(
@@ -2835,7 +2859,7 @@ def cmd_begin(args):
         # swapped path component cannot redirect a chmod or an open into
         # another tree.
         try:
-            ensure_root_at_path(root_fd, root_real)
+            ensure_root_at_path(root_fd, root_real, before_round=True)
         except Refusal as exc:
             # The prune and the sweep already ran: their report rides on the refusal.
             raise Refusal(
