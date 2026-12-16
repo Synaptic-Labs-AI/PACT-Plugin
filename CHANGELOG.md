@@ -43,7 +43,7 @@ Review roots that sessions leave behind when they end without wrap-up no longer 
 - That cannot-delete record holds after another sweeper renames the moved-aside root, as long as the file the delete could not remove is still there. When the moved-aside root itself could not be removed, it holds only while that root is unchanged, so another sweeper's rename costs one more failed attempt.
 - The record lives in the sweeping session's own root, so a session that has none fails on the root at every sweep, and another session's sweep fails on it once before recording it.
 - A moved-aside root that an interrupted sweep left behind and that turns out live is renamed back to its session root's name when its own marker names that session, the run is not `--dry-run` and the name is free. Otherwise it stays under its moved-aside name.
-- A `begin` refuses (exit 2, advising to re-run it) when another session's sweep moved or removed its root while it was opening it, instead of writing a round into it.
+- A `begin` refuses (exit 2, advising to re-run it) when another session's sweep moved or removed its root while it was opening it, instead of writing a round into it; `begin` re-checks its root just before creating the round.
 - Inside a private root, `begin`, `end` and `prune` no longer refuse or skip a round that is group- or other-writable.
 - `prune --keep 0` also removes the root, unless it reports `root=left`. It names a path it could not remove at most once, and only while that path still exists.
 - Wrap-up runs `sweep` first, while its own root still holds the cannot-delete record, then `prune --keep 0` when no review round is live (otherwise `--keep 1`).

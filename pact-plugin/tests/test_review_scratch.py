@@ -7213,6 +7213,72 @@ def test_begin_refuses_a_root_moved_while_it_was_opening_it(tmp_path, capsys, mo
         assert not (aside / "r01").exists(), "begin wrote a round through the moved root"
 
 
+@pytest.mark.parametrize("how", ["renamed", "replaced"])
+def test_begin_refuses_a_root_moved_during_its_own_sweep(tmp_path, capsys, monkeypatch, how):
+    """Cold r19 S1: a root moved aside after begin's first check, here during its
+    sweep, is refused (exit 2) just before the round is created; no round is
+    written into the moved copy, and the prune it already did is reported."""
+    parent = sweep_parent_dir(tmp_path)
+    root = parent / f"pact-review-{OWN}"
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01",
+        "--min-free-gb", "0", "--orphan-hours", "0",
+    )
+    assert rc == 0, err
+    # A live sweeper's aside (this PID, just changed): the sweep skips it and never renames it back.
+    aside = parent / f"{review_scratch.SWEEPING_PREFIX}{OWN}-{os.getpid()}-0badc0de"
+    real_sweep = review_scratch.sweep_parent
+
+    def moved_by_a_sweeper(*args, **kwargs):
+        os.rename(root, aside)
+        if how == "replaced":
+            root.mkdir(mode=0o700)  # the same path, another directory
+        return real_sweep(*args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "sweep_parent", moved_by_a_sweeper)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r02",
+        "--keep", "0", "--min-free-gb", "0",
+    )
+    assert rc == review_scratch.REFUSED, err
+    assert out == ""
+    real = os.path.realpath(parent) + f"/pact-review-{OWN}"
+    assert f"review-scratch: refused: {review_scratch.root_moved_refusal(real)}; pruned=r01" in err, err
+    assert "review-scratch: sweep parent=" in err, err
+    assert not (aside / "r02").exists(), "begin wrote a round into the moved root"
+    assert not (root / "r02").exists(), "begin wrote a round into the directory now at the path"
+
+
+def test_begin_prunes_nothing_in_a_root_moved_before_its_prune(tmp_path, capsys, monkeypatch):
+    """Cold r19: the first re-check runs before the prune, so a root moved aside
+    then keeps its rounds; the check before creating the round alone would
+    still refuse, but only after pruning the moved copy."""
+    parent = sweep_parent_dir(tmp_path)
+    root = parent / f"pact-review-{OWN}"
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01",
+        "--min-free-gb", "0", "--orphan-hours", "0",
+    )
+    assert rc == 0, err
+    aside = parent / f"{review_scratch.SWEEPING_PREFIX}{OWN}-{os.getpid()}-0badc0de"
+    real_refresh = review_scratch.refresh_session_marker_at
+
+    def moved_by_a_sweeper(*args, **kwargs):
+        outcome = real_refresh(*args, **kwargs)
+        os.rename(root, aside)
+        return outcome
+
+    monkeypatch.setattr(review_scratch, "refresh_session_marker_at", moved_by_a_sweeper)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r02",
+        "--keep", "0", "--min-free-gb", "0", "--orphan-hours", "0",
+    )
+    assert rc == review_scratch.REFUSED, err
+    assert out == ""
+    assert (aside / "r01").is_dir(), "begin pruned a round of the moved root"
+    assert "pruned=r01" not in err, err
+
+
 # --- Cold r13: begin's open-failure refusal, cache-entry validation, finish hint, --help ---
 
 
@@ -7509,10 +7575,11 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "sweep, adds nothing about it.",
         "always finish, so a round-start `begin` that judges a dead root within the budget deletes it before "
         "returning and can take as long as that delete.",
+        "instead of writing a round into it; `begin` re-checks its root just before creating the round.",
     ],
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
-        "exit-3-bullet", "delete-time",
+        "exit-3-bullet", "delete-time", "moved-root-recheck",
     ],
 )
 def test_the_changelog_states_each_rule_the_code_holds(phrase):
@@ -7577,7 +7644,8 @@ def test_a_root_with_no_marker_and_no_round_warns_once_and_is_never_deleted(tmp_
         (["begin"], [
             "Missing parent components of the root are created 0o700",
             "never a reviewer's clone that happens to contain a tmp/ directory",
-            "begin refuses (exit 2, 'root moved while begin was opening it ... re-run begin') and creates no round",
+            "begin refuses (exit 2, 'root moved while begin was opening it ... re-run begin') and creates no round. "
+            "It checks this again just before creating the round, after its own sweep.",
             "Its 20 s time budget covers only the liveness walks",
             "A root whose walk stopped is recorded in this session's own root, so this session's next begin visits it last.",
             "an OS error or refusal inside the sweep stops it with a warning",

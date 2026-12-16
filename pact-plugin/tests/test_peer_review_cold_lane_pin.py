@@ -681,9 +681,12 @@ class TestReviewScratchLifecycle:
          "the bar on ending while a warm lane is live")),
         ("the same script's `end` with the same session tag, root and label", (
          "the paired end call, with the session tag")),
-        ("If `end` reports `absent=` for a round you did not end, another session's sweep removed the "
-         "round after it sat idle past the orphan age; record that in the review doc and tell the user", (
+        ("If `end` reports `absent=` for a round you began and did not end, the round is gone: most likely "
+         "another session's sweep removed it after it sat idle past the orphan age, but also check that the "
+         "label you passed is the round's; record it in the review doc and tell the user", (
          "the absent-round disclosure")),
+        ("this round-start `begin` can take as long as deleting a dead root it judges within its budget", (
+         "the round-start begin delete-time clause")),
         ("If `end` exits 4, record the leftover path it reports in the review doc and continue", (
          "the exit-4 non-fatal path")),
         ("If `end` exits 1 or 2, record the refusal and the round path in the "
@@ -701,6 +704,13 @@ class TestReviewScratchLifecycle:
         assert token in _paragraph(self.DISPATCH_MARKER), (
             f"the cold lane's Dispatch paragraph lost {lost} ({token!r})"
         )
+
+    def test_absent_is_not_stated_as_certainly_the_sweep(self):
+        """Cold r19: absent= can also mean a wrong label, so the paragraph no
+        longer says the sweep removed the round."""
+        assert "another session's sweep removed the round after it sat idle" not in _paragraph(
+            self.DISPATCH_MARKER
+        ), "the Dispatch paragraph again says absent= always means the sweep removed the round"
 
     def test_script_named_only_in_the_dispatch_paragraph(self):
         """Absence arm: the script has one home. A copy in a lifecycle step

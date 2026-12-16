@@ -375,17 +375,6 @@ def test_task_b_template_and_list_carry_the_one_round_rule():
     assert len(carries) == 1 and ONE_ROUND in carries[0]
 
 
-def test_pause_says_a_long_pause_can_lose_the_kept_round():
-    """F38: the keep-1 prune paragraph says a pause past the orphan age loses that round."""
-    lines = (COMMANDS / "pause.md").read_text(encoding="utf-8").splitlines()
-    prune = [line for line in lines if "--keep 1" in line]
-    assert len(prune) == 1
-    assert (
-        "Tell the user that a session paused longer than the orphan age (96 h by default) "
-        "can lose that kept round to another session's sweep."
-    ) in prune[0]
-
-
 def _stale_parent(tmp_path, marker=True):
     parent = tmp_path / "parent"
     parent.mkdir(mode=0o700)

@@ -154,7 +154,8 @@ clone that happens to contain a tmp/ directory.
 
 If another session's sweep moved or removed the root while begin was opening
 it, begin refuses (exit 2, 'root moved while begin was opening it ... re-run
-begin') and creates no round.
+begin') and creates no round. It checks this again just before creating the
+round, after its own sweep.
 
 A begin without --lane first sweeps the root's parent (see sweep --help). Its
 20 s time budget covers only the liveness walks: no walk starts once it is
@@ -2253,6 +2254,18 @@ def sweep_parent(parent, own_session, orphan_hours, dry_run, warnings, result=No
     return result
 
 
+def ensure_root_at_path(root_fd, root_real):
+    """Refuse (exit 2) unless root_real still names the root begin holds open:
+    another session's sweep may have moved it aside to delete it."""
+    try:
+        path_st = os.stat(root_real, follow_symlinks=False)
+    except OSError:
+        path_st = None
+    pinned_st = os.fstat(root_fd)
+    if path_st is None or (path_st.st_dev, path_st.st_ino) != (pinned_st.st_dev, pinned_st.st_ino):
+        raise Refusal(root_moved_refusal(root_real))
+
+
 def root_moved_refusal(root):
     """begin's refusal when its root left its path while begin was opening it."""
     return (
@@ -2657,18 +2670,14 @@ def cmd_begin(args):
     try:
         check_dir_safety_fd(root_fd, "root", root_real)
         refresh_session_marker_at(root_fd, root_real, args.session, warnings)
-        # Another session's sweep may have moved this root aside after the open.
-        # A sweep that moves it later re-checks after the rename and finds the
-        # heartbeat above, so it moves it back; one that moved it before the
-        # heartbeat may delete it, so nothing is written through this descriptor
-        # unless the root is still at its path.
-        try:
-            path_st = os.stat(root_real, follow_symlinks=False)
-        except OSError:
-            path_st = None
-        pinned_st = os.fstat(root_fd)
-        if path_st is None or (path_st.st_dev, path_st.st_ino) != (pinned_st.st_dev, pinned_st.st_ino):
-            raise Refusal(root_moved_refusal(root_real))
+        # Another session's sweep may have moved this root aside after the open;
+        # one that moved it before the heartbeat above may delete it. So the
+        # prune and clear below run only if the root is still at its path, and
+        # the check is repeated just before the round is created, after this
+        # begin's own sweep. A sweep that moves the root between that last check
+        # and the round's creation re-checks after its rename, finds the new
+        # round, and moves the root back.
+        ensure_root_at_path(root_fd, root_real)
         for path, _, _ in doomed:
             removed = safe_remove_at(
                 root_fd, os.path.basename(path), path, warnings
@@ -2825,6 +2834,14 @@ def cmd_begin(args):
         # descriptor: mkdir and the EACCES repair are dir_fd-relative, so a
         # swapped path component cannot redirect a chmod or an open into
         # another tree.
+        try:
+            ensure_root_at_path(root_fd, root_real)
+        except Refusal as exc:
+            # The prune and the sweep already ran: their report rides on the refusal.
+            raise Refusal(
+                f"{exc}; pruned={label_list(pruned)}{format_failures(failures)}"
+                + "".join("\n" + line for line in exit3_sweep_lines)
+            ) from exc
         try:
             round_fd = ensure_private_child(root_fd, args.label, round_dir)
             tmp_fd = ensure_private_child(round_fd, "tmp", tmp_dir)

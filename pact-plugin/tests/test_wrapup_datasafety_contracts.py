@@ -234,6 +234,20 @@ class TestStep3ReviewScratchSweep:
             "kept round to another session's sweep"
         )
 
+    def test_pause_says_a_long_pause_can_lose_the_kept_round(self):
+        # DESIGN-INTENT: pause keeps one round the same way refresh does; both
+        # warnings are guarded here, in one module.
+        lines = (WRAPUP_PATH.parent / "pause.md").read_text(encoding="utf-8").splitlines()
+        prune = [line for line in lines if "--keep 1" in line]
+        assert len(prune) == 1, "pause.md no longer has exactly one keep-1 prune line"
+        assert (
+            "Tell the user that a session paused longer than the orphan age (96 h by default) "
+            "can lose that kept round to another session's sweep."
+        ) in prune[0], (
+            "pause.md lost the sentence that a long pause can lose its kept round "
+            "to another session's sweep"
+        )
+
     def test_step3_precedes_step4(self, wrapup_content):
         # DESIGN-INTENT: the sweep stays in workspace cleanup; moving it past
         # step 4 would reorder the runbook's terminal steps.
