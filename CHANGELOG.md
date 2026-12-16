@@ -34,7 +34,7 @@ Stops PACT instructions from causing tool errors when an agent checks for a file
 
 ### Known limit
 
-With `CLAUDE_CODE_GLOB_NO_IGNORE=false` or `CLAUDE_CODE_GLOB_HIDDEN=false`, `Glob` skips gitignored or dot-named folders when it starts above them, so a check for an optional file under `docs/` or `.claude/` can report a present file as absent. Neither is set by default, and by default `Glob` searches those folders. After a compaction, while a summary is still being saved, a `Glob` or `Grep` that could reach it (one started at, inside or above the PACT sessions folder, for example from the home folder) can wait up to 5 seconds for a summary still being saved.
+With `CLAUDE_CODE_GLOB_NO_IGNORE=false` or `CLAUDE_CODE_GLOB_HIDDEN=false`, `Glob` skips gitignored or dot-named folders when it starts above them, so a check for an optional file under `docs/` or `.claude/` can report a present file as absent. Neither is set by default, and by default `Glob` searches those folders. After a compaction, while a summary is still being saved, a `Glob` or `Grep` that could reach it (one started at, inside or above the PACT sessions folder, for example from the home folder) can wait up to 5 seconds for each such summary, and stops waiting at the first one that is still unattributed after its wait. `Glob` does not follow a symbolic link named inside `pattern`, so a folder that may be a link, such as a worktree's `docs/` linked to the main checkout, must be given as `path`.
 
 ### Why
 

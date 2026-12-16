@@ -621,8 +621,8 @@ class TestArmAShellShapeLint:
         assert not hits, (
             "bare existence probes. Read a file that always exists with the Read tool; "
             "check one that may be missing with the Glob tool, and a line in it with the "
-            "Grep tool in count mode once Glob shows it exists. A || true guard is not "
-            "the fix: it hides the error the tool call still pays.\n" + "\n".join(hits)
+            "Grep tool in count mode once Glob shows it exists. Do not add a || true "
+            "guard instead.\n" + "\n".join(hits)
         )
 
 
@@ -757,6 +757,10 @@ REGISTRY = (
       "Check the second with Glob: path the project directory, pattern ./CLAUDE.md."), 1),
     ("commands/orchestrate.md", "Emit artifact_paths for auditor decision-logs",
      ("check with Glob, path the worktree, pattern ./docs/decision-logs/{feature}-*.md; when ≥1 is present",), 1),
+    ("commands/plan-mode.md", "Try the names {feature-slug}-plan-{YYYY-MM-DD}.md",
+     ("Check each with Glob, path the repository root, pattern ./docs/plans/<name>:"
+      " a match means try the next name, and zero matches means use that name.",
+      "If Glob errors, stop and report the error to the user without writing the plan."), 1),
     ("commands/plan-mode.md", "Plan-doc self-check",
      ("run Glob with path the repository's docs/plans folder and pattern ./{feature-slug}-plan.md,"
       " then Read the file Glob returns.",
@@ -774,13 +778,17 @@ REGISTRY = (
       " then Read the file Glob returns:",
       "zero matches or a Directory does not exist error means missing, and a Read that shows the file empty means empty",
       "run Glob with path the worktree's docs/preparation folder and pattern ./**/*, and write",
-      "If Glob finds nothing or errors because the directory does not exist, do NOT emit"), 1),
+      "If Glob finds nothing or errors because the directory does not exist, do NOT emit",
+      "If Glob reports its result truncated, do NOT emit a partial event: report to the user that the folder"
+      " holds more files than one Glob returns, and emit nothing."), 1),
     ("commands/orchestrate.md", "for an ARCHITECT phase that",
      ("Check it with Glob, path the worktree's docs/architecture folder, pattern ./{feature}.md,"
       " then Read the file Glob returns:",
       "zero matches or a Directory does not exist error means missing, and a Read that shows the file empty means empty",
       "run Glob with path the worktree's docs/architecture folder and pattern ./**/*, and write",
-      "If Glob finds nothing or errors because the directory does not exist, do NOT emit"), 1),
+      "If Glob finds nothing or errors because the directory does not exist, do NOT emit",
+      "If Glob reports its result truncated, do NOT emit a partial event: report to the user that the folder"
+      " holds more files than one Glob returns, and emit nothing."), 1),
 )
 
 
@@ -856,8 +864,11 @@ CONVENTION_PHRASES = (
     "put the uncertain part in pattern, with at least one / in it: ./<name> for a file directly in path",
     "Zero matches means absent. Read only a path Glob returned.",
     "Put every folder that may not exist in pattern, never in path.",
-    "Only for a file this step, or the phase it closes, has just written, set path to that file's folder;"
-    " then an error that the directory does not exist means the file is missing.",
+    "There are two exceptions. For a file this step, or the phase it closes, has just written,"
+    " set path to that file's folder.",
+    "For a folder that may be a symbolic link, set path to that folder, because Glob does not follow a link"
+    " inside pattern.",
+    "In both cases an error that the directory does not exist means the file is missing.",
     "Glob matches files, never directories. To learn whether a directory exists, glob a file that lives in it.",
     "use the Grep tool with output_mode count on a file Glob has shown exists",
     "Do not probe with ls, stat, test, cat, head, wc -l, grep -q, grep -c or Read.",

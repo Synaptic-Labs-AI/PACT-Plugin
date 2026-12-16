@@ -404,8 +404,7 @@ If a plan already exists for this feature slug (check with `Glob`, `path` the re
    - **IMPLEMENTED**: Previous version completed; create new version with date suffix (no question needed)
    - **SUPERSEDED**: Safe to overwrite (no question needed)
 2. If creating a new version:
-   - First attempt: `{feature-slug}-plan-{YYYY-MM-DD}.md`
-   - If that exists: `{feature-slug}-plan-{YYYY-MM-DD}-v2.md` (increment as needed)
+   - Try the names `{feature-slug}-plan-{YYYY-MM-DD}.md`, then `{feature-slug}-plan-{YYYY-MM-DD}-v2.md`, `-v3.md` and so on. Check each with `Glob`, `path` the repository root, `pattern` `./docs/plans/<name>`: a match means try the next name, and zero matches means use that name. If `Glob` errors, stop and report the error to the user without writing the plan.
 3. Update the old plan's status to SUPERSEDED if overwriting
 
 **Use this structure:**
