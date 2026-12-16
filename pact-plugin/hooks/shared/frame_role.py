@@ -16,7 +16,7 @@ from __future__ import annotations
 from typing import Any
 
 import shared.pact_context as pact_context
-from shared.agent_handoff_marker import report_safe
+from shared.agent_handoff_marker import report_safe, sanitize_path_component
 from shared.failure_log import append_failure
 
 FRAME_LEAD = "lead"
@@ -58,9 +58,17 @@ def classify_frame(input_data: dict[str, Any]) -> str:
 
 
 def deferral_line(source: str, frame: str, task_id: object) -> str:
-    """The one-line stderr record. Pure; never raises."""
+    """The one-line stderr record. Pure; never raises.
+
+    The single rendering of task_id for both emit paths: the journal's form
+    (one sanitize_path_component pass over str(task_id)), or "unknown" when
+    task_id is None, "" or sanitises to "". Pass the RAW id: the sanitiser is
+    not idempotent ('./.' -> '..' -> '')."""
     try:
-        safe_id = report_safe("unknown" if task_id is None or task_id == "" else task_id)
+        if task_id is None or task_id == "":
+            safe_id = "unknown"
+        else:
+            safe_id = report_safe(sanitize_path_component(str(task_id)) or "unknown")
     except Exception:
         safe_id = "unknown"
     return (

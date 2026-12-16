@@ -96,10 +96,17 @@ should re-measure rather than cite it.
   On TaskCompleted, an in-process teammate frame carries the teammate's own
   `agent_type` (a non-lead value) and passes `is_canonical_journal_frame`.
   Such a frame also fires at the teammate's TURN END while it holds an
-  in-progress task (documented platform behaviour), so it is not a completion
-  signal; `agent_handoff_emitter` skips its handoff emit there when the task
-  has an owner, and the lead-side emit writes the row. An unowned task, a lead
-  frame and a frame with no `agent_type` keep the emit.
+  in-progress task, so it is not a completion signal. Measured on Claude Code
+  with the unpatched 4.9.5 plugin, 2026-12-16: a teammate's turn-end
+  TaskCompleted fire wrote an `agent_handoff` row for task 69 at 03:40:36Z
+  while task 69 still read `in_progress` at 03:40:40Z, so the fire does not
+  complete the task; and the P2/P3 captures showed every turn-end fire in the
+  teammate's own frame. `agent_handoff_emitter` skips its handoff emit on an
+  owned task for every frame with a non-blank, non-lead `agent_type` that
+  passes `is_canonical_journal_frame`: in-process teammates and Agent-tool
+  subagents. That is harmless for both, because the lead-side emit writes the
+  row at the `TaskUpdate(status=completed)` that completes the task. An
+  unowned task, a lead frame and a frame with no `agent_type` keep the emit.
 - **`team_name`** — absent on most events; present on stdin only for a
   **teammate `TaskCompleted`** frame (see the table). It identifies the team,
   not the role, and it is NOT a "this is a teammate" flag you can rely on for

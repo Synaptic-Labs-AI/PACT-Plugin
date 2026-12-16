@@ -1052,6 +1052,7 @@ def _emit_lead_side_agent_handoff(
         # (b1 claims the sanitized form, b2 the raw form → dedup miss →
         # double emit). The marker resolver's own internal sanitization is
         # retained — this intake pass is what aligns the EVENT field.
+        raw_task_id = task_id  # deferral_line sanitises it once itself
         task_id = sanitize_path_component(str(task_id))
         # Emit-eligibility (mirrors b1). owner-empty / teachback / signal-task
         # / handoff-absent all suppress, same as the emitter's bypass gates.
@@ -1093,13 +1094,13 @@ def _emit_lead_side_agent_handoff(
                 return
             try:
                 print(
-                    deferral_line("task_lifecycle_gate", FRAME_LEAD, task_id),
+                    deferral_line("task_lifecycle_gate", FRAME_LEAD, raw_task_id),
                     file=sys.stderr,
                 )
             except Exception:
                 pass
             note_deferral(
-                "task_lifecycle_gate", FRAME_LEAD, task_id, frame_data.get("cwd")
+                "task_lifecycle_gate", FRAME_LEAD, raw_task_id, frame_data.get("cwd")
             )
             return
         # #917 R2 (validate-before-claim): THE SUBSTITUTION IS THE SHARED

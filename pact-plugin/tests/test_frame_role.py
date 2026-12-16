@@ -70,6 +70,14 @@ class TestDeferralLine:
     def test_falsy_task_id_is_rendered(self):
         assert deferral_line("s", FRAME_LEAD, 0).endswith("task_id=0")
 
+    @pytest.mark.parametrize("task_id, rendered", [
+        ("../7", "7"), ("a/b", "ab"), ("./.", ".."), ("../", "unknown"),
+    ])
+    def test_task_id_is_rendered_in_its_journal_form(self, task_id, rendered):
+        """One sanitize pass over the raw id; an id that sanitises to nothing
+        reads unknown."""
+        assert deferral_line("s", FRAME_LEAD, task_id).endswith(f"task_id={rendered}")
+
 
 class TestNoteDeferral:
     def test_lead_frame_writes_one_entry(self):

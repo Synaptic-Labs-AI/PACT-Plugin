@@ -1,14 +1,16 @@
 """
 Location: pact-plugin/tests/test_handoff_writability_parity.py
 Summary: C3a marker-claim parity smoke test for the #917 fix: the no-context
-deferral ("if not get_journal_path():") at the top of each emit path, which
-runs before the marker claim.
+deferral ("if not get_journal_path():") in each emit path, which runs before
+the marker claim.
 Used by: the pact-plugin test suite (standing merge gate).
 
 The #917 fix gates the OPTIMISTIC O_EXCL agent_handoff marker-claim on the
-no-context deferral ("if not get_journal_path():") at the top of each emit
-path, which runs before the marker claim: get_journal_path() must be non-empty
-BEFORE already_emitted() (the marker test-and-set) runs, in BOTH emit paths —
+no-context deferral ("if not get_journal_path():"). In b1 it runs before the
+task is read; in b2 it runs after the eligibility checks (owner, teachback,
+signal task, handoff present). In both it runs before the marker claim:
+get_journal_path() must be non-empty BEFORE already_emitted() (the marker
+test-and-set) runs, in BOTH emit paths —
 
   b1 = agent_handoff_emitter.main()                       (TaskCompleted)
   b2 = task_lifecycle_gate._emit_lead_side_agent_handoff  (lead TaskUpdate-completed)
@@ -86,8 +88,8 @@ def _drive_b1(*, writable: bool, tmp_path: Path, monkeypatch, pact_context, appe
     real context (team_name=TEAM) via the `pact_context` fixture, exactly as
     _drive_b2 does. This is the post-rebind convergence: both paths key the
     O_EXCL marker off the identical context team_name. The no-context deferral
-    ("if not get_journal_path():") at the top of each emit path, which runs
-    before the marker claim, is independent of this (it reads
+    ("if not get_journal_path():") in each emit path, which runs before the
+    marker claim, is independent of this (it reads
     get_journal_path), so the UNWRITABLE-defer #917 property is preserved: an
     empty journal still defers before the marker claim even with the team_name
     resolvable."""

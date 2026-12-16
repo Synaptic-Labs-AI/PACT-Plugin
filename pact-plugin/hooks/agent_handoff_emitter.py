@@ -435,10 +435,13 @@ def main() -> None:
         except Exception:
             pass
 
-        # In-process teammate frame. TaskCompleted also fires at a teammate's
-        # TURN END while it holds an in-progress task, so this fire may not be a
-        # completion. Such a frame carries the teammate's own agent_type (a
-        # non-lead value) and passes is_canonical_journal_frame. The lead-side
+        # In-process teammate or Agent-tool subagent frame: a non-blank,
+        # non-lead agent_type in the lead's session, so it passes
+        # is_canonical_journal_frame. TaskCompleted also fires at an in-process
+        # teammate's TURN END while it holds an in-progress task, so such a
+        # fire may not be a completion. A subagent frame on an owned task is
+        # skipped too, harmlessly: the lead-side emit writes its row at the
+        # TaskUpdate(status=completed) that completes the task. The lead-side
         # emit (task_lifecycle_gate._emit_lead_side_agent_handoff) writes the
         # row at the real completion and runs only in a canonical journal
         # frame, so step aside only when this frame passes that same test: the

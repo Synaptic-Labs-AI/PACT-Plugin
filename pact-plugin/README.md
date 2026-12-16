@@ -129,7 +129,7 @@ PACT handoff emit deferred: reason=session_context_unavailable frame=<lead|teamm
 | `reason` | Always `session_context_unavailable`. |
 | `frame` | `lead`: the lead's session, which includes an in-process teammate (it shares the lead's session). `teammate`: a frame with a `teammate_name` that no team config matches to the lead's session: a separate-process (tmux) teammate, or an in-process teammate whose team config is missing or names an out-of-date lead session. |
 | `source` | `agent_handoff_emitter`: the TaskCompleted hook. `task_lifecycle_gate`: the lead-side emit at `TaskUpdate(status=completed)`. |
-| `task_id` | The task id, sanitized for logs; `unknown` when the id is missing or empty. |
+| `task_id` | The task id in the form the journal stores it (path separators, `..` and control characters removed), so a line groups with its row; `unknown` when the id is missing or empty, or empty once those characters are removed. |
 
 When it prints:
 

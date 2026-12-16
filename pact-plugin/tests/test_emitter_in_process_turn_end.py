@@ -17,7 +17,9 @@ import subprocess
 from pathlib import Path
 
 from fixtures.role_frames import (
+    captured_posttooluse_subagent_taskupdate_completed,
     captured_posttooluse_teammate_inprocess_taskupdate_completed,
+    captured_taskcompleted_subagent,
     captured_taskcompleted_teammate_inprocess_turn_end,
 )
 from helpers import CHILD_PYTHON
@@ -106,19 +108,36 @@ def _run(home: Path, payload: dict):
     return result
 
 
-def _self_complete(home: Path):
-    """The teammate's own TaskUpdate(status=completed) through the REAL gate:
-    the task file turns completed on disk, then the recorded in-process
-    PostToolUse frame fires (its tool_response carries no task, so the gate
-    reads the disk)."""
+def _self_complete(home: Path, captured=captured_posttooluse_teammate_inprocess_taskupdate_completed):
+    """The actor's own TaskUpdate(status=completed) through the REAL gate:
+    the task file turns completed on disk, then the recorded PostToolUse
+    frame fires (its tool_response carries no task, so the gate reads the
+    disk). Default actor: the in-process teammate."""
     record = json.loads(_task(home).read_text(encoding="utf-8"))
     record["status"] = "completed"
     _task(home).write_text(json.dumps(record), encoding="utf-8")
-    frame = captured_posttooluse_teammate_inprocess_taskupdate_completed()
+    frame = captured()
     frame.pop("_meta")
     frame.update(session_id=SID, cwd="/w",
                  tool_input={"taskId": "7", "status": "completed"})
     return _hook(GATE, home, frame)
+
+
+def _rewrite_handoff(home: Path):
+    """The teammate's TaskUpdate re-writing metadata.handoff on the completed
+    task, through the REAL gate in the recorded in-process frame."""
+    frame = captured_posttooluse_teammate_inprocess_taskupdate_completed()
+    frame.pop("_meta")
+    frame.update(session_id=SID, cwd="/w",
+                 tool_input={"taskId": "7", "metadata": {"handoff": HANDOFF}})
+    return _hook(GATE, home, frame)
+
+
+def _persist_project_dir(home: Path) -> None:
+    path = _session_dir(home) / "pact-session-context.json"
+    context = json.loads(path.read_text(encoding="utf-8"))
+    context["project_dir"] = f"/tmp/{SLUG}"
+    path.write_text(json.dumps(context), encoding="utf-8")
 
 
 def _rows(home: Path, kind: str) -> list[dict]:
@@ -248,3 +267,41 @@ def test_teammate_self_completion_without_a_journal_path_is_silent(tmp_path):
     assert PREFIX not in result.stdout + result.stderr
     assert _failures(home) == []
     assert _rows(home, "agent_handoff") == []
+
+
+def test_self_completion_without_a_journal_path_recovers_by_a_handoff_rewrite(tmp_path):
+    """The README's recovery for an in-process teammate that completed its own
+    task before the context was persisted: once it is, re-dispatching
+    TaskCompleted writes no row (the emitter steps aside), re-writing
+    metadata.handoff writes it once, and a second re-write writes nothing."""
+    home = _home(tmp_path, project_dir="")
+    _self_complete(home)
+    assert _rows(home, "agent_handoff") == []
+    _persist_project_dir(home)
+    _run(home, _turn_end_frame())
+    assert _rows(home, "agent_handoff") == []
+    _rewrite_handoff(home)
+    assert [r.get("task_id") for r in _rows(home, "agent_handoff")] == ["7"]
+    _rewrite_handoff(home)
+    assert [r.get("task_id") for r in _rows(home, "agent_handoff")] == ["7"]
+
+
+def _subagent_task_completed() -> dict:
+    """The recorded Agent-tool subagent TaskCompleted, bound to this home. It
+    carries no teammate_name or team_name."""
+    frame = captured_taskcompleted_subagent()
+    frame.pop("_meta")
+    frame.update(session_id=SID, task_id="7", task_subject=SUBJECT, cwd="/w")
+    return frame
+
+
+def test_subagent_frame_steps_aside_and_the_gate_writes_the_row(tmp_path):
+    """An Agent-tool subagent shares the lead's session and has a non-lead
+    agent_type, so on an owned task the emitter skips it like an in-process
+    teammate; its own TaskUpdate(completed) through the real gate writes the
+    row once."""
+    home = _home(tmp_path)
+    _run(home, _subagent_task_completed())
+    assert _rows(home, "agent_handoff") == []
+    _self_complete(home, captured_posttooluse_subagent_taskupdate_completed)
+    assert [r.get("task_id") for r in _rows(home, "agent_handoff")] == ["7"]

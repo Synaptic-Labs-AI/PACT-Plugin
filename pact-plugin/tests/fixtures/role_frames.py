@@ -520,7 +520,12 @@ _INPROCESS_META = {
         "session_id equals the lead's. TaskCompleted carries teammate_name "
         "and team_name; PostToolUse(TaskUpdate) carries neither. The "
         "TaskCompleted frame fired at the teammate's TURN END on an "
-        "in-progress task, before any completion."
+        "in-progress task, before any completion. Measured on Claude Code "
+        "with the unpatched 4.9.5 plugin, 2026-12-16: a teammate's turn-end "
+        "TaskCompleted fire wrote an agent_handoff row for task 69 at "
+        "03:40:36Z while task 69 still read in_progress at 03:40:40Z, so the "
+        "fire does not complete the task; the P2/P3 captures showed every "
+        "turn-end fire in the teammate's own frame."
     ),
     "synthetic_values": (
         "session_id, team_name, the agent_id hex and task ids are synthetic. "

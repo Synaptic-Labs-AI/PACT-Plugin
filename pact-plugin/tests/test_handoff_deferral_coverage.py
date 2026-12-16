@@ -246,6 +246,19 @@ def test_b2_hook_process_defers_with_the_same_token(tmp_path):
     assert _handoff_rows(home) == [] and _markers(home) == []
 
 
+@pytest.mark.parametrize("raw_id, rendered", [("../7", "7"), ("a/b", "ab")])
+def test_both_writers_render_a_path_character_task_id_the_same(tmp_path, raw_id, rendered):
+    """The emitter and the lead-side emit print the same task_id for an id
+    with path characters, so a host can group one completion's lines."""
+    home = _home(tmp_path)
+    emitter = _run(EMITTER, home, _emitter_payload(agent_type=LEAD_AGENT_TYPE, task_id=raw_id))
+    gate_payload = {**B2_PAYLOAD, "tool_input": {"taskId": raw_id, "status": "completed"}}
+    gate = _run(GATE, home, gate_payload)
+    assert [_token_lines(r)[0].rsplit(" ", 1)[1] for r in (emitter, gate)] == [
+        f"task_id={rendered}", f"task_id={rendered}"
+    ], (emitter.stderr, gate.stderr)
+
+
 def test_b2_hook_process_with_context_emits_and_prints_no_token(tmp_path):
     home = _home(tmp_path, context=True, lead_session=SID)
     result = _run(GATE, home, B2_PAYLOAD)
