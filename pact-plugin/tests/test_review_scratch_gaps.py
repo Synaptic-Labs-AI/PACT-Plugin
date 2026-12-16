@@ -1,4 +1,4 @@
-"""Arms for review_scratch.py branches the r01 review found untested.
+"""Arms for review_scratch.py branches no other test covered.
 
 Each arm pins one deletion- or refusal-deciding branch so that breaking the
 branch reds the arm: the future-slack edge of the sweep's liveness rule, the
@@ -314,7 +314,7 @@ def _sweep_a_root_recreated_during_the_recheck(tmp_path, capsys, monkeypatch):
 
 @pytest.mark.skipif(review_scratch._native_noreplace() is None, reason="no native no-replace rename")
 def test_the_rename_back_never_replaces_a_recreated_root(tmp_path, capsys, clock, monkeypatch):
-    """F39: with the existence check blinded, the native no-replace rename alone keeps
+    """With the existence check blinded, the native no-replace rename alone keeps
     a root recreated after the check (rename onto an empty directory succeeds)."""
     monkeypatch.setattr(review_scratch, "_name_taken_at", lambda _fd, _name: False)
     _sweep_a_root_recreated_during_the_recheck(tmp_path, capsys, monkeypatch)
@@ -332,7 +332,7 @@ def _failing_native(err):
 def test_without_native_no_replace_the_rename_back_checks_first(
     tmp_path, capsys, clock, monkeypatch, native
 ):
-    """F39: no native call, or one whose call or flag is unsupported, falls back to check-then-rename."""
+    """No native call, or one whose call or flag is unsupported, falls back to check-then-rename."""
     if native is not None and not hasattr(errno, native):
         pytest.skip(f"errno.{native} does not exist on this platform")
     found = None if native is None else _failing_native(getattr(errno, native))
@@ -342,7 +342,7 @@ def test_without_native_no_replace_the_rename_back_checks_first(
 
 @pytest.mark.parametrize("command", ["end", "prune"])
 def test_heartbeat_rewrites_a_whitespace_only_marker(tmp_path, capsys, command):
-    """F41: end and prune replace a marker that reads blank, as begin does."""
+    """End and prune replace a marker that reads blank, as begin does."""
     root, marker = make_review_root(tmp_path)
     marker.write_text("  \n", encoding="utf-8")
     session = root.name[len(review_scratch.ROOT_PREFIX):]
@@ -356,7 +356,7 @@ def test_heartbeat_rewrites_a_whitespace_only_marker(tmp_path, capsys, command):
 
 
 def test_the_usage_lists_begin_orphan_hours():
-    """F40: the begin usage line names --orphan-hours."""
+    """The begin usage line names --orphan-hours."""
     doc = review_scratch.__doc__ or ""
     begin = doc[doc.index("  begin  "):doc.index("  end  ")]
     assert "[--orphan-hours 96]" in begin
@@ -367,7 +367,7 @@ ONE_ROUND = "valid for this round only: for a later round, use only the path the
 
 
 def test_task_b_template_and_list_carry_the_one_round_rule():
-    """F37: the Task B template's SCRATCH text and the Task B list both carry the rule."""
+    """The Task B template's SCRATCH text and the Task B list both carry the rule."""
     lines = (COMMANDS / "peer-review.md").read_text(encoding="utf-8").splitlines()
     template = [line for line in lines if "SCRATCH: your scratch path is" in line]
     carries = [line for line in lines if "Task B's `description` carries the review mission" in line]
@@ -385,7 +385,7 @@ def _stale_parent(tmp_path, marker=True):
 
 
 def test_sweep_refuses_a_session_that_is_not_8_hex(tmp_path, capsys, clock):
-    """F42: a loose tag such as aaaaaaaa-6fce would drop the own-session skip."""
+    """A loose tag such as aaaaaaaa-6fce would drop the own-session skip."""
     parent = tmp_path / "parent"
     parent.mkdir(mode=0o700)
     own = make_session_root(parent, "aaaaaaaa", files=("r01/old.txt",))
@@ -396,7 +396,7 @@ def test_sweep_refuses_a_session_that_is_not_8_hex(tmp_path, capsys, clock):
 
 
 def test_a_non_hex_begin_skips_the_sweep_and_keeps_its_own_root(tmp_path, capsys, clock):
-    """Cold r09 suggestion 1: begin accepts a tag sweep refuses; with such a tag
+    """Begin accepts a tag sweep refuses; with such a tag
     the sweep could not tell this session's own root apart, so begin skips it
     with a warning and keeps its own exit. A stale foreign root is kept too."""
     parent = tmp_path / "parent"
@@ -432,7 +432,7 @@ def _wrap_up_review_scratch_order():
 
 
 def test_wrap_ups_sweep_keeps_a_root_an_earlier_sweep_could_not_delete(tmp_path, capsys, monkeypatch):
-    """Cold r09 suggestion 2 / r10 T10-1: a sweep that fails to delete a dead root
+    """A sweep that fails to delete a dead root
     records it in this session's own root; wrap-up, replayed in the order its
     step 3 states, must read that record (exit 0, the cached line) rather than
     prune the own root first and fail on the same root again."""
@@ -470,7 +470,7 @@ def test_wrap_ups_sweep_keeps_a_root_an_earlier_sweep_could_not_delete(tmp_path,
 
 
 def test_a_disabled_non_hex_begin_says_nothing_about_the_sweep(tmp_path, capsys, clock):
-    """Cold r10 T10-2: with an orphan age of 0 the sweep does nothing, so a begin
+    """With an orphan age of 0 the sweep does nothing, so a begin
     with a non-8-hex tag prints no sweep line at all, the tag warning included."""
     parent = tmp_path / "parent"
     parent.mkdir(mode=0o700)
@@ -487,14 +487,14 @@ def test_a_disabled_non_hex_begin_says_nothing_about_the_sweep(tmp_path, capsys,
 
 
 def test_a_non_hex_begin_gets_no_pasteable_sweep_command(tmp_path, capsys, monkeypatch):
-    """F42: sweep refuses a non-hex tag, so begin's exit-3 hint never prints one."""
+    """Sweep refuses a non-hex tag, so begin's exit-3 hint never prints one."""
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
     root = tmp_path / "pact-review-test"
     rc, out, err = run(
         capsys, "begin", "--root", str(root), "--session", "test", "--label", "r01", "--min-free-gb", "15"
     )
     assert rc == review_scratch.BELOW_THRESHOLD, err
-    # r10: the sweep never ran, so the hint says so rather than promising one.
+    # The sweep never ran, so the hint says so rather than promising one.
     assert "; the sweep did not run (--session is not 8 lowercase hex characters)" in err, err
     assert "are swept after" not in err
     assert " sweep --session" not in err
@@ -502,7 +502,7 @@ def test_a_non_hex_begin_gets_no_pasteable_sweep_command(tmp_path, capsys, monke
 
 @pytest.mark.parametrize("source", ["--orphan-hours 0", "PACT_REVIEW_ORPHAN_HOURS=0"])
 def test_an_exit3_hint_names_what_disabled_the_sweep(tmp_path, capsys, monkeypatch, source):
-    """Cold r10: an exit-3 begin whose sweep is disabled names the flag or the
+    """An exit-3 begin whose sweep is disabled names the flag or the
     environment variable that set the age to 0."""
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
     argv = ["begin", "--root", str(tmp_path / f"pact-review-{OWN}"), "--session", OWN,
@@ -519,7 +519,7 @@ def test_an_exit3_hint_names_what_disabled_the_sweep(tmp_path, capsys, monkeypat
 def test_an_exit3_begin_with_a_bad_orphan_age_env_says_why_the_sweep_did_not_run(
     tmp_path, capsys, monkeypatch
 ):
-    """Cold r11: a bad PACT_REVIEW_ORPHAN_HOURS skips begin's sweep, so its exit-3
+    """A bad PACT_REVIEW_ORPHAN_HOURS skips begin's sweep, so its exit-3
     hint names that error, and no sweep summary line reports an age never used."""
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
     monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "12")
@@ -621,7 +621,7 @@ def _unjudged_cases():
 
 @pytest.mark.parametrize("case", _unjudged_cases(), ids=lambda case: case.__name__)
 def test_sweep_names_every_root_it_keeps_without_judging(tmp_path, capsys, clock, monkeypatch, case):
-    """F43: each path that keeps a root without a liveness verdict prints the root
+    """Each path that keeps a root without a liveness verdict prints the root
     and its reason, so an operator can remove it by hand."""
     parent, root = _stale_parent(tmp_path)
     reason = case(monkeypatch, root, parent)
@@ -634,7 +634,7 @@ def test_sweep_names_every_root_it_keeps_without_judging(tmp_path, capsys, clock
 
 
 def test_an_exit3_begin_names_the_roots_kept_without_judging(tmp_path, capsys, clock, monkeypatch):
-    """F43: the free-space refusal lists each unjudged root and says no idle age removes it."""
+    """The free-space refusal lists each unjudged root and says no idle age removes it."""
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
     monkeypatch.setattr(review_scratch, "WALK_LIMIT", 1)
     parent, stale = _stale_parent(tmp_path)
@@ -652,7 +652,7 @@ def test_an_exit3_begin_names_the_roots_kept_without_judging(tmp_path, capsys, c
 
 
 def test_a_running_delete_keeps_its_aside_active(tmp_path, capsys, monkeypatch):
-    """F46: the deleting sweeper re-stamps the aside at each directory it enters, so a
+    """The deleting sweeper re-stamps the aside at each directory it enters, so a
     delete that outlives LEFTOVER_ACTIVE_SECONDS still reads as active."""
     parent = tmp_path / "parent"
     parent.mkdir(mode=0o700)

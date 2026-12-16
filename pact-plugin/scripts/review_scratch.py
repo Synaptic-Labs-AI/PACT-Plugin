@@ -180,11 +180,12 @@ skips it without a walk, and after that visits it last; a sweep command without
 stopped by an error, writes no cache, so the record stays until a sweep that
 finishes drops it or it lapses at the orphan age). One warning lists the roots
 the budget left and another the roots skipped as recorded overruns, and an
-exit-3 refusal gives the sweep command that finishes them; when none was left
-but the sweep kept roots without judging them, it gives the sweep command that
-re-checks them instead. An invalid PACT_REVIEW_ORPHAN_HOURS or --session skips
-the sweep with a warning; an OS error or refusal inside the sweep stops it with
-a warning, and begin keeps its own exit.
+exit-3 refusal gives the sweep command that finishes them, as it does when the
+sweep stopped on an error; when neither happened but the sweep kept roots
+without judging them, it gives the sweep command that re-checks them instead.
+An invalid PACT_REVIEW_ORPHAN_HOURS or --session skips the sweep with a
+warning; an OS error or refusal inside the sweep stops it with a warning, and
+begin keeps its own exit.
 
 Output: one JSON object on stdout when the round is created (also on exit 4),
 none on exit 1, 2 or 3. Keys: root, round_dir, scratch_dir, tmp, tmpdir_len,
@@ -244,7 +245,9 @@ it once the safety checks pass; a sweep without --dry-run that finishes then
 drops the record, while --dry-run and a sweep stopped by an error write no
 cache, so the record stays until a sweep that finishes drops it or it lapses at
 the orphan age. Any other record only keeps a root or aside; a missing or
-malformed one reads as no record.
+malformed one reads as no record, and a sweep without --dry-run that finishes
+replaces the file with its own records, or unlinks the file's name when it has
+none.
 
 An idle root is renamed aside to .pact-review-sweeping-TAG-PID-HEX, re-checked
 and deleted; a heartbeat that reaches the moved root itself before the re-check
@@ -1902,11 +1905,15 @@ def _cached_record(cache_in, name, kind, fst):
 
 
 def _write_sweep_cache(own_fd, records, previous):
-    """Replace the cache with this sweep's records; best effort, unchanged is a no-op."""
-    if records == previous:
-        return
+    """Replace the cache with this sweep's records; best effort, unchanged is a no-op.
+
+    With no records the name is always unlinked, so an entry the read rejected
+    (malformed, too deep, non-regular, foreign) is not re-read by every run.
+    """
     if not records:
         _unlink_at(own_fd, SWEEP_CACHE)
+        return
+    if records == previous:
         return
     tmp = f"{SWEEP_CACHE}.{os.getpid()}.tmp"
     _unlink_at(own_fd, tmp)
@@ -2825,6 +2832,7 @@ def cmd_begin(args):
                 "8 lowercase hex characters, so the sweep cannot recognise this session's own root"
             )
         sweep_left = []  # roots the time budget left for the next sweep
+        sweep_stopped = False  # the sweep raised before it finished
         sweep_overruns = []  # of those, roots skipped on an earlier begin's overrun record
         if sweep_skip is None and sweeps:
             try:
@@ -2834,6 +2842,7 @@ def cmd_begin(args):
                 )
             except (OSError, Refusal, UsageError) as exc:  # the sweep's own failures cost only the sweep
                 sweep_warnings.append(sweep_stopped_warning(exc, sweep_result))
+                sweep_stopped = True
             sweep_overruns = [
                 item["path"] for item in sweep_result["skipped"] if item["reason"] == OVERRUN_SKIP
             ]
@@ -2922,19 +2931,21 @@ def cmd_begin(args):
                     )
                     # Always passed, so an environment PACT_REVIEW_ORPHAN_HOURS cannot change the command.
                     same_age = f" --orphan-hours {_hours_text(orphan_hours)}"
-                    if sweep_left:
-                        ran_out_count = len(sweep_left) - len(sweep_overruns)
-                        parts = []
-                        if ran_out_count:
-                            parts.append(
-                                f"stopped at its {SWEEP_BUDGET_SECONDS:g} s time budget with "
-                                f"{ran_out_count} root(s) left"
-                            )
-                        if sweep_overruns:
-                            parts.append(
-                                f"skipped {len(sweep_overruns)} root(s) whose walk overran an "
-                                "earlier begin's budget"
-                            )
+                    ran_out_count = len(sweep_left) - len(sweep_overruns)
+                    parts = []
+                    if ran_out_count:
+                        parts.append(
+                            f"stopped at its {SWEEP_BUDGET_SECONDS:g} s time budget with "
+                            f"{ran_out_count} root(s) left"
+                        )
+                    if sweep_overruns:
+                        parts.append(
+                            f"skipped {len(sweep_overruns)} root(s) whose walk overran an "
+                            "earlier begin's budget"
+                        )
+                    if sweep_stopped:
+                        parts.append("stopped on an error before it finished")
+                    if parts:
                         sweep_hint += (
                             f"; the sweep {' and '.join(parts)}; to finish it run: "
                             f"{sweep_command}{same_age}"
@@ -2950,7 +2961,7 @@ def cmd_begin(args):
                             "and a later sweep judges again one kept for a one-off error "
                             "(such as EMFILE)"
                         )
-                        if not sweep_left:
+                        if not parts:
                             sweep_hint += (
                                 f"; to re-check them run: {sweep_command}{same_age}"
                             )

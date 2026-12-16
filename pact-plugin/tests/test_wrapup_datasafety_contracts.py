@@ -210,13 +210,15 @@ class TestStep3ReviewScratchSweep:
             "step 3 lost the sweep's 10-minute shell timeout"
         )
         assert (
-            "If the sweep is cut off or moved to the background, no data is lost: "
-            "run the same sweep again, and a later sweep finishes any delete it "
-            "interrupted."
+            "If the sweep is cut off, run the same sweep again; if it is moved to "
+            "the background, wait for it to finish before running the prune below."
         ) in step3, (
-            "step 3 lost the rule to re-run a sweep that was cut off"
+            "step 3 lost the rule to re-run a cut-off sweep and to wait for a "
+            "backgrounded one before the prune"
         )
         for old in ("Run this only after every review round",
+                    "no data is lost: run the same sweep again",
+                    "a later sweep finishes any delete it interrupted",
                     "if a round is still live, prune with",
                     "it never touches this session's own review rounds"):
             assert old not in step3, f"step 3 still carries the replaced wording {old!r}"

@@ -694,15 +694,16 @@ class TestReviewScratchLifecycle:
         ("this round-start `begin` can take its 20 s sweep budget plus a re-check and a delete of every dead root "
          "it judged within it, so run it with a shell timeout of at least 10 minutes", (
          "the round-start begin delete-time clause and its shell timeout")),
-        ("If `begin` is killed before it prints its JSON, re-run the same `begin` with the same label: a kill after "
-         "the round directory is made leaves the round, and the re-run reuses it.", (
-         "the killed-begin re-run rule")),
-        ("A `begin` that outlives the timeout and keeps running in the background may still create the round and "
-         "print its JSON later; the same-label re-run is still correct.", (
-         "the background-begin rule")),
-        ("The re-run's sweep finishes the interrupted delete, unless the killed `begin` is still running (it then "
-         "finishes the delete itself) or its process ID was reused within the hour (a later sweep then finishes it)", (
-         "who finishes a killed begin's delete")),
+        ("If `begin` is killed before it prints its JSON, or keeps running in the background past the timeout, "
+         "re-run the same `begin` with the same label and use the round it prints.", (
+         "the killed- and background-begin re-run rule")),
+        ("If that re-run warns that its sweep stopped at its 20 s time budget or skipped a root whose walk overran "
+         "an earlier budget, run the same script's `sweep` with the same `--session` tag and `--parent` set to "
+         "the directory that holds the root", (
+         "when the re-run's sweep leaves a root for the sweep command")),
+        ("with a shell timeout of at least 10 minutes, to reclaim that root, and report its exit and warning lines "
+         "to the user.", (
+         "the sweep command's timeout and report rule after a budget-stopped re-run")),
         ("If `end` exits 4, record the leftover path it reports in the review doc and continue", (
          "the exit-4 non-fatal path")),
         ("If `end` exits 1 or 2, record the refusal and the round path in the "
@@ -722,7 +723,7 @@ class TestReviewScratchLifecycle:
         )
 
     def test_absent_is_not_stated_as_certainly_the_sweep(self):
-        """Cold r19: absent= can also mean a wrong label, so the paragraph no
+        """absent= can also mean a wrong label, so the paragraph no
         longer says the sweep removed the round."""
         assert "another session's sweep removed the round after it sat idle" not in _paragraph(
             self.DISPATCH_MARKER
@@ -738,14 +739,14 @@ class TestReviewScratchLifecycle:
             )
 
     def test_the_lane_name_mistake_is_not_called_a_refusal(self):
-        """Cold r23: a bad lane name exits 1, so the warm paragraph no longer
+        """A bad lane name exits 1, so the warm paragraph no longer
         calls it a refusal."""
         assert "a lane-name refusal" not in _peer_review_text(), (
             "peer-review.md again calls a lane-name usage error a refusal"
         )
 
     def test_both_scratch_handoffs_say_hardlinked_writes_do_not_keep_a_round_alive(self):
-        """Cold r22: the cold prompt's SCRATCH text and the warm Task B handoff each
+        """The cold prompt's SCRATCH text and the warm Task B handoff each
         carry the hard-link sentence, so a reviewer does not count on git-object
         writes to keep a round alive."""
         sentence = ("Writes only to hard-linked files (such as git objects a clone shares with another "
@@ -770,6 +771,17 @@ class TestReviewScratchLifecycle:
                 f"the {step!r} lifecycle step names review_scratch.py — the "
                 f"script's one home is the Dispatch paragraph"
             )
+
+    def test_dispatch_drops_the_replaced_killed_begin_wording(self):
+        """The explanation of who finishes a killed begin's delete was replaced
+        by the instruction to run the sweep command; none of it may return."""
+        section = _cold_section()
+        for old in (
+            "a kill after the round directory is made leaves the round",
+            "the same-label re-run is still correct",
+            "The re-run's sweep finishes the interrupted delete",
+        ):
+            assert old not in section, f"the cold lane still carries the replaced wording {old!r}"
 
     def test_scratch_dir_definition_names_the_round_layout(self):
         lines = [ln for ln in _peer_review_text().splitlines()
