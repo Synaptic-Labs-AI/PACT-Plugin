@@ -643,6 +643,7 @@ class TestArmAShellShapeLint:
             "find /a -name b.txt",
             "cp /a/b/file /c/d.txt",
             "test -e '<repository root>/docs/plans/{feature-slug}-plan.md' && echo PRESENT || echo ABSENT",
+            "test -e '/r/docs/plans/x-plan.md' -o -L '/r/docs/plans/x-plan.md' && echo PRESENT || echo ABSENT",
         ],
         ids=["cat-pipe", "guarded-test", "string-test", "if-guard", "bare-ls-word", "bare-test-word",
              "or-fallback", "until-guard", "grep-q-stdin", "head-stdin", "grep-short-arg-stdin",
@@ -653,7 +654,8 @@ class TestArmAShellShapeLint:
              "tail-stdin", "wrapper-non-probe", "du-no-path", "env-non-probe",
              "comment-line", "trailing-comment", "quoted-hash-pattern-stdin",
              "comment-with-paren", "rg-no-count", "egrep-no-quiet", "find-not-covered",
-             "path-operand-ends-in-probe-name", "symlink-confirm"],
+             "path-operand-ends-in-probe-name", "symlink-confirm",
+             "symlink-confirm-dash-L"],
     )
     def test_negative_controls_pass(self, unit):
         assert not unit_is_bare_probe(unit), f"Arm A flagged a non-probe: {unit!r}"
@@ -810,8 +812,8 @@ REGISTRY = (
      ("check with Glob, path the repository root, pattern ./docs/plans/{feature-slug}-plan.md;"
       " a match is the existing plan, zero matches means no plan exists,",
       "and on a Glob error stop and report the error to the user without writing the plan; before acting on zero matches,"
-      " run test -e '<repository root>/docs/plans/{feature-slug}-plan.md' && echo PRESENT || echo ABSENT, and on PRESENT"
-      " treat the plan as existing"), 1),
+      " run test -e '<repository root>/docs/plans/{feature-slug}-plan.md' -o -L '<repository root>/docs/plans/{feature-slug}-plan.md'"
+      " && echo PRESENT || echo ABSENT, and on PRESENT treat the plan as existing"), 1),
     ("commands/plan-mode.md", "Orchestrator should check for existing plan",
      ("with Glob, path the repository root, pattern ./docs/plans/*.md; zero matches means no plan exists",), 1),
     ("commands/peer-review.md", "Spawn result.",
@@ -821,8 +823,8 @@ REGISTRY = (
       " dispatched with, and stop: do not create or overwrite the review doc.",
       "Otherwise, record the subagent's agentId at once",
       "create the review doc with that section if it does not exist yet; before creating it, run"
-      " test -e '<repository root>/docs/review/<review doc file name>' && echo PRESENT || echo ABSENT, and on PRESENT"
-      " Read it and record into it."), 1),
+      " test -e '<repository root>/docs/review/<review doc file name>' -o -L '<repository root>/docs/review/<review doc file name>'"
+      " && echo PRESENT || echo ABSENT, and on PRESENT Read it and record into it."), 1),
     ("commands/bootstrap.md", "Last-resort fallback for {plugin_root}",
      ("check the plugin's protocols link with Glob, path <config dir>/protocols/pact-plugin,",
       "where <config dir> is the absolute path in $CLAUDE_CONFIG_DIR when it is set and not empty, and otherwise"
@@ -832,14 +834,16 @@ REGISTRY = (
     ("commands/pin-memory.md", "Target file",
      ("Check the first with Glob: path the project directory, pattern ./.claude/CLAUDE.md.",
       "Check the second with Glob: path the project directory, pattern ./CLAUDE.md.",
-      "Confirm each check that returns nothing with test -e '<absolute path of that file>' && echo PRESENT || echo ABSENT;"
-      " PRESENT means the file exists."), 1),
+      "Confirm each check that returns nothing with one standalone find '<project directory>' -maxdepth 2 -path"
+      " '<absolute path of that file>', with a backslash before each *, ? or [ in the second path; a printed path means"
+      " the file exists."), 1),
     ("commands/orchestrate.md", "Emit artifact_paths for auditor decision-logs",
      ("check with Glob, path the worktree, pattern ./docs/decision-logs/{feature}-*.md; when ≥1 is present",), 1),
     ("commands/plan-mode.md", "Try the names {feature-slug}-plan-{YYYY-MM-DD}.md",
      ("Check each with Glob, path the repository root, pattern ./docs/plans/<name>:"
       " a match means try the next name, and zero matches means use that name. Before using it, run"
-      " test -e '<repository root>/docs/plans/<name>' && echo PRESENT || echo ABSENT; PRESENT means try the next name.",
+      " test -e '<repository root>/docs/plans/<name>' -o -L '<repository root>/docs/plans/<name>' && echo PRESENT || echo ABSENT;"
+      " PRESENT means try the next name.",
       "If Glob errors, stop and report the error to the user without writing the plan."), 1),
     ("commands/plan-mode.md", "Plan-doc self-check",
      ("run Glob with path the repository's docs/plans folder and pattern ./{feature-slug}-plan.md,"
@@ -947,10 +951,12 @@ CONVENTION_PHRASES = (
     "put the uncertain part in pattern, with at least one / in it: ./<name> for a file directly in path",
     "Zero matches means absent. Read only a path Glob returned.",
     "A file that is itself a symbolic link never appears in Glob results, so before you create or name a file because"
-    " Glob returned nothing, confirm with one guarded shell check, test -e '<path>' && echo PRESENT || echo ABSENT;"
-    " on PRESENT treat the file as found: Read it and continue as the found branch says.",
+    " Glob returned nothing, confirm with one guarded shell check, test -e '<path>' -o -L '<path>' && echo PRESENT || echo"
+    " ABSENT; on PRESENT treat the file as found: Read it and continue as the found branch says.",
     "For a path under the config root, where compound commands are not allowed, confirm instead with one standalone"
-    " find '<folder of the file>' -maxdepth 1 -name '<file name>': a printed path means found, no output means absent.",
+    " find '<the folder Glob searched>' -path '<path>', with a backslash before each *, ? or [ in the second path:"
+    " a printed path means found, no output means absent.",
+    "A link whose target is missing counts as found; if its Read errors, report the error and do not create the file.",
     "Put every folder that may not exist in pattern, never in path.",
     "There are two exceptions. For a file this step, or the phase it closes, has just written, set path to"
     " that file's folder; an error that the directory does not exist means the file is missing.",

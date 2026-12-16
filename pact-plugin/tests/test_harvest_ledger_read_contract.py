@@ -154,23 +154,24 @@ STEP8_TEXT = (
     'read.** First check that the ledger exists with the `Glob` tool: `path` the '
     'agent-memory directory the platform gave you, the directory `{ledger path}` sits in and '
     'never one built from your agent type, and `pattern` `./session_processed_tasks.md`. When '
-    "`Glob` returns nothing, run one standalone `find '<the agent-memory directory Glob searched>' "
-    "-maxdepth 1 -name session_processed_tasks.md` before acting on it; if it prints a path, treat "
-    '`Glob` as having returned the ledger. At '
-    'a step that only reads the ledger, take the first of these three that applies: if '
-    '`Glob` returns nothing, or errors with `Directory does not exist` for that '
-    'platform-given directory itself, your processed set is empty, so write nothing and skip '
-    'the count; on any other `Glob` error, or an error on any other path, refuse and report; '
-    'if `Glob` returns the ledger, count and extract as (d) below says. At this step, take '
-    'the first of these four branches that applies. (a) If `Glob` returns nothing, the '
-    'ledger is absent: write it with the `Write` tool, the frontmatter and title of the '
-    'file-format contract above followed by your section, and skip the count. (b) If `Glob` '
-    'errors with `Directory does not exist` for that platform-given directory itself, the '
-    'ledger is absent too: write it the same way with the `Write` tool, which creates the '
-    'directory. If the `Write` in (a) or (b) errors, stop: write nothing else to the ledger, '
-    'report the error to the team-lead, and never retry under another file name. (c) **Any '
-    'other `Glob` error, or an error on any other path, is NOT absence: refuse and report, '
-    'and never write a new ledger on it.** (d) If `Glob` returns the ledger, count with the '
+    "`Glob` returns nothing, run one standalone `find '<the agent-memory directory Glob "
+    "searched>' -maxdepth 1 -name session_processed_tasks.md` before acting on it. At a step "
+    'that only reads the ledger, take the first of these three that applies: if `Glob` returns '
+    'nothing and the `find` prints nothing, or `Glob` errors with `Directory does not exist` '
+    'for that platform-given directory itself, your processed set is empty, so write nothing '
+    'and skip the count; on any other `Glob` error, a `find` error, or an error on any other '
+    'path, refuse and report; if `Glob` returns the ledger or the `find` prints its path, count '
+    'and extract as (d) below says. At this step, take the first of these four branches that '
+    'applies. (a) If `Glob` returns nothing and the `find` prints nothing, the ledger is '
+    'absent: write it with the `Write` tool, the frontmatter and title of the file-format '
+    'contract above followed by your section, and skip the count. (b) If `Glob` errors with '
+    '`Directory does not exist` for that platform-given directory itself, the ledger is absent '
+    'too: write it the same way with the `Write` tool, which creates the directory. If the '
+    '`Write` in (a) or (b) errors, stop: write nothing else to the ledger, report the error to '
+    'the team-lead, and never retry under another file name. (c) **Any other `Glob` error, a '
+    '`find` error, or an error on any other path, is NOT absence: refuse and report, and never '
+    'write a new ledger on it.** (d) If `Glob` returns the ledger or the `find` prints its '
+    'path, count with the '
     '`Grep` tool: `path` `{ledger path}`, `pattern` `^## team={your team_id}`, `output_mode` '
     "`count`. The file can exceed a read's line cap, and a section past the cut is invisible "
     'while the file is intact — so a search of what you received answers "not found" for a '
@@ -472,7 +473,7 @@ class TestExistenceCountSurvivesTruncation:
         # The branch, from its condition to "skip the count", must write the
         # ledger and carry no refusal or negation: a bare "write it" token is
         # also satisfied by "do not write it".
-        head = "(a) If Glob returns nothing, the ledger is absent:"
+        head = "(a) If Glob returns nothing and the find prints nothing, the ledger is absent:"
         start = before.find(head)
         assert start != -1, f"no {head!r} clause before the count routes"
         end = before.find("skip the count", start)
@@ -491,11 +492,11 @@ class TestExistenceCountSurvivesTruncation:
         start = plain.find(head)
         assert start != -1, f"no {head!r} clause in Step 8"
         rule = plain[start:plain.find("At this step,", start)]
-        assert ("if Glob returns nothing, or errors with Directory does not exist for that "
-                "platform-given directory itself, your processed set is empty, so write nothing "
+        assert ("if Glob returns nothing and the find prints nothing, or Glob errors with Directory does not "
+                "exist for that platform-given directory itself, your processed set is empty, so write nothing "
                 "and skip the count;") in rule, rule
-        assert "on any other Glob error, or an error on any other path, refuse and report;" in rule, rule
-        assert "if Glob returns the ledger, count and extract as (d) below says." in rule, rule
+        assert "on any other Glob error, a find error, or an error on any other path, refuse and report;" in rule, rule
+        assert "if Glob returns the ledger or the find prints its path, count and extract as (d) below says." in rule, rule
 
     def test_a_missing_memory_directory_is_absence_and_any_other_glob_error_refuses(self, skill_text):
         step8 = region(skill_text, "### Step 8", "### Step 9")
@@ -505,7 +506,7 @@ class TestExistenceCountSurvivesTruncation:
                 "itself, the ledger is absent too: write it the same way with the Write tool") in plain
         # The refusal arm: the sentence that opens on any other Glob error must
         # refuse and never write, so a version that drops either reddens.
-        head = "(c) **Any other Glob error, or an error on any other path,"
+        head = "(c) **Any other Glob error, a find error, or an error on any other path,"
         start = plain.find(head)
         assert start != -1, f"no {head!r} sentence in Step 8"
         sentence = plain[start:plain.find(".", start) + 1]
@@ -534,10 +535,10 @@ class TestExistenceCountSurvivesTruncation:
         markers = (
             "At a step that only reads the ledger, take the first of these three that applies:",
             "At this step, take the first of these four branches that applies.",
-            "(a) If Glob returns nothing, the ledger is absent:",
+            "(a) If Glob returns nothing and the find prints nothing, the ledger is absent:",
             "(b) If Glob errors with Directory does not exist",
             "(c) **Any other Glob error",
-            "(d) If Glob returns the ledger, count with the Grep tool",
+            "(d) If Glob returns the ledger or the find prints its path, count with the Grep tool",
             "1:",
         )
         positions = [plain.find(m) for m in markers]
