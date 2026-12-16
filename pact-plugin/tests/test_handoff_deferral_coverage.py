@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from fixtures.role_frames import captured_lead_posttooluse_taskupdate_completed
 from helpers import CHILD_PYTHON
 
 HOOKS_DIR = Path(__file__).resolve().parents[1] / "hooks"
@@ -219,20 +220,26 @@ def test_unwritable_failure_log_still_exits_zero_with_the_token(tmp_path):
 
 # --- The lead-side twin (b2) through a REAL task_lifecycle_gate process ------
 
-B2_PAYLOAD = {
-    "hook_event_name": "PostToolUse", "session_id": SID,
-    "agent_type": LEAD_AGENT_TYPE, "cwd": "/w",
-    "tool_name": "TaskUpdate",
-    "tool_input": {"taskId": "7", "status": "completed"},
-    "tool_response": {"task": {
-        "id": "7", "owner": "architect", "subject": "coverage subject",
-        "status": "completed", "metadata": {"handoff": HANDOFF},
-    }},
-}
+def _b2_payload(task_id: str = "7") -> dict:
+    """The recorded lead PostToolUse(TaskUpdate, status=completed) frame,
+    bound to this home. Its tool_response carries no task, so the gate reads
+    the completed task from disk."""
+    frame = captured_lead_posttooluse_taskupdate_completed()
+    frame.pop("_meta")
+    frame.update(session_id=SID, cwd="/w",
+                 tool_input={"taskId": task_id, "status": "completed"})
+    assert "task" not in frame["tool_response"]
+    return frame
+
+
+B2_PAYLOAD = _b2_payload()
 
 
 def test_b2_hook_process_defers_with_the_same_token(tmp_path):
-    home = _home(tmp_path)
+    """No context, the real lead frame (no task in tool_response): the gate
+    finds the task through the team whose leadSessionId is this session and
+    defers with one line and one failure-log entry."""
+    home = _home(tmp_path, lead_session=SID)
     result = _run(GATE, home, B2_PAYLOAD)
     assert result.returncode == 0, result.stderr
     assert _token_lines(result) == [
@@ -246,14 +253,31 @@ def test_b2_hook_process_defers_with_the_same_token(tmp_path):
     assert _handoff_rows(home) == [] and _markers(home) == []
 
 
-@pytest.mark.parametrize("raw_id, rendered", [("../7", "7"), ("a/b", "ab")])
+def test_b2_no_context_with_two_candidate_task_stores_reads_neither(tmp_path):
+    """The team store and a store named for the session both exist, so the
+    gate cannot tell which holds the task: it fails closed, with no line and
+    no entry."""
+    home = _home(tmp_path, lead_session=SID)
+    (home / ".claude" / "tasks" / SID).mkdir()
+    result = _run(GATE, home, B2_PAYLOAD)
+    assert result.returncode == 0, result.stderr
+    assert _token_lines(result) == [] and _failures(home) == []
+
+
+# './.' sanitises to '..' once and to '' twice, so it pins that the gate passes
+# its RAW id.
+@pytest.mark.parametrize("raw_id, rendered", [("../7", "7"), ("a/b", "ab"), ("./.", "..")])
 def test_both_writers_render_a_path_character_task_id_the_same(tmp_path, raw_id, rendered):
     """The emitter and the lead-side emit print the same task_id for an id
     with path characters, so a host can group one completion's lines."""
-    home = _home(tmp_path)
+    home = _home(tmp_path, lead_session=SID,
+                 task={"id": rendered, "owner": "architect",
+                       "subject": "coverage subject", "status": "completed",
+                       "metadata": {"handoff": HANDOFF}})
+    store = home / ".claude" / "tasks" / TEAM
+    (store / "7.json").rename(store / f"{rendered}.json")
     emitter = _run(EMITTER, home, _emitter_payload(agent_type=LEAD_AGENT_TYPE, task_id=raw_id))
-    gate_payload = {**B2_PAYLOAD, "tool_input": {"taskId": raw_id, "status": "completed"}}
-    gate = _run(GATE, home, gate_payload)
+    gate = _run(GATE, home, _b2_payload(raw_id))
     assert [_token_lines(r)[0].rsplit(" ", 1)[1] for r in (emitter, gate)] == [
         f"task_id={rendered}", f"task_id={rendered}"
     ], (emitter.stderr, gate.stderr)
@@ -315,7 +339,7 @@ def test_redispatch_with_team_name_in_the_payload_emits_exactly_once(tmp_path):
 # process is the one writer.
 
 def test_repeated_emitter_fires_and_a_b2_fire_write_one_entry(tmp_path):
-    home = _home(tmp_path)
+    home = _home(tmp_path, lead_session=SID)
     for _ in range(2):
         result = _run(EMITTER, home, _emitter_payload(agent_type=LEAD_AGENT_TYPE))
         assert result.returncode == 0, result.stderr

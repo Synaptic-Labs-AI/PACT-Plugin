@@ -54,8 +54,14 @@ teammate's task fires in the teammate's own frame at each of its turn ends,
 and fires in the lead frame when the lead completes it. Each fire writes its
 own line. Group lines by task_id: repeats for one task are one event, not
 several losses.
-It exits 0 with suppressOutput. Re-dispatching TaskCompleted after the context is persisted
-emits exactly once (the marker is content-keyed and was never claimed).
+A teachback task (its task_subject is a teachback subject) never carries a
+row, so it prints no line; the payload has no owner or metadata, so every
+other task prints one.
+It exits 0 with suppressOutput. For a lead frame or a frame with no
+agent_type, re-dispatching TaskCompleted after the context is persisted emits
+exactly once (the marker is content-keyed and was never claimed); an
+in-process teammate or Agent-tool subagent frame on an owned task is skipped
+instead, and the lead-side emit writes that row.
 frame=teammate is the normal path for a separate-process teammate, whose
 HANDOFF is journaled by the lead-side emit; frame=lead can mean a lost row.
 
@@ -118,7 +124,12 @@ from shared.agent_handoff_marker import (
 from shared.frame_role import FRAME_UNKNOWN, classify_frame, deferral_line
 from shared.session_journal import append_event, get_journal_path, make_event
 from shared.task_metadata_snapshot import emit_task_metadata_snapshot
-from shared.task_utils import read_task_json, resolve_task_dir, task_dir_for
+from shared.task_utils import (
+    is_teachback_subject,
+    read_task_json,
+    resolve_task_dir,
+    task_dir_for,
+)
 
 # Suppress false "hook error" display in Claude Code UI on bare exit paths.
 _SUPPRESS_OUTPUT = json.dumps({"suppressOutput": True})
@@ -174,7 +185,12 @@ def main() -> None:
         if not get_journal_path():
             frame = classify_frame(input_data)
             raw_id = input_data.get("task_id")
-            if frame != FRAME_UNKNOWN:
+            # The payload's only eligibility signal is the subject: no owner,
+            # no metadata, and no disk read on this path.
+            subject_value = input_data.get("task_subject")
+            if frame != FRAME_UNKNOWN and not (
+                isinstance(subject_value, str) and is_teachback_subject(subject_value)
+            ):
                 try:
                     print(
                         deferral_line("agent_handoff_emitter", frame, raw_id),

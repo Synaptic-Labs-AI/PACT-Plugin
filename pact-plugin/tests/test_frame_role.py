@@ -72,6 +72,8 @@ class TestDeferralLine:
 
     @pytest.mark.parametrize("task_id, rendered", [
         ("../7", "7"), ("a/b", "ab"), ("./.", ".."), ("../", "unknown"),
+        # Only characters report_safe drops: unknown, never an empty task_id.
+        ("\x7f", "unknown"), ("\u200b", "unknown"), ("\u2028", "unknown"),
     ])
     def test_task_id_is_rendered_in_its_journal_form(self, task_id, rendered):
         """One sanitize pass over the raw id; an id that sanitises to nothing

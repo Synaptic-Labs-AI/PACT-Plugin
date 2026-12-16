@@ -328,6 +328,7 @@ try:
         open_blocker_ids,
         read_task_json,
         resolve_task_dir,
+        task_dir_for,
     )
     from shared.teachback_schema import (
         DISPATCH_VARIETY_KEYS,
@@ -985,6 +986,35 @@ def _emit_dispatch_site(
         # Hermetic: a journal-emit failure must never break the gate's
         # advisory evaluation or its exit-0 contract.
         pass
+
+
+def _read_task_without_context(task_id: object, input_data: dict) -> dict:
+    """The completed task for a lead's no-context completion, read from the
+    store the stdin session_id names; {} when it cannot be named reliably.
+
+    With no persisted context, resolve_task_dir has no candidates and the real
+    PostToolUse(TaskUpdate) response carries no task, so the lead-side
+    deferral could never see the owner or the HANDOFF. Candidates: the team
+    whose config.json leadSessionId equals the session_id, then the store
+    named by the session_id itself. Only existing dirs count, and when both
+    exist and differ the store is ambiguous and nothing is read (the
+    BOTH-DISAGREE rule of resolve_task_dir). The read is named-store-only.
+    Never raises."""
+    try:
+        session_id = input_data.get("session_id")
+        if not isinstance(session_id, str) or not session_id.strip():
+            return {}
+        names = []
+        for name in (pact_context.identity_matched_team(session_id), session_id):
+            store = task_dir_for(name) if name else None
+            if store is not None and store.is_dir() and name not in names:
+                names.append(name)
+        if len(names) != 1:
+            return {}
+        task = read_task_json(str(task_id), names[0], base_fallback=False)
+        return task if isinstance(task, dict) else {}
+    except Exception:
+        return {}
 
 
 def _emit_lead_side_agent_handoff(
@@ -2349,8 +2379,20 @@ def evaluate_lifecycle(
         # restore is_lead: it returns False for a lead launched with no --agent
         # flag, and that frame DOES write the canonical journal.
         if pact_context.is_canonical_journal_frame(input_data):
+            emit_owner, emit_subject, emit_metadata = owner, subject, metadata
+            # No context: the store is unresolved and the real response has
+            # no task, so read it from the store stdin names. Feeds only this
+            # emit, whose eligibility checks still decide.
+            if not task and not get_journal_path() and pact_context.is_lead(input_data):
+                found = _read_task_without_context(task_id, input_data)
+                found_owner = found.get("owner")
+                emit_owner = found_owner if isinstance(found_owner, str) else ""
+                found_subject = found.get("subject")
+                emit_subject = found_subject if isinstance(found_subject, str) else ""
+                found_metadata = found.get("metadata")
+                emit_metadata = found_metadata if isinstance(found_metadata, dict) else {}
             _emit_lead_side_agent_handoff(
-                team_name, task_id, owner, subject, metadata,
+                team_name, task_id, emit_owner, emit_subject, emit_metadata,
                 input_data=input_data,
             )
             # task_metadata_snapshot seam — lead completion (additive-after;

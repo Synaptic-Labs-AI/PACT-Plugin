@@ -129,12 +129,12 @@ PACT handoff emit deferred: reason=session_context_unavailable frame=<lead|teamm
 | `reason` | Always `session_context_unavailable`. |
 | `frame` | `lead`: the lead's session, which includes an in-process teammate (it shares the lead's session). `teammate`: a frame with a `teammate_name` that no team config matches to the lead's session: a separate-process (tmux) teammate, or an in-process teammate whose team config is missing or names an out-of-date lead session. |
 | `source` | `agent_handoff_emitter`: the TaskCompleted hook. `task_lifecycle_gate`: the lead-side emit at `TaskUpdate(status=completed)`. |
-| `task_id` | The task id in the form the journal stores it (path separators, `..` and control characters removed), so a line groups with its row; `unknown` when the id is missing or empty, or empty once those characters are removed. |
+| `task_id` | The task id in the form the journal stores it (path separators, `..` and control characters removed), so a line groups with its row; `unknown` when the id is missing or empty, or when nothing printable is left once those characters are removed (for example an id made only of control or invisible characters). |
 
 When it prints:
 
-- `agent_handoff_emitter` prints on every TaskCompleted fire with no session context, before it can read the task, so the line does not prove the task carried a HANDOFF.
-- `task_lifecycle_gate` prints only at a `TaskUpdate(status=completed)` from a lead started with `--agent` (its `agent_type` is a PACT lead spelling), and only for a completion that would have written a row: the task has an owner, is not a teachback or signal task, and carries a HANDOFF. It always prints `frame=lead`.
+- `agent_handoff_emitter` prints on every TaskCompleted fire with no session context except for a teachback task (its `task_subject` is a teachback subject). It cannot read the task, so the line does not prove the task carried a HANDOFF.
+- `task_lifecycle_gate` prints only at a `TaskUpdate(status=completed)` from a lead started with `--agent` (its `agent_type` is a PACT lead spelling), and only for a completion that would have written a row: the task has an owner, is not a teachback or signal task, and carries a HANDOFF. It always prints `frame=lead`. With no session context it finds the task in the team whose `config.json` `leadSessionId` is the hook's `session_id`, or else in the task list named by that `session_id`; when neither exists, or both exist and differ, it prints nothing.
 - A frame that cannot be a PACT session (no PACT lead `agent_type`, no team whose `leadSessionId` is this session, no `teammate_name`) prints nothing.
 - One completion can print several lines, one per TaskCompleted fire plus one from the lead-side emit. Group them by `task_id`.
 
