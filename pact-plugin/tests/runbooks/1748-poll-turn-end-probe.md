@@ -3593,3 +3593,83 @@ direct-file delivery, and R5 mechanism remain live-unverified for R15. No trust
 action, launch, installed or manager mutation, prompt, permission change,
 repair, repeat, PR, peer review, merge, push, or inferred product defect/PASS
 occurred.
+
+## R16 Execution evidence — Task #188, 2026-12-16
+
+Evidence root: `/tmp/pact-1748-r16-live`. The new R16 validator checked the
+commit-addressed preflight chain before any parser control, preparation, or
+installed mutation. Exact accepted bytes passed for Tasks
+#78/#112/#114/#118/#123/#182. The pinned R15 final verdict, import closure,
+census implementation, and two parser records matched their required SHA-256
+values. All three immutable runbook reads matched both their Git blob ids and
+content hashes (`preflight-identity.json`).
+
+R5 commit `d1d6de7268b771facc9963142bee18979645d5c9` resolved exactly and had
+the required eight-path change set. All four extracted R5 target files matched
+the R16.2 patched hashes; all four stock `25030f89` blobs matched the stock
+hashes; and all four current worktree files matched R5. Pre-run HEAD was exactly
+R15 evidence commit `a47b7488f609ee4a324d99d94e61f7b3291c3688`, with empty
+`git status --porcelain` output. The fresh acceptance closure contained exactly
+25 unique rows, matched the pinned R15 normalized rows, independently matched
+installed/stock and R5 feature hashes for every row, and had only the two
+expected differing hooks.
+
+Channel A baseline verification passed at
+`2026-12-16T04:03:41.498172+00:00`: all 1,185 stock payload files matched bytes
+and executable modes, with both source controls true and no missing, extra, or
+mismatched files. Channel B passed at `2026-12-16T04:03:42.063956+00:00`, with
+the exact `.orphaned_at` hash and mtime_ns pin unchanged, valid timestamp shape,
+and no manager mutation. The `.in_use` census contained `.in_use` and
+`.in_use/2090870`.
+
+### Operator-identity STOP — all arms NOT RUN
+
+The provenance gate nevertheless failed at
+`2026-12-16T04:03:48.526253+00:00`. R16.4 requires the Task #84 operator
+`/tmp/pact-1748-cli-2.1.337.kjatjW/node_modules/.bin/claude` to be a
+non-symlink regular executable. Its `lstat` read-back instead established a
+symlink to `../@anthropic-ai/claude-code/bin/claude.exe`
+(`operator-stop.json`). The validator therefore set
+`four_preflights_carry_forward=false` and returned failure. No symlink
+resolution, alternate operator, fallback oracle, evidence repair, or validator
+retry was attempted.
+
+Under R16.4/R16.5 this operator divergence requires STOP with six NOT RUN. No
+pinned census/parser input was copied into R16 and no parser control executed;
+fresh parser status is 0/5 NOT RUN. Preparation launches, human trust
+confirmations, patch rounds, measured launches, bootstrap prompts, holds,
+scheduling, releases, and live Poll windows all remained at zero. This is a
+launch-identity accommodation failure, not a product defect finding.
+
+| Team | Arm | Principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | ------------------ | ------------------ | ------- |
+| 1 | F | required Task #84 operator path is a symlink | NOT RUN | **NOT RUN** |
+| 1 | T | no preparation, measured launch, pair, teammate, hold, or release | NOT RUN | **NOT RUN** |
+| 1 | H | dependent on the stopped provenance gate | NOT RUN | **NOT RUN** |
+| 2 | F | no preparation or measured launch | NOT RUN | **NOT RUN** |
+| 2 | T | no preparation, measured launch, pair, teammate, hold, or release | NOT RUN | **NOT RUN** |
+| 2 | H | dependent on the stopped provenance gate | NOT RUN | **NOT RUN** |
+
+### Independent cleanup and overall verdict
+
+Final Channel A verification again passed over all 1,185 stock payload files
+with no missing, extra, byte, or mode differences
+(`post-probe-tree-verification.json`). Final Channel B passed at
+`2026-12-16T04:04:35.171115+00:00` with the complete marker pin stable and no
+manager mutation (`manager-metadata-final.json`). No installed mutation
+occurred, so no restoration or restored-label smoke run was required.
+
+Target cleanup passed at `2026-12-16T04:04:36.074465+00:00`: no matching R16
+process or tmux session existed (`target-cleanup-verification.json`). Trust
+cleanup passed at `2026-12-16T04:04:37.116843+00:00`: neither exact R16 project
+key existed, no acceptance-created entries required removal, and no
+configuration write occurred (`trust-cleanup-verification.json`). All three
+cleanup surfaces pass independently of the arm verdict.
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED. Mechanism-level PASS is not
+established.** Exact counts are 0 PASS, 0 FAIL, 0 INVALID, and 6 NOT RUN. The
+four-preflight carry-forward decision did not pass; parser controls,
+preparation, measured transcript, bootstrap, F/T/H, timing, census, and R5
+mechanism remain live-unverified for R16. No trust action, launch, installed or
+manager mutation, prompt, permission change, repair, repeat, PR, peer review,
+merge, push, or inferred product defect/PASS occurred.
