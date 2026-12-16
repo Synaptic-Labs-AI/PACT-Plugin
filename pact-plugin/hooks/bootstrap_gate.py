@@ -803,13 +803,77 @@ def _fnmatch_bracket_start(match: "re.Match[str]") -> str:
     return "[/" + match.group(2) if match.group(1) else "[!"
 
 
+def _bracket_end(pattern: str, start: int) -> "int | None":
+    """Index of the ] closing the bracket opened at start, or None when it is not well formed.
+
+    Well formed means an optional leading ! or ^ (escaped or not), then one or more
+    members, each a plain character or a backslash and the character after it, then
+    an unescaped ]. A member that is [ or /, a ] in the first member place, or a
+    pattern that ends first is not well formed.
+    """
+    index = start + 1
+    if pattern.startswith(("\\!", "\\^"), index):
+        index += 2
+    elif pattern.startswith(("!", "^"), index):
+        index += 1
+    first_member = index
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "\\":
+            if index + 1 >= len(pattern):
+                return None
+            index += 2
+        elif char == "]":
+            return index if index > first_member else None
+        elif char in "[/":
+            return None
+        else:
+            index += 1
+    return None
+
+
+def _fully_parsed(pattern: str) -> bool:
+    """True when a pattern is built only from syntax this reader parses.
+
+    That is plain characters, * and ?, a backslash and the character after it,
+    well-formed brackets (_bracket_end), and braces that open and close in balance.
+    A dangling backslash, a stray or unclosed brace, a bracket that is not well
+    formed, a stray ], and ( or ) are not parsed.
+    """
+    depth, index = 0, 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "\\":
+            if index + 1 >= len(pattern):
+                return False
+            index += 2
+            continue
+        if char == "[":
+            close = _bracket_end(pattern, index)
+            if close is None:
+                return False
+            index = close + 1
+            continue
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            if depth == 0:
+                return False
+            depth -= 1
+        elif char in "]()":
+            return False
+        index += 1
+    return depth == 0
+
+
 def _may_match_summary(pattern: str) -> bool:
     """True when a Glob pattern's last segment, in any brace expansion, may match the summary.
 
-    Returns True, meaning may match, without matching for a pattern longer than
-    _MAX_PATTERN_LENGTH, one _brace_expand gives up on, one that starts with !
-    (Glob then returns every file the rest does not match), and one holding ( or ),
-    which this matcher does not judge. The caller's root check still decides. A
+    Returns False, cannot match, only for a pattern _fully_parsed accepts, within
+    _MAX_PATTERN_LENGTH and the _brace_expand bounds, that does not start with !
+    (Glob then returns every file the rest does not match), and whose every
+    expansion's last segment fails to match the name. Anything else, including an
+    exception, returns True, meaning may match. The caller's root check still decides. A
     leading ^ in a bracket negates it, as Glob reads it; fnmatch spells that !. An
     escaped leading ^ or ! is a literal member, which fnmatch cannot spell first, so
     a / (never in a file name) goes before it. Glob honors a backslash escape and
@@ -817,20 +881,23 @@ def _may_match_summary(pattern: str) -> bool:
     is also tried folded to lower case, so the name in any case may match: folding
     only adds settles.
     """
-    if len(pattern) > _MAX_PATTERN_LENGTH or pattern.startswith("!") or "(" in pattern or ")" in pattern:
+    try:
+        if len(pattern) > _MAX_PATTERN_LENGTH or pattern.startswith("!") or not _fully_parsed(pattern):
+            return True
+        expansions = _brace_expand(pattern)
+        if expansions is None:
+            return True
+        segments = (
+            _BRACKET_START.sub(_fnmatch_bracket_start, expanded.rsplit("/", 1)[-1]).replace("\\", "")
+            for expanded in expansions
+        )
+        return any(
+            fnmatch.fnmatchcase(COMPACT_SUMMARY_NAME, segment)
+            or fnmatch.fnmatchcase(COMPACT_SUMMARY_NAME, segment.lower())
+            for segment in segments
+        )
+    except Exception:
         return True
-    expansions = _brace_expand(pattern)
-    if expansions is None:
-        return True
-    segments = (
-        _BRACKET_START.sub(_fnmatch_bracket_start, expanded.rsplit("/", 1)[-1]).replace("\\", "")
-        for expanded in expansions
-    )
-    return any(
-        fnmatch.fnmatchcase(COMPACT_SUMMARY_NAME, segment)
-        or fnmatch.fnmatchcase(COMPACT_SUMMARY_NAME, segment.lower())
-        for segment in segments
-    )
 
 
 def _grep_glob_may_match_summary(glob: str) -> bool:
@@ -844,8 +911,16 @@ def _grep_glob_may_match_summary(glob: str) -> bool:
     that name, the two literal forms the tool excludes at every depth. Any other
     exclusion, such as a path-prefixed name, still settles. A glob longer than
     _MAX_PATTERN_LENGTH returns may match without being split; the caller's root
-    check still decides.
+    check still decides. Any exception returns may match.
     """
+    try:
+        return _grep_glob_parts_may_match_summary(glob)
+    except Exception:
+        return True
+
+
+def _grep_glob_parts_may_match_summary(glob: str) -> bool:
+    """_grep_glob_may_match_summary without its exception guard."""
     if len(glob) > _MAX_PATTERN_LENGTH:
         return True
     parts = []
@@ -907,7 +982,8 @@ def _grep_may_read_summary(tool_input, cwd) -> bool:
     summary passes on, and otherwise a glob is judged by _grep_glob_may_match_summary.
     Then a search root _search_root_may_hold_summary rules out never settles. With no
     glob, a Grep over a directory, or with no path (the working directory), searches
-    every file in it, so only a path naming an existing other file stays unsettled.
+    every file in it, so only a path naming an existing other file stays unsettled;
+    a relative path with no string cwd to resolve it against settles.
     """
     if not isinstance(tool_input, dict):
         return False
@@ -919,7 +995,10 @@ def _grep_may_read_summary(tool_input, cwd) -> bool:
         return False
     if names_summary or isinstance(glob, str) or not isinstance(path, str) or not path:
         return True
-    return not os.path.isfile(os.path.join(cwd if isinstance(cwd, str) else "", os.path.expanduser(path)))
+    path = os.path.expanduser(path)
+    if not os.path.isabs(path) and not isinstance(cwd, str):
+        return True
+    return not os.path.isfile(os.path.join(cwd if isinstance(cwd, str) else "", path))
 
 
 def _settle_before_summary_read(input_data: dict) -> None:

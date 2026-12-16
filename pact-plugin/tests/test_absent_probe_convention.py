@@ -14,7 +14,9 @@ the SSOT, skills/**):
   pipeline stage, whatever words precede it, on a path-like argument after it
   (shell comments dropped) without a guard (||, or a leading
   if/elif/while/until; X && Y is not a guard, since it fails when X does).
-  cat F | jq is a read, not a probe.
+  cat of a task-store file (<config dir>/tasks/<team>/<id>.json, or the
+  <task file> placeholder) piped to jq is a read, not a probe; cat of any other
+  file piped to jq is still a probe.
 * Arm B, per-site pins: every edited site names Glob (or Grep count) with the
   path/pattern split it needs, and the two convention copies carry the same
   six bullets.
@@ -74,7 +76,7 @@ the worktree; "observed" names every test that went red):
   Revert to main (edfea499)       every instruction .md at the branch point              33 failed, 76 passed: Arm A, every Arm B row except the
                                                                                          secretary single-use row (its clause predates the branch),
                                                                                          the docs-glob test, no-grep-c, convention, Arm C; the
-                                                                                         controls and the allowlist test stay green
+                                                                                         controls stay green
 """
 
 from __future__ import annotations
@@ -872,11 +874,6 @@ EXISTENCE_PHRASE = re.compile(
     r"|does not exist|exists and is non-empty|check ONCE|if a plan already exists",
     re.IGNORECASE,
 )
-# (file, anchor inside the paragraph, reason)
-ARM_C_ALLOWLIST: tuple[tuple[str, str, str], ...] = ()
-
-
-
 NEGATION = re.compile(r"\b(?:never|not|no|without|avoid|instead of)\b|n't\b", re.IGNORECASE)
 
 
@@ -903,16 +900,8 @@ def arm_c_violations(root: Path = PLUGIN_ROOT) -> list[str]:
                 continue
             if not EXISTENCE_PHRASE.search(para) or _probe_named(para):
                 continue
-            if any(rel == f and a in para for f, a, _ in ARM_C_ALLOWLIST):
-                continue
             hits.append(f"{rel}: {_plain(para).strip()[:200]}")
     return hits
-
-
-def test_arm_c_allowlist_entries_each_match_a_paragraph():
-    stale = [(f, a) for f, a, _ in ARM_C_ALLOWLIST
-             if not any(a in p for p in paragraphs(_read(f)))]
-    assert not stale, f"allowlist entries matching nothing: {stale}"
 
 
 def test_arm_c_flags_a_planted_prose_probe(tmp_path):

@@ -4252,6 +4252,52 @@ class TestSummaryReadSettleSeat:
 
         assert bootstrap_gate._may_match_summary(pattern) is settles
 
+    # Measured on a directory holding compact-summary.txt and a.md: Glob ./*.txt} and
+    # Grep *.txt} return the summary; an unclosed { or a dangling \ is rejected by the
+    # tool, so those rows over-settle. Only a fully parsed pattern may rule a match out.
+    @pytest.mark.parametrize("pattern, settles", [
+        ("./*.txt}", True),
+        ("./*.txt{", True),
+        ("./*.md\\", True),
+        ("./a]b.txt", True),
+        ("./[.txt", True),
+        ("./*.md", False),
+    ], ids=["stray-close-brace", "unclosed-open-brace", "dangling-backslash", "stray-close-bracket",
+            "unclosed-bracket", "control-other-wildcard"])
+    def test_a_glob_the_reader_cannot_fully_parse_may_match(self, pattern, settles):
+        import bootstrap_gate
+
+        assert bootstrap_gate._may_match_summary(pattern) is settles
+
+    @pytest.mark.parametrize("glob, settles", [
+        ("*.txt}", True),
+        ("*.txt{", True),
+        ("*.md\\", True),
+        ("*.md", False),
+    ], ids=["stray-close-brace", "unclosed-open-brace", "dangling-backslash", "control-other-wildcard"])
+    def test_a_grep_glob_the_reader_cannot_fully_parse_may_match(self, glob, settles):
+        import bootstrap_gate
+
+        assert bootstrap_gate._grep_glob_may_match_summary(glob) is settles
+
+    def test_a_pattern_reader_exception_may_match(self, monkeypatch):
+        import bootstrap_gate
+
+        def boom(_pattern):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(bootstrap_gate, "_brace_expand", boom)
+        assert bootstrap_gate._may_match_summary("./*.md") is True
+        monkeypatch.setattr(bootstrap_gate, "_grep_glob_parts_may_match_summary", boom)
+        assert bootstrap_gate._grep_glob_may_match_summary("*.md") is True
+
+    def test_a_relative_grep_path_with_no_cwd_settles(self, monkeypatch, tmp_path):
+        import bootstrap_gate
+
+        (tmp_path / "notes.md").write_text("x")
+        monkeypatch.chdir(tmp_path)
+        assert bootstrap_gate._grep_may_read_summary({"pattern": "x", "path": "notes.md"}, None) is True
+
     def test_a_negated_glob_in_a_session_directory_settles(self, monkeypatch):
         import bootstrap_gate
 
