@@ -4608,6 +4608,144 @@ def test_a_leftover_aside_is_not_kept_live_by_a_fresh_directory(tmp_path, capsys
     assert not leftover.exists()
 
 
+@needs_non_root
+def test_a_leftover_aside_is_kept_by_a_fresh_unreadable_subdirectory(tmp_path, capsys, clock, monkeypatch):
+    """Cold r16: in an aside a dead sweeper left, directory times do not count,
+    except a subdirectory the walk cannot read: one changed within the orphan age
+    keeps the aside, so its old files are not deleted."""
+    real_kill = os.kill
+
+    def dead_pid(pid, sig):
+        if pid == 424242:
+            raise ProcessLookupError(pid)
+        return real_kill(pid, sig)
+
+    monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
+    parent = sweep_parent_dir(tmp_path)
+    leftover = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-424242-{LEFTOVER_SUFFIX}"
+    locked = leftover / "r01" / "locked"
+    locked.mkdir(mode=0o700, parents=True)
+    (leftover / "r01" / "old.txt").write_text("x", encoding="utf-8")
+    _age(leftover / "r01" / "old.txt", 200)
+    _age(leftover / "r01", 200)
+    os.utime(locked, (NOW, NOW))
+    _age(leftover, 2)  # past the leftover's active window
+    os.chmod(locked, 0o000)
+    try:
+        rc, payload, err = _sweep(capsys, parent)
+    finally:
+        if locked.exists():
+            os.chmod(locked, 0o700)
+    assert rc == 0, err
+    assert payload["swept"] == [], payload
+    assert _reasons(payload)[leftover.name] == f"live: {locked}", payload
+    assert (leftover / "r01" / "old.txt").is_file()
+
+
+def _record_for(path, reason, **extra):
+    st = os.stat(path)
+    return {
+        "dev": st.st_dev, "ino": st.st_ino, "mtime_ns": st.st_mtime_ns, "ctime_ns": st.st_ctime_ns,
+        "reason": reason, "when": NOW, **extra,
+    }
+
+
+def _write_own_cache(parent, records):
+    own = parent / f"pact-review-{OWN}"
+    own.mkdir(mode=0o700, exist_ok=True)
+    (own / review_scratch.SWEEP_CACHE).write_text(json.dumps(records), encoding="utf-8")
+
+
+def test_a_no_marker_record_does_not_keep_a_root_that_now_has_a_marker(tmp_path, capsys, clock):
+    """Cold r16 item 1: a no-marker record only quiets the no-marker branch. A
+    root that now has its marker and a round is judged by its walk, even while
+    the record's stamps still match, so a stale root is swept, never kept with
+    advice to remove a live root by hand."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    _write_own_cache(parent, {root.name: _record_for(root, review_scratch.NO_MARKER_REASON)})
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(root)], payload
+    assert "no-marker" not in err, err
+
+
+def _cannot_delete_record(aside):
+    return _record_for(
+        aside, review_scratch.CANNOT_DELETE_REASON, root=str(aside.parent / "pact-review-0a1b2c3d"),
+    )
+
+
+def test_a_cannot_delete_record_survives_a_sweeper_running_skip(tmp_path, capsys, clock):
+    """Cold r16 item 2: an aside skipped because its sweeper is still running
+    gets no new verdict, so its cannot-delete record is carried forward and the
+    next sweep does not retry a delete that already failed."""
+    parent = sweep_parent_dir(tmp_path)
+    aside = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-{os.getpid()}-{LEFTOVER_SUFFIX}"
+    (aside / "r01").mkdir(mode=0o700, parents=True)
+    os.utime(aside, (NOW, NOW))  # changed within the active window, and this PID is alive
+    record = _cannot_delete_record(aside)
+    _write_own_cache(parent, {aside.name: record})
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload)[aside.name] == "sweeper running", payload
+    assert _own_cache(parent)[aside.name] == record
+
+
+@needs_non_root
+def test_a_cannot_delete_record_survives_an_aside_that_cannot_be_opened(tmp_path, capsys, clock, monkeypatch):
+    """Cold r16 item 2: an aside the sweep cannot open is kept without a verdict,
+    so its cannot-delete record is carried forward too."""
+    real_kill = os.kill
+
+    def dead_pid(pid, sig):
+        if pid == 424242:
+            raise ProcessLookupError(pid)
+        return real_kill(pid, sig)
+
+    monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
+    parent = sweep_parent_dir(tmp_path)
+    aside = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-424242-{LEFTOVER_SUFFIX}"
+    (aside / "r01").mkdir(mode=0o700, parents=True)
+    _age(aside, 2)  # past the leftover's active window
+    os.chmod(aside, 0o000)
+    try:
+        record = _cannot_delete_record(aside)
+        _write_own_cache(parent, {aside.name: record})
+        rc, payload, err = _sweep(capsys, parent)
+    finally:
+        os.chmod(aside, 0o700)
+    assert rc == 0, err
+    assert _reasons(payload)[aside.name].startswith("cannot open: "), payload
+    assert _own_cache(parent)[aside.name] == record
+
+
+def test_a_file_that_vanishes_before_its_unlink_counts_as_gone(tmp_path, monkeypatch):
+    """Cold r16 item 3: a file whose directory open failed (ENOTDIR) and which
+    another process removed before the unlink is already gone, not a failure."""
+    victim = tmp_path / "victim"
+    victim.mkdir(mode=0o700)
+    (victim / "f.txt").write_text("x", encoding="utf-8")
+    real_open = review_scratch.open_dir_at
+
+    def open_then_lose(dir_fd, name):
+        try:
+            return real_open(dir_fd, name)
+        except NotADirectoryError:
+            os.unlink(name, dir_fd=dir_fd)  # another process removes it now
+            raise
+
+    monkeypatch.setattr(review_scratch, "open_dir_at", open_then_lose)
+    fd = os.open(victim, os.O_RDONLY | os.O_DIRECTORY)
+    failures, warnings = [], []
+    try:
+        review_scratch.clear_dir_fd(fd, str(victim), failures, warnings)
+    finally:
+        os.close(fd)
+    assert failures == []
+    assert os.listdir(victim) == []
+
+
 def test_sweep_fresh_marker_alone_keeps_a_root_of_old_files(tmp_path, capsys, clock):
     parent = sweep_parent_dir(tmp_path)
     heartbeat = make_session_root(parent, "0a1b2c3d", age_hours=200)
@@ -7117,6 +7255,22 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
     assert "any file in it" not in entry
 
 
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "One with no marker and no `rNN` directory is also recorded in the sweeping session's own root, "
+        "so while it is unchanged within the orphan age a later round-start `begin` skips it without the warning",
+        "Pause and refresh tell the lead to warn the user that a session idle past the orphan age can lose its kept round",
+        "only files and subdirectories the walk cannot read count, so one with nothing to date is removed",
+        "one with more than 1000000 entries or more than 128 directories deep",
+    ],
+    ids=["no-marker", "pause-refresh", "aside-unreadable", "walk-limits"],
+)
+def test_the_changelog_states_each_rule_the_code_holds(phrase):
+    """Cold r16: each 4.9.6 rule with no other pin is bound by its load-bearing phrase."""
+    assert phrase in _changelog_entry("4.9.6")
+
+
 def test_a_root_with_no_marker_and_no_round_warns_once_and_is_never_deleted(tmp_path, capsys, clock):
     """Cold r15 item 7: the no-marker keep is recorded in the sweeper's cache, so a
     later round-start begin skips it quietly while its times are unchanged; the
@@ -7169,6 +7323,7 @@ def test_a_root_with_no_marker_and_no_round_warns_once_and_is_never_deleted(tmp_
             "Its 20 s time budget covers only the liveness walks",
             "A root whose walk stopped is recorded in this session's own root, so this session's next begin visits it last.",
             "an OS error or refusal inside the sweep stops it with a warning",
+            "A root whose walk needs more than the budget is never finished by begin, only by the sweep command.",
         ], ["visited after the others by the next budgeted sweep", "an error inside the sweep stops it"]),
         (["end"], ["a part it could not remove is reported (exit 4)"], []),
         (["prune"], [
@@ -7189,6 +7344,8 @@ def test_a_root_with_no_marker_and_no_round_warns_once_and_is_never_deleted(tmp_
             "is reported as 'sweep kept PATH without judging it'",
             "The no-marker, walk-limit, mount-point and no-evidence keeps are also recorded in .pact-review-sweep-cache in your own root",
             "a round-start begin then skips a no-marker root without the warning",
+            "one replaced by another directory between the sweep's stat and open is skipped silently ('changed during check')",
+            "It reaches only roots directly under --parent, so sessions with different TMPDIR values never sweep each other.",
         ], [
             "mount-point and no-evidence keeps are reported","a directory's time counts only for a subdirectory the walk is not permitted to read"]),
     ],

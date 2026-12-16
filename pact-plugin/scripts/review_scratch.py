@@ -159,12 +159,13 @@ begin') and creates no round.
 A begin without --lane first sweeps the root's parent (see sweep --help). Its
 20 s time budget covers only the liveness walks: no walk starts once it is
 spent and a running walk stops, keeping its root; a rename's re-check and a
-delete always finish. A root whose walk stopped is recorded in this session's
-own root, so this session's next begin visits it last. One warning lists the
-roots left, and an exit-3 refusal gives the sweep command that finishes them.
-An invalid PACT_REVIEW_ORPHAN_HOURS or --session skips the sweep with a
-warning; an OS error or refusal inside the sweep stops it with a warning, and
-begin keeps its own exit.
+delete always finish. A root whose walk needs more than the budget is never
+finished by begin, only by the sweep command. A root whose walk stopped is
+recorded in this session's own root, so this session's next begin visits it
+last. One warning lists the roots left, and an exit-3 refusal gives the sweep
+command that finishes them. An invalid PACT_REVIEW_ORPHAN_HOURS or --session
+skips the sweep with a warning; an OS error or refusal inside the sweep stops
+it with a warning, and begin keeps its own exit.
 
 Output: one JSON object on stdout when the round is created (also on exit 4),
 none on exit 1, 2 or 3. Keys: root, round_dir, scratch_dir, tmp, tmpdir_len,
@@ -190,7 +191,8 @@ Remove other sessions' review roots under --parent idle past the orphan age (96
 h; set by --orphan-hours or PACT_REVIEW_ORPHAN_HOURS, 0 disables, other values
 below 24 exit 1). A candidate is a same-device pact-review-<8 hex> directory
 you own, not group- or other-writable, whose marker names its tag or which
-holds an rNN directory.
+holds an rNN directory. It reaches only roots directly under --parent, so
+sessions with different TMPDIR values never sweep each other.
 
 A root is idle when no single-link file and no directory below it changed
 within the orphan age; times over 1 h ahead and the root's own time never
@@ -201,12 +203,13 @@ sweeper's aside only files, and subdirectories the walk cannot read, count.
 Every root or aside kept without a verdict (for example group-writable, a
 foreign marker, no marker and no rNN directory, walk-limit over 1000000 entries
 or 128 deep, mount-point, no-evidence) is reported as 'sweep kept PATH without
-judging it'. The no-marker, walk-limit, mount-point and no-evidence keeps are
-also recorded in .pact-review-sweep-cache in your own root; while the root is
-unchanged within the orphan age the next sweep reuses the record, and a
-round-start begin then skips a no-marker root without the warning. A record
-only keeps a root or aside or orders the next visit; a missing or malformed one
-reads as no record.
+judging it'; one replaced by another directory between the sweep's stat and
+open is skipped silently ('changed during check'). The no-marker, walk-limit,
+mount-point and no-evidence keeps are also recorded in .pact-review-sweep-cache
+in your own root; while the root is unchanged within the orphan age the next
+sweep reuses the record, and a round-start begin then skips a no-marker root
+without the warning. A record only keeps a root or aside or orders the next
+visit; a missing or malformed one reads as no record.
 
 An idle root is renamed aside to .pact-review-sweeping-TAG-PID-HEX, re-checked
 and deleted; a heartbeat before the re-check renames it back, and when its name
@@ -1045,6 +1048,8 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None):
                     "failed_before": len(failures),
                 }
             )
+        except FileNotFoundError:
+            continue  # an unlink found it already removed by someone else: already gone
         except OSError as exc:
             failures.append((entry_path, f"{type(exc).__name__}: {exc}"))
 
@@ -1876,6 +1881,16 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         warnings.append(unjudged_warning(kept, reason))
         return skip(reason)
 
+    def carry(entry_st):
+        """Keep the entry's existing record, unchanged, when this sweep reaches no
+        conclusion about it (its 'when' is never extended)."""
+        if entry_st is None:
+            record = cache_in.get(name)
+        else:
+            record = _cached_record(cache_in, name, kind, entry_st)
+        if record is not None:
+            cache_out[name] = record
+
     def kept_unsafe(reason):
         """Report a root of this user's that the safety gate keeps for good; a
         symlink, a non-directory or another user's entry is not reported."""
@@ -1952,23 +1967,27 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
     except FileNotFoundError:
         return skip("vanished")
     except OSError as exc:
+        carry(None)
         return unjudged(f"unreadable: {exc}")
     reason = _candidate_unsafe(st, parent_dev)
     if reason is not None:
         return kept_unsafe(reason)
     # The PID is parsed only after the owner/mode gate, so a foreign name is never read.
     if leftover_match and _leftover_active(st, int(leftover_match.group(2))):
+        carry(st)
         return skip("sweeper running")
 
     try:
         fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
     except OSError as exc:
+        carry(st)
         return unjudged(f"cannot open: {exc}")
     owned = True
     try:
         try:
             fst = os.fstat(fd)
         except OSError as exc:
+            carry(st)
             return unjudged(f"cannot judge: {display}: {exc}")
         if (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
             return skip("changed during check")
@@ -1987,6 +2006,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             try:
                 helper_made = _has_round_dir(fd)
             except OSError as exc:
+                carry(fst)
                 return unjudged(f"cannot judge: {display}: {exc}")
             if not helper_made:
                 cached = cache_in.get(name)
@@ -2003,7 +2023,8 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         cached = _cached_record(cache_in, name, kind, fst)
         if (
             cached is not None
-            and cached["reason"] != BUDGET_REASON  # an order hint, never a reason to keep
+            # A budget record only orders; a no-marker record has its own lookup above.
+            and cached["reason"] not in (BUDGET_REASON, NO_MARKER_REASON)
             and _sweep_cache_hit(cached, fst, _now(), threshold_s)
             and _stuck_entry_matches(cached, fd)
         ):
