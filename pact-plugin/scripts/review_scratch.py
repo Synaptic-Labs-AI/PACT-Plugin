@@ -191,8 +191,10 @@ Remove other sessions' review roots under --parent idle past the orphan age (96
 h; set by --orphan-hours or PACT_REVIEW_ORPHAN_HOURS, 0 disables, other values
 below 24 exit 1). A candidate is a same-device pact-review-<8 hex> directory
 you own, not group- or other-writable, whose marker names its tag or which
-holds an rNN directory. It reaches only roots directly under --parent, so
-sessions with different TMPDIR values never sweep each other.
+holds an rNN directory. A moved-aside leftover that an interrupted sweep left
+behind (.pact-review-sweeping-*) is also a candidate: it is judged and, when
+idle, deleted. It reaches only entries directly under --parent, so sessions
+whose TMPDIR resolves to different directories never sweep each other.
 
 A root is idle when no single-link file and no directory below it changed
 within the orphan age; times over 1 h ahead and the root's own time never
@@ -204,12 +206,12 @@ Every root or aside kept without a verdict (for example group-writable, a
 foreign marker, no marker and no rNN directory, walk-limit over 1000000 entries
 or 128 deep, mount-point, no-evidence) is reported as 'sweep kept PATH without
 judging it'; one replaced by another directory between the sweep's stat and
-open is skipped silently ('changed during check'). The no-marker, walk-limit,
-mount-point and no-evidence keeps are also recorded in .pact-review-sweep-cache
-in your own root; while the root is unchanged within the orphan age the next
-sweep reuses the record, and a round-start begin then skips a no-marker root
-without the warning. A record only keeps a root or aside or orders the next
-visit; a missing or malformed one reads as no record.
+open is skipped without a warning ('changed during check'). The no-marker,
+walk-limit, mount-point and no-evidence keeps are also recorded in
+.pact-review-sweep-cache in your own root; while the root is unchanged within
+the orphan age the next sweep reuses the record, and a round-start begin then
+skips a no-marker root without the warning. A record only keeps a root or aside
+or orders the next visit; a missing or malformed one reads as no record.
 
 An idle root is renamed aside to .pact-review-sweeping-TAG-PID-HEX, re-checked
 and deleted; a heartbeat before the re-check renames it back, and when its name
@@ -1881,7 +1883,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         warnings.append(unjudged_warning(kept, reason))
         return skip(reason)
 
-    def carry(entry_st):
+    def keep_record(entry_st):
         """Keep the entry's existing record, unchanged, when this sweep reaches no
         conclusion about it (its 'when' is never extended)."""
         if entry_st is None:
@@ -1967,27 +1969,27 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
     except FileNotFoundError:
         return skip("vanished")
     except OSError as exc:
-        carry(None)
+        keep_record(None)
         return unjudged(f"unreadable: {exc}")
     reason = _candidate_unsafe(st, parent_dev)
     if reason is not None:
         return kept_unsafe(reason)
     # The PID is parsed only after the owner/mode gate, so a foreign name is never read.
     if leftover_match and _leftover_active(st, int(leftover_match.group(2))):
-        carry(st)
+        keep_record(st)
         return skip("sweeper running")
 
     try:
         fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
     except OSError as exc:
-        carry(st)
+        keep_record(st)
         return unjudged(f"cannot open: {exc}")
     owned = True
     try:
         try:
             fst = os.fstat(fd)
         except OSError as exc:
-            carry(st)
+            keep_record(st)
             return unjudged(f"cannot judge: {display}: {exc}")
         if (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
             return skip("changed during check")
@@ -2006,7 +2008,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             try:
                 helper_made = _has_round_dir(fd)
             except OSError as exc:
-                carry(fst)
+                keep_record(fst)
                 return unjudged(f"cannot judge: {display}: {exc}")
             if not helper_made:
                 cached = cache_in.get(name)
@@ -2780,21 +2782,15 @@ def cmd_begin(args):
                         f"python3 {shlex.quote(os.path.abspath(__file__))} sweep "
                         f"--session {args.session} --parent {shlex.quote(parent)}"
                     )
+                    same_age = (
+                        f" --orphan-hours {orphan_hours:g}"
+                        if orphan_hours != DEFAULT_ORPHAN_HOURS else ""
+                    )
                     if sweep_left:
-                        same_age = (
-                            f" --orphan-hours {orphan_hours:g}"
-                            if orphan_hours != DEFAULT_ORPHAN_HOURS else ""
-                        )
                         sweep_hint += (
                             f"; the sweep stopped at its {SWEEP_BUDGET_SECONDS:g} s time budget "
                             f"with {len(sweep_left)} root(s) left; to finish it run: "
                             f"{sweep_command}{same_age}"
-                        )
-                    elif orphan_hours > MIN_ORPHAN_HOURS:
-                        sweep_hint += (
-                            f"; to sweep now with a shorter idle age "
-                            f"(at least {MIN_ORPHAN_HOURS:g} h) run: "
-                            f"{sweep_command} --orphan-hours {MIN_ORPHAN_HOURS:g}"
                         )
                     unjudged_count = sum(
                         line.startswith(UNJUDGED_PREFIX) and UNJUDGED_MARK in line
@@ -2805,6 +2801,10 @@ def cmd_begin(args):
                             f"; the sweep kept {unjudged_count} root(s) without judging them "
                             "(listed below), and no idle age removes those"
                         )
+                        if not sweep_left:
+                            sweep_hint += (
+                                f"; to re-check them run: {sweep_command}{same_age}"
+                            )
                 write_exit3(
                     f"review-scratch: refused: {free / GIB:.1f} GiB free at {root_real}, threshold "
                     f"{threshold_gb:g} GiB after pruning {len(pruned)} round(s) "
