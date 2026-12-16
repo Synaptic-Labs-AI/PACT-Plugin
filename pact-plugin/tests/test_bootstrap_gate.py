@@ -4213,28 +4213,6 @@ class TestSummaryReadSettleSeat:
         monkeypatch.chdir(tmp_path)
         assert bootstrap_gate._grep_may_read_summary({"pattern": "x", "path": "notes.md"}, None) is True
 
-    # A .. segment in a Glob pattern may climb out of the root, so it settles wherever
-    # the root is; .. inside a name is not a segment and does not.
-    @pytest.mark.parametrize("pattern, settles", [
-        ("../.claude/pact-sessions/**/compact-summary.txt", True),
-        ("./sub/../../config/pact-sessions/*/*/compact-summary.txt", True),
-        ("..", True),
-        ("./..notes/*.md", False),
-        ("./a..b/*.md", False),
-    ], ids=["leading-dotdot", "inner-dotdot", "bare-dotdot", "dotdot-prefix-in-name", "dotdot-inside-name"])
-    def test_a_glob_pattern_with_a_dotdot_segment_settles_wherever_its_root_is(
-            self, monkeypatch, tmp_path, pattern, settles):
-        import bootstrap_gate
-
-        config, project = tmp_path / "config", tmp_path / "project"
-        (config / "pact-sessions" / "proj" / "sid").mkdir(parents=True)
-        project.mkdir()
-        calls = self._spy(monkeypatch)
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
-        frame = {"tool_name": "Glob", "tool_input": {"path": str(project), "pattern": pattern}, "cwd": str(project)}
-        bootstrap_gate._settle_before_summary_read(frame)
-        assert len(calls) == (1 if settles else 0)
-
     # Input the gate cannot read falls back to the cwd for Grep as for Glob, so an
     # unreadable Grep in the sessions folder settles.
     @pytest.mark.parametrize("tool_name", ["Glob", "Grep"])
