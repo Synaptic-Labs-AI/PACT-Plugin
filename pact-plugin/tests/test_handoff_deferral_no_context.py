@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from fixtures.role_frames import captured_taskcompleted_teammate_inprocess_turn_end
 from helpers import CHILD_PYTHON
 
 HOOKS_DIR = Path(__file__).resolve().parents[1] / "hooks"
@@ -98,16 +99,14 @@ def _assert_deferred(result, home: Path, frame: str) -> None:
     assert _markers(home) == []
 
 
-def test_lead_frame_defers_with_stderr_and_failure_log(tmp_path):
+def test_lead_frame_defers_with_stderr_and_no_failure_entry(tmp_path):
+    """The emitter cannot read the task without context, so it prints its
+    line and writes no failure-log entry; the lead-side emit is the one
+    writer."""
     home = _home(tmp_path)
     result = _run(home, agent_type="PACT:pact-orchestrator")
     _assert_deferred(result, home, "lead")
-    # source is the session source in the failure log, so it stays unset;
-    # the hook name is in the error text.
-    assert [(e["classification"], e["source"], e["cwd"]) for e in _failures(home)] == [
-        ("handoff_emit_deferred", None, "/w")
-    ]
-    assert "source=agent_handoff_emitter" in _failures(home)[0]["error"]
+    assert _failures(home) == []
 
 
 def test_lead_without_agent_type_found_by_team_config_is_lead(tmp_path):
@@ -124,14 +123,18 @@ def test_lead_without_agent_type_found_by_team_config_is_lead(tmp_path):
 
 
 def test_in_process_teammate_frame_writes_no_failure_log_entry(tmp_path):
-    """The captured in-process teammate shape: agent_id, a specialist
-    agent_type, and a session_id that is the team's leadSessionId."""
+    """The recorded in-process teammate TaskCompleted (role_frames): agent_id,
+    the member name as agent_type, and a session_id that is the team's
+    leadSessionId."""
     home = _home(tmp_path)
     team = home / ".claude" / "teams" / TEAM
     team.mkdir(parents=True)
     (team / "config.json").write_text(json.dumps({"leadSessionId": SID}), encoding="utf-8")
-    result = _run(home, agent_id="architect@" + TEAM, agent_type="pact-architect",
-                  teammate_name="architect", team_name=TEAM)
+    frame = captured_taskcompleted_teammate_inprocess_turn_end()
+    frame.pop("_meta")
+    frame.update(session_id=SID, team_name=TEAM, task_id="7",
+                 task_subject="deferral subject", cwd="/w")
+    result = _run(home, **frame)
     _assert_deferred(result, home, "lead")
     assert _failures(home) == []
 
@@ -167,6 +170,9 @@ def test_redispatch_after_the_context_persists_emits_exactly_once(tmp_path):
     assert [r.get("task_id") for r in _handoff_rows(home)] == ["7"]
 
 
+LEAD_FRAME = {"agent_type": "PACT:pact-orchestrator", "cwd": "/w"}
+
+
 def test_lead_side_twin_defers_with_the_same_token(capsys):
     """b2 with the context module unset: one stderr line with
     source=task_lifecycle_gate, frame=lead, and one failure-log entry."""
@@ -174,7 +180,7 @@ def test_lead_side_twin_defers_with_the_same_token(capsys):
     from task_lifecycle_gate import _emit_lead_side_agent_handoff
 
     _emit_lead_side_agent_handoff(TEAM, "7", "architect", "deferral subject",
-                                  {"handoff": HANDOFF}, cwd="/w")
+                                  {"handoff": HANDOFF}, input_data=LEAD_FRAME)
     assert capsys.readouterr().err.splitlines() == [
         f"{PREFIX} frame=lead source=task_lifecycle_gate task_id=7"
     ]
@@ -201,7 +207,26 @@ def test_lead_side_twin_ineligible_completion_does_not_defer(capsys, case):
     from task_lifecycle_gate import _emit_lead_side_agent_handoff
 
     owner, subject, metadata = INELIGIBLE_B2[case]
-    _emit_lead_side_agent_handoff(TEAM, "7", owner, subject, metadata, cwd="/w")
+    _emit_lead_side_agent_handoff(TEAM, "7", owner, subject, metadata,
+                                  input_data=LEAD_FRAME)
+    assert capsys.readouterr().err == ""
+    assert read_failures() == []
+
+
+@pytest.mark.parametrize("frame", [
+    {"agent_type": "preparer", "cwd": "/w"},  # an in-process teammate
+    {"cwd": "/w"},                            # no agent_type
+    None,                                     # no frame passed
+])
+def test_lead_side_twin_non_lead_frame_without_journal_is_silent(capsys, frame):
+    """An eligible completion with no journal in a frame that is not is_lead
+    (for example a context naming a team but no project_dir, which passes the
+    canonical-frame gate) prints nothing and logs nothing."""
+    from shared.failure_log import read_failures
+    from task_lifecycle_gate import _emit_lead_side_agent_handoff
+
+    _emit_lead_side_agent_handoff(TEAM, "7", "architect", "deferral subject",
+                                  {"handoff": HANDOFF}, input_data=frame)
     assert capsys.readouterr().err == ""
     assert read_failures() == []
 

@@ -993,7 +993,7 @@ def _emit_lead_side_agent_handoff(
     owner: str,
     subject: str,
     task_metadata: dict,
-    cwd: object = None,
+    input_data: dict | None = None,
 ) -> None:
     """Fix A (#869): emit a single agent_handoff event at the lead's
     acceptance-commit — the lead's TaskUpdate(status="completed") on a work
@@ -1031,13 +1031,12 @@ def _emit_lead_side_agent_handoff(
 
     No persisted session context: the same deferral as the emitter's, taken
     only by a completion that passes the emit-eligibility checks (so it would
-    have written a row). It writes no journal row, claims no marker, prints
-    one `PACT handoff emit deferred:` stderr line with
-    source=task_lifecycle_gate and frame=lead (the only frame that reaches
-    here without context), and appends a handoff_emit_deferred failure-log
-    entry carrying cwd. One lost completion in a --agent lead can therefore
-    log two entries, one per source; the source= token in the error text
-    tells them apart.
+    have written a row) in a frame where pact_context.is_lead(input_data)
+    holds. It writes no journal row, claims no marker, prints one
+    `PACT handoff emit deferred:` stderr line with source=task_lifecycle_gate
+    and frame=lead, and appends the one handoff_emit_deferred failure-log
+    entry for that completion, carrying input_data's cwd (the emitter writes
+    none). Any other frame without a journal returns silently.
 
     Best-effort: fail-open on any error (matches append_event's policy and
     this hook's livelock-safe exit-0 posture; never raises to the caller).
@@ -1075,9 +1074,10 @@ def _emit_lead_side_agent_handoff(
         # Twin of the emitter's no-context deferral. get_journal_path() == ""
         # MEANS "no session context" (it is "" exactly when get_session_dir()
         # is, and it is the name existing harnesses patch to model a writable
-        # process). Reached with no context only through is_lead (the
-        # canonical-frame gate's topology leg needs the context), so the
-        # frame is lead by construction.
+        # process). Report and log only from an is_lead frame, checked here
+        # rather than assumed: a context that names a team but has no
+        # project_dir passes the canonical-frame gate in a non-lead frame
+        # and also has no journal.
         # This is also the #917 marker-claim precondition: it runs before
         # handoff_already_emitted, so a fire with no journal never claims the
         # O_EXCL marker. A journal that resolves but fails to write is handled by
@@ -1088,6 +1088,9 @@ def _emit_lead_side_agent_handoff(
         # that would have written a row defers and logs.
         # F3 twin: agent_handoff_emitter.main.
         if not get_journal_path():
+            frame_data = input_data if isinstance(input_data, dict) else {}
+            if not pact_context.is_lead(frame_data):
+                return
             try:
                 print(
                     deferral_line("task_lifecycle_gate", FRAME_LEAD, task_id),
@@ -1095,7 +1098,9 @@ def _emit_lead_side_agent_handoff(
                 )
             except Exception:
                 pass
-            note_deferral("task_lifecycle_gate", FRAME_LEAD, task_id, cwd)
+            note_deferral(
+                "task_lifecycle_gate", FRAME_LEAD, task_id, frame_data.get("cwd")
+            )
             return
         # #917 R2 (validate-before-claim): THE SUBSTITUTION IS THE SHARED
         # HELPER, not a local copy. It is STRICT — any value that is not a
@@ -2345,7 +2350,7 @@ def evaluate_lifecycle(
         if pact_context.is_canonical_journal_frame(input_data):
             _emit_lead_side_agent_handoff(
                 team_name, task_id, owner, subject, metadata,
-                cwd=input_data.get("cwd"),
+                input_data=input_data,
             )
             # task_metadata_snapshot seam — lead completion (additive-after;
             # hermetic). Mirrors non-handoff sibling metadata into the
@@ -2938,7 +2943,7 @@ def evaluate_lifecycle(
             meta_for_emit = {**meta_bs, "handoff": incoming_handoff}
             _emit_lead_side_agent_handoff(
                 team_name, task_id, owner_bs, subject_bs, meta_for_emit,
-                cwd=input_data.get("cwd"),
+                input_data=input_data,
             )
 
         # task_metadata_snapshot seam — post-completion backstop (hermetic).

@@ -134,16 +134,17 @@ PACT handoff emit deferred: reason=session_context_unavailable frame=<lead|teamm
 When it prints:
 
 - `agent_handoff_emitter` prints on every TaskCompleted fire with no session context, before it can read the task, so the line does not prove the task carried a HANDOFF.
-- `task_lifecycle_gate` prints only for a completion that would have written a row: the task has an owner, is not a teachback or signal task, and carries a HANDOFF.
+- `task_lifecycle_gate` prints only at a `TaskUpdate(status=completed)` from a lead started with `--agent` (its `agent_type` is a PACT lead spelling), and only for a completion that would have written a row: the task has an owner, is not a teachback or signal task, and carries a HANDOFF. It always prints `frame=lead`.
 - A frame that cannot be a PACT session (no PACT lead `agent_type`, no team whose `leadSessionId` is this session, no `teammate_name`) prints nothing.
 - One completion can print several lines, one per TaskCompleted fire plus one from the lead-side emit. Group them by `task_id`.
 
-Failure log: when the frame is a lead started with `--agent`, the hook also appends a JSONL entry to `<config>/pact-sessions/_session_init_failures.log` (100-entry ring buffer), where `<config>` is `$CLAUDE_CONFIG_DIR` or `~/.claude`. The entry has `classification` = `handoff_emit_deferred`, `error` = the stderr line, the hook's `cwd`, a UTC `ts`, and no `source`. Claude Code does not show exit-0 stderr, so under plain Claude Code this entry is the lasting record.
+Failure log: only `task_lifecycle_gate` writes it, once per completion, alongside its stderr line: one JSONL entry appended to `<config>/pact-sessions/_session_init_failures.log` (100-entry ring buffer), where `<config>` is `$CLAUDE_CONFIG_DIR` or `~/.claude`. The entry has `classification` = `handoff_emit_deferred`, `error` = the stderr line, the hook's `cwd`, a UTC `ts`, and no `source`. Claude Code does not show exit-0 stderr, so under plain Claude Code this entry is the only lasting record, and only an `--agent` lead's eligible completion leaves one.
 
 What a host may do:
 
 - `frame=teammate`: nothing. The lead-side emit journals a tmux teammate's HANDOFF when the lead completes the task.
-- `frame=lead`: a row may be missing. Once the session context is persisted, re-dispatch TaskCompleted for that task. No emitted-marker was claimed, so the re-dispatch writes exactly one row, and the content-keyed marker turns any further re-dispatch into a no-op.
+- `frame=lead` from a frame whose `agent_type` is a PACT lead spelling or absent: a row may be missing. Once the session context is persisted, re-dispatch TaskCompleted for that task from that frame (for a `source=task_lifecycle_gate` line, from the lead's frame). No emitted-marker was claimed, so the re-dispatch writes exactly one row, and the content-keyed marker turns any further re-dispatch into a no-op.
+- `frame=lead` from an in-process teammate frame (its `agent_type` is the teammate's own, not a lead spelling): nothing. The emitter leaves these frames to the lead-side emit, which writes the row when the lead completes the task with `TaskUpdate(status=completed)`; re-dispatching the frame writes no row.
 - PACT does not retry inside the hook.
 
 ## Full Documentation

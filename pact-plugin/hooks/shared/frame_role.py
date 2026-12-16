@@ -76,8 +76,9 @@ def note_deferral(
     PACT lead spelling (pact_context.is_lead); a frame classified lead by the
     team-config scan alone (an in-process teammate, or a lead launched
     without --agent) must not call it. A teammate or unknown frame writes
-    nothing here either. Never raises. One entry per call; one completion
-    can produce two, one per source; readers group by task_id.
+    nothing here either. Never raises. One entry per call. Its one caller is
+    the lead-side emit, after the eligibility checks; readers group by
+    task_id.
 
     The failure log's source field names the session source, so it is left
     unset; the hook name is in the error text (source=<hook>)."""

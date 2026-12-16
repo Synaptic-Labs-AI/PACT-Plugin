@@ -146,8 +146,9 @@ def test_context_present_no_handoff_exit_emits_no_token(tmp_path, exit_name):
 
 # --- The accepted converse: NO context, a task that would not hand off -------
 # With no context the store cannot be read, so the hook cannot tell this task
-# from one carrying a HANDOFF. The token still fires and a lead frame still
-# logs. This is the accepted cost of classifying before the store read.
+# from one carrying a HANDOFF. The token still fires. The emitter writes no
+# failure-log entry for it: only the lead-side emit, which checks eligibility
+# first, writes one.
 
 @pytest.mark.parametrize("exit_name", sorted(NO_HANDOFF_EXITS))
 def test_no_context_task_without_a_handoff_still_gets_the_token(tmp_path, exit_name):
@@ -158,7 +159,7 @@ def test_no_context_task_without_a_handoff_still_gets_the_token(tmp_path, exit_n
     assert _token_lines(result) == [
         f"{TOKEN} frame=lead source=agent_handoff_emitter task_id=7"
     ]
-    assert [e["classification"] for e in _failures(home)] == ["handoff_emit_deferred"]
+    assert _failures(home) == []
 
 
 # --- Context present: a lead launched without --agent keeps its emit -------
@@ -294,20 +295,25 @@ def test_redispatch_with_team_name_in_the_payload_emits_exactly_once(tmp_path):
     assert [r.get("task_id") for r in _handoff_rows(home)] == ["7"]
 
 
-# --- One completion, two fires: one failure-log entry PER FIRE --------------
-# An in-process completion fires TaskCompleted in two frames, and with no
-# context both classify lead. Each fire records its own entry; the log does
-# not dedupe them.
+# --- Repeated emitter fires, one gate fire: ONE entry ----------------------
+# TaskCompleted can fire more than once for one task (an in-process
+# teammate's task at each of its turn ends, then the lead's completion). Each
+# emitter fire prints its line and writes no entry; the lead's real gate
+# process is the one writer.
 
-def test_two_no_context_lead_fires_write_one_entry_each(tmp_path):
+def test_repeated_emitter_fires_and_a_b2_fire_write_one_entry(tmp_path):
     home = _home(tmp_path)
     for _ in range(2):
         result = _run(EMITTER, home, _emitter_payload(agent_type=LEAD_AGENT_TYPE))
         assert result.returncode == 0, result.stderr
+        assert len(_token_lines(result)) == 1
+    assert _failures(home) == []
+    gate = _run(GATE, home, B2_PAYLOAD)
+    assert gate.returncode == 0, gate.stderr
     entries = [e for e in _failures(home)
                if e["classification"] == "handoff_emit_deferred"]
-    assert len(entries) == 2
-    assert all(e["error"].endswith("task_id=7") for e in entries)
+    assert len(entries) == 1
+    assert "source=task_lifecycle_gate" in entries[0]["error"]
     assert _markers(home) == []
     assert _handoff_rows(home) == []
 

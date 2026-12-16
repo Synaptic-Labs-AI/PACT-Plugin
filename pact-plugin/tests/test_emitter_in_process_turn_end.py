@@ -45,8 +45,9 @@ def _task(home: Path) -> Path:
     return home / ".claude" / "tasks" / TEAM / "7.json"
 
 
-def _home(tmp_path: Path, *, context: bool = True, lead_session_id=SID,
-          owner="architect") -> Path:
+def _home(tmp_path: Path, *, context: bool = True,
+          lead_session_id: str | None = SID,
+          owner: str | None = "architect") -> Path:
     """Task 7 in progress with a stored handoff (owner None: no owner key);
     optionally the persisted context, and a team config whose leadSessionId
     is lead_session_id (None: no config at all)."""
@@ -225,11 +226,12 @@ def test_no_context_agent_id_frame_found_by_team_scan_defers_as_lead(tmp_path):
     _assert_lead_deferral(_run(home, frame), home, [])
 
 
-def test_no_context_lead_agent_type_frame_writes_one_failure_entry(tmp_path):
-    """Only a lead agent_type writes a failure-log entry. The frame keeps
+def test_no_context_lead_agent_type_frame_writes_no_emitter_entry(tmp_path):
+    """A lead agent_type frame gets the frame=lead line from the emitter but
+    no failure-log entry: only the lead-side emit writes one. The frame keeps
     agent_id to show it plays no part in the deferral."""
     home = _home(tmp_path, context=False)
     frame = _turn_end_frame(agent_type=LEAD)
     for key in ("teammate_name", "team_name"):
         frame.pop(key)
-    _assert_lead_deferral(_run(home, frame), home, ["handoff_emit_deferred"])
+    _assert_lead_deferral(_run(home, frame), home, [])
