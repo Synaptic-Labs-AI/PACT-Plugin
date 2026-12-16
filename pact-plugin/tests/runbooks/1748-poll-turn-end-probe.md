@@ -3434,3 +3434,87 @@ reads, timing margin, and R5 no-handle mechanism remain live-unverified. No
 observer trust selection, preparation prompt, installed patch, measured launch,
 permission change, repair, repeat, PR, peer review, merge, push, or inferred
 product defect/PASS occurred.
+
+## R14.1 Preparation-readiness and measured-transcript procedure
+
+R14 retains human-only trust and forbids every preparation prompt. Unlike R13,
+a preparation transcript is diagnostic only. Preparation PASS instead requires
+explicit relayed user confirmation, exact post-trust and setup debug
+transitions, successful PACT SessionStart identity, a ready orchestrator pane
+at the exact cwd, exact trust state, no further prompt or unexpected action,
+and confirmed target shutdown. Record the expected transcript and complete
+post-launch transcript census without using either as a PASS gate.
+
+Initial cwds must be empty and non-symlink. After each preparation, record an
+exact recursive manifest of every relative path, entry type, and regular-file
+SHA-256; ordinary target-created `.claude` and `.remember` metadata is allowed,
+but symlinks are not. Immediately before the corresponding measured launch,
+require exact manifest equality and make no cwd repair. Only two passing
+preparations authorize the single four-file patch.
+
+Submit only the measured launch's real bootstrap prompt. Require a distinct new
+measured transcript within the bounded pre-F interval, with raw records binding
+the exact cwd, measured session/team identity, and exact first prompt. Missing
+or mismatched measured evidence is STOP with no second prompt. All R14 arms,
+markers, timing, census, run controls, and independent cleanup requirements
+remain mandatory. Any pre-launch identity gap is STOP before preparation or
+installed mutation; do not repair the divergence.
+
+## R14.2 Execution evidence — Task #176, 2026-12-16
+
+Evidence root: `/tmp/pact-1748-r14-live`. The root and both exact cwds were
+fresh. Both future measured Task #84-shaped commands passed normalized operator,
+environment, executable-hash, cwd, and no-bypass identity checks. Initial
+recursive manifests recorded zero entries in each cwd, and both exact R14 trust
+keys were absent. See `team1/pre-launch-verification.json`,
+`team2/pre-launch-verification.json`, both `initial-empty-manifest.json` files,
+and `trust-prior-state.json`.
+
+### Installed-baseline STOP — no launch, all arms NOT RUN
+
+The mandatory stock installed verification failed before either preparation at
+`2026-12-16T01:53:07.606632+00:00`. Stock Git `25030f89` contains 1,185
+comparable files; the installed tree contained 1,186. There were no missing
+files and no content or executable-mode mismatches, but the installed plugin
+contained an extra regular file:
+
+`/home/ubuntu/.claude-kimi/plugins/cache/pact-plugin/PACT/4.9.4/.orphaned_at`
+
+The entry existed at read-back and was 13 bytes. The full comparison is
+`installed-baseline-verification.json`. This identity gap requires STOP under
+Task #176 steps 1-2. The observer did not delete, repair, or otherwise modify
+the entry. No preparation launch, human trust action, installed patch, measured
+launch, preflight carry-forward decision, or parser-control rerun occurred after
+the stop. Four-preflight and five-parser-control status is therefore NOT RUN for
+R14, not inherited PASS.
+
+| Team | Arm | Principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | ------------------ | ------------------ | ------- |
+| 1 | F | stock installed identity failed before preparation | NOT RUN | **NOT RUN** |
+| 1 | T | no preparation, measured launch, pair, teammate, hold, or release | NOT RUN | **NOT RUN** |
+| 1 | H | dependent on the stopped pre-launch gate | NOT RUN | **NOT RUN** |
+| 2 | F | no preparation or measured launch | NOT RUN | **NOT RUN** |
+| 2 | T | no preparation, measured launch, pair, teammate, hold, or release | NOT RUN | **NOT RUN** |
+| 2 | H | dependent on the stopped pre-launch gate | NOT RUN | **NOT RUN** |
+
+### Independent cleanup and overall verdict
+
+Target cleanup passed at `2026-12-16T01:53:35.389554+00:00`: no matching R14
+process or tmux session existed (`target-cleanup-verification.json`). Trust
+cleanup required no configuration write because neither authorized key had been
+created; both remained absent at `2026-12-16T01:53:35.852394+00:00`
+(`trust-cleanup-verification.json`).
+
+Installed cleanup does **not** pass: the pre-existing `.orphaned_at` divergence
+remains untouched and the installed tree still differs from stock. No installed
+mutation or restoration was attempted, and restored-label smokes were not run
+after STOP. This is recorded independently of target/trust cleanup and blocks
+mechanism PASS.
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED. Mechanism-level PASS is not
+established.** Exact counts are 0 PASS, 0 FAIL, 0 INVALID, and 6 NOT RUN. R14's
+compound preparation readiness, recursive manifests, measured transcript,
+bootstrap, secretary path, F/T/H, timing, direct-file delivery, and R5 mechanism
+remain live-unverified. No observer/user-proxy trust action, preparation prompt,
+repair, repeat, launch, installed mutation, permission change, PR, peer review,
+merge, push, or inferred product defect/PASS occurred.
