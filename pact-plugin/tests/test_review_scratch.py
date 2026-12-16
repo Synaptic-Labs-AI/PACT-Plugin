@@ -6432,6 +6432,38 @@ def test_begins_sweep_reaches_the_roots_a_budget_stopped_walk_left_waiting(tmp_p
     assert _budget_line(big) in err
 
 
+@pytest.mark.parametrize("second_run", ["begin-live", "begin-swept", "sweep-command-live"])
+def test_a_budget_record_goes_once_its_root_is_walked_to_a_verdict(tmp_path, capsys, monkeypatch, second_run):
+    """Cold r13: the "budget" record only orders the next budgeted sweep; once a
+    later sweep walks its root to a verdict, live or swept, the record is gone."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    clock = _monotonic_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    _spend_budget_on_walk(monkeypatch, clock, 1)
+    rc, _out, err = _begin_own(capsys, parent)
+    assert rc == 0, err
+    assert _own_cache(parent)[root.name]["reason"] == "budget"
+    clock[0] = 0.0
+    _spend_budget_on_walk(monkeypatch, clock, 0)  # never spent: the walk reaches its verdict
+    if second_run.endswith("live"):
+        _age(root / "r01" / "lane" / "f.txt", 0)
+    if second_run == "sweep-command-live":
+        rc, payload, err = _sweep(capsys, parent)
+        assert rc == 0, err
+        assert _reasons(payload)[root.name].startswith("live: ")
+    else:
+        rc, out, err = run(
+            capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--session", OWN,
+            "--label", "r02", "--min-free-gb", "0",
+        )
+        assert rc == 0, err
+        assert json.loads(out)["swept"] == ([] if second_run == "begin-live" else [str(root)])
+    assert root.is_dir() is second_run.endswith("live")
+    assert "time budget" not in err
+    assert root.name not in _own_cache(parent)
+
+
 def test_the_budget_line_names_only_the_roots_with_work_left(tmp_path, capsys, monkeypatch):
     """Cold r13: after the budget is spent every root still goes through the
     cheap checks; one they keep anyway is reported as before and not named as
