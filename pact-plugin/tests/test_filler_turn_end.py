@@ -785,6 +785,105 @@ def test_inert_command_is_allowed_when_team_resolution_fails(world, monkeypatch,
     assert "internal error" not in captured.err
 
 
+_SHARED_DUMP = (
+    "import atexit, os, runpy, sys; hook = sys.argv[1]; "
+    "atexit.register(lambda: print('SHARED=' + str(any("
+    "m == 'shared' or m.startswith('shared.') for m in sys.modules)), file=sys.stderr)); "
+    "sys.argv = [hook]; sys.path.insert(0, os.path.dirname(hook)); "
+    "runpy.run_path(hook, run_name='__main__')"
+)
+
+
+def _run_dumping_shared(env, frame):
+    return subprocess.run(
+        [CHILD_PYTHON, "-c", _SHARED_DUMP, str(FILLER_HOOK)], input=json.dumps(frame),
+        capture_output=True, text=True, env=env, timeout=60, check=False,
+    )
+
+
+def test_inert_allow_outside_pact_never_imports_shared(world, tmp_path):
+    """No PACT team can resolve: 'echo hi' is allowed and the shared package
+    is never imported. Control: in a PACT lead session the same command is
+    denied after the full team resolution, which imports it."""
+    empty = tmp_path / "no-team-config"
+    empty.mkdir()
+    env = dict(world.env(), CLAUDE_CONFIG_DIR=str(empty), HOME=str(empty))
+    allowed = _run_dumping_shared(env, world.frame("echo hi"))
+    assert allowed.returncode == 0 and "deny" not in allowed.stdout, allowed
+    assert "SHARED=False" in allowed.stderr, allowed.stderr
+    denied = _run_dumping_shared(world.env(), world.frame("echo hi"))
+    assert denied.returncode == 2, denied
+    assert "SHARED=True" in denied.stderr, denied.stderr
+
+
+def _prefilter(config, frame, monkeypatch):
+    import wait_filler_gate
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    return wait_filler_gate._may_have_pact_team(frame)
+
+
+def test_inert_prefilter_route_a_context_file(tmp_path, monkeypatch):
+    folder = tmp_path / "pact-sessions" / "proj" / "sid-1"
+    folder.mkdir(parents=True)
+    context = folder / "pact-session-context.json"
+    context.write_text(json.dumps({"team_name": ""}))
+    assert _prefilter(tmp_path, {"session_id": "sid-1"}, monkeypatch) is False
+    context.write_text(json.dumps({"team_name": "t"}))
+    assert _prefilter(tmp_path, {"session_id": "sid-1"}, monkeypatch) is True
+    assert _prefilter(tmp_path, {"session_id": "sid-2"}, monkeypatch) is False
+    real = tmp_path / "real.json"
+    real.write_text(json.dumps({"team_name": "t"}))
+    context.unlink()
+    context.symlink_to(real)
+    assert _prefilter(tmp_path, {"session_id": "sid-1"}, monkeypatch) is False
+
+
+def test_inert_prefilter_route_a_session_id_store(tmp_path, monkeypatch):
+    (tmp_path / "tasks" / "sid-1").mkdir(parents=True)
+    assert _prefilter(tmp_path, {"session_id": "SID-1"}, monkeypatch) is True
+
+
+@pytest.mark.parametrize("frame, admitted", [
+    ({"team_name": "t"}, True),
+    ({"agent_id": "coder@t"}, True),
+    ({"agent_id": "abackend-coder-0123456789abcdef"}, False),
+    ({"team_name": ""}, False),
+])
+def test_inert_prefilter_route_b_frame_fields(tmp_path, monkeypatch, frame, admitted):
+    assert _prefilter(tmp_path, frame, monkeypatch) is admitted
+
+
+def test_inert_prefilter_route_c_registry_tail(tmp_path, monkeypatch):
+    import wait_filler_gate
+
+    registry = tmp_path / "pact-sessions" / ".teammate-registry.jsonl"
+    registry.parent.mkdir(parents=True)
+    line = json.dumps({"session_id": "sid-1", "value": "coder@t"}) + "\n"
+    registry.write_text(line)
+    assert _prefilter(tmp_path, {"session_id": "sid-1"}, monkeypatch) is True
+    # Only the tail is read: an entry pushed out of it is not seen.
+    registry.write_text(line + "x" * wait_filler_gate._REGISTRY_TAIL_BYTES)
+    assert _prefilter(tmp_path, {"session_id": "sid-1"}, monkeypatch) is False
+
+
+def test_inert_prefilter_error_allows_the_inert_command(world, monkeypatch, capsys):
+    import wait_filler_gate
+
+    def boom():
+        raise RuntimeError("boom")
+
+    for name, value in world.env().items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(wait_filler_gate, "_config_root", boom)
+    with patch("sys.stdin", io.StringIO(json.dumps(world.frame("echo hi")))):
+        with pytest.raises(SystemExit) as exc:
+            wait_filler_gate.main()
+    captured = capsys.readouterr()
+    assert exc.value.code == 0 and "deny" not in captured.out
+    assert "internal error" not in captured.err
+
+
 def test_team_is_resolved_only_for_an_inert_command(world, monkeypatch, capsys):
     import wait_filler_gate
 

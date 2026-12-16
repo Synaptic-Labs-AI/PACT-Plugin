@@ -394,11 +394,9 @@ def _load_locked_update():
         return None
 
 
-def _filler_state_root() -> "str | None":
-    """<config root>/pact-filler-state, the config root resolved by
-    shared/paths.get_claude_config_dir exactly as pact_wait resolves it (so
-    the lock scan reads the root the watcher wrote), loaded by file path; None
-    on any failure."""
+def _config_root() -> "str | None":
+    """The config root shared/paths.get_claude_config_dir resolves, exactly as
+    pact_wait resolves it, loaded by file path; None on any failure."""
     try:
         import importlib.util
 
@@ -410,9 +408,91 @@ def _filler_state_root() -> "str | None":
             return None
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        return os.path.join(str(module.get_claude_config_dir()), _FILLER_STATE_DIRNAME)
+        return str(module.get_claude_config_dir())
     except Exception:
         return None
+
+
+def _filler_state_root() -> "str | None":
+    """<config root>/pact-filler-state (so the lock scan reads the root the
+    watcher wrote); None on any failure."""
+    root = _config_root()
+    return None if root is None else os.path.join(root, _FILLER_STATE_DIRNAME)
+
+
+_CONTEXT_MAX_BYTES = 65536
+_REGISTRY_TAIL_BYTES = 65536
+
+
+def _read_regular(path: str, limit: int, tail: bool = False) -> bytes:
+    """At most limit bytes of a regular file (its last bytes when tail is
+    set), never following a final symlink; raises OSError otherwise."""
+    import stat
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError(f"not a regular file: {path}")
+        if tail and info.st_size > limit:
+            os.lseek(fd, info.st_size - limit, os.SEEK_SET)
+        return os.read(fd, limit)
+    finally:
+        os.close(fd)
+
+
+def _may_have_pact_team(input_data) -> bool:
+    """Standard-library necessary condition for _tier3_frame_identity to
+    resolve a team, so an inert command outside a PACT session is allowed
+    without importing the shared package. True when any of wait_identity's
+    routes has its input: (a) this session's context file under
+    pact-sessions/*/<session_id>/ names a team, or tasks/<session_id> exists;
+    (b) the frame carries a team_name, or an agent_id with '@'; (c) the
+    teammate registry's tail names this session. Any error gives False."""
+    import stat
+
+    try:
+        team = input_data.get("team_name")
+        agent_id = input_data.get("agent_id")
+        if (isinstance(team, str) and team) or (
+            isinstance(agent_id, str) and "@" in agent_id
+        ):
+            return True
+        session_id = input_data.get("session_id")
+        if not isinstance(session_id, str) or not _SAFE_SESSION_ID.fullmatch(session_id):
+            return False
+        root = _config_root()
+        if root is None:
+            return False
+        if os.path.isdir(os.path.join(root, "tasks", session_id.lower())):
+            return True
+        sessions = os.path.join(root, "pact-sessions")
+        with os.scandir(sessions) as entries:
+            for entry in entries:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                folder = os.path.join(entry.path, session_id)
+                try:
+                    if not stat.S_ISDIR(os.lstat(folder).st_mode):
+                        continue
+                    data = json.loads(_read_regular(
+                        os.path.join(folder, "pact-session-context.json"),
+                        _CONTEXT_MAX_BYTES,
+                    ))
+                except (OSError, ValueError, RecursionError):
+                    continue
+                team_name = data.get("team_name") if isinstance(data, dict) else None
+                if isinstance(team_name, str) and team_name:
+                    return True
+        registry = _read_regular(
+            os.path.join(sessions, ".teammate-registry.jsonl"),
+            _REGISTRY_TAIL_BYTES,
+            tail=True,
+        )
+        return session_id.encode() in registry
+    except Exception:
+        return False
 
 
 def _compute_gradient(section, key: str):
@@ -1088,6 +1168,7 @@ def main() -> None:
             not is_filler
             and isinstance(command, str)
             and _is_inert_command(command)
+            and _may_have_pact_team(input_data)
             and _pact_team_resolves(input_data)
         )
         if not is_filler and not inert_team:

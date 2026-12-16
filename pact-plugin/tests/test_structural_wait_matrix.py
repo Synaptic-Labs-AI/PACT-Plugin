@@ -801,6 +801,47 @@ def test_wait_identity_cells_and_cross_producer_team(
     assert set(_teams_in(reason)) | set(_teams_in(advisory)) <= {store_team}
 
 
+# The route by which each cell's wait_identity resolves a store, as the
+# filler gate's stdlib pre-filter (_may_have_pact_team) names it: (a) the
+# session's context file or session-id store, (c) the teammate registry.
+_PREFILTER_ROUTE = {
+    "lead": "a",
+    "lead, config-less": "a",
+    "lead, config under session-<id8>": "a",
+    "in-process teammate": "a",
+    "separate-process teammate": "c",
+    "Agent-tool subagent": "a",
+}
+
+
+@pytest.mark.parametrize(
+    "cell,world,frame,store_team", [c[:4] for c in _IDENTITY_CELLS],
+    ids=[c[0] for c in _IDENTITY_CELLS],
+)
+def test_inert_prefilter_admits_every_frame_wait_identity_resolves(
+    tmp_path, cell, world, frame, store_team
+):
+    """The filler gate allows an inert command without resolving a team when
+    its pre-filter says no team can resolve, so the pre-filter must hold for
+    every frame wait_identity resolves. A cell that resolves a store must
+    name its pre-filter route here, so a new resolution route reds this test
+    rather than silently letting inert commands through in a PACT session."""
+    env, _config = _identity_world(tmp_path, **world)
+    probe = (
+        "import sys, json; sys.path.insert(0, sys.argv[2]); "
+        "import wait_filler_gate as g; "
+        "print(json.dumps(g._may_have_pact_team(json.loads(sys.argv[1]))))"
+    )
+    result = _run(["-c", probe, json.dumps(frame), str(_HOOKS)], env)
+    assert result.returncode == 0, result.stderr
+    admitted = json.loads(result.stdout)
+    if store_team:
+        assert cell in _PREFILTER_ROUTE, f"name the pre-filter route for {cell!r}"
+        assert admitted is True, (cell, _PREFILTER_ROUTE[cell])
+    if cell == "nothing resolves":
+        assert admitted is False
+
+
 # The wait-mechanism functions in both gates: every place a store or
 # membership team is consumed on an arm or advisory path.
 _WAIT_PATH_FUNCTIONS = {
