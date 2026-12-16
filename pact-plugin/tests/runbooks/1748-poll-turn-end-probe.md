@@ -3863,3 +3863,117 @@ live Poll census, and the R5 no-handle mechanism remain live-unverified. No
 observer trust selection, preparation prompt, installed or manager mutation,
 measured launch, permission change, repair, repeat, PR, peer review, merge, push,
 or inferred product defect/PASS occurred.
+
+## R19 Execution evidence — Task #206, 2026-12-16
+
+Evidence root: `/tmp/pact-1748-r19-live`. The complete R19 validator passed at
+`2026-12-16T06:33:50.675018+00:00` before parser controls, preparation, or
+installed mutation. All 14 check groups passed: accepted tasks, R15 tooling,
+R16/R17 STOP records, raw Task #200 plus the five exact R18 STOP records,
+immutable runbooks, R5 commit/path/source identities, required HEAD
+`a00769273ce0ff2dfd0ad9b51beb9b06e5e75f7e`, the dual historical-line contract,
+the exact operator link/target/parents, the fresh 25-file closure, and both
+installed channels. Four-preflight carry-forward was true. The operator was not
+executed during validation.
+
+All five original offline parser controls then passed fresh under census
+`1748-census-2`. The synthetic input remained 3,721,238 bytes and 668 lines with
+SHA-256 `73ee0f1119543e22f72f6aea8f09847bc7444ca23a6a862aba63aef2c831b3d7`;
+the direct input remained 2,661,605 bytes and 296 lines with SHA-256
+`1d35fdb7ba57923a72fd11f1ad795c190f88d9ac3837f78f0447ce03f4f16ed8`.
+The direct control occurred exactly once after deduplication
+(`parser-controls-verdict.json`).
+
+### Restrictive launch and human-only Team 1 trust
+
+Both fresh cwds began absolute, self-resolved, non-symlink, empty, and absent
+from the selected project trust map. Before launch, only the enumerated
+configuration surfaces were inspected for existence and
+`permissions.defaultMode`. The selected user settings existed with inherited
+`bypassPermissions`; user-local, Team 1 project, project-local, and managed
+settings files were absent. No setting or permission was changed.
+
+The normalized R18 launch comparison passed with exactly one adjacent delta:
+`--permission-mode default` immediately before `--debug-file`. The original
+`.bin/claude` operator path, credential unsets, selected config directory, code
+mode, plugin directory, agent, and cwd were otherwise unchanged. The run consumed
+one preparation launch at `2026-12-16T06:39:21.574613+00:00`:
+`pact-1748-r19-prepare-team1` in `/tmp/pact-1748-r19-live/team1/cwd`
+(`team1/pre-launch-verification.json` and
+`team1/preparation-launch-record.json`).
+
+The Quick safety check named the exact cwd, with `No, exit` initially highlighted
+and `Yes, I trust this folder` next. Its prose wrapped at pane width; normalized
+whitespace preserved the complete expected sentence and option order. The
+observer sent no trust or mode keys and submitted no preparation, goal, or
+acceptance prompt. The lead relayed explicit confirmation that the user
+personally selected Team 1 trust only.
+
+The post-trust plugin-cache transition appeared at debug line 166,
+`[STARTUP] showSetupScreens() completed` at line 241, and PACT
+`session_init.py` finished with status 0 at line 718. SessionStart supplied
+orchestrator, team `session-d468b618`, and session
+`d468b618-3545-46a9-8d8d-b87dcbae131b` identity. The ready pane positively named
+`@PACT:pact-orchestrator` and the exact cwd at line 4. Only Team 1 acquired
+`hasTrustDialogAccepted: true`; Team 2 remained absent and every other recorded
+project trust value was unchanged.
+
+### Unrecognized ready-pane mode STOP — all arms NOT RUN
+
+The fresh ready pane contained `manual mode on` at line 50. It contained none of
+`bypass permissions on`, `accept edits on`, or `plan mode on`, but R19 expressly
+requires STOP for any other unrecognized non-default permission-mode indicator.
+The pane was 2,387 bytes with SHA-256
+`fdfba3b1f0c3d7f755f7f4264149a120167b179fdf24948d4cd810b551cd0d9c`.
+The default-mode readiness gate therefore failed closed before Team 2, installed
+mutation, measured launch, or any prompt. No mode cycling, permission change,
+repair, retry, replacement, or fallback occurred. This records an acceptance
+readiness divergence only; it does not identify what `manual mode on` means,
+attribute a writer, or infer a product defect (`team1/post-trust-pane.txt` and
+`team1/preparation-verification.json`).
+
+The expected preparation transcript was absent and the complete post-launch
+`.jsonl` mtime census found zero files; neither was a PASS gate. After shutdown,
+Team 1's recursive cwd manifest recorded 19 ordinary `.claude`/`.remember`
+entries with hashes and no symlinks. Team 2 remained empty. The observer did not
+add, edit, or delete anything inside either cwd.
+
+| Team | Arm | Principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | ------------------ | ------------------ | ------- |
+| 1 | F | unrecognized ready-pane mode indicator before mutation or F | NOT RUN | **NOT RUN** |
+| 1 | T | no measured launch, bootstrap, pair, teammate, hold, or release | NOT RUN | **NOT RUN** |
+| 1 | H | dependent on the stopped preparation | NOT RUN | **NOT RUN** |
+| 2 | F | second preparation not consumed after Team 1 STOP | NOT RUN | **NOT RUN** |
+| 2 | T | second preparation and measured launch not consumed | NOT RUN | **NOT RUN** |
+| 2 | H | dependent on the stopped preparation | NOT RUN | **NOT RUN** |
+
+### Independent cleanup and overall verdict
+
+The preparation tmux session was ended. Its process was still terminating on the
+first cleanup read and absent on the subsequent read-back. Final target cleanup
+passed at `2026-12-16T06:46:20.775669+00:00` with no matching R19 process or tmux
+session. Trust cleanup removed only the Team 1 entry actually created; Team 2 had
+never acquired one. Both exact R19 keys were absent afterward and every other
+recorded project trust value remained unchanged. Trust cleanup passed at
+`2026-12-16T06:45:43.598165+00:00`.
+
+No installed mutation occurred. Final Channel A passed at
+`2026-12-16T06:45:42.998903+00:00` over all 1,185 stock payload files, and the
+full pre-run manifest matched exactly. Final Channel B passed at
+`2026-12-16T06:45:43.034104+00:00` with the complete `.orphaned_at` pin stable,
+the same `.in_use` census, and no manager mutation. All six restored-label smoke
+checks passed. Installed, target, and trust cleanup pass independently of the arm
+verdict (`post-probe-tree-verification.json`,
+`final-pre-run-manifest-verification.json`, `manager-metadata-final.json`,
+`target-cleanup-verification.json`, `trust-cleanup-write-record.json`,
+`trust-cleanup-verification.json`, and `smoke-restored.json`).
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED. Mechanism-level PASS is not
+established.** Exact counts are 0 PASS, 0 FAIL, 0 INVALID, and 6 NOT RUN. The
+identity chain, exact restrictive launch delta, and five fresh parser controls
+passed, but default-mode readiness did not. Team 2, patching, measured
+transcripts, accepted tool surface, bootstrap, secretary, F/T/H, timing,
+direct-file delivery, live Poll census, and the R5 no-handle mechanism remain
+live-unverified for R19. No observer trust selection, prompt, installed or
+manager mutation, measured launch, permission change, repair, retry, PR, peer
+review, merge, push, or inferred product defect/PASS occurred.
