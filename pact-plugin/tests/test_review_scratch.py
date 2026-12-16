@@ -160,10 +160,11 @@ def test_containment_positive_control(tmp_path, capsys):
 
 @pytest.mark.parametrize("label", ["r1/../x", "../r1", "r1\n"])
 def test_labels_with_separators_or_dotdot_are_refused(tmp_path, capsys, label):
+    """Cold r22: a malformed label is a usage error (exit 1), not a safety refusal."""
     root = make_root(tmp_path)
     rc, out, err = run(capsys, "end", "--root", str(root), "--label", label)
-    assert rc == 2
-    assert "refused" in err
+    assert rc == review_scratch.USAGE, err
+    assert err == f"review-scratch: error: label must match r<digits>: {label!r}\n", err
     assert out == ""
 
 
@@ -518,6 +519,62 @@ def test_a_relative_or_dotdot_sweep_parent_is_a_usage_error(tmp_path, capsys, cl
     assert (stale / "r01/lane/f.txt").is_file()
 
 
+@pytest.mark.parametrize("command", ["begin", "end", "prune"])
+def test_a_malformed_session_is_a_usage_error_for_every_root_command(tmp_path, capsys, command):
+    """Cold r22: begin, end and prune all report a malformed --session as a usage
+    error (exit 1), as sweep does."""
+    root = tmp_path / "pact-review-x"
+    extra = {"begin": ["--label", "r01", "--min-free-gb", "0"], "end": ["--label", "r01"], "prune": ["--keep", "1"]}
+    rc, out, err = run(capsys, command, "--root", str(root), "--session", "BAD", *extra[command])
+    assert rc == review_scratch.USAGE, err
+    assert err == "review-scratch: error: session must match [a-z0-9][a-z0-9-]{0,63}: 'BAD'\n", err
+    assert out == ""
+
+
+@pytest.mark.parametrize(
+    "argv, line",
+    [
+        (["prune", "--root", "rel", "--session", "BAD", "--keep", "1"],
+         "session must match [a-z0-9][a-z0-9-]{0,63}: 'BAD'"),
+        (["begin", "--root", "/", "--session", "x", "--label", "x1", "--min-free-gb", "0"],
+         "label must match r<digits>: 'x1'"),
+        (["begin", "--root", "/", "--session", "x", "--label", "r01", "--lane", "Bad", "--min-free-gb", "0"],
+         "lane must match [a-z0-9][a-z0-9-]*: 'Bad'"),
+        (["prune", "--root", "/", "--session", "x", "--keep", "-1"], "--keep must be >= 0: -1"),
+        (["end", "--root", "/", "--session", "x", "--label", "x1"], "label must match r<digits>: 'x1'"),
+    ],
+    ids=["relative-root-bad-session", "slash-root-bad-label", "slash-root-bad-lane", "slash-root-bad-keep",
+         "end-slash-root-bad-label"],
+)
+def test_a_caller_mistake_is_reported_before_any_safety_refusal(tmp_path, capsys, monkeypatch, argv, line):
+    """Cold r22: the usage checks run before the root's safety checks, so a caller
+    mistake beside an unsafe or relative root still exits 1."""
+    monkeypatch.chdir(tmp_path)
+    rc, out, err = run(capsys, *argv)
+    assert rc == review_scratch.USAGE, err
+    assert err == f"review-scratch: error: {line}\n", err
+    assert out == ""
+
+
+@pytest.mark.parametrize(
+    "root, line",
+    [
+        ("/", "root must not be /"),
+        ("{tmp}/notreview", "root basename must be pact-review-0a1b2c3d: {tmp}/notreview"),
+        ("{tmp}/pact-review-ffffffff", "root basename must be pact-review-0a1b2c3d: {tmp}/pact-review-ffffffff"),
+    ],
+    ids=["slash", "wrong-basename", "another-sessions-name"],
+)
+def test_a_well_formed_call_on_the_wrong_root_is_still_a_safety_refusal(tmp_path, capsys, root, line):
+    """Cold r22: only format mistakes moved to exit 1; a root of / or one named for
+    another session stays a safety refusal (exit 2)."""
+    root = root.format(tmp=tmp_path)
+    rc, out, err = run(capsys, "prune", "--root", root, "--session", "0a1b2c3d", "--keep", "1")
+    assert rc == review_scratch.REFUSED, err
+    assert err == "review-scratch: refused: " + line.format(tmp=tmp_path) + "\n", err
+    assert out == ""
+
+
 def test_root_that_is_a_file_is_refused(tmp_path, capsys):
     root = tmp_path / "pact-review-file"
     root.write_text("x", encoding="utf-8")
@@ -533,8 +590,8 @@ def test_invalid_lane_is_refused(tmp_path, capsys):
         capsys, "begin", "--root", str(root), "--label", "r01", "--lane",
         "Bad_Lane", "--min-free-gb", "0",
     )
-    assert rc == 2
-    assert "refused" in err
+    assert rc == review_scratch.USAGE, err
+    assert err == "review-scratch: error: lane must match [a-z0-9][a-z0-9-]*: 'Bad_Lane'\n", err
     assert out == ""
     assert not (root / "r01").exists()
 
@@ -1420,8 +1477,8 @@ def test_reserved_lane_name_is_refused(tmp_path, capsys):
         "--min-free-gb",
         "0",
     )
-    assert rc == 2
-    assert "lane name 'tmp' is reserved" in err
+    assert rc == review_scratch.USAGE, err
+    assert err == "review-scratch: error: lane name 'tmp' is reserved\n", err
     assert out == ""
     assert not (root / "r01").exists()
 
@@ -1441,8 +1498,8 @@ def test_invalid_session_grammar_is_refused(tmp_path, capsys, session):
         "--min-free-gb",
         "0",
     )
-    assert rc == 2
-    assert "session must match" in err
+    assert rc == review_scratch.USAGE, err
+    assert err == f"review-scratch: error: session must match [a-z0-9][a-z0-9-]{{0,63}}: {session!r}\n", err
     assert out == ""
     assert not root.exists()
 
@@ -1483,8 +1540,8 @@ def test_lane_length_bound_is_behavioral(tmp_path, capsys):
         "--min-free-gb",
         "0",
     )
-    assert rc == 2
-    assert "lane must be at most 237 bytes" in err
+    assert rc == review_scratch.USAGE, err
+    assert err.startswith("review-scratch: error: lane must be at most 237 bytes: "), err
     assert out == ""
     assert not root_bad.exists()
 
@@ -2596,8 +2653,8 @@ def test_label_over_the_name_max_bound_is_refused_before_any_prune(
     if command == "begin":
         argv.extend(["--min-free-gb", "0"])
     rc, out, err = run(capsys, command, *argv)
-    assert rc == 2
-    assert "label must be at most 255 bytes" in err
+    assert rc == review_scratch.USAGE, err
+    assert err.startswith("review-scratch: error: label must be at most 255 bytes: "), err
     assert out == ""
     assert (retained / "keep.txt").is_file()
 
@@ -7496,10 +7553,12 @@ def test_the_name_is_checked_before_and_after_the_delete(tmp_path, capsys, clock
     aside = re.escape(f"{parent}/{review_scratch.SWEEPING_PREFIX}{tag}-{os.getpid()}-") + "[0-9a-f]{8}"
     head = rf"^review-scratch: warning: sweep deleted {aside}, judged idle past the orphan age, "
     named = re.escape(str(at_name))
+    gone = when == "before-delete-then-gone"  # only the check before the delete saw it: past tense
     if what == "directory":
-        line = head + rf"while its session has made a fresh root at {named}; that session's earlier rounds are lost$"
+        made = "had made" if gone else "has made"
+        line = head + rf"while its session {made} a fresh root at {named}; that session's earlier rounds are lost$"
     else:
-        line = head + rf"while a non-directory entry is at {named}$"
+        line = head + rf"while a non-directory entry {'was' if gone else 'is'} at {named}$"
     warnings = [w for w in err.splitlines() if "judged idle past the orphan age" in w]
     assert len(warnings) == 1 and re.fullmatch(line, warnings[0]), err
     if when == "before-delete-then-gone":
@@ -7811,7 +7870,9 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "always finish, so a round-start `begin` deletes every dead root it judged within the budget before "
         "returning; it can take the budget plus a re-check and a delete of each of them. "
         "The cold-lane instructions run that `begin` with a shell timeout of at least 10 minutes and, when it is "
-        "killed before printing its JSON, re-run it with the same label: its sweep finishes the interrupted delete "
+        "killed before printing its JSON, re-run it with the same label, which reuses the round if the killed "
+        "`begin` had already made it and stays correct when a timed-out `begin` keeps running in the background "
+        "and prints its JSON later; the re-run's sweep finishes the interrupted delete "
         "unless the killed `begin` still runs or its PID was reused within the hour, when that process or a later "
         "sweep finishes it.",
         "instead of writing a round into it. It re-checks its root just before creating the round, after the sweep "
@@ -7820,16 +7881,30 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "A sweep that deletes a moved-aside root whose session has since made a fresh root under the same name warns "
         "`sweep deleted ASIDE, judged idle past the orphan age, while its session has made a fresh root at ROOT; "
         "that session's earlier rounds are lost`; the name is checked just before and just after the delete, and a "
-        "non-directory there is named as `a non-directory entry` instead. A heartbeat or any other write that "
+        "non-directory there is named as `a non-directory entry` instead; when only the check before the delete saw "
+        "the entry, the warning says `had made` or `was`. A heartbeat or any other write that "
         "reaches the moved root itself before the sweep's re-check moves it back.",
-        "A relative `--root` or `--parent`, or one with a `..` component, is a usage error (exit 1) rather than a "
-        "safety refusal (exit 2).",
+        "A caller mistake is a usage error (exit 1), checked before any safety refusal: a malformed or too-long "
+        "`--session`, `--label` or `--lane` (for `begin`, `end` and `prune` as for `sweep`), and a relative "
+        "`--root` or `--parent` or one with a `..` component. A root of `/`, a wrong root name, the home "
+        "directory, a symlinked, non-directory, unsafe or unreadable root, a marker naming another session, and a "
+        "missing, unopenable or unsafe `--parent` stay safety refusals (exit 2).",
+        "A file with more than one hard link never counts, so an outside hard link cannot keep a root alive forever, "
+        "and writes only to hard-linked files (such as git objects a clone shares with another checkout) do not keep "
+        "it alive. A round an older plugin version has just created, which holds only directories, is therefore "
+        "kept, unless a sweeper crashes after moving its root aside and before re-checking it: a later sweep judges "
+        "that aside by its files only and deletes it.",
+        "only the prune waits for live rounds, since the sweep never touches this session's own rounds.",
+        "Reviewers are told a scratch path is valid for one round only, and that writes only to hard-linked files do "
+        "not keep a round alive.",
+        "Pause and refresh tell the lead to warn the user that a session idle past the orphan age can lose its kept "
+        "round, and that writes only to hard-linked files in it do not keep it alive.",
         "An internal error exits 1 with a traceback; `--help` now says so.",
     ],
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
-        "exit-3-bullet", "delete-time", "moved-root-recheck", "fresh-root-warning", "relative-path-usage",
-        "internal-error",
+        "exit-3-bullet", "delete-time", "moved-root-recheck", "fresh-root-warning", "caller-mistake-usage",
+        "hardlink-liveness", "wrapup-prune-only-waits", "reviewer-hardlink", "pause-refresh-hardlink", "internal-error",
     ],
 )
 def test_the_changelog_states_each_rule_the_code_holds(phrase):
@@ -7844,6 +7919,8 @@ def test_the_changelog_states_each_rule_the_code_holds(phrase):
     "can take the budget plus all of those deletes", "Only a heartbeat that reaches",
     "only files and subdirectories the walk cannot read count",
     "can take the budget plus a re-check and a delete of every dead root it judged within it",
+    "is a usage error (exit 1) rather than a safety refusal (exit 2)",
+    "re-run it with the same label: its sweep finishes the interrupted delete",
 ])
 def test_the_changelog_drops_each_rule_cycle_17_replaced(phrase):
     """Cold r17, r18: the wording a narrower, removed or repeated rule replaced is gone."""
@@ -7894,8 +7971,12 @@ def test_a_root_with_no_marker_and_no_round_warns_once_and_is_never_deleted(tmp_
             "a read-only marker you own is still refreshed",
             "end and prune warn and recreate a missing or blank marker",
             "a same-device bind mount, or a mount at the deletion target itself, is not detected",
-            "Exit codes: 0 ok; 1 usage or environment error, or an internal error (with a traceback); 2 safety refusal;",
-        ], ["20 s", "1 usage or environment error; 2"]),
+            "Exit codes: 0 ok; 1 a usage error (a malformed --session, --label or --lane, a relative --root or "
+            "--parent or one with a '..' component, or an invalid flag or PACT_REVIEW_* value), a root, round or "
+            "lane begin cannot create, or an internal error (with a traceback); 2 a safety refusal, including a root "
+            "of /, a wrong root name, the home directory, a symlinked, non-directory, unsafe or unreadable root, a "
+            "marker naming another session, and a missing, unopenable or unsafe sweep parent;",
+        ], ["20 s", "1 usage or environment error", "2 safety refusal;"]),
         (["begin"], [
             "Missing parent components of the root are created 0o700",
             "never a reviewer's clone that happens to contain a tmp/ directory",
@@ -7931,6 +8012,10 @@ def test_a_root_with_no_marker_and_no_round_warns_once_and_is_never_deleted(tmp_
             "when the aside itself could not be removed, while its device, inode and times are unchanged",
             "A root is idle when no single-link file and no directory below it changed within the orphan age",
             "times over 1 h ahead and the root's own time never count, so a root of only old directories is idle",
+            "a file with more than one hard link never counts, so writes only to hard-linked files (such as git "
+            "objects a clone shares with another checkout) do not keep a root alive;",
+            "So a root of only directories that a sweeper moved aside and then crashed before re-checking is deleted "
+            "by a later sweep however recently its directories changed.",
             "In an earlier sweeper's aside only files count; a subdirectory the walk cannot read keeps the aside "
             "when its own time is within the orphan age, and otherwise does not count.",
             "A record only keeps a root or aside or orders the next visit; a missing or malformed one reads as no record.",

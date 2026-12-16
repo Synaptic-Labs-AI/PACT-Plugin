@@ -184,15 +184,28 @@ class TestStep3ReviewScratchSweep:
             "root on disk, which can happen at exit 0"
         )
         assert (
-            "Run this only after every review round has reached its scratch "
-            "end state as the peer-review command's Cold Reviewer Lane defines it"
+            "That `--keep 0` prune runs only after every review round has reached "
+            "its scratch end state as the peer-review command's Cold Reviewer Lane "
+            "defines it"
         ) in step3, (
-            "step 3 no longer gates the sweep on every round's scratch end "
+            "step 3 no longer gates the keep-0 prune on every round's scratch end "
             "state — a live round's clones and temp could be pruned"
         )
-        assert "if a round is still live, prune with `--keep 1` instead" in step3, (
+        assert (
+            "while a round is still live, run the prune with `--keep 1` instead"
+        ) in step3, (
             "step 3 lost the live-round keep-1 fallback"
         )
+        assert (
+            "The sweep does not wait for this: it never touches this session's "
+            "own review rounds."
+        ) in step3, (
+            "step 3 no longer says the sweep runs whatever the state of this "
+            "session's own rounds"
+        )
+        for old in ("Run this only after every review round",
+                    "if a round is still live, prune with"):
+            assert old not in step3, f"step 3 still carries the replaced wording {old!r}"
         assert (
             'run `python3 "{plugin_root}/scripts/review_scratch.py" sweep --session 3f2a9c1e '
             '--parent "${TMPDIR:-/tmp}"`'
@@ -228,7 +241,8 @@ class TestStep3ReviewScratchSweep:
         assert len(prune) == 1, "refresh.md no longer has exactly one keep-1 prune line"
         assert (
             "Tell the user that a session idle longer than the orphan age (96 h by default) "
-            "can lose that kept round to another session's sweep."
+            "can lose that kept round to another session's sweep, and that writes only to hard-linked files in it (such as git objects a "
+            "clone shares with another checkout) do not keep it alive."
         ) in prune[0], (
             "refresh.md lost the sentence that a long-idle session can lose its "
             "kept round to another session's sweep"
@@ -242,7 +256,8 @@ class TestStep3ReviewScratchSweep:
         assert len(prune) == 1, "pause.md no longer has exactly one keep-1 prune line"
         assert (
             "Tell the user that a session paused longer than the orphan age (96 h by default) "
-            "can lose that kept round to another session's sweep."
+            "can lose that kept round to another session's sweep, and that writes only to hard-linked files in it (such as git objects a "
+            "clone shares with another checkout) do not keep it alive."
         ) in prune[0], (
             "pause.md lost the sentence that a long pause can lose its kept round "
             "to another session's sweep"

@@ -138,10 +138,15 @@ bind mount, or a mount at the deletion target itself, is not detected. Inside a
 private root (no group/other bits) only a child's owner is checked. A tree
 deeper than RLIMIT_NOFILE allows reports leftovers (exit 4).
 
-Exit codes: 0 ok; 1 usage or environment error, or an internal error (with a
-traceback); 2 safety refusal; 3 free space below the threshold or unmeasurable
-(begin, fail closed); 4 a deletion failed after one retry. Reports and warnings
-go to stderr.
+Exit codes: 0 ok; 1 a usage error (a malformed --session, --label or --lane, a
+relative --root or --parent or one with a '..' component, or an invalid flag or
+PACT_REVIEW_* value), a root, round or lane begin cannot create, or an internal
+error (with a traceback); 2 a safety refusal, including a root of /, a wrong
+root name, the home directory, a symlinked, non-directory, unsafe or unreadable
+root, a marker naming another session, and a missing, unopenable or unsafe
+sweep parent; 3 free space below the threshold or unmeasurable (begin, fail
+closed); 4 a deletion failed after one retry. Reports and warnings go to
+stderr.
 """
 
 HELP_BEGIN = """\
@@ -204,11 +209,16 @@ idle, deleted. It reaches only entries directly under --parent, so sessions
 whose TMPDIR resolves to different directories never sweep each other.
 
 A root is idle when no single-link file and no directory below it changed
-within the orphan age; times over 1 h ahead and the root's own time never
-count, so a root of only old directories is idle. A root with nothing to date
-is kept (no-evidence); an aside with nothing to date is removed. In an earlier
-sweeper's aside only files count; a subdirectory the walk cannot read keeps the
-aside when its own time is within the orphan age, and otherwise does not count.
+within the orphan age; a file with more than one hard link never counts, so
+writes only to hard-linked files (such as git objects a clone shares with
+another checkout) do not keep a root alive; times over 1 h ahead and the root's
+own time never count, so a root of only old directories is idle. A root with
+nothing to date is kept (no-evidence); an aside with nothing to date is
+removed. In an earlier sweeper's aside only files count; a subdirectory the
+walk cannot read keeps the aside when its own time is within the orphan age,
+and otherwise does not count. So a root of only directories that a sweeper
+moved aside and then crashed before re-checking is deleted by a later sweep
+however recently its directories changed.
 
 Every root or aside kept without a verdict (for example group-writable, a
 foreign marker, no marker and no rNN directory, walk-limit over 1000000 entries
@@ -268,7 +278,7 @@ def build_parser():
     begin.add_argument("--keep", type=int, default=2)
     begin.add_argument("--min-free-gb", type=float)
     begin.add_argument(
-        "--orphan-hours", type=float, help="round-start begin only; refused with --lane"
+        "--orphan-hours", type=float, help="round-start begin only; a usage error with --lane"
     )
 
     end = subs.add_parser(
@@ -317,7 +327,7 @@ def validate_root(root, session):
     root it is meant to validate.
     """
     if not SESSION_RE.fullmatch(session):
-        raise Refusal(f"session must match [a-z0-9][a-z0-9-]{{0,63}}: {session!r}")
+        raise UsageError(f"session must match [a-z0-9][a-z0-9-]{{0,63}}: {session!r}")
     if not os.path.isabs(root):
         raise UsageError(f"root must be an absolute path: {root}")
     if ".." in root.split(os.sep):
@@ -839,20 +849,20 @@ def ensure_private_child(parent_fd, name, display_path):
 
 def validate_label(label):
     if not ROUND_RE.fullmatch(label):
-        raise Refusal(f"label must match r<digits>: {label!r}")
+        raise UsageError(f"label must match r<digits>: {label!r}")
     if len(os.fsencode(label)) > LABEL_MAX_BYTES:
-        raise Refusal(f"label must be at most {LABEL_MAX_BYTES} bytes: {label!r}")
+        raise UsageError(f"label must be at most {LABEL_MAX_BYTES} bytes: {label!r}")
 
 
 def validate_lane(lane):
     if lane is None:
         return
     if lane == "tmp":
-        raise Refusal("lane name 'tmp' is reserved")
+        raise UsageError("lane name 'tmp' is reserved")
     if not LANE_RE.fullmatch(lane):
-        raise Refusal(f"lane must match [a-z0-9][a-z0-9-]*: {lane!r}")
+        raise UsageError(f"lane must match [a-z0-9][a-z0-9-]*: {lane!r}")
     if len(os.fsencode(lane)) > LANE_MAX_BYTES:
-        raise Refusal(f"lane must be at most {LANE_MAX_BYTES} bytes: {lane!r}")
+        raise UsageError(f"lane must be at most {LANE_MAX_BYTES} bytes: {lane!r}")
 
 
 def validate_keep(keep):
@@ -1697,16 +1707,18 @@ def _entry_at(dir_fd, name):
     return "directory" if stat.S_ISDIR(st.st_mode) else "other"
 
 
-def fresh_root_warning(deleted, path, kind):
+def fresh_root_warning(deleted, path, kind, present=True):
     """The sweep's warning for an aside it deleted while its original name was
-    taken again: by a fresh root (kind "directory") or by anything else."""
+    taken again: by a fresh root (kind "directory") or by anything else. present
+    is False when only the check before the delete saw the entry."""
     head = f"review-scratch: warning: sweep deleted {deleted}, judged idle past the orphan age"
     if kind == "directory":
+        made = "has made" if present else "had made"
         return (
-            f"{head}, while its session has made a fresh root at {path}; "
+            f"{head}, while its session {made} a fresh root at {path}; "
             f"that session's earlier rounds are lost"
         )
-    return f"{head}, while a non-directory entry is at {path}"
+    return f"{head}, while a non-directory entry {'is' if present else 'was'} at {path}"
 
 
 def _name_taken_at(dir_fd, name):
@@ -2237,9 +2249,13 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                 cache_out[new] = record
         else:
             result["swept"].append(display)
-            taken = _entry_at(parent_fd, fresh_root) or taken_before
+            taken_after = _entry_at(parent_fd, fresh_root)
+            taken = taken_after or taken_before
             if taken is not None:
-                warnings.append(fresh_root_warning(new_display, os.path.join(pdisp, fresh_root), taken))
+                warnings.append(fresh_root_warning(
+                    new_display, os.path.join(pdisp, fresh_root), taken,
+                    present=taken_after is not None,
+                ))
         return None
     finally:
         if owned:
@@ -2404,12 +2420,12 @@ def cmd_sweep(args):
 
 
 def cmd_end(args):
+    validate_label(args.label)  # usage errors (exit 1) before any safety refusal
     root = validate_root(args.root, args.session)
     # Pin the validated root once: every later operation uses the resolved
     # path, so retargeting a symlinked --root component cannot move the marker
     # read, the round check or the delete to another tree.
     root_real = os.path.realpath(root)
-    validate_label(args.label)
     round_dir = os.path.join(root_real, args.label)
     warnings = []
     failures = []
@@ -2458,9 +2474,9 @@ def cmd_end(args):
 
 
 def cmd_prune(args):
+    validate_keep(args.keep)  # usage errors (exit 1) before any safety refusal
     root = validate_root(args.root, args.session)
     root_real = os.path.realpath(root)
-    validate_keep(args.keep)
     root_state = path_state(root_real)
     if root_state is None:
         sys.stderr.write(
@@ -2626,14 +2642,15 @@ def cmd_begin(args):
             orphan_error = exc
     elif sweeps:
         orphan_hours = resolve_orphan_hours(args.orphan_hours)
+    # Usage errors (exit 1) before any safety refusal.
+    validate_label(args.label)
+    validate_lane(args.lane)
+    validate_keep(args.keep)
     root = validate_root(args.root, args.session)
     # Pin the validated root once (see cmd_end): every later operation uses
     # the resolved path, so retargeting a symlinked --root component cannot
     # move the prune or the retained-tmp clears to another tree.
     root_real = os.path.realpath(root)
-    validate_label(args.label)
-    validate_lane(args.lane)
-    validate_keep(args.keep)
 
     root_state = path_state(root_real)
     if root_state is not None:

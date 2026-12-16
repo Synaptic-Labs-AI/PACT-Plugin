@@ -632,7 +632,8 @@ class TestReviewScratchLifecycle:
         ("The cold call omits `--lane`", "the no-lane cold call"),
         ("Report every warning line `begin` prints to the user and continue",
          "the rule to report every warning begin prints"),
-        ("`begin` exits 1 (usage), 2 (a refused root, session or label) or 3 "
+        ("`begin` exits 1 (a usage error, including a malformed session, label or lane, or a relative root), "
+         "2 (a refused root: unsafe, misnamed, unreadable or holding another session's marker) or 3 "
          "(free space below the threshold or unmeasurable) without creating a "
          "usable round and prints no JSON", (
          "the begin failure contract — no usable round and no JSON on 1/2/3")),
@@ -692,9 +693,12 @@ class TestReviewScratchLifecycle:
         ("this round-start `begin` can take its 20 s sweep budget plus a re-check and a delete of every dead root "
          "it judged within it, so run it with a shell timeout of at least 10 minutes", (
          "the round-start begin delete-time clause and its shell timeout")),
-        ("If `begin` is killed before it prints its JSON, the round was not created: re-run the same `begin` with "
-         "the same label", (
+        ("If `begin` is killed before it prints its JSON, re-run the same `begin` with the same label: a kill after "
+         "the round directory is made leaves the round, and the re-run reuses it.", (
          "the killed-begin re-run rule")),
+        ("A `begin` that outlives the timeout and keeps running in the background may still create the round and "
+         "print its JSON later; the same-label re-run is still correct.", (
+         "the background-begin rule")),
         ("The re-run's sweep finishes the interrupted delete, unless the killed `begin` is still running (it then "
          "finishes the delete itself) or its process ID was reused within the hour (a later sweep then finishes it)", (
          "who finishes a killed begin's delete")),
@@ -725,10 +729,21 @@ class TestReviewScratchLifecycle:
         for old in (
             "the round is gone: most likely", "can take as long as deleting a dead root",
             "plus the time to delete every dead root it judged within that budget",
+            "the round was not created", "2 (a refused root, session or label)", "`begin` exits 1 (usage)",
         ):
             assert old not in _paragraph(self.DISPATCH_MARKER), (
                 f"the Dispatch paragraph still carries the replaced wording {old!r}"
             )
+
+    def test_both_scratch_handoffs_say_hardlinked_writes_do_not_keep_a_round_alive(self):
+        """Cold r22: the cold prompt's SCRATCH text and the warm Task B handoff each
+        carry the hard-link sentence, so a reviewer does not count on git-object
+        writes to keep a round alive."""
+        sentence = ("Writes only to hard-linked files (such as git objects a clone shares with another "
+                    "checkout) do not keep a round alive past the orphan age.")
+        assert _peer_review_text().count(sentence) == 2, (
+            "peer-review.md no longer carries the hard-link sentence in both scratch handoffs"
+        )
 
     def test_script_named_only_in_the_dispatch_paragraph(self):
         """Absence arm: the script has one home. A copy in a lifecycle step
