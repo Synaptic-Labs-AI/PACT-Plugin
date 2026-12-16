@@ -116,6 +116,36 @@ Environment variables that tune PACT behavior. Full detail — types, precedence
 
 Bool options parse `1` / `true` / `yes` / `on` → on; everything else (including `0` and unset) → off.
 
+## Host contract: handoff emit deferral
+
+When a task completes before the session context file exists, PACT cannot write the task's `agent_handoff` journal row. The hook then exits 0 with suppressed output and prints one line to stderr:
+
+```
+PACT handoff emit deferred: reason=session_context_unavailable frame=<lead|teammate> source=<agent_handoff_emitter|task_lifecycle_gate> task_id=<id>
+```
+
+| Field | Values |
+|---|---|
+| `reason` | Always `session_context_unavailable`. |
+| `frame` | `lead`: the lead's session, which includes an in-process teammate (it shares the lead's session). `teammate`: a separate-process (tmux) teammate. |
+| `source` | `agent_handoff_emitter`: the TaskCompleted hook. `task_lifecycle_gate`: the lead-side emit at `TaskUpdate(status=completed)`. |
+| `task_id` | The task id, sanitized for logs; `unknown` when the frame has none. |
+
+When it prints:
+
+- `agent_handoff_emitter` prints on every TaskCompleted fire with no session context, before it can read the task, so the line does not prove the task carried a HANDOFF.
+- `task_lifecycle_gate` prints only for a completion that would have written a row: the task has an owner, is not a teachback or signal task, and carries a HANDOFF.
+- A frame that cannot be a PACT session (no PACT lead `agent_type`, no team whose `leadSessionId` is this session, no `teammate_name`) prints nothing.
+- One completion can print several lines, one per TaskCompleted fire plus one from the lead-side emit. Group them by `task_id`.
+
+Failure log: when the frame is a lead started with `--agent`, the hook also appends a JSONL entry to `<config>/pact-sessions/_session_init_failures.log` (100-entry ring buffer), where `<config>` is `$CLAUDE_CONFIG_DIR` or `~/.claude`. The entry has `classification` = `handoff_emit_deferred`, `error` = the stderr line, the hook's `cwd`, a UTC `ts`, and no `source`. Claude Code does not show exit-0 stderr, so under plain Claude Code this entry is the lasting record.
+
+What a host may do:
+
+- `frame=teammate`: nothing. The lead-side emit journals a tmux teammate's HANDOFF when the lead completes the task.
+- `frame=lead`: a row may be missing. Once the session context is persisted, re-dispatch TaskCompleted for that task. No emitted-marker was claimed, so the re-dispatch writes exactly one row, and the content-keyed marker turns any further re-dispatch into a no-op.
+- PACT does not retry inside the hook.
+
 ## Full Documentation
 
 For installation options, detailed features, examples, and technical reference:

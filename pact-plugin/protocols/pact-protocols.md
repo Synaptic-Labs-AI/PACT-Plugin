@@ -2612,9 +2612,15 @@ The wrap-up command harvests journal events to pact-memory before session close.
 
 After a compaction, if a PACT workflow you started is still in progress in `TaskList`, and its re-attached copy is cut short or missing, read `{plugin_root}/commands/<name>.md` in full with `Read` before you continue it, where `PACT:<name>` is that workflow. If `Read` reports a partial view, read the remaining pages. Do not invoke the workflow again: that starts it over. If the file shows `$ARGUMENTS` where the task it was started for belongs, take that task from its re-attached copy or from your compact summary.
 
-### Malformed-Stdin Failure Log
+### Hook Failure Log
 
-When `session_init.py` receives malformed or incomplete stdin (invalid JSON, missing `session_id`, non-string `session_id`, empty/whitespace `session_id`, or an `unknown-*` sentinel), the stdin-validation gate drops the per-session journal anchor to avoid creating an unreapable `unknown-{hex}/` directory. The failure is instead recorded in a global bounded ring buffer at `{config_dir}/pact-sessions/_session_init_failures.log` (100-entry cap, JSONL, fail-open). When debugging session start failures that produce no per-session directory — especially failures in teammate sessions whose first-message context is never seen by the user — inspect this log with `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/pact-sessions/_session_init_failures.log" | tail -20`. Each entry records a UTC timestamp, classification (`malformed_json` / `missing_session_id` / `non_string_session_id` / `empty_session_id` / `sentinel_session_id` / `other`), truncated error text (≤200 chars), cwd, and source.
+`{config_dir}/pact-sessions/_session_init_failures.log` is a global bounded ring buffer (100-entry cap, JSONL, fail-open) of hook failures that have no per-session journal. Its entry classifications:
+
+- `session_init.py`, on malformed or incomplete stdin: `malformed_json`, `missing_session_id`, `non_string_session_id`, `empty_session_id`, `sentinel_session_id`, `other`
+- `pin_caps_gate.py`: `pin_caps_gate_baseline_read`, `pin_caps_gate_decision`, `pin_caps_gate_unexpected`
+- the handoff emitter and `task_lifecycle_gate.py`, on a lead-frame task completion with no persisted session context: `handoff_emit_deferred`
+
+When a session start left no per-session directory, or a HANDOFF is missing from the journal, inspect this log with `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/pact-sessions/_session_init_failures.log" | tail -20`. Each entry records a UTC timestamp, classification, truncated error text (≤200 chars), cwd, and source. Count several `handoff_emit_deferred` entries for one task id as one event.
 
 ---
 
