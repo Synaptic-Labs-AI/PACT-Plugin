@@ -373,17 +373,23 @@ def test_turn_scope_errors_give_todays_deny(world, monkeypatch, capsys):
 def test_allow_path_runs_no_classifier_work(monkeypatch, capsys):
     import wait_filler_gate
 
+    calls = []
+
     def boom(*_args, **_kwargs):
+        calls.append(1)
         raise AssertionError("classifier ran on the allow path")
 
     monkeypatch.setattr(wait_filler_gate, "_shell_tokens", boom)
     monkeypatch.setattr(wait_filler_gate, "_is_inert_python", boom)
     code, out = _main({"tool_name": "Bash", "tool_input": {"command": "git status"}}, capsys)
     assert code == 0 and "hookSpecificOutput" not in (out or {})
+    # The classifier swallows the raise, so the record is the check.
+    assert calls == []
     # Positive control: a prefixed command does reach the classifier, whose
     # failure means "not inert", so it is still allowed.
     code, out = _main({"tool_name": "Bash", "tool_input": {"command": "echo hi"}}, capsys)
     assert code == 0 and "hookSpecificOutput" not in (out or {})
+    assert calls
 
 
 # --- inert class ---------------------------------------------------------------
@@ -568,6 +574,28 @@ def test_a_session_whose_id_extends_another_is_not_matched(world, monkeypatch):
     assert opened == []
     world.hold(session="abc-def", file_name=lock_name("abc-def", "b"))
     assert turn_scope.live_session_watcher(str(world.state_root), "abc-def") is True
+
+
+def test_session_id_rule_matches_what_pact_wait_records():
+    import pact_wait
+    import wait_filler_gate
+
+    assert wait_filler_gate._SAFE_SESSION_ID.pattern == pact_wait._HOLDER_SESSION.pattern
+
+
+def test_a_frame_session_other_than_the_recorded_one_never_gets_end_w(world, monkeypatch, capsys):
+    """A 65-character session id is not the 64-character one a watcher
+    recorded, nor any id pact_wait would record: today's deny."""
+    long_id = "s" * 64
+    world.hold(session=long_id)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(world.config))
+    frame = world.frame("true")
+    frame["session_id"] = long_id + "s"
+    code, out = _main(frame, capsys)
+    assert code == 2 and "continue" not in out
+    frame["session_id"] = long_id
+    code, out = _main(frame, capsys)
+    assert code == 0 and out["continue"] is False
 
 
 def test_a_lock_without_the_session_in_its_name_is_ignored(world):

@@ -3260,6 +3260,19 @@ def test_a_stopped_watcher_removes_its_lock_files(tmp_path):
     assert list(state.iterdir()) == []
 
 
+def test_sigterm_handler_ignores_a_second_sigterm_during_cleanup():
+    import signal
+
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        with pytest.raises(SystemExit) as exc:
+            pact_wait._stop_on_sigterm(signal.SIGTERM, None)
+        assert exc.value.code == 128 + signal.SIGTERM
+        assert signal.getsignal(signal.SIGTERM) == signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
 def test_holder_wait_on_a_removed_lock_returns_at_once(tmp_path):
     """The watcher has exited and removed its lock: the holder wait exits 0
     straight away, with nothing on stderr."""

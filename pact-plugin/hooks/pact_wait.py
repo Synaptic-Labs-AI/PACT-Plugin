@@ -696,7 +696,9 @@ def wait_for_deliverable(
 
 def _stop_on_sigterm(signum, _frame):
     """A stopped watcher unwinds like a finished one, so its ExitStack still
-    removes the lock files it holds."""
+    removes the lock files it holds. A second SIGTERM is ignored, so it
+    cannot interrupt that cleanup."""
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
     raise SystemExit(128 + signum)
 
 

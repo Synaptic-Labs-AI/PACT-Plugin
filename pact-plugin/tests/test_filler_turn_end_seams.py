@@ -196,3 +196,15 @@ def test_the_inert_byte_cap_boundary(length, inert):
     command = "echo " + "a" * (length - len("echo "))
     assert len(command) == length
     assert wait_filler_gate._is_inert_command(command) is inert
+
+
+@pytest.mark.parametrize("length, inert", [(4096, True), (4097, False)])
+def test_the_inert_byte_cap_counts_utf8_bytes(length, inert):
+    """Two-byte characters: the cap is on the UTF-8 length, not the number
+    of characters, which here is about half of it."""
+    import wait_filler_gate
+
+    wide = (length - len("echo ")) // 2
+    command = "echo " + "\u00e9" * wide + "a" * (length - len("echo ") - 2 * wide)
+    assert len(command.encode("utf-8")) == length and len(command) < 4096
+    assert wait_filler_gate._is_inert_command(command) is inert

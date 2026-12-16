@@ -169,7 +169,9 @@ _SATURATION_TOTAL = 6
 _MAX_TRACKED_PAIRS = 64
 _MAX_AGENT_SECTIONS = 32
 _FILLER_STATE_DIRNAME = "pact-filler-state"
-_SAFE_SESSION_ID = re.compile(r"[A-Za-z0-9_-]+")
+# Identical to pact_wait._HOLDER_SESSION (pinned equal by a test): a session
+# id pact_wait would not record can never match a watcher's record.
+_SAFE_SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 # The tier-3 arm command's deadline default (seconds); the agent edits it
 # when the expected wait differs.
@@ -978,7 +980,7 @@ def _is_inert_command(command: str) -> bool:
     if not command.lstrip().startswith(_INERT_PREFIXES):
         return False
     try:
-        if len(command) > _INERT_MAX_BYTES:
+        if len(command.encode("utf-8", "surrogatepass")) > _INERT_MAX_BYTES:
             return False
         if not command.strip().startswith("python3"):
             return _is_inert_shell(command)
