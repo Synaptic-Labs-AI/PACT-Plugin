@@ -431,10 +431,11 @@ def _names_locked_file(lock_fd: int, path) -> bool:
 
 
 def _unlink_if_named(lock_fd: int, path) -> None:
-    """Remove path while lock_fd still holds the file it names. Nothing else
-    can name a new file there while the lock is held, so the check and the
-    unlink cannot race a second holder; any error leaves the file for the
-    reaper."""
+    """Remove path while lock_fd still holds the file it names. flock is
+    advisory: no process that follows the lock protocol (pact_wait and the
+    session-end cleanup) names a new file there while the lock is held, so
+    the check and the unlink cannot race one of them; any error leaves the
+    file for the reaper."""
     with suppress(OSError):
         if _names_locked_file(lock_fd, path):
             os.unlink(path)

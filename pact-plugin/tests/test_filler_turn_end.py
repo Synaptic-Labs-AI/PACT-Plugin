@@ -33,8 +33,9 @@ FIXTURE = Path(__file__).parent / "fixtures" / "turn_opener_transcript.jsonl"
 
 END_W = (
     "PACT-WAIT-END: this filler call was denied and your turn is ended. A "
-    "watcher this session launched is still running and will report when it "
-    "finishes. Do not arm another for the same task."
+    "watcher in this session is still running; when it finishes, it reports "
+    "to whoever launched it, you or a teammate. Do not arm another for the "
+    "same task."
 )
 END_R = (
     "PACT-WAIT-END: this filler call was denied and your turn is ended, "
