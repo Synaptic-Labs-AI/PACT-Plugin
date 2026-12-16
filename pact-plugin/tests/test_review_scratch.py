@@ -5394,6 +5394,31 @@ def test_an_interrupt_in_begins_sweep_is_not_turned_into_a_warning(tmp_path, cap
     assert not (parent / f"pact-review-{OWN}" / "r01").exists()
 
 
+@pytest.mark.parametrize("removed_first", [False, True], ids=["nothing-removed", "after-a-removal"])
+def test_an_empty_message_error_in_begins_sweep_is_named_by_its_type(tmp_path, capsys, monkeypatch, removed_first):
+    """An exception with an empty message is named by its type in begin's
+    'sweep stopped' warning, so the warning never ends in nothing."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    parent = sweep_parent_dir(tmp_path)
+    if removed_first:
+        _raise_on_second_root(monkeypatch, parent, RuntimeError())
+    else:
+
+        def exploding_sweep(*_args, **_kwargs):
+            raise RuntimeError()
+
+        monkeypatch.setattr(review_scratch, "sweep_parent", exploding_sweep)
+    root = parent / f"pact-review-{OWN}"
+    rc, out, err = run(capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01", "--min-free-gb", "0")
+    assert rc == 0, err
+    assert json.loads(out)["round_dir"] == str(root / "r01")
+    stopped = [line for line in err.splitlines() if "sweep stopped:" in line]
+    assert len(stopped) == 1, err
+    assert stopped[0].startswith("review-scratch: warning: sweep stopped: RuntimeError"), err
+    if not removed_first:
+        assert stopped[0] == "review-scratch: warning: sweep stopped: RuntimeError", err
+
+
 @pytest.mark.parametrize("value", ["1", "23.9"])
 def test_an_orphan_age_below_the_floor_is_a_usage_error(tmp_path, capsys, monkeypatch, value):
     """0 < hours < 24 is refused (flag and environment); nothing is touched."""
@@ -8113,6 +8138,47 @@ def test_begin_refuses_a_root_that_vanished_before_its_open(tmp_path, capsys, mo
         assert "root moved" not in err, err
 
 
+@pytest.mark.parametrize("case", ["parent-vanished", "all-made"])
+def test_begin_never_recreates_a_vanished_intermediate_parent(tmp_path, capsys, monkeypatch, case):
+    """begin makes each missing component 0o700 itself and the root only as
+    its leaf: a parent it made that vanishes before the root is made is not
+    made again, and begin exits 1 ('cannot create root'), not 2. With nothing
+    vanishing, every component it made is 0o700 even under umask 002."""
+    parent = sweep_parent_dir(tmp_path)
+    upper = parent / "a"
+    middle = upper / "b"
+    root = middle / f"pact-review-{OWN}"
+    middle_real = os.path.realpath(middle)
+    real_fchmod = review_scratch._fchmod_private_dir
+
+    def vanish_after_its_chmod(path, *args, **kwargs):
+        fd = real_fchmod(path, *args, **kwargs)
+        if case == "parent-vanished" and os.fspath(path) == middle_real:
+            os.rmdir(middle_real)
+        return fd
+
+    monkeypatch.setattr(review_scratch, "_fchmod_private_dir", vanish_after_its_chmod)
+    old_umask = os.umask(0o002)
+    try:
+        rc, out, err = run(
+            capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01",
+            "--min-free-gb", "0", "--orphan-hours", "0",
+        )
+    finally:
+        os.umask(old_umask)
+    if case == "parent-vanished":
+        assert rc == review_scratch.USAGE, err
+        assert out == ""
+        assert f"cannot create root {os.path.realpath(root)}: " in err, err
+        assert "root moved" not in err, err
+        assert not middle.exists(), "begin made the vanished parent again"
+        assert stat.S_IMODE(upper.stat().st_mode) == 0o700
+    else:
+        assert rc == 0, err
+        for made in (upper, middle, root):
+            assert stat.S_IMODE(made.stat().st_mode) == 0o700, made
+
+
 @pytest.mark.parametrize("how", ["renamed", "replaced"])
 def test_begin_refuses_a_root_moved_during_its_own_sweep(tmp_path, capsys, monkeypatch, how):
     """A root moved aside after begin's first check, here during its
@@ -8659,7 +8725,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "One with no marker and no `rNN` directory, and one of yours that is group- or other-writable or on "
         "another device, is also recorded in the sweeping session's own root, so while it is unchanged within the "
         "orphan age a later round-start `begin` skips it without the warning; the `sweep` command still reports it.",
-        "Pause and refresh tell the lead to warn the user that a session idle past the orphan age can lose its kept round",
+        "Pause and refresh tell the lead to warn the user that a session idle past the orphan age can lose its kept round, "
+        "naming `PACT_REVIEW_ORPHAN_HOURS` beside the 96 h default,",
         "only files count, and a subdirectory the walk cannot read keeps it only when that subdirectory changed "
         "within the orphan age, so one with nothing to date is removed. An aside whose name carries a PID below 1 "
         "is never read as a live sweeper's.",
@@ -8729,7 +8796,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "Warm reviewers are told a scratch path is valid for one round only, and that writes only to hard-linked "
         "files do not keep a round alive.",
         "Pause and refresh tell the lead to warn the user that a session idle past the orphan age can lose its kept "
-        "round, and that writes only to hard-linked files in it do not keep it alive.",
+        "round, naming `PACT_REVIEW_ORPHAN_HOURS` beside the 96 h default, and that writes only to hard-linked files in "
+        "it do not keep it alive.",
         "An internal error exits 1 with a traceback; `--help` now says so.",
         "no longer stay in the temp directory forever, except a root the sweep keeps with a warning (one past the walk "
         "limit, one with nothing it can date, one with no marker and no `rNN` directory, one whose marker names "
@@ -8743,11 +8811,13 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "(malformed or too deeply nested JSON, an oversized file, a file another user owns, or a symlink or other "
         "non-directory entry at that name) with its own records, or unlinks that name when it has none, so later "
         "runs stop re-reading it; a short write is retried until the whole file is written, and a failed write "
-        "leaves the old file in place; an empty directory at that name is removed first, and a non-empty one stays. A dry "
+        "leaves the old file in place and no temporary file; an empty directory at that name is removed first, and a "
+        "non-empty one stays. A dry "
         "run, a sweep stopped by an error, and a sweep that finds the entry at that name changed since it read it "
         "(another sweep of the same session wrote it meanwhile) leave it as it was; a change between that check and "
         "the write is not covered.",
-        "stops the sweep with a `sweep stopped: ERROR` warning, worded the same whether or not it had removed a root",
+        "stops the sweep with a `sweep stopped: ERROR` warning (the error's type name when it has no message), worded "
+        "the same whether or not it had removed a root",
         "one with nothing it can date (named `no-evidence: contents dated in the future` when its entries are dated "
         "more than 1 h ahead)",
         "as long as the file the delete could not remove is still there, found without following a symlinked "
@@ -8755,9 +8825,12 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "One kept because its contents are dated in the future stays while they are dated ahead, and a later sweep "
         "removes it once those dates plus the orphan age pass; its warning also says to remove it by hand once its "
         "session is dead.",
-        "Any error inside a round-start `begin`'s sweep stops the sweep with a `sweep stopped: ERROR` warning, "
-        "worded the same whether or not it had removed a root, and `begin` goes on to create the round.",
+        "Any error inside a round-start `begin`'s sweep stops the sweep with a `sweep stopped: ERROR` warning (the "
+        "error's type name when it has no message), worded the same whether or not it had removed a root, and `begin` "
+        "goes on to create the round.",
         "one whose marker names another session, one holding a directory the sweep cannot read, and one of yours",
+        "A parent of the root that vanishes while `begin` creates the root is not made again: `begin` exits 1 "
+        "(`cannot create root`).",
     ],
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
@@ -8766,7 +8839,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "one-off-unjudged", "reviewer-hardlink", "pause-refresh-hardlink", "internal-error",
         "summary-kept-roots", "killed-begin-sweep-command", "unusable-cache-replaced", "stopped-warning-wording",
         "future-dated-named", "stuck-entry-no-symlink", "future-dated-removal", "any-sweep-error-creates-round",
-        "unreadable-directory-kept",
+        "unreadable-directory-kept", "vanished-parent-exit-1",
     ],
 )
 def test_the_changelog_states_each_rule_the_code_holds(phrase):
@@ -8939,6 +9012,30 @@ def test_a_failed_cache_write_leaves_the_old_file_in_place(tmp_path, capsys, clo
     assert _reasons(payload)[kept.name] == "no-marker", payload
     assert cache.read_bytes() == before
     assert [p.name for p in cache.parent.iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_a_cache_that_cannot_be_encoded_leaves_no_tmp(tmp_path, monkeypatch):
+    """The records are encoded before the temp file is opened, so an error
+    from the encoder leaves no temp file and the old cache as it was."""
+    own = tmp_path / f"pact-review-{OWN}"
+    own.mkdir(mode=0o700)
+    cache = own / review_scratch.SWEEP_CACHE
+    cache.write_bytes(b"{}")
+    before = cache.read_bytes()
+
+    def unencodable(*_args, **_kwargs):
+        raise ValueError("cannot encode")
+
+    own_fd = os.open(own, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        seen = review_scratch._sweep_cache_identity(own_fd)
+        monkeypatch.setattr(review_scratch, "json", types.SimpleNamespace(dumps=unencodable))
+        with pytest.raises(ValueError, match="cannot encode"):
+            review_scratch._write_sweep_cache(own_fd, {"pact-review-0a1b2c3d": {"reason": "no-marker"}}, {}, seen)
+    finally:
+        os.close(own_fd)
+    assert sorted(p.name for p in own.iterdir()) == [review_scratch.SWEEP_CACHE]
+    assert cache.read_bytes() == before
 
 
 def test_an_unsafe_root_that_changed_since_its_record_warns_again(tmp_path, capsys, clock):

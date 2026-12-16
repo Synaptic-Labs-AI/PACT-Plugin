@@ -870,7 +870,10 @@ def _ensure_private_dir(path):
         except FileExistsError:
             continue
         os.close(_fchmod_private_dir(component))
-    os.makedirs(path, mode=0o700, exist_ok=True)
+    try:
+        os.mkdir(path, 0o700)  # never re-creates a vanished parent: that stays OSError
+    except FileExistsError:
+        pass
     try:
         os.close(_fchmod_private_dir(path))
     except FileNotFoundError as exc:
@@ -2007,6 +2010,8 @@ def _write_sweep_cache(own_fd, records, previous, seen):
         return
     if records == previous:
         return
+    # Encoded before the tmp exists, so only an OSError can follow its open.
+    data = memoryview(json.dumps(records, sort_keys=True).encode("utf-8"))
     tmp = f"{SWEEP_CACHE}.{os.getpid()}.tmp"
     _unlink_at(own_fd, tmp)
     try:
@@ -2017,7 +2022,6 @@ def _write_sweep_cache(own_fd, records, previous, seen):
         return
     try:
         try:
-            data = memoryview(json.dumps(records, sort_keys=True).encode("utf-8"))
             while data:  # a short write is retried; a failure leaves the tmp unused
                 written = os.write(fd, data)
                 if written <= 0:
@@ -2516,12 +2520,14 @@ def unjudged_warning(path, reason):
 
 
 def sweep_stopped_warning(exc, result, dry_run=False):
-    """The warning for a sweep that raised; names the roots it had already removed
-    (under --dry-run, the roots it would have removed)."""
+    """The warning for a sweep that raised, giving the error's type name when it has
+    no message; names the roots it had already removed (under --dry-run, the roots
+    it would have removed)."""
+    reason = str(exc) or type(exc).__name__
     if not result["swept"]:
-        return f"review-scratch: warning: sweep stopped: {exc}"
+        return f"review-scratch: warning: sweep stopped: {reason}"
     done = "would sweep" if dry_run else "already swept"
-    return f"review-scratch: warning: sweep stopped: {exc}; {done}: {', '.join(result['swept'])}"
+    return f"review-scratch: warning: sweep stopped: {reason}; {done}: {', '.join(result['swept'])}"
 
 
 def undeletable_warning(path, reason, root=None):
