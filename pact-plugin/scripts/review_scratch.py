@@ -56,8 +56,8 @@ UNJUDGED_PREFIX = "review-scratch: warning: sweep kept "
 UNJUDGED_MARK = " without judging it: "
 NO_EVIDENCE_REASON = "no-evidence"  # no counted file at all: no age to judge
 CANNOT_DELETE_REASON = "cannot delete"  # a stale aside whose delete failed
-# The PID is bounded so it always fits a pid_t; the random suffix keeps two
-# sweepers from ever targeting one name.
+# The PID is bounded to ten digits; one too large for a pid_t reads as alive
+# (_pid_alive). The random suffix keeps two sweepers from ever targeting one name.
 SWEEP_LEFTOVER_RE = re.compile(r"\.pact-review-sweeping-([0-9a-f]{8})-([0-9]{1,10})-([0-9a-f]{8})")
 MIN_ORPHAN_HOURS = 24.0  # a nonzero orphan age below this is a usage error
 LEFTOVER_ACTIVE_SECONDS = 3600  # a live sweeper's leftover changed within this
@@ -121,30 +121,25 @@ class _Parser(argparse.ArgumentParser):
 
 HELP_MAIN = """\
 Lead-owned lifecycle for review-round scratch directories. Each subcommand's
---help states its own behaviour; the rules below hold for all of them.
+--help states its own rules; these hold for all of them.
 
-Roots. A root is named pact-review-TAG for --session TAG, and its
-.pact-review-session marker records TAG; a marker that names another tag is
-refused. begin, end and prune refresh the marker's times on every call (the
-heartbeat) and recreate a missing or blank marker. The marker is opened
-read-only, so a read-only marker you own is still refreshed. A heartbeat that
-fails only warns; a root whose heartbeat keeps failing can look idle to another
-session's sweep, which can then delete it with its rounds, a round begin has
-just created included.
+Roots. A root is named pact-review-TAG for --session TAG; its
+.pact-review-session marker records TAG, and a marker naming another tag is
+refused. begin, end and prune refresh the marker's times (the heartbeat); end
+and prune warn and recreate a missing or blank marker, and a read-only marker
+you own is still refreshed. A heartbeat that fails only warns, and a root whose
+heartbeat keeps failing can be swept by another session as idle.
 
-Deletion. Every deletion is confined to realpath(root) and goes through pinned
+Deletion. Every deletion stays inside realpath(root) and goes through pinned
 descriptors: symlinks are unlinked, never followed; a symlinked root is
 refused; a child on another device is skipped and reported, but a same-device
 bind mount, or a mount at the deletion target itself, is not detected. Inside a
-private root (no group/other bits) only a child's owner is checked. Deletion
-holds about two descriptors per directory depth, so a tree deeper than
-RLIMIT_NOFILE reports leftovers at exit 4.
+private root (no group/other bits) only a child's owner is checked. A tree
+deeper than RLIMIT_NOFILE allows reports leftovers (exit 4).
 
-Exit codes: 0 ok; 1 usage or environment error; 2 safety refusal (an unsafe
-root, label or lane, a malformed --label or --lane, a marker that does not
-match); 3 free space below the threshold or unmeasurable (begin, fail closed);
-4 a deletion failed after one retry, reported. Every report line and warning
-goes to stderr.
+Exit codes: 0 ok; 1 usage or environment error; 2 safety refusal; 3 free space
+below the threshold or unmeasurable (begin, fail closed); 4 a deletion failed
+after one retry. Reports and warnings go to stderr.
 """
 
 HELP_BEGIN = """\
@@ -152,33 +147,28 @@ Create round --label (and, with --lane, that lane) under --root, remove the
 oldest rounds beyond --keep, and check free space against --min-free-gb (or
 PACT_REVIEW_MIN_FREE_GB; default 15).
 
-Missing parent components of the root are created 0o700 along with it, and an
-unmarked root is adopted. A lane is registered by a marker file in its round,
-and a later begin clears only registered lanes' tmp, never a reviewer's clone
-that happens to contain a tmp/ directory.
+Missing parent components of the root are created 0o700, and an unmarked root
+is adopted. A later begin clears only registered lanes' tmp, never a reviewer's
+clone that happens to contain a tmp/ directory.
 
-After opening the root and refreshing its heartbeat, begin checks that the root
-is still at its path. If another session's sweep moved or removed it, begin
-refuses (exit 2, 'root moved while begin was opening it ... re-run begin') and
-creates no round; its heartbeat may already have landed in the moved copy.
+If another session's sweep moved or removed the root while begin was opening
+it, begin refuses (exit 2, 'root moved while begin was opening it ... re-run
+begin') and creates no round.
 
-A begin without --lane first sweeps the root's parent (see sweep --help) within
-a 20 s time budget: no root's walk starts after the budget is spent and a walk
-still running then stops, leaving its root where it was; the re-check after a
-rename and a delete always finish. A root whose walk ran out is visited after
-the others by the next budgeted sweep. One warning lists the roots left for the
-next sweep, and an exit-3 refusal then gives the sweep command that finishes
-the job. An invalid PACT_REVIEW_ORPHAN_HOURS, or a --session that is not 8
-lowercase hex characters, skips the sweep with a warning. An OS error or
-refusal inside the sweep stops it with a warning, printed after the warnings it
-had collected; begin keeps its own exit either way.
+A begin without --lane first sweeps the root's parent (see sweep --help). Its
+20 s time budget covers only the liveness walks: no walk starts once it is
+spent and a running walk stops, keeping its root; a rename's re-check and a
+delete always finish. A root whose walk stopped is recorded in this session's
+own root, so this session's next begin visits it last. One warning lists the
+roots left, and an exit-3 refusal gives the sweep command that finishes them.
+An invalid PACT_REVIEW_ORPHAN_HOURS or --session skips the sweep with a
+warning; an error inside the sweep stops it with a warning, and begin keeps its
+own exit.
 
-Output: one JSON object on stdout when the round is created, also on exit 4,
-and none on exit 1, 2 or 3. Keys: root, round_dir, scratch_dir, tmp,
-tmpdir_len, pruned, swept (empty on a lane begin), lane and lane_tmp (null
-without --lane) and, only with --lane, lane_tmp_len. An exit-3 refusal still
-reports the warnings collected so far and any failed= leftovers, and takes
-precedence over exit 4.
+Output: one JSON object on stdout when the round is created (also on exit 4),
+none on exit 1, 2 or 3. Keys: root, round_dir, scratch_dir, tmp, tmpdir_len,
+pruned, swept (empty on a lane begin), lane and lane_tmp (null without --lane)
+and, only with --lane, lane_tmp_len. Exit 3 takes precedence over exit 4.
 """
 
 HELP_END = """\
@@ -195,56 +185,36 @@ Prints no JSON.
 """
 
 HELP_SWEEP = """\
-Remove other sessions' review roots under --parent once no counted entry in
-them is newer than the orphan age: 96 h by default, --orphan-hours or
-PACT_REVIEW_ORPHAN_HOURS; 0 disables the sweep and any other value below 24 is
-refused (exit 1). --session must be 8 lowercase hex characters (exit 1).
+Remove other sessions' review roots under --parent idle past the orphan age (96
+h; set by --orphan-hours or PACT_REVIEW_ORPHAN_HOURS, 0 disables, other values
+below 24 exit 1). A candidate is a same-device pact-review-<8 hex> directory
+you own, not group- or other-writable, whose marker names its tag or which
+holds an rNN directory.
 
-A candidate is a same-device directory you own, not group- or other-writable,
-named pact-review- plus 8 lowercase hex characters other than --session, whose
-marker names that tag or, with no marker, which holds an rNN round directory. A
-counted entry is a non-directory with a single link whose mtime is at most 1 h
-in the future; hardlinked entries are never evidence, and a directory's time
-counts only for a subdirectory the walk is not permitted to read. A root with
-no counted entry is kept (no-evidence).
+A root is idle when no single-link file and no directory below it changed
+within the orphan age; times over 1 h ahead and the root's own time never
+count, so a root of only old directories is idle. A root with nothing to date
+is kept (no-evidence). In an earlier sweeper's aside only files, and
+subdirectories the walk cannot read, count.
 
-A root or aside kept without a verdict is reported as 'sweep kept PATH without
-judging it'. Walk-limit (over 1000000 entries or 128 directories deep),
-mount-point and no-evidence keeps are recorded in .pact-review-sweep-cache in
-your own root, and while the root is unchanged within the orphan age the next
-sweep skips its walk and adds '(cached)'. A session with no root of its own
-records nothing.
+Walk-limit (over 1000000 entries or 128 deep), mount-point and no-evidence
+keeps are reported as 'sweep kept PATH without judging it' and recorded in
+.pact-review-sweep-cache in your own root. A record only keeps a root or aside
+or orders the next visit; a missing or malformed one reads as no record.
 
-A stale root is renamed aside to .pact-review-sweeping-TAG-PID-HEX without
-replacing anything, re-checked, then deleted. A heartbeat that lands before the
-re-check makes the sweep rename it back; when its name was taken meanwhile it
-stays aside with a warning. A stale root that cannot be moved aside is reported
-as 'sweep kept PATH although it is stale' and retried next sweep. Not closed: a
-file written after the re-check by a process already holding a descriptor or
-working directory inside the tree is deleted with it; where no-replace renames
-(renameat2, renameatx_np) are unavailable, a check-then-rename can replace an
-empty directory created at the target in between. A session idle past the
-orphan age can lose its root, retained rounds included.
+An idle root is renamed aside to .pact-review-sweeping-TAG-PID-HEX, re-checked
+and deleted; a heartbeat before the re-check renames it back, and when its name
+was taken meanwhile it stays aside with a warning. A leftover aside is skipped
+while its PID lives and it changed within 1 h; one found live is renamed back
+to pact-review-TAG when its own marker names TAG, the run is not --dry-run and
+that name is free. An aside whose delete fails exits 4 and is kept while the
+entry it could not remove remains or, when the aside itself could not be
+removed, while its device, inode and times are unchanged.
 
-An aside an earlier sweeper left (.pact-review-sweeping-TAG-PID-HEX) is skipped
-while its PID is alive (as seen in this PID namespace) and it changed within
-the last hour; otherwise it is judged like a root, and one with no counted
-entry is removed. One found live is renamed back to pact-review-TAG when its
-own marker names TAG, the run is not --dry-run and that name is free; otherwise
-it is kept under its aside name.
-
-A stale aside whose delete fails is a failure (exit 4) and is recorded; while
-the record holds, later sweeps keep it with 'sweep kept PATH (the session root
-it came from: ROOT) although it is stale: cannot delete'. It holds while the
-entry the delete could not remove is still in the aside, the same file, also
-after another sweeper renames it; when the aside itself could not be removed,
-while its device, inode and times are unchanged, so after a rename the next
-sweep tries once more.
-
-Output: one JSON line {swept, skipped, failed, dry_run} on exit 0 and 4. On an
-error it writes the warnings it collected, then a 'sweep stopped' line naming
-the roots it had already removed ('would sweep' under --dry-run), then exits
-through the error. The sweep command has no time budget.
+Not closed: a file a process inside the tree writes after the re-check is
+deleted; without no-replace renames an empty directory made at the aside name
+can be replaced. Output: one JSON line {swept, skipped, failed, dry_run}.
+sweep has no time budget.
 """
 
 
@@ -261,7 +231,7 @@ def build_parser():
         "begin",
         help=(
             "create a round, prune old rounds, sweep other sessions' dead roots "
-            "(without --lane, within a 20 s time budget), check free space"
+            "(without --lane; only its liveness walks share a 20 s budget), check free space"
         ),
         description=HELP_BEGIN,
         epilog=f"Example:\n  {EXAMPLES['begin']}",
@@ -529,15 +499,14 @@ def check_session(root, session, warnings, adopt):
         )
 
 
-def check_session_at(root_fd, root_display, session, warnings):
-    """check_session(adopt=False) through an open root descriptor."""
+def check_session_at(root_fd, root_display, session):
+    """Refuse a foreign marker through an open root descriptor.
+
+    A missing marker passes silently: refresh_session_marker_at, which every
+    caller runs next, recreates it and warns once.
+    """
     marker = read_session_marker_at(root_fd, root_display)
-    if marker is None:
-        warnings.append(
-            f"review-scratch: warning: root has no session marker; proceeding: {root_display}"
-        )
-        return
-    if marker != session:
+    if marker is not None and marker != session:
         raise Refusal(
             f"session marker {marker!r} does not match --session {session!r}: {root_display}"
         )
@@ -1481,29 +1450,15 @@ def _unreadable_dir_fresh(st, now, threshold_s):
     return now - threshold_s <= st.st_mtime <= now + FUTURE_SLACK_SECONDS
 
 
-def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None):
+def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_dirs=False):
     """Judge a pinned candidate: ("fresh"|"stale"|"no-evidence"|"walk-limit"|"mount-point"|"error"|"budget", detail).
 
-    With a deadline (a _monotonic() value), a walk still running when it passes
-    stops with "budget", which decides nothing.
-
-    Only non-directory entries are compared, by their own lstat mtime; one
-    more than FUTURE_SLACK_SECONDS ahead is ignored, and so is one with more
-    than one link, whose mtime another tree can refresh. No counted entry
-    returns no-evidence; the caller keeps a root but removes an abandoned aside. Each directory's non-directory
-    entries are judged before any of its subdirectories is entered, so a live
-    root's marker returns fresh first. The walk returns at the first fresh
-    counted entry; one that visits more than WALK_LIMIT entries, or would open
-    a directory more than WALK_DEPTH_LIMIT levels below the root, stops and
-    keeps the root (walk-limit). A subdirectory that cannot be opened, listed, or have an
-    entry stat-ed (EACCES/EPERM) is unreadable: the rest of it is abandoned,
-    and its own lstat mtime decides, fresh (and not more than
-    FUTURE_SLACK_SECONDS ahead) as evidence that keeps the root, otherwise no
-    evidence. The same error on the root itself keeps the root. An entry or
-    subdirectory that vanishes during the walk (FileNotFoundError) is skipped.
-    A different-device subdirectory returns mount-point. Makes no mutation
-    (unlike open_dir_at, which chmods), and any other error returns error,
-    which keeps the root.
+    What counts is in HELP_SWEEP; count_dirs adds directories below the root.
+    Each directory's entries are judged before its subdirectories, and the walk
+    returns at the first fresh one. A subdirectory that cannot be read is judged
+    by its own mtime; a vanished entry is skipped. With a deadline (a
+    _monotonic() value) a walk still running stops with "budget". Makes no
+    mutation; any other OSError returns error, which keeps the root.
     """
     stack = []
     current = display
@@ -1537,6 +1492,10 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None):
                         if st.st_dev != root_dev:
                             return ("mount-point", f"mount point at {child}"), []
                         subdirs.append((entry.name, child, st))
+                        if count_dirs and st.st_mtime <= now + FUTURE_SLACK_SECONDS:
+                            if st.st_mtime >= now - threshold_s:
+                                return ("fresh", child), []
+                            counted = True
                         continue
                     if st.st_nlink > 1:
                         continue
@@ -1769,13 +1728,20 @@ def _read_sweep_cache(own_fd):
             isinstance(record, dict)
             and all(type(record.get(key)) is int for key in ints)
             and isinstance(record.get("reason"), str)
-            and type(record.get("when")) in (int, float)
+            and _valid_when(record.get("when"))
         ):
             continue
         if "entry" in record and not _valid_entry(record["entry"]):
             record = {key: value for key, value in record.items() if key != "entry"}
         records[name] = record
     return records
+
+
+def _valid_when(when):
+    """A record time a float can hold: a finite number from 0 up to 2**53."""
+    if type(when) not in (int, float):
+        return False
+    return 0 <= when < 2 ** 53  # nan fails both comparisons; inf fails the second
 
 
 def _valid_entry(entry):
@@ -1884,7 +1850,11 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
     left = [] if left is None else left
 
     def judge(fd, where, limit):
-        return judge_liveness_fd(fd, where, _now(), threshold_s, limit)
+        # A leftover aside's directory times are not evidence: a dead sweeper's
+        # partial delete refreshed every directory it emptied.
+        return judge_liveness_fd(
+            fd, where, _now(), threshold_s, limit, count_dirs=kind == "root"
+        )
 
     def out_of_time():
         return deadline is not None and _monotonic() >= deadline
@@ -2349,7 +2319,7 @@ def cmd_end(args):
         else:
             try:
                 check_dir_safety_fd(root_fd, "root", root_real)
-                check_session_at(root_fd, root_real, args.session, warnings)
+                check_session_at(root_fd, root_real, args.session)
                 refresh_session_marker_at(root_fd, root_real, args.session, warnings)
                 private = root_is_private(root_fd)
                 round_state = path_state_at(root_fd, args.label, round_dir)
@@ -2400,7 +2370,7 @@ def cmd_prune(args):
         raise Refusal(f"cannot open root {root_real}: {exc}")
     try:
         check_dir_safety_fd(root_fd, "root", root_real)
-        check_session_at(root_fd, root_real, args.session, warnings)
+        check_session_at(root_fd, root_real, args.session)
         refresh_session_marker_at(root_fd, root_real, args.session, warnings)
         private = root_is_private(root_fd)
         try:
@@ -2682,9 +2652,7 @@ def cmd_begin(args):
             sweep_warnings.append(f"review-scratch: warning: sweep skipped: {sweep_skip}")
         elif sweeps and orphan_hours != 0 and not SWEEP_TAG_RE.fullmatch(args.session):
             sweep_skip = "--session is not 8 lowercase hex characters"
-            # The sweep tells this session's own root apart by its 8-hex tag; with
-            # any other tag it could sweep that root, so it is skipped, never risked.
-            # A disabled sweep (orphan age 0) does nothing, so it warns about nothing.
+            # The sweep tells this session's own root apart only by its 8-hex tag.
             sweep_warnings.append(
                 f"review-scratch: warning: sweep skipped: --session {args.session!r} is not "
                 "8 lowercase hex characters, so the sweep cannot recognise this session's own root"
@@ -2785,7 +2753,7 @@ def cmd_begin(args):
                             f"with {len(sweep_left)} root(s) left; to finish it run: "
                             f"{sweep_command}{same_age}"
                         )
-                    else:
+                    elif orphan_hours > MIN_ORPHAN_HOURS:
                         sweep_hint += (
                             f"; to sweep now with a shorter idle age "
                             f"(at least {MIN_ORPHAN_HOURS:g} h) run: "

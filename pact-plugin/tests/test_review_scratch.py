@@ -1066,18 +1066,25 @@ def test_mismatched_session_marker_is_refused(tmp_path, capsys, command):
     assert (round_dir / "keep.txt").is_file()
 
 
+def _marker_lines(err):
+    return [line for line in err.splitlines() if "no session marker" in line]
+
+
 def test_markerless_root_is_warned_about_by_end_and_prune(tmp_path, capsys):
+    """Cold r14: end and prune on an unmarked root print one warning, which says
+    what they did: the marker was recreated."""
     root = make_root(tmp_path)
     make_round(root, "r1", files=("x.txt",))
     marker = root / review_scratch.SESSION_MARKER
+    expected = [f"review-scratch: warning: root had no session marker; recreated: {os.path.realpath(root)}"]
     rc, _out, err = run(capsys, "end", "--root", str(root), "--label", "r1")
     assert rc == 0
-    assert "no session marker" in err
+    assert _marker_lines(err) == expected, err
     assert marker.read_text(encoding="utf-8").strip() == "test"
     marker.unlink()
     rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
     assert rc == 0
-    assert "no session marker" in err
+    assert _marker_lines(err) == expected, err
     assert marker.read_text(encoding="utf-8").strip() == "test"
 
 
@@ -3526,9 +3533,23 @@ def make_session_root(parent, tag, age_hours=None, marker=True, files=("r01/lane
         paths.append(target)
     if age_hours is not None:
         stamp = NOW - age_hours * HOUR
+        # Subdirectory times are evidence too (cold r14); the root's own time never is.
+        for dirpath, _dirs, _files in os.walk(root):
+            if dirpath != str(root):
+                os.utime(dirpath, (stamp, stamp))
         for path in paths:
             os.utime(path, (stamp, stamp))
     return root
+
+
+def _date_subdirs(root, stamp):
+    """Set every directory below ROOT (never ROOT itself) to STAMP."""
+    for dirpath, _dirs, _files in os.walk(root):
+        if dirpath != str(root):
+            os.utime(dirpath, (stamp, stamp))
+
+
+AHEAD = 2 * HOUR  # past FUTURE_SLACK_SECONDS: a time this far ahead is ignored
 
 
 def test_sweep_removes_stale_and_keeps_own_fresh_and_no_evidence(tmp_path, capsys, monkeypatch):
@@ -3540,6 +3561,7 @@ def test_sweep_removes_stale_and_keeps_own_fresh_and_no_evidence(tmp_path, capsy
     fresh = make_session_root(parent, "22222222", age_hours=1)
     no_evidence = make_session_root(parent, "33333333", marker=False, files=())
     (no_evidence / "r01" / "lane").mkdir(parents=True)
+    _date_subdirs(no_evidence, NOW + AHEAD)  # every directory ahead: nothing it can date
     other_name = make_session_root(parent, "not-hex", age_hours=200)
     rc, out, err = run(
         capsys, "sweep", "--session", "11111111", "--parent", str(parent)
@@ -4320,7 +4342,7 @@ def _touch_after_rename(monkeypatch, parent, make_name_taken=False):
     real_judge = review_scratch.judge_liveness_fd
     calls = {"n": 0}
 
-    def judging(root_fd, display, now, threshold_s, deadline):
+    def judging(root_fd, display, now, threshold_s, deadline, **kwargs):
         calls["n"] += 1
         if os.path.basename(display).startswith(review_scratch.SWEEPING_PREFIX):
             late = Path(display) / "late.txt"
@@ -4329,7 +4351,7 @@ def _touch_after_rename(monkeypatch, parent, make_name_taken=False):
             if make_name_taken:
                 original = parent / ("pact-review-" + os.path.basename(display).split("-")[3])
                 original.mkdir(mode=0o700)
-        return real_judge(root_fd, display, now, threshold_s, deadline)
+        return real_judge(root_fd, display, now, threshold_s, deadline, **kwargs)
 
     monkeypatch.setattr(review_scratch, "judge_liveness_fd", judging)
     return calls
@@ -4411,6 +4433,7 @@ def test_sweep_with_the_real_clock(tmp_path, capsys):
     old = time.time() - 200 * HOUR
     for path in (stale / review_scratch.SESSION_MARKER, stale / "r01/lane/f.txt"):
         os.utime(path, (old, old))
+    _date_subdirs(stale, old)
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert payload["swept"] == [str(stale)]
@@ -4483,22 +4506,103 @@ def test_sweep_judges_a_symlink_by_its_own_time(tmp_path, capsys, clock):
     assert old_target.is_file()
 
 
-def test_sweep_removes_old_files_under_freshly_touched_directories(
+def test_sweep_keeps_old_files_under_freshly_touched_directories(
     tmp_path, capsys, clock
 ):
-    """The measured dead-root shape: a host cleaner bumped every directory to now,
-    the files are days old. Directory times are never evidence."""
+    """Cold r14, inverting the earlier rule: a subdirectory's time is evidence,
+    so a root whose directories were touched within the orphan age is live even
+    when every file in it is days old (a round begin has just created holds
+    only directories)."""
     parent = sweep_parent_dir(tmp_path)
     root = make_session_root(
         parent, "0a1b2c3d", age_hours=200, marker=False,
         files=("r01/a/f.txt", "r02/b/c/g.txt", "r03/target-wt/debug/h.bin"),
     )
-    for dirpath, _dirs, _files in os.walk(root):
-        os.utime(dirpath, (NOW, NOW))
+    _date_subdirs(root, NOW)
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
-    assert payload["swept"] == [str(root)]
-    assert not root.exists()
+    assert payload["swept"] == []
+    assert _reasons(payload)[root.name].startswith(f"live: {root}{os.sep}r0")
+    assert (root / "r01" / "a" / "f.txt").is_file()
+
+
+@pytest.mark.parametrize("fresh_dir", ["r01", "r01/lane"])
+def test_a_round_created_moments_ago_keeps_an_otherwise_dead_root(tmp_path, capsys, clock, fresh_dir):
+    """Cold r14: a session that has just created a round holds only fresh
+    directories while its marker and every file are past the orphan age; a
+    subdirectory's own time keeps the root live."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    os.utime(root / fresh_dir, (NOW, NOW))
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == []
+    assert _reasons(payload)[root.name] == f"live: {root / fresh_dir}"
+
+
+def test_a_root_whose_directories_are_all_old_is_swept(tmp_path, capsys, clock):
+    """Cold r14 control and ruling: the same tree with every directory aged is
+    stale and swept, through the re-check after the rename; a root holding only
+    old directories is stale too, no longer kept as no-evidence."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    dirs_only = make_session_root(parent, "0b1b2c3d", marker=False, files=())
+    (dirs_only / "r01" / "lane").mkdir(mode=0o700, parents=True)
+    _date_subdirs(dirs_only, NOW - 200 * HOUR)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert sorted(payload["swept"]) == [str(root), str(dirs_only)]
+    assert not root.exists() and not dirs_only.exists()
+    assert " without judging it: " not in err
+
+
+def test_the_recheck_after_the_rename_reads_directory_times(tmp_path, capsys, clock, monkeypatch):
+    """Cold r14: a round created between the rename and the re-check makes the
+    re-check find the root live, so the sweep renames it back."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    real_judge = review_scratch.judge_liveness_fd
+    calls = []
+
+    def judge(fd, display, now, threshold_s, deadline, **kwargs):
+        calls.append(display)
+        if len(calls) == 2:
+            os.mkdir(os.path.join(display, "r02"), 0o700)  # fresh: created now
+            os.utime(os.path.join(display, "r02"), (NOW, NOW))
+        return real_judge(fd, display, now, threshold_s, deadline, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert len(calls) == 2
+    assert payload["swept"] == []
+    assert (root / "r02").is_dir() and (root / "r01" / "lane" / "f.txt").is_file()
+    assert [name for name in os.listdir(parent) if name.startswith(review_scratch.SWEEPING_PREFIX)] == []
+
+
+def test_a_leftover_aside_is_not_kept_live_by_a_fresh_directory(tmp_path, capsys, clock, monkeypatch):
+    """Cold r14: an aside a dead sweeper left keeps the earlier rule, since its
+    partial delete refreshes directory times; a fresh subdirectory with no fresh
+    file does not keep it."""
+    real_kill = os.kill
+
+    def dead_pid(pid, sig):
+        if pid == 424242:
+            raise ProcessLookupError(pid)
+        return real_kill(pid, sig)
+
+    monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
+    parent = sweep_parent_dir(tmp_path)
+    leftover = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-424242-{LEFTOVER_SUFFIX}"
+    (leftover / "r01" / "lane").mkdir(mode=0o700, parents=True)
+    (leftover / "r01" / "old.txt").write_text("x", encoding="utf-8")
+    _age(leftover / "r01" / "old.txt", 200)
+    os.utime(leftover / "r01" / "lane", (NOW, NOW))
+    _age(leftover, 2)  # past the leftover's active window
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(leftover)]
+    assert not leftover.exists()
 
 
 def test_sweep_fresh_marker_alone_keeps_a_root_of_old_files(tmp_path, capsys, clock):
@@ -4688,6 +4792,7 @@ def test_sweep_keeps_a_root_whose_only_files_are_hardlinks(tmp_path, capsys, clo
         source.write_text(name, encoding="utf-8")
         os.link(source, linked_only / "r01" / name)
         _age(source, hours)
+    _date_subdirs(linked_only, NOW + AHEAD)  # its only directory is ignored too
     control = make_session_root(parent, "0a1b2c3e", age_hours=200)
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
@@ -5057,6 +5162,7 @@ def test_an_unreadable_subdirectory_alone_is_no_evidence(tmp_path, capsys, clock
     """F23: with nothing else counted, the root is kept as no-evidence, not 'cannot judge'."""
     parent = sweep_parent_dir(tmp_path)
     root = make_session_root(parent, "0a1b2c3d", marker=False, files=("r01/locked/f.txt",))
+    _date_subdirs(root, NOW + AHEAD)  # ignored when listed and when judged unreadable
     os.chmod(root / "r01" / "locked", 0o000)
     try:
         rc, payload, err = _sweep(capsys, parent)
@@ -5098,6 +5204,24 @@ def test_the_free_space_hint_names_the_orphan_floor(tmp_path, capsys, monkeypatc
     assert rc == review_scratch.BELOW_THRESHOLD
     assert out == ""
     assert "shorter idle age (at least 24 h) run:" in err
+
+
+@pytest.mark.parametrize("hours, suggested", [("24", False), ("48", True)])
+def test_the_free_space_hint_suggests_a_shorter_age_only_above_the_floor(tmp_path, capsys, monkeypatch, hours, suggested):
+    """Cold r14: at an orphan age already at the 24 h floor there is no shorter
+    age to suggest, so the hint names none."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _path: types.SimpleNamespace(free=1))
+    parent = sweep_parent_dir(tmp_path)
+    root = parent / f"pact-review-{OWN}"
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01",
+        "--min-free-gb", "15", "--orphan-hours", hours,
+    )
+    assert rc == review_scratch.BELOW_THRESHOLD, err
+    assert f"other sessions' review roots under {parent} are swept after {hours} h idle" in err, err
+    assert ("shorter idle age" in err) is suggested, err
+    assert ("--orphan-hours 24" in err) is suggested, err
 
 
 @pytest.mark.parametrize("parent_name", ["open", "missing"])
@@ -5428,9 +5552,9 @@ def _cache_fixture(tmp_path, monkeypatch):
     real_judge = review_scratch.judge_liveness_fd
     walked = []
 
-    def recording_judge(fd, display, now, threshold_s, deadline):
+    def recording_judge(fd, display, now, threshold_s, deadline, **kwargs):
         walked.append(display)
-        return real_judge(fd, display, now, threshold_s, deadline)
+        return real_judge(fd, display, now, threshold_s, deadline, **kwargs)
 
     monkeypatch.setattr(review_scratch, "judge_liveness_fd", recording_judge)
     return parent, own, stale, walked
@@ -5844,6 +5968,7 @@ def test_a_root_with_no_counted_file_is_reported_and_cached(tmp_path, capsys, cl
     make_session_root(parent, OWN)
     root = make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=())
     (root / "r01" / "empty").mkdir(mode=0o700, parents=True)
+    _date_subdirs(root, NOW + AHEAD)  # directories too far ahead to date it
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert root.is_dir()
@@ -5873,11 +5998,11 @@ def test_the_re_check_after_rename_caches_only_lasting_reasons(
     real_judge = review_scratch.judge_liveness_fd
     calls = []
 
-    def second_call_forced(fd, display, now, threshold_s, deadline):
+    def second_call_forced(fd, display, now, threshold_s, deadline, **kwargs):
         calls.append(display)
         if len(calls) == 2:
             return verdict
-        return real_judge(fd, display, now, threshold_s, deadline)
+        return real_judge(fd, display, now, threshold_s, deadline, **kwargs)
 
     monkeypatch.setattr(review_scratch, "judge_liveness_fd", second_call_forced)
     rc, _payload, err = _sweep(capsys, parent)
@@ -6335,19 +6460,22 @@ def test_begins_sweep_leaves_the_roots_after_its_time_budget_untouched(tmp_path,
     assert _budget_line(second) in err
 
 
+_REAL_JUDGE = review_scratch.judge_liveness_fd
+
+
 def _spend_budget_on_walk(monkeypatch, clock, walk_number, deadlines=None):
     """Patch judge_liveness_fd so the budget is spent as walk number WALK_NUMBER
     starts; DEADLINES, when given, collects each call's deadline argument."""
     real_judge = review_scratch.judge_liveness_fd
     walks = []
 
-    def judge(fd, display, now, threshold_s, deadline):
+    def judge(fd, display, now, threshold_s, deadline, **kwargs):
         walks.append(display)
         if deadlines is not None:
             deadlines.append(deadline)
         if len(walks) == walk_number:
             clock[0] = review_scratch.SWEEP_BUDGET_SECONDS  # spent before the walk reaches r01/
-        return real_judge(fd, display, now, threshold_s, deadline)
+        return real_judge(fd, display, now, threshold_s, deadline, **kwargs)
 
     monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge)
     return walks
@@ -6464,6 +6592,57 @@ def test_a_budget_record_goes_once_its_root_is_walked_to_a_verdict(tmp_path, cap
     assert root.name not in _own_cache(parent)
 
 
+def test_a_budget_record_for_a_root_a_begin_does_not_reach_is_carried_forward(tmp_path, capsys, monkeypatch):
+    """Cold r14: a root whose walk ran out stays last for as long as later
+    budgeted sweeps do not reach it, not only for the next one."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    clock = _monotonic_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    big = make_session_root(parent, "0a1b2c3d", age_hours=200)  # first in name order
+    first = make_session_root(parent, "0b1b2c3d", age_hours=200)
+    second = make_session_root(parent, "0c1b2c3d", age_hours=200)
+
+    def begin(label):
+        rc, out, err = run(
+            capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--session", OWN,
+            "--label", label, "--min-free-gb", "0",
+        )
+        assert rc == 0, err
+        return json.loads(out), err
+
+    _spend_budget_on_walk(monkeypatch, clock, 1)
+    _out, err = begin("r01")
+    assert _budget_line(big, first, second) in err
+    # The second begin removes one root, then runs out before it reaches either other root.
+    real_sweep_one = review_scratch._sweep_one
+    visited = []
+
+    def spend_after_the_first_root(parent_fd, pdisp, name, *args, **kwargs):
+        outcome = real_sweep_one(parent_fd, pdisp, name, *args, **kwargs)
+        if name.startswith("pact-review-0"):
+            visited.append(name)
+            if len(visited) == 1:
+                clock[0] = review_scratch.SWEEP_BUDGET_SECONDS
+        return outcome
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", _REAL_JUDGE)
+    monkeypatch.setattr(review_scratch, "_sweep_one", spend_after_the_first_root)
+    clock[0] = 0.0
+    out, err = begin("r02")
+    assert visited[0] == first.name
+    assert out["swept"] == [str(first)]
+    assert _budget_line(second, big) in err
+    assert _own_cache(parent)[big.name]["reason"] == "budget"
+    assert second.name not in _own_cache(parent)
+    # The third begin still visits the big root last: its record was carried forward.
+    visited.clear()
+    clock[0] = 0.0
+    out, err = begin("r03")
+    assert visited[0] == second.name
+    assert out["swept"] == [str(second)]
+    assert big.is_dir() and _budget_line(big) in err
+
+
 def test_the_budget_line_names_only_the_roots_with_work_left(tmp_path, capsys, monkeypatch):
     """Cold r13: after the budget is spent every root still goes through the
     cheap checks; one they keep anyway is reported as before and not named as
@@ -6497,9 +6676,9 @@ def test_a_walk_inside_one_large_directory_stops_at_the_time_budget(tmp_path, ca
     root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=tuple(f"f{i:03d}.txt" for i in range(300)))
     real_judge = review_scratch.judge_liveness_fd
 
-    def judge(*args):
+    def judge(*args, **kwargs):
         clock[0] = review_scratch.SWEEP_BUDGET_SECONDS  # spent once this walk has started
-        return real_judge(*args)
+        return real_judge(*args, **kwargs)
 
     monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge)
     rc, out, err = _begin_own(capsys, parent)
@@ -6809,6 +6988,52 @@ def test_a_malformed_stuck_entry_is_dropped_and_its_record_kept(tmp_path, entry)
     assert records == {"pact-review-0a1b2c3d": _cache_record()}
 
 
+@pytest.mark.parametrize(
+    "when",
+    [10 ** 400, True, -1, float("inf"), float("nan"), 2 ** 53, "5"],
+    ids=["huge-int", "bool", "negative", "inf", "nan", "2**53", "str"],
+)
+def test_a_cache_record_with_an_absurd_time_reads_as_no_record(tmp_path, when):
+    """Cold r14: a record time that is not a finite number in [0, 2**53) drops
+    the whole record, so the sweep walks the root as if there were no cache."""
+    records = _read_cache_with(tmp_path, {"pact-review-0a1b2c3d": _cache_record(reason="walk-limit", when=when)})
+    assert records == {}
+
+
+@pytest.mark.parametrize("when", [5, 5.5, NOW], ids=["int", "float", "now"])
+def test_a_cache_record_with_a_plain_time_is_kept(tmp_path, when):
+    """Cold r14 control for the absurd-time arm."""
+    records = _read_cache_with(tmp_path, {"pact-review-0a1b2c3d": _cache_record(reason="walk-limit", when=when)})
+    assert records["pact-review-0a1b2c3d"]["when"] == when
+
+
+@pytest.mark.parametrize("command", ["begin", "sweep"])
+def test_a_cache_record_dated_beyond_any_float_does_not_stop_the_sweep(tmp_path, capsys, monkeypatch, command):
+    """Cold r14: a record whose time overflows a float (10**400) is dropped, so
+    begin and the sweep command both walk and remove the stale root it names."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    parent = sweep_parent_dir(tmp_path)
+    own = make_session_root(parent, OWN)
+    stale = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    st = os.stat(stale)
+    record = {
+        "dev": st.st_dev, "ino": st.st_ino, "mtime_ns": st.st_mtime_ns, "ctime_ns": st.st_ctime_ns,
+        "reason": "walk-limit", "when": 10 ** 400,
+    }
+    (own / review_scratch.SWEEP_CACHE).write_text(json.dumps({stale.name: record}), encoding="utf-8")
+    if command == "sweep":
+        rc, payload, err = _sweep(capsys, parent)
+        swept = payload["swept"]
+    else:
+        rc, out, err = run(
+            capsys, "begin", "--root", str(own), "--session", OWN, "--label", "r01", "--min-free-gb", "0",
+        )
+        swept = json.loads(out)["swept"]
+    assert rc == 0, err
+    assert swept == [str(stale)]
+    assert not stale.exists()
+
+
 def test_a_valid_stuck_entry_is_kept(tmp_path):
     """Cold r13 control for the malformed-entry arm."""
     records = _read_cache_with(tmp_path, {"pact-review-0a1b2c3d": _cache_record(entry=_ENTRY)})
@@ -6874,37 +7099,46 @@ def test_the_finish_hint_carries_a_non_default_orphan_age(tmp_path, capsys, monk
 
 
 @pytest.mark.parametrize(
-    "argv, phrases",
+    "argv, phrases, gone",
     [
         ([], [
             "a read-only marker you own is still refreshed",
+            "end and prune warn and recreate a missing or blank marker",
             "a same-device bind mount, or a mount at the deletion target itself, is not detected",
-        ]),
+        ], []),
         (["begin"], [
             "Missing parent components of the root are created 0o700",
             "never a reviewer's clone that happens to contain a tmp/ directory",
             "begin refuses (exit 2, 'root moved while begin was opening it ... re-run begin') and creates no round",
-        ]),
-        (["end"], ["a part it could not remove is reported (exit 4)"]),
+            "Its 20 s time budget covers only the liveness walks",
+            "A root whose walk stopped is recorded in this session's own root, so this session's next begin visits it last.",
+        ], ["visited after the others by the next budgeted sweep"]),
+        (["end"], ["a part it could not remove is reported (exit 4)"], []),
         (["prune"], [
             "With --keep 0 it removes every child it may remove",
             "then the root itself",
             "keeps the root (root=left, exit 0 unless a deletion failed)",
-        ]),
+        ], []),
         (["sweep"], [
             "renamed back to pact-review-TAG when its own marker names TAG, the run is not --dry-run and that name is free",
             "when its name was taken meanwhile it stays aside with a warning",
             "when the aside itself could not be removed, while its device, inode and times are unchanged",
-        ]),
+            "A root is idle when no single-link file and no directory below it changed within the orphan age",
+            "times over 1 h ahead and the root's own time never count, so a root of only old directories is idle",
+            "In an earlier sweeper's aside only files, and subdirectories the walk cannot read, count.",
+            "A record only keeps a root or aside or orders the next visit; a missing or malformed one reads as no record.",
+        ], ["a directory's time counts only for a subdirectory the walk is not permitted to read"]),
     ],
     ids=["main", "begin", "end", "prune", "sweep"],
 )
-def test_each_help_states_the_rules_the_cut_docstring_moved_there(capsys, argv, phrases):
-    """Cold r13: the module docstring points to --help, so each guarantee it
-    used to state is pinned where it now lives."""
+def test_each_help_states_the_rules_the_cut_docstring_moved_there(capsys, argv, phrases, gone):
+    """Cold r13, r14: the module docstring points to --help, so each guarantee it
+    used to state is pinned where it now lives, and a rule cycle 14 replaced is
+    not stated beside its replacement."""
     with pytest.raises(SystemExit) as stop:
         review_scratch.main([*argv, "--help"])
     assert stop.value.code == 0
     text = " ".join(capsys.readouterr().out.split())
     missing = [phrase for phrase in phrases if phrase not in text]
     assert missing == [], text
+    assert [phrase for phrase in gone if phrase in text] == [], text
