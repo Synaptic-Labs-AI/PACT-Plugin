@@ -56,6 +56,7 @@ UNJUDGED_PREFIX = "review-scratch: warning: sweep kept "
 UNJUDGED_MARK = " without judging it: "
 NO_MARKER_REASON = "no-marker"  # no marker and no rNN directory: maybe not the helper's
 NO_EVIDENCE_REASON = "no-evidence"  # no counted file at all: no age to judge
+FUTURE_DETAIL = "contents dated in the future"  # a no-evidence root whose skipped entries were dated over 1 h ahead
 CANNOT_DELETE_REASON = "cannot delete"  # a stale aside whose delete failed
 # The PID is bounded to ten digits; one too large for a pid_t reads as alive
 # (_pid_alive). The random suffix keeps two sweepers from ever targeting one name.
@@ -84,6 +85,10 @@ def _monotonic():
 
 class Refusal(Exception):
     """A safety check failed; exit 2."""
+
+
+class SweepParentRefusal(Refusal):
+    """The sweep's parent could not be opened, was unsafe or could not be read; exit 2."""
 
 
 class UsageError(Exception):
@@ -166,26 +171,28 @@ begin') and creates no round. It checks this again just before creating the
 round (after the sweep, when begin runs one) and refuses the same way, with
 'root moved before begin could create the round'.
 
-A begin without --lane first sweeps the root's parent (see sweep --help). Its
-20 s time budget covers only the liveness walks: no walk starts once it is
-spent and a running walk stops, keeping its root; a rename's re-check and a
-delete always finish, so a begin deletes every dead root it judged within the
-budget before returning and can take the budget plus a re-check and a delete of
-every dead root it judged within it. A root whose walk needs more than the
-budget is never finished by begin, only by the sweep command. A root whose walk
-stopped is recorded in this session's own root: while the root's own times are
-unchanged and the record is within the orphan age, this session's next begin
-skips it without a walk, and after that visits it last; a sweep command without
---dry-run that finishes judges it and drops the record (--dry-run, or a sweep
-stopped by an error, writes no cache, so the record stays until a sweep that
-finishes drops it or it lapses at the orphan age). One warning lists the roots
-the budget left and another the roots skipped as recorded overruns, and an
-exit-3 refusal gives the sweep command that finishes them, as it does when the
-sweep stopped on an error; when neither happened but the sweep kept roots
-without judging them, it gives the sweep command that re-checks them instead.
-An invalid PACT_REVIEW_ORPHAN_HOURS or --session skips the sweep with a
-warning; an OS error or refusal inside the sweep stops it with a warning, and
-begin keeps its own exit.
+A begin without --lane prunes this session's surplus rounds and clears the
+retained rounds' tmp directories, then sweeps the root's parent (see sweep
+--help). Its 20 s time budget covers only the liveness walks: no walk starts
+once it is spent and a running walk stops, keeping its root; a rename's
+re-check and a delete always finish, so a begin deletes every dead root it
+judged within the budget before returning and can take the budget plus a
+re-check and a delete of every dead root it judged within it. A root whose walk
+needs more than the budget is never finished by begin, only by the sweep
+command. A root whose walk stopped is recorded in this session's own root:
+while the root's own times are unchanged and the record is within the orphan
+age, this session's next begin skips it without a walk, and after that visits
+it last; a sweep command without --dry-run that finishes judges it and drops
+the record (--dry-run, or a sweep stopped by an error, writes no cache, so the
+record stays until a sweep that finishes drops it or it lapses at the orphan
+age). One warning lists the roots the budget left and another the roots skipped
+as recorded overruns, and an exit-3 refusal gives the sweep command that
+finishes them, as it does when the sweep stopped on an error other than a
+refused parent, for which it says what to fix instead; when neither happened
+but the sweep kept roots without judging them, it gives the sweep command that
+re-checks them instead. An invalid PACT_REVIEW_ORPHAN_HOURS or --session skips
+the sweep with a warning; an OS error or refusal inside the sweep stops it with
+a warning, and begin keeps its own exit.
 
 Output: one JSON object on stdout when the round is created (also on exit 4),
 none on exit 1, 2 or 3. Keys: root, round_dir, scratch_dir, tmp, tmpdir_len,
@@ -223,12 +230,14 @@ within the orphan age; a file with more than one hard link never counts, so
 writes only to hard-linked files (such as git objects a clone shares with
 another checkout) do not keep a root alive; times over 1 h ahead and the root's
 own time never count, so a root of only old directories is idle. A root with
-nothing to date is kept (no-evidence); an aside with nothing to date is
-removed. In an earlier sweeper's aside only files count; a subdirectory the
-walk cannot read keeps the aside when its own time is within the orphan age,
-and otherwise does not count. So a root of only directories that a sweeper
-moved aside and then crashed before re-checking is deleted by a later sweep
-however recently its directories changed.
+nothing to date is kept (no-evidence); when it holds entries dated over 1 h
+ahead the warning says 'contents dated in the future', and no sweep removes it:
+remove it by hand. An aside with nothing to date is removed. In an earlier
+sweeper's aside only files count; a subdirectory the walk cannot read keeps the
+aside when its own time is within the orphan age, and otherwise does not count.
+So a root of only directories that a sweeper moved aside and then crashed
+before re-checking is deleted by a later sweep however recently its directories
+changed.
 
 Every root or aside kept without a verdict (for example group-writable, a
 foreign marker, no marker and no rNN directory, walk-limit over 1000000 entries
@@ -246,8 +255,10 @@ drops the record, while --dry-run and a sweep stopped by an error write no
 cache, so the record stays until a sweep that finishes drops it or it lapses at
 the orphan age. Any other record only keeps a root or aside; a missing or
 malformed one reads as no record, and a sweep without --dry-run that finishes
+first removes an empty directory at that name (a non-empty one stays), then
 replaces the file with its own records, or unlinks the file's name when it has
-none.
+none; it writes nothing when another sweep of this session changed the file
+after this one read it.
 
 An idle root is renamed aside to .pact-review-sweeping-TAG-PID-HEX, re-checked
 and deleted; a heartbeat that reaches the moved root itself before the re-check
@@ -1493,17 +1504,17 @@ def open_sweep_parent(parent):
     try:
         fd = os.open(display, os.O_RDONLY | os.O_DIRECTORY)
     except OSError as exc:
-        raise Refusal(f"cannot open sweep parent {display}: {exc}")
+        raise SweepParentRefusal(f"cannot open sweep parent {display}: {exc}")
     try:
         st = os.fstat(fd)
     except OSError as exc:
         os.close(fd)
-        raise Refusal(f"cannot open sweep parent {display}: {exc}")
+        raise SweepParentRefusal(f"cannot open sweep parent {display}: {exc}")
     owner_ok = st.st_uid in (0, os.geteuid())
     mode_ok = bool(st.st_mode & stat.S_ISVTX) or (st.st_mode & 0o022) == 0
     if not (owner_ok and mode_ok):
         os.close(fd)
-        raise Refusal(
+        raise SweepParentRefusal(
             "sweep parent must be owned by root or the current user and be sticky "
             f"or not group/other-writable: {display}"
         )
@@ -1526,13 +1537,15 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_d
     What counts is in HELP_SWEEP; count_dirs adds directories below the root.
     Each directory's entries are judged before its subdirectories, and the walk
     returns at the first fresh one. A subdirectory that cannot be read is judged
-    by its own mtime; a vanished entry is skipped. With a deadline (a
-    _monotonic() value) a walk still running stops with "budget". Makes no
+    by its own mtime; a vanished entry is skipped. A no-evidence verdict whose
+    walk skipped an entry dated over 1 h ahead carries FUTURE_DETAIL. With a
+    deadline (a _monotonic() value) a walk still running stops with "budget". Makes no
     mutation; any other OSError returns error, which keeps the root.
     """
     stack = []
     current = display
     counted = False
+    future = False  # an entry was skipped only for a time over 1 h ahead
     visited = 0
 
     def out_of_time():
@@ -1543,7 +1556,7 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_d
 
         def scan(fd, path):
             """Judge fd's non-directories; return (verdict, []) or (None, subdirs)."""
-            nonlocal counted, visited, current
+            nonlocal counted, future, visited, current
             subdirs = []
             with os.scandir(fd) as entries:
                 for entry in entries:
@@ -1562,7 +1575,9 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_d
                         if st.st_dev != root_dev:
                             return ("mount-point", f"mount point at {child}"), []
                         subdirs.append((entry.name, child, st))
-                        if count_dirs and st.st_mtime <= now + FUTURE_SLACK_SECONDS:
+                        if count_dirs and st.st_mtime > now + FUTURE_SLACK_SECONDS:
+                            future = True
+                        elif count_dirs:
                             if st.st_mtime >= now - threshold_s:
                                 return ("fresh", child), []
                             counted = True
@@ -1571,6 +1586,7 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_d
                         continue
                     mtime = st.st_mtime
                     if mtime > now + FUTURE_SLACK_SECONDS:
+                        future = True
                         continue
                     if mtime >= now - threshold_s:
                         return ("fresh", child), []
@@ -1621,7 +1637,9 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_d
         for fd, _, owned in stack:
             if owned:
                 os.close(fd)
-    return ("stale", "") if counted else ("no-evidence", "")
+    if counted:
+        return ("stale", "")
+    return ("no-evidence", FUTURE_DETAIL if future else "")
 
 
 def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
@@ -1885,10 +1903,29 @@ def _stuck_entry_matches(record, fd):
         return True
     try:
         rel, dev, ino = entry["path"], entry["dev"], entry["ino"]
-        st = os.stat(rel, dir_fd=fd, follow_symlinks=False)
+        st = _lstat_beneath(fd, rel)
     except (OSError, TypeError, KeyError, ValueError):
         return False
     return (st.st_dev, st.st_ino) == (dev, ino)
+
+
+def _lstat_beneath(dir_fd, rel):
+    """lstat rel below dir_fd, following no symlink at any component.
+
+    Each directory component is opened with O_NOFOLLOW from the one before, so
+    a symlinked intermediate directory raises OSError instead of being followed.
+    """
+    parts = rel.split(os.sep)
+    opened = []
+    current = dir_fd
+    try:
+        for part in parts[:-1]:
+            current = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=current)
+            opened.append(current)
+        return os.stat(parts[-1], dir_fd=current, follow_symlinks=False)
+    finally:
+        for fd in opened:
+            os.close(fd)
 
 
 def _cached_record(cache_in, name, kind, fst):
@@ -1904,12 +1941,38 @@ def _cached_record(cache_in, name, kind, fst):
     return record
 
 
-def _write_sweep_cache(own_fd, records, previous):
+def _sweep_cache_identity(own_fd):
+    """What is at the cache name: (dev, ino, mode, size, mtime_ns, ctime_ns), None when absent.
+
+    Any other stat failure returns a value equal to nothing, so the write is skipped.
+    """
+    try:
+        st = os.stat(SWEEP_CACHE, dir_fd=own_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return object()
+    return (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _write_sweep_cache(own_fd, records, previous, seen):
     """Replace the cache with this sweep's records; best effort, unchanged is a no-op.
 
-    With no records the name is always unlinked, so an entry the read rejected
+    seen is _sweep_cache_identity from before the read. When the entry at the
+    name has changed since (another sweep of this session wrote it), nothing is
+    written, so that sweep's records are not dropped. This is not a lock: a
+    change between this check and the replace or unlink is still lost.
+    An empty directory at the name is removed first; a non-empty one stays.
+    With no records the name is then unlinked, so an entry the read rejected
     (malformed, too deep, non-regular, foreign) is not re-read by every run.
     """
+    if _sweep_cache_identity(own_fd) != seen:
+        return
+    if seen is not None and stat.S_ISDIR(seen[2]):
+        try:
+            os.rmdir(SWEEP_CACHE, dir_fd=own_fd)
+        except OSError:
+            pass
     if not records:
         _unlink_at(own_fd, SWEEP_CACHE)
         return
@@ -2161,7 +2224,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                     return skip(f"live: {detail}; restored to {restored}")
             return skip(f"live: {detail}")
         if verdict == "no-evidence":
-            return unjudged_walk(NO_EVIDENCE_REASON, fd)
+            return unjudged_walk(_no_evidence_reason(detail), fd)
         if verdict == "walk-limit":
             return unjudged_walk(verdict, fd)
         if verdict == "mount-point":
@@ -2250,7 +2313,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                     f"cannot judge after rename: {detail}", fd, permanent=False
                 )
             if verdict == "no-evidence":
-                return unjudged_walk(f"{NO_EVIDENCE_REASON} after rename", fd)
+                return unjudged_walk(_no_evidence_reason(detail, " after rename"), fd)
             return skip(f"live after rename: {detail}")
 
         # A begin that started after the move made a fresh root at the session's
@@ -2283,7 +2346,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                 rel = os.path.relpath(failures[0][0], new_display)
                 if rel != os.curdir and not rel.startswith(os.pardir):
                     try:
-                        est = os.stat(os.path.join(new, rel), dir_fd=parent_fd, follow_symlinks=False)
+                        est = _lstat_beneath(parent_fd, os.path.join(new, rel))
                     except OSError:
                         est = None
                     if est is not None:
@@ -2332,10 +2395,11 @@ def sweep_parent(parent, own_session, orphan_hours, dry_run, warnings, result=No
                     if entry.name.startswith((ROOT_PREFIX, SWEEPING_PREFIX))
                 )
         except OSError as exc:
-            raise Refusal(f"cannot read sweep parent {pdisp}: {exc}")
+            raise SweepParentRefusal(f"cannot read sweep parent {pdisp}: {exc}")
         threshold_s = orphan_hours * 3600
         own_fd = _open_own_root(parent_fd, own_session, parent_dev)
         try:
+            seen = _sweep_cache_identity(own_fd) if own_fd is not None else None
             cache_in = _read_sweep_cache(own_fd) if own_fd is not None else {}
             cache_out = {}
             if deadline is not None:
@@ -2349,7 +2413,7 @@ def sweep_parent(parent, own_session, orphan_hours, dry_run, warnings, result=No
                     deadline=deadline, left=left,
                 )
             if own_fd is not None and not dry_run:
-                _write_sweep_cache(own_fd, cache_out, cache_in)
+                _write_sweep_cache(own_fd, cache_out, cache_in, seen)
         finally:
             if own_fd is not None:
                 os.close(own_fd)
@@ -2384,6 +2448,12 @@ def root_moved_refusal(root, before_round=False):
     )
 
 
+def _no_evidence_reason(detail, suffix=""):
+    """The keep reason for a no-evidence verdict; detail names future-dated contents."""
+    reason = NO_EVIDENCE_REASON + suffix
+    return f"{reason}: {detail}" if detail else reason
+
+
 def unjudged_warning(path, reason):
     """The line for a root the sweep kept without reaching a liveness verdict."""
     return (
@@ -2396,7 +2466,7 @@ def sweep_stopped_warning(exc, result, dry_run=False):
     """The warning for a sweep that raised; names the roots it had already removed
     (under --dry-run, the roots it would have removed)."""
     if not result["swept"]:
-        return f"review-scratch: warning: sweep skipped: {exc}"
+        return f"review-scratch: warning: sweep stopped: {exc}"
     done = "would sweep" if dry_run else "already swept"
     return f"review-scratch: warning: sweep stopped: {exc}; {done}: {', '.join(result['swept'])}"
 
@@ -2833,6 +2903,7 @@ def cmd_begin(args):
             )
         sweep_left = []  # roots the time budget left for the next sweep
         sweep_stopped = False  # the sweep raised before it finished
+        sweep_refused = False  # the sweep's parent was refused: no command can finish it
         sweep_overruns = []  # of those, roots skipped on an earlier begin's overrun record
         if sweep_skip is None and sweeps:
             try:
@@ -2842,7 +2913,8 @@ def cmd_begin(args):
                 )
             except (OSError, Refusal, UsageError) as exc:  # the sweep's own failures cost only the sweep
                 sweep_warnings.append(sweep_stopped_warning(exc, sweep_result))
-                sweep_stopped = True
+                sweep_refused = isinstance(exc, SweepParentRefusal)
+                sweep_stopped = not sweep_refused
             sweep_overruns = [
                 item["path"] for item in sweep_result["skipped"] if item["reason"] == OVERRUN_SKIP
             ]
@@ -2945,6 +3017,12 @@ def cmd_begin(args):
                         )
                     if sweep_stopped:
                         parts.append("stopped on an error before it finished")
+                    if sweep_refused:
+                        sweep_hint += (
+                            f"; the sweep stopped on an error: its parent {parent} was "
+                            "refused, so no sweep can run there until that directory is "
+                            "readable, owned by root or you, and sticky or not group/other-writable"
+                        )
                     if parts:
                         sweep_hint += (
                             f"; the sweep {' and '.join(parts)}; to finish it run: "

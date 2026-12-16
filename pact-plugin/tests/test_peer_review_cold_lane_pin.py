@@ -697,10 +697,10 @@ class TestReviewScratchLifecycle:
         ("If `begin` is killed before it prints its JSON, or keeps running in the background past the timeout, "
          "re-run the same `begin` with the same label and use the round it prints.", (
          "the killed- and background-begin re-run rule")),
-        ("If that re-run warns that its sweep stopped at its 20 s time budget or skipped a root whose walk overran "
-         "an earlier budget, run the same script's `sweep` with the same `--session` tag and `--parent` set to "
-         "the directory that holds the root", (
-         "when the re-run's sweep leaves a root for the sweep command")),
+        ("Whenever a round-start `begin` warns that its sweep stopped at its 20 s time budget or skipped a root "
+         "whose walk overran an earlier budget, run the same script's `sweep` with the same `--session` tag and "
+         "`--parent` set to the directory that holds the root", (
+         "when any round-start begin's sweep leaves a root for the sweep command")),
         ("with a shell timeout of at least 10 minutes, to reclaim that root, and report its exit and warning lines "
          "to the user.", (
          "the sweep command's timeout and report rule after a budget-stopped re-run")),
@@ -780,6 +780,7 @@ class TestReviewScratchLifecycle:
             "a kill after the round directory is made leaves the round",
             "the same-label re-run is still correct",
             "The re-run's sweep finishes the interrupted delete",
+            "If that re-run warns that its sweep stopped",
         ):
             assert old not in section, f"the cold lane still carries the replaced wording {old!r}"
 
