@@ -448,26 +448,86 @@ def test_b2_a_second_task_gets_its_own_entry(tmp_path):
     ]
 
 
-def test_note_deferral_keeps_one_entry_per_source(tmp_path):
-    """The log-once rule is per source too: the same task deferred from two
-    hook names gives two entries, and a repeat of either adds none."""
-    home = tmp_path / "home"
-    home.mkdir()
+def test_b2_two_sessions_deferring_one_task_id_log_two_entries(tmp_path):
+    """Two lead sessions, each with its own team store holding task 7, defer
+    with no context file: the failure log keeps one entry per session."""
+    home = _home(tmp_path, lead_session=SID)
+    other_sid = "dddddddd-1111-2222-3333-444444444444"
+    other_team = "session-coverage-two"
+    (home / ".claude" / "teams" / other_team).mkdir(parents=True)
+    (home / ".claude" / "teams" / other_team / "config.json").write_text(
+        json.dumps({"leadSessionId": other_sid}), encoding="utf-8")
+    other_store = home / ".claude" / "tasks" / other_team
+    other_store.mkdir(parents=True)
+    (home / ".claude" / "tasks" / TEAM / "7.json").replace(other_store / "7.json")
+    (home / ".claude" / "tasks" / TEAM / "7.json").write_text(
+        (other_store / "7.json").read_text(encoding="utf-8"), encoding="utf-8")
+    second = _b2_payload()
+    second["session_id"] = other_sid
+    lines = []
+    for payload in (B2_PAYLOAD, second, B2_PAYLOAD, second):
+        result = _run(GATE, home, payload)
+        assert result.returncode == 0, result.stderr
+        lines += _token_lines(result)
+    assert len(lines) == 4
+    keys = [e.get("dedupe_key") for e in _failures(home)]
+    assert len(keys) == 2 and len(set(keys)) == 2
+    assert all(isinstance(k, str) and len(k) == 64 for k in keys)
+
+
+def test_b2_task_ids_sharing_a_long_prefix_log_two_entries(tmp_path):
+    """Two task ids that share their first 120 characters each keep their
+    own failure-log entry: the dedupe compares the whole id."""
+    home = _home(tmp_path, lead_session=SID)
+    store = home / ".claude" / "tasks" / TEAM
+    ids = ["7" * 120 + "a", "7" * 120 + "b"]
+    for task_id in ids:
+        (store / f"{task_id}.json").write_text(json.dumps({
+            "id": task_id, "owner": "architect", "subject": "coverage subject",
+            "status": "completed", "metadata": {"handoff": HANDOFF}}), encoding="utf-8")
+    for task_id in ids + ids:
+        result = _run(GATE, home, _b2_payload(task_id))
+        assert result.returncode == 0, result.stderr
+    assert len(_failures(home)) == 2
+
+
+def _note_deferrals(home, calls):
+    """Run note_deferral(source, 'lead', '7', None, session_id) for each
+    (source, session_id) in a child process against this home."""
     script = (
         "from shared.frame_role import note_deferral\n"
-        "for source in ('task_lifecycle_gate', 'agent_handoff_emitter',"
-        " 'task_lifecycle_gate'):\n"
-        "    note_deferral(source, 'lead', '7')\n"
+        "for source, sid in " + repr(calls) + ":\n"
+        "    note_deferral(source, 'lead', '7', None, sid)\n"
     )
     result = subprocess.run(
         [CHILD_PYTHON, "-c", script], capture_output=True, text=True,
         timeout=30, cwd=str(home), env={**_env(home), "PYTHONPATH": str(HOOKS_DIR)},
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_note_deferral_keeps_one_entry_per_source(tmp_path):
+    """The log-once rule is per source too: the same task deferred from two
+    hook names in one session gives two entries, and a repeat adds none."""
+    home = tmp_path / "home"
+    home.mkdir()
+    _note_deferrals(home, [("task_lifecycle_gate", SID), ("agent_handoff_emitter", SID),
+                           ("task_lifecycle_gate", SID)])
     assert sorted(e["error"] for e in _failures(home)) == [
         f"{TOKEN} frame=lead source={s} task_id=7"
         for s in ("agent_handoff_emitter", "task_lifecycle_gate")
     ]
+
+
+@pytest.mark.parametrize("session_id", [None, "", "   "])
+def test_note_deferral_without_a_session_id_appends_every_call(tmp_path, session_id):
+    """With no non-blank session id there is no dedupe key, so each call
+    appends."""
+    home = tmp_path / "home"
+    home.mkdir()
+    _note_deferrals(home, [("task_lifecycle_gate", session_id)] * 3)
+    entries = _failures(home)
+    assert len(entries) == 3 and all("dedupe_key" not in e for e in entries)
 
 
 # './.' sanitises to '..' once and to '' twice, so it pins that the gate passes

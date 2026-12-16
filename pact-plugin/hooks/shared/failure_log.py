@@ -48,6 +48,7 @@ Permissions: 0o600 (owner read/write only); parent directory 0o700.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -78,7 +79,7 @@ _ERROR_MAX_CHARS = 200
 
 def _same_entry(line: str, record: dict[str, Any]) -> bool:
     """True when the stored JSONL line has the record's classification and
-    error text."""
+    dedupe_key."""
     try:
         entry = json.loads(line)
     except (json.JSONDecodeError, ValueError, RecursionError):
@@ -86,7 +87,7 @@ def _same_entry(line: str, record: dict[str, Any]) -> bool:
     return (
         isinstance(entry, dict)
         and entry.get("classification") == record["classification"]
-        and entry.get("error") == record["error"]
+        and entry.get("dedupe_key") == record["dedupe_key"]
     )
 
 
@@ -95,7 +96,7 @@ def append_failure(
     error: str | None,
     cwd: str | None = None,
     source: str | None = None,
-    unless_present: bool = False,
+    dedupe_key: str | None = None,
 ) -> None:
     """
     Append a hook failure record to the ring buffer log.
@@ -116,6 +117,8 @@ def append_failure(
         cwd            — current working directory (optional)
         source         — session source hint (optional, e.g. "startup",
                          "resume", "compact")
+        dedupe_key     — sha256 hex of the caller's dedupe key; present only
+                         when one was given
 
     Rotation: reads the existing log, keeps the most recent
     (MAX_ENTRIES - 1) entries, appends the new record, and writes the full
@@ -135,9 +138,12 @@ def append_failure(
         cwd: Current working directory at the time of failure (optional).
         source: Session source string from stdin input (optional); left
                 unset by note_deferral, which puts the hook name in error.
-        unless_present: When True, append nothing if a kept entry already has
-                this classification and error text. The check runs under the
-                same lock as the append, so concurrent callers log once.
+        dedupe_key: When given, the record stores its sha256 hex as
+                "dedupe_key", and nothing is appended if a kept entry already
+                has this classification and that dedupe_key. The full key is
+                hashed, never a truncated copy. The check runs under the same
+                lock as the append, so concurrent callers log once. None
+                appends every call.
     """
     try:
         # Construct the record up front so any formatting failure (unlikely
@@ -156,6 +162,10 @@ def append_failure(
             "cwd": cwd[:_ERROR_MAX_CHARS] if cwd is not None else None,
             "source": source[:_ERROR_MAX_CHARS] if source is not None else None,
         }
+        if dedupe_key is not None:
+            record["dedupe_key"] = hashlib.sha256(
+                dedupe_key.encode("utf-8", "surrogatepass")
+            ).hexdigest()
 
         log_path = get_failure_log_path()
         # Ensure parent dir exists. 0o700 matches the rest of PACT's
@@ -200,13 +210,13 @@ def append_failure(
                     continue
                 kept.append(stripped)
 
-            # Ring buffer cap: keep the most recent (MAX_ENTRIES - 1) so the
-            # new record lands within the cap.
-            if unless_present and any(
+            if "dedupe_key" in record and any(
                 _same_entry(line, record) for line in kept
             ):
                 return
 
+            # Ring buffer cap: keep the most recent (MAX_ENTRIES - 1) so the
+            # new record lands within the cap.
             if len(kept) > MAX_ENTRIES - 1:
                 kept = kept[-(MAX_ENTRIES - 1):]
 

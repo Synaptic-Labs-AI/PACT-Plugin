@@ -76,28 +76,38 @@ def deferral_line(source: str, frame: str, task_id: object) -> str:
 
 
 def note_deferral(
-    source: str, frame: str, task_id: object, cwd: object = None
+    source: str,
+    frame: str,
+    task_id: object,
+    cwd: object = None,
+    session_id: object = None,
 ) -> None:
     """Failure-log entry. Call it only from a frame whose agent_type is a
     PACT lead spelling (pact_context.is_lead); a frame classified lead by the
     team-config scan alone (an in-process teammate, or a lead launched
     without --agent) must not call it. A teammate or unknown frame writes
-    nothing here either. Never raises. At most one entry per deferral line:
-    the append is skipped while the log still holds an entry with the same
-    text (same source and task_id), so repeated writes or completions of one
-    task log once. Its one caller is the lead-side emit, after the
-    eligibility checks.
+    nothing here either. Never raises. At most one entry per session, source
+    and task_id while that entry is in the log: the dedupe key is the
+    session_id, source and journal_task_id(task_id), untruncated, so repeated
+    writes or completions of one task in one session log once. With no
+    non-blank string session_id every call appends. Its one caller is the
+    lead-side emit, after the eligibility checks.
 
     The failure log's source field names the session source, so it is left
     unset; the hook name is in the error text (source=<hook>)."""
     if frame != FRAME_LEAD:
         return
     try:
+        dedupe_key = None
+        if isinstance(session_id, str) and session_id.strip():
+            dedupe_key = "\x00".join(
+                (session_id, source, journal_task_id(task_id))
+            )
         append_failure(
             classification=DEFERRAL_CLASSIFICATION,
             error=deferral_line(source, frame, task_id),
             cwd=cwd if isinstance(cwd, str) else None,
-            unless_present=True,
+            dedupe_key=dedupe_key,
         )
     except Exception:
         pass

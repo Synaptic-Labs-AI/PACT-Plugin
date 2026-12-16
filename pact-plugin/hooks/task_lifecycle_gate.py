@@ -1140,7 +1140,11 @@ def _emit_lead_side_agent_handoff(
             except Exception:
                 pass
             note_deferral(
-                "task_lifecycle_gate", FRAME_LEAD, raw_task_id, frame_data.get("cwd")
+                "task_lifecycle_gate",
+                FRAME_LEAD,
+                raw_task_id,
+                frame_data.get("cwd"),
+                frame_data.get("session_id"),
             )
             return
         # #917 R2 (validate-before-claim): THE SUBSTITUTION IS THE SHARED
