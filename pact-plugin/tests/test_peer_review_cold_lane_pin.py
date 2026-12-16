@@ -681,6 +681,9 @@ class TestReviewScratchLifecycle:
          "the bar on ending while a warm lane is live")),
         ("the same script's `end` with the same session tag, root and label", (
          "the paired end call, with the session tag")),
+        ("If `end` reports `absent=` for a round you did not end, another session's sweep removed the "
+         "round after it sat idle past the orphan age; record that in the review doc and tell the user", (
+         "the absent-round disclosure")),
         ("If `end` exits 4, record the leftover path it reports in the review doc and continue", (
          "the exit-4 non-fatal path")),
         ("If `end` exits 1 or 2, record the refusal and the round path in the "

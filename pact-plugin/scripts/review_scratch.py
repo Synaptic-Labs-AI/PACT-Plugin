@@ -159,11 +159,14 @@ begin') and creates no round.
 A begin without --lane first sweeps the root's parent (see sweep --help). Its
 20 s time budget covers only the liveness walks: no walk starts once it is
 spent and a running walk stops, keeping its root; a rename's re-check and a
-delete always finish. A root whose walk needs more than the budget is never
-finished by begin, only by the sweep command. A root whose walk stopped is
-recorded in this session's own root, so this session's next begin visits it
-last. One warning lists the roots left, and an exit-3 refusal gives the sweep
-command that finishes them. An invalid PACT_REVIEW_ORPHAN_HOURS or --session
+delete always finish, so a begin that judges a dead root within the budget
+deletes it before returning and can take as long as that delete. A root whose
+walk needs more than the budget is never finished by begin, only by the sweep
+command. A root whose walk stopped is recorded in this session's own root, so
+this session's next begin visits it last. One warning lists the roots left, and
+an exit-3 refusal gives the sweep command that finishes them; when none was
+left but the sweep kept roots without judging them, it gives the sweep command
+that re-checks them instead. An invalid PACT_REVIEW_ORPHAN_HOURS or --session
 skips the sweep with a warning; an OS error or refusal inside the sweep stops
 it with a warning, and begin keeps its own exit.
 
@@ -864,6 +867,12 @@ def resolve_min_free_gb(flag_value):
     return threshold
 
 
+def _hours_text(hours):
+    """The exact orphan age for a printed command: an integral value as an int,
+    any other value as repr(), so the command re-parses to the same age."""
+    return str(int(hours)) if float(hours).is_integer() else repr(float(hours))
+
+
 def resolve_orphan_hours(flag_value):
     """The sweep's idle age in hours; 0 disables the sweep. Mirrors resolve_min_free_gb."""
     if flag_value is not None:
@@ -883,7 +892,7 @@ def resolve_orphan_hours(flag_value):
     if 0 < hours < MIN_ORPHAN_HOURS:
         raise UsageError(
             f"orphan age must be 0 (disabled) or at least {MIN_ORPHAN_HOURS:g} hours: "
-            f"{hours:g}{source}"
+            f"{_hours_text(hours)}{source}"
         )
     return hours
 
@@ -2292,7 +2301,7 @@ def stale_kept_warning(path, reason):
 
 def sweep_summary_line(pdisp, hours, dry_run, result):
     base = (
-        f"review-scratch: sweep parent={pdisp} orphan_hours={hours:g} "
+        f"review-scratch: sweep parent={pdisp} orphan_hours={_hours_text(hours)} "
         f"dry_run={'yes' if dry_run else 'no'} "
     )
     if hours == 0:
@@ -2776,16 +2785,14 @@ def cmd_begin(args):
                 else:
                     sweep_hint = (
                         f"; other sessions' review roots under {parent} are swept after "
-                        f"{orphan_hours:g} h idle"
+                        f"{_hours_text(orphan_hours)} h idle"
                     )
                     sweep_command = (
                         f"python3 {shlex.quote(os.path.abspath(__file__))} sweep "
                         f"--session {args.session} --parent {shlex.quote(parent)}"
                     )
-                    same_age = (
-                        f" --orphan-hours {orphan_hours:g}"
-                        if orphan_hours != DEFAULT_ORPHAN_HOURS else ""
-                    )
+                    # Always passed, so an environment PACT_REVIEW_ORPHAN_HOURS cannot change the command.
+                    same_age = f" --orphan-hours {_hours_text(orphan_hours)}"
                     if sweep_left:
                         sweep_hint += (
                             f"; the sweep stopped at its {SWEEP_BUDGET_SECONDS:g} s time budget "

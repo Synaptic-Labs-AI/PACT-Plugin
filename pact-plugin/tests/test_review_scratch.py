@@ -11,6 +11,7 @@ import errno
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -3619,6 +3620,7 @@ def test_sweep_without_parent_is_a_usage_error(tmp_path, capsys):
         ("inf", "orphan age must be a finite number >= 0 hours: inf"),
         ("-1", "orphan age must be a finite number >= 0 hours: -1.0"),
         ("12", "orphan age must be 0 (disabled) or at least 24 hours: 12"),
+        ("23.99999", "orphan age must be 0 (disabled) or at least 24 hours: 23.99999"),  # never rounded to 24
     ],
 )
 def test_a_bad_orphan_hours_env_costs_a_round_start_begin_only_its_sweep(
@@ -5522,7 +5524,7 @@ def test_the_free_space_hint_offers_a_re_check_for_roots_kept_without_judging(tm
     assert rc == review_scratch.BELOW_THRESHOLD, err
     assert out == ""
     command = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {parent}"
-    suffix = "" if hours is None else f" --orphan-hours {hours}"
+    suffix = f" --orphan-hours {hours or 96}"
     assert (
         "; the sweep kept 1 root(s) without judging them (listed below), and no idle age removes those"
         f"; to re-check them run: {command}{suffix}\n"
@@ -7035,11 +7037,37 @@ def test_an_exit3_begin_whose_sweep_ran_out_of_time_says_how_to_finish_it(tmp_pa
     assert (
         f"; other sessions' review roots under {parent} are swept after 96 h idle; the sweep "
         f"stopped at its {review_scratch.SWEEP_BUDGET_SECONDS:g} s time budget with 1 root(s) left; "
-        f"to finish it run: {finish}"
+        f"to finish it run: {finish} --orphan-hours 96\n"
     ) in err, err
-    assert "--orphan-hours" not in err
+    assert err.count("--orphan-hours") == 1, err
     assert _budget_line(root) in err
     assert root.is_dir()
+
+
+def test_an_exit3_begin_with_roots_left_and_unjudged_prints_only_the_finish_command(tmp_path, capsys, monkeypatch):
+    """Cold r17 gap: when the budget left a root and the sweep also kept one
+    without judging it, the refusal prints one command, the one that finishes
+    the sweep; the re-check command would only repeat it."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    calls = iter([0.0])
+    monkeypatch.setattr(review_scratch, "_monotonic", lambda: next(calls, 1e9))  # budget spent at once
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
+    parent = sweep_parent_dir(tmp_path)
+    # The no-marker check comes before the budget check, so this root is kept unjudged.
+    kept = make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("loose.txt",))
+    left = make_session_root(parent, "0a1b2c3e", age_hours=200)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--session", OWN,
+        "--label", "r01", "--min-free-gb", "15",
+    )
+    assert rc == review_scratch.BELOW_THRESHOLD, err
+    assert out == ""
+    refusal = err.splitlines()[0]
+    assert "with 1 root(s) left; to finish it run: " in refusal, err
+    assert "the sweep kept 1 root(s) without judging them" in refusal, err
+    assert "to re-check them run" not in refusal, err
+    assert refusal.count(f"{os.path.abspath(review_scratch.__file__)} sweep") == 1, err
+    assert kept.is_dir() and left.is_dir()
 
 
 def _live_leftover(monkeypatch, parent, marker="0a1b2c3d"):
@@ -7388,19 +7416,24 @@ def test_a_cannot_delete_record_without_an_entry_needs_all_four_stamps(record, c
 
 @pytest.mark.parametrize(
     "source, suffix",
-    [("default", ""), ("flag", " --orphan-hours 48"), ("env", " --orphan-hours 48"), ("env-96", ""), ("env-fraction", " --orphan-hours 36.5")],
+    [
+        ("default", " --orphan-hours 96"), ("flag", " --orphan-hours 48"), ("env", " --orphan-hours 48"),
+        ("env-96", " --orphan-hours 96"), ("env-fraction", " --orphan-hours 36.5"),
+        ("flag-fraction", " --orphan-hours 100.0000004"),
+    ],
 )
-def test_the_finish_hint_carries_a_non_default_orphan_age(tmp_path, capsys, monkeypatch, source, suffix):
-    """Cold r13: the command an exit-3 begin gives to finish a budget-stopped
-    sweep sweeps at the same orphan age, so it removes what begin would have."""
+def test_the_finish_hint_carries_the_orphan_age_in_use(tmp_path, capsys, monkeypatch, source, suffix):
+    """Cold r13, r18: the command an exit-3 begin gives to finish a budget-stopped
+    sweep always names the orphan age begin used, exactly, so it removes what
+    begin would have whatever the environment it is run in."""
     monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
     calls = iter([0.0])
     monkeypatch.setattr(review_scratch, "_monotonic", lambda: next(calls, 1e9))  # deadline 20, then spent
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
     monkeypatch.delenv("PACT_REVIEW_ORPHAN_HOURS", raising=False)
     extra = []
-    if source == "flag":
-        extra = ["--orphan-hours", "48"]
+    if source.startswith("flag"):
+        extra = ["--orphan-hours", "100.0000004" if source == "flag-fraction" else "48"]
     elif source.startswith("env"):
         monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", {"env": "48", "env-96": "96", "env-fraction": "36.5"}[source])
     parent = sweep_parent_dir(tmp_path)
@@ -7412,6 +7445,35 @@ def test_the_finish_hint_carries_a_non_default_orphan_age(tmp_path, capsys, monk
     assert rc == review_scratch.BELOW_THRESHOLD, err
     finish = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {parent}"
     assert f"to finish it run: {finish}{suffix}\n" in err, err
+    hours = suffix.split()[-1]
+    assert f"are swept after {hours} h idle" in err, err
+    assert f"orphan_hours={hours} " in err, err
+
+
+def test_the_finish_command_keeps_the_age_begin_used_when_the_environment_names_another(tmp_path, capsys, monkeypatch):
+    """Cold r18: run as printed in a shell whose PACT_REVIEW_ORPHAN_HOURS is 24,
+    the finish command still sweeps at the 96 h begin used, so a root idle 30 h
+    that begin judged live is kept."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    calls = iter([0.0])
+    monkeypatch.setattr(review_scratch, "_monotonic", lambda: next(calls, 1e9))  # budget spent at once
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
+    monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "24")
+    parent = sweep_parent_dir(tmp_path)
+    idle = make_session_root(parent, "0a1b2c3d", age_hours=30)
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--session", OWN,
+        "--label", "r01", "--min-free-gb", "15", "--orphan-hours", "96",
+    )
+    assert rc == review_scratch.BELOW_THRESHOLD, err
+    match = re.search(r"to finish it run: (python3 .*)$", err, re.MULTILINE)
+    assert match, err
+    argv = shlex.split(match.group(1))
+    assert argv[-2:] == ["--orphan-hours", "96"], argv
+    rc, out, sweep_err = run(capsys, *argv[2:])
+    assert rc == 0, sweep_err
+    assert json.loads(out)["swept"] == [], out
+    assert idle.is_dir()
 
 
 def _changelog_entry(version):
@@ -7424,7 +7486,7 @@ def _changelog_entry(version):
 def test_the_changelog_states_only_single_link_files_keep_a_root_live():
     """Cold r15: a hardlinked file is never evidence, so the release note must not
     say any file keeps a root live."""
-    entry = _changelog_entry("4.9.6")
+    entry = _changelog_entry("4.9.7")
     assert "A root stays live while any single-link file in it, or any directory below it, changed" in entry
     assert "any file in it" not in entry
 
@@ -7439,20 +7501,32 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "one with more than 1000000 entries or more than 128 directories deep",
         "even when it holds only directories; one with nothing it can date is kept instead",
         "Sessions whose `TMPDIR` resolves to different directories never sweep each other.",
-        "names the `sweep` command only when the sweep left a root unfinished or kept one without judging it, "
-        "always at the age in use; it never suggests a shorter age",
+        "When a round-start `begin`'s sweep ran, its exit-3 refusal states the orphan age after which the sweep "
+        "removes other sessions' roots, and names the `sweep` command only when the sweep left a root unfinished "
+        "or kept one without judging it, always with `--orphan-hours` set to the exact age in use; it never "
+        "suggests a shorter age. When the sweep was skipped the refusal says the sweep did not run, with an orphan "
+        "age of 0 it names the flag or variable that disabled the sweep, and a `begin --lane`, which does not "
+        "sweep, adds nothing about it.",
+        "always finish, so a round-start `begin` that judges a dead root within the budget deletes it before "
+        "returning and can take as long as that delete.",
     ],
-    ids=["no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir", "no-shorter-age"],
+    ids=[
+        "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
+        "exit-3-bullet", "delete-time",
+    ],
 )
 def test_the_changelog_states_each_rule_the_code_holds(phrase):
-    """Cold r16: each 4.9.6 rule with no other pin is bound by its load-bearing phrase."""
-    assert phrase in _changelog_entry("4.9.6")
+    """Cold r16: each 4.9.7 rule with no other pin is bound by its load-bearing phrase."""
+    assert phrase in _changelog_entry("4.9.7")
 
 
-@pytest.mark.parametrize("phrase", ["`TMPDIR` values", "suggests `--orphan-hours 24`"])
+@pytest.mark.parametrize("phrase", [
+    "`TMPDIR` values", "suggests `--orphan-hours 24`",
+    "The exit-3 refusal always states", "with `--orphan-hours` when `begin` used a non-default age",
+])
 def test_the_changelog_drops_each_rule_cycle_17_replaced(phrase):
-    """Cold r17: the wording a narrower or removed rule replaced is gone."""
-    assert phrase not in _changelog_entry("4.9.6")
+    """Cold r17, r18: the wording a narrower, removed or repeated rule replaced is gone."""
+    assert phrase not in _changelog_entry("4.9.7")
 
 
 def test_a_root_with_no_marker_and_no_round_warns_once_and_is_never_deleted(tmp_path, capsys, clock):
@@ -7508,6 +7582,10 @@ def test_a_root_with_no_marker_and_no_round_warns_once_and_is_never_deleted(tmp_
             "A root whose walk stopped is recorded in this session's own root, so this session's next begin visits it last.",
             "an OS error or refusal inside the sweep stops it with a warning",
             "A root whose walk needs more than the budget is never finished by begin, only by the sweep command.",
+            "a rename's re-check and a delete always finish, so a begin that judges a dead root within the budget "
+            "deletes it before returning and can take as long as that delete.",
+            "an exit-3 refusal gives the sweep command that finishes them; when none was left but the sweep kept "
+            "roots without judging them, it gives the sweep command that re-checks them instead.",
         ], ["visited after the others by the next budgeted sweep", "an error inside the sweep stops it"]),
         (["end"], ["a part it could not remove is reported (exit 4)"], []),
         (["prune"], [
