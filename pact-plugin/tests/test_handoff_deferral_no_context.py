@@ -159,6 +159,20 @@ def test_teammate_frame_defers_with_stderr_only(tmp_path):
     assert _failures(home) == []
 
 
+def test_separate_process_teammate_frame_defers_with_stderr_only(tmp_path):
+    """The separate-process (tmux) teammate shape: its own agent_type and
+    teammate_name, and its own session_id, which is no team's
+    leadSessionId. No context: one line with frame=teammate, no entry."""
+    home = _home(tmp_path)
+    team = home / ".claude" / "teams" / TEAM
+    team.mkdir(parents=True)
+    (team / "config.json").write_text(json.dumps(
+        {"leadSessionId": "ffffffff-0000-0000-0000-000000000000"}), encoding="utf-8")
+    result = _run(home, agent_type="pact-architect", teammate_name="architect")
+    _assert_deferred(result, home, "teammate")
+    assert _failures(home) == []
+
+
 def test_redispatch_after_the_context_persists_emits_exactly_once(tmp_path):
     home = _home(tmp_path)
     _assert_deferred(_run(home, agent_type="PACT:pact-orchestrator"), home, "lead")

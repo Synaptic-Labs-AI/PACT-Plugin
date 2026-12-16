@@ -128,14 +128,15 @@ Each bullet names the committed test that pins it (`cov` = `tests/test_handoff_d
 
 The line:
 
-- `reason=session_context_unavailable` covers both a missing session context file and a context file with no `project_dir`. (cov::test_b2_two_completions_without_a_context_file_print_twice_and_log_once; cov::test_b2_late_handoff_writes_print_each_time_and_log_once)
-- On that fire the hook writes no row, claims no emitted-marker, and exits 0 with `{"suppressOutput": true}`. (cov::test_unwritable_failure_log_still_exits_zero_with_the_token; cov::test_b2_hook_process_defers_with_the_same_token)
+- `reason=session_context_unavailable` covers both a missing session context file and a context file with no `project_dir`, for both hooks. (cov::test_emitter_context_without_project_dir_prints_one_deferral_line; cov::test_b2_two_completions_without_a_context_file_print_twice_and_log_once; cov::test_b2_late_handoff_writes_print_each_time_and_log_once)
+- On that fire the hook writes no row and claims no emitted-marker (unit: wp::TestWritabilityGateParity::test_unwritable_fire_defers_no_marker_no_event; unit: nc::test_lead_side_twin_defers_with_the_same_token), and exits 0 with `{"suppressOutput": true}` (cov::test_unwritable_failure_log_still_exits_zero_with_the_token; cov::test_b2_hook_process_defers_with_the_same_token).
 - `task_id` is the id the journal row would hold, with control and invisible characters removed and cut at 128 characters; `0` prints `0`; an id with nothing left, such as `..`, prints `unknown` and is never journaled. (cov::test_deferral_line_task_id_is_the_journal_row_task_id_made_report_safe)
 - Both hooks print the same `task_id` for the same completion. (cov::test_both_writers_render_the_task_id_the_same)
 
 Who prints:
 
-- The emitter (`source=agent_handoff_emitter`, the TaskCompleted hook) prints on every no-journal fire, including for a task with no HANDOFF. (cov::test_no_context_task_without_a_handoff_still_gets_the_token)
+- The emitter (`source=agent_handoff_emitter`, the TaskCompleted hook) prints on every no-journal fire, including for a task with no HANDOFF. (cov::test_repeated_emitter_fires_and_a_b2_fire_write_one_entry; cov::test_no_context_task_without_a_handoff_still_gets_the_token)
+- So the emitter's line also prints on a separate-process (tmux) teammate's ordinary no-context completions and for tasks with no HANDOFF: treat the lead-side failure-log entry, not the emitter's line, as the signal of a lost row. (nc::test_separate_process_teammate_frame_defers_with_stderr_only; cov::test_no_context_task_without_a_handoff_still_gets_the_token)
 - It prints nothing for a teachback task. (cov::test_emitter_no_context_line_skips_a_teachback_subject)
 - It prints nothing for a frame with no lead `agent_type`, no team whose `leadSessionId` is this session and no `teammate_name`, such as a lead started without `--agent` before its team config exists. (cov::test_no_role_and_no_matching_team_is_unknown_and_silent)
 - An in-process teammate's turn-end fire prints `frame=lead` and is not a completion: it owes no row. (te::test_no_context_agent_id_frame_found_by_team_scan_defers_as_lead; te::test_in_process_turn_end_writes_no_handoff_row_but_still_snapshots)
@@ -151,18 +152,19 @@ The failure log (`<config>/pact-sessions/_session_init_failures.log`, where `<co
 - Only the lead-side emit writes a `handoff_emit_deferred` entry; the emitter writes none. (nc::test_lead_frame_defers_with_stderr_and_no_failure_entry; cov::test_b2_hook_process_defers_with_the_same_token)
 - The entry holds `classification` = `handoff_emit_deferred`, `error` = the stderr line, the hook's `cwd`, and no `source`. (cov::test_b2_hook_process_defers_with_the_same_token; cov::test_b2_a_second_task_gets_its_own_entry)
 - It also holds `dedupe_key`, a 64-character sha256 hex, when the hook's stdin carried a `session_id`. (cov::test_b2_two_sessions_deferring_one_task_id_log_two_entries)
-- `dedupe_key` is the sha256 of the hook's stdin `session_id`, the source hook and the task's journal-form `task_id`, uncut. While an entry with the same `dedupe_key` is in the log, a later deferral adds none, though its stderr line still prints. (cov::test_b2_two_completions_without_a_context_file_print_twice_and_log_once; cov::test_b2_late_handoff_writes_print_each_time_and_log_once)
+- `dedupe_key` is the sha256 of the hook's stdin `session_id`, the source hook and the task's journal-form `task_id`, uncut (cov::test_b2_two_sessions_deferring_one_task_id_log_two_entries; unit: cov::test_note_deferral_keeps_one_entry_per_source; cov::test_b2_task_ids_sharing_a_long_prefix_log_two_entries). While an entry with the same `dedupe_key` is in the log, a later deferral adds none, though its stderr line still prints (cov::test_b2_two_completions_without_a_context_file_print_twice_and_log_once; cov::test_b2_late_handoff_writes_print_each_time_and_log_once).
 - A different session gets its own entry for the same task id. (cov::test_b2_two_sessions_deferring_one_task_id_log_two_entries)
 - A different task id gets its own entry, also when two ids share a long prefix. (cov::test_b2_a_second_task_gets_its_own_entry; cov::test_b2_task_ids_sharing_a_long_prefix_log_two_entries)
 - A different source hook gets its own entry. (unit: cov::test_note_deferral_keeps_one_entry_per_source)
-- With no `session_id` on stdin there is no `dedupe_key`, and every fire appends. (unit: cov::test_note_deferral_without_a_session_id_appends_every_call)
+- Through the real lead-side emit, a fire whose stdin has no `session_id` does not defer at all: no line and no entry. (cov::test_b2_no_context_with_a_blank_session_id_reads_no_store)
+- A direct `note_deferral` call with no `session_id` writes no `dedupe_key` and appends on every call. (unit: cov::test_note_deferral_without_a_session_id_appends_every_call)
 - The log is a bounded ring buffer. (unit: tests/test_failure_log.py::TestRotation::test_rotation_caps_at_max_entries)
 
 Recovery:
 
 - PACT does not retry inside the hook. (unit: wp::test_no_context_fire_does_not_retry_inside_the_hook)
 - Once the context is persisted, re-dispatching TaskCompleted from a frame whose `agent_type` is a lead spelling or absent writes the row exactly once; a further re-dispatch writes nothing. (nc::test_redispatch_after_the_context_persists_emits_exactly_once)
-- A re-dispatch from an in-process teammate frame on an owned task writes no row; the lead-side emit writes it when the lead completes the task. (te::test_in_process_turn_end_writes_no_handoff_row_but_still_snapshots)
+- A re-dispatch from an in-process teammate frame on an owned task writes no row (te::test_in_process_turn_end_writes_no_handoff_row_but_still_snapshots); the lead-side emit writes it when the task is completed through `TaskUpdate(status=completed)` (te::test_teammate_self_completion_through_the_real_gate_writes_exactly_one_row; te::test_subagent_frame_steps_aside_and_the_gate_writes_the_row).
 - An in-process teammate that completed its own task before the context was persisted recovers by re-writing `metadata.handoff` once the context exists: that writes the row once, and re-writing the identical HANDOFF again writes nothing. (te::test_self_completion_without_a_journal_path_recovers_by_a_handoff_rewrite)
 - A HANDOFF on a task that is never completed gets no row. (te::test_in_process_turn_end_writes_no_handoff_row_but_still_snapshots)
 

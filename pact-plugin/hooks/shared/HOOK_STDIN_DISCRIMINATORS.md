@@ -140,7 +140,7 @@ empty.
 | UserPromptSubmit | `agent_type` | lead spelling | *(no teammate fire path — see note)* | absent | no | lead: yes |
 | PreToolUse | `agent_type` | lead spelling | separate-process: `pact-<specialist>` · in-process: the member's name, with an `agent_id` | — | **no** | lead: yes · teammate: no |
 | PostToolUse (incl. `TaskCreate` / `TaskUpdate`) | `agent_type` | lead spelling | separate-process: `pact-<specialist>` · in-process: the member's name | — | **no** | lead: yes · teammate: no |
-| TaskCompleted | `agent_type` | lead spelling | `pact-<specialist>`; an in-process teammate frame (its own `agent_type`, canonical) may be a turn end, not a completion | — | lead: **no** · teammate: **yes** (also `teammate_name`) | lead: yes · teammate: no |
+| TaskCompleted | `agent_type` | lead spelling | separate-process (tmux): `pact-<specialist>` · in-process: the member's name, with an `agent_id` (canonical; the fire may be a turn end, not a completion) | — | lead: **no** · teammate: **yes** (also `teammate_name`) | lead: yes · teammate: no |
 | PreCompact | `agent_type` (an in-process teammate's frame carries the lead's value, so no field marks it as a teammate) | lead spelling | in-process: lead spelling · separate-process: `pact-<specialist>` (inferred) | — | no | not read |
 | PostCompact | `agent_type` (an in-process teammate's frame carries the lead's value, so no field marks it as a teammate) | lead spelling | in-process: lead spelling · separate-process: `pact-<specialist>` (inferred) | — | no | lead: yes · in-process: yes (the lead's journal) · separate-process: no |
 

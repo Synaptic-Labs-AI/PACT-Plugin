@@ -141,6 +141,6 @@ After a compaction, if a PACT workflow you started is still in progress in `Task
 - `pin_caps_gate.py`: `pin_caps_gate_baseline_read`, `pin_caps_gate_decision`, `pin_caps_gate_unexpected`
 - `task_lifecycle_gate.py`, on an eligible task completion (the task has an owner, is not a teachback or signal task, and carries a HANDOFF) by a lead started with `--agent`, with no persisted session context: `handoff_emit_deferred`
 
-When a session start left no per-session directory, or a HANDOFF is missing from the journal, inspect this log with `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/pact-sessions/_session_init_failures.log" | tail -20`. Each entry records a UTC timestamp, classification, truncated error text (≤200 chars), cwd, and source. Count several `handoff_emit_deferred` entries for one task id as one event.
+When a session start left no per-session directory, or a HANDOFF is missing from the journal, inspect this log with `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/pact-sessions/_session_init_failures.log" | tail -20`. Each entry records a UTC timestamp, classification, truncated error text (≤200 chars), cwd, and source; a `handoff_emit_deferred` entry has no source and carries a `dedupe_key`. Group `handoff_emit_deferred` entries by their `dedupe_key`, not by task id alone: each session gets its own entry for a task id, so two entries with one task id and different `dedupe_key` values are two events.
 
 ---

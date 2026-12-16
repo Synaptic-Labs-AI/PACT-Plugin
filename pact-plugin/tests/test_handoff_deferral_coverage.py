@@ -407,6 +407,20 @@ def test_b2_completion_then_late_handoff_writes_log_once(tmp_path):
     assert len(lines) == 3 and len(_failures(home)) == 1
 
 
+def test_emitter_context_without_project_dir_prints_one_deferral_line(tmp_path):
+    """A context file that names the team but has no project_dir: the
+    journal path resolves to '', so the real emitter prints exactly one
+    deferral line and writes no row and no marker."""
+    home = _home(tmp_path, lead_session=SID)
+    _context_without_project_dir(home)
+    result = _run(EMITTER, home, _emitter_payload(agent_type=LEAD_AGENT_TYPE))
+    assert result.returncode == 0, result.stderr
+    assert _token_lines(result) == [
+        f"{TOKEN} frame=lead source=agent_handoff_emitter task_id=7"
+    ]
+    assert _handoff_rows(home) == [] and _markers(home) == []
+
+
 def test_b2_late_handoff_write_without_a_context_file_prints_nothing(tmp_path):
     """With no context file the store is unresolved, so a metadata-only
     HANDOFF write never reaches the deferral: no line, no entry."""
