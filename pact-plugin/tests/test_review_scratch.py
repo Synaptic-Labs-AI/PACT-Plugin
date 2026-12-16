@@ -4258,11 +4258,11 @@ def test_sweep_leaves_a_revived_root_aside_when_its_name_was_retaken(
     assert "live after rename; left as" in err
 
 
-def test_sweep_fails_on_an_inode_mismatch_after_the_rename(
+def test_sweep_moves_back_a_directory_swapped_in_at_the_aside_name(
     tmp_path, capsys, clock, monkeypatch
 ):
-    """Something else under our sweeping name is a failure (exit 4), and nothing
-    is deleted: neither the renamed root nor the impostor."""
+    """Something else under our sweeping name after the rename is moved back to
+    the root's name (cold r07 S2): nothing is deleted, nothing is left aside."""
     parent = sweep_parent_dir(tmp_path)
     root = make_session_root(parent, "0a1b2c3d", age_hours=200)
     real_rename = os.rename
@@ -4276,15 +4276,15 @@ def test_sweep_fails_on_an_inode_mismatch_after_the_rename(
             (parent / dst).mkdir(mode=0o700)
             (parent / dst / "impostor.txt").write_text("i", encoding="utf-8")
 
+    monkeypatch.setattr(review_scratch, "_native_noreplace", lambda: None)  # forward rename via os.rename
     monkeypatch.setattr(review_scratch.os, "rename", hijacking_rename)
     rc, payload, err = _sweep(capsys, parent)
-    assert rc == review_scratch.DELETE_FAILED
-    assert payload["swept"] == []
-    assert payload["failed"][0]["path"] == str(root)
-    assert payload["failed"][0]["error"].startswith("inode mismatch after rename")
-    assert (parent / "displaced" / "r01/lane/f.txt").is_file()
+    assert rc == 0, err
+    assert payload["swept"] == [] and payload["failed"] == []
     assert len(asides) == 1
-    assert (parent / asides[0] / "impostor.txt").is_file()
+    assert not (parent / asides[0]).exists()
+    assert (root / "impostor.txt").is_file()
+    assert (parent / "displaced" / "r01/lane/f.txt").is_file()
 
 
 def test_sweep_with_the_real_clock(tmp_path, capsys):
@@ -4807,6 +4807,7 @@ def test_the_aside_name_is_unique_per_sweep(tmp_path, capsys, clock, monkeypatch
         targets.append(os.fspath(dst))
         return real_rename(src, dst, *args, **kwargs)
 
+    monkeypatch.setattr(review_scratch, "_native_noreplace", lambda: None)  # forward rename via os.rename
     monkeypatch.setattr(review_scratch.os, "rename", recording_rename)
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
@@ -5331,6 +5332,33 @@ def test_a_doubtful_sweep_cache_means_a_full_walk(tmp_path, capsys, clock, monke
     assert "(cached)" not in err
 
 
+def test_a_fifo_at_the_sweep_cache_path_reads_as_empty(tmp_path, capsys, clock, monkeypatch):
+    """B7-1: a FIFO named like the cache, held open by a same-user writer with a
+    valid record queued, would parse as a hit; only the regular-file check
+    makes it read as empty, so the root is walked."""
+    parent, own, stale, walked = _cache_fixture(tmp_path, monkeypatch)
+    st = stale.stat()
+    record = {
+        stale.name: {
+            "dev": st.st_dev, "ino": st.st_ino, "mtime_ns": st.st_mtime_ns,
+            "ctime_ns": st.st_ctime_ns, "reason": "walk-limit", "when": NOW,
+        }
+    }
+    fifo = own / review_scratch.SWEEP_CACHE
+    os.mkfifo(fifo, 0o600)
+    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+    writer = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+    try:
+        os.write(writer, json.dumps(record).encode("utf-8"))
+        rc, _payload, err = _sweep(capsys, parent, "--dry-run")
+    finally:
+        os.close(writer)
+        os.close(reader)
+    assert rc == 0, err
+    assert str(stale) in walked, "a FIFO's queued record was read as a cache hit"
+    assert "(cached)" not in err
+
+
 def test_a_dry_run_never_writes_the_sweep_cache(tmp_path, capsys, clock, monkeypatch):
     """C6-2: --dry-run reads the cache but never writes it."""
     parent, own, _stale, _walked = _cache_fixture(tmp_path, monkeypatch)
@@ -5422,6 +5450,7 @@ def _stale_root_that_cannot_move(parent, monkeypatch, how):
                 raise OSError(errno.EXDEV, "Invalid cross-device link")
             return real_rename(src, dst, *args, **kwargs)
 
+        monkeypatch.setattr(review_scratch, "_native_noreplace", lambda: None)  # forward rename via os.rename
         monkeypatch.setattr(review_scratch.os, "rename", failing_rename)
         return stale, "rename failed: "
     if how == "name-taken":
@@ -5499,3 +5528,322 @@ def test_a_creation_failure_after_the_sweep_carries_the_sweep_report(
     assert any(
         x.startswith(f"{review_scratch.UNJUDGED_PREFIX}{stale} without judging it: walk-limit") for x in lines
     ), err
+
+
+# ---------------------------------------------------------------------------
+# r07: vanished entries, transient errors never cached, no-evidence reported,
+# the source-side swap moved back, a vanished root silent, lane flag refused,
+# the aside name never replaced.
+# ---------------------------------------------------------------------------
+
+
+def _wrap_module_stat(monkeypatch, name, action):
+    """Wrap review_scratch.os.stat: for a dir_fd-relative stat of name, run
+    action(dir_fd) first (it may delete the entry or raise)."""
+    real_stat = os.stat
+
+    def wrapped(path, *args, **kwargs):
+        if path == name and kwargs.get("dir_fd") is not None:
+            action(kwargs["dir_fd"])
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "stat", wrapped)
+
+
+def test_an_entry_that_vanishes_during_the_walk_is_skipped(tmp_path, capsys, clock, monkeypatch):
+    """Cold r07 S1: a file removed between the listing and its stat is skipped;
+    the root is judged on what is left, not kept as an error."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/a.txt", "r01/gone.txt"))
+    _wrap_module_stat(monkeypatch, "gone.txt", lambda fd: os.unlink("gone.txt", dir_fd=fd))
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(root)], err
+    assert review_scratch.UNJUDGED_MARK not in err
+
+
+def test_a_subdirectory_that_vanishes_during_the_walk_is_skipped(tmp_path, capsys, clock, monkeypatch):
+    """Cold r07 S1: a subdirectory removed after its parent was listed is skipped."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/a.txt", "r01/sub/b.txt"))
+    real_open = os.open
+    gone = []
+
+    def vanishing_open(path, flags, *args, **kwargs):
+        if path == "sub" and flags & os.O_DIRECTORY and not gone:
+            gone.append(path)
+            shutil.rmtree(root / "r01" / "sub")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "open", vanishing_open)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert gone, "the walk never opened the subdirectory"
+    assert payload["swept"] == [str(root)], err
+    assert review_scratch.UNJUDGED_MARK not in err
+
+
+def test_a_transient_walk_error_is_reported_but_never_cached(tmp_path, capsys, clock, monkeypatch):
+    """Cold r07 S1 and the open-question ruling: an error such as EMFILE keeps the
+    root unjudged this sweep, but no record is written, so the next sweep walks."""
+    parent = sweep_parent_dir(tmp_path)
+    own = make_session_root(parent, OWN)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/busy.txt",))
+
+    def emfile(_fd):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    _wrap_module_stat(monkeypatch, "busy.txt", emfile)
+    for _ in range(2):
+        rc, _payload, err = _sweep(capsys, parent)
+        assert rc == 0, err
+        assert f"{review_scratch.UNJUDGED_PREFIX}{root} without judging it: cannot judge: " in err, err
+        assert "(cached)" not in err
+    assert not (own / review_scratch.SWEEP_CACHE).exists(), "a transient error was cached"
+
+
+def test_a_mount_point_is_reported_and_cached(tmp_path, capsys, clock, monkeypatch):
+    """Cold r07 S1: a mount point is a lasting reason, so it is cached."""
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/a.txt", "r01/mnt/b.txt"))
+    real_stat = os.stat
+
+    def other_device(path, *args, **kwargs):
+        st = real_stat(path, *args, **kwargs)
+        if path != "mnt" or kwargs.get("dir_fd") is None:
+            return st
+        fields = {k: getattr(st, k) for k in dir(st) if k.startswith("st_")}
+        fields["st_dev"] = st.st_dev + 1
+        return types.SimpleNamespace(**fields)
+
+    monkeypatch.setattr(review_scratch.os, "stat", other_device)
+    rc, _payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert f"{root} without judging it: cannot judge: mount point at " in err, err
+    rc, _payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert "(cached)" in err, "a mount point was not cached"
+
+
+def test_a_root_with_no_counted_file_is_reported_and_cached(tmp_path, capsys, clock):
+    """Cold r07 nitpick, widened: a root with no counted file is kept, reported as
+    no-evidence, and cached; its skipped reason stays no-evidence."""
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=())
+    (root / "r01" / "empty").mkdir(mode=0o700, parents=True)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert root.is_dir()
+    assert _reasons(payload)[root.name] == "no-evidence"
+    assert f"{review_scratch.UNJUDGED_PREFIX}{root} without judging it: no-evidence; " in err, err
+    rc, _payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert f"{root} without judging it: no-evidence (cached); " in err, err
+
+
+@pytest.mark.parametrize(
+    ("verdict", "line", "cached"),
+    [
+        (("no-evidence", ""), "without judging it: no-evidence after rename", True),
+        (("mount-point", "mount point at X"), "without judging it: cannot judge after rename: ", True),
+        (("error", "boom"), "without judging it: cannot judge after rename: boom", False),
+    ],
+)
+def test_the_re_check_after_rename_caches_only_lasting_reasons(
+    tmp_path, capsys, clock, monkeypatch, verdict, line, cached
+):
+    """Cold r07 S1: the re-check after the rename caches no-evidence and a mount
+    point, never a transient error; the root is moved back either way."""
+    parent = sweep_parent_dir(tmp_path)
+    own = make_session_root(parent, OWN)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    real_judge = review_scratch.judge_liveness_fd
+    calls = []
+
+    def second_call_forced(fd, display, now, threshold_s):
+        calls.append(display)
+        if len(calls) == 2:
+            return verdict
+        return real_judge(fd, display, now, threshold_s)
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", second_call_forced)
+    rc, _payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert len(calls) == 2 and root.is_dir()
+    assert f"{review_scratch.UNJUDGED_PREFIX}{root} {line}" in err, err
+    assert (own / review_scratch.SWEEP_CACHE).exists() is cached
+
+
+def test_a_root_swapped_before_the_aside_rename_is_moved_back(tmp_path, capsys, clock, monkeypatch):
+    """Cold r07 S2: the name now holds a recreated live root when the rename
+    runs; that directory is renamed straight back, nothing is deleted."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    real = review_scratch._rename_noreplace_at
+    swapped = []
+
+    def swap_then_rename(src, dst, dir_fd):
+        if src == root.name and not swapped:
+            swapped.append(dst)
+            os.rename(root, parent / "moved-by-another-sweeper")
+            root.mkdir(mode=0o700)
+            (root / "live.txt").write_text("l", encoding="utf-8")
+        return real(src, dst, dir_fd)
+
+    monkeypatch.setattr(review_scratch, "_rename_noreplace_at", swap_then_rename)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert swapped
+    assert (root / "live.txt").is_file(), "the recreated root was left aside"
+    assert not (parent / swapped[0]).exists()
+    assert _reasons(payload)[root.name] == "changed before the rename"
+    assert payload["failed"] == [] and "warning" not in err
+
+
+def test_a_swapped_root_whose_name_is_retaken_is_left_aside_with_a_warning(
+    tmp_path, capsys, clock, monkeypatch
+):
+    """Cold r07 S2 sibling: if the name is taken again before the move back,
+    nothing is replaced and the warning names where the directory was left."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    real = review_scratch._rename_noreplace_at
+    swapped = []
+
+    def swap_and_retake(src, dst, dir_fd):
+        if src == root.name and not swapped:
+            swapped.append(dst)
+            os.rename(root, parent / "moved-by-another-sweeper")
+            root.mkdir(mode=0o700)
+            done = real(src, dst, dir_fd)
+            root.mkdir(mode=0o700)  # retaken before the move back
+            return done
+        return real(src, dst, dir_fd)
+
+    monkeypatch.setattr(review_scratch, "_rename_noreplace_at", swap_and_retake)
+    rc, _payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert (parent / swapped[0]).is_dir()
+    assert (
+        f"review-scratch: warning: changed before the rename; left as {parent}/{swapped[0]} "
+        f"because {root.name} exists"
+    ) in err, err
+
+
+def test_a_root_that_vanishes_before_the_aside_rename_is_skipped_silently(
+    tmp_path, capsys, clock, monkeypatch
+):
+    """Cold r07 S3: another sweeper took the root first; that is no stale keep."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    real = review_scratch._rename_noreplace_at
+
+    def taken_first(src, dst, dir_fd):
+        if src == root.name:
+            os.rename(root, parent / "taken-by-another-sweeper")
+        return real(src, dst, dir_fd)
+
+    monkeypatch.setattr(review_scratch, "_rename_noreplace_at", taken_first)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload)[root.name] == "vanished"
+    assert "although it is stale" not in err and payload["failed"] == []
+
+
+def test_an_aside_name_taken_after_its_check_is_never_replaced(tmp_path, capsys, clock, monkeypatch):
+    """Cold r07 nitpick: an empty directory that takes the aside name between the
+    check and the rename is not replaced; the root is kept as stale."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    real = review_scratch._rename_noreplace_at
+    squats = []
+
+    def squat_first(src, dst, dir_fd):
+        if src == root.name and not squats:
+            squats.append(dst)
+            (parent / dst).mkdir(mode=0o700)
+            (parent / dst / "squatter.txt").write_text("s", encoding="utf-8")
+            (parent / dst / "squatter.txt").unlink()  # empty again: os.rename would replace it
+        return real(src, dst, dir_fd)
+
+    monkeypatch.setattr(review_scratch, "_rename_noreplace_at", squat_first)
+    rc, _payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert root.is_dir() and (parent / squats[0]).is_dir()
+    assert f"{root} although it is stale: sweep name in use: {squats[0]}" in err, err
+
+
+def test_a_lane_begin_refuses_orphan_hours(tmp_path, capsys):
+    """Cold r07 nitpick: --orphan-hours means nothing to a lane begin, so it is refused."""
+    root = make_root(tmp_path)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--lane", "x", "--orphan-hours", "96"
+    )
+    assert rc == review_scratch.USAGE, err
+    assert out == ""
+    assert "--orphan-hours applies only to a round-start begin (without --lane)" in err
+
+
+def test_a_delete_racing_another_deleter_is_not_a_failure(tmp_path, monkeypatch):
+    """Cold r07 S1 sibling in clear_dir_fd: a subdirectory removed by someone else
+    before it is opened, or before its rmdir, is already gone, not a failure.
+    Called directly: remove_pinned_tree's second pass would hide one failed pass."""
+    target = tmp_path / "t"
+    for sub in ("a", "b"):
+        (target / sub).mkdir(mode=0o700, parents=True)
+        (target / sub / "f.txt").write_text("x", encoding="utf-8")
+    real_open_dir_at = review_scratch.open_dir_at
+    real_rmdir = os.rmdir
+    raced = []
+
+    def vanishing_open_dir_at(dir_fd, name, *args, **kwargs):
+        if name == "a" and "a" not in raced:
+            raced.append("a")
+            shutil.rmtree("a", dir_fd=dir_fd)
+        return real_open_dir_at(dir_fd, name, *args, **kwargs)
+
+    def double_rmdir(path, *args, **kwargs):
+        if path == "b" and kwargs.get("dir_fd") is not None and "b" not in raced:
+            raced.append("b")
+            real_rmdir(path, *args, **kwargs)
+        return real_rmdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "open_dir_at", vanishing_open_dir_at)
+    monkeypatch.setattr(review_scratch.os, "rmdir", double_rmdir)
+    fd = os.open(target, os.O_RDONLY | os.O_DIRECTORY)
+    failures, warnings = [], []
+    try:
+        review_scratch.clear_dir_fd(fd, str(target), failures, warnings)
+    finally:
+        os.close(fd)
+    assert sorted(raced) == ["a", "b"]
+    assert failures == [], failures
+    assert list(target.iterdir()) == []
+
+
+def test_a_failed_move_back_is_a_failure_naming_where_it_was_left(tmp_path, capsys, clock, monkeypatch):
+    """Cold r07 S2 sibling: when moving the swapped-in directory back fails, the
+    sweep exits 4 and the failure names the aside it was left under."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    real = review_scratch._rename_noreplace_at
+    calls = []
+
+    def swap_then_fail_back(src, dst, dir_fd):
+        calls.append((src, dst))
+        if len(calls) == 1:
+            os.rename(root, parent / "moved-by-another-sweeper")
+            root.mkdir(mode=0o700)
+            return real(src, dst, dir_fd)
+        raise OSError(errno.EIO, "Input/output error", dst)
+
+    monkeypatch.setattr(review_scratch, "_rename_noreplace_at", swap_then_fail_back)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == review_scratch.DELETE_FAILED, err
+    assert len(calls) == 2 and calls[1] == (calls[0][1], root.name)
+    assert payload["failed"][0]["error"].startswith(
+        f"rename back failed, left as {parent}/{calls[0][1]}: "
+    ), payload
+    assert (parent / calls[0][1]).is_dir()

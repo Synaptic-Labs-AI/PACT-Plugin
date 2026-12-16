@@ -176,9 +176,12 @@ class TestStep3ReviewScratchSweep:
         ) in step3, (
             "step 3 lost the post-failure report-and-continue rule"
         )
-        assert "Also report a `root=left` in its output." in step3, (
-            "step 3 no longer tells the lead to report a root keep 0 left on "
-            "disk, which can happen at exit 0"
+        assert (
+            "If its report line carries `root=left`, report the warning or "
+            "failure that names the entry kept."
+        ) in step3, (
+            "step 3 no longer tells the lead to report the entry that kept the "
+            "root on disk, which can happen at exit 0"
         )
         assert (
             "Run this only after every review round has reached its scratch "

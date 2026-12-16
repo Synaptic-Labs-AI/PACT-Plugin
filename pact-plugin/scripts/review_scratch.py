@@ -30,27 +30,35 @@ with no marker must hold at least one rNN round directory (else it is kept as
 no-marker), while a leftover aside name needs none. A root is removed only when it holds at least one counted entry and
 none is newer than the orphan age (default 96 h, --orphan-hours or
 PACT_REVIEW_ORPHAN_HOURS; 0 disables, and any other value below 24 h is a
-usage error; a lane begin never reads it). Each directory's non-directory
+usage error; a lane begin never reads the variable and refuses the flag with
+exit 1). Each directory's non-directory
 entries are judged before its subdirectories, and the walk stops at the first
 fresh counted entry; one that visits more than 1000000 entries keeps the root
 (walk-limit). A subdirectory it is not permitted to open, list, or stat an
 entry in (EACCES/EPERM) is abandoned and judged by its own mtime: fresh (and at
-most 1 h in the future) keeps the root, otherwise it is no evidence. Any other
-error keeps the root unjudged. A session idle past the orphan age can lose its
+most 1 h in the future) keeps the root, otherwise it is no evidence. An entry
+or subdirectory that vanishes during the walk is skipped. Any other error keeps
+the root unjudged. A session idle past the orphan age can lose its
 root, retained rounds included, to another session's sweep. A root or aside the
-sweep keeps without reaching a liveness verdict (walk-limit, a mount point, an unreadable or
-unopenable entry, a bad marker, descriptor exhaustion or any other error, also
-on the re-check after the rename) prints "sweep kept PATH without judging it:
+sweep keeps without reaching a liveness verdict (walk-limit, a mount point, no
+counted entry at all ("no-evidence"), an unreadable or unopenable entry, a bad
+marker, descriptor exhaustion or any other error, also on the re-check after
+the rename) prints "sweep kept PATH without judging it:
 REASON" on stderr, in begin's output too (also when begin then fails to create
 the round), and begin's exit-3 refusal counts them: no idle age removes such a
-root. The sweep records each root its walk kept unjudged in
+root. The sweep records each root its walk kept for a lasting reason
+(walk-limit, a mount point, no-evidence; never a transient error such as a
+vanished path or descriptor exhaustion) in
 ".pact-review-sweep-cache" inside the sweeper's OWN root (never in the judged
 root); while that root's device, inode, mtime and ctime are unchanged and the
 record is younger than the orphan age, the next sweep skips its walk and prints
 the same line with "(cached)". A missing or unreadable cache means a full walk,
 and a cached record only ever keeps a root. A stale root the sweep cannot move
 aside (its aside name in use, or the rename failing) prints "sweep kept PATH
-although it is stale: REASON" and is retried by the next sweep. A leftover aside name that
+although it is stale: REASON" and is retried by the next sweep; a root that
+vanishes before the rename (another sweeper took it) is skipped silently, and
+when the name holds a different directory by the time of the rename (a root
+recreated by its live session) that directory is renamed back at once. A leftover aside name that
 passed the PID/activity gate is judged like a root but needs no marker or rNN
 directory: a fresh counted entry, the walk limit or an error still keeps it, and
 one with no counted entry at all is removed.
@@ -59,7 +67,8 @@ A counted entry is a non-directory with a single link whose mtime is at most
 subdirectory, and a hardlinked entry
 (a git clone's objects share their inode with the source repo, which keeps
 freshening it) is never evidence either way. It is renamed aside to
-".pact-review-sweeping-<tag>-<pid>-<random 8 hex>", re-checked, then deleted
+".pact-review-sweeping-<tag>-<pid>-<random 8 hex>" without replacing anything
+already there, re-checked, then deleted
 through its pinned descriptor, whose time the delete refreshes at every
 directory it enters and after every 1000 entries, so a long delete stays
 active; a refresh that fails is warned about once. A root that is not stale on
@@ -150,6 +159,7 @@ SWEEP_TAG_RE = re.compile(r"[0-9a-f]{8}")
 SWEEP_ROOT_RE = re.compile(r"pact-review-([0-9a-f]{8})")
 UNJUDGED_PREFIX = "review-scratch: warning: sweep kept "
 UNJUDGED_MARK = " without judging it: "
+NO_EVIDENCE_REASON = "no-evidence"  # no counted file at all: no age to judge
 # The PID is bounded so it always fits a pid_t; the random suffix keeps two
 # sweepers from ever targeting one name.
 SWEEP_LEFTOVER_RE = re.compile(r"\.pact-review-sweeping-([0-9a-f]{8})-([0-9]{1,10})-([0-9a-f]{8})")
@@ -226,7 +236,9 @@ def build_parser():
     begin.add_argument("--lane")
     begin.add_argument("--keep", type=int, default=2)
     begin.add_argument("--min-free-gb", type=float)
-    begin.add_argument("--orphan-hours", type=float)
+    begin.add_argument(
+        "--orphan-hours", type=float, help="round-start begin only; refused with --lane"
+    )
 
     end = subs.add_parser(
         "end",
@@ -257,11 +269,13 @@ def build_parser():
             "non-directory with a single link whose mtime is at most 1 h in the "
             "future; hardlinked entries are never evidence, a directory's time "
             "counts only for a subdirectory the walk is not permitted to read, and "
-            "a root with no counted entry is kept while an abandoned sweep aside "
-            "with none is removed, and a root or aside kept without a verdict is "
+            "a root with no counted entry is kept (reported as no-evidence) while "
+            "an abandoned sweep aside with none is removed, and a root or aside "
+            "kept without a verdict is "
             "reported as 'sweep kept PATH without judging it' (with '(cached)' "
             "while a record in your own root's .pact-review-sweep-cache shows it "
-            "unchanged within the orphan age, so its walk is skipped); a stale "
+            "unchanged within the orphan age, so its walk is skipped; only "
+            "walk-limit, mount-point and no-evidence keeps are recorded); a stale "
             "root that cannot be moved aside is reported as 'sweep kept PATH "
             "although it is stale' and retried next sweep."
         ),
@@ -955,6 +969,8 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None):
                 if len(failures) == frame["failed_before"]:
                     try:
                         os.rmdir(frame["name"], dir_fd=frame["parent_fd"])
+                    except FileNotFoundError:
+                        pass  # removed by someone else meanwhile: already gone
                     except OSError as exc:
                         failures.append((frame["path"], f"{type(exc).__name__}: {exc}"))
             continue
@@ -975,6 +991,8 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None):
                 continue
             try:
                 child_fd = open_dir_at(frame["fd"], entry.name)
+            except FileNotFoundError:
+                continue  # vanished after the scan: already gone
             except OSError as exc:
                 if exc.errno in (errno.ELOOP, errno.ENOTDIR):
                     # Swapped for a link or a file after the scan: unlink, never follow.
@@ -1427,7 +1445,7 @@ def _unreadable_dir_fresh(st, now, threshold_s):
 
 
 def judge_liveness_fd(root_fd, display, now, threshold_s):
-    """Judge a pinned candidate: ("fresh"|"stale"|"no-evidence"|"walk-limit"|"error", detail).
+    """Judge a pinned candidate: ("fresh"|"stale"|"no-evidence"|"walk-limit"|"mount-point"|"error", detail).
 
     Only non-directory entries are compared, by their own lstat mtime; one
     more than FUTURE_SLACK_SECONDS ahead is ignored, and so is one with more
@@ -1440,9 +1458,11 @@ def judge_liveness_fd(root_fd, display, now, threshold_s):
     entry stat-ed (EACCES/EPERM) is unreadable: the rest of it is abandoned,
     and its own lstat mtime decides, fresh (and not more than
     FUTURE_SLACK_SECONDS ahead) as evidence that keeps the root, otherwise no
-    evidence. The same error on the root itself keeps the root. Makes no
-    mutation (unlike open_dir_at, which chmods), and any other error keeps
-    the root.
+    evidence. The same error on the root itself keeps the root. An entry or
+    subdirectory that vanishes during the walk (FileNotFoundError) is skipped.
+    A different-device subdirectory returns mount-point. Makes no mutation
+    (unlike open_dir_at, which chmods), and any other error returns error,
+    which keeps the root.
     """
     stack = []
     current = display
@@ -1462,10 +1482,13 @@ def judge_liveness_fd(root_fd, display, now, threshold_s):
                     visited += 1
                     if visited > WALK_LIMIT:
                         return ("walk-limit", child), []
-                    st = os.stat(entry.name, dir_fd=fd, follow_symlinks=False)
+                    try:
+                        st = os.stat(entry.name, dir_fd=fd, follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue  # removed between the listing and the stat
                     if stat.S_ISDIR(st.st_mode):
                         if st.st_dev != root_dev:
-                            return ("error", f"mount point at {child}"), []
+                            return ("mount-point", f"mount point at {child}"), []
                         subdirs.append((entry.name, child, st))
                         continue
                     if st.st_nlink > 1:
@@ -1494,6 +1517,8 @@ def judge_liveness_fd(root_fd, display, now, threshold_s):
             current = child
             try:
                 child_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            except FileNotFoundError:
+                continue  # removed after its parent was listed
             except PermissionError:
                 child_fd = None
             if child_fd is not None:
@@ -1773,8 +1798,11 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                     f"{display}: {exc}"
                 )
 
-    def unjudged_walk(reason, fd):
-        """unjudged() for a walk verdict, recorded so the next sweep skips the walk."""
+    def unjudged_walk(reason, fd, permanent=True):
+        """unjudged() for a walk verdict; a permanent one is recorded so the next
+        sweep skips the walk. A transient error (a vanished path, EMFILE) is not."""
+        if not permanent:
+            return unjudged(reason)
         try:
             cst = os.fstat(fd)
         except OSError:
@@ -1847,11 +1875,13 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         if verdict == "fresh":
             return skip(f"live: {detail}")
         if verdict == "no-evidence":
-            return skip(verdict)
+            return unjudged_walk(NO_EVIDENCE_REASON, fd)
         if verdict == "walk-limit":
             return unjudged_walk(verdict, fd)
-        if verdict != "stale":
+        if verdict == "mount-point":
             return unjudged_walk(f"cannot judge: {detail}", fd)
+        if verdict != "stale":
+            return unjudged_walk(f"cannot judge: {detail}", fd, permanent=False)
         if dry_run:
             result["swept"].append(display)
             return None
@@ -1878,39 +1908,67 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         else:
             return kept_stale(f"sweep name in use: {new}")
         try:
-            os.rename(name, new, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            # No-replace where the platform has it, so an empty directory that
+            # took the aside name since the check above is never replaced.
+            if not _rename_noreplace_at(name, new, parent_fd):
+                os.rename(name, new, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        except FileNotFoundError:
+            return skip("vanished")  # another sweeper moved or removed it first
+        except FileExistsError:
+            return kept_stale(f"sweep name in use: {new}")
         except OSError as exc:
             return kept_stale(f"rename failed: {exc}")
+
+        def rename_back(why):
+            """Move the aside back to its name without replacing anything; True when
+            done, else the outcome is already recorded (warned skip or failure)."""
+            taken = f"{why}; left as {pdisp}/{new} because {name} exists"
+            try:
+                # Native no-replace makes the existence check atomic; elsewhere check, then rename.
+                if not _rename_noreplace_at(new, name, parent_fd):
+                    if _name_taken_at(parent_fd, name):
+                        warnings.append(f"review-scratch: warning: {taken}")
+                        skip(taken)
+                        return False
+                    os.rename(new, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            except FileExistsError:
+                warnings.append(f"review-scratch: warning: {taken}")
+                skip(taken)
+                return False
+            except OSError as exc:
+                fail(display, f"rename back failed, left as {pdisp}/{new}: {exc}")
+                return False
+            return True
+
         try:
             st2 = os.stat(new, dir_fd=parent_fd, follow_symlinks=False)
         except OSError as exc:
             return fail(display, f"inode mismatch after rename to {new}: {exc}")
         if (st2.st_dev, st2.st_ino) != (fst.st_dev, fst.st_ino):
-            return fail(display, f"inode mismatch after rename to {new}")
+            # The name held another directory by the time of the rename (a root
+            # recreated by its live session): put it back, never leave it aside.
+            if rename_back("changed before the rename"):
+                skip("changed before the rename")
+            return None
         # Stamp the aside so a concurrent sweeper reads it as active (_leftover_active);
         # the delete below re-stamps it at every directory it enters.
         stamp(fd)
 
         verdict, detail = judge_liveness_fd(fd, new_display, _now(), threshold_s)
         if verdict != "stale":
-            taken = f"live after rename; left as {pdisp}/{new} because {name} exists"
-            try:
-                # Native no-replace makes the existence check atomic; elsewhere check, then rename.
-                if not _rename_noreplace_at(new, name, parent_fd):
-                    if _name_taken_at(parent_fd, name):
-                        warnings.append(f"review-scratch: warning: {taken}")
-                        return skip(taken)
-                    os.rename(new, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
-            except FileExistsError:
-                warnings.append(f"review-scratch: warning: {taken}")
-                return skip(taken)
-            except OSError as exc:
-                return fail(display, f"rename back failed, left as {pdisp}/{new}: {exc}")
+            if not rename_back("live after rename"):
+                return None
             if verdict == "walk-limit":
                 return unjudged_walk("walk-limit after rename", fd)
-            if verdict == "error":
+            if verdict == "mount-point":
                 return unjudged_walk(f"cannot judge after rename: {detail}", fd)
-            return skip(f"live after rename: {detail or verdict}")
+            if verdict == "error":
+                return unjudged_walk(
+                    f"cannot judge after rename: {detail}", fd, permanent=False
+                )
+            if verdict == "no-evidence":
+                return unjudged_walk(f"{NO_EVIDENCE_REASON} after rename", fd)
+            return skip(f"live after rename: {detail}")
 
         owned = False
         failures = remove_pinned_tree(
@@ -2217,6 +2275,8 @@ def cmd_begin(args):
     # Only the round-start begin (no --lane) sweeps, so the cost is paid once per round
     # and a lane begin never reads the orphan age.
     sweeps = args.lane is None
+    if not sweeps and args.orphan_hours is not None:
+        raise UsageError("--orphan-hours applies only to a round-start begin (without --lane)")
     orphan_hours = resolve_orphan_hours(args.orphan_hours) if sweeps else 0.0
     root = validate_root(args.root, args.session)
     # Pin the validated root once (see cmd_end): every later operation uses
