@@ -4028,10 +4028,10 @@ class TestCanonicalSecretarySpawnAdversarial:
 class TestSummaryReadSettleSeat:
     """bootstrap_gate settles staged compaction summaries before a Read, Glob, Grep
     or Bash that may read one. A Read or Bash that does not name one pays one string
-    test. A Glob or Grep that its string and pattern checks rule out pays nothing more;
-    one they leave open resolves its search root with realpath, which lists no
-    directory, and settles only when that root is the pact-sessions directory, inside
-    it or above it. No import runs before that. The seat never changes the gate's
+    test. A Glob or Grep resolves its search root with realpath, which lists no
+    directory, and settles when that root is the pact-sessions directory, inside it
+    or above it, whatever its pattern or glob; a Grep whose path names one existing
+    file other than the summary does not. The seat never changes the gate's
     decision."""
 
     SESSION_DIR = "/cfg/pact-sessions/proj/sid"
@@ -4086,14 +4086,7 @@ class TestSummaryReadSettleSeat:
         ("Edit", {"file_path": "/cfg/pact-sessions/proj/sid/compact-summary.txt", "old_string": "a", "new_string": "b"}),
         ("Write", {"file_path": "compact-summary.txt", "content": ""}),
         ("Agent", {"prompt": "read compact-summary.txt"}),
-        ("Glob", {"pattern": "./notes.md", "path": "/cfg/pact-sessions/proj/sid"}),
-        ("Glob", {"pattern": "./compact*.md", "path": "/cfg/pact-sessions/proj/sid"}),
-        ("Glob", {"pattern": "./{notes,x}-summary.txt", "path": "/cfg/pact-sessions/proj/sid"}),
-        ("Grep", {"pattern": "x", "path": "/project/src", "glob": "*.md"}),
-        ("Grep", {"pattern": "compact-summary|.*", "path": "/project/src", "glob": "*.py"}),
-    ], ids=["read-other-file", "edit", "write", "agent", "glob-other-file",
-            "glob-wildcard-other-file", "glob-brace-other-file", "grep-glob-other-file",
-            "grep-pattern-naming-summary"])
+    ], ids=["read-other-file", "edit", "write", "agent"])
     def test_any_other_call_costs_one_string_test_and_no_filesystem_or_import(self, monkeypatch, tool_name, tool_input):
         import builtins
         import os
@@ -4213,90 +4206,40 @@ class TestSummaryReadSettleSeat:
         bootstrap_gate._settle_before_summary_read(frame)
         assert calls == []
 
-    @pytest.mark.parametrize("pattern, settles", [
-        ("**/COMPACT-SUMMARY.TXT", True),
-        ("./Compact-Summary.*", True),
-        ("./[!A-Z]ompact-summary.txt", True),
-        ("./[!a-z]ompact-summary.txt", False),
-        ("./NOTES.TXT", False),
-    ], ids=["upper-case-name", "mixed-case-wildcard", "upper-negation-class-kept", "lower-negation-class",
-            "upper-case-other-file"])
-    def test_a_glob_naming_the_summary_in_any_case_settles(self, pattern, settles):
-        import bootstrap_gate
-
-        assert bootstrap_gate._may_match_summary(pattern) is settles
-
-    # Each row was measured against the Glob tool on a directory holding
-    # compact-summary.txt, a.md, src/b.py and sub/compact-summary.txt. A leading !
-    # makes Glob return every file the rest does not match, at any depth, and Glob
-    # reads ( and ) literally, so no extglob form matched anything. The rows marked
-    # over-settle may match without Glob returning a summary (the harmless direction).
-    @pytest.mark.parametrize("pattern, settles", [
-        ("!(*.py)", True),
-        ("!*.py", True),
-        ("!a.md", True),
-        ("!**/*.py", True),
-        ("!{*.py,a.md}", True),
-        ("!compact-summary.txt", True),
-        ("@(compact-summary.txt)", True),
-        ("*(compact-summary.txt)", True),
-        ("(compact-summary.txt", True),
-        ("compact-summary.txt)", True),
-        ("{!*.py,zzz}", False),
-        ("*.md", False),
-    ], ids=["bang-paren-other", "bang-other-wildcard", "bang-other-name", "bang-any-depth", "bang-brace",
-            "bang-summary-over-settles", "at-paren-over-settles", "star-paren-over-settles",
-            "open-paren-over-settles", "close-paren-over-settles", "bang-inside-brace-is-literal", "other-wildcard"])
-    def test_a_glob_negation_or_paren_may_match_the_summary(self, pattern, settles):
-        import bootstrap_gate
-
-        assert bootstrap_gate._may_match_summary(pattern) is settles
-
-    # Measured on a directory holding compact-summary.txt and a.md: Glob ./*.txt} and
-    # Grep *.txt} return the summary; an unclosed { or a dangling \ is rejected by the
-    # tool, so those rows over-settle. Only a fully parsed pattern may rule a match out.
-    @pytest.mark.parametrize("pattern, settles", [
-        ("./*.txt}", True),
-        ("./*.txt{", True),
-        ("./*.md\\", True),
-        ("./a]b.txt", True),
-        ("./[.txt", True),
-        ("./*.md", False),
-    ], ids=["stray-close-brace", "unclosed-open-brace", "dangling-backslash", "stray-close-bracket",
-            "unclosed-bracket", "control-other-wildcard"])
-    def test_a_glob_the_reader_cannot_fully_parse_may_match(self, pattern, settles):
-        import bootstrap_gate
-
-        assert bootstrap_gate._may_match_summary(pattern) is settles
-
-    @pytest.mark.parametrize("glob, settles", [
-        ("*.txt}", True),
-        ("*.txt{", True),
-        ("*.md\\", True),
-        ("*.md", False),
-    ], ids=["stray-close-brace", "unclosed-open-brace", "dangling-backslash", "control-other-wildcard"])
-    def test_a_grep_glob_the_reader_cannot_fully_parse_may_match(self, glob, settles):
-        import bootstrap_gate
-
-        assert bootstrap_gate._grep_glob_may_match_summary(glob) is settles
-
-    def test_a_pattern_reader_exception_may_match(self, monkeypatch):
-        import bootstrap_gate
-
-        def boom(_pattern):
-            raise RuntimeError("boom")
-
-        monkeypatch.setattr(bootstrap_gate, "_brace_expand", boom)
-        assert bootstrap_gate._may_match_summary("./*.md") is True
-        monkeypatch.setattr(bootstrap_gate, "_grep_glob_parts_may_match_summary", boom)
-        assert bootstrap_gate._grep_glob_may_match_summary("*.md") is True
-
     def test_a_relative_grep_path_with_no_cwd_settles(self, monkeypatch, tmp_path):
         import bootstrap_gate
 
         (tmp_path / "notes.md").write_text("x")
         monkeypatch.chdir(tmp_path)
         assert bootstrap_gate._grep_may_read_summary({"pattern": "x", "path": "notes.md"}, None) is True
+
+    # Every pattern and glob settles when the root may hold the summary: the gate no
+    # longer reads patterns. The first two Glob rows reached the summary in the Glob
+    # tool while an earlier pattern reader ruled them out.
+    @pytest.mark.parametrize("tool_name, tool_input", [
+        ("Glob", {"pattern": "./{compact-summar[y,z].txt}"}),
+        ("Glob", {"pattern": "./{\\{,compact-summar[y]}.txt}"}),
+        ("Glob", {"pattern": "./*.md"}),
+        ("Grep", {"pattern": "x", "glob": "!compact-summary.txt"}),
+        ("Grep", {"pattern": "x", "glob": "!**/compact-summary.txt"}),
+        ("Grep", {"pattern": "x", "glob": "*.md"}),
+        ("Grep", {"pattern": "x"}),
+    ], ids=["glob-brace-bracket", "glob-escaped-brace", "glob-other-wildcard", "grep-excluding-summary",
+            "grep-excluding-summary-any-depth", "grep-other-glob", "grep-no-glob"])
+    @pytest.mark.parametrize("where", ["in-sessions", "outside"])
+    def test_any_glob_or_grep_settles_exactly_when_its_root_may_hold_the_summary(
+            self, monkeypatch, tmp_path, tool_name, tool_input, where):
+        import bootstrap_gate
+
+        config, project = tmp_path / "config", tmp_path / "project"
+        (config / "pact-sessions" / "proj" / "sid").mkdir(parents=True)
+        project.mkdir()
+        calls = self._spy(monkeypatch)
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+        root = config / "pact-sessions" / "proj" / "sid" if where == "in-sessions" else project
+        frame = {"tool_name": tool_name, "tool_input": {**tool_input, "path": str(root)}, "cwd": str(project)}
+        bootstrap_gate._settle_before_summary_read(frame)
+        assert len(calls) == (1 if where == "in-sessions" else 0)
 
     def test_a_negated_glob_in_a_session_directory_settles(self, monkeypatch):
         import bootstrap_gate
@@ -4306,12 +4249,6 @@ class TestSummaryReadSettleSeat:
         bootstrap_gate._settle_before_summary_read(frame)
         assert len(calls) == 1
 
-    def test_a_brace_expansion_lists_each_string_once_in_order(self):
-        import bootstrap_gate
-
-        assert bootstrap_gate._brace_expand("{a,{b,c}}x") == ["cx", "ax", "bx"]
-        assert bootstrap_gate._brace_expand("{a,a}{b,b}") == ["ab"]
-
     @pytest.mark.parametrize("cwd", [None, "relative"], ids=["no-cwd", "relative-cwd"])
     def test_a_glob_whose_root_cannot_be_worked_out_settles(self, monkeypatch, cwd):
         import bootstrap_gate
@@ -4320,199 +4257,6 @@ class TestSummaryReadSettleSeat:
         frame = {"tool_name": "Glob", "tool_input": {"pattern": "**/*"}, "cwd": cwd}
         bootstrap_gate._settle_before_summary_read(frame)
         assert len(calls) == 1
-
-    # Each row was measured against the Grep tool on a directory holding
-    # compact-summary.txt, a.md, src/b.py and sub/compact-summary.txt; "settles" is
-    # whether a summary was searched, except the over-settling rows, which settle
-    # without reaching one, and the nested-brace row, which ripgrep rejects without
-    # searching (both the harmless direction).
-    @pytest.mark.parametrize("glob, settles", [
-        ("*.md,*.txt", True),
-        ("*.md *.txt", True),
-        ("!*.md", True),
-        ("!*.md,!*.py", True),
-        ("*.{md,txt}", True),
-        ("{x,compact-summary}.txt", True),
-        (" ", True),
-        ("!*.md,", True),
-        ("!src/**", True),
-        ("!./compact-summary.txt", True),
-        ("!sub/compact-summary.txt", True),
-        ("!{" + ",".join(f"q{i}" for i in range(300)) + "}.txt", True),
-        ("!" + "{a,b}" * 9 + ".txt", True),
-        ("{a,b}.md", False),
-        ("{a,compact-summary}.md", False),
-        ("!compact-summary.txt", False),
-        ("!COMPACT-SUMMARY.TXT", True),
-        ("*.md,!*.txt", False),
-        ("*.md !*.txt", False),
-        ("!*.md,!compact-summary.txt", False),
-        ("*.txt,!compact*", True),
-        ("!", True),
-        ("!*.txt", True),
-        ("!*", True),
-        ("!compact*", True),
-        ("!**/compact-summary.txt", False),
-        ("!**/sub/compact-summary.txt", True),
-        ("!*.md,!**/compact-summary.txt", False),
-        ("*.md,!**/compact-summary.txt", False),
-        ("*.txt,!**/compact-summary.txt", True),
-        ("!{" + ",".join(f"q{i}" for i in range(299)) + ",compact-summary}.txt", True),
-        ("!{compact-summary.txt," + "{a,b}" * 9 + "}", True),
-        ("!(*.py)", True),
-        ("@(compact-summary.txt)", True),
-    ], ids=["comma-list", "space-list", "exclusion-of-other", "exclusions-of-others", "brace-list",
-            "brace-with-comma-naming-summary", "blank", "trailing-comma-exclusion", "exclusion-of-other-tree",
-            "exclusion-of-top-level-summary-only", "exclusion-of-nested-summary-only", "over-length-exclusion-of-others",
-            "over-expansion-bound-exclusion-of-others",
-            "brace-with-comma-other", "brace-other-name", "exclusion-naming-summary", "upper-case-exclusion",
-            "include-other-exclude-summary", "space-include-other-exclude-summary", "exclusions-naming-summary",
-            "later-exclusion-over-settles", "bare-bang-over-settles", "wildcard-exclusion-over-settles",
-            "star-exclusion-over-settles", "prefix-exclusion-over-settles", "any-depth-exclusion-of-summary",
-            "any-depth-path-prefixed-exclusion-keeps-nested", "exclusions-naming-summary-at-any-depth",
-            "include-other-exclude-summary-at-any-depth", "include-may-match-exclude-summary-at-any-depth",
-            "over-length-exclusion-over-settles", "nested-brace-exclusion-tool-rejects",
-            "bang-paren-exclusion", "at-paren-include-over-settles"])
-    def test_a_grep_glob_is_split_and_judged_as_the_grep_tool_reads_it(self, glob, settles):
-        import bootstrap_gate
-
-        assert bootstrap_gate._grep_glob_may_match_summary(glob) is settles
-
-    def test_a_grep_glob_past_the_length_bound_may_match(self):
-        import bootstrap_gate
-
-        assert bootstrap_gate._grep_glob_may_match_summary("!x" + ",!x" * 400) is True
-        assert bootstrap_gate._grep_glob_may_match_summary("x," * 512 + "y") is True
-
-    @pytest.mark.parametrize("alternatives, settles", [(256, False), (257, True)],
-                             ids=["at-expansion-bound-checked", "past-expansion-bound-settles"])
-    def test_a_glob_past_the_expansion_bound_may_match(self, alternatives, settles):
-        import bootstrap_gate
-
-        assert bootstrap_gate._MAX_BRACE_EXPANSIONS == 256
-        pattern = "./{" + ",".join(["q"] * alternatives) + "}-summary.txt"  # under the length bound
-        assert bootstrap_gate._may_match_summary(pattern) is settles
-
-    @pytest.mark.parametrize("pattern, settles", [("./" + "x" * 1022, False), ("./" + "x" * 1023, True)],
-                             ids=["at-length-bound-checked", "past-length-bound-settles"])
-    def test_a_glob_past_the_length_bound_may_match(self, pattern, settles):
-        import bootstrap_gate
-
-        assert bootstrap_gate._MAX_PATTERN_LENGTH == 1024
-        assert bootstrap_gate._may_match_summary(pattern) is settles
-
-    # One leading {z} costs one pass: 1 makes 4096 passes, 2 makes 4097.
-    @pytest.mark.parametrize("leading, settles", [(1, False), (2, True)],
-                             ids=["at-pass-bound-checked", "past-pass-bound-settles"])
-    def test_a_glob_past_the_pass_bound_may_match(self, leading, settles):
-        import bootstrap_gate
-
-        assert bootstrap_gate._MAX_EXPANSION_PASSES == 4096
-        pattern = "./" + "{z}" * leading + "{a,b}" * 8 + "{c}" * 14 + "x"
-        assert bootstrap_gate._may_match_summary(pattern) is settles
-
-    @pytest.mark.parametrize("pattern, settles", [
-        ("./compact-summar[^x].txt", True),
-        ("./compact-summar[^y].txt", False),
-        ("./compact-summar[!x].txt", True),
-        ("./compact-summar[!y].txt", False),
-        ("./compact-summar[\\^y].txt", True),
-        ("./compact-summar[\\^x].txt", False),
-        ("./compact-summar[\\!y].txt", True),
-        ("./compact-summar[\\!x].txt", False),
-    ], ids=["caret-negation-matches", "caret-negation-excludes", "bang-negation-matches",
-            "bang-negation-excludes", "escaped-caret-is-literal-matches", "escaped-caret-is-literal-excludes",
-            "escaped-bang-is-literal-matches", "escaped-bang-is-literal-excludes"])
-    def test_a_leading_caret_in_a_bracket_negates_it_as_glob_reads_it(self, pattern, settles):
-        import bootstrap_gate
-
-        assert bootstrap_gate._may_match_summary(pattern) is settles
-
-    # Run in a child with a time limit and, where the platform allows it, a 2 GiB
-    # address-space cap, so a removed bound fails in seconds instead of hanging the
-    # suite or exhausting memory. macOS often refuses RLIMIT_AS; the timeout still holds.
-    _DECIDE = (
-        "import resource, sys, time\n"
-        "try:\n"
-        "    resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))\n"
-        "except (ValueError, OSError):\n"
-        "    pass\n"
-        "import bootstrap_gate\n"
-        "pattern = sys.stdin.read()\n"
-        "start = time.monotonic()\n"
-        "decided = bootstrap_gate._may_match_summary(pattern)\n"
-        "print(decided, time.monotonic() - start)\n"
-    )
-
-    def _decide_in_child(self, pattern, source):
-        import subprocess
-
-        import bootstrap_gate
-
-        hooks = str(Path(bootstrap_gate.__file__).parent)
-        try:
-            child = subprocess.run([CHILD_PYTHON, "-c", source], input=pattern, cwd=hooks,
-                                   capture_output=True, text=True, timeout=10)
-        except subprocess.TimeoutExpired:
-            pytest.fail("the settle check ran past 10 s")
-        lines = child.stdout.splitlines()
-        if not lines or len(lines[-1].split()) != 2:
-            pytest.fail(f"the child printed no decision: stdout={child.stdout[-2000:]!r} "
-                        f"stderr={child.stderr[-2000:]!r}")
-        decided, elapsed = lines[-1].split()
-        return decided, float(elapsed), child.stderr[-2000:]
-
-    @pytest.mark.parametrize("pattern, settles", [
-        ("./" + "{a,b,c,d,e,f,g,h,i,j}" * 6 + "x", True),
-        ("./" + "{a,b,c,d,e,f,g,h,i,j}" * 7 + "x", True),
-        ("./" + "{a}" * 80000 + "x", True),
-        ("./" + "{a,b}" * 8 + "{c}" * 300, True),
-        ("./" + "{a}" * 300 + "x", False),
-        ("./{" + ",".join(f"n{i}" for i in range(20000)) + "}" + "x" * 200000, True),
-    ], ids=["six-groups-of-ten", "seven-groups-of-ten", "eighty-thousand-single-groups",
-            "many-passes-under-length-bound", "three-hundred-single-groups", "one-huge-group-long-tail"])
-    def test_a_costly_glob_is_decided_in_well_under_a_second(self, pattern, settles):
-        decided, elapsed, stderr = self._decide_in_child(pattern, self._DECIDE)
-        assert decided == str(settles), stderr
-        assert elapsed < 0.5
-
-    @pytest.mark.parametrize("pattern, settles", [
-        ("./*\\.txt", True),
-        ("./compact\\-summary.txt", True),
-        ("./compact\\-summary.json", False),
-    ], ids=["escaped-dot-wildcard", "escaped-dash-name", "escaped-dash-other-file"])
-    def test_a_backslash_escape_is_read_as_glob_reads_it(self, pattern, settles):
-        import bootstrap_gate
-
-        assert bootstrap_gate._may_match_summary(pattern) is settles
-
-    def test_the_timing_child_decision_survives_extra_output(self):
-        decided, elapsed, stderr = self._decide_in_child("./" + "{a}" * 300 + "x", "print('noise')\n" + self._DECIDE)
-        assert decided == "False", stderr
-        assert elapsed < 0.5
-
-    def test_a_timing_child_with_no_decision_fails_with_its_stderr(self):
-        silent = "import sys\nsys.stderr.write('child-stderr-marker')\n"
-        with pytest.raises(pytest.fail.Exception) as failure:
-            self._decide_in_child("./x", silent)
-        assert "child-stderr-marker" in str(failure.value)
-
-    def test_a_timing_child_with_a_malformed_decision_fails_with_its_stderr(self):
-        one_token = "import sys\nprint('True')\nsys.stderr.write('malformed-line-marker')\n"
-        with pytest.raises(pytest.fail.Exception) as failure:
-            self._decide_in_child("./x", one_token)
-        assert "malformed-line-marker" in str(failure.value)
-
-    def test_the_timing_child_still_decides_where_the_memory_cap_is_refused(self):
-        refuse = (
-            "import resource\n"
-            "def _refuse(*args):\n"
-            "    raise ValueError('not allowed')\n"
-            "resource.setrlimit = _refuse\n"
-        )
-        decided, elapsed, stderr = self._decide_in_child("./" + "{a}" * 80000 + "x", refuse + self._DECIDE)
-        assert decided == "True", stderr
-        assert elapsed < 0.5
 
     def test_the_gate_settles_before_it_answers_a_summary_read(self, monkeypatch, tmp_path, capsys):
         from shared import compaction_owner

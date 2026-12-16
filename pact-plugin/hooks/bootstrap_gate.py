@@ -74,7 +74,6 @@ Output: JSON with hookSpecificOutput.permissionDecision (deny case)
 from __future__ import annotations
 
 # ─── stdlib first (used by _emit_load_failure_deny BEFORE wrapped imports) ───
-import fnmatch
 import json
 import os
 import re
@@ -757,192 +756,6 @@ _SUMMARY_READ_TOOLS = frozenset({"Read", "Glob", "Grep", "Bash"})
 _SUMMARY_STEM = COMPACT_SUMMARY_NAME.rsplit(".", 1)[0]
 
 
-# Bounds on the settle check's pattern work. Past any of them the check stops and
-# settles anyway: settling is harmless, and finishing the work is not.
-_MAX_PATTERN_LENGTH = 1024
-_MAX_BRACE_EXPANSIONS = 256
-_MAX_EXPANSION_PASSES = 4096
-
-
-def _brace_expand(pattern: str) -> "list[str] | None":
-    """Expand Glob braces, innermost group first, so nested groups expand too.
-
-    Returns None once the expansions would exceed _MAX_BRACE_EXPANSIONS or the
-    loop would run more than _MAX_EXPANSION_PASSES passes. Every pending string
-    yields at least one expansion, so pending plus finished plus a group's
-    alternatives is a lower bound on the expansions, checked before the group is
-    expanded. Each pass costs time linear in the string it searches, which the
-    caller bounds by _MAX_PATTERN_LENGTH. A finished expansion already in the list
-    is dropped, so order is kept and each appears once; the bound counts pending
-    strings before that, so it can only give up early, which settles.
-    """
-    pending, expanded = [pattern], []
-    for _ in range(_MAX_EXPANSION_PASSES):
-        if not pending:
-            return expanded
-        current = pending.pop()
-        group = re.search(r"\{([^{}]*)\}", current)
-        if not group:
-            if current not in expanded:
-                expanded.append(current)
-            continue
-        alternatives = group.group(1).split(",")
-        # Checked before any string is built, so one huge group costs nothing either.
-        if len(pending) + len(expanded) + len(alternatives) > _MAX_BRACE_EXPANSIONS:
-            return None
-        head, tail = current[: group.start()], current[group.end():]
-        pending.extend(head + alt + tail for alt in alternatives)
-    return expanded if not pending else None
-
-
-# An unescaped [ followed by a leading ^ or !, the ^ or ! optionally escaped.
-_BRACKET_START = re.compile(r"(?<!\\)\[(\\?)([!^])")
-
-
-def _fnmatch_bracket_start(match: "re.Match[str]") -> str:
-    return "[/" + match.group(2) if match.group(1) else "[!"
-
-
-def _bracket_end(pattern: str, start: int) -> "int | None":
-    """Index of the ] closing the bracket opened at start, or None when it is not well formed.
-
-    Well formed means an optional leading ! or ^ (escaped or not), then one or more
-    members, each a plain character or a backslash and the character after it, then
-    an unescaped ]. A member that is [ or /, a ] in the first member place, or a
-    pattern that ends first is not well formed.
-    """
-    index = start + 1
-    if pattern.startswith(("\\!", "\\^"), index):
-        index += 2
-    elif pattern.startswith(("!", "^"), index):
-        index += 1
-    first_member = index
-    while index < len(pattern):
-        char = pattern[index]
-        if char == "\\":
-            if index + 1 >= len(pattern):
-                return None
-            index += 2
-        elif char == "]":
-            return index if index > first_member else None
-        elif char in "[/":
-            return None
-        else:
-            index += 1
-    return None
-
-
-def _fully_parsed(pattern: str) -> bool:
-    """True when a pattern is built only from syntax this reader parses.
-
-    That is plain characters, * and ?, a backslash and the character after it,
-    well-formed brackets (_bracket_end), and braces that open and close in balance.
-    A dangling backslash, a stray or unclosed brace, a bracket that is not well
-    formed, a stray ], and ( or ) are not parsed.
-    """
-    depth, index = 0, 0
-    while index < len(pattern):
-        char = pattern[index]
-        if char == "\\":
-            if index + 1 >= len(pattern):
-                return False
-            index += 2
-            continue
-        if char == "[":
-            close = _bracket_end(pattern, index)
-            if close is None:
-                return False
-            index = close + 1
-            continue
-        if char == "{":
-            depth += 1
-        elif char == "}":
-            if depth == 0:
-                return False
-            depth -= 1
-        elif char in "]()":
-            return False
-        index += 1
-    return depth == 0
-
-
-def _may_match_summary(pattern: str) -> bool:
-    """True when a Glob pattern's last segment, in any brace expansion, may match the summary.
-
-    Returns False, cannot match, only for a pattern _fully_parsed accepts, within
-    _MAX_PATTERN_LENGTH and the _brace_expand bounds, that does not start with !
-    (Glob then returns every file the rest does not match), and whose every
-    expansion's last segment fails to match the name. Anything else, including an
-    exception, returns True, meaning may match. The caller's root check still decides. A
-    leading ^ in a bracket negates it, as Glob reads it; fnmatch spells that !. An
-    escaped leading ^ or ! is a literal member, which fnmatch cannot spell first, so
-    a / (never in a file name) goes before it. Glob honors a backslash escape and
-    fnmatch does not, so backslashes are then dropped before matching. Each segment
-    is also tried folded to lower case, so the name in any case may match: folding
-    only adds settles.
-    """
-    try:
-        if len(pattern) > _MAX_PATTERN_LENGTH or pattern.startswith("!") or not _fully_parsed(pattern):
-            return True
-        expansions = _brace_expand(pattern)
-        if expansions is None:
-            return True
-        segments = (
-            _BRACKET_START.sub(_fnmatch_bracket_start, expanded.rsplit("/", 1)[-1]).replace("\\", "")
-            for expanded in expansions
-        )
-        return any(
-            fnmatch.fnmatchcase(COMPACT_SUMMARY_NAME, segment)
-            or fnmatch.fnmatchcase(COMPACT_SUMMARY_NAME, segment.lower())
-            for segment in segments
-        )
-    except Exception:
-        return True
-
-
-def _grep_glob_may_match_summary(glob: str) -> bool:
-    """True when a Grep glob can let the summary through, as the Grep tool reads it.
-
-    The tool splits the glob on whitespace, then on commas outside braces, and a part
-    that starts with ! excludes. When any part includes, the summary is reached only
-    through an including part that may match it. When every part excludes, every
-    other file is searched, and _may_match_summary only says an exclusion may match,
-    so the glob may match unless an exclusion is the summary's bare name or **/ and
-    that name, the two literal forms the tool excludes at every depth. Any other
-    exclusion, such as a path-prefixed name, still settles. A glob longer than
-    _MAX_PATTERN_LENGTH returns may match without being split; the caller's root
-    check still decides. Any exception returns may match.
-    """
-    try:
-        return _grep_glob_parts_may_match_summary(glob)
-    except Exception:
-        return True
-
-
-def _grep_glob_parts_may_match_summary(glob: str) -> bool:
-    """_grep_glob_may_match_summary without its exception guard."""
-    if len(glob) > _MAX_PATTERN_LENGTH:
-        return True
-    parts = []
-    for token in glob.split():
-        depth, start = 0, 0
-        for index, char in enumerate(token):
-            if char == "{":
-                depth += 1
-            elif char == "}":
-                depth = max(depth - 1, 0)
-            elif char == "," and depth == 0:
-                parts.append(token[start:index])
-                start = index + 1
-        parts.append(token[start:])
-    parts = [part for part in parts if part]
-    including = [part for part in parts if not part.startswith("!")]
-    if including:
-        return any(_may_match_summary(part) for part in including)
-    excluding_everywhere = (COMPACT_SUMMARY_NAME, "**/" + COMPACT_SUMMARY_NAME)
-    return not any(part[1:] in excluding_everywhere for part in parts)
-
-
 def _search_root_may_hold_summary(root, cwd) -> bool:
     """True when a Glob or Grep search root is the pact-sessions directory, inside it or above it.
 
@@ -976,24 +789,20 @@ def _glob_root(tool_input):
 
 
 def _grep_may_read_summary(tool_input, cwd) -> bool:
-    """True when a Grep's path or glob can reach the summary.
+    """True when a Grep may read the summary: its search root may hold one.
 
-    Its pattern is a regex over file contents and names no file. A path naming the
-    summary passes on, and otherwise a glob is judged by _grep_glob_may_match_summary.
-    Then a search root _search_root_may_hold_summary rules out never settles. With no
-    glob, a Grep over a directory, or with no path (the working directory), searches
-    every file in it, so only a path naming an existing other file stays unsettled;
-    a relative path with no string cwd to resolve it against settles.
+    Its pattern is a regex over file contents and names no file, and its glob is
+    not read. A search root _search_root_may_hold_summary rules out never settles.
+    Otherwise it settles, except for a path naming one existing file other than
+    the summary, which is all the Grep reads. A relative path with no string cwd
+    to resolve it against settles.
     """
     if not isinstance(tool_input, dict):
         return False
-    path, glob = tool_input.get("path"), tool_input.get("glob")
-    names_summary = isinstance(path, str) and _SUMMARY_STEM in path.lower()
-    if not names_summary and isinstance(glob, str) and not _grep_glob_may_match_summary(glob):
-        return False
+    path = tool_input.get("path")
     if not _search_root_may_hold_summary(path, cwd):
         return False
-    if names_summary or isinstance(glob, str) or not isinstance(path, str) or not path:
+    if not isinstance(path, str) or not path or _SUMMARY_STEM in path.lower():
         return True
     path = os.path.expanduser(path)
     if not os.path.isabs(path) and not isinstance(cwd, str):
@@ -1005,12 +814,12 @@ def _settle_before_summary_read(input_data: dict) -> None:
     """Settle staged compaction summaries before a Read, Glob, Grep or Bash that may read one.
 
     Settle rule: a Read or Bash settles when its input names the summary. A Glob
-    settles when its input names it or its pattern may match it, and a Grep when its
-    path or glob may reach it; either then settles only when its search root is the
-    pact-sessions directory, inside it or above it. When unsure, it settles:
-    settling is harmless while no stage is pending.
-    Cost: a Read or Bash pays one string test, a Glob or Grep a bounded pattern
-    check plus a realpath of its root, and a glob-less Grep of one path a file test.
+    or Grep settles when its search root is the pact-sessions directory, inside it
+    or above it, whatever its pattern or glob; a Grep whose path names one existing
+    file other than the summary does not (_grep_may_read_summary). When unsure, it
+    settles: settling is harmless while no stage is pending.
+    Cost: a Read or Bash pays one string test, a Glob or Grep a realpath of its
+    root, and a Grep of one path a file test.
     Never raises, and never changes the decision.
     """
     try:
@@ -1021,16 +830,12 @@ def _settle_before_summary_read(input_data: dict) -> None:
         if tool_name == "Grep":
             if not _grep_may_read_summary(tool_input, input_data.get("cwd")):
                 return
-        else:
-            if _SUMMARY_STEM not in json.dumps(tool_input).lower():
-                # A Glob wildcard can match the summary without spelling its name.
-                # Read and Bash inputs carry no pattern, so for them this always returns.
-                pattern = tool_input.get("pattern") if isinstance(tool_input, dict) else None
-                if not (isinstance(pattern, str) and _may_match_summary(pattern)):
-                    return
-            if tool_name == "Glob" and isinstance(tool_input, dict):
-                if not _search_root_may_hold_summary(_glob_root(tool_input), input_data.get("cwd")):
-                    return
+        elif tool_name == "Glob":
+            root = _glob_root(tool_input) if isinstance(tool_input, dict) else None
+            if not _search_root_may_hold_summary(root, input_data.get("cwd")):
+                return
+        elif _SUMMARY_STEM not in json.dumps(tool_input).lower():
+            return
         from shared import compaction_owner
 
         session_dir = pact_context.get_session_dir()
