@@ -123,9 +123,9 @@ from shared.agent_handoff_marker import (
     handoff_content_key,
     handoff_unclaim,
     is_signal_task,
+    journal_task_id,
     occupant_hash,
     report_safe,
-    sanitize_path_component,
 )
 from shared.frame_role import FRAME_UNKNOWN, classify_frame, deferral_line
 from shared.session_journal import append_event, get_journal_path, make_event
@@ -223,7 +223,7 @@ def main() -> None:
         # no-owner paths that suppress emission anyway.
         raw_task_id = input_data.get("task_id")
         raw_task_subject = input_data.get("task_subject")
-        task_id_was_missing = not raw_task_id
+        task_id_was_missing = raw_task_id is None or raw_task_id == ""
         # #917 R2 (validate-before-claim): treat a WHITESPACE-only subject as
         # missing, not just a falsy one. The journal schema rejects empty /
         # whitespace-only str fields (session_journal._validate_event_schema),
@@ -241,7 +241,6 @@ def main() -> None:
         task_subject_was_missing = not (
             isinstance(raw_task_subject, str) and raw_task_subject.strip()
         )
-        task_id = raw_task_id or "unknown"
         task_subject = emit_side_subject(raw_task_subject)
 
         # task_id (from stdin) is sanitized for the two filesystem sinks it
@@ -259,7 +258,7 @@ def main() -> None:
         # converge on one O_EXCL marker key by construction. The deprecated
         # stdin `team_name` read is dropped (a teammate-frame stdin value could
         # diverge from the SSOT and split the marker dir).
-        task_id = sanitize_path_component(str(task_id))
+        task_id = journal_task_id(raw_task_id)
         # No live store (or an ambiguous both-disagree substrate) -> "" and
         # CONTINUE, exactly as the pre-migration reject-to-empty flow did: the
         # downstream read then misses naturally and the status gate suppresses,

@@ -1030,22 +1030,56 @@ class TestLayer4_CounterTestByRevert:
             "unlisted stderr print literal:rogue"
         ]
 
-    def test_allowlist_rejects_a_stderr_write_through_a_from_import(self):
+    @pytest.mark.parametrize(
+        "rogue",
+        [
+            'import sys as _s\n_s.stderr.write("rogue")\n',
+            'from sys import stderr\nstderr.write("rogue")\n',
+            'from sys import stderr as err\nerr.write("rogue")\n',
+            'from sys import *\nstderr.write("rogue")\n',
+        ],
+    )
+    def test_allowlist_rejects_a_stderr_write_through_an_import_alias(self, rogue):
         """Target: TestLayer1a_ASTSinkScan::test_stderr_prints_match_the_identity_allowlist.
 
-        Revert shape: `from sys import stderr as err` then err.write."""
+        Revert shape: a .write on stderr bound by an import other than
+        `import sys`."""
         source = (_HOOKS_DIR / "agent_handoff_emitter.py").read_text(encoding="utf-8")
-        mutated = source + '\nfrom sys import stderr as err\nerr.write("rogue")\n'
+        mutated = source + "\n" + rogue
         line = mutated.count("\n")
         assert _stderr_allowlist_failures(mutated) == [
             f"non-print stderr sink sys.stderr.write at line {line}"
         ]
 
-    def test_a_blocking_exit_through_an_import_alias_is_a_sink(self):
-        """Revert shape: sys.exit(2) under `import sys as _s`."""
-        assert _scan_ast_for_emission_sinks("import sys as _s\n_s.exit(2)\n") == [
-            "sys.exit(2) at line 2"
-        ]
+    @pytest.mark.parametrize("exit_call", ["import sys\nsys.exit(2)\n", "import sys as _s\n_s.exit(2)\n"])
+    def test_a_blocking_exit_is_a_sink(self, exit_call):
+        """Revert shape: sys.exit(2), plain and under `import sys as _s`."""
+        assert _scan_ast_for_emission_sinks(exit_call) == ["sys.exit(2) at line 2"]
+
+    @pytest.mark.parametrize(
+        "unseen",
+        [
+            "import sys\ndef _z():\n    err = sys.stderr\n    print('x', file=err)\n",
+            "import sys\nclass _C:\n    err = sys.stderr\n\n    def z(self):\n        print('x', file=self.err)\n",
+            "import sys\ndef _z():\n    getattr(sys, 'stderr').write('x')\n",
+            "import sys\ndef _z():\n    sys.__stderr__.write('x')\n",
+            "import os\ndef _z():\n    os.write(2, b'x')\n",
+            "import logging, sys\ndef _z():\n    logging.basicConfig(stream=sys.stderr)\n    logging.warning('x')\n",
+            "from shared.failure_log import append_failure\ndef _z():\n    append_failure('x')\n",
+            "import contextlib, sys\ndef _z():\n    with contextlib.redirect_stdout(sys.stderr):\n        print('x')\n",
+            "from sys import exit\ndef _z():\n    exit(2)\n",
+        ],
+    )
+    def test_known_blind_spots_are_not_seen(self, unseen):
+        """The guard's documented blind spots: stderr through a local variable
+        or an attribute, getattr(sys, 'stderr'), sys.__stderr__, os.write(2),
+        a logging handler, a helper in another module, redirect_stdout, and
+        exit(2) after `from sys import exit`. Each adds no failure and no
+        sink, so a change that starts catching one must update this list and
+        the CHANGELOG that names it."""
+        source = (_HOOKS_DIR / "agent_handoff_emitter.py").read_text(encoding="utf-8")
+        assert _stderr_allowlist_failures(source + "\n" + unseen) == []
+        assert _scan_ast_for_emission_sinks(unseen) == []
 
     def test_a_file_name_not_bound_to_stderr_is_not_a_stderr_sink(self):
         """CONTROL for the alias arms: a print to a name no sys import binds

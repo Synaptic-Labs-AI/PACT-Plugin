@@ -529,7 +529,7 @@ _INPROCESS_META = {
         "fire does not complete the task. Two live probes recorded each "
         "hook's stdin, one across three completion paths and one where a "
         "teammate ended its turn twice on an in-progress task; every "
-        "in-process teammate TaskCompleted frame they recorded (10) carried "
+        "in-process teammate TaskCompleted fire they recorded (8) carried "
         "the teammate's own agent_type."
     ),
     "synthetic_values": (
@@ -809,15 +809,16 @@ def captured_taskcompleted_subagent():
     return captured_frame("taskcompleted_subagent")
 
 
-def captured_taskcompleted_teammate_inprocess_turn_end():
-    """Recorded in-process teammate TaskCompleted fired at its TURN END on an
+def recorded_fields_taskcompleted_teammate_inprocess_turn_end():
+    """A recorded FIELD LIST, not a recorded key set: in-process teammate TaskCompleted fired at its TURN END on an
     in-progress task: agent_id and teammate_name present, agent_type the
     member name, session_id the lead's. Only the recorded fields are real."""
     return captured_frame("taskcompleted_teammate_inprocess_turn_end")
 
 
-def captured_posttooluse_teammate_inprocess_taskupdate_completed():
-    """Recorded in-process teammate PostToolUse(TaskUpdate, status=completed)
+def recorded_fields_posttooluse_teammate_inprocess_taskupdate_completed():
+    """A recorded FIELD LIST, not a recorded key set: in-process teammate
+    PostToolUse(TaskUpdate, status=completed)
     for its own task: agent_id present, no teammate_name or team_name.
     tool_response content was not recorded, so the gate reads the disk."""
     return captured_frame("posttooluse_teammate_inprocess_taskupdate_completed")

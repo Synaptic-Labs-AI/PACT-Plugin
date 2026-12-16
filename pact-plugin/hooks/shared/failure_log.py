@@ -76,11 +76,26 @@ MAX_ENTRIES = 100
 _ERROR_MAX_CHARS = 200
 
 
+def _same_entry(line: str, record: dict[str, Any]) -> bool:
+    """True when the stored JSONL line has the record's classification and
+    error text."""
+    try:
+        entry = json.loads(line)
+    except (json.JSONDecodeError, ValueError, RecursionError):
+        return False
+    return (
+        isinstance(entry, dict)
+        and entry.get("classification") == record["classification"]
+        and entry.get("error") == record["error"]
+    )
+
+
 def append_failure(
     classification: str,
     error: str | None,
     cwd: str | None = None,
     source: str | None = None,
+    unless_present: bool = False,
 ) -> None:
     """
     Append a hook failure record to the ring buffer log.
@@ -120,6 +135,9 @@ def append_failure(
         cwd: Current working directory at the time of failure (optional).
         source: Session source string from stdin input (optional); left
                 unset by note_deferral, which puts the hook name in error.
+        unless_present: When True, append nothing if a kept entry already has
+                this classification and error text. The check runs under the
+                same lock as the append, so concurrent callers log once.
     """
     try:
         # Construct the record up front so any formatting failure (unlikely
@@ -184,6 +202,11 @@ def append_failure(
 
             # Ring buffer cap: keep the most recent (MAX_ENTRIES - 1) so the
             # new record lands within the cap.
+            if unless_present and any(
+                _same_entry(line, record) for line in kept
+            ):
+                return
+
             if len(kept) > MAX_ENTRIES - 1:
                 kept = kept[-(MAX_ENTRIES - 1):]
 

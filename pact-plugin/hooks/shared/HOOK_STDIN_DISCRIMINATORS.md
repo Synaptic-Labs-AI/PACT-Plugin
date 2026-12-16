@@ -102,8 +102,8 @@ should re-measure rather than cite it.
   while task 69 still read `in_progress` at 03:40:40Z, so the fire does not
   complete the task. Two live probes recorded each hook's stdin, one across
   three completion paths and one where a teammate ended its turn twice on an
-  in-progress task; every in-process teammate TaskCompleted frame they
-  recorded (10) carried the teammate's own `agent_type`. `agent_handoff_emitter` skips its handoff emit on an
+  in-progress task; every in-process teammate TaskCompleted fire they
+  recorded (8) carried the teammate's own `agent_type`. `agent_handoff_emitter` skips its handoff emit on an
   owned task for every frame with a non-blank, non-lead `agent_type` that
   passes `is_canonical_journal_frame`: in-process teammates and Agent-tool
   subagents. That is harmless for both, because the lead-side emit writes the

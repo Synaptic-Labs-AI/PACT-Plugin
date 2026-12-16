@@ -42,6 +42,7 @@ not a mock. append_event is spied so "writes" means "the journal write was
 attempted exactly once" (the dedup semantic the marker exists for). This file
 imports NO captured-frame fixture promotion — it stands alone.
 """
+import ast
 import inspect
 import io
 import json
@@ -292,6 +293,25 @@ def test_writability_check_precedes_marker_claim_in_source():
             f"{name}: exactly one get_journal_path() gate; a second one before "
             "the claim tests the same cached value and is unreachable"
         )
+
+
+def test_no_context_fire_does_not_retry_inside_the_hook():
+    """PACT does not retry inside the hook: each writer calls get_journal_path
+    once, and neither sleeps nor loops with while. A fire with no context
+    defers at once; only a later fire can write the row (pinned by
+    test_unwritable_fire_defers_no_marker_no_event and
+    test_redispatch_after_the_context_persists_emits_exactly_once)."""
+    for fn in (b1.main, tlg._emit_lead_side_agent_handoff):
+        tree = ast.parse(inspect.getsource(fn))
+        called = [
+            node.func.id if isinstance(node.func, ast.Name) else node.func.attr
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, (ast.Name, ast.Attribute))
+        ]
+        assert called.count("get_journal_path") == 1, (fn.__name__, called)
+        assert "sleep" not in called, fn.__name__
+        assert not any(isinstance(n, ast.While) for n in ast.walk(tree)), fn.__name__
 
 
 class TestMarkerKeyConvergence:

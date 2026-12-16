@@ -194,6 +194,16 @@ def sanitize_path_component(value: str) -> str:
     return re.sub(r"[/\\\x00-\x1f]|\.\.", "", value)
 
 
+def journal_task_id(task_id: object) -> str:
+    """The form both emit paths journal a task_id in: "unknown" when task_id
+    is None or "", else one sanitize_path_component pass over str(task_id),
+    which can be "" (the marker is then skipped). Integer 0 is "0". Pass the
+    RAW id: the sanitiser is not idempotent ('./.' -> '..' -> '')."""
+    if task_id is None or task_id == "":
+        return "unknown"
+    return sanitize_path_component(str(task_id))
+
+
 def occupant_hash(teammate_name: str, task_subject: str) -> str:
     """
     Return a stable occupant-identity hash for the marker key.

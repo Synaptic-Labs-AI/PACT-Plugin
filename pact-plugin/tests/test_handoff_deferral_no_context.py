@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from fixtures.role_frames import captured_taskcompleted_teammate_inprocess_turn_end
+from fixtures.role_frames import recorded_fields_taskcompleted_teammate_inprocess_turn_end
 from helpers import CHILD_PYTHON
 
 HOOKS_DIR = Path(__file__).resolve().parents[1] / "hooks"
@@ -130,7 +130,7 @@ def test_in_process_teammate_frame_writes_no_failure_log_entry(tmp_path):
     team = home / ".claude" / "teams" / TEAM
     team.mkdir(parents=True)
     (team / "config.json").write_text(json.dumps({"leadSessionId": SID}), encoding="utf-8")
-    frame = captured_taskcompleted_teammate_inprocess_turn_end()
+    frame = recorded_fields_taskcompleted_teammate_inprocess_turn_end()
     frame.pop("_meta")
     frame.update(session_id=SID, team_name=TEAM, task_id="7",
                  task_subject="deferral subject", cwd="/w")

@@ -18,9 +18,9 @@ from pathlib import Path
 
 from fixtures.role_frames import (
     captured_posttooluse_subagent_taskupdate_completed,
-    captured_posttooluse_teammate_inprocess_taskupdate_completed,
     captured_taskcompleted_subagent,
-    captured_taskcompleted_teammate_inprocess_turn_end,
+    recorded_fields_posttooluse_teammate_inprocess_taskupdate_completed,
+    recorded_fields_taskcompleted_teammate_inprocess_turn_end,
 )
 from helpers import CHILD_PYTHON
 
@@ -85,7 +85,7 @@ def _session_dir(home: Path) -> Path:
 
 def _turn_end_frame(**overrides) -> dict:
     """The recorded in-process turn-end TaskCompleted, bound to this home."""
-    frame = captured_taskcompleted_teammate_inprocess_turn_end()
+    frame = recorded_fields_taskcompleted_teammate_inprocess_turn_end()
     frame.pop("_meta")
     frame.update(session_id=SID, team_name=TEAM, task_id="7",
                  task_subject=SUBJECT, teammate_name="architect", cwd="/w")
@@ -108,7 +108,7 @@ def _run(home: Path, payload: dict):
     return result
 
 
-def _self_complete(home: Path, captured=captured_posttooluse_teammate_inprocess_taskupdate_completed):
+def _self_complete(home: Path, recorded=recorded_fields_posttooluse_teammate_inprocess_taskupdate_completed):
     """The actor's own TaskUpdate(status=completed) through the REAL gate:
     the task file turns completed on disk, then the recorded PostToolUse
     frame fires (its tool_response carries no task, so the gate reads the
@@ -116,7 +116,7 @@ def _self_complete(home: Path, captured=captured_posttooluse_teammate_inprocess_
     record = json.loads(_task(home).read_text(encoding="utf-8"))
     record["status"] = "completed"
     _task(home).write_text(json.dumps(record), encoding="utf-8")
-    frame = captured()
+    frame = recorded()
     frame.pop("_meta")
     frame.update(session_id=SID, cwd="/w",
                  tool_input={"taskId": "7", "status": "completed"})
@@ -126,7 +126,7 @@ def _self_complete(home: Path, captured=captured_posttooluse_teammate_inprocess_
 def _rewrite_handoff(home: Path):
     """The teammate's TaskUpdate re-writing metadata.handoff on the completed
     task, through the REAL gate in the recorded in-process frame."""
-    frame = captured_posttooluse_teammate_inprocess_taskupdate_completed()
+    frame = recorded_fields_posttooluse_teammate_inprocess_taskupdate_completed()
     frame.pop("_meta")
     frame.update(session_id=SID, cwd="/w",
                  tool_input={"taskId": "7", "metadata": {"handoff": HANDOFF}})

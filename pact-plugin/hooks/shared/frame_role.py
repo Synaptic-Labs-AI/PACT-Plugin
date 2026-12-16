@@ -16,7 +16,7 @@ from __future__ import annotations
 from typing import Any
 
 import shared.pact_context as pact_context
-from shared.agent_handoff_marker import report_safe, sanitize_path_component
+from shared.agent_handoff_marker import journal_task_id, report_safe
 from shared.failure_log import append_failure
 
 FRAME_LEAD = "lead"
@@ -62,15 +62,11 @@ def classify_frame(input_data: dict[str, Any]) -> str:
 def deferral_line(source: str, frame: str, task_id: object) -> str:
     """The one-line stderr record. Pure; never raises.
 
-    The single rendering of task_id for both emit paths: the journal's form
-    (one sanitize_path_component pass over str(task_id), then report_safe),
-    or "unknown" when task_id is None, "" or nothing printable remains. Pass the RAW id: the sanitiser is
-    not idempotent ('./.' -> '..' -> '')."""
+    The single rendering of task_id for both emit paths: report_safe over
+    journal_task_id(task_id), the value both writers journal, or "unknown"
+    when nothing printable remains. Pass the RAW id."""
     try:
-        if task_id is None or task_id == "":
-            safe_id = "unknown"
-        else:
-            safe_id = report_safe(sanitize_path_component(str(task_id))) or "unknown"
+        safe_id = report_safe(journal_task_id(task_id)) or "unknown"
     except Exception:
         safe_id = "unknown"
     return (
@@ -86,9 +82,11 @@ def note_deferral(
     PACT lead spelling (pact_context.is_lead); a frame classified lead by the
     team-config scan alone (an in-process teammate, or a lead launched
     without --agent) must not call it. A teammate or unknown frame writes
-    nothing here either. Never raises. One entry per call. Its one caller is
-    the lead-side emit, after the eligibility checks; readers group by
-    task_id.
+    nothing here either. Never raises. At most one entry per deferral line:
+    the append is skipped while the log still holds an entry with the same
+    text (same source and task_id), so repeated writes or completions of one
+    task log once. Its one caller is the lead-side emit, after the
+    eligibility checks.
 
     The failure log's source field names the session source, so it is left
     unset; the hook name is in the error text (source=<hook>)."""
@@ -99,6 +97,7 @@ def note_deferral(
             classification=DEFERRAL_CLASSIFICATION,
             error=deferral_line(source, frame, task_id),
             cwd=cwd if isinstance(cwd, str) else None,
+            unless_present=True,
         )
     except Exception:
         pass

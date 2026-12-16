@@ -295,6 +295,7 @@ try:
         handoff_content_key,
         handoff_unclaim,
         is_signal_task,
+        journal_task_id,
         occupant_hash,
         sanitize_path_component,
         unclaim,
@@ -329,6 +330,7 @@ try:
         open_blocker_ids,
         read_task_json,
         resolve_task_dir,
+        sanitize_task_id,
         task_dir_for,
     )
     from shared.teachback_schema import (
@@ -997,28 +999,29 @@ def _read_task_without_context(task_id: object, input_data: dict) -> dict:
     PostToolUse(TaskUpdate) response carries no task, so the lead-side
     deferral could never see the owner or the HANDOFF. Candidates: the team
     whose config.json leadSessionId equals the session_id, then the store
-    named by the session_id itself. Each candidate is checked in the order
-    read_task_json reads it (the folded name first, then the name as given),
-    and the name of the existing dir is what gets read, so the check and the
-    read name one store. Only existing dirs count, and when the candidates
-    exist and differ the store is ambiguous and nothing is read (the
-    BOTH-DISAGREE rule of resolve_task_dir). The read is named-store-only.
-    Never raises."""
+    named by the session_id itself, each as its folded name and then as
+    given (read_task_json's own order). The store read is the one whose
+    validated directory holds <task_id>.json; nothing is read when no store
+    holds it or more than one distinct store does. The read is
+    named-store-only and reaches that store: when the folded store lacks the
+    file, read_task_json falls through to the name as given. Never raises."""
     try:
         session_id = input_data.get("session_id")
         if not isinstance(session_id, str) or not session_id.strip():
             return {}
-        names = []
+        safe_id = sanitize_task_id(str(task_id))
+        if not safe_id:
+            return {}
+        file_name = f"{safe_id}.json"
+        holders: dict = {}  # resolved store path -> name to read
         for candidate in (pact_context.identity_matched_team(session_id), session_id):
             for name in (fold_team_name(candidate), candidate) if candidate else ():
                 store = task_dir_for(name) if name else None
-                if store is not None and store.is_dir():
-                    if name not in names:
-                        names.append(name)
-                    break
-        if len(names) != 1:
+                if store is not None and (store / file_name).is_file():
+                    holders.setdefault(store.resolve(), name)
+        if len(holders) != 1:
             return {}
-        task = read_task_json(str(task_id), names[0], base_fallback=False)
+        task = read_task_json(str(task_id), next(iter(holders.values())), base_fallback=False)
         return task if isinstance(task, dict) else {}
     except Exception:
         return {}
@@ -1089,8 +1092,8 @@ def _emit_lead_side_agent_handoff(
         # (b1 claims the sanitized form, b2 the raw form → dedup miss →
         # double emit). The marker resolver's own internal sanitization is
         # retained — this intake pass is what aligns the EVENT field.
-        raw_task_id = task_id  # deferral_line sanitises it once itself
-        task_id = sanitize_path_component(str(task_id))
+        raw_task_id = task_id  # deferral_line derives the same form itself
+        task_id = journal_task_id(task_id)
         # Emit-eligibility (mirrors b1). owner-empty / teachback / signal-task
         # / handoff-absent all suppress, same as the emitter's bypass gates.
         # #917 R2 (validate-before-claim): also reject a WHITESPACE-only owner —

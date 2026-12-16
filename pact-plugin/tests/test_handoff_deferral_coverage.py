@@ -257,15 +257,24 @@ def test_b2_hook_process_defers_with_the_same_token(tmp_path):
     assert _handoff_rows(home) == [] and _markers(home) == []
 
 
-def test_b2_no_context_with_two_candidate_task_stores_reads_neither(tmp_path):
-    """The team store and a store named for the session both exist, so the
-    gate cannot tell which holds the task: it fails closed, with no line and
-    no entry."""
+@pytest.mark.parametrize("holders, expected", [
+    ((TEAM,), 1), ((SID,), 1), ((TEAM, SID), 0), ((), 0)])
+def test_b2_no_context_reads_the_one_candidate_store_holding_the_task(
+        tmp_path, holders, expected):
+    """The team store and a store named for the session both exist. The gate
+    reads the one that holds 7.json (one line, one entry); when both hold it,
+    or neither does, it reads nothing (no line, no entry)."""
     home = _home(tmp_path, lead_session=SID)
-    (home / ".claude" / "tasks" / SID).mkdir()
+    tasks = home / ".claude" / "tasks"
+    team_file = tasks / TEAM / "7.json"
+    record = team_file.read_text(encoding="utf-8")
+    team_file.unlink()
+    (tasks / SID).mkdir()
+    for store in holders:
+        (tasks / store / "7.json").write_text(record, encoding="utf-8")
     result = _run(GATE, home, B2_PAYLOAD)
     assert result.returncode == 0, result.stderr
-    assert _token_lines(result) == [] and _failures(home) == []
+    assert (len(_token_lines(result)), len(_failures(home))) == (expected, expected)
 
 
 @pytest.mark.parametrize("where, expected", [
@@ -320,14 +329,19 @@ def test_b2_no_context_with_a_blank_session_id_reads_no_store(tmp_path, session_
 
 
 # Case-sensitive filesystem required (Linux CI): the stores differ only by case.
+# Each value: True = 7.json with a HANDOFF, False = 7.json without, None = no file.
 @pytest.mark.parametrize("stores, expected", [
     ({"mixed-team": True}, 1), ({"Mixed-Team": True}, 1),
+    ({"mixed-team": None, "Mixed-Team": True}, 1),
+    ({"mixed-team": True, "Mixed-Team": None}, 1),
+    ({"mixed-team": True, "Mixed-Team": True}, 0),
     ({"mixed-team": False, "Mixed-Team": True}, 0)])
-def test_b2_no_context_reads_the_store_the_reader_would(tmp_path, stores, expected):
-    """A team dir named Mixed-Team leads this session. The gate reads the
-    folded store first, then the name as given, the reader's own order: a
-    folded-only or raw-only store is read (one line, one entry); with both,
-    the folded one wins, and its record has no HANDOFF, so nothing prints."""
+def test_b2_no_context_reads_the_case_variant_store_holding_the_task(
+        tmp_path, stores, expected):
+    """A team dir named Mixed-Team leads this session; its store may exist as
+    mixed-team, as Mixed-Team, or both. The gate reads the one store that
+    holds 7.json (one line, one entry), even when the other case variant
+    exists without it; when both hold 7.json it reads neither."""
     home = _home(tmp_path)
     claude = home / ".claude"
     (claude / "tasks" / TEAM).rename(tmp_path / "moved")
@@ -335,33 +349,179 @@ def test_b2_no_context_reads_the_store_the_reader_would(tmp_path, stores, expect
     team.mkdir(parents=True)
     (team / "config.json").write_text(json.dumps({"leadSessionId": SID}), encoding="utf-8")
     for name, has_handoff in stores.items():
+        (claude / "tasks" / name).mkdir(parents=True)
+        if has_handoff is None:
+            continue
         record = {"id": "7", "owner": "architect", "subject": "coverage subject",
                   "status": "completed",
                   "metadata": {"handoff": HANDOFF} if has_handoff else {}}
-        (claude / "tasks" / name).mkdir(parents=True)
         (claude / "tasks" / name / "7.json").write_text(json.dumps(record), encoding="utf-8")
     result = _run(GATE, home, B2_PAYLOAD)
     assert result.returncode == 0, result.stderr
     assert (len(_token_lines(result)), len(_failures(home))) == (expected, expected)
 
 
+def _context_without_project_dir(home):
+    """A context that names the team but has no project_dir: the store
+    resolves, the journal does not."""
+    session_dir = _session_dir(home)
+    session_dir.mkdir(parents=True, exist_ok=True)
+    (session_dir / "pact-session-context.json").write_text(json.dumps({
+        "team_name": TEAM, "session_id": SID, "project_dir": "",
+        "plugin_root": "", "started_at": "2026-01-01T00:00:00Z",
+    }), encoding="utf-8")
+
+
+def test_b2_late_handoff_writes_print_each_time_and_log_once(tmp_path):
+    """Metadata-only TaskUpdates that set the HANDOFF on a completed task reach
+    the lead-side emit through the late-handoff backstop. With no journal,
+    each write prints the deferral line, and the failure log keeps one entry
+    for the task: twice the same HANDOFF, then a changed one, gives 3 lines
+    and 1 entry."""
+    home = _home(tmp_path, lead_session=SID)
+    _context_without_project_dir(home)
+    payload = _b2_payload()
+    lines = []
+    for handoff in (HANDOFF, HANDOFF, {**HANDOFF, "produced": "changed"}):
+        payload["tool_input"] = {"taskId": "7", "metadata": {"handoff": handoff}}
+        result = _run(GATE, home, payload)
+        assert result.returncode == 0, result.stderr
+        lines += _token_lines(result)
+    assert lines == [f"{TOKEN} frame=lead source=task_lifecycle_gate task_id=7"] * 3
+    assert len(_failures(home)) == 1
+    assert _handoff_rows(home) == [] and _markers(home) == []
+
+
+def test_b2_completion_then_late_handoff_writes_log_once(tmp_path):
+    """The completion and two later HANDOFF writes on one task: 3 lines, 1
+    entry."""
+    home = _home(tmp_path, lead_session=SID)
+    _context_without_project_dir(home)
+    late = _b2_payload()
+    late["tool_input"] = {"taskId": "7", "metadata": {"handoff": HANDOFF}}
+    lines = []
+    for payload in (B2_PAYLOAD, late, late):
+        result = _run(GATE, home, payload)
+        assert result.returncode == 0, result.stderr
+        lines += _token_lines(result)
+    assert len(lines) == 3 and len(_failures(home)) == 1
+
+
+def test_b2_late_handoff_write_without_a_context_file_prints_nothing(tmp_path):
+    """With no context file the store is unresolved, so a metadata-only
+    HANDOFF write never reaches the deferral: no line, no entry."""
+    home = _home(tmp_path, lead_session=SID)
+    late = _b2_payload()
+    late["tool_input"] = {"taskId": "7", "metadata": {"handoff": HANDOFF}}
+    result = _run(GATE, home, late)
+    assert result.returncode == 0, result.stderr
+    assert _token_lines(result) == [] and _failures(home) == []
+
+
+def test_b2_two_completions_without_a_context_file_print_twice_and_log_once(tmp_path):
+    """No context file: two completion fires on one task reach the deferral
+    through the team config, so each prints the line and the log keeps one
+    entry."""
+    home = _home(tmp_path, lead_session=SID)
+    lines = []
+    for _ in range(2):
+        result = _run(GATE, home, B2_PAYLOAD)
+        assert result.returncode == 0, result.stderr
+        lines += _token_lines(result)
+    assert lines == [f"{TOKEN} frame=lead source=task_lifecycle_gate task_id=7"] * 2
+    assert len(_failures(home)) == 1
+
+
+def test_b2_a_second_task_gets_its_own_entry(tmp_path):
+    """The log-once rule is per task: completing task 7 and then task 8 in one
+    home gives two entries, one per task id."""
+    home = _home(tmp_path, lead_session=SID)
+    store = home / ".claude" / "tasks" / TEAM
+    (store / "8.json").write_text(json.dumps({
+        "id": "8", "owner": "architect", "subject": "coverage subject",
+        "status": "completed", "metadata": {"handoff": HANDOFF}}), encoding="utf-8")
+    for payload in (B2_PAYLOAD, _b2_payload("8"), B2_PAYLOAD):
+        result = _run(GATE, home, payload)
+        assert result.returncode == 0, result.stderr
+    assert sorted(e["error"] for e in _failures(home)) == [
+        f"{TOKEN} frame=lead source=task_lifecycle_gate task_id={t}" for t in ("7", "8")
+    ]
+
+
+def test_note_deferral_keeps_one_entry_per_source(tmp_path):
+    """The log-once rule is per source too: the same task deferred from two
+    hook names gives two entries, and a repeat of either adds none."""
+    home = tmp_path / "home"
+    home.mkdir()
+    script = (
+        "from shared.frame_role import note_deferral\n"
+        "for source in ('task_lifecycle_gate', 'agent_handoff_emitter',"
+        " 'task_lifecycle_gate'):\n"
+        "    note_deferral(source, 'lead', '7')\n"
+    )
+    result = subprocess.run(
+        [CHILD_PYTHON, "-c", script], capture_output=True, text=True,
+        timeout=30, cwd=str(home), env={**_env(home), "PYTHONPATH": str(HOOKS_DIR)},
+    )
+    assert result.returncode == 0, result.stderr
+    assert sorted(e["error"] for e in _failures(home)) == [
+        f"{TOKEN} frame=lead source={s} task_id=7"
+        for s in ("agent_handoff_emitter", "task_lifecycle_gate")
+    ]
+
+
 # './.' sanitises to '..' once and to '' twice, so it pins that the gate passes
-# its RAW id.
-@pytest.mark.parametrize("raw_id, rendered", [("../7", "7"), ("a/b", "ab"), ("./.", "..")])
-def test_both_writers_render_a_path_character_task_id_the_same(tmp_path, raw_id, rendered):
-    """The emitter and the lead-side emit print the same task_id for an id
-    with path characters, so a host can group one completion's lines."""
+# its RAW id. Each case: (stdin task_id, store file stem, printed task_id).
+@pytest.mark.parametrize("raw_id, stem, rendered", [
+    ("../7", "7", "7"), ("a/b", "ab", "ab"), ("./.", "..", ".."),
+    ("0", "0", "0"), ("7\x7f", "7\x7f", "7"),
+    ("\u200b\u200b", "\u200b\u200b", "unknown"), ("7" * 140, "7" * 140, "7" * 128)])
+def test_both_writers_render_the_task_id_the_same(tmp_path, raw_id, stem, rendered):
+    """The emitter and the lead-side emit print the same task_id for one
+    completion, so a host can group its lines: path characters removed, then
+    control and invisible characters stripped and the id cut at 128."""
     home = _home(tmp_path, lead_session=SID,
-                 task={"id": rendered, "owner": "architect",
+                 task={"id": stem, "owner": "architect",
                        "subject": "coverage subject", "status": "completed",
                        "metadata": {"handoff": HANDOFF}})
     store = home / ".claude" / "tasks" / TEAM
-    (store / "7.json").rename(store / f"{rendered}.json")
+    (store / "7.json").rename(store / f"{stem}.json")
     emitter = _run(EMITTER, home, _emitter_payload(agent_type=LEAD_AGENT_TYPE, task_id=raw_id))
     gate = _run(GATE, home, _b2_payload(raw_id))
     assert [_token_lines(r)[0].rsplit(" ", 1)[1] for r in (emitter, gate)] == [
         f"task_id={rendered}", f"task_id={rendered}"
     ], (emitter.stderr, gate.stderr)
+
+
+# (stdin task_id, journal row task_id, line task_id): an ordinary id, integer
+# 0, a path character, a control character, only invisible characters, and an
+# id over 128 characters, and an id that sanitizes to nothing ('..': row None,
+# the store read misses so nothing is journaled). The line is the row's task_id
+# after report_safe (control and invisible characters stripped, cut at 128),
+# or unknown when nothing is left.
+@pytest.mark.parametrize("task_id, row_id, line_id", [
+    ("7", "7", "7"), (0, "0", "0"), ("../7", "7", "7"),
+    ("7\x7f", "7\x7f", "7"), ("\u200b\u200b", "\u200b\u200b", "unknown"),
+    ("7" * 140, "7" * 140, "7" * 128), ("..", None, "unknown")])
+def test_deferral_line_task_id_is_the_journal_row_task_id_made_report_safe(
+        tmp_path, task_id, row_id, line_id):
+    """The same fire, deferred without the context and then re-dispatched
+    with it: the line prints the journal row's task_id after report_safe."""
+    stem = "" if row_id is None else row_id
+    home = _home(tmp_path, lead_session=SID,
+                 task={"id": stem, "owner": "architect",
+                       "subject": "coverage subject", "status": "completed",
+                       "metadata": {"handoff": HANDOFF}})
+    store = home / ".claude" / "tasks" / TEAM
+    (store / "7.json").rename(store / f"{stem}.json")
+    payload = _emitter_payload(agent_type=LEAD_AGENT_TYPE, task_id=task_id)
+    deferred = _run(EMITTER, home, payload)
+    _persist_context(home)
+    emitted = _run(EMITTER, home, payload)
+    assert emitted.returncode == 0, emitted.stderr
+    assert [x.rsplit(" task_id=", 1)[1] for x in _token_lines(deferred)] == [line_id]
+    assert [r.get("task_id") for r in _handoff_rows(home)] == (
+        [] if row_id is None else [row_id])
 
 
 def test_b2_hook_process_with_context_emits_and_prints_no_token(tmp_path):
