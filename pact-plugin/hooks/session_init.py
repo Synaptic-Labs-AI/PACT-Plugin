@@ -2484,8 +2484,8 @@ def main():
                 context_parts.insert(0, (
                     f'{_directive} '
                     f'{_recover}'
-                    f'(1) Glob `{_summary_path.parent}` for pattern '
-                    f'`./{COMPACT_SUMMARY_NAME}` and Read {_summary_path} only if '
+                    f'(1) Run Glob with path `{_summary_path.parent}` and pattern '
+                    f'`./{COMPACT_SUMMARY_NAME}`, and Read {_summary_path} only if '
                     f'Glob returns it, for prior context '
                     f'{_archive_clause}, '
                     f'(2) Run TaskList to find in-progress work, '

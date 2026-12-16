@@ -925,7 +925,7 @@ SHELL_COMMANDS = {
         "SHA=<head>": "counted",  # first line of the watcher loop, armed in the background
         "git worktree list": "read",
         "test -e '<path>' -o -L '<path>' && echo PRESENT || echo ABSENT": "read",
-        "find '<the folder Glob searched>' -path '<path>'": "read",
+        "find '<folder>/' -maxdepth 1 -name '<file name>'": "read",
         "cat " + _TASK_FILE + '{team_name}/{taskId}.json" | jq .metadata.<key>': "read",
         "gh pr list": "read",
         "gh issue create": "counted",

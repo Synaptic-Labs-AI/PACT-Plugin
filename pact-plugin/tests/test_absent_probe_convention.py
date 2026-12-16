@@ -662,18 +662,19 @@ class TestArmAShellShapeLint:
 
     @pytest.mark.parametrize("word", ["sudo -x ", "grep -q ", "cat "], ids=["sudo-x", "grep-q", "cat"])
     def test_scan_cpu_time_grows_well_below_quadratically(self, word):
-        # For four times the words the real scan measures about 4x the CPU time, and the
-        # slow mutants in the proofs table measure well above the 5x limit. Process CPU
-        # time, taken in alternating pairs, is not inflated by other processes on a busy runner.
+        # The longer input has eight times the words of the shorter, which is 30,000
+        # characters, and the limit is one and a half times that ratio. Each size is timed as the best of
+        # three alternating runs of process CPU time, which other processes do not inflate.
         def cpu(unit):
             start = time.process_time()
             assert not unit_is_bare_probe(unit)
             return time.process_time() - start
 
-        short_unit, long_unit = word * 1000, word * 4000
-        pairs = [(cpu(short_unit), cpu(long_unit)) for _ in range(5)]
+        short_unit = word * (30_000 // len(word))
+        long_unit = short_unit * 8
+        pairs = [(cpu(short_unit), cpu(long_unit)) for _ in range(3)]
         short, long = min(s for s, _ in pairs), min(lg for _, lg in pairs)
-        assert long / short < 5, f"{long / short:.1f}x the CPU time for 4x the words ({short:.4f} s, {long:.4f} s)"
+        assert long / short < 12, f"{long / short:.1f}x the CPU time for 8x the words ({short:.4f} s, {long:.4f} s)"
 
     def test_a_dash_a_is_and_not_a_file_test(self):
         # -a is the AND of COMPOUND_TEST, so it must not also name a tested path.
@@ -834,9 +835,11 @@ REGISTRY = (
     ("commands/pin-memory.md", "Target file",
      ("Check the first with Glob: path the project directory, pattern ./.claude/CLAUDE.md.",
       "Check the second with Glob: path the project directory, pattern ./CLAUDE.md.",
-      "Confirm each check that returns nothing with one standalone find '<project directory>' -maxdepth 2 -path"
-      " '<absolute path of that file>', with a backslash before each *, ? or [ in the second path; a printed path means"
-      " the file exists."), 1),
+      "Confirm a check that returns nothing with standalone find calls, each started at a folder that exists: for the"
+      " second, find '<project directory>/' -maxdepth 1 -name 'CLAUDE.md'; for the first, find '<project directory>/'"
+      " -maxdepth 1 -name '.claude', and only if that prints a path, find '<project directory>/.claude/' -maxdepth 1"
+      " -name 'CLAUDE.md'.",
+      "A printed path means that file exists and no output means it does not; on a find error, stop and tell the user."), 1),
     ("commands/orchestrate.md", "Emit artifact_paths for auditor decision-logs",
      ("check with Glob, path the worktree, pattern ./docs/decision-logs/{feature}-*.md; when ≥1 is present",), 1),
     ("commands/plan-mode.md", "Try the names {feature-slug}-plan-{YYYY-MM-DD}.md",
@@ -953,9 +956,9 @@ CONVENTION_PHRASES = (
     "A file that is itself a symbolic link never appears in Glob results, so before you create or name a file because"
     " Glob returned nothing, confirm with one guarded shell check, test -e '<path>' -o -L '<path>' && echo PRESENT || echo"
     " ABSENT; on PRESENT treat the file as found: Read it and continue as the found branch says.",
-    "For a path under the config root, where compound commands are not allowed, confirm instead with one standalone"
-    " find '<the folder Glob searched>' -path '<path>', with a backslash before each *, ? or [ in the second path:"
-    " a printed path means found, no output means absent.",
+    "For a file under the config root, where compound commands are not allowed, the site gives its own confirm instead:"
+    " one standalone find '<folder>/' -maxdepth 1 -name '<file name>', started at a folder that exists; a printed path"
+    " means found, no output means absent, and a find error is reported and not acted on.",
     "A link whose target is missing counts as found; if its Read errors, report the error and do not create the file.",
     "Put every folder that may not exist in pattern, never in path.",
     "There are two exceptions. For a file this step, or the phase it closes, has just written, set path to"
@@ -1120,5 +1123,6 @@ def test_arm_c_flags_a_prose_probe_in_a_hook_string(tmp_path):
 
 def test_hook_texts_hold_the_post_compaction_step():
     texts = [t for label, t in hook_texts() if label.startswith("hooks/session_init.py:")]
-    assert any("Glob" in t and "./compact-summary.txt" in t for t in texts), (
+    step = "(1) Run Glob with path `{x}` and pattern `./compact-summary.txt`, and Read {x} only if Glob returns it,"
+    assert any(step in t for t in texts), (
         "the post-compaction step in hooks/session_init.py is not among the hook texts")

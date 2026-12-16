@@ -155,7 +155,7 @@ STEP8_TEXT = (
     'agent-memory directory the platform gave you, the directory `{ledger path}` sits in and '
     'never one built from your agent type, and `pattern` `./session_processed_tasks.md`. When '
     "`Glob` returns nothing, run one standalone `find '<the agent-memory directory Glob "
-    "searched>' -maxdepth 1 -name session_processed_tasks.md` before acting on it. At a step "
+    "searched>/' -maxdepth 1 -name session_processed_tasks.md` before acting on it. At a step "
     'that only reads the ledger, take the first of these three that applies: if `Glob` returns '
     'nothing and the `find` prints nothing, or `Glob` errors with `Directory does not exist` '
     'for that platform-given directory itself, your processed set is empty, so write nothing '
