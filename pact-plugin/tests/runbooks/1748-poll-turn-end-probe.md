@@ -4128,3 +4128,86 @@ timing, delivery, census, and F/T/H mechanism behavior remains unverified for
 R21. No launch, trust or permission change, installed or manager mutation,
 prompt, repair, retry, PR, peer review, merge, push, or inferred product
 defect/PASS occurred.
+
+## R22 Execution evidence — Task #224, 2026-12-16
+
+Evidence root: `/tmp/pact-1748-r22-live`. The complete R22 identity validator
+passed all 20 groups before preserved-resource analysis. It verified every
+retained R15-R21 identity, raw accepted Tasks #216/#218 and all seven pinned R21
+record hashes, exactly 223 unique resource indices with range/hash tuples equal
+to the R21 diagnostic, all eight selected resource ranges/hashes/version
+headers, the current R22 design and 12 original markers, both fresh empty cwds,
+required HEAD `b5c5d0d317196afa3da08b3947eb0b26cdba29b1`, tracked cleanliness,
+the historical framed/content contract, operator/target identity, fresh 25-file
+closure, and both installed channels. The target was hashed but no target
+resource was extracted. An initial helper run exposed three helper-shape errors
+(R21 nested target fields, a top-level resource list, and historical heading
+offsets); those bindings were corrected before analysis and the same identity
+gate then passed 20/20. Four-preflight carry-forward was true.
+
+### Source/module-provenance STOP — no parser controls or launches
+
+Exactly one static read-only provenance/constructor round then read only the
+nine pinned R21 records. It did not read target resources, execute the operator,
+target, extracted JavaScript, package scripts, or a session, or write inside the
+package or historical evidence. Every R21 input hash was identical before and
+after the round. Known-present controls found the required constructor
+fragments, imports, and exports, including `lT`, `rst`, resource-18
+`YO`/`a_t`/`Rko`, the resource-55 resolver, and resource-137's ready-pane
+renderer and non-bare suffix.
+
+Part A nevertheless failed. None of the eight selected resource records carries
+an actual module identifier, module path, chunk binding, or `sourceURL`
+directive. The records provide resource indices, source ranges, hashes, and text,
+but no authoritative resource-index-to-module map. The named chunks
+`chunk-xm0d9yfm.js`, `chunk-2s728msv.js`, and `chunk-cdf0mybz.js` have
+export-compatible candidates in resources 18, 13, and 4 respectively, and the
+consumer import anchors are present. R22 expressly forbids substituting matching
+export lists, unique-looking symbols, or proximity for authoritative module
+bindings, so those candidates do not establish the required graph. The result is
+source/provenance-inconclusive, not evidence that the candidate associations are
+false. Evidence: `provenance-constructor-round.json` and
+`construction-semantic-verdict.json`.
+
+Part B and Part C did not run. No record-1 analyzer control, bypass sensitivity
+construction, manual baseline, mutation control, CLI-to-pane chain, or
+non-expanding semantic verdict was attempted after the Part A failure. STOP
+occurred before any parser control, preparation, trust selection, prompt,
+installed mutation, measured launch, or acceptance arm. No second diagnostic,
+repair, retry, target extraction, external/source-map fallback, live fallback,
+permission change, or product-defect inference was permitted or occurred.
+
+| Team | Arm | Principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | ------------------ | ------------------ | ------- |
+| 1 | F | failed source/module provenance before parser or launch | NOT RUN | **NOT RUN** |
+| 1 | T | no preparation, bootstrap, pair, teammate, hold, or release | NOT RUN | **NOT RUN** |
+| 1 | H | dependent on the provenance STOP | NOT RUN | **NOT RUN** |
+| 2 | F | no preparation or measured launch | NOT RUN | **NOT RUN** |
+| 2 | T | dependent on the provenance STOP | NOT RUN | **NOT RUN** |
+| 2 | H | dependent on the provenance STOP | NOT RUN | **NOT RUN** |
+
+### Independent cleanup and overall verdict
+
+No installed mutation occurred. The target remained non-symlink mode 0755,
+411100672 bytes, SHA-256
+`1159d8c5981163c3c988f8f543f0314ae2decee19d9c97926bad203ce93fb5ca`; all nine R21
+inputs remained byte-identical. Final Channel A passed over all 1,185 stock
+payload files, and the full pre-run manifest matched exactly. Final Channel B
+passed with the complete `.orphaned_at` pin stable, the same `.in_use` census,
+and no manager mutation. Target cleanup found no R22 process or tmux session.
+Both exact R22 trust keys were absent; no trust entry had been created and no
+trust configuration write occurred. All six restored-label smoke checks passed.
+Preserved-input, installed, target, manager, and trust cleanup pass independently
+of the arm verdict (`preserved-input-cleanup.json`,
+`post-probe-tree-verification.json`, `final-tree-verification.json`,
+`manager-metadata-final.json`, `target-cleanup-verification.json`,
+`trust-cleanup-verification.json`, and `smoke-restored.json`).
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED. Mechanism-level PASS is not
+established.** Exact counts are 0 PASS, 0 FAIL, 0 INVALID, and 6 NOT RUN. The
+identity chain passed, but mandatory source/module provenance was inconclusive.
+All constructor controls, selection semantics, parser, preparation,
+tool-surface, patched, timing, delivery, census, and F/T/H mechanism behavior
+remain unverified for R22. No launch, trust or permission change, installed or
+manager mutation, prompt, repair, retry, PR, peer review, merge, push, or
+inferred product defect/PASS occurred.
