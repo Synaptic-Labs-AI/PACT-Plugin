@@ -192,9 +192,11 @@ as recorded overruns, and an exit-3 refusal gives the sweep command that
 finishes them, as it does when the sweep stopped on an error other than a
 refused parent, for which it says what to fix instead; when neither happened
 but the sweep kept roots without judging them, it gives the sweep command that
-re-checks them instead. An invalid PACT_REVIEW_ORPHAN_HOURS or --session skips
-the sweep with a warning; an OS error or refusal inside the sweep stops it with
-a warning, and begin keeps its own exit.
+re-checks them instead. That command repeats --orphan-hours only when this
+begin was given it; otherwise the age comes from PACT_REVIEW_ORPHAN_HOURS, as
+for sweep and wrap-up. An invalid PACT_REVIEW_ORPHAN_HOURS or --session skips
+the sweep with a warning; any error inside the sweep stops it with a warning,
+and begin goes on to create the round and keeps its own exit.
 
 Output: one JSON object on stdout when the round is created (also on exit 4),
 none on exit 1, 2 or 3. Keys: root, round_dir, scratch_dir, tmp, tmpdir_len,
@@ -235,34 +237,37 @@ own time never count, so a root of only old directories is idle. A root with
 nothing to date is kept (no-evidence); when it holds entries dated over 1 h
 ahead the warning says 'contents dated in the future', and it is kept while
 they are dated ahead: a later sweep removes it once those dates plus the orphan
-age pass, or remove it by hand once its session is dead. An aside with nothing
-to date is removed. In an earlier sweeper's aside only files count; a
-subdirectory the walk cannot read keeps the aside when its own time is within
-the orphan age, and otherwise does not count. So a root of only directories
-that a sweeper moved aside and then crashed before re-checking is deleted by a
-later sweep however recently its directories changed.
+age pass, or remove it by hand once its session is dead. A directory below a
+root that the walk cannot read keeps the root without judging it ('cannot
+judge: unreadable directory PATH'). An aside with nothing to date is removed.
+In an earlier sweeper's aside only files count; a subdirectory the walk cannot
+read keeps the aside when its own time is within the orphan age, and otherwise
+does not count. So a root of only directories that a sweeper moved aside and
+then crashed before re-checking is deleted by a later sweep however recently
+its directories changed.
 
 Every root or aside kept without a verdict (for example group-writable, a
 foreign marker, no marker and no rNN directory, walk-limit over 1000000 entries
-or 128 deep, mount-point, no-evidence) is reported as 'sweep kept PATH without
-judging it'; one replaced by another directory between the sweep's stat and
-open is skipped without a warning ('changed during check'). The no-marker,
-group/other-writable, other-device, walk-limit, mount-point and no-evidence
-keeps are also recorded in .pact-review-sweep-cache in your own root; while the
-root is unchanged within the orphan age the next sweep reuses the record, and a
-round-start begin then skips a no-marker, group/other-writable or other-device
-root without the warning. A round-start begin's budget overrun is recorded too:
-it makes a later round-start begin skip that root while the record holds and
-visit it last once it lapses, and sweep itself walks it once the safety checks
-pass; a sweep without --dry-run that finishes then drops the record, while
---dry-run and a sweep stopped by an error write no cache, so the record stays
-until a sweep that finishes drops it or it lapses at the orphan age. Any other
-record only keeps a root or aside; a missing or malformed one reads as no
-record, and a sweep without --dry-run that finishes first removes an empty
-directory at that name (a non-empty one stays), then replaces the file with its
-own records, or unlinks the file's name when it has none; it writes nothing
-when another sweep of this session changed the file after this one read it; a
-change between that check and the write is not covered.
+or 128 deep, mount-point, an unreadable directory, no-evidence) is reported as
+'sweep kept PATH without judging it'; one replaced by another directory between
+the sweep's stat and open is skipped without a warning ('changed during
+check'). The no-marker, group/other-writable, other-device, walk-limit,
+mount-point, unreadable-directory and no-evidence keeps are also recorded in
+.pact-review-sweep-cache in your own root; while the root is unchanged within
+the orphan age the next sweep reuses the record, and a round-start begin then
+skips a no-marker, group/other-writable or other-device root without the
+warning. A round-start begin's budget overrun is recorded too: it makes a later
+round-start begin skip that root while the record holds and visit it last once
+it lapses, and sweep itself walks it once the safety checks pass; a sweep
+without --dry-run that finishes then drops the record, while --dry-run and a
+sweep stopped by an error write no cache, so the record stays until a sweep
+that finishes drops it or it lapses at the orphan age. Any other record only
+keeps a root or aside; a missing or malformed one reads as no record, and a
+sweep without --dry-run that finishes first removes an empty directory at that
+name (a non-empty one stays), then replaces the file with its own records, or
+unlinks the file's name when it has none; it writes nothing when another sweep
+of this session changed the file after this one read it; a change between that
+check and the write is not covered.
 
 An idle root is renamed aside to .pact-review-sweeping-TAG-PID-HEX, re-checked
 and deleted; a heartbeat that reaches the moved root itself before the re-check
@@ -839,14 +844,15 @@ def _fchmod_private_dir(path, parent_fd=None, name=None):
 
 
 class RootVanished(FileNotFoundError):
-    """The root this call created was gone when it came to open it."""
+    """The root was gone when it came to open it (another session's sweep took it)."""
 
 
 def _ensure_private_dir(path):
     """Create path and any missing parents 0o700, never following a leaf link.
 
-    Raises RootVanished when this call created path and it was gone by the open
-    (another session's sweep moved or removed it); a missing parent stays OSError.
+    Raises RootVanished when path is gone at the open (another session's sweep
+    moved or removed it); any other failure, including a parent that vanished
+    before path was made, stays OSError.
     """
     missing = []
     probe = path
@@ -856,19 +862,19 @@ def _ensure_private_dir(path):
             break
         missing.append(probe)
         probe = parent
-    created = False
+    for component in reversed(missing):
+        if component == path:
+            break  # made and opened below
+        try:
+            os.mkdir(component, 0o700)
+        except FileExistsError:
+            continue
+        os.close(_fchmod_private_dir(component))
+    os.makedirs(path, mode=0o700, exist_ok=True)
     try:
-        for component in reversed(missing):
-            try:
-                os.mkdir(component, 0o700)
-            except FileExistsError:
-                continue
-            created = created or component == path
-            os.close(_fchmod_private_dir(component))
-        os.makedirs(path, mode=0o700, exist_ok=True)
         os.close(_fchmod_private_dir(path))
     except FileNotFoundError as exc:
-        if created and not os.path.lexists(path):
+        if not os.path.lexists(path):
             raise RootVanished(*exc.args) from exc
         raise
 
@@ -1551,12 +1557,13 @@ def _unreadable_dir_fresh(st, now, threshold_s):
 
 
 def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_dirs=False):
-    """Judge a pinned candidate: ("fresh"|"stale"|"no-evidence"|"walk-limit"|"mount-point"|"error"|"budget", detail).
+    """Judge a pinned candidate: ("fresh"|"stale"|"no-evidence"|"walk-limit"|"mount-point"|"unreadable"|"error"|"budget", detail).
 
     What counts is in HELP_SWEEP; count_dirs adds directories below the root.
     Each directory's entries are judged before its subdirectories, and the walk
-    returns at the first fresh one. A subdirectory that cannot be read is judged
-    by its own mtime; a vanished entry is skipped. A no-evidence verdict whose
+    returns at the first fresh one. A subdirectory that cannot be read gives
+    "unreadable" with count_dirs (a session root) and is otherwise judged by its
+    own mtime; a vanished entry is skipped. A no-evidence verdict whose
     walk skipped an entry dated over 1 h ahead carries FUTURE_DETAIL. With a
     deadline (a _monotonic() value) a walk still running stops with "budget". Makes no
     mutation; any other OSError returns error, which keeps the root.
@@ -1648,6 +1655,9 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_d
                         return verdict
                     stack[-1] = (child_fd, iter(child_subdirs), True)
                     continue
+            if count_dirs:
+                # A session root's unreadable directory gives no age to trust: keep the root.
+                return ("unreadable", f"unreadable directory {child}")
             if _unreadable_dir_fresh(dir_st, now, threshold_s):
                 return ("fresh", child)
     except OSError as exc:
@@ -2007,7 +2017,12 @@ def _write_sweep_cache(own_fd, records, previous, seen):
         return
     try:
         try:
-            os.write(fd, json.dumps(records, sort_keys=True).encode("utf-8"))
+            data = memoryview(json.dumps(records, sort_keys=True).encode("utf-8"))
+            while data:  # a short write is retried; a failure leaves the tmp unused
+                written = os.write(fd, data)
+                if written <= 0:
+                    raise OSError(errno.EIO, "short write to the sweep cache")
+                data = data[written:]
         finally:
             os.close(fd)
         os.replace(tmp, SWEEP_CACHE, src_dir_fd=own_fd, dst_dir_fd=own_fd)
@@ -2261,7 +2276,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             return unjudged_walk(_no_evidence_reason(detail), fd)
         if verdict == "walk-limit":
             return unjudged_walk(verdict, fd)
-        if verdict == "mount-point":
+        if verdict in ("mount-point", "unreadable"):
             return unjudged_walk(f"cannot judge: {detail}", fd)
         if verdict != "stale":
             return unjudged_walk(f"cannot judge: {detail}", fd, permanent=False)
@@ -2340,7 +2355,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                 return None
             if verdict == "walk-limit":
                 return unjudged_walk("walk-limit after rename", fd)
-            if verdict == "mount-point":
+            if verdict in ("mount-point", "unreadable"):
                 return unjudged_walk(f"cannot judge after rename: {detail}", fd)
             if verdict == "error":
                 return unjudged_walk(
@@ -2951,7 +2966,7 @@ def cmd_begin(args):
                     parent, args.session, orphan_hours, False, sweep_warnings, sweep_result,
                     deadline=_monotonic() + SWEEP_BUDGET_SECONDS, left=sweep_left,
                 )
-            except (OSError, Refusal, UsageError) as exc:  # the sweep's own failures cost only the sweep
+            except Exception as exc:  # any failure of the sweep costs only the sweep; begin goes on
                 sweep_warnings.append(sweep_stopped_warning(exc, sweep_result))
                 sweep_refused = isinstance(exc, SweepParentRefusal)
                 sweep_stopped = not sweep_refused
@@ -3041,8 +3056,12 @@ def cmd_begin(args):
                         f"python3 {shlex.quote(os.path.abspath(__file__))} sweep "
                         f"--session {args.session} --parent {shlex.quote(parent)}"
                     )
-                    # Always passed, so an environment PACT_REVIEW_ORPHAN_HOURS cannot change the command.
-                    same_age = f" --orphan-hours {_hours_text(orphan_hours)}"
+                    # Only an explicit --orphan-hours is repeated; otherwise the age stays with
+                    # PACT_REVIEW_ORPHAN_HOURS, as for sweep and wrap-up.
+                    same_age = (
+                        f" --orphan-hours {_hours_text(orphan_hours)}"
+                        if args.orphan_hours is not None else ""
+                    )
                     ran_out_count = len(sweep_left) - len(sweep_overruns)
                     parts = []
                     if ran_out_count:
@@ -3075,9 +3094,10 @@ def cmd_begin(args):
                     if unjudged_count:
                         sweep_hint += (
                             f"; the sweep kept {unjudged_count} root(s) without judging them "
-                            "(listed below); no idle age removes one kept for a lasting reason, "
-                            "and a later sweep judges again one kept for a one-off error "
-                            "(such as EMFILE)"
+                            "(listed below); no idle age removes one kept for a lasting reason "
+                            "other than contents dated in the future, which a later sweep removes "
+                            "once those dates plus the orphan age pass, and a later sweep judges "
+                            "again one kept for a one-off error (such as EMFILE)"
                         )
                         if not parts:
                             sweep_hint += (

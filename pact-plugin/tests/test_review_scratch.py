@@ -5356,9 +5356,11 @@ def test_begin_exit_is_unchanged_by_a_failing_sweep(tmp_path, capsys, monkeypatc
 
 
 @pytest.mark.parametrize("removed_first", [False, True], ids=["nothing-removed", "after-a-removal"])
-def test_a_coding_error_in_begins_sweep_is_not_turned_into_a_warning(tmp_path, capsys, monkeypatch, removed_first):
-    """An exception that is not one of the sweep's own failures is a
-    bug, so it propagates out of begin instead of becoming a warning."""
+def test_an_unexpected_error_in_begins_sweep_stops_it_and_begin_creates_the_round(
+    tmp_path, capsys, monkeypatch, removed_first
+):
+    """Any exception inside a round-start begin's sweep stops the sweep with a
+    'sweep stopped' warning, and begin goes on to create the round."""
     monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
     parent = sweep_parent_dir(tmp_path)
     if removed_first:
@@ -5370,9 +5372,26 @@ def test_a_coding_error_in_begins_sweep_is_not_turned_into_a_warning(tmp_path, c
 
         monkeypatch.setattr(review_scratch, "sweep_parent", exploding_sweep)
     root = parent / f"pact-review-{OWN}"
-    with pytest.raises(TypeError, match="boom"):
-        run(capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0")
-    assert "boom" not in capsys.readouterr().err
+    rc, out, err = run(capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01", "--min-free-gb", "0")
+    assert rc == 0, err
+    assert json.loads(out)["round_dir"] == str(root / "r01")
+    assert "review-scratch: warning: sweep stopped: boom" in err, err
+    assert (root / "r01").is_dir()
+
+
+def test_an_interrupt_in_begins_sweep_is_not_turned_into_a_warning(tmp_path, capsys, monkeypatch):
+    """Only Exception is caught: a KeyboardInterrupt still stops begin."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    parent = sweep_parent_dir(tmp_path)
+
+    def interrupted_sweep(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(review_scratch, "sweep_parent", interrupted_sweep)
+    with pytest.raises(KeyboardInterrupt):
+        run(capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--session", OWN, "--label", "r01",
+            "--min-free-gb", "0")
+    assert not (parent / f"pact-review-{OWN}" / "r01").exists()
 
 
 @pytest.mark.parametrize("value", ["1", "23.9"])
@@ -5616,21 +5635,36 @@ def test_a_lane_begin_does_not_sweep(tmp_path, capsys, monkeypatch):
 
 
 @needs_non_root
-def test_an_unreadable_subdirectory_does_not_keep_a_dead_root(tmp_path, capsys, clock):
-    """A mode-000 subdirectory is no evidence; the walk goes on and the root goes."""
+def test_an_unreadable_subdirectory_keeps_a_root_unjudged_and_cached(tmp_path, capsys, clock):
+    """A mode-000 subdirectory of a session root gives no age to trust: the
+    root is kept without judging it ('cannot judge: unreadable directory PATH'),
+    the keep is recorded, and the next sweep reports it '(cached)'."""
     parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)  # the record lives in your own root
     root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/old.txt", "r01/locked/f.txt"))
-    _age(root / "r01" / "locked" / "f.txt", 200)
-    os.chmod(root / "r01" / "locked", 0o000)
-    rc, payload, err = _sweep(capsys, parent)
-    assert rc == 0, err
-    assert payload["swept"] == [str(root)]
-    assert not root.exists()
+    locked = root / "r01" / "locked"
+    _age(locked / "f.txt", 200)
+    _age(locked, 200)
+    os.chmod(locked, 0o000)
+    reason = f"cannot judge: unreadable directory {locked}"
+    try:
+        rc, payload, err = _sweep(capsys, parent)
+        assert rc == 0, err
+        assert payload["swept"] == [] and _reasons(payload)[root.name] == reason, payload
+        assert _kept_line(root, reason) in err, err
+        assert _own_cache(parent)[root.name]["reason"] == reason
+        rc, payload, err = _sweep(capsys, parent)
+        assert rc == 0, err
+        assert _reasons(payload)[root.name] == f"{reason} (cached)", payload
+    finally:
+        os.chmod(locked, 0o700)
+    assert (root / "r01" / "old.txt").is_file()
 
 
 @needs_non_root
-def test_an_unreadable_subdirectory_alone_is_no_evidence(tmp_path, capsys, clock):
-    """With nothing else counted, the root is kept as no-evidence, not 'cannot judge'."""
+def test_an_unreadable_subdirectory_outranks_contents_dated_ahead(tmp_path, capsys, clock):
+    """With only contents dated ahead and an unreadable subdirectory, the root
+    is kept as 'cannot judge: unreadable directory', not no-evidence."""
     parent = sweep_parent_dir(tmp_path)
     root = make_session_root(parent, "0a1b2c3d", marker=False, files=("r01/locked/f.txt",))
     _date_subdirs(root, NOW + AHEAD)  # ignored when listed and when judged unreadable
@@ -5638,7 +5672,7 @@ def test_an_unreadable_subdirectory_alone_is_no_evidence(tmp_path, capsys, clock
     try:
         rc, payload, err = _sweep(capsys, parent)
         assert rc == 0, err
-        assert _reasons(payload)[root.name] == FUTURE_REASON  # its directories are dated ahead
+        assert _reasons(payload)[root.name] == f"cannot judge: unreadable directory {root / 'r01' / 'locked'}"
     finally:
         os.chmod(root / "r01" / "locked", 0o700)
 
@@ -5688,7 +5722,8 @@ def test_the_free_space_hint_never_offers_a_shorter_age(tmp_path, capsys, monkey
 @pytest.mark.parametrize("hours", [None, "48"])
 def test_the_free_space_hint_offers_a_re_check_for_roots_kept_without_judging(tmp_path, capsys, monkeypatch, hours):
     """A root the sweep kept without judging it gets the command that
-    re-checks it, at the age in use; no shorter age is ever offered."""
+    re-checks it, repeating --orphan-hours only when begin was given it; the
+    note exempts roots kept for contents dated in the future."""
     monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _path: types.SimpleNamespace(free=1))
     parent = sweep_parent_dir(tmp_path)
@@ -5702,13 +5737,16 @@ def test_the_free_space_hint_offers_a_re_check_for_roots_kept_without_judging(tm
     assert rc == review_scratch.BELOW_THRESHOLD, err
     assert out == ""
     command = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {parent}"
-    suffix = f" --orphan-hours {hours or 96}"
+    suffix = "" if hours is None else f" --orphan-hours {hours}"
     assert (
         "; the sweep kept 1 root(s) without judging them (listed below); no idle age removes one kept for a "
-        "lasting reason, and a later sweep judges again one kept for a one-off error (such as EMFILE)"
+        "lasting reason other than contents dated in the future, which a later sweep removes once those dates "
+        "plus the orphan age pass, and a later sweep judges again one kept for a one-off error (such as EMFILE)"
         f"; to re-check them run: {command}{suffix}\n"
     ) in err, err
+    assert "kept for a lasting reason, and a later sweep" not in err, err
     assert "--orphan-hours 24" not in err, err
+    assert err.count("--orphan-hours") == (0 if hours is None else 1), err
     assert "and no idle age removes those" not in err, err
     assert kept.is_dir()
 
@@ -5802,21 +5840,26 @@ def test_an_unreadable_subdirectory_with_a_fresh_mtime_keeps_the_root(tmp_path, 
 
 
 @needs_non_root
-def test_a_listable_unsearchable_subdirectory_does_not_keep_a_dead_root(tmp_path, capsys, clock):
-    """An entry stat EACCES inside a 0600 directory is no evidence, not 'cannot judge'."""
+def test_a_listable_unsearchable_subdirectory_keeps_the_root_unjudged(tmp_path, capsys, clock):
+    """An entry stat EACCES inside a 0600 directory makes it unreadable, so
+    the root is kept without judging it."""
     parent = sweep_parent_dir(tmp_path)
     root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/old.txt", "r01/sub/f.txt"))
     sub = root / "r01" / "sub"
     _age(sub, 200)
     os.chmod(sub, 0o600)
-    rc, payload, err = _sweep(capsys, parent)
-    assert rc == 0, err
-    assert payload["swept"] == [str(root)]
-    assert not root.exists()
+    try:
+        rc, payload, err = _sweep(capsys, parent)
+        assert rc == 0, err
+        assert payload["swept"] == [], payload
+        assert _reasons(payload)[root.name] == f"cannot judge: unreadable directory {sub}"
+    finally:
+        os.chmod(sub, 0o700)
+    assert root.is_dir()
 
 
-def test_a_subdirectory_that_cannot_be_listed_is_no_evidence(tmp_path, capsys, clock, monkeypatch):
-    """A PermissionError from listing an opened subdirectory skips it, aged."""
+def test_a_subdirectory_that_cannot_be_listed_keeps_the_root_unjudged(tmp_path, capsys, clock, monkeypatch):
+    """A PermissionError from listing an opened subdirectory keeps the root unjudged."""
     parent = sweep_parent_dir(tmp_path)
     root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/old.txt", "r01/sub/f.txt"))
     sub = root / "r01" / "sub"
@@ -5832,7 +5875,8 @@ def test_a_subdirectory_that_cannot_be_listed_is_no_evidence(tmp_path, capsys, c
     monkeypatch.setattr(review_scratch.os, "scandir", denying_scandir)
     rc, payload, err = _sweep(capsys, parent, "--dry-run")
     assert rc == 0, err
-    assert payload["swept"] == [str(root)]
+    assert payload["swept"] == [], payload
+    assert _reasons(payload)[root.name] == f"cannot judge: unreadable directory {sub}"
 
 
 def test_a_root_marker_is_judged_before_its_subdirectories(tmp_path, capsys, clock, monkeypatch):
@@ -5915,10 +5959,10 @@ def test_an_unreadable_subdirectory_counts_from_exactly_the_orphan_age_to_1_h_ah
     tmp_path, capsys, clock, monkeypatch, kind, offset, kept
 ):
     """An unreadable subdirectory whose own time lies from
-    exactly the orphan age ago to 1 h ahead keeps the entry. In a root its time
-    already counts as a directory's, so the root rows pin the overall rule; in a
-    leftover aside only files count, so the leftover rows pin the bounds of the
-    unreadable-directory rule itself."""
+    exactly the orphan age ago to 1 h ahead keeps a leftover aside, where only
+    files count, so the leftover rows pin the bounds of that rule. A session
+    root is kept in every row: within the bounds its directory time is fresh,
+    and outside them the unreadable directory keeps it unjudged."""
     real_kill = os.kill
 
     def dead_pid(pid, sig):
@@ -5943,7 +5987,7 @@ def test_an_unreadable_subdirectory_counts_from_exactly_the_orphan_age_to_1_h_ah
     try:
         rc, payload, err = _sweep(capsys, parent)
         assert rc == 0, err
-        assert entry.is_dir() is kept, payload
+        assert entry.is_dir() is (kept or kind == "root"), payload
     finally:
         if drop.exists():
             os.chmod(drop, 0o700)
@@ -6548,7 +6592,10 @@ def test_a_root_with_no_counted_file_is_reported_and_cached(tmp_path, capsys, cl
     assert f"{review_scratch.UNJUDGED_PREFIX}{root} without judging it: {FUTURE_REASON}; " in err, err
     rc, _payload, err = _sweep(capsys, parent)
     assert rc == 0, err
-    assert f"{root} without judging it: {FUTURE_REASON} (cached); " in err, err
+    assert (
+        f"{root} without judging it: {FUTURE_REASON} (cached); remove it by hand once its session is dead, "
+        "or a later sweep removes it once those dates plus the orphan age pass\n"
+    ) in err, err
 
 
 @pytest.mark.parametrize(
@@ -6561,6 +6608,11 @@ def test_a_root_with_no_counted_file_is_reported_and_cached(tmp_path, capsys, cl
             True,
         ),
         (("mount-point", "mount point at X"), "without judging it: cannot judge after rename: ", True),
+        (
+            ("unreadable", "unreadable directory X"),
+            "without judging it: cannot judge after rename: unreadable directory X; ",
+            True,
+        ),
         (("error", "boom"), "without judging it: cannot judge after rename: boom", False),
     ],
 )
@@ -7512,10 +7564,10 @@ def test_an_exit3_begin_whose_sweep_stopped_on_an_error_says_how_to_finish_it(
     finish = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {parent}"
     assert (
         f"; other sessions' review roots under {parent} are swept after 96 h idle; the sweep "
-        f"stopped on an error before it finished; to finish it run: {finish} --orphan-hours 96"
+        f"stopped on an error before it finished; to finish it run: {finish}"
         + ("; the sweep kept 1 root(s) without judging them" if also_kept else "\n")
     ) in err, err
-    assert err.count("--orphan-hours") == 1, err
+    assert "--orphan-hours" not in err, err  # not given to begin, so not repeated
     assert "to re-check them run" not in err, err
     assert not first.exists() and second.is_dir()
 
@@ -7768,9 +7820,9 @@ def test_an_exit3_begin_whose_sweep_ran_out_of_time_says_how_to_finish_it(tmp_pa
     assert (
         f"; other sessions' review roots under {parent} are swept after 96 h idle; the sweep "
         f"stopped at its {review_scratch.SWEEP_BUDGET_SECONDS:g} s time budget with 1 root(s) left; "
-        f"to finish it run: {finish} --orphan-hours 96\n"
+        f"to finish it run: {finish}\n"
     ) in err, err
-    assert err.count("--orphan-hours") == 1, err
+    assert "--orphan-hours" not in err, err  # not given to begin, so not repeated
     assert _budget_line(root) in err
     assert root.is_dir()
 
@@ -7806,7 +7858,7 @@ def test_an_exit3_begin_names_the_roots_it_skipped_as_recorded_overruns(tmp_path
     )
     assert (
         f"; the sweep {ran_out}skipped 1 root(s) whose walk overran an earlier begin's budget; "
-        f"to finish it run: {finish} --orphan-hours 96\n"
+        f"to finish it run: {finish}\n"
     ) in err, err
     assert _overrun_line(big) in err
     assert (_budget_line(other) in err) is also_ran_out
@@ -8015,35 +8067,50 @@ def test_begin_refuses_a_root_moved_while_it_was_opening_it(tmp_path, capsys, mo
         assert not (aside / "r01").exists(), "begin wrote a round through the moved root"
 
 
-@pytest.mark.parametrize("created", [True, False], ids=["created-by-this-begin", "already-there"])
-def test_begin_refuses_a_root_that_vanished_after_it_created_it(tmp_path, capsys, monkeypatch, created):
-    """A root this begin created that is gone by the open was taken by another
-    session's sweep: exit 2, 'root moved ... re-run begin'. A root that was
-    already there and is gone by the open stays one begin cannot create (exit 1)."""
+@pytest.mark.parametrize(
+    "case", ["created-by-this-begin", "already-there", "back-before-the-check", "unwritable-parent"]
+)
+def test_begin_refuses_a_root_that_vanished_before_its_open(tmp_path, capsys, monkeypatch, case):
+    """A root gone at begin's open, whether this begin made it or it was
+    already there, was taken by another session's sweep: exit 2, 'root moved
+    ... re-run begin'. A failed open whose root is back by the time begin looks
+    (another begin recreated it), and a parent begin cannot write, stay a root
+    begin cannot create (exit 1)."""
     parent = sweep_parent_dir(tmp_path)
     root = parent / f"pact-review-{OWN}"
-    if not created:
+    if case in ("already-there", "back-before-the-check"):
         root.mkdir(mode=0o700)
     real = os.path.realpath(root)
     real_fchmod = review_scratch._fchmod_private_dir
 
     def taken_before_the_open(path, *args, **kwargs):
         if os.fspath(path) == real and os.path.isdir(real):
+            if case == "back-before-the-check":
+                raise FileNotFoundError(errno.ENOENT, "No such file or directory", real)
             os.rmdir(real)
         return real_fchmod(path, *args, **kwargs)
 
-    monkeypatch.setattr(review_scratch, "_fchmod_private_dir", taken_before_the_open)
-    rc, out, err = run(
-        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01",
-        "--min-free-gb", "0", "--orphan-hours", "0",
-    )
+    if case == "unwritable-parent":
+        if os.geteuid() == 0:
+            pytest.skip("root ignores directory permissions")
+        os.chmod(parent, 0o500)
+    else:
+        monkeypatch.setattr(review_scratch, "_fchmod_private_dir", taken_before_the_open)
+    try:
+        rc, out, err = run(
+            capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01",
+            "--min-free-gb", "0", "--orphan-hours", "0",
+        )
+    finally:
+        os.chmod(parent, 0o700)
     assert out == ""
-    if created:
+    if case in ("created-by-this-begin", "already-there"):
         assert rc == review_scratch.REFUSED, err
         assert f"review-scratch: refused: {review_scratch.root_moved_refusal(real)}\n" in err, err
     else:
         assert rc == review_scratch.USAGE, err
         assert f"cannot create root {real}: " in err, err
+        assert "root moved" not in err, err
 
 
 @pytest.mark.parametrize("how", ["renamed", "replaced"])
@@ -8509,17 +8576,18 @@ def test_a_cannot_delete_record_without_an_entry_needs_all_four_stamps(record, c
 
 
 @pytest.mark.parametrize(
-    "source, suffix",
+    "source, hours, suffix",
     [
-        ("default", " --orphan-hours 96"), ("flag", " --orphan-hours 48"), ("env", " --orphan-hours 48"),
-        ("env-96", " --orphan-hours 96"), ("env-fraction", " --orphan-hours 36.5"),
-        ("flag-fraction", " --orphan-hours 100.0000004"),
+        ("default", "96", ""), ("flag", "48", " --orphan-hours 48"), ("env", "48", ""),
+        ("env-96", "96", ""), ("env-fraction", "36.5", ""),
+        ("flag-fraction", "100.0000004", " --orphan-hours 100.0000004"),
     ],
 )
-def test_the_finish_hint_carries_the_orphan_age_in_use(tmp_path, capsys, monkeypatch, source, suffix):
-    """The command an exit-3 begin gives to finish a budget-stopped
-    sweep always names the orphan age begin used, exactly, so it removes what
-    begin would have whatever the environment it is run in."""
+def test_the_finish_hint_repeats_only_a_given_orphan_age(tmp_path, capsys, monkeypatch, source, hours, suffix):
+    """The command an exit-3 begin gives to finish a budget-stopped sweep
+    repeats --orphan-hours, exactly, only when begin was given it; otherwise
+    the command takes its age from PACT_REVIEW_ORPHAN_HOURS, as sweep and
+    wrap-up do. The refusal still states the age begin used."""
     monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
     calls = iter([0.0])
     monkeypatch.setattr(review_scratch, "_monotonic", lambda: next(calls, 1e9))  # deadline 20, then spent
@@ -8539,15 +8607,15 @@ def test_the_finish_hint_carries_the_orphan_age_in_use(tmp_path, capsys, monkeyp
     assert rc == review_scratch.BELOW_THRESHOLD, err
     finish = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {parent}"
     assert f"to finish it run: {finish}{suffix}\n" in err, err
-    hours = suffix.split()[-1]
+    assert err.count("--orphan-hours") == (1 if suffix else 0), err
     assert f"are swept after {hours} h idle" in err, err
     assert f"orphan_hours={hours} " in err, err
 
 
 def test_the_finish_command_keeps_the_age_begin_used_when_the_environment_names_another(tmp_path, capsys, monkeypatch):
-    """Run as printed in a shell whose PACT_REVIEW_ORPHAN_HOURS is 24,
-    the finish command still sweeps at the 96 h begin used, so a root idle 30 h
-    that begin judged live is kept."""
+    """For a begin given --orphan-hours 96, run as printed in a shell whose
+    PACT_REVIEW_ORPHAN_HOURS is 24, the finish command still sweeps at 96 h, so
+    a root idle 30 h that begin judged live is kept."""
     monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
     calls = iter([0.0])
     monkeypatch.setattr(review_scratch, "_monotonic", lambda: next(calls, 1e9))  # budget spent at once
@@ -8600,8 +8668,10 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "Sessions whose `TMPDIR` resolves to different directories never sweep each other.",
         "When a round-start `begin`'s sweep ran, its exit-3 refusal states the orphan age after which the sweep "
         "removes other sessions' roots, and names the `sweep` command only when the sweep left a root unfinished, "
-        "stopped on an error, or kept one without judging it, always with `--orphan-hours` set to the exact age in use; it never "
-        "suggests a shorter age. When the sweep stopped because its parent was refused (unopenable, unsafe or "
+        "stopped on an error, or kept one without judging it, with `--orphan-hours` only when that `begin` was "
+        "given it, so otherwise the command takes its age from `PACT_REVIEW_ORPHAN_HOURS` as `sweep` and wrap-up "
+        "do; it never suggests a shorter age. Its note on roots kept without judging them says a later sweep removes "
+        "one kept for contents dated in the future once those dates plus the orphan age pass. When the sweep stopped because its parent was refused (unopenable, unsafe or "
         "unreadable), the refusal says so and what that directory needs instead of naming a command. When the sweep was skipped the refusal says the sweep did not run, with an orphan "
         "age of 0 it names the flag or variable that disabled the sweep, and a `begin --lane`, which does not "
         "sweep, adds nothing about it.",
@@ -8609,10 +8679,11 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "returning; it can take the budget plus a re-check and a delete of each of them. "
         "The cold-lane instructions run that `begin` with a shell timeout of at least 10 minutes and, when it is "
         "killed before printing its JSON, re-run it with the same label, which reuses the round if the killed "
-        "`begin` had already made it and stays correct when a timed-out `begin` keeps running in the background "
-        "and prints its JSON later; the re-run's sweep finishes the interrupted delete "
+        "`begin` had already made it; the re-run's sweep finishes the interrupted delete "
         "unless the killed `begin` still runs or its PID was reused within the hour, when that process or a later "
-        "sweep finishes it.",
+        "sweep finishes it. A timed-out `begin` that keeps running in the background can recreate a round after "
+        "`end` removed it, so the cold-lane instructions stop that `begin` or wait for it to finish before running "
+        "`end` for that round.",
         "instead of writing a round into it. It re-checks its root just before creating the round, after the sweep "
         "when it runs one (a `begin --lane` re-checks too), and refuses with `root moved before begin could create "
         "the round` when the root has moved since.",
@@ -8662,7 +8733,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "An internal error exits 1 with a traceback; `--help` now says so.",
         "no longer stay in the temp directory forever, except a root the sweep keeps with a warning (one past the walk "
         "limit, one with nothing it can date, one with no marker and no `rNN` directory, one whose marker names "
-        "another session, one holding a mount point, one with unsafe permissions or on another device), which is "
+        "another session, one holding a mount point, one holding a directory it cannot read, one with unsafe "
+        "permissions or on another device), which is "
         "removed by hand, and one whose check overran a round-start `begin`'s time budget, which waits for the "
         "`sweep` command.",
         "Whenever a round-start `begin`'s sweep stops at its time budget or skips a root as a recorded overrun, the "
@@ -8670,7 +8742,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "A sweep without `--dry-run` that finishes replaces a record file in its own root that it could not use "
         "(malformed or too deeply nested JSON, an oversized file, a file another user owns, or a symlink or other "
         "non-directory entry at that name) with its own records, or unlinks that name when it has none, so later "
-        "runs stop re-reading it; an empty directory at that name is removed first, and a non-empty one stays. A dry "
+        "runs stop re-reading it; a short write is retried until the whole file is written, and a failed write "
+        "leaves the old file in place; an empty directory at that name is removed first, and a non-empty one stays. A dry "
         "run, a sweep stopped by an error, and a sweep that finds the entry at that name changed since it read it "
         "(another sweep of the same session wrote it meanwhile) leave it as it was; a change between that check and "
         "the write is not covered.",
@@ -8682,6 +8755,9 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "One kept because its contents are dated in the future stays while they are dated ahead, and a later sweep "
         "removes it once those dates plus the orphan age pass; its warning also says to remove it by hand once its "
         "session is dead.",
+        "Any error inside a round-start `begin`'s sweep stops the sweep with a `sweep stopped: ERROR` warning, "
+        "worded the same whether or not it had removed a root, and `begin` goes on to create the round.",
+        "one whose marker names another session, one holding a directory the sweep cannot read, and one of yours",
     ],
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
@@ -8689,7 +8765,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "hardlink-liveness", "wrapup-prune-only-waits", "orphan-hours-usage", "budget-overrun-skip", "pid-namespace",
         "one-off-unjudged", "reviewer-hardlink", "pause-refresh-hardlink", "internal-error",
         "summary-kept-roots", "killed-begin-sweep-command", "unusable-cache-replaced", "stopped-warning-wording",
-        "future-dated-named", "stuck-entry-no-symlink", "future-dated-removal",
+        "future-dated-named", "stuck-entry-no-symlink", "future-dated-removal", "any-sweep-error-creates-round",
+        "unreadable-directory-kept",
     ],
 )
 def test_the_changelog_states_each_rule_the_code_holds(phrase):
@@ -8722,6 +8799,9 @@ def test_the_changelog_states_each_rule_the_code_holds(phrase):
     "- Reviewers are told a scratch path",
     "one with no marker and no `rNN` directory, one with unsafe permissions",
     "One with no marker and no `rNN` directory is also recorded",
+    "always with `--orphan-hours` set to the exact age in use",
+    "stays correct when a timed-out `begin` keeps running in the background",
+    "An OS error or refusal inside a `begin`'s sweep", "any other error is no longer turned into a warning",
 ])
 def test_the_changelog_drops_the_wording_its_rules_replaced(phrase):
     """The wording a narrower, removed or repeated rule replaced is gone."""
@@ -8805,6 +8885,148 @@ def test_an_unsafe_root_of_yours_warns_once_until_its_record_lapses(tmp_path, ca
     assert loose.is_dir()
 
 
+def _patch_cache_write(monkeypatch, step):
+    """Route the sweep cache's os.write calls through step(fd, data, calls)."""
+    real_write = os.write
+    calls = []
+    files = set()
+
+    def write(fd, data):
+        st = os.fstat(fd)
+        key = (st.st_dev, st.st_ino)
+        if fd > 2 and stat.S_ISREG(st.st_mode) and (key in files or bytes(data[:1]) == b"{"):
+            files.add(key)
+            calls.append(len(data))
+            if len(calls) > 10000:
+                raise RuntimeError("the cache write never ended")
+            return step(fd, data, real_write)
+        return real_write(fd, data)
+
+    monkeypatch.setattr(review_scratch.os, "write", write)
+    return calls
+
+
+def test_a_short_cache_write_is_retried_until_the_whole_file_is_written(tmp_path, capsys, clock, monkeypatch):
+    """os.write may write less than it was given; the cache is written in
+    full, so the next sweep reads a complete record."""
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    kept = make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("loose.txt",))
+    calls = _patch_cache_write(monkeypatch, lambda fd, data, real: real(fd, bytes(data[:1])))
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert len(calls) > 1, calls
+    assert _own_cache(parent)[kept.name]["reason"] == "no-marker"
+    assert [p.name for p in (parent / f"pact-review-{OWN}").iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_a_failed_cache_write_leaves_the_old_file_in_place(tmp_path, capsys, clock, monkeypatch):
+    """A write that makes no progress raises EIO inside the writer: the old
+    file stays byte for byte, the temp file is removed and the sweep exits 0."""
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    kept = make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("loose.txt",))
+    gone = parent / "pact-review-0f0f0f0f"
+    gone.mkdir(mode=0o700)
+    _write_own_cache(parent, {gone.name: _record_for(gone, "no-marker")})
+    gone.rmdir()
+    cache = parent / f"pact-review-{OWN}" / review_scratch.SWEEP_CACHE
+    before = cache.read_bytes()
+    calls = _patch_cache_write(monkeypatch, lambda fd, data, real: 0)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert len(calls) == 1, calls  # one try, then EIO
+    assert _reasons(payload)[kept.name] == "no-marker", payload
+    assert cache.read_bytes() == before
+    assert [p.name for p in cache.parent.iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_an_unsafe_root_that_changed_since_its_record_warns_again(tmp_path, capsys, clock):
+    """A cached unsafe keep holds only while the root's times are unchanged: a
+    round-start begin after a change warns again instead of skipping it."""
+    parent = sweep_parent_dir(tmp_path)
+    loose = make_session_root(parent, "0a1b2c3d", age_hours=1)
+    os.chmod(loose, 0o770)
+    kept = _kept_line(loose, "group/other-writable")
+
+    def loose_lines(err):
+        return [line + "\n" for line in err.splitlines() if str(loose) in line]
+
+    rc, _out, err = _begin_own(capsys, parent)
+    assert rc == 0 and loose_lines(err) == [kept], err
+    rc, _out, err = _begin_own(capsys, parent)
+    assert rc == 0 and loose_lines(err) == [], err
+    (loose / "new").mkdir(mode=0o700)  # the root's times change, so the record no longer matches
+    rc, _out, err = _begin_own(capsys, parent)
+    assert rc == 0 and loose_lines(err) == [kept], err
+
+
+def test_an_unsafe_root_s_record_for_another_reason_is_not_a_hit(tmp_path, capsys, clock):
+    """A record whose stamps match but whose reason differs is not reused for an
+    unsafe keep: the root is reported afresh and its record replaced."""
+    parent = sweep_parent_dir(tmp_path)
+    loose = make_session_root(parent, "0a1b2c3d", age_hours=1)
+    os.chmod(loose, 0o770)
+    _write_own_cache(parent, {loose.name: _record_for(loose, "other device")})
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload)[loose.name] == "group/other-writable", payload
+    assert _kept_line(loose, "group/other-writable") in err, err
+    assert _own_cache(parent)[loose.name]["reason"] == "group/other-writable"
+
+
+def test_a_root_made_unsafe_between_its_stat_and_open_is_kept_and_recorded(tmp_path, capsys, clock, monkeypatch):
+    """A root that becomes group-writable after the sweep's first stat is caught
+    by the check after the open: kept with a warning and recorded with the
+    opened directory's stamps, so the next sweep reports it '(cached)'."""
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)  # the record lives in your own root
+    loose = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    real_open = os.open
+    raced = []
+
+    def chmod_before_open(path, flags, *args, **kwargs):
+        if path == loose.name and kwargs.get("dir_fd") is not None and not raced:
+            raced.append(path)
+            os.chmod(loose, 0o770)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "open", chmod_before_open)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0 and raced, err
+    assert _reasons(payload)[loose.name] == "group/other-writable", payload
+    assert _kept_line(loose, "group/other-writable") in err, err
+    assert loose.is_dir()
+    monkeypatch.setattr(review_scratch.os, "open", real_open)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload)[loose.name] == "group/other-writable (cached)", payload
+
+
+@pytest.mark.parametrize("kind", ["symlink", "not a directory", "foreign owner"])
+def test_an_entry_the_gate_skips_for_good_is_neither_reported_nor_recorded(tmp_path, capsys, clock, monkeypatch, kind):
+    """A symlink, a non-directory or another user's entry at a root name is
+    skipped without a 'sweep kept' warning and gets no cache record."""
+    parent = sweep_parent_dir(tmp_path)
+    name = "pact-review-0a1b2c3d"
+    if kind == "symlink":
+        (parent / name).symlink_to(tmp_path, target_is_directory=True)
+    elif kind == "not a directory":
+        (parent / name).write_text("x", encoding="utf-8")
+    else:
+        root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+        _patch_stat_for_name(monkeypatch, name, st_uid=os.geteuid() + 1)
+    make_session_root(parent, OWN)
+    for _ in range(2):
+        rc, payload, err = _sweep(capsys, parent)
+        assert rc == 0, err
+        assert _reasons(payload)[name] == kind, payload
+        assert f"{parent / name} without judging it" not in err, err
+        assert name not in _own_cache(parent)
+    if kind == "foreign owner":
+        assert root.is_dir()
+
+
 @pytest.mark.parametrize(
     "argv, phrases, gone",
     [
@@ -8835,7 +9057,10 @@ def test_an_unsafe_root_of_yours_warns_once_until_its_record_lapses(tmp_path, ca
             "record (--dry-run, or a sweep stopped by an error, writes no cache, so the record stays until a sweep "
             "that finishes drops it or it lapses at the orphan age).",
             "One warning lists the roots the budget left and another the roots skipped as recorded overruns",
-            "an OS error or refusal inside the sweep stops it with a warning",
+            "That command repeats --orphan-hours only when this begin was given it; otherwise the age comes from "
+            "PACT_REVIEW_ORPHAN_HOURS, as for sweep and wrap-up.",
+            "any error inside the sweep stops it with a warning, and begin goes on to create the round and keeps its "
+            "own exit.",
             "A root whose walk needs more than the budget is never finished by begin, only by the sweep command.",
             "a rename's re-check and a delete always finish, so a begin deletes every dead root it judged within the "
             "budget before returning and can take the budget plus a re-check and a delete of every dead root it judged "
@@ -8854,6 +9079,7 @@ def test_an_unsafe_root_of_yours_warns_once_until_its_record_lapses(tmp_path, ca
             "the sweep command judges it and drops the record.",
             "judges it and drops the record (--dry-run writes no cache, so the record stays).",
             "an exit-3 refusal gives the sweep command that finishes them; when none was left",
+            "an OS error or refusal inside the sweep stops it with a warning",
         ]),
         (["end"], ["a part it could not remove is reported (exit 4)"], []),
         (["prune"], [
@@ -8893,12 +9119,14 @@ def test_an_unsafe_root_of_yours_warns_once_until_its_record_lapses(tmp_path, ca
             "parent, so a missing or unsafe parent is not refused.",
             "A root with nothing to date is kept (no-evidence); when it holds entries dated over 1 h ahead the warning "
             "says 'contents dated in the future', and it is kept while they are dated ahead: a later sweep removes it "
-            "once those dates plus the orphan age pass, or remove it by hand once its session is dead. An aside with "
-            "nothing to date is removed.",
+            "once those dates plus the orphan age pass, or remove it by hand once its session is dead. A directory "
+            "below a root that the walk cannot read keeps the root without judging it ('cannot judge: unreadable "
+            "directory PATH'). An aside with nothing to date is removed.",
+            "or 128 deep, mount-point, an unreadable directory, no-evidence) is reported as",
             "Every root or aside kept without a verdict",
             "is reported as 'sweep kept PATH without judging it'",
-            "The no-marker, group/other-writable, other-device, walk-limit, mount-point and no-evidence keeps are "
-            "also recorded in .pact-review-sweep-cache in your own root",
+            "The no-marker, group/other-writable, other-device, walk-limit, mount-point, unreadable-directory and "
+            "no-evidence keeps are also recorded in .pact-review-sweep-cache in your own root",
             "a round-start begin then skips a no-marker, group/other-writable or other-device root without the warning",
             "one replaced by another directory between the sweep's stat and open is skipped without a warning ('changed during check')",
             "It reaches only entries directly under --parent, so sessions whose TMPDIR resolves to different directories never sweep each other.",
@@ -8912,7 +9140,7 @@ def test_an_unsafe_root_of_yours_warns_once_until_its_record_lapses(tmp_path, ca
             "malformed one reads as no record. An idle root",
             "a sweep without --dry-run that finishes replaces the file", "kept (no-evidence); an aside",
             "no sweep removes it: remove it by hand", "The no-marker, walk-limit",
-            "a round-start begin then skips a no-marker root"]),
+            "a round-start begin then skips a no-marker root", "mount-point and no-evidence keeps are also recorded"]),
     ],
     ids=["main", "begin", "end", "prune", "sweep"],
 )

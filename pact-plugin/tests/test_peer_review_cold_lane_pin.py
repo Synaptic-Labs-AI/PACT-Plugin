@@ -695,8 +695,10 @@ class TestReviewScratchLifecycle:
          "it judged within it, so run it with a shell timeout of at least 10 minutes", (
          "the round-start begin delete-time clause and its shell timeout")),
         ("If `begin` is killed before it prints its JSON, or keeps running in the background past the timeout, "
-         "re-run the same `begin` with the same label and use the round it prints.", (
-         "the killed- and background-begin re-run rule")),
+         "re-run the same `begin` with the same label and use the round it prints; if the first `begin` still "
+         "runs in the background, stop it with `TaskStop` or wait for it to finish before running `end` for that "
+         "round, since it can recreate a round that `end` removed.", (
+         "the killed- and background-begin re-run rule and its stop-before-end condition")),
         ("Whenever a round-start `begin` warns that its sweep stopped at its 20 s time budget or skipped a root "
          "whose walk overran an earlier budget, run the same script's `sweep` with the same `--session` tag and "
          "`--parent` set to the directory that holds the root", (

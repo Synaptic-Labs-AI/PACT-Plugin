@@ -634,7 +634,8 @@ def test_sweep_names_every_root_it_keeps_without_judging(tmp_path, capsys, clock
 
 
 def test_an_exit3_begin_names_the_roots_kept_without_judging(tmp_path, capsys, clock, monkeypatch):
-    """The free-space refusal lists each unjudged root and says no idle age removes it."""
+    """The free-space refusal lists each unjudged root, here one kept for the
+    walk limit, a lasting reason no idle age removes."""
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
     monkeypatch.setattr(review_scratch, "WALK_LIMIT", 1)
     parent, stale = _stale_parent(tmp_path)
