@@ -882,6 +882,18 @@ def test_inert_prefilter_route_a_context_file(tmp_path, monkeypatch):
     assert _prefilter(tmp_path, {"session_id": "sid-1"}, monkeypatch) is False
 
 
+def test_inert_prefilter_route_a_maps_the_id_as_the_context_folder(
+    tmp_path, monkeypatch
+):
+    """pact_context.init names the folder after the id with each run of
+    unsafe characters replaced by '_', so the pre-filter looks there too."""
+    folder = tmp_path / "pact-sessions" / "proj" / "sid_1"
+    folder.mkdir(parents=True)
+    (folder / "pact-session-context.json").write_text(json.dumps({"team_name": "t"}))
+    assert _prefilter(tmp_path, {"session_id": "sid.:1"}, monkeypatch) is True
+    assert _prefilter(tmp_path, {"session_id": ""}, monkeypatch) is False
+
+
 def test_inert_prefilter_route_a_session_id_store(tmp_path, monkeypatch):
     (tmp_path / "tasks" / "sid-1").mkdir(parents=True)
     assert _prefilter(tmp_path, {"session_id": "SID-1"}, monkeypatch) is True

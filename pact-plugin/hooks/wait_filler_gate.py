@@ -406,7 +406,13 @@ def _load_locked_update():
 
 def _config_root() -> "str | None":
     """The config root shared/paths.get_claude_config_dir resolves, exactly as
-    pact_wait resolves it, loaded by file path; None on any failure."""
+    pact_wait resolves it; None on any failure. An explicit non-home
+    CLAUDE_CONFIG_DIR is returned as set (the resolver returns it unchanged),
+    which keeps pathlib off the no-team inert path; any other value goes
+    through shared/paths.py, loaded by file path."""
+    raw = (os.environ.get("CLAUDE_CONFIG_DIR") or "").strip()
+    if raw and not raw.startswith("~"):
+        return raw
     try:
         import importlib.util
 
@@ -459,7 +465,10 @@ def _may_have_pact_team(input_data) -> bool:
     routes has its input: (a) this session's context file under
     pact-sessions/*/<session_id>/ names a team, or tasks/<session_id> exists;
     (b) the frame carries a team_name, or an agent_id with '@'; (c) the
-    teammate registry's tail names this session. Any error gives False."""
+    teammate registry's tail names this session. Any error gives False.
+    The resume census and the /clear carry-over, which can find a team
+    through another session's records, run only inside get_team_name after
+    this session's own context names a team, so route (a) covers them."""
     import stat
 
     try:
@@ -470,19 +479,21 @@ def _may_have_pact_team(input_data) -> bool:
         ):
             return True
         session_id = input_data.get("session_id")
-        if not isinstance(session_id, str) or not _SAFE_SESSION_ID.fullmatch(session_id):
+        if not isinstance(session_id, str) or not session_id:
             return False
+        # The folder name pact_context.init derives from the frame's id.
+        folder_id = re.sub(r"[^A-Za-z0-9_-]+", "_", session_id)
         root = _config_root()
         if root is None:
             return False
-        if os.path.isdir(os.path.join(root, "tasks", session_id.lower())):
+        if os.path.isdir(os.path.join(root, "tasks", folder_id.lower())):
             return True
         sessions = os.path.join(root, "pact-sessions")
         with os.scandir(sessions) as entries:
             for entry in entries:
                 if not entry.is_dir(follow_symlinks=False):
                     continue
-                folder = os.path.join(entry.path, session_id)
+                folder = os.path.join(entry.path, folder_id)
                 try:
                     if not stat.S_ISDIR(os.lstat(folder).st_mode):
                         continue

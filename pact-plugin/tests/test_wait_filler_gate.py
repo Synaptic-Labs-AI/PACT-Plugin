@@ -1657,6 +1657,39 @@ def test_unset_config_env_uses_the_home_config_root(
     assert not (tmp_path / "pact-filler-state").exists()
 
 
+@pytest.mark.parametrize(
+    "raw", [None, "", "  ", "~", "~/cfg", "/abs/cfg", "/abs//cfg/", "rel", "rel/./x"]
+)
+def test_config_root_matches_the_shared_resolver(monkeypatch, raw):
+    """Same root as shared/paths for every spelling, up to the lexical
+    normalisation Path applies (equal filesystem paths)."""
+    import wait_filler_gate
+    from shared.paths import get_claude_config_dir
+
+    if raw is None:
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    else:
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", raw)
+    assert str(Path(wait_filler_gate._config_root())) == str(get_claude_config_dir())
+
+
+def test_explicit_config_root_does_not_load_shared_paths(monkeypatch):
+    """An absolute or relative CLAUDE_CONFIG_DIR is resolved without loading
+    shared/paths.py (and with it pathlib) on the no-team inert path."""
+    import importlib.util
+
+    import wait_filler_gate
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("shared/paths.py was loaded")
+
+    monkeypatch.setattr(importlib.util, "spec_from_file_location", refuse)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/abs/cfg")
+    assert wait_filler_gate._config_root() == "/abs/cfg"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "~/cfg")
+    assert wait_filler_gate._config_root() is None
+
+
 def test_allow_fast_path_emits_identical_bytes(capsys):
     """O2: the allow fast-path's EMITTED output is byte-identical to the
     pre-gradient hook (not merely source-level 'unchanged' — comments
