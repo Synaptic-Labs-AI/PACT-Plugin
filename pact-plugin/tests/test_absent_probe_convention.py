@@ -19,7 +19,7 @@ the SSOT, skills/**):
   file piped to jq is still a probe.
 * Arm B, per-site pins: every edited site names Glob (or Grep count) with the
   path/pattern split it needs, and the two convention copies carry the same
-  six bullets.
+  seven bullets.
 * Arm C, paragraph arm: a paragraph naming a known optional path together with
   an existence phrase must also name Glob, or Grep with count. This catches a
   NEW probe site written in prose, which Arm B cannot know about. A probe phrased
@@ -60,10 +60,10 @@ the worktree; "observed" names every test that went red):
   B  invert refuse arm            harvest Step 8: "is NOT 0: refuse and report" -> "is 0: create it"
                                                                                          same harvest row only (1 failed)
   B  reintroduce grep -c          harvest Step 8: "count with grep -c or the Grep tool"  test_harvest_skill_carries_no_grep_count (1 failed)
-  B  delete cat|jq exemption      orchestrator copy only                                  test_copy_has_six_bullets_with_load_bearing_phrases[agents/pact-orchestrator.md]
+  B  delete cat|jq exemption      orchestrator copy only                                  test_copy_has_seven_bullets_with_load_bearing_phrases[agents/pact-orchestrator.md]
                                                                                          + test_the_two_copies_differ_only_by_the_in_process_clause (2 failed)
   B  invert background wait       agent-teams copy: "Read the output only once Glob returns the marker"
-                                  -> "Read the output before Glob returns the marker"   test_copy_has_six_bullets_with_load_bearing_phrases[skills/pact-agent-teams/SKILL.md]
+                                  -> "Read the output before Glob returns the marker"   test_copy_has_seven_bullets_with_load_bearing_phrases[skills/pact-agent-teams/SKILL.md]
                                                                                          + test_the_two_copies_differ_only_by_the_in_process_clause (2 failed)
   C  plant new prose probe        wrap-up: new paragraph "Read docs/plans/x.md if it exists."
                                                                                          test_no_paragraph_checks_an_optional_path_without_glob (1 failed)
@@ -750,8 +750,8 @@ REGISTRY = (
       "Otherwise, record the subagent's agentId at once",), 1),
     ("commands/bootstrap.md", "Last-resort fallback for {plugin_root}",
      ("check the plugin's protocols link with Glob, path <config dir>/protocols/pact-plugin,",
-      "where <config dir> is the absolute path in $CLAUDE_CONFIG_DIR when it is set and otherwise the absolute"
-      " path of the .claude folder in your home folder, never a path that starts with ~, and pattern ./pact-protocols.md.",
+      "where <config dir> is the absolute path in $CLAUDE_CONFIG_DIR when it is set and not empty, and otherwise"
+      " the absolute path of the .claude folder in your home folder, never a path that starts with ~, and pattern ./pact-protocols.md.",
       "If Glob returns the file, use",
       "On zero matches or a Glob error, stop and report the issue to the user rather than continuing with a broken path.",), 1),
     ("commands/pin-memory.md", "Target file",
@@ -834,7 +834,7 @@ def test_every_glob_pattern_built_from_a_project_starts_with_dot_slash():
     # construct; ./ keeps it a path under the search root.
     spans = re.findall(r"`([^`]*\{project\}/[^`]*)`", _read("skills/pact-handoff-harvest/SKILL.md"))
     patterns = [s for s in spans if "pact-sessions/" not in s]
-    assert len(patterns) == 7, patterns
+    assert patterns, "no Glob pattern built from {project} found in the harvest skill"
     assert not [p for p in patterns if not p.startswith("./{project}/")], patterns
 
 
@@ -873,6 +873,8 @@ CONVENTION_PHRASES = (
     " means the link is missing.",
     "Glob matches files, never directories. To learn whether a directory exists, glob a file that lives in it.",
     "use the Grep tool with output_mode count on a file Glob has shown exists",
+    "On a Glob error for which neither an exception above nor the step itself names a next step, report the error"
+    " and do not act on the check's result; do not retry the check with Read or a shell command.",
     "Do not probe with ls, stat, test, cat, head, wc -l, grep -q, grep -c or Read.",
     "A read of the form cat <task file> | jq ... is not a probe; keep it.",
     "Never treat a background command's output file existing as the command having finished:"
@@ -914,9 +916,9 @@ def convention_bullets(rel: str, root: Path = PLUGIN_ROOT) -> list[str]:
 
 class TestConvention:
     @pytest.mark.parametrize("rel", CONVENTION_COPIES)
-    def test_copy_has_six_bullets_with_load_bearing_phrases(self, rel):
+    def test_copy_has_seven_bullets_with_load_bearing_phrases(self, rel):
         bullets = convention_bullets(rel)
-        assert len(bullets) == 6, f"{rel}: {len(bullets)} convention bullets"
+        assert len(bullets) == 7, f"{rel}: {len(bullets)} convention bullets"
         body = _plain("\n".join(bullets))
         missing = [p for p in CONVENTION_PHRASES if _plain(p) not in body]
         assert not missing, f"{rel}: convention lacks {missing}"

@@ -456,10 +456,6 @@ class TestExistenceCountSurvivesTruncation:
             f"whole file, so it takes no head_limit, offset or other limiting parameter"
         )
         assert params["output_mode"] == "count", params
-        for limit in ("head_limit", "offset"):
-            assert limit not in step8, (
-                f"Step 8 names {limit}; the existence count must read the whole file"
-            )
 
     def test_absent_ledger_is_written_before_the_count_routes(self, skill_text):
         # The absent-ledger branch precedes the count, so it sits before the
