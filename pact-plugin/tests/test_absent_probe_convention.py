@@ -598,10 +598,13 @@ class TestArmAShellShapeLint:
 
     @pytest.mark.parametrize("unit", ["sudo -x " * 5000, "grep -q " * 5000, "cat " * 5000],
                              ids=["sudo-x5000", "grep-q-x5000", "cat-x5000"])
-    def test_a_long_unit_without_a_probe_scans_in_under_a_second(self, unit):
+    def test_a_long_unit_without_a_probe_scans_in_under_ten_seconds(self, unit):
+        # A linear scan takes well under a tenth of a second; a scan that rereads
+        # operands per word took 54 s on grep-q-x5000, so a loaded CI runner stays far below this.
         start = time.monotonic()
         assert not unit_is_bare_probe(unit)
-        assert time.monotonic() - start < 1.0
+        elapsed = time.monotonic() - start
+        assert elapsed < 10.0, f"{elapsed:.1f} s to scan a {len(unit)}-character unit"
 
     def test_a_dash_a_is_and_not_a_file_test(self):
         # -a is the AND of COMPOUND_TEST, so it must not also name a tested path.
@@ -666,7 +669,7 @@ REGISTRY = (
      ("compare it against pact-memory context", "include the findings in the session briefing",
       "and archive it as described below."), 1),
     ("agents/pact-secretary.md", "Never test for either file",
-     ("Never test for either file with ls, stat, test or Read",
+     ("Never test for either file with ls, stat, test, cat, head, wc -l, grep -q, grep -c or Read",
       "never shorten the pattern to a bare compact-summary.txt"), 1),
     ("agents/pact-secretary.md", "**Archive that file. Never delete it.**",
      ("Use the session directory you settled on above: the injected one, or the one the resolution step returned.",
