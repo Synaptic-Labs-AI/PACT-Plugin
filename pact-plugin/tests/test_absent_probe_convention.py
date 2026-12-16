@@ -659,8 +659,8 @@ class TestArmAShellShapeLint:
     @pytest.mark.parametrize("word", ["sudo -x ", "grep -q ", "cat "], ids=["sudo-x", "grep-q", "cat"])
     def test_scan_cpu_time_grows_well_below_quadratically(self, word):
         # For four times the words the real scan measures about 4x the CPU time, and the
-        # slow mutants in the proofs table measure 6.6x to 16x; this fails at 5x. Process
-        # CPU time, taken in alternating pairs, is not inflated by other processes on a busy runner.
+        # slow mutants in the proofs table measure well above the 5x limit. Process CPU
+        # time, taken in alternating pairs, is not inflated by other processes on a busy runner.
         def cpu(unit):
             start = time.process_time()
             assert not unit_is_bare_probe(unit)
@@ -919,9 +919,12 @@ def test_peer_review_checks_the_review_doc_before_creating_it():
 def test_bootstrap_checks_the_plugin_link_before_using_it():
     para = _anchored("commands/bootstrap.md", "Last-resort fallback for {plugin_root}")[0]
     check = _plain(para).find("check the plugin's protocols link with Glob")
+    get = _plain(para).find(
+        "No injected path carries <config dir> in this case, so read it with one Bash call,"
+        ' echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}", and use the path it prints.')
     use = _plain(para).find("If Glob returns the file, use")
     stop = _plain(para).find("On zero matches or a Glob error, stop and report")
-    assert -1 < check < use < stop, (check, use, stop)
+    assert -1 < check < get < use < stop, (check, get, use, stop)
     # The Glob path is written out absolute: the only ~ in the paragraph is the one that forbids it.
     assert _plain(para).count("~") == 1, _plain(para)
 
@@ -944,6 +947,7 @@ CONVENTION_PHRASES = (
     "On a Glob error for which neither an exception above nor the step itself names a next step, report the error"
     " and do not act on the check's result; do not retry the check with Read or a shell command.",
     "Do not probe with ls, stat, test, cat, head, wc -l, grep -q, grep -c or Read.",
+    "A shell check guarded so it cannot fail, by an || fallback or inside an if, is not a probe; keep it.",
     "A read of the form cat <task file> | jq ... is not a probe; keep it.",
     "Never treat a background command's output file existing as the command having finished:"
     " the file exists from launch.",

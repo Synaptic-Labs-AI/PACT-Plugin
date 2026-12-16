@@ -788,6 +788,12 @@ def _glob_root(tool_input):
     return tool_input.get("path")
 
 
+def _glob_pattern_climbs(tool_input) -> bool:
+    """True when a Glob pattern has a .. path segment, which may lead out of its root."""
+    pattern = tool_input.get("pattern") if isinstance(tool_input, dict) else None
+    return isinstance(pattern, str) and ".." in pattern.split("/")
+
+
 def _grep_may_read_summary(tool_input, cwd) -> bool:
     """True when a Grep may read the summary: its search root may hold one.
 
@@ -824,11 +830,12 @@ def _settle_before_summary_read(input_data: dict) -> None:
     Settle rule: a Read or Bash settles when its input names the summary. A Glob
     or Grep settles when its search root is the pact-sessions directory, inside it
     or above it, whatever its pattern or glob; a Grep whose path names one existing
-    file other than the summary does not (_grep_may_read_summary). When unsure, it
-    settles: settling is harmless while no stage is pending.
+    file other than the summary does not (_grep_may_read_summary). A Glob whose
+    pattern has a .. segment settles whatever its root (_glob_pattern_climbs). When
+    unsure, it settles: settling is harmless while no stage is pending.
     Cost: a Read or Bash pays one string test, a Glob or Grep a realpath of its
-    root and one of <config>/pact-sessions, and a Grep of one path also a
-    realpath of that path and a file test.
+    root and one of <config>/pact-sessions, a Glob also a split of its pattern,
+    and a Grep of one path also a realpath of that path and a file test.
     Never raises, and never changes the decision.
     """
     try:
@@ -841,7 +848,8 @@ def _settle_before_summary_read(input_data: dict) -> None:
                 return
         elif tool_name == "Glob":
             root = _glob_root(tool_input) if isinstance(tool_input, dict) else None
-            if not _search_root_may_hold_summary(root, input_data.get("cwd")):
+            if not _glob_pattern_climbs(tool_input) and not _search_root_may_hold_summary(
+                    root, input_data.get("cwd")):
                 return
         elif _SUMMARY_STEM not in json.dumps(tool_input).lower():
             return

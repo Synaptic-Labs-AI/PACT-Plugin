@@ -667,7 +667,7 @@ When running Bash commands that touch config-root paths, use simple standalone c
 - `Glob` matches files, never directories. To learn whether a directory exists, glob a file that lives in it.
 - To learn whether a file contains a line, use the `Grep` tool with `output_mode` `count` on a file `Glob` has shown exists. Zero matches means absent.
 - On a `Glob` error for which neither an exception above nor the step itself names a next step, report the error and do not act on the check's result; do not retry the check with `Read` or a shell command.
-- Do not probe with `ls`, `stat`, `test`, `cat`, `head`, `wc -l`, `grep -q`, `grep -c` or `Read`. A read of the form `cat <task file> | jq ...` is not a probe; keep it.
+- Do not probe with `ls`, `stat`, `test`, `cat`, `head`, `wc -l`, `grep -q`, `grep -c` or `Read`. A shell check guarded so it cannot fail, by an `||` fallback or inside an `if`, is not a probe; keep it. A read of the form `cat <task file> | jq ...` is not a probe; keep it.
 - Never treat a background command's output file existing as the command having finished: the file exists from launch. Wait for the harness's completion notice when it gives one. Otherwise have the command write its output and a marker, the marker only at its end, in a scratch directory and never under the config root, such as `<command> > out 2>&1; echo rc=$? > out.done`, `Glob` for `./out.done`, and `Read` the output only once `Glob` returns the marker. If you run in-process you get no notice and cannot `Glob` while idle: check within the same turn, or SET `intentional_wait` naming the job before you idle, per the agent-teams skill's Wait Discipline for Self-Started Work.
 
 ## Before Completing
