@@ -2055,6 +2055,38 @@ def test_unsafe_root_message_names_the_private_tmpdir_fix(tmp_path, capsys):
     assert out == ""
 
 
+@pytest.mark.parametrize("failures", [1, 2], ids=["retry-removes-it", "left-for-good"])
+def test_keep_0_reports_a_round_only_while_it_is_left(tmp_path, capsys, monkeypatch, failures):
+    """Cold r10: keep 0's children pass retries a round the main loop failed to
+    remove. Removed on the retry, it is pruned and the root goes, with no
+    failed=; left after both, it is named once and the root stays (exit 4)."""
+    root = make_root(tmp_path)
+    r01 = make_round(root, "r01")
+    real_remove = review_scratch.safe_remove_at
+    calls = []
+
+    def flaky(parent_fd, name, display_path, warnings):
+        if str(display_path) == str(r01):
+            calls.append(name)
+            if len(calls) <= failures:
+                return [(display_path, "PermissionError: simulated")]
+        return real_remove(parent_fd, name, display_path, warnings)
+
+    monkeypatch.setattr(review_scratch, "safe_remove_at", flaky)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    assert len(calls) == 2, calls
+    if failures == 1:
+        assert rc == 0, err
+        assert "failed=" not in err and "root=removed" in err, err
+        assert "pruned=r01" in err, err
+        assert not root.exists()
+    else:
+        assert rc == review_scratch.DELETE_FAILED, err
+        assert err.count(str(r01)) == 1, err
+        assert "root=left" in err, err
+        assert r01.is_dir()
+
+
 def test_unmeasurable_free_space_after_pruning_names_the_labels(
     tmp_path, capsys, monkeypatch
 ):
@@ -3924,6 +3956,49 @@ def test_sweep_skips_a_foreign_owned_root_seen_only_after_open(
     assert not control.exists()
 
 
+def test_an_fstat_error_on_a_candidate_keeps_it_unjudged_and_uncached(tmp_path, capsys, clock, monkeypatch):
+    """Cold r10: an OSError from fstat on a candidate the sweep has just opened
+    keeps that root with a "sweep kept ... without judging it" line, exit 0, not
+    a traceback; it is not cached, so the next sweep judges the root again."""
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    real_open, real_fstat = os.open, os.fstat
+    opened = []
+
+    def recording_open(path, *args, **kwargs):
+        fd = real_open(path, *args, **kwargs)
+        if path == root.name and kwargs.get("dir_fd") is not None:
+            opened.append(fd)
+        return fd
+
+    def failing_fstat(fd):
+        if fd in opened:
+            raise OSError(errno.EIO, "Input/output error")
+        return real_fstat(fd)
+
+    monkeypatch.setattr(review_scratch.os, "open", recording_open)
+    monkeypatch.setattr(review_scratch.os, "fstat", failing_fstat)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    reason = f"cannot judge: {root}: [Errno 5] Input/output error"
+    assert _reasons(payload)[root.name] == reason
+    assert _kept_line(root, reason) in err, err
+    assert root.is_dir()
+    monkeypatch.setattr(review_scratch.os, "fstat", real_fstat)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(root)], "a transient fstat error was cached"
+
+
+def _kept_line(path, reason):
+    """The line the sweep writes for a root it keeps without a verdict."""
+    return (
+        f"review-scratch: warning: sweep kept {path} without judging it: {reason}; "
+        "remove it by hand once its session is dead\n"
+    )
+
+
 def test_sweep_skips_a_group_writable_root(tmp_path, capsys, clock):
     parent = sweep_parent_dir(tmp_path)
     loose = make_session_root(parent, "0a1b2c3d", age_hours=200)
@@ -3932,6 +4007,7 @@ def test_sweep_skips_a_group_writable_root(tmp_path, capsys, clock):
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert _reasons(payload).get("pact-review-0a1b2c3d", "<absent>") == "group/other-writable"
+    assert _kept_line(loose, "group/other-writable") in err, err  # r10: a root of yours is reported
     assert (loose / "r01/lane/f.txt").is_file()
     assert not control.exists()
 
@@ -3945,6 +4021,7 @@ def test_sweep_skips_a_root_on_another_device(tmp_path, capsys, clock, monkeypat
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert _reasons(payload).get("pact-review-0a1b2c3d", "<absent>") == "other device"
+    assert _kept_line(mounted, "other device") in err, err
     assert (mounted / "r01/lane/f.txt").is_file()
     assert not control.exists()
 
@@ -3977,6 +4054,7 @@ def test_sweep_skips_a_marker_mismatch(tmp_path, capsys, clock):
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert _reasons(payload).get("pact-review-0a1b2c3d", "<absent>") == "marker mismatch"
+    assert _kept_line(mismatched, "marker mismatch") in err, err
     assert (mismatched / "r01/lane/f.txt").is_file()
     assert not control.exists()
 
@@ -4704,6 +4782,8 @@ def test_an_unmarked_root_needs_a_round_directory(tmp_path, capsys, clock):
     assert rc == 0, err
     assert payload["swept"] == [str(helper)]
     assert _reasons(payload)[foreign.name] == "no-marker"
+    assert _kept_line(foreign, "no-marker") in err, err
+    assert err.count(review_scratch.UNJUDGED_MARK) == 1, err  # the swept helper root is not reported
     assert (foreign / "data" / "f.txt").is_file()
 
 
@@ -5947,11 +6027,14 @@ def test_the_depth_limit_is_128():
     assert review_scratch.WALK_DEPTH_LIMIT == 128
 
 
-def test_a_root_the_sweep_cannot_delete_is_reported_once_then_cached(tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize("moved", [False, True], ids=["same-aside", "renamed-by-another-sweeper"])
+def test_a_root_the_sweep_cannot_delete_is_reported_once_then_cached(tmp_path, capsys, monkeypatch, moved):
     """Cold r09 suggestion 2: a dead root holding a file the sweep cannot delete
     fails once (exit 4); the aside it is left under is recorded in the sweeper's
     own cache, so the next sweep within the orphan age names it from the cache
-    without renaming or deleting again, and exits 0."""
+    without renaming or deleting again, and exits 0. Cold r10: the record still
+    holds when another sweeper has since renamed the aside (it matches on device
+    and inode), and the line names the current aside and the root it came from."""
     box = _clock_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
@@ -5980,6 +6063,19 @@ def test_a_root_the_sweep_cannot_delete_is_reported_once_then_cached(tmp_path, c
     assert payload["failed"] == [{"path": str(aside / "r01" / "f.txt"), "error": error}]
     assert aside.is_dir() and not root.exists()
 
+    if moved:  # another sweeper (now dead) took the aside under its own name
+        real_kill = os.kill
+
+        def dead_pid(pid, sig):
+            if pid == 999999:
+                raise ProcessLookupError(pid)
+            return real_kill(pid, sig)
+
+        monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
+        moved_to = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-999999-deadbeef"
+        os.rename(aside, moved_to)
+        _age(moved_to, 200)
+        aside = moved_to
     box[0] = NOW + 2 * HOUR  # past the aside's active window, inside the orphan age
     renames.clear()
     rc, payload, err = _sweep(capsys, parent)
@@ -5988,9 +6084,9 @@ def test_a_root_the_sweep_cannot_delete_is_reported_once_then_cached(tmp_path, c
     assert renames == [], "the cached aside was moved again"
     assert _reasons(payload)[aside.name] == f"cannot delete: {error} (cached)"
     assert (
-        f"review-scratch: warning: sweep kept {aside} although it is stale: "
-        f"cannot delete: {error} (cached); an earlier sweep could not delete it, "
-        "so remove it by hand"
+        f"review-scratch: warning: sweep kept {aside} (moved aside from {root}) although it "
+        f"is stale: cannot delete: {error} (cached); an earlier sweep could not delete it, "
+        f"so remove {aside} by hand"
     ) in err
     assert " without judging it: " not in err
     assert (aside / "r01" / "f.txt").is_file()

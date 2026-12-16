@@ -426,6 +426,74 @@ def test_a_non_hex_begin_skips_the_sweep_and_keeps_its_own_root(tmp_path, capsys
     assert (root / "r01" / "tmp").is_dir()
 
 
+def _wrap_up_review_scratch_order():
+    """The sweep and keep-0 prune in the order wrap-up's step 3 bullet runs them."""
+    lines = (COMMANDS / "wrap-up.md").read_text(encoding="utf-8").splitlines()
+    bullet = [line for line in lines if line.startswith("- **Sweep review scratch**")]
+    assert len(bullet) == 1, "wrap-up.md no longer has exactly one review-scratch bullet"
+    found = {
+        "sweep": bullet[0].find(" sweep --session 3f2a9c1e"),
+        "prune": bullet[0].find("prune --session 3f2a9c1e"),
+    }
+    assert -1 not in found.values(), found
+    return sorted(found, key=found.get)
+
+
+def test_wrap_ups_sweep_keeps_a_root_an_earlier_sweep_could_not_delete(tmp_path, capsys, monkeypatch):
+    """Cold r09 suggestion 2 / r10 T10-1: a sweep that fails to delete a dead root
+    records it in this session's own root; wrap-up, replayed in the order its
+    step 3 states, must read that record (exit 0, the cached line) rather than
+    prune the own root first and fail on the same root again."""
+    box = [NOW]
+    monkeypatch.setattr(review_scratch, "_now", lambda: box[0])
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700)
+    own = make_session_root(parent, OWN, files=("r01/live.txt",), age_hours=0)
+    make_session_root(parent, "0a1b2c3d", files=("r01/f.txt",))
+    real_unlink = os.unlink
+
+    def undeletable(path, *args, **kwargs):
+        if path == "f.txt" and kwargs.get("dir_fd") is not None:
+            raise PermissionError(errno.EACCES, "Permission denied", "f.txt")
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "unlink", undeletable)
+    sweep = ("sweep", "--session", OWN, "--parent", str(parent))
+    rc, _out, err = run(capsys, *sweep)
+    assert rc == review_scratch.DELETE_FAILED, err
+
+    box[0] = NOW + 2 * HOUR  # the session ends later, inside the orphan age
+    steps = {
+        "sweep": sweep,
+        "prune": ("prune", "--session", OWN, "--root", str(own), "--keep", "0"),
+    }
+    results = {}
+    for step in _wrap_up_review_scratch_order():
+        results[step] = run(capsys, *steps[step])
+    rc, _out, err = results["sweep"]
+    assert rc == 0, f"wrap-up's sweep failed on the root again: {err}"
+    assert "although it is stale: cannot delete: " in err and "(cached)" in err, err
+    assert results["prune"][0] == 0, results["prune"][2]
+    assert not own.exists()
+
+
+def test_a_disabled_non_hex_begin_says_nothing_about_the_sweep(tmp_path, capsys, clock):
+    """Cold r10 T10-2: with an orphan age of 0 the sweep does nothing, so a begin
+    with a non-8-hex tag prints no sweep line at all, the tag warning included."""
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700)
+    own = make_session_root(parent, "aaaaaaaa", files=("r01/old.txt",))
+    root = parent / "pact-review-aaaaaaaa-6fce"
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--session", "aaaaaaaa-6fce",
+        "--label", "r01", "--min-free-gb", "0", "--orphan-hours", "0",
+    )
+    assert rc == 0, err
+    assert [line for line in err.splitlines() if "sweep" in line] == [], err
+    assert json.loads(out)["swept"] == []
+    assert own.is_dir()
+
+
 def test_a_non_hex_begin_gets_no_pasteable_sweep_command(tmp_path, capsys, monkeypatch):
     """F42: sweep refuses a non-hex tag, so begin's exit-3 hint never prints one."""
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
@@ -434,8 +502,26 @@ def test_a_non_hex_begin_gets_no_pasteable_sweep_command(tmp_path, capsys, monke
         capsys, "begin", "--root", str(root), "--session", "test", "--label", "r01", "--min-free-gb", "15"
     )
     assert rc == review_scratch.BELOW_THRESHOLD, err
-    assert "are swept after 96 h idle" in err
+    # r10: the sweep never ran, so the hint says so rather than promising one.
+    assert "; the sweep did not run (--session is not 8 lowercase hex characters)" in err, err
+    assert "are swept after" not in err
     assert " sweep --session" not in err
+
+
+@pytest.mark.parametrize("source", ["--orphan-hours 0", "PACT_REVIEW_ORPHAN_HOURS=0"])
+def test_an_exit3_hint_names_what_disabled_the_sweep(tmp_path, capsys, monkeypatch, source):
+    """Cold r10: an exit-3 begin whose sweep is disabled names the flag or the
+    environment variable that set the age to 0."""
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
+    argv = ["begin", "--root", str(tmp_path / f"pact-review-{OWN}"), "--session", OWN,
+            "--label", "r01", "--min-free-gb", "15"]
+    if source.startswith("--"):
+        argv += ["--orphan-hours", "0"]
+    else:
+        monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "0")
+    rc, out, err = run(capsys, *argv)
+    assert rc == review_scratch.BELOW_THRESHOLD, err
+    assert f"; the sweep is disabled ({source})" in err, err
 
 
 def _unjudged_cases():
@@ -546,7 +632,10 @@ def test_an_exit3_begin_names_the_roots_kept_without_judging(tmp_path, capsys, c
     )
     assert rc == review_scratch.BELOW_THRESHOLD, err
     assert f"{review_scratch.UNJUDGED_PREFIX}{stale} without judging it: walk-limit" in err
-    assert "the sweep kept 1 root(s) without judging them (listed above)" in err
+    summary = "the sweep kept 1 root(s) without judging them (listed below)"
+    kept = f"{review_scratch.UNJUDGED_PREFIX}{stale} without judging it: walk-limit"
+    assert summary in err
+    assert err.index(summary) < err.index(kept), "the kept roots print above the line that says below"
     assert stale.is_dir()
 
 

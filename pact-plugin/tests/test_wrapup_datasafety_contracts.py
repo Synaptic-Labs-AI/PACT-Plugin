@@ -194,16 +194,28 @@ class TestStep3ReviewScratchSweep:
             "step 3 lost the live-round keep-1 fallback"
         )
         assert (
-            "Then run the same script's `sweep --session 3f2a9c1e "
+            'run `python3 "{plugin_root}/scripts/review_scratch.py" sweep --session 3f2a9c1e '
             '--parent "${TMPDIR:-/tmp}"`'
         ) in step3, (
             "step 3 lost the dead-session sweep — roots of sessions that ended "
             "without wrap-up would never be reclaimed"
         )
+        assert "Then run the same script's `prune --session 3f2a9c1e --root" in step3, (
+            "step 3 no longer prunes after the sweep"
+        )
         assert "report a non-zero exit and each `sweep kept` warning, and continue the session" in step3, (
             "step 3 no longer tells the lead to report roots the sweep kept "
             "without judging them — no idle age ever removes those"
         )
+
+    def test_the_sweep_runs_before_the_keep_0_prune(self, step3):
+        # DESIGN-INTENT: the sweep reads its cannot-delete records from this
+        # session's own root, which prune --keep 0 removes; pruning first makes
+        # wrap-up's sweep fail on the same undeletable root at every run.
+        sweep = step3.find(" sweep --session 3f2a9c1e")
+        prune = step3.find("prune --session 3f2a9c1e")
+        assert sweep != -1 and prune != -1, "step 3 lost the sweep or the prune"
+        assert sweep < prune, "step 3 prunes the session's own root before it sweeps"
 
     def test_refresh_says_a_long_idle_session_can_lose_the_kept_round(self):
         # DESIGN-INTENT: the lead relays this to the user, who decides whether
