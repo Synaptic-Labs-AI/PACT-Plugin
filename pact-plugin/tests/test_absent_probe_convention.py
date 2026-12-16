@@ -658,10 +658,9 @@ class TestArmAShellShapeLint:
 
     @pytest.mark.parametrize("word", ["sudo -x ", "grep -q ", "cat "], ids=["sudo-x", "grep-q", "cat"])
     def test_scan_cpu_time_grows_well_below_quadratically(self, word):
-        # Four times the words costs about 4x the CPU time when the scan is linear,
-        # 16x when it is quadratic and 6x for a quadratic term a tenth its size; this
-        # fails at 5x. Process CPU time, taken in alternating pairs, is not inflated
-        # by other processes on a busy runner.
+        # For four times the words the real scan measures about 4x the CPU time, and the
+        # slow mutants in the proofs table measure 6.6x to 16x; this fails at 5x. Process
+        # CPU time, taken in alternating pairs, is not inflated by other processes on a busy runner.
         def cpu(unit):
             start = time.process_time()
             assert not unit_is_bare_probe(unit)

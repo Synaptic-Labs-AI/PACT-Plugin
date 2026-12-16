@@ -4213,6 +4213,26 @@ class TestSummaryReadSettleSeat:
         monkeypatch.chdir(tmp_path)
         assert bootstrap_gate._grep_may_read_summary({"pattern": "x", "path": "notes.md"}, None) is True
 
+    # Input the gate cannot read falls back to the cwd for Grep as for Glob, so an
+    # unreadable Grep in the sessions folder settles.
+    @pytest.mark.parametrize("tool_name", ["Glob", "Grep"])
+    @pytest.mark.parametrize("tool_input", [None, "compact-summary.txt", ["x"]], ids=["none", "str", "list"])
+    @pytest.mark.parametrize("where", ["in-sessions", "outside"])
+    def test_unreadable_input_settles_exactly_when_the_cwd_may_hold_the_summary(
+            self, monkeypatch, tmp_path, tool_name, tool_input, where):
+        import bootstrap_gate
+
+        config, project = tmp_path / "config", tmp_path / "project"
+        sid = config / "pact-sessions" / "proj" / "sid"
+        sid.mkdir(parents=True)
+        project.mkdir()
+        calls = self._spy(monkeypatch)
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+        cwd = sid if where == "in-sessions" else project
+        frame = {"tool_name": tool_name, "tool_input": tool_input, "cwd": str(cwd)}
+        bootstrap_gate._settle_before_summary_read(frame)
+        assert len(calls) == (1 if where == "in-sessions" else 0)
+
     # Every pattern and glob settles when the root may hold the summary: the gate no
     # longer reads patterns. The first Glob row reached the summary in the Glob tool
     # while an earlier pattern reader ruled it out.

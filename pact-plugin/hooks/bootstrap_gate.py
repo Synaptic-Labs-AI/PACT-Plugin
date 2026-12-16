@@ -797,10 +797,10 @@ def _grep_may_read_summary(tool_input, cwd) -> bool:
     the summary, which is all the Grep reads. A path whose name, or whose resolved
     path, names the summary settles, so a link to the summary under another name
     does. A relative path with no string cwd to resolve it against settles.
+    Input that is not a dict has no readable path, so it is judged by the cwd as a
+    Grep with no path is, the same fallback Glob uses.
     """
-    if not isinstance(tool_input, dict):
-        return False
-    path = tool_input.get("path")
+    path = tool_input.get("path") if isinstance(tool_input, dict) else None
     if not _search_root_may_hold_summary(path, cwd):
         return False
     if not isinstance(path, str) or not path:
