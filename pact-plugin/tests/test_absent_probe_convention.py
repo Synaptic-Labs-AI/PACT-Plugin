@@ -833,15 +833,15 @@ REGISTRY = (
       "If Glob returns the file, use",
       "On zero matches or a Glob error, stop and report the issue to the user rather than continuing with a broken path.",), 1),
     ("commands/pin-memory.md", "Target file",
-     ("Check the first with Glob: path the project directory, pattern ./.claude/CLAUDE.md.",
-      "Check the second with Glob: path the project directory, pattern ./CLAUDE.md.",
-      "Confirm a check that returns nothing with standalone find calls, each started at a folder that exists: for the"
-      " second, find '<project directory>/' -maxdepth 1 -name 'CLAUDE.md'; for the first, find '<project directory>/'"
-      " -maxdepth 1 -name '.claude', and only if that prints a path, find '<project directory>/.claude/' -maxdepth 1"
-      " -name 'CLAUDE.md'.",
-      "For CLAUDE.md in the project directory, a printed path means the file exists and no output means it does not.",
-      "For .claude/CLAUDE.md, no output from the first find means the file does not exist, and a printed path from it"
-      " only means run the second find, whose printed path means the file exists and whose no output means it does not.",
+     ("Run the .claude/CLAUDE.md check with Glob: path the project directory, pattern ./.claude/CLAUDE.md.",
+      "Run the CLAUDE.md check with Glob: path the project directory, pattern ./CLAUDE.md.",
+      "Confirm a check that returns nothing with standalone find calls, each started at a folder that exists.",
+      "For the CLAUDE.md check, run find '<project directory>/' -maxdepth 1 -name 'CLAUDE.md': a printed path means"
+      " the file exists and no output means it does not.",
+      "For the .claude/CLAUDE.md check, run the .claude find, find '<project directory>/' -maxdepth 1 -name '.claude':"
+      " no output means the file does not exist, and a printed path only means run the find inside .claude/,"
+      " find '<project directory>/.claude/' -maxdepth 1 -name 'CLAUDE.md', whose printed path means the file exists"
+      " and whose no output means it does not.",
       "For either check, on a find error, stop and tell the user."), 1),
     ("commands/orchestrate.md", "Emit artifact_paths for auditor decision-logs",
      ("check with Glob, path the worktree, pattern ./docs/decision-logs/{feature}-*.md; when ≥1 is present",), 1),
