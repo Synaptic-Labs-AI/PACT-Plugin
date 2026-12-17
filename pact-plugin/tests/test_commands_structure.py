@@ -2650,7 +2650,6 @@ def _placeholder_value(token, session_dir, replacements):
 
 def _render_json_placeholders(text, session_dir, replacements=None, escape=True):
     """Render typed values into JSON data and trusted plugin paths."""
-    text = text.replace("${CLAUDE_PLUGIN_ROOT}", str(COMMANDS_DIR.parent))
     text = text.replace("{blocking|suggestion|nitpick}", "blocking")
 
     def replace(match):
@@ -2794,7 +2793,6 @@ def _parse_readback_block(site):
         raise AssertionError(f"non-canonical verify-last invocation: {lines[start].strip()!r}")
     allowed_invocations = {
         '"{plugin_root}/hooks/shared/session_journal.py"',
-        '"${CLAUDE_PLUGIN_ROOT}/hooks/shared/session_journal.py"',
         '"$SJ"',
         "$SJ",
     }
@@ -2834,7 +2832,6 @@ def _extract_readback_block(site):
 
 _JOURNAL_WRITER_SCRIPTS = {
     "{plugin_root}/hooks/shared/session_journal.py",
-    "${CLAUDE_PLUGIN_ROOT}/hooks/shared/session_journal.py",
     "$SJ",
 }
 
@@ -2941,7 +2938,7 @@ def _canonical_readback(site_key):
     if filename == "prune-memory.md":
         first = (
             "then\n" + _PRUNE_WRITE_FAILED + "\n"
-            + 'elif ! python3 -I "${CLAUDE_PLUGIN_ROOT}/hooks/shared/session_journal.py" verify-last --stdin <<\'JSON\''
+            + 'elif ! python3 -I "{plugin_root}/hooks/shared/session_journal.py" verify-last --stdin <<\'JSON\''
         )
     else:
         first = (
@@ -2985,7 +2982,7 @@ def _synthetic_command_text(
             sj = '"$SJ"' if spelling == "variable" else "$SJ"
             invocation = f'{prefix}{guard}python3 {sj} write --type {event_type} --session-dir \'{{session_dir}}\' --stdin <<\'JSON\' {write_tail}'
         else:
-            root = "{plugin_root}" if spelling in ("direct", "split-write", "split-path") else "${CLAUDE_PLUGIN_ROOT}"
+            root = "{plugin_root}"
             if spelling == "split-path":
                 lines.append(f"{prefix}{guard}python3 \\")
                 invocation = f'{prefix}  "{root}/hooks/shared/session_journal.py" write \\'
@@ -3029,9 +3026,9 @@ def _one_synthetic_site(site_key, readback, spelling="direct", prefix=""):
         (("orchestrate.md", 3), "variable-unquoted", ""),
         (("comPACT.md", 2), "direct", "> "),
         (("peer-review.md", 4), "direct", "    "),
-        (("prune-memory.md", 1), "plugin-root", ""),
+        (("prune-memory.md", 1), "direct", ""),
     ],
-    ids=["direct", "SJ", "unquoted-SJ", "blockquote", "nested", "claude-plugin-root"],
+    ids=["direct", "SJ", "unquoted-SJ", "blockquote", "nested", "prune"],
 )
 def test_readback_deletion_is_site_specific(site_key, spelling, prefix):
     control = _one_synthetic_site(
@@ -3154,7 +3151,7 @@ def test_prune_readback_must_remain_nonblocking():
     body = _canonical_readback(key)
     assert "\nelif ! python3" in body
     mutated_body = body.replace("elif ! python3", "elif python3", 1)
-    site = _one_synthetic_site(key, mutated_body, spelling="plugin-root")
+    site = _one_synthetic_site(key, mutated_body)
     problems = _readback_problems(site, JOURNAL_READBACK_MATRIX[key])
     assert problems
 
@@ -3803,7 +3800,7 @@ def test_51st_split_write_fails_census(journal_site_map):
 def test_discarded_exit_code_fails_structure(site_key, mutation):
     """A write or read-back whose exit code the block can discard fails the census."""
     filename, _ordinal = site_key
-    spelling = {"comPACT.md": "direct", "orchestrate.md": "variable", "prune-memory.md": "plugin-root"}[filename]
+    spelling = {"comPACT.md": "direct", "orchestrate.md": "variable", "prune-memory.md": "direct"}[filename]
     body = _canonical_readback(site_key)
     control = _one_synthetic_site(site_key, body, spelling=spelling)
     assert _readback_problems(control, JOURNAL_READBACK_MATRIX[site_key]) == []
@@ -3961,3 +3958,53 @@ def test_each_journal_command_states_readback_recovery_once(filename):
     """Every file with a read-back tells the agent what to do when it fails, once."""
     text = " ".join((COMMANDS_DIR / filename).read_text(encoding="utf-8").split())
     assert text.count(_READBACK_RECOVERY) == 1, f"{filename}: read-back recovery instruction count"
+
+
+class TestInstructionProseNeverRunsThroughClaudePluginRoot:
+    """The Bash tool does not receive CLAUDE_PLUGIN_ROOT, so a command an agent
+    runs through it resolves to /scripts/... and fails; instruction prose uses
+    the {plugin_root} session placeholder instead. Hook subprocesses do
+    receive the variable, so hooks/ is outside this scan."""
+
+    SCAN_DIRS = ("agents", "commands", "protocols", "skills")
+    ENV_FORM_RE = re.compile(r"\$\{?CLAUDE_PLUGIN_ROOT\b")
+
+    def _population(self):
+        paths = []
+        for subdir in self.SCAN_DIRS:
+            paths.extend(
+                p for p in _shipped_population(f"{COMMANDS_DIR.parent.name}/{subdir}")
+                if p.suffix == ".md"
+            )
+        return paths
+
+    def test_scan_reaches_the_command_files(self):
+        names = {p.relative_to(COMMANDS_DIR.parent).as_posix() for p in self._population()}
+        assert {"commands/prune-memory.md", "commands/telegram-setup.md"} <= names, sorted(names)[:20]
+
+    def test_no_instruction_file_names_the_env_form(self):
+        offenders = [
+            f"{p.relative_to(COMMANDS_DIR.parent).as_posix()}:{n}: {line.strip()}"
+            for p in self._population()
+            for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1)
+            if self.ENV_FORM_RE.search(line)
+        ]
+        assert not offenders, (
+            "instruction prose runs a command through CLAUDE_PLUGIN_ROOT, which the "
+            "Bash tool does not receive; use {plugin_root}:\n  " + "\n  ".join(offenders)
+        )
+
+    def test_journal_census_rejects_the_env_form(self):
+        key = ("prune-memory.md", 1)
+        text = _synthetic_command_text(
+            [(JOURNAL_READBACK_MATRIX[key][0], _canonical_readback(key))],
+            write_tail=_expected_write_tail("prune-memory.md"),
+            write_guard=_expected_write_guard("prune-memory.md"),
+        )
+        control = _parse_journal_sites("prune-memory.md", text)[0]
+        assert _readback_problems(control, JOURNAL_READBACK_MATRIX[key]) == []
+        mutated = text.replace("{plugin_root}", "${CLAUDE_PLUGIN_ROOT}")
+        assert mutated != text
+        site = _parse_journal_sites("prune-memory.md", mutated)[0]
+        problems = _readback_problems(site, JOURNAL_READBACK_MATRIX[key])
+        assert any("non-canonical" in p for p in problems), problems

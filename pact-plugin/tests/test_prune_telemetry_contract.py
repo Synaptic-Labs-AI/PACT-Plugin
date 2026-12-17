@@ -352,7 +352,7 @@ def test_a_failed_telemetry_emit_is_loud_and_never_blocks_the_prune(
     for index, fence in enumerate(fences):
         session_dir = tmp_path / f"fence-{index}"
         session_dir.mkdir()
-        script = fence.replace("{session_dir}", str(session_dir))
+        script = fence.replace("{session_dir}", str(session_dir)).replace("{plugin_root}", str(_PLUGIN_ROOT))
         if arm == "write-fails":
             # A payload with a stray quote: the honest JSON-escaping mistake.
             script = re.sub(r"(<<'JSON'\n)(\{.*?\})\n", r'\1\2"\n', script, count=1)
@@ -366,7 +366,8 @@ def test_a_failed_telemetry_emit_is_loud_and_never_blocks_the_prune(
             capture_output=True,
             text=True,
             timeout=30,
-            env={**os.environ, "CLAUDE_PLUGIN_ROOT": str(_PLUGIN_ROOT)},
+            # The Bash tool does not receive CLAUDE_PLUGIN_ROOT; the lead substitutes {plugin_root}.
+            env={k: v for k, v in os.environ.items() if k != "CLAUDE_PLUGIN_ROOT"},
         )
         assert result.returncode == 0, (index, result.stderr)
         assert "PRUNE-CONTINUED" in result.stdout, (index, result.stderr)
