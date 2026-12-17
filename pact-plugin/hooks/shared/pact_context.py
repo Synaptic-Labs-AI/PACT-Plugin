@@ -2209,8 +2209,9 @@ def is_lead(input_data: dict) -> bool:
     TaskCompleted hook (``agent_handoff_emitter``) reads this predicate: to
     skip the emit on an owned task for a frame that passes
     ``is_canonical_journal_frame`` and carries a non-blank, non-lead
-    ``agent_type``, and through
-    ``shared/frame_role.classify_frame`` to label its no-context deferral line.
+    ``agent_type``; to keep its no-context deferral line silent in a lead
+    frame, whose completion the lead-side emit reports; and through
+    ``shared/frame_role.classify_frame`` to label that line.
     PreToolUse was captured later
     (Claude Code 2.1.177), and PostCompact was captured for a lead on 2026-08-26
     and, with PreCompact and SessionStart(compact), for an in-process teammate

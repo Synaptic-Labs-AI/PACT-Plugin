@@ -54,6 +54,27 @@ class TestClassifyFrame:
         frame = {"agent_type": agent_type, "session_id": SID, "teammate_name": "x"}
         assert classify_frame(frame) == FRAME_TEAMMATE
 
+    @pytest.mark.parametrize("agent_type", ["Explore", "general-purpose"])
+    def test_non_pact_agent_type_without_teammate_name_is_unknown(self, agent_type):
+        """A non-PACT Agent-tool subagent in a plain session is no PACT frame;
+        a team-scan match does not make it one either."""
+        assert classify_frame({"agent_type": agent_type}) == FRAME_UNKNOWN
+        _seed_team_config(SID)
+        assert classify_frame({"agent_type": agent_type, "session_id": SID}) == FRAME_UNKNOWN
+
+    @pytest.mark.parametrize(
+        "agent_type", ["pact-architect", "PACT:pact-architect", "pact-test-engineer"]
+    )
+    def test_pact_specialist_agent_type_alone_is_teammate(self, agent_type):
+        assert classify_frame({"agent_type": agent_type}) == FRAME_TEAMMATE
+
+    def test_non_pact_agent_type_with_teammate_name_is_teammate(self):
+        """An in-process teammate's agent_type is its member name; its
+        teammate_name marks it, though its session matches the team's lead."""
+        _seed_team_config(SID)
+        frame = {"agent_type": "preparer", "teammate_name": "preparer", "session_id": SID}
+        assert classify_frame(frame) == FRAME_TEAMMATE
+
     def test_blank_agent_type_falls_through_to_the_team_scan(self):
         _seed_team_config(SID)
         assert classify_frame({"agent_type": "  ", "session_id": SID}) == FRAME_LEAD
@@ -89,6 +110,18 @@ class TestUnavailableReason:
         """Only a harness that patches the journal path reaches this state."""
         _cached_context(monkeypatch, session_id=SID, project_dir="/p")
         assert unavailable_reason() == REASON_SESSION_CONTEXT_MISSING
+
+    def test_project_dir_with_a_blank_session_id_is_missing(self, monkeypatch):
+        """A file with project_dir but no session_id has no journal; the
+        reason reads missing, because project_dir is set."""
+        _cached_context(monkeypatch, team_name="t", project_dir="/p")
+        assert unavailable_reason() == REASON_SESSION_CONTEXT_MISSING
+
+    def test_values_without_session_id_or_project_dir_is_no_project_dir(self, monkeypatch):
+        """Any loaded value with a blank project_dir reads no_project_dir,
+        whatever session_id holds."""
+        _cached_context(monkeypatch, team_name="t")
+        assert unavailable_reason() == REASON_SESSION_CONTEXT_NO_PROJECT_DIR
 
     def test_a_raising_context_read_is_missing(self, monkeypatch):
         def boom():

@@ -16,6 +16,8 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from fixtures.role_frames import (
     captured_posttooluse_subagent_taskupdate_completed,
     captured_taskcompleted_subagent,
@@ -242,6 +244,31 @@ def test_no_context_agent_id_frame_defers_as_teammate(tmp_path):
         f"{MISSING} frame=teammate source=agent_handoff_emitter task_id=7"
     ]
     assert _failures(home) == [] and _rows(home, "agent_handoff") == []
+
+
+@pytest.mark.parametrize("agent_type", ["Explore", "general-purpose"])
+def test_no_context_non_pact_subagent_frame_prints_nothing(tmp_path, agent_type):
+    """A non-PACT Agent-tool subagent with no teammate_name is no PACT frame:
+    no line, no failure-log entry, no row."""
+    home = _home(tmp_path, context=False)
+    frame = _turn_end_frame(agent_type=agent_type)
+    for key in ("teammate_name", "team_name"):
+        frame.pop(key)
+    assert _run(home, frame).stderr == ""
+    assert _failures(home) == [] and _rows(home, "agent_handoff") == []
+
+
+@pytest.mark.parametrize("agent_type", ["pact-architect", "PACT:pact-architect"])
+def test_no_context_pact_specialist_frame_defers_as_teammate(tmp_path, agent_type):
+    """A PACT specialist agent_type with no teammate_name prints frame=teammate."""
+    home = _home(tmp_path, context=False)
+    frame = _turn_end_frame(agent_type=agent_type)
+    for key in ("teammate_name", "team_name"):
+        frame.pop(key)
+    assert _run(home, frame).stderr.splitlines() == [
+        f"{MISSING} frame=teammate source=agent_handoff_emitter task_id=7"
+    ]
+    assert _failures(home) == []
 
 
 def test_no_context_lead_agent_type_frame_prints_nothing_from_the_emitter(tmp_path):

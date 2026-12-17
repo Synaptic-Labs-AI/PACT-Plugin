@@ -50,14 +50,17 @@ It prints nothing in three frames:
   through task_lifecycle_gate._emit_lead_side_agent_handoff, which checks
   eligibility, prints the same line and writes the one handoff_emit_deferred
   failure-log entry;
-- frame=unknown (no agent_type, no team whose leadSessionId is this session,
-  no teammate_name), which stdin does not identify as a PACT session, such as
-  a lead started without --agent before its team config exists;
+- frame=unknown, which stdin does not identify as a PACT session: a non-PACT
+  agent_type (Explore, general-purpose) with no teammate_name, or no
+  agent_type, no team whose leadSessionId is this session and no
+  teammate_name, such as a lead started without --agent before its team
+  config exists;
 - a teachback task (its task_subject is a teachback subject), which never
   carries a row.
-Every other frame prints: frame=teammate for a frame with a non-blank,
-non-lead agent_type (a separate-process or in-process teammate, or an
-Agent-tool subagent), and frame=lead for a lead started without --agent that
+Every other frame prints: frame=teammate for a non-lead agent_type that
+names a PACT specialist (a separate-process teammate or a PACT Agent-tool
+subagent) or a frame with a teammate_name (an in-process teammate, whose
+agent_type is its member name), and frame=lead for a lead started without --agent that
 the team config names. The emitter writes NO failure-log entry: it cannot
 read the task, so it cannot tell whether a row would have been written. The
 payload has no owner or metadata, so a task with no HANDOFF prints too.
@@ -187,9 +190,9 @@ def main() -> None:
         # completion after checking eligibility. Print in every other frame,
         # because outside an is_lead frame the lead-side emit is silent, so a
         # teammate self-completion has no other report. A frame classified
-        # unknown is not identified by stdin as a PACT session (a lead started
-        # without --agent before its team config exists is one) and stays
-        # silent. No failure-log entry here: the task is unreadable, so
+        # unknown is not identified by stdin as a PACT session (a non-PACT
+        # Agent-tool subagent such as Explore, or a lead started without
+        # --agent before its team config exists) and stays silent. No failure-log entry here: the task is unreadable, so
         # eligibility is unknown; the lead-side emit, which checks it first,
         # writes the entry.
         # This is also the #917 marker-claim precondition: it runs before

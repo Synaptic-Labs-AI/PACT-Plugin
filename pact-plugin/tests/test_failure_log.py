@@ -211,6 +211,17 @@ class TestAppendRecordFormat:
         assert len(entries) == 1
         assert entries[0]["error"] == ""
 
+    def test_dedupe_key_skips_only_a_repeat_of_the_same_classification(
+            self, failure_log_home):
+        """A dedupe_key suppresses a repeat under the same classification
+        only: the same key under another classification is a second entry."""
+        append_failure("handoff_emit_deferred", "a", dedupe_key="k")
+        append_failure("handoff_emit_deferred", "b", dedupe_key="k")
+        append_failure("other", "c", dedupe_key="k")
+        entries = read_failures()
+        assert [e["error"] for e in entries] == ["a", "c"]
+        assert entries[0]["dedupe_key"] == entries[1]["dedupe_key"]
+
 
 # ---------------------------------------------------------------------------
 # append_failure: rotation

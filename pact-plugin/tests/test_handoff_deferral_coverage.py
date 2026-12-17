@@ -354,13 +354,15 @@ def test_b2_no_context_with_a_blank_session_id_reads_no_store(tmp_path, session_
     assert _token_lines(result) == [] and _failures(home) == []
 
 
-@pytest.mark.parametrize("session_id, expected", [(None, (0, 0)), (SID, (2, 1))])
+@pytest.mark.parametrize("session_id, expected", [
+    (None, (0, 0)), ("", (0, 0)), ("   ", (0, 0)), (SID, (2, 1))])
 def test_b2_no_session_id_with_the_task_in_the_response_does_not_defer(
         tmp_path, session_id, expected):
     """The TaskUpdate response carries the task, so no store read is needed.
-    With no session_id, two fires print no line and write no failure-log
-    entry, so entries without a dedupe_key cannot pile up. Control: with the
-    session_id, two fires print two lines and log one entry."""
+    With no session_id, or a blank one, two fires print no line and write no
+    failure-log entry, so entries without a dedupe_key cannot pile up.
+    Control: with the session_id, two fires print two lines and log one
+    entry."""
     home = _home(tmp_path, lead_session=SID)
     record = json.loads((home / ".claude" / "tasks" / TEAM / "7.json").read_text(encoding="utf-8"))
     payload = dict(B2_PAYLOAD)

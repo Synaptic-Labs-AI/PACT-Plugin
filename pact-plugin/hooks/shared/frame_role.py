@@ -37,21 +37,32 @@ def classify_frame(input_data: dict[str, Any]) -> str:
     lead     = is_lead(input_data), OR no non-blank agent_type and the stdin
                session_id equals some teams/*/config.json leadSessionId (a
                lead launched without --agent).
-    teammate = a non-blank, non-lead agent_type (a separate-process or
-               in-process teammate, or an Agent-tool subagent), OR no lead
-               signal and a non-blank stdin teammate_name.
-    unknown  = anything else, including any error. Stdin does not identify
-               such a frame as a PACT session (a lead started without --agent
-               before its team config exists is one), so the callers print
-               and log nothing for it.
+    teammate = a non-lead agent_type that names a PACT specialist (see
+               is_pact_specialist_type: a separate-process teammate or a PACT
+               Agent-tool subagent), even when the team scan matches; OR a
+               non-blank stdin teammate_name with any non-lead agent_type (an
+               in-process teammate's agent_type is its member name), or with
+               no agent_type and no team-scan match.
+    unknown  = anything else, including any error: a non-PACT agent_type
+               such as Explore or general-purpose with no teammate_name, or
+               no agent_type, no team-scan match and no teammate_name (a lead
+               started without --agent before its team config exists). Stdin
+               does not identify such a frame as a PACT session, so the
+               callers print and log nothing for it.
     Never reads the context file. Never raises.
     """
     try:
         if pact_context.is_lead(input_data):
             return FRAME_LEAD
         agent_type = input_data.get("agent_type")
+        teammate_name = input_data.get("teammate_name")
+        has_teammate_name = (
+            isinstance(teammate_name, str) and bool(teammate_name.strip())
+        )
         if isinstance(agent_type, str) and agent_type.strip():
-            return FRAME_TEAMMATE
+            if is_pact_specialist_type(agent_type) or has_teammate_name:
+                return FRAME_TEAMMATE
+            return FRAME_UNKNOWN
         session_id = input_data.get("session_id")
         if (
             isinstance(session_id, str)
@@ -59,12 +70,23 @@ def classify_frame(input_data: dict[str, Any]) -> str:
             and pact_context.identity_matched_team(session_id)
         ):
             return FRAME_LEAD
-        teammate_name = input_data.get("teammate_name")
-        if isinstance(teammate_name, str) and teammate_name.strip():
+        if has_teammate_name:
             return FRAME_TEAMMATE
         return FRAME_UNKNOWN
     except Exception:
         return FRAME_UNKNOWN
+
+
+def is_pact_specialist_type(agent_type: object) -> bool:
+    """True when agent_type names a PACT specialist: after an optional
+    plugin qualifier ("PACT:"), it starts with "pact-", as in "pact-architect"
+    or "PACT:pact-architect". A prefix test, not the agents/ registry: the
+    registry needs the plugin root from the persisted context, which this
+    frame does not have. Call it after is_lead, which claims the lead
+    spellings. Never raises."""
+    if not isinstance(agent_type, str):
+        return False
+    return agent_type.strip().rsplit(":", 1)[-1].startswith("pact-")
 
 
 def unavailable_reason() -> str:

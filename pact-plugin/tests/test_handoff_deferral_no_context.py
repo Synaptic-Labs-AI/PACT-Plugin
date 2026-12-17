@@ -237,14 +237,16 @@ def test_lead_side_twin_ineligible_completion_does_not_defer(capsys, case):
 
 
 @pytest.mark.parametrize("frame", [
-    {"agent_type": "preparer", "cwd": "/w"},  # an in-process teammate
-    {"cwd": "/w"},                            # no agent_type
-    None,                                     # no frame passed
+    {"agent_type": "preparer", "cwd": "/w", "session_id": SID},  # in-process teammate
+    {"cwd": "/w", "session_id": SID},                            # no agent_type
+    None,                                                        # no frame passed
 ])
 def test_lead_side_twin_non_lead_frame_without_journal_is_silent(capsys, frame):
     """An eligible completion with no journal in a frame that is not is_lead
     (for example a context naming a team but no project_dir, which passes the
-    canonical-frame gate) prints nothing and logs nothing."""
+    canonical-frame gate) prints nothing and logs nothing. The dict frames
+    carry a session_id so the is_lead check, not the session_id guard, is
+    what keeps them silent."""
     from shared.failure_log import read_failures
     from task_lifecycle_gate import _emit_lead_side_agent_handoff
 
