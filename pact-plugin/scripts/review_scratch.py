@@ -184,7 +184,9 @@ back; each such root is left for a later sweep. A delete that has started
 always finishes, so a begin can take the budget plus at most one root's
 delete. A root whose walk
 needs more than the budget is never finished by begin, only by the sweep
-command. A root whose walk stopped is recorded in this session's own root:
+command. A root the budget leaves after walking it (its walk stopped, it was
+judged stale after the budget was spent, or its re-check stopped and it was
+moved back) is recorded in this session's own root:
 while the root's own times are unchanged and the record is within the orphan
 age, this session's next begin skips it without a walk, and after that visits
 it last; a sweep command without --dry-run that finishes judges it and drops
@@ -264,7 +266,8 @@ keeps are also recorded in .pact-review-sweep-cache in your own root; while the
 root is unchanged within the orphan age the next sweep reuses the record
 ('(cached)'), and a round-start begin then skips a no-marker, marker-mismatch,
 unusable-marker, group/other-writable or other-device root without the
-warning. A round-start begin's budget overrun is recorded too: it makes a later
+warning. A root a round-start begin's budget leaves after walking it is
+recorded too: it makes a later
 round-start begin skip that root while the record holds and visit it last once
 it lapses, and sweep itself walks it once the safety checks pass; a sweep
 without --dry-run that finishes then drops the record, while --dry-run and a
@@ -2070,6 +2073,10 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
     once it has passed, is left where it was (never moved aside) and added to
     left, as is one a budget record skips; a re-check after the rename that
     runs out moves the root back and adds it to left; a delete is never cut short.
+    Each root left after a walk (one that ran out, one judged stale past deadline,
+    one moved back) gets a budget record, so a later round-start begin skips it
+    while the record holds (the sweep command still judges it); one never walked keeps only an
+    earlier record, and one left as an aside because its name is taken gets none.
     """
     display = os.path.join(pdisp, name)
     cache_in = {} if cache_in is None else cache_in
@@ -2096,6 +2103,13 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         """Keep a root no liveness verdict was reached for, and say so on stderr."""
         warnings.append(unjudged_warning(kept, reason))
         return skip(reason)
+
+    def budget_record(entry_st):
+        """A budget record for an entry the round-start budget left after walking it."""
+        return {
+            "dev": entry_st.st_dev, "ino": entry_st.st_ino, "mtime_ns": entry_st.st_mtime_ns,
+            "ctime_ns": entry_st.st_ctime_ns, "reason": BUDGET_REASON, "when": _now(),
+        }
 
     def keep_record(entry_st):
         """Keep the entry's existing record, unchanged, when this sweep reaches no
@@ -2295,10 +2309,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         verdict, detail = judge(fd, display, deadline)
         if verdict == "budget":
             # The walk itself ran out: visit this root after the others next time.
-            cache_out[name] = {
-                "dev": fst.st_dev, "ino": fst.st_ino, "mtime_ns": fst.st_mtime_ns,
-                "ctime_ns": fst.st_ctime_ns, "reason": BUDGET_REASON, "when": _now(),
-            }
+            cache_out[name] = budget_record(fst)
             left.append(display)
             return skip("sweep time budget spent")
         if verdict == "no-evidence" and kind == "leftover":
@@ -2324,7 +2335,9 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             return None
         if out_of_time():
             # A round-start begin moves no root aside once its budget is spent, so
-            # the budget never leaves a new aside behind; a later sweep takes it.
+            # the budget never leaves a new aside behind; recorded like a walk that
+            # ran out, so the next begin does not walk it first again.
+            cache_out[name] = budget_record(fst)
             left.append(display)
             return skip("sweep time budget spent")
 
@@ -2399,6 +2412,13 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             if not rename_back(why):
                 return None
             if verdict == "budget":
+                # Keyed on its times after the move back: the rename and stamps changed them.
+                try:
+                    bst = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+                except OSError:
+                    bst = None
+                if bst is not None and (bst.st_dev, bst.st_ino) == (fst.st_dev, fst.st_ino):
+                    cache_out[name] = budget_record(bst)
                 left.append(display)
                 return skip("sweep time budget spent")
             if verdict == "walk-limit":
