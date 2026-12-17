@@ -697,13 +697,13 @@ class TestReviewScratchLifecycle:
          "it in the review doc and tell the user: the round is most likely gone to another session's sweep after "
          "it sat idle past the orphan age, but it may reappear if that sweep moves the root back", (
          "the absent-round disclosure")),
-        (f"this round-start `begin`'s sweep can take its {BUDGET} budget plus at most one root's delete, plus, for "
-         "each root it does not walk, a few fixed-size metadata reads, a marker read and, when there is no marker, "
-         "one top-level listing (for an aside an earlier delete could not finish, also a lookup of the entry that "
-         "stopped it), and its "
-         "prune of this session's own rounds and their `tmp` directories is not bounded by that budget, so run it "
-         "with a shell timeout of at least 10 minutes", (
-         "the round-start begin delete-time clause and its shell timeout")),
+        ("and fills `{scratch_dir}` with the `scratch_dir` value it prints; run it with a shell timeout of at "
+         "least 10 minutes", (
+         "the round-start begin's shell timeout")),
+        ("to reclaim that root, and report its exit and warning lines to the user. If that `sweep` is cut off or "
+         "keeps running in the background, wait for it to finish or stop it with `TaskStop`, and continue: it never "
+         "deletes anything in this session's own root.", (
+         "what to do with a reclaiming sweep that is cut off or backgrounded")),
         ("If `begin` is killed before it prints its JSON, or keeps running in the background past the timeout, "
          "re-run the same `begin` with the same label and use the round it prints; if the first `begin` still "
          "runs in the background, stop it with `TaskStop` or wait for it to finish before running `end` for that "
@@ -748,18 +748,24 @@ class TestReviewScratchLifecycle:
             "peer-review.md again calls a lane-name usage error a refusal"
         )
 
-    def test_both_scratch_handoffs_say_hardlinked_writes_do_not_keep_a_round_alive(self):
-        """Only the warm reviewer surfaces carry the hard-link sentence: the
-        Task B description template and the Task B list item, so a warm
-        reviewer does not count on git-object writes to keep a round alive. The
-        cold prompt leaves it out by ruling: it is sent verbatim and the cold
-        reviewer lives one round."""
-        sentence = ("Writes only to hard-linked files (such as git objects a clone shares with another "
-                    "checkout) do not keep a round alive past the orphan age.")
-        assert _peer_review_text().count(sentence) == 2, (
-            "peer-review.md no longer carries the hard-link sentence in both warm scratch handoffs"
-        )
-        assert sentence not in _prompt(), "the cold prompt now carries the hard-link sentence"
+    def test_the_sweep_is_never_said_to_leave_this_sessions_root_untouched(self):
+        """A sweep writes its record file into this session's own root, so the
+        lead is told it deletes nothing there, never that it touches nothing."""
+        assert "never touches this session's own root" not in _peer_review_text()
+
+    def test_no_scratch_handoff_carries_the_hard_link_rule(self):
+        """The hard-link rule is the sweep's, stated in its help, the CHANGELOG,
+        pause and refresh; no Task B text or cold prompt in peer-review.md
+        repeats it, and the Dispatch paragraph no longer lists what the sweep may
+        spend before its shell timeout."""
+        text = _peer_review_text()
+        for gone in (
+            "Writes only to hard-linked files",
+            "do not keep a round alive past the orphan age",
+            "sweep can take its",
+            "a few fixed-size metadata reads",
+        ):
+            assert gone not in text, f"peer-review.md again carries {gone!r}"
 
     def test_script_named_only_in_the_dispatch_paragraph(self):
         """Absence arm: the script has one home. A copy in a lifecycle step

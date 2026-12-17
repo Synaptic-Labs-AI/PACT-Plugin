@@ -7318,11 +7318,12 @@ def test_only_the_re_check_after_the_rename_stamps_its_aside(tmp_path, capsys, c
 
 def test_a_root_that_vanishes_before_its_open_is_skipped_as_vanished(tmp_path, capsys, clock, monkeypatch):
     """Another sweeper renames the root between this sweeper's stat and its open:
-    the root is skipped as vanished, never kept without judging, and nothing is
-    recorded for it."""
+    the root is skipped as vanished, never kept without judging, and the record
+    an earlier sweep kept for it is dropped."""
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
     root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    _write_own_cache(parent, {root.name: _record_for(root, "walk-limit")})
     real_open = os.open
     moved = []
 
@@ -9559,14 +9560,10 @@ def test_the_finish_command_keeps_the_age_begin_used_when_the_environment_names_
     assert idle.is_dir()
 
 
-_PLUGIN_VERSION = json.loads(
-    (Path(__file__).resolve().parents[1] / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")
-)["version"]
-
-
-def _changelog_entry(version=_PLUGIN_VERSION):
-    """This release's CHANGELOG section, whitespace-collapsed; the version comes
-    from plugin.json, so a renumbered release still finds its own notes."""
+def _changelog_entry(version="4.9.7"):
+    """The v4.9.7 CHANGELOG section, whitespace-collapsed. The version is literal,
+    not read from plugin.json, so a later release's bump leaves these pins on the
+    notes they were written for."""
     text = (Path(__file__).resolve().parents[2] / "CHANGELOG.md").read_text(encoding="utf-8")
     start = text.index(f"## v{version}:")
     end = text.find("\n## ", start + 1)
@@ -9670,8 +9667,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "sweepers that share a temp directory are assumed to share a PID namespace.",
         "No idle age removes one kept for any other of these lasting reasons except the entry limit, so remove it "
         "by hand once its session has ended; a root kept for a one-off error (such as EMFILE while walking it) is judged again by a later sweep.",
-        "Warm reviewers are told a scratch path is valid for one round only, and that writes only to hard-linked "
-        "files do not keep a round alive.",
+        "Warm reviewers are told a scratch path is valid for one round only.",
         "Pause and refresh tell the lead to warn the user that a session idle past the orphan age can lose its kept "
         "round, naming `PACT_REVIEW_ORPHAN_HOURS` beside the 96 h default, and that writes only to hard-linked files in "
         "it do not keep it alive.",
@@ -9684,7 +9680,9 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "`sweep` command, and one whose walk in a round-start `begin` visits more than 1000000 entries, which the "
         "`sweep` command judges again.",
         "Whenever a round-start `begin`'s sweep stops at its time budget or skips a root as a recorded overrun, the "
-        "cold-lane instructions run the `sweep` command to reclaim it.",
+        "cold-lane instructions run the `sweep` command to reclaim it, and wait for that sweep or stop it with "
+        "`TaskStop` when it is cut off or keeps running in the background, since it never deletes anything in this "
+        "session's own root.",
         "A sweep without `--dry-run` that finishes replaces a record file in its own root that it could not use "
         "(malformed or too deeply nested JSON, an oversized file, a file another user owns, or a symlink or other "
         "non-directory entry at that name) with its own records, or unlinks that name when it has none, so later "
@@ -9764,6 +9762,7 @@ def test_the_changelog_states_each_rule_the_code_holds(phrase):
     "A root the budget leaves after checking it", "whose check needs more than 20 s",
     "skips the root without checking it again", "No idle age removes one kept for any other of these lasting reasons, so",
     "one whose check overran a round-start",
+    "and that writes only to hard-linked files do not keep a round alive",
 ])
 def test_the_changelog_drops_the_wording_its_rules_replaced(phrase):
     """The wording a narrower, removed or repeated rule replaced is gone."""
