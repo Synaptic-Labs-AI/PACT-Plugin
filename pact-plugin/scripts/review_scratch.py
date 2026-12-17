@@ -65,6 +65,7 @@ CANNOT_DELETE_REASON = "cannot delete"  # a stale aside whose delete failed
 SWEEP_LEFTOVER_RE = re.compile(r"\.pact-review-sweeping-([0-9a-f]{8})-([0-9]{1,10})-([0-9a-f]{8})")
 MIN_ORPHAN_HOURS = 24.0  # a nonzero orphan age below this is a usage error
 LEFTOVER_ACTIVE_SECONDS = 3600  # a live sweeper's leftover changed within this
+STAMP_EVERY_SECONDS = LEFTOVER_ACTIVE_SECONDS / 4  # a re-check walk re-stamps its aside this often
 WALK_LIMIT = 1000000  # entries a liveness walk visits before it keeps the root
 WALK_DEPTH_LIMIT = 128  # directories a liveness walk holds open below the root (one descriptor each)
 TOUCH_EVERY_ENTRIES = 1000  # a deleting sweeper re-stamps its aside this often
@@ -1583,7 +1584,7 @@ def _unreadable_dir_fresh(st, now, threshold_s):
 
 
 def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_dirs=False,
-                      entry_cap=True):
+                      entry_cap=True, touch=None):
     """Judge a pinned candidate: ("fresh"|"stale"|"no-evidence"|"entry-limit"|"walk-limit"|"mount-point"|"unreadable"|"error"|"budget", detail).
 
     What counts is in HELP_SWEEP; count_dirs adds directories below the root.
@@ -1595,14 +1596,17 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_d
     however old its other entries are. With a
     deadline (a _monotonic() value) a walk still running stops with "budget". With
     entry_cap a walk past WALK_LIMIT entries stops with "entry-limit"; one past
-    WALK_DEPTH_LIMIT directories deep always stops with "walk-limit". Makes no
-    mutation; any other OSError returns error, which keeps the root.
+    WALK_DEPTH_LIMIT directories deep always stops with "walk-limit". touch, when
+    given, is called every STAMP_EVERY_SECONDS of the walk (the re-check stamps its
+    aside with it); apart from that it makes no mutation. Any other OSError
+    returns error, which keeps the root.
     """
     stack = []
     current = display
     counted = False
     future = False  # an entry was skipped only for a time over 1 h ahead
     visited = 0
+    touched = _monotonic()
 
     def out_of_time():
         return deadline is not None and _monotonic() >= deadline
@@ -1612,7 +1616,7 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_d
 
         def scan(fd, path):
             """Judge fd's non-directories; return (verdict, []) or (None, subdirs)."""
-            nonlocal counted, future, visited, current
+            nonlocal counted, future, visited, current, touched
             subdirs = []
             with os.scandir(fd) as entries:
                 for entry in entries:
@@ -1621,8 +1625,12 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_d
                     visited += 1
                     if entry_cap and visited > WALK_LIMIT:
                         return ("entry-limit", child), []
-                    if visited % 256 == 0 and out_of_time():
-                        return ("budget", child), []
+                    if visited % 256 == 0:
+                        if out_of_time():
+                            return ("budget", child), []
+                        if touch is not None and _monotonic() - touched >= STAMP_EVERY_SECONDS:
+                            touch()
+                            touched = _monotonic()
                     try:
                         st = os.stat(entry.name, dir_fd=fd, follow_symlinks=False)
                     except FileNotFoundError:
@@ -2098,13 +2106,13 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
     cache_out = {} if cache_out is None else cache_out
     left = [] if left is None else left
 
-    def judge(fd, where, limit):
+    def judge(fd, where, limit, touch=None):
         # A leftover aside's directory times are not evidence: a dead sweeper's
         # partial delete refreshed every directory it emptied.
         # Only a round-start begin caps the entries a walk visits; the sweep command walks all.
         return judge_liveness_fd(
             fd, where, _now(), threshold_s, limit, count_dirs=kind == "root",
-            entry_cap=deadline is not None,
+            entry_cap=deadline is not None, touch=touch,
         )
 
     def out_of_time():
@@ -2257,16 +2265,23 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         if reason is not None:
             return kept_unsafe(reason, fst)
 
-        def kept_unvouched(reason):
-            """Keep a root whose marker cannot vouch for it (none and no rNN, another
-            session's, not a regular file), recorded so a round-start begin skips it
-            silently while the record holds; the sweep command reports it each run."""
+        def recorded(reason):
+            """This root's cache record when it holds reason and still matches, else None."""
             cached = cache_in.get(name)
             if (
                 cached is not None
                 and cached["reason"] == reason
                 and _sweep_cache_hit(cached, fst, _now(), threshold_s)
             ):
+                return cached
+            return None
+
+        def kept_unvouched(reason):
+            """Keep a root whose marker cannot vouch for it (none and no rNN, another
+            session's, not a regular file), recorded so a round-start begin skips it
+            silently while the record holds; the sweep command reports it each run."""
+            cached = recorded(reason)
+            if cached is not None:
                 cache_out[name] = cached  # keeps its first time, so it expires at the orphan age
                 reason = f"{reason} (cached)"
                 # A round-start begin (the only caller with a deadline) does not repeat it.
@@ -2282,6 +2297,9 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         # A leftover's sweeper-made name is its evidence: a half-finished deletion
         # may have taken its marker and rounds, so only a root needs an rNN child.
         if found is None and kind == "root":
+            # Recorded and unchanged: skip the listing; a new rNN directory changes its times.
+            if recorded(NO_MARKER_REASON) is not None:
+                return kept_unvouched(NO_MARKER_REASON)
             try:
                 helper_made = _has_round_dir(fd)
             except OSError as exc:
@@ -2423,7 +2441,8 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         stamp(fd)
 
         # Under the same deadline: one that runs out moves the root back for a later sweep.
-        verdict, detail = judge(fd, new_display, deadline)
+        # It re-stamps the aside as it goes, so a long walk stays active to other sweepers.
+        verdict, detail = judge(fd, new_display, deadline, touch=lambda: stamp(fd))
         if verdict == "no-evidence" and kind == "leftover":
             verdict = "fresh" if detail == FUTURE_DETAIL else "stale"
         if verdict != "stale":
@@ -3192,8 +3211,9 @@ def cmd_begin(args):
                             f"; the sweep kept {unjudged_count} root(s) without judging them "
                             "(listed below); no idle age removes one kept for a lasting reason "
                             "other than contents dated in the future, which a later sweep removes "
-                            "once those dates plus the orphan age pass, and a later sweep judges "
-                            "again one kept for a one-off error (such as EMFILE)"
+                            "once those dates plus the orphan age pass, or the entry limit, which "
+                            "the sweep command judges again, and a later sweep judges again one "
+                            "kept for a one-off error (such as EMFILE)"
                         )
                         if not parts:
                             sweep_hint += (

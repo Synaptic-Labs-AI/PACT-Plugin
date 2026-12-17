@@ -4855,6 +4855,31 @@ def test_a_no_marker_record_does_not_keep_a_root_that_now_has_a_marker(tmp_path,
     assert "no-marker" not in err, err
 
 
+@pytest.mark.parametrize("recorded", [True, False])
+def test_a_recorded_no_marker_root_is_not_listed_again(tmp_path, capsys, clock, monkeypatch, recorded):
+    """A no-marker root whose record still matches is kept from the record
+    without listing its top level; once its times differ from the record (an
+    entry was added), it is listed again."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", marker=False, files=())
+    record = _record_for(root, review_scratch.NO_MARKER_REASON)
+    if not recorded:
+        record["mtime_ns"] += 1
+    _write_own_cache(parent, {root.name: record})
+    real = review_scratch._has_round_dir
+    listed = []
+
+    def counted(fd):
+        listed.append(fd)
+        return real(fd)
+
+    monkeypatch.setattr(review_scratch, "_has_round_dir", counted)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload)[root.name] == ("no-marker (cached)" if recorded else "no-marker"), payload
+    assert len(listed) == (0 if recorded else 1), listed
+
+
 def _cannot_delete_record(aside):
     return _record_for(
         aside, review_scratch.CANNOT_DELETE_REASON, root=str(aside.parent / "pact-review-0a1b2c3d"),
@@ -5816,7 +5841,8 @@ def test_the_free_space_hint_offers_a_re_check_for_roots_kept_without_judging(tm
     assert (
         "; the sweep kept 1 root(s) without judging them (listed below); no idle age removes one kept for a "
         "lasting reason other than contents dated in the future, which a later sweep removes once those dates "
-        "plus the orphan age pass, and a later sweep judges again one kept for a one-off error (such as EMFILE)"
+        "plus the orphan age pass, or the entry limit, which the sweep command judges again, and a later sweep "
+        "judges again one kept for a one-off error (such as EMFILE)"
         f"; to re-check them run: {command}{suffix}\n"
     ) in err, err
     assert "kept for a lasting reason, and a later sweep" not in err, err
@@ -7071,6 +7097,12 @@ def test_begins_sweep_moves_no_stale_root_aside_once_its_budget_is_spent(tmp_pat
             True,
         ),
         (("error", "boom"), "without judging it: cannot judge after rename: boom", False),
+        (
+            ("entry-limit", "X"),
+            "without judging it: entry-limit after rename; "
+            "run the sweep command, which has no entry limit, to judge it",
+            True,
+        ),
     ],
 )
 def test_the_re_check_after_rename_caches_only_lasting_reasons(
@@ -7096,6 +7128,117 @@ def test_the_re_check_after_rename_caches_only_lasting_reasons(
     assert len(calls) == 2 and root.is_dir()
     assert f"{review_scratch.UNJUDGED_PREFIX}{root} {line}" in err, err
     assert (own / review_scratch.SWEEP_CACHE).exists() is cached
+
+
+def test_the_sweep_command_judges_again_an_entry_limit_kept_at_the_re_check(
+    tmp_path, capsys, clock, monkeypatch
+):
+    """An entry-limit verdict at the re-check is recorded under its own reason,
+    and the next sweep command walks the root again instead of reading the record."""
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    real_judge = review_scratch.judge_liveness_fd
+    calls = []
+
+    def second_call_forced(fd, display, now, threshold_s, deadline, **kwargs):
+        calls.append(display)
+        if len(calls) == 2:
+            return ("entry-limit", "X")
+        return real_judge(fd, display, now, threshold_s, deadline, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", second_call_forced)
+    rc, _payload, err = _sweep(capsys, parent)
+    assert rc == 0 and root.is_dir(), err
+    assert _own_cache(parent)[root.name]["reason"] == "entry-limit after rename"
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(root)] and "(cached)" not in err, err
+    assert root.name not in _own_cache(parent)
+
+
+def _slow_re_check(monkeypatch, parent, fail_stamp=False):
+    """Make the re-check walk (the second judge call) take 10 s of clock per stat,
+    so a walk of the 1300-file root lasts past LEFTOVER_ACTIVE_SECONDS. Return what
+    a concurrent sweeper's gate reads at the end of that walk, the stamp attempts
+    made during it, and the box holding the clock; FAIL_STAMP makes every stamp
+    during the walk fail."""
+    box = _clock_box(monkeypatch)
+    monkeypatch.setattr(review_scratch, "_monotonic", lambda: box[0])
+    real_judge = review_scratch.judge_liveness_fd
+    real_stat = os.stat
+    real_utime = os.utime
+    walking = []
+    stamps = []
+    seen = {}
+
+    def ticking_stat(*args, **kwargs):
+        if walking:
+            box[0] += 10
+        return real_stat(*args, **kwargs)
+
+    def watched_utime(path, *args, **kwargs):
+        if walking and isinstance(path, int):
+            stamps.append(box[0])
+            if fail_stamp:
+                raise PermissionError(13, "denied")
+        return real_utime(path, *args, **kwargs)
+
+    def judge(fd, display, now, threshold_s, deadline, **kwargs):
+        seen["calls"] = seen.get("calls", 0) + 1
+        if seen["calls"] != 2:
+            return real_judge(fd, display, now, threshold_s, deadline, **kwargs)
+        walking.append(True)
+        try:
+            verdict = real_judge(fd, display, now, threshold_s, deadline, **kwargs)
+        finally:
+            walking.clear()
+        aside = [p for p in parent.iterdir() if p.name.startswith(review_scratch.SWEEPING_PREFIX)]
+        pid = int(review_scratch.SWEEP_LEFTOVER_RE.fullmatch(aside[0].name).group(2))
+        seen["active"] = review_scratch._leftover_active(real_stat(aside[0], follow_symlinks=False), pid)
+        seen["walk_seconds"] = box[0] - NOW
+        return ("fresh", "forced live") if fail_stamp else verdict
+
+    monkeypatch.setattr(review_scratch.os, "stat", ticking_stat)
+    monkeypatch.setattr(review_scratch.os, "utime", watched_utime)
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge)
+    return seen, stamps
+
+
+_BIG_FLAT_ROOT = tuple(f"r01/f{i}.txt" for i in range(1300))
+
+
+def test_a_long_re_check_walk_keeps_its_aside_active(tmp_path, capsys, monkeypatch):
+    """A re-check walk that runs past LEFTOVER_ACTIVE_SECONDS re-stamps its aside
+    as it goes, so at the end of the walk a concurrent sweeper still reads the
+    aside as a running sweeper's, never as abandoned."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=_BIG_FLAT_ROOT)
+    seen, stamps = _slow_re_check(monkeypatch, parent)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(root)], payload
+    assert seen["walk_seconds"] > review_scratch.LEFTOVER_ACTIVE_SECONDS, seen
+    assert seen["active"], f"a {seen['walk_seconds']} s re-check left its aside looking abandoned"
+    gaps = [later - earlier for earlier, later in zip([NOW, *stamps], stamps)]
+    assert stamps and max(gaps) < review_scratch.LEFTOVER_ACTIVE_SECONDS, gaps
+
+
+def test_a_failed_stamp_during_the_re_check_still_moves_a_live_root_back(
+    tmp_path, capsys, monkeypatch
+):
+    """Every stamp during the re-check walk fails; the root found live is still
+    moved back under its own name, nothing is deleted, and the failure is warned
+    about once."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=_BIG_FLAT_ROOT)
+    seen, stamps = _slow_re_check(monkeypatch, parent, fail_stamp=True)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert len(stamps) >= 2, stamps
+    assert payload["swept"] == [] and (root / "r01" / "f0.txt").is_file(), payload
+    assert _reasons(payload)[root.name] == "live after rename: forced live", payload
+    assert err.count("cannot refresh the sweep aside's time") == 1, err
 
 
 def test_a_root_swapped_before_the_aside_rename_is_moved_back(tmp_path, capsys, clock, monkeypatch):
@@ -9364,7 +9507,9 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "unopenable or unsafe `--parent` stay safety refusals (exit 2).",
         "A file with more than one hard link never counts, so an outside hard link cannot keep a root alive forever, "
         "and writes only to hard-linked files (such as git objects a clone shares with another checkout) do not keep "
-        "it alive. A round an older plugin version has just created, which holds only directories, is therefore "
+        "it alive. Liveness reads modification times only, so rewriting an existing file in place with a tool that "
+        "restores its old modification time does not count; creating an entry in a directory below a session root "
+        "still does, since it changes that directory's time. A round an older plugin version has just created, which holds only directories, is therefore "
         "kept, unless a sweeper crashes after moving its root aside and before re-checking it: a later sweep judges "
         "that aside by its files only and deletes it.",
         "only the prune waits for live rounds, since the sweep never deletes anything in this session's own root; "
@@ -9376,14 +9521,14 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "sweep, and any other value below 24 is refused. A disabled `sweep` command still checks the `--parent` "
         "argument, so a relative or `..` parent exits 1, but it never opens the parent, so a missing or unsafe "
         "parent is not refused.",
-        "A root the budget leaves after checking it (its first check ran out, it was found stale after the budget "
-        "was spent, or its second check ran out and it was moved back) is recorded in the sweeping session's own "
-        "root; one the budget left before checking it is not. "
+        "A root the budget leaves after walking it (its walk ran out, it was found stale after the budget "
+        "was spent, or its re-check ran out and it was moved back) is recorded in the sweeping session's own "
+        "root; one the budget left before walking it is not. "
         "While the root's own times are unchanged and the record is within the orphan age, that session's "
-        "round-start `begin` skips the root without checking it again and lists it in a `sweep skipped roots whose "
+        "round-start `begin` skips the root without walking it again and lists it in a `sweep skipped roots whose "
         "walk overran an earlier begin's time budget; left for the sweep command: PATHS` warning; once the record "
         "lapses, `begin` checks it last, so one large root cannot stall every round or starve the rest. A root "
-        "whose check needs more than 20 s is finished only by the `sweep` command, which has no budget and walks a "
+        "whose walk needs more than 20 s is finished only by the `sweep` command, which has no budget and walks a "
         "root recorded as a budget overrun once the safety checks pass: a recorded root that has become unsafe, "
         "whose marker names another session, or that has no marker and no `rNN` directory is kept, not walked. A "
         "`sweep` without `--dry-run` that finishes then drops that record; `--dry-run` and a sweep stopped by an "
@@ -9391,8 +9536,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "age. Roots kept for other recorded reasons stay unjudged as before.",
         "Whether the sweeper that moved a root aside still runs is read from the PID in the aside's name, so "
         "sweepers that share a temp directory are assumed to share a PID namespace.",
-        "No idle age removes one kept for any other of these lasting reasons, so remove it by hand once its session "
-        "has ended; a root kept for a one-off error (such as EMFILE while walking it) is judged again by a later sweep.",
+        "No idle age removes one kept for any other of these lasting reasons except the entry limit, so remove it "
+        "by hand once its session has ended; a root kept for a one-off error (such as EMFILE while walking it) is judged again by a later sweep.",
         "Warm reviewers are told a scratch path is valid for one round only, and that writes only to hard-linked "
         "files do not keep a round alive.",
         "Pause and refresh tell the lead to warn the user that a session idle past the orphan age can lose its kept "
@@ -9483,6 +9628,8 @@ def test_the_changelog_states_each_rule_the_code_holds(phrase):
     "An OS error or refusal inside a `begin`'s sweep", "any other error is no longer turned into a warning",
     "no root's first check starts", "a first check still running", "a second check still running",
     "never touches this session's own root",
+    "A root the budget leaves after checking it", "whose check needs more than 20 s",
+    "skips the root without checking it again", "No idle age removes one kept for any other of these lasting reasons, so",
 ])
 def test_the_changelog_drops_the_wording_its_rules_replaced(phrase):
     """The wording a narrower, removed or repeated rule replaced is gone."""
