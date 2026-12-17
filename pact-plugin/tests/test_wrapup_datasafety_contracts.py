@@ -260,7 +260,7 @@ class TestStep3ReviewScratchSweep:
         assert len(prune) == 1, "refresh.md no longer has exactly one keep-1 prune line"
         assert (
             "Tell the user that a session idle longer than the orphan age of the session that sweeps that temp directory (its "
-            f"`PACT_REVIEW_ORPHAN_HOURS`, {ORPHAN_AGE} by default and never under {MIN_ORPHAN_AGE}) "
+            f"`--orphan-hours` or `PACT_REVIEW_ORPHAN_HOURS`, {ORPHAN_AGE} by default and never under {MIN_ORPHAN_AGE}) "
             "can lose that kept round to another session's sweep, and that writes only to hard-linked files in it (such as git objects a "
             "clone shares with another checkout) do not keep it alive."
         ) in prune[0], (
@@ -278,7 +278,7 @@ class TestStep3ReviewScratchSweep:
         assert len(prune) == 1, "pause.md no longer has exactly one keep-1 prune line"
         assert (
             "Tell the user that a session paused longer than the orphan age of the session that sweeps that temp directory (its "
-            f"`PACT_REVIEW_ORPHAN_HOURS`, {ORPHAN_AGE} by default and never under {MIN_ORPHAN_AGE}) "
+            f"`--orphan-hours` or `PACT_REVIEW_ORPHAN_HOURS`, {ORPHAN_AGE} by default and never under {MIN_ORPHAN_AGE}) "
             "can lose that kept round to another session's sweep, and that writes only to hard-linked files in it (such as git objects a "
             "clone shares with another checkout) do not keep it alive."
         ) in prune[0], (
