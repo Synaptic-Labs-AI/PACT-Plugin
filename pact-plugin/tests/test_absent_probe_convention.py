@@ -827,9 +827,9 @@ REGISTRY = (
       " test -e '<repository root>/docs/review/<review doc file name>' -o -L '<repository root>/docs/review/<review doc file name>'"
       " && echo PRESENT || echo ABSENT, and on PRESENT Read it and record into it."), 1),
     ("commands/bootstrap.md", "Last-resort fallback for {plugin_root}",
-     ("check the plugin's protocols link with Glob, path <config dir>/protocols/pact-plugin,",
-      "where <config dir> is the absolute path in $CLAUDE_CONFIG_DIR when it is set and not empty, and otherwise"
-      " the absolute path of the .claude folder in your home folder, never a path that starts with ~, and pattern ./pact-protocols.md.",
+     ("first read <config dir>: the absolute path in $CLAUDE_CONFIG_DIR when it is set and not empty, and otherwise"
+      " the absolute path of the .claude folder in your home folder, never a path that starts with ~.",
+      "Then check the plugin's protocols link with Glob, path <config dir>/protocols/pact-plugin and pattern ./pact-protocols.md.",
       "If Glob returns the file, use",
       "On zero matches or a Glob error, stop and report the issue to the user rather than continuing with a broken path.",), 1),
     ("commands/pin-memory.md", "Target file",
@@ -944,7 +944,7 @@ def test_bootstrap_checks_the_plugin_link_before_using_it():
         ' echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}", and use the path it prints.')
     use = _plain(para).find("If Glob returns the file, use")
     stop = _plain(para).find("On zero matches or a Glob error, stop and report")
-    assert -1 < check < get < use < stop, (check, get, use, stop)
+    assert -1 < get < check < use < stop, (get, check, use, stop)
     # The plugin root it hands on is the printed absolute path, never a $ form.
     assert "$" not in _plain(para)[use:], _plain(para)[use:]
     # The Glob path is written out absolute: the only ~ in the paragraph is the one that forbids it.
