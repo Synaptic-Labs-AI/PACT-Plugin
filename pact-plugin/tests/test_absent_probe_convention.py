@@ -830,6 +830,7 @@ REGISTRY = (
      ("first read <config dir>: the absolute path in $CLAUDE_CONFIG_DIR when it is set and not empty, and otherwise"
       " the absolute path of the .claude folder in your home folder, never a path that starts with ~.",
       "Then check the plugin's protocols link with Glob, path <config dir>/protocols/pact-plugin and pattern ./pact-protocols.md.",
+      "Give the link itself as path: Glob follows neither a link inside pattern nor a .. after a link in path.",
       "If Glob returns the file, use",
       "On zero matches or a Glob error, stop and report the issue to the user rather than continuing with a broken path.",), 1),
     ("commands/pin-memory.md", "Target file",
