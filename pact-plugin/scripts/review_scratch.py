@@ -228,17 +228,18 @@ reported and keeps the root (root=left, exit 0 unless a deletion failed).
 Prints no JSON.
 """
 
-HELP_SWEEP = """\
+HELP_SWEEP = f"""\
 Remove other sessions' review roots under --parent idle past the orphan age (96
 h; set by --orphan-hours or PACT_REVIEW_ORPHAN_HOURS, 0 disables, other values
-below 24 exit 1). A disabled sweep checks the --parent argument (a relative or
+below {MIN_ORPHAN_HOURS:g} exit 1). A disabled sweep checks the --parent argument (a relative or
 '..' path exits 1) but never opens the parent, so a missing or unsafe parent is
 not refused. A candidate is a same-device pact-review-<8 hex> directory you
 own, not group- or other-writable, whose marker names its tag or which holds an
 rNN directory. A moved-aside leftover that an interrupted sweep left behind
 (.pact-review-sweeping-*) is also a candidate: it is judged and, when idle,
 deleted. It reaches only entries directly under --parent, so sessions whose
-TMPDIR resolves to different directories never sweep each other.
+TMPDIR resolves to different directories never sweep each other. --session
+must be exactly 8 lowercase hex characters; anything else exits 1.
 
 A root is idle when no single-link file and no directory below it changed
 within the orphan age; a file with more than one hard link never counts, so
@@ -308,7 +309,7 @@ that aside again, and it lapses at the orphan age.
 
 Not closed: a file a process inside the tree writes after the re-check is
 deleted; without no-replace renames an empty directory made at the aside name
-can be replaced. Output: one JSON line {swept, skipped, failed, dry_run}.
+can be replaced. Output: one JSON line {{swept, skipped, failed, dry_run}}.
 sweep has no time budget and no entry limit: it walks a root of any size to a
 verdict (the 128-deep limit still applies) and judges again a root a
 round-start begin kept for the entry limit.
@@ -3086,6 +3087,7 @@ def cmd_begin(args):
                 "8 lowercase hex characters, so the sweep cannot recognise this session's own root"
             )
         sweep_left = []  # roots the time budget left for the next sweep
+        sweep_stop_line = None  # printed after the failed entries, as the sweep command does
         sweep_stopped = False  # the sweep raised before it finished
         sweep_refused = False  # the sweep's parent was refused: no command can finish it
         sweep_overruns = []  # of those, roots skipped on an earlier begin's overrun record
@@ -3096,7 +3098,7 @@ def cmd_begin(args):
                     deadline=_monotonic() + SWEEP_BUDGET_SECONDS, left=sweep_left,
                 )
             except Exception as exc:  # any failure of the sweep costs only the sweep; begin goes on
-                sweep_warnings.append(sweep_stopped_warning(exc, sweep_result))
+                sweep_stop_line = sweep_stopped_warning(exc, sweep_result)
                 sweep_refused = isinstance(exc, SweepParentRefusal)
                 sweep_stopped = not sweep_refused
             sweep_overruns = [
@@ -3123,6 +3125,8 @@ def cmd_begin(args):
             f"review-scratch: warning: sweep failed {item['path']}: {item['error']}"
             for item in sweep_result["failed"]
         )
+        if sweep_stop_line is not None:
+            sweep_detail.append(sweep_stop_line)
         sweep_lines = list(sweep_detail)
         if sweep_result["swept"] or sweep_result["failed"]:
             sweep_lines.insert(0, sweep_summary)

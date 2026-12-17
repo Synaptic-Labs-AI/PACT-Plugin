@@ -7596,6 +7596,16 @@ def test_a_sweep_stopped_after_a_failed_move_back_still_names_that_failure(tmp_p
     assert (parent / calls[0][1]).is_dir()
 
 
+def test_the_peer_review_entry_limit_trigger_quotes_the_warning_begin_prints():
+    """The cold-lane trigger names the entry-limit keep by a fragment of the
+    warning begin really prints, so a reader can match one to the other."""
+    fragment = "entry-limit; run the sweep command"
+    warning = review_scratch.unjudged_warning("/p/pact-review-0a1b2c3d", review_scratch.ENTRY_LIMIT_REASON)
+    assert fragment in warning, warning
+    peer_review = Path(__file__).resolve().parents[1] / "commands" / "peer-review.md"
+    assert f"(`{fragment}`)" in peer_review.read_text(encoding="utf-8")
+
+
 def test_a_printed_orphan_age_stays_short_and_reparses_to_the_same_age():
     """An integral age prints as an int only below 1e15; a larger one prints as
     repr(float), so a summary line or suggested command never carries a
@@ -7740,6 +7750,48 @@ def _raise_on_second_root(monkeypatch, parent, error):
 
     monkeypatch.setattr(review_scratch, "_sweep_one", raise_on_second)
     return first, second
+
+
+@pytest.mark.parametrize("min_free", ["0", "1000000000"], ids=["created-round", "exit-3-refusal"])
+def test_begin_writes_its_stopped_sweep_line_after_the_failed_lines(tmp_path, capsys, clock, monkeypatch, min_free):
+    """A round-start begin whose sweep raises after a failed move back prints the
+    collected warnings, then each 'sweep failed' line, then the 'sweep stopped'
+    line last, as the sweep command does; on a created round and in an exit-3
+    refusal alike."""
+    parent = sweep_parent_dir(tmp_path)
+    kept = make_session_root(parent, "0a0a0a0a", marker=False, files=())  # judged first, kept as no-marker
+    stale = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    real_rename = review_scratch._rename_noreplace_at
+    real_sweep_one = review_scratch._sweep_one
+    calls = []
+
+    def swap_then_fail_back(src, dst, dir_fd):
+        calls.append((src, dst))
+        if len(calls) == 1:
+            os.rename(stale, parent / "moved-by-another-sweeper")
+            stale.mkdir(mode=0o700)
+            return real_rename(src, dst, dir_fd)
+        raise OSError(errno.EIO, "Input/output error", dst)
+
+    def raise_after_it(parent_fd, pdisp, name, *args, **kwargs):
+        outcome = real_sweep_one(parent_fd, pdisp, name, *args, **kwargs)
+        if name == stale.name:
+            raise review_scratch.Refusal("boom")
+        return outcome
+
+    monkeypatch.setattr(review_scratch, "_rename_noreplace_at", swap_then_fail_back)
+    monkeypatch.setattr(review_scratch, "_sweep_one", raise_after_it)
+    root = parent / f"pact-review-{OWN}"
+    rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", min_free)
+    assert rc == (0 if min_free == "0" else review_scratch.BELOW_THRESHOLD), err
+    assert len(calls) == 2, calls
+    kept_line = f"review-scratch: warning: sweep kept {kept} without judging it: "
+    failed = f"review-scratch: warning: sweep failed {stale}: rename back failed, left as {parent}/{calls[0][1]}: "
+    stopped = "review-scratch: warning: sweep stopped: boom\n"
+    assert kept_line in err and failed in err and stopped in err, err
+    assert err.index(kept_line) < err.index(failed) < err.index(stopped), err
+    sweep_lines = [line for line in err.splitlines() if line.startswith("review-scratch: warning: sweep ")]
+    assert sweep_lines[-1] + "\n" == stopped, err
 
 
 @pytest.mark.parametrize("error", _SWEEP_FAILURES, ids=["OSError", "Refusal", "UsageError"])
@@ -9704,7 +9756,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "least 10 minutes, re-runs it if it is cut off, and waits for a sweep moved to the background to finish "
         "before the prune.",
         "Set the age with `--orphan-hours` (a usage error with `--lane`) or `PACT_REVIEW_ORPHAN_HOURS`. 0 disables the "
-        "sweep, and any other value below 24 is refused. A disabled `sweep` command still checks the `--parent` "
+        f"sweep, and any other value below {review_scratch.MIN_ORPHAN_HOURS:g} is refused. A disabled `sweep` command still checks the `--parent` "
         "argument, so a relative or `..` parent exits 1, but it never opens the parent, so a missing or unsafe "
         "parent is not refused.",
         "A root the budget leaves after walking it (its walk ran out, it was found stale after the budget "
@@ -9734,8 +9786,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "### Summary Another session's review or wrap-up now removes the review roots that sessions leave behind when "
         "they end without wrap-up, once it judges them idle for longer than the orphan age (96 hours by default); a "
         "root it cannot judge is kept with a warning, as listed below. ### What landed",
-        "Whenever a round-start `begin`'s sweep stops at its time budget or skips a root as a recorded overrun, the "
-        "cold-lane instructions run the `sweep` command to reclaim it, and wait for that sweep or stop it with "
+        "Whenever a round-start `begin`'s sweep stops at its time budget, skips a root as a recorded overrun or keeps "
+        "a root without judging it at its entry limit, the cold-lane instructions run the `sweep` command to reclaim it, and wait for that sweep or stop it with "
         "`TaskStop` when it is cut off or keeps running in the background, since it never deletes a round in this "
         "session's own root.",
         "A sweep without `--dry-run` that finishes replaces a record file in its own root that it could not use "
@@ -9775,6 +9827,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "The `sweep` command stopped by an error also prints each entry it had failed on as `sweep failed PATH: "
         "ERROR` (such as an aside it could not rename back), and prints its `sweep stopped` line when it had "
         "removed or failed on any.",
+        "A round-start `begin` whose sweep stops on an error prints its sweep lines in the same order: the collected "
+        "warnings, each `sweep failed` line, then the `sweep stopped` line.",
     ],
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
@@ -9784,7 +9838,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "summary-kept-roots", "killed-begin-sweep-command", "unusable-cache-replaced", "stopped-warning-wording",
         "future-dated-named", "stuck-entry-no-symlink", "future-dated-removal", "any-sweep-error-creates-round",
         "kept-without-judging-kinds", "vanished-parent-exit-1", "moved-root-peer-review",
-        "pid-namespace-help", "sweep-command-failed-on-stop",
+        "pid-namespace-help", "sweep-command-failed-on-stop", "begin-sweep-line-order",
     ],
 )
 def test_the_changelog_states_each_rule_the_code_holds(phrase):
@@ -10260,10 +10314,12 @@ def test_every_help_text_is_wrapped_to_the_terminal_width():
             "between that check and the write is not covered.",
             "That record is written only when you have your own root (pact-review-SESSION under --parent), so "
             "without one every sweep exits 4 on that aside again, and it lapses at the orphan age.",
-            "(96 h; set by --orphan-hours or PACT_REVIEW_ORPHAN_HOURS, 0 disables, other values below 24 exit 1). "
+            f"(96 h; set by --orphan-hours or PACT_REVIEW_ORPHAN_HOURS, 0 disables, other values below "
+            f"{review_scratch.MIN_ORPHAN_HOURS:g} exit 1). "
             "A disabled sweep checks the --parent argument (a relative or '..' path exits 1) but never opens the "
             "parent, so a missing or unsafe parent is not refused.",
             "A root with nothing to date is kept (no-evidence).",
+            "--session must be exactly 8 lowercase hex characters; anything else exits 1.",
             "Whether a sweeper still runs is read from that PID alone, so sessions sharing a temp directory must see "
             "each other's process IDs: a sweeper in another PID namespace can be taken for dead and its aside taken "
             "over.",

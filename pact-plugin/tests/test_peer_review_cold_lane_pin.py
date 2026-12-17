@@ -709,8 +709,9 @@ class TestReviewScratchLifecycle:
          "runs in the background, stop it with `TaskStop` or wait for it to finish before running `end` for that "
          "round, since it can recreate a round that `end` removed.", (
          "the killed- and background-begin re-run rule and its stop-before-end condition")),
-        (f"Whenever a round-start `begin` warns that its sweep stopped at its {BUDGET} time budget or skipped a root "
-         "whose walk overran an earlier budget, run the same script's `sweep` with the same `--session` tag and "
+        (f"Whenever a round-start `begin` warns that its sweep stopped at its {BUDGET} time budget, skipped a root "
+         "whose walk overran an earlier budget, or kept a root without judging it at its entry limit "
+         "(`entry-limit; run the sweep command`), run the same script's `sweep` with the same `--session` tag and "
          "`--parent` set to the directory that holds the root", (
          "when any round-start begin's sweep leaves a root for the sweep command")),
         ("with a shell timeout of at least 10 minutes, to reclaim that root, and report its exit and warning lines "
