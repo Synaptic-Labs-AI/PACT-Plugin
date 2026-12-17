@@ -52,7 +52,7 @@ Another session's review or wrap-up now removes the review roots that sessions l
 - `prune --keep 0` also removes the root, unless it reports `root=left`. It names a path it could not remove at most once, and only while that path still exists.
 - Wrap-up runs `sweep` first, while its own root still holds the cannot-delete record, then `prune --keep 0` when no review round is live (otherwise `--keep 1`); only the prune waits for live rounds, since the sweep never deletes a round in this session's own root; a leftover aside of this session's tag is judged like any other. Wrap-up runs the sweep with a shell timeout of at least 10 minutes, re-runs it if it is cut off, and waits for a sweep moved to the background to finish before the prune.
 - Warm reviewers are told a scratch path is valid for one round only.
-- Pause and refresh tell the lead to warn the user that a session idle past the orphan age can lose its kept round, naming `PACT_REVIEW_ORPHAN_HOURS` beside the 96 h default, and that writes only to hard-linked files in it do not keep it alive.
+- Pause and refresh tell the lead to warn the user that a session idle past the orphan age of the session that sweeps that temp directory (its `PACT_REVIEW_ORPHAN_HOURS`, 96 h by default and never under 24 h) can lose its kept round, and that writes only to hard-linked files in it do not keep it alive.
 
 ### Why
 

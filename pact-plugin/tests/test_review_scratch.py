@@ -9584,8 +9584,9 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "One with no marker and no `rNN` directory, one whose marker names another session or is not a regular "
         "file of yours, and one of yours that is group- or other-writable or on another device, is also recorded in the sweeping session's own root, so while it is unchanged within the "
         "orphan age a later round-start `begin` skips it without the warning; the `sweep` command still reports it.",
-        "Pause and refresh tell the lead to warn the user that a session idle past the orphan age can lose its kept round, "
-        "naming `PACT_REVIEW_ORPHAN_HOURS` beside the 96 h default,",
+        "Pause and refresh tell the lead to warn the user that a session idle past the orphan age of the session that "
+        "sweeps that temp directory (its `PACT_REVIEW_ORPHAN_HOURS`, 96 h by default and never under 24 h) can lose "
+        "its kept round,",
         "only files count, and a subdirectory the walk cannot read keeps it only when that subdirectory changed "
         "within the orphan age, so one with nothing to date is removed, while one holding a file or directory dated "
         "more than 1 h ahead is treated as live and renamed back like any live aside. An aside whose name carries a PID below 1 "
@@ -9668,8 +9669,9 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "No idle age removes one kept for any other of these lasting reasons except the entry limit, so remove it "
         "by hand once its session has ended; a root kept for a one-off error (such as EMFILE while walking it) is judged again by a later sweep.",
         "Warm reviewers are told a scratch path is valid for one round only.",
-        "Pause and refresh tell the lead to warn the user that a session idle past the orphan age can lose its kept "
-        "round, naming `PACT_REVIEW_ORPHAN_HOURS` beside the 96 h default, and that writes only to hard-linked files in "
+        "Pause and refresh tell the lead to warn the user that a session idle past the orphan age of the session that "
+        "sweeps that temp directory (its `PACT_REVIEW_ORPHAN_HOURS`, 96 h by default and never under 24 h) can lose "
+        "its kept round, and that writes only to hard-linked files in "
         "it do not keep it alive.",
         "An internal error exits 1 with a traceback; `--help` now says so.",
         "### Summary Another session's review or wrap-up now removes the review roots that sessions leave behind when "
@@ -9719,7 +9721,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "one-off-unjudged", "reviewer-hardlink", "pause-refresh-hardlink", "internal-error",
         "summary-kept-roots", "killed-begin-sweep-command", "unusable-cache-replaced", "stopped-warning-wording",
         "future-dated-named", "stuck-entry-no-symlink", "future-dated-removal", "any-sweep-error-creates-round",
-        "unreadable-directory-kept", "vanished-parent-exit-1", "moved-root-peer-review",
+        "kept-without-judging-kinds", "vanished-parent-exit-1", "moved-root-peer-review",
     ],
 )
 def test_the_changelog_states_each_rule_the_code_holds(phrase):
@@ -9766,6 +9768,7 @@ def test_the_changelog_states_each_rule_the_code_holds(phrase):
     "and that writes only to hard-linked files do not keep a round alive",
     "no longer stay in the temp directory forever", "which is removed by hand",
     "one with unsafe permissions or on another device", "Another session's review or wrap-up can now remove them",
+    "naming `PACT_REVIEW_ORPHAN_HOURS` beside the 96 h default",
 ])
 def test_the_changelog_drops_the_wording_its_rules_replaced(phrase):
     """The wording a narrower, removed or repeated rule replaced is gone."""
@@ -9776,12 +9779,28 @@ def test_no_instruction_or_release_note_says_the_sweep_deletes_nothing_in_this_s
     """The sweep replaces and removes its own record and temporary files in this
     session's own root, so no command file and no v4.9.8 note may say it deletes
     nothing there; the rule is that it never deletes a round there."""
-    phrase = "never deletes anything in this session's own root"
+    phrases = ("never deletes anything in this session's own root", "deletes nothing in this session's own root")
     commands = sorted((Path(__file__).resolve().parents[1] / "commands").glob("*.md"))
     assert commands, "no command files found"
     for path in commands:
-        assert phrase not in " ".join(path.read_text(encoding="utf-8").split()), path.name
-    assert phrase not in _changelog_entry()
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        assert [phrase for phrase in phrases if phrase in text] == [], path.name
+    entry = _changelog_entry()
+    assert [phrase for phrase in phrases if phrase in entry] == []
+
+
+def test_the_sweep_help_cache_paragraph_has_no_stray_short_line(capsys):
+    """The cache paragraph of `sweep --help` is wrapped evenly: no line but its
+    last is shorter than half its longest line."""
+    with pytest.raises(SystemExit) as stop:
+        review_scratch.main(["sweep", "--help"])
+    assert stop.value.code == 0
+    paragraphs = re.split(r"\n[ \t]*\n", capsys.readouterr().out)
+    found = [p for p in paragraphs if p.startswith("Every root or aside kept without a verdict")]
+    assert len(found) == 1, "sweep --help lost its cache paragraph"
+    lines = found[0].splitlines()
+    longest = max(len(line) for line in lines)
+    assert [line for line in lines[:-1] if len(line) < longest / 2] == []
 
 
 def test_a_root_with_no_marker_and_no_round_warns_once_and_is_never_deleted(tmp_path, capsys, clock):

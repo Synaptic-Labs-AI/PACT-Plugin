@@ -258,16 +258,16 @@ class TestStep3ReviewScratchSweep:
         prune = [line for line in lines if "--keep 1" in line]
         assert len(prune) == 1, "refresh.md no longer has exactly one keep-1 prune line"
         assert (
-            "Tell the user that a session idle longer than the orphan age (`PACT_REVIEW_ORPHAN_HOURS` when it is set, "
-            f"otherwise {ORPHAN_AGE}) "
+            "Tell the user that a session idle longer than the orphan age of the session that sweeps that temp directory (its "
+            f"`PACT_REVIEW_ORPHAN_HOURS`, {ORPHAN_AGE} by default and never under 24 h) "
             "can lose that kept round to another session's sweep, and that writes only to hard-linked files in it (such as git objects a "
             "clone shares with another checkout) do not keep it alive."
         ) in prune[0], (
             "refresh.md lost the sentence that a long-idle session can lose its "
             "kept round to another session's sweep, or no longer names "
-            "PACT_REVIEW_ORPHAN_HOURS beside the default age"
+            "the sweeping session's orphan age"
         )
-        assert f"{ORPHAN_AGE} by default" not in prune[0], "refresh.md still states the age without its variable"
+        assert "`PACT_REVIEW_ORPHAN_HOURS` when it is set" not in prune[0], "refresh.md still quotes the lead's own orphan age"
 
     def test_pause_says_a_long_pause_can_lose_the_kept_round(self):
         # DESIGN-INTENT: pause keeps one round the same way refresh does; both
@@ -276,16 +276,16 @@ class TestStep3ReviewScratchSweep:
         prune = [line for line in lines if "--keep 1" in line]
         assert len(prune) == 1, "pause.md no longer has exactly one keep-1 prune line"
         assert (
-            "Tell the user that a session paused longer than the orphan age (`PACT_REVIEW_ORPHAN_HOURS` when it is set, "
-            f"otherwise {ORPHAN_AGE}) "
+            "Tell the user that a session paused longer than the orphan age of the session that sweeps that temp directory (its "
+            f"`PACT_REVIEW_ORPHAN_HOURS`, {ORPHAN_AGE} by default and never under 24 h) "
             "can lose that kept round to another session's sweep, and that writes only to hard-linked files in it (such as git objects a "
             "clone shares with another checkout) do not keep it alive."
         ) in prune[0], (
             "pause.md lost the sentence that a long pause can lose its kept round "
             "to another session's sweep, or no longer names "
-            "PACT_REVIEW_ORPHAN_HOURS beside the default age"
+            "the sweeping session's orphan age"
         )
-        assert f"{ORPHAN_AGE} by default" not in prune[0], "pause.md still states the age without its variable"
+        assert "`PACT_REVIEW_ORPHAN_HOURS` when it is set" not in prune[0], "pause.md still quotes the lead's own orphan age"
 
     def test_step3_precedes_step4(self, wrapup_content):
         # DESIGN-INTENT: the sweep stays in workspace cleanup; moving it past

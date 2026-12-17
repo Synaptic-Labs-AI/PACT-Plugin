@@ -278,15 +278,14 @@ warning. A root a round-start begin's budget leaves after walking it is
 recorded too: it makes a later round-start begin skip that root while the
 record holds and visit it last once it lapses, and sweep itself walks it once
 the safety checks pass; a sweep without --dry-run that finishes then drops the
-record, while --dry-run and a
-sweep stopped by an error write no cache, so the record stays until a sweep
-that finishes drops it or it lapses at the orphan age. Any other record only
-keeps a root or aside; a missing or malformed one reads as no record, and a
-sweep without --dry-run that finishes first removes an empty directory at that
-name (a non-empty one stays), then replaces the file with its own records, or
-unlinks the file's name when it has none; it writes nothing when another sweep
-of this session changed the file after this one read it; a change between that
-check and the write is not covered.
+record, while --dry-run and a sweep stopped by an error write no cache, so the
+record stays until a sweep that finishes drops it or it lapses at the orphan
+age. Any other record only keeps a root or aside; a missing or malformed one
+reads as no record, and a sweep without --dry-run that finishes first removes
+an empty directory at that name (a non-empty one stays), then replaces the file
+with its own records, or unlinks the file's name when it has none; it writes
+nothing when another sweep of this session changed the file after this one read
+it; a change between that check and the write is not covered.
 
 An idle root is renamed aside to .pact-review-sweeping-TAG-PID-HEX, re-checked
 and deleted; a heartbeat that reaches the moved root itself before the re-check
