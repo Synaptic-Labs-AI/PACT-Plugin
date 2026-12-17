@@ -654,9 +654,45 @@ def test_an_exit3_begin_names_the_roots_kept_without_judging(tmp_path, capsys, c
     assert stale.is_dir()
 
 
-def test_a_running_delete_keeps_its_aside_active(tmp_path, capsys, monkeypatch):
+class _OrderedListing:
+    """A scandir iterator whose entries come in a forced order."""
+
+    def __init__(self, it, order):
+        entries = list(it)
+        it.close()
+        if order == "reversed":
+            entries.reverse()
+        elif order == "marker-first":
+            entries.sort(key=lambda e: e.name != review_scratch.SESSION_MARKER)
+        elif order == "marker-last":
+            entries.sort(key=lambda e: e.name == review_scratch.SESSION_MARKER)
+        self._entries = iter(entries)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self._entries)
+
+    def close(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+@pytest.mark.parametrize("order", ["natural", "reversed", "marker-first", "marker-last"])
+def test_a_running_delete_keeps_its_aside_active(tmp_path, capsys, monkeypatch, order):
     """The deleting sweeper re-stamps the aside at each directory it enters, so a
-    delete that outlives LEFTOVER_ACTIVE_SECONDS still reads as active."""
+    delete that outlives LEFTOVER_ACTIVE_SECONDS still reads as active.
+
+    Each listing order is forced, so the arm does not depend on the filesystem's
+    own order. Only unlinks inside r01/a and r01/b are judged: in some orders the
+    marker is unlinked after r01 is removed, which sets the aside's mtime to the
+    real time, and the fake clock reads that as hours old."""
     parent = tmp_path / "parent"
     parent.mkdir(mode=0o700)
     make_session_root(parent, "0a1b2c3d", files=("r01/a/f1.txt", "r01/b/f2.txt"))
@@ -667,13 +703,18 @@ def test_a_running_delete_keeps_its_aside_active(tmp_path, capsys, monkeypatch):
 
     def unlink_and_age(path, *args, **kwargs):
         aside = [p for p in parent.iterdir() if p.name.startswith(review_scratch.SWEEPING_PREFIX)]
-        if aside and not seen:
-            clock[0] = NOW + 2 * HOUR  # the delete has now run past the active window
-        if aside:
+        if aside and path in ("f1.txt", "f2.txt"):
+            if not seen:
+                clock[0] = NOW + 2 * HOUR  # the delete has now run past the active window
             seen.append(os.stat(aside[0], follow_symlinks=False))
         return real_unlink(path, *args, **kwargs)
 
     monkeypatch.setattr(review_scratch.os, "unlink", unlink_and_age)
+    if order != "natural":
+        real_scandir = os.scandir
+        monkeypatch.setattr(
+            review_scratch.os, "scandir", lambda path=".": _OrderedListing(real_scandir(path), order)
+        )
     rc, out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(parent))
     assert rc == 0, err
     assert len(seen) >= 2, "the delete never reached a second file"

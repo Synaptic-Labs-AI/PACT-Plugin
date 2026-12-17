@@ -61,6 +61,7 @@ MARKER_MISMATCH_REASON = "marker mismatch"  # the marker names another session
 MARKER_REFUSED_PREFIX = "marker: "  # the marker is not a regular file of yours
 NO_EVIDENCE_REASON = "no-evidence"  # no counted file at all: no age to judge
 FUTURE_DETAIL = "contents dated in the future"  # a root kept for holding an entry dated over 1 h ahead
+NO_MARKER_FUTURE_REASON = f"{NO_MARKER_REASON}: {FUTURE_DETAIL}"  # a no-marker root changed over 1 h ahead
 CANNOT_DELETE_REASON = "cannot delete"  # a stale aside whose delete failed
 # The PID is bounded to ten digits; one too large for a pid_t reads as alive
 # (_pid_alive). The random suffix keeps two sweepers from ever targeting one name.
@@ -291,34 +292,35 @@ then crashed before re-checking is deleted by a later sweep however recently
 its directories changed.
 
 Every root or aside kept without a verdict (for example group-writable, a
-foreign marker, no marker and no rNN directory, entry-limit over {WALK_LIMIT}
-entries in a round-start begin's walk, walk-limit over {WALK_DEPTH_LIMIT} directories deep,
-mount-point, a directory it cannot read that someone may search, no-evidence)
-is reported as 'sweep kept PATH without judging it'; one replaced by another
-directory between the sweep's stat and open is skipped without a warning
-('changed during check'). A root with no marker and no rNN directory that
-changed within the last {NEW_ROOT_SECONDS / 3600:g} h is reported as one another session's begin may
-still be making, is not recorded, and is judged again by the next sweep. The
-no-marker, marker-mismatch, unusable-marker ('marker: ...', a marker that is
-not a regular file of yours), group/other-writable, other-device, entry-limit,
-walk-limit, mount-point, unreadable-directory and no-evidence keeps are also
-recorded in .pact-review-sweep-cache in your own root; while the root is
-unchanged within the orphan age the next sweep reuses the record ('(cached)'),
-except that the sweep command judges an entry-limit root again, and a
-round-start begin then skips a no-marker, marker-mismatch, unusable-marker,
-group/other-writable or other-device root without the warning. A root a
-round-start begin's budget leaves after walking it is recorded too: it makes a
-later round-start begin skip that root while the record holds and visit it last
-once it lapses, and sweep itself walks it once the safety checks pass; a sweep
-without --dry-run that finishes then drops the record, while --dry-run and a
-sweep stopped by an error write no cache, so the record stays until a sweep
-that finishes drops it or it lapses at the orphan age. A root the sweep command
-finds live past {WALK_LIMIT} entries, or that holds a budget record or an earlier
-such record, is recorded (again on each such run) as 'found live by the sweep
-command' instead, dated by the newest counted entry the sweep command reaches,
-walking on to the end unless a directory it cannot read that someone may
-search, a mount point, a walk deeper than {WALK_DEPTH_LIMIT} directories or an error stops it
-(or by the time of the sweep when that entry is dated ahead): a round-start
+foreign marker, no marker and no rNN directory, entry-limit over
+{WALK_LIMIT} entries in a round-start begin's walk, walk-limit over {WALK_DEPTH_LIMIT} directories
+deep, mount-point, a directory it cannot read that someone may search,
+no-evidence) is reported as 'sweep kept PATH without judging it'; one replaced
+by another directory between the sweep's stat and open is skipped without a
+warning ('changed during check'). A root with no marker and no rNN directory
+that changed within the last {NEW_ROOT_SECONDS / 3600:g} h is reported as one another session's begin may
+still be making, is not recorded, and is judged again by the next sweep. One
+whose change time is over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is kept as 'no-marker: contents dated in
+the future'. The no-marker, marker-mismatch, unusable-marker ('marker: ...', a
+marker that is not a regular file of yours), group/other-writable,
+other-device, entry-limit, walk-limit, mount-point, unreadable-directory and
+no-evidence keeps are also recorded in .pact-review-sweep-cache in your own
+root; while the root is unchanged within the orphan age the next sweep reuses
+the record ('(cached)'), except that the sweep command judges an entry-limit
+root again, and a round-start begin then skips a no-marker, marker-mismatch,
+unusable-marker, group/other-writable or other-device root without the warning.
+A root a round-start begin's budget leaves after walking it is recorded too: it
+makes a later round-start begin skip that root while the record holds and visit
+it last once it lapses, and sweep itself walks it once the safety checks pass;
+a sweep without --dry-run that finishes then drops the record, while --dry-run
+and a sweep stopped by an error write no cache, so the record stays until a
+sweep that finishes drops it or it lapses at the orphan age. A root the sweep
+command finds live past {WALK_LIMIT} entries, or that holds a budget record or an
+earlier such record, is recorded (again on each such run) as 'found live by the
+sweep command' instead, dated by the newest counted entry the sweep command
+reaches, walking on to the end unless a directory it cannot read that someone
+may search, a mount point, a walk deeper than {WALK_DEPTH_LIMIT} directories or an error stops
+it (or by the time of the sweep when that entry is dated ahead): a round-start
 begin skips it without a walk or a warning while it is the same directory
 (device and inode), whatever its own times, and that date is within the orphan
 age, and the sweep command never reuses it. A root that turns stale sooner (its
@@ -1795,6 +1797,11 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, count_dirs, entry_
                 # covered: a process holding a descriptor or cwd below it can still write
                 # there without changing either time. Accepted because a live session would
                 # have to do nothing else for the whole orphan age, with no marker heartbeat.
+                # Also not covered: a privileged writer (CAP_DAC_OVERRIDE) that ignores the
+                # missing x bit, and a bind mount of one of its subdirectories made elsewhere,
+                # whose writes land below it through the other path. Accepted because both
+                # need deliberate privileged action on another session's scratch, which a
+                # helper-made root never invites.
                 dated = max(dir_st.st_mtime, dir_st.st_ctime)
                 if dated > now + FUTURE_SLACK_SECONDS:
                     future = True
@@ -1804,8 +1811,7 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, count_dirs, entry_
                     verdict = fresh(child)
                     if verdict:
                         return verdict
-                counted = True
-                continue
+                continue  # the scan above already counted it by its mtime
             if _unreadable_dir_fresh(dir_st, now, threshold_s):
                 verdict = fresh(child)
                 if verdict:
@@ -2426,6 +2432,9 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                 keep_record(fst)
                 return unjudged(f"cannot judge: {display}: {exc}")
             if not helper_made:
+                if fst.st_ctime > _now() + FUTURE_SLACK_SECONDS:
+                    # A clock set back: its change time says nothing about a begin in progress.
+                    return kept_unvouched(NO_MARKER_FUTURE_REASON)
                 if _now() - fst.st_ctime < NEW_ROOT_SECONDS:
                     # Possibly a root another session's begin has made and not yet marked.
                     return unjudged(NEW_ROOT_REASON)
@@ -2601,14 +2610,19 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         verdict, detail = judge(fd, new_display, deadline, touch=lambda: stamp(fd))
         if verdict == "no-evidence" and kind == "leftover":
             verdict = "fresh" if detail == FUTURE_DETAIL else "stale"
-        if verdict == "no-evidence" and not detail and _is_empty_dir(fd):
-            # This root was judged idle past the orphan age before the move, and an
-            # empty directory holds nothing to lose: whatever emptied it since (its own
-            # session's prune --keep 0 or end, or anything else) left no entry whose age
-            # could keep it. A begin that still writes into it through a descriptor
-            # opened before the move refuses at its own root-moved check before it
-            # creates a round, so the delete takes no round.
-            verdict = "stale"
+        if verdict == "no-evidence" and not detail:
+            try:
+                if _is_empty_dir(fd):
+                    # This root was judged idle past the orphan age before the move, and an
+                    # empty directory holds nothing to lose: whatever emptied it since (its own
+                    # session's prune --keep 0 or end, or anything else) left no entry whose age
+                    # could keep it. A begin that still writes into it through a descriptor
+                    # opened before the move refuses at its own root-moved check before it
+                    # creates a round, so the delete takes no round.
+                    verdict = "stale"
+            except OSError as exc:
+                # Kept, renamed back and warned about below, like any re-check error.
+                verdict, detail = "error", f"{new_display}: {exc}"
         if verdict != "stale":
             why = "sweep time budget spent at the re-check" if verdict == "budget" else "live after rename"
             if not rename_back(why):
@@ -2789,7 +2803,7 @@ def unjudged_warning(path, reason):
         )
     later = (
         ", or a later sweep removes it once those dates plus the orphan age pass"
-        if FUTURE_DETAIL in reason else ""
+        if FUTURE_DETAIL in reason and not reason.startswith(NO_MARKER_REASON) else ""
     )
     return (
         f"{UNJUDGED_PREFIX}{path}{UNJUDGED_MARK}{reason}; "

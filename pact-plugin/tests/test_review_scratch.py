@@ -3949,6 +3949,40 @@ def test_the_sweep_deletes_an_aside_emptied_before_its_re_check(tmp_path, capsys
     assert sorted(p.name for p in parent.iterdir()) == [], "the emptied aside was kept or renamed back"
 
 
+def test_an_error_checking_an_emptied_aside_keeps_the_root(tmp_path, capsys, monkeypatch):
+    """An error while the re-check asks whether an emptied aside is empty keeps the
+    root: it is renamed back, reported as a re-check error and judged again by a
+    later sweep, never deleted on a guess."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    parent = sweep_parent_dir(tmp_path)
+    stale = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
+    real_judge = review_scratch.judge_liveness_fd
+
+    def judge(fd, display, *args, **kwargs):
+        if os.path.basename(display).startswith(review_scratch.SWEEPING_PREFIX):
+            shutil.rmtree(os.path.join(display, "r01"))  # its session's prune empties it meanwhile
+            os.unlink(os.path.join(display, review_scratch.SESSION_MARKER))
+        return real_judge(fd, display, *args, **kwargs)
+
+    def is_empty_fails(fd):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge)
+    monkeypatch.setattr(review_scratch, "_is_empty_dir", is_empty_fails)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [], payload
+    assert sorted(p.name for p in parent.iterdir()) == [stale.name], "the aside was not renamed back"
+    reason = _reasons(payload)[stale.name]
+    assert reason.startswith("cannot judge after rename: "), payload
+    assert reason.endswith(": [Errno 24] Too many open files"), payload
+    assert [line for line in err.splitlines() if "Too many open files" in line] == [
+        f"review-scratch: sweep parent={parent} orphan_hours=96 dry_run=no swept=- "
+        f"skipped={stale.name}({reason}) failed=-",
+        _kept_line(stale, reason).rstrip("\n"),
+    ], err
+
+
 def test_a_begin_holding_a_root_the_sweep_deleted_as_an_empty_aside_refuses(tmp_path, capsys, monkeypatch):
     """A begin that opened its root before a sweep moved it aside, found it
     empty and deleted it refuses as root moved and writes no round anywhere."""
@@ -6179,6 +6213,36 @@ def test_a_live_record_is_dated_by_a_subdirectory_newer_than_every_file(tmp_path
     assert _own_cache(parent)[root.name]["when"] == NOW - HOUR / 2
 
 
+@needs_non_root
+def test_a_live_record_is_dated_by_an_unsearchable_directorys_change_time(tmp_path, capsys, monkeypatch):
+    """An unsearchable, unreadable directory counts as an entry dated by the later
+    of its modification and change times, so when its change time (the chmod
+    that made it unsearchable) is the newest time in the root, it dates the live
+    record the sweep command writes."""
+    monkeypatch.setattr(review_scratch, "WALK_LIMIT", 0)
+    parent = sweep_parent_dir(tmp_path)
+    (parent / f"pact-review-{OWN}").mkdir(mode=0o700)
+    root = make_session_root(parent, "0a1b2c3d", files=("a.txt", "r01/x.txt", "r01/sub/f.txt"))
+    sub = root / "r01" / "sub"
+    start = time.time()
+    for path, hours in (
+        (root / review_scratch.SESSION_MARKER, 2), (root / "a.txt", 2), (root / "r01" / "x.txt", 3),
+        (sub / "f.txt", 5), (sub, 5), (root / "r01", 4),
+    ):
+        os.utime(path, (start - hours * HOUR, start - hours * HOUR))
+    os.chmod(sub, 0o000)  # its change time is now the newest time in the root
+    changed = os.lstat(sub).st_ctime
+    now = time.time()
+    monkeypatch.setattr(review_scratch, "_now", lambda: now)
+    try:
+        rc, payload, err = _sweep(capsys, parent)
+    finally:
+        os.chmod(sub, 0o700)
+    assert rc == 0, err
+    assert _reasons(payload)[root.name].startswith("live: "), payload
+    assert _own_cache(parent)[root.name]["when"] == changed
+
+
 def test_begin_never_writes_a_live_record_even_after_a_budget_record(tmp_path, capsys, monkeypatch):
     """Only the sweep command records a root live. A round-start begin that
     finds a root live within its budget, while the root still holds a lapsed
@@ -6616,12 +6680,37 @@ def test_an_unreadable_directory_someone_may_search_keeps_the_root_unjudged(tmp_
     sub = root / "r01" / "sub"
     _age(sub / "f.txt", 200)
     _age(sub, 200)
+    # sub must hold a file: with 0o610 the walk can open and list sub, but the stat
+    # of f.txt fails with EACCES (no owner x), which is what makes sub unreadable.
     os.chmod(sub, mode)
     try:
         rc, payload, err = _sweep(capsys, parent)
         assert rc == 0, err
         assert payload["swept"] == [], payload
         assert _reasons(payload)[root.name] == f"cannot judge: unreadable directory {sub}"
+    finally:
+        os.chmod(sub, 0o700)
+    assert (root / "r01" / "old.txt").is_file()
+
+
+@needs_non_root
+def test_an_unsearchable_directory_dated_ahead_keeps_the_root_as_dated_in_the_future(tmp_path, capsys, clock):
+    """An unsearchable, unreadable directory whose modification time is more than
+    FUTURE_SLACK_SECONDS ahead, in a root whose other entries are stale, keeps the
+    root as 'contents dated in the future', like any other entry dated ahead; it
+    neither counts as a fresh entry (live) nor lets the root go."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/old.txt", "r01/sub/f.txt"))
+    sub = root / "r01" / "sub"
+    _age(sub / "f.txt", 200)
+    _age(root / "r01", 200)
+    os.utime(sub, (NOW + AHEAD, NOW + AHEAD))
+    os.chmod(sub, 0o000)
+    try:
+        rc, payload, err = _sweep(capsys, parent)
+        assert rc == 0, err
+        assert payload["swept"] == [], payload
+        assert _reasons(payload)[root.name] == FUTURE_REASON, payload
     finally:
         os.chmod(sub, 0o700)
     assert (root / "r01" / "old.txt").is_file()
@@ -9989,6 +10078,44 @@ def test_begin_refuses_a_root_replaced_after_it_opened_it(tmp_path, capsys, monk
     assert sorted(p.name for p in aside.iterdir()) == sorted([review_scratch.SESSION_MARKER, "r01"])
 
 
+@pytest.mark.parametrize("refusal", ["marker-mismatch", "target-round-not-a-directory"])
+def test_begin_closes_its_root_descriptor_on_an_early_refusal(tmp_path, capsys, monkeypatch, refusal):
+    """A begin refused after it opened its root, before the prune (a foreign
+    session marker, or a target round that is not a directory), closes the root
+    descriptor it holds instead of leaking it."""
+    root = make_root(tmp_path, f"pact-review-{OWN}")
+    if refusal == "marker-mismatch":
+        (root / review_scratch.SESSION_MARKER).write_text("22222222\n", encoding="utf-8")
+    else:
+        (root / review_scratch.SESSION_MARKER).write_text(OWN + "\n", encoding="utf-8")
+        (root / "r01").write_text("not a round", encoding="utf-8")
+    opened = []
+    real_ensure = review_scratch.ensure_private_root
+
+    def ensure(*args, **kwargs):
+        fd = real_ensure(*args, **kwargs)
+        opened.append(fd)
+        return fd
+
+    closed = []
+    real_close = os.close
+
+    def close(fd):
+        closed.append(fd)
+        return real_close(fd)
+
+    monkeypatch.setattr(review_scratch, "ensure_private_root", ensure)
+    monkeypatch.setattr(review_scratch.os, "close", close)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01",
+        "--min-free-gb", "0", "--orphan-hours", "0",
+    )
+    monkeypatch.undo()
+    assert (rc, out) == (review_scratch.REFUSED, ""), err
+    assert len(opened) == 1, err
+    assert opened[0] in closed, f"begin leaked its root descriptor {opened[0]}: closed {closed}"
+
+
 @pytest.mark.parametrize("case", ["parent-vanished", "all-made"])
 def test_begin_never_recreates_a_vanished_intermediate_parent(tmp_path, capsys, monkeypatch, case):
     """begin makes each missing component 0o700 itself and the root only as
@@ -10642,9 +10769,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "only the prune waits for live rounds, since the sweep never deletes a round in this session's own root; "
         "a leftover "
         "aside of this session's tag is judged like any other. Wrap-up runs the sweep with a shell timeout of at "
-        "least 10 minutes, re-runs it once if it is cut off and continues if that run is cut off too, and waits for "
-        "a sweep moved to the background to finish "
-        "before the prune.",
+        "least 10 minutes, waits for it to finish, also when it is moved to the background, re-runs it once if it "
+        "does not finish, and continues if that run does not finish either.",
         "Set the age with `--orphan-hours` (a usage error with `--lane`) or `PACT_REVIEW_ORPHAN_HOURS`. 0 disables the "
         f"sweep, and any other value below {review_scratch.MIN_ORPHAN_HOURS:g} is refused. A disabled `sweep` command still checks the `--parent` "
         "argument, so a relative or `..` parent exits 1, but it never opens the parent, so a missing or unsafe "
@@ -10754,6 +10880,11 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "One with no marker and no `rNN` directory that changed within the last hour is reported as one another "
         "session's `begin` may still be making, without the advice to remove it by hand, is not recorded, and is "
         "judged again by the next sweep.",
+        "One whose change time is more than 1 h ahead (a clock set back) is kept as `no-marker: contents dated in "
+        "the future` and recorded like any other no-marker root, with the advice to remove it by hand once its "
+        "session is dead.",
+        "An error while checking whether it is empty keeps the root, moves it back and warns, like any other "
+        "re-check error.",
     ],
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
@@ -10766,6 +10897,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "pid-namespace-help", "sweep-command-failed-on-stop", "begin-sweep-line-order",
         "well-formed-session-skip", "found-live-record", "found-live-stale-sooner", "prune-names-removed",
         "prune-root-gone", "sweep-deletes-empty-aside", "moved-root-name-taken", "unsearchable-dir-dated", "new-no-marker-root",
+        "no-marker-clock-set-back", "re-check-empty-error",
     ],
 )
 def test_the_changelog_states_each_rule_the_code_holds(phrase):
@@ -10890,25 +11022,50 @@ def test_a_root_with_no_marker_and_no_round_warns_once_and_is_never_deleted(tmp_
     assert (stuck / "junk" / "f.txt").is_file() and (stuck / "junk2").is_dir()
 
 
-@pytest.mark.parametrize("age", ["changed-just-now", "changed-over-the-limit-ago"])
+@pytest.mark.parametrize(
+    "age",
+    [
+        "changed-just-now",
+        "one-second-inside-the-limit",
+        "exactly-at-the-limit",
+        "changed-over-the-limit-ago",
+        "exactly-the-slack-ahead",
+        "one-second-past-the-slack-ahead",
+    ],
+)
 def test_a_no_marker_root_changed_within_the_hour_is_not_called_dead(tmp_path, capsys, monkeypatch, age):
     """A root with no marker and no rNN directory whose own change time is
     within NEW_ROOT_SECONDS may still be in the making by another session's
     begin: the sweep keeps it with a warning that gives no advice to remove it
     by hand, records nothing, and the next sweep judges it again. One changed
-    longer ago keeps the no-marker reason, the advice and the record."""
+    longer ago, from exactly NEW_ROOT_SECONDS on, keeps the no-marker reason, the
+    advice and the record. One whose change time is more than
+    FUTURE_SLACK_SECONDS ahead (a clock set back) is kept and recorded as
+    'no-marker: contents dated in the future', with the advice and without the
+    'later sweep removes it' tail; one exactly FUTURE_SLACK_SECONDS ahead is still
+    one in the making."""
+    slack = review_scratch.FUTURE_SLACK_SECONDS
+    later = {
+        "changed-just-now": 60,
+        "one-second-inside-the-limit": review_scratch.NEW_ROOT_SECONDS - 1,
+        "exactly-at-the-limit": review_scratch.NEW_ROOT_SECONDS,
+        "changed-over-the-limit-ago": review_scratch.NEW_ROOT_SECONDS + 60,
+        "exactly-the-slack-ahead": -slack,
+        "one-second-past-the-slack-ahead": -slack - 1,
+    }[age]
+    is_future = later < -slack
+    is_new = not is_future and later < review_scratch.NEW_ROOT_SECONDS
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
     young = make_session_root(parent, "0a1b2c3d", marker=False, files=("junk/f.txt",))
     # Its change time, not its modification time, says how recently it changed: the
     # modification time is set against the expected answer in each arm.
-    if age == "changed-just-now":
+    if is_new or is_future:
         os.utime(young, (1, 1))
     else:
         ahead = time.time() + review_scratch.NEW_ROOT_SECONDS + 30
         os.utime(young, (ahead, ahead))
     changed = os.stat(young).st_ctime
-    later = 60 if age == "changed-just-now" else review_scratch.NEW_ROOT_SECONDS + 60
     monkeypatch.setattr(review_scratch, "_now", lambda: changed + later)
     fresh = f"no-marker, changed within the last {review_scratch.NEW_ROOT_SECONDS / 3600:g} h"
     assert review_scratch.NEW_ROOT_REASON == fresh
@@ -10916,7 +11073,13 @@ def test_a_no_marker_root_changed_within_the_hour_is_not_called_dead(tmp_path, c
     assert rc == 0, err
     lines = [line for line in err.splitlines() if str(young) in line]
     cache = _own_cache(parent)
-    if age == "changed-just-now":
+    if is_future:
+        dated_ahead = "no-marker: contents dated in the future"
+        assert review_scratch.NO_MARKER_FUTURE_REASON == dated_ahead
+        assert _reasons(payload)[young.name] == dated_ahead, payload
+        assert lines == [_kept_line(young, dated_ahead).rstrip("\n")], err
+        assert cache[young.name]["reason"] == dated_ahead, cache
+    elif is_new:
         assert _reasons(payload)[young.name] == fresh, payload
         assert lines == [
             f"review-scratch: warning: sweep kept {young} without judging it: {fresh}; another session's "
