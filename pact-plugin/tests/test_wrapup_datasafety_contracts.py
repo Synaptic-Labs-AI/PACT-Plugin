@@ -33,6 +33,11 @@ from pathlib import Path
 
 import pytest
 
+import review_scratch  # pyright: ignore[reportMissingImports]  # conftest adds scripts/ to sys.path
+
+# The prose states the default orphan age; derived, so a changed constant reds the pins.
+ORPHAN_AGE = f"{review_scratch.DEFAULT_ORPHAN_HOURS:g} h"
+
 
 WRAPUP_PATH = Path(__file__).parent.parent / "commands" / "wrap-up.md"
 
@@ -254,7 +259,7 @@ class TestStep3ReviewScratchSweep:
         assert len(prune) == 1, "refresh.md no longer has exactly one keep-1 prune line"
         assert (
             "Tell the user that a session idle longer than the orphan age (`PACT_REVIEW_ORPHAN_HOURS` when it is set, "
-            "otherwise 96 h) "
+            f"otherwise {ORPHAN_AGE}) "
             "can lose that kept round to another session's sweep, and that writes only to hard-linked files in it (such as git objects a "
             "clone shares with another checkout) do not keep it alive."
         ) in prune[0], (
@@ -262,7 +267,7 @@ class TestStep3ReviewScratchSweep:
             "kept round to another session's sweep, or no longer names "
             "PACT_REVIEW_ORPHAN_HOURS beside the default age"
         )
-        assert "96 h by default" not in prune[0], "refresh.md still states the age without its variable"
+        assert f"{ORPHAN_AGE} by default" not in prune[0], "refresh.md still states the age without its variable"
 
     def test_pause_says_a_long_pause_can_lose_the_kept_round(self):
         # DESIGN-INTENT: pause keeps one round the same way refresh does; both
@@ -272,7 +277,7 @@ class TestStep3ReviewScratchSweep:
         assert len(prune) == 1, "pause.md no longer has exactly one keep-1 prune line"
         assert (
             "Tell the user that a session paused longer than the orphan age (`PACT_REVIEW_ORPHAN_HOURS` when it is set, "
-            "otherwise 96 h) "
+            f"otherwise {ORPHAN_AGE}) "
             "can lose that kept round to another session's sweep, and that writes only to hard-linked files in it (such as git objects a "
             "clone shares with another checkout) do not keep it alive."
         ) in prune[0], (
@@ -280,7 +285,7 @@ class TestStep3ReviewScratchSweep:
             "to another session's sweep, or no longer names "
             "PACT_REVIEW_ORPHAN_HOURS beside the default age"
         )
-        assert "96 h by default" not in prune[0], "pause.md still states the age without its variable"
+        assert f"{ORPHAN_AGE} by default" not in prune[0], "pause.md still states the age without its variable"
 
     def test_step3_precedes_step4(self, wrapup_content):
         # DESIGN-INTENT: the sweep stays in workspace cleanup; moving it past

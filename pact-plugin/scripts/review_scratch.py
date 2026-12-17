@@ -55,6 +55,8 @@ SWEEP_ROOT_RE = re.compile(r"pact-review-([0-9a-f]{8})")
 UNJUDGED_PREFIX = "review-scratch: warning: sweep kept "
 UNJUDGED_MARK = " without judging it: "
 NO_MARKER_REASON = "no-marker"  # no marker and no rNN directory: maybe not the helper's
+MARKER_MISMATCH_REASON = "marker mismatch"  # the marker names another session
+MARKER_REFUSED_PREFIX = "marker: "  # the marker is not a regular file of yours
 NO_EVIDENCE_REASON = "no-evidence"  # no counted file at all: no age to judge
 FUTURE_DETAIL = "contents dated in the future"  # a root kept for holding an entry dated over 1 h ahead
 CANNOT_DELETE_REASON = "cannot delete"  # a stale aside whose delete failed
@@ -175,11 +177,12 @@ round (after the sweep, when begin runs one) and refuses the same way, with
 
 A begin without --lane prunes this session's surplus rounds and clears the
 retained rounds' tmp directories, then sweeps the root's parent (see sweep
---help). Its 20 s time budget covers only the liveness walks: no walk starts
-once it is spent and a running walk stops, keeping its root; a rename's
-re-check and a delete always finish, so a begin deletes every dead root it
-judged within the budget before returning and can take the budget plus a
-re-check and a delete of every dead root it judged within it. A root whose walk
+--help). Its 20 s time budget bounds the whole sweep: once it is spent no
+walk starts and no root is moved aside, a running walk stops, keeping its
+root, and a running re-check of a root already moved aside stops and moves it
+back; each such root is left for a later sweep. A delete that has started
+always finishes, so a begin can take the budget plus at most one root's
+delete. A root whose walk
 needs more than the budget is never finished by begin, only by the sweep
 command. A root whose walk stopped is recorded in this session's own root:
 while the root's own times are unchanged and the record is within the orphan
@@ -240,9 +243,10 @@ while those entries are dated ahead: a later sweep removes it once those dates
 plus the orphan age pass, or remove it by hand once its session is dead. A
 directory below a root that the walk cannot read keeps the root without
 judging it ('cannot judge: unreadable directory PATH'). An aside with nothing
-to date is removed; one holding a file dated over 1 h ahead is treated as live
-(renamed back like any live aside).
-In an earlier sweeper's aside only files count; a subdirectory the walk cannot
+to date is removed; one holding a file or directory dated over 1 h ahead is
+treated as live (renamed back like any live aside).
+In an earlier sweeper's aside only files count toward its age (a directory
+dated over 1 h ahead still keeps it, as above); a subdirectory the walk cannot
 read keeps the aside when its own time is within the orphan age, and otherwise
 does not count. So a root of only directories that a sweeper moved aside and
 then crashed before re-checking is deleted by a later sweep however recently
@@ -253,11 +257,13 @@ foreign marker, no marker and no rNN directory, walk-limit over 1000000 entries
 or 128 deep, mount-point, an unreadable directory, no-evidence) is reported as
 'sweep kept PATH without judging it'; one replaced by another directory between
 the sweep's stat and open is skipped without a warning ('changed during
-check'). The no-marker, group/other-writable, other-device, walk-limit,
-mount-point, unreadable-directory and no-evidence keeps are also recorded in
-.pact-review-sweep-cache in your own root; while the root is unchanged within
-the orphan age the next sweep reuses the record, and a round-start begin then
-skips a no-marker, group/other-writable or other-device root without the
+check'). The no-marker, marker-mismatch, unusable-marker ('marker: ...', a
+marker that is not a regular file of yours), group/other-writable,
+other-device, walk-limit, mount-point, unreadable-directory and no-evidence
+keeps are also recorded in .pact-review-sweep-cache in your own root; while the
+root is unchanged within the orphan age the next sweep reuses the record
+('(cached)'), and a round-start begin then skips a no-marker, marker-mismatch,
+unusable-marker, group/other-writable or other-device root without the
 warning. A round-start begin's budget overrun is recorded too: it makes a later
 round-start begin skip that root while the record holds and visit it last once
 it lapses, and sweep itself walks it once the safety checks pass; a sweep
@@ -1607,7 +1613,8 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_d
                         if st.st_dev != root_dev:
                             return ("mount-point", f"mount point at {child}"), []
                         subdirs.append((entry.name, child, st))
-                        if count_dirs and st.st_mtime > now + FUTURE_SLACK_SECONDS:
+                        if st.st_mtime > now + FUTURE_SLACK_SECONDS:
+                            # An aside's too: a partial delete never dates a directory ahead.
                             future = True
                         elif count_dirs:
                             if st.st_mtime >= now - threshold_s:
@@ -2059,9 +2066,10 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
     cache_in holds the roots an earlier sweep kept unjudged (see
     _read_sweep_cache); a hit only keeps a root, never deletes one. Every root
     kept unjudged by the walk is recorded in cache_out. A root whose first walk
-    would start, or is still running, past deadline is left where it was and
-    added to left, as is one a budget record skips; the re-check after the
-    rename and the delete are never cut short.
+    would start, or is still running, past deadline, or that is judged stale
+    once it has passed, is left where it was (never moved aside) and added to
+    left, as is one a budget record skips; a re-check after the rename that
+    runs out moves the root back and adds it to left; a delete is never cut short.
     """
     display = os.path.join(pdisp, name)
     cache_in = {} if cache_in is None else cache_in
@@ -2217,12 +2225,29 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         reason = _candidate_unsafe(fst, parent_dev)
         if reason is not None:
             return kept_unsafe(reason, fst)
+
+        def kept_unvouched(reason):
+            """Keep a root whose marker cannot vouch for it (none and no rNN, another
+            session's, not a regular file), recorded so a round-start begin skips it
+            silently while the record holds; the sweep command reports it each run."""
+            cached = cache_in.get(name)
+            if (
+                cached is not None
+                and cached["reason"] == reason
+                and _sweep_cache_hit(cached, fst, _now(), threshold_s)
+            ):
+                cache_out[name] = cached  # keeps its first time, so it expires at the orphan age
+                reason = f"{reason} (cached)"
+                # A round-start begin (the only caller with a deadline) does not repeat it.
+                return skip(reason) if deadline is not None else unjudged(reason)
+            return unjudged_walk(reason, fd)
+
         try:
             found = read_session_marker_at(fd, display)
         except Refusal as exc:
-            return unjudged(f"marker: {exc}")
+            return kept_unvouched(f"{MARKER_REFUSED_PREFIX}{exc}")
         if found is not None and found != tag:
-            return unjudged("marker mismatch")
+            return kept_unvouched(MARKER_MISMATCH_REASON)
         # A leftover's sweeper-made name is its evidence: a half-finished deletion
         # may have taken its marker and rounds, so only a root needs an rNN child.
         if found is None and kind == "root":
@@ -2232,22 +2257,14 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                 keep_record(fst)
                 return unjudged(f"cannot judge: {display}: {exc}")
             if not helper_made:
-                cached = cache_in.get(name)
-                if (
-                    cached is not None
-                    and cached["reason"] == NO_MARKER_REASON
-                    and _sweep_cache_hit(cached, fst, _now(), threshold_s)
-                ):
-                    cache_out[name] = cached  # keeps its first time, so it expires at the orphan age
-                    reason = f"{NO_MARKER_REASON} (cached)"
-                    # A round-start begin (the only caller with a deadline) does not repeat it.
-                    return skip(reason) if deadline is not None else unjudged(reason)
-                return unjudged_walk(NO_MARKER_REASON, fd)
+                return kept_unvouched(NO_MARKER_REASON)
         cached = _cached_record(cache_in, name, kind, fst)
         if (
             cached is not None
-            # A budget record only orders; a no-marker record has its own lookup above.
-            and cached["reason"] not in (BUDGET_REASON, NO_MARKER_REASON)
+            # A budget record only orders; a marker record has its own lookup above,
+            # so one whose marker has since been fixed is judged, not kept.
+            and cached["reason"] not in (BUDGET_REASON, NO_MARKER_REASON, MARKER_MISMATCH_REASON)
+            and not cached["reason"].startswith(MARKER_REFUSED_PREFIX)
             and _sweep_cache_hit(cached, fst, _now(), threshold_s)
             and _stuck_entry_matches(cached, fd)
         ):
@@ -2305,6 +2322,11 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         if dry_run:
             result["swept"].append(display)
             return None
+        if out_of_time():
+            # A round-start begin moves no root aside once its budget is spent, so
+            # the budget never leaves a new aside behind; a later sweep takes it.
+            left.append(display)
+            return skip("sweep time budget spent")
 
         # A leftover too is moved into a new aside named with this sweeper's PID:
         # the rename picks one deleter, and the stamps then keep it active.
@@ -2368,13 +2390,17 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         # the delete below re-stamps it at every directory it enters.
         stamp(fd)
 
-        # No deadline: a first walk that finished in time bounds this one's cost.
-        verdict, detail = judge(fd, new_display, None)
+        # Under the same deadline: one that runs out moves the root back for a later sweep.
+        verdict, detail = judge(fd, new_display, deadline)
         if verdict == "no-evidence" and kind == "leftover":
             verdict = "fresh" if detail == FUTURE_DETAIL else "stale"
         if verdict != "stale":
-            if not rename_back("live after rename"):
+            why = "sweep time budget spent at the re-check" if verdict == "budget" else "live after rename"
+            if not rename_back(why):
                 return None
+            if verdict == "budget":
+                left.append(display)
+                return skip("sweep time budget spent")
             if verdict == "walk-limit":
                 return unjudged_walk("walk-limit after rename", fd)
             if verdict in ("mount-point", "unreadable"):

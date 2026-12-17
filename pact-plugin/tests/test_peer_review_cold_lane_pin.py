@@ -97,6 +97,11 @@ from pathlib import Path
 
 import pytest
 
+import review_scratch  # pyright: ignore[reportMissingImports]  # conftest adds scripts/ to sys.path
+
+# The prose states the round-start budget; derived, so a changed constant reds the pins.
+BUDGET = f"{review_scratch.SWEEP_BUDGET_SECONDS:g} s"
+
 PLUGIN_ROOT = Path(__file__).parent.parent
 PEER_REVIEW = PLUGIN_ROOT / "commands" / "peer-review.md"
 PERSONA = PLUGIN_ROOT / "agents" / "pact-orchestrator.md"
@@ -692,15 +697,15 @@ class TestReviewScratchLifecycle:
          "it in the review doc and tell the user: the round is most likely gone to another session's sweep after "
          "it sat idle past the orphan age, but it may reappear if that sweep moves the root back", (
          "the absent-round disclosure")),
-        ("this round-start `begin` can take its 20 s sweep budget plus a re-check and a delete of every dead root "
-         "it judged within it, so run it with a shell timeout of at least 10 minutes", (
+        (f"this round-start `begin` can take its {BUDGET} sweep budget plus at most one root's delete, so run it "
+         "with a shell timeout of at least 10 minutes", (
          "the round-start begin delete-time clause and its shell timeout")),
         ("If `begin` is killed before it prints its JSON, or keeps running in the background past the timeout, "
          "re-run the same `begin` with the same label and use the round it prints; if the first `begin` still "
          "runs in the background, stop it with `TaskStop` or wait for it to finish before running `end` for that "
          "round, since it can recreate a round that `end` removed.", (
          "the killed- and background-begin re-run rule and its stop-before-end condition")),
-        ("Whenever a round-start `begin` warns that its sweep stopped at its 20 s time budget or skipped a root "
+        (f"Whenever a round-start `begin` warns that its sweep stopped at its {BUDGET} time budget or skipped a root "
          "whose walk overran an earlier budget, run the same script's `sweep` with the same `--session` tag and "
          "`--parent` set to the directory that holds the root", (
          "when any round-start begin's sweep leaves a root for the sweep command")),
