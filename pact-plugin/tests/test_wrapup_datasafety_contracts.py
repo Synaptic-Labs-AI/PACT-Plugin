@@ -220,14 +220,16 @@ class TestStep3ReviewScratchSweep:
             "step 3 lost the sweep's 10-minute shell timeout"
         )
         assert (
-            "If the sweep is cut off, run the same sweep again; if it is moved to "
-            "the background, wait for it to finish before running the prune below."
+            "If the sweep is cut off, run the same sweep once more; if that one is cut "
+            "off too, continue. If a sweep is moved to the background, wait for it to "
+            "finish before running the prune below."
         ) in step3, (
             "step 3 lost the rule to re-run a cut-off sweep and to wait for a "
             "backgrounded one before the prune"
         )
         for old in ("Run this only after every review round",
-                    "if a round is still live, prune with"):
+                    "if a round is still live, prune with",
+                    "run the same sweep again"):
             assert old not in step3, f"step 3 still carries the replaced wording {old!r}"
         assert (
             'run `python3 "{plugin_root}/scripts/review_scratch.py" sweep --session 3f2a9c1e '

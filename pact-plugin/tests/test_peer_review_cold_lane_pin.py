@@ -893,6 +893,11 @@ class TestReviewScratchLifecycle:
             ("A `root moved` refusal is not this case: another session's sweep moved the root, so re-run "
              "that `begin` as for any other exit 2.", (
              "the moved-root refusal re-runs begin instead of stopping the reviewers")),
+            ("so re-run that `begin` as for any other exit 2. That re-run gives a new root with empty rounds and "
+             "lanes at the same paths: tell every reviewer of the round already dispatched, warm or cold, with "
+             "`SendMessage`, that its scratch is gone and that it must rebuild its probe copies and clones under its "
+             "scratch path before it continues. Exit 3 is not this case", (
+             "after a moved-root re-run the lead tells each dispatched reviewer its scratch is gone")),
             ("Exit 3 is not this case: its free-space message names the root, "
              "but it keeps the exit-3 disposition above, so the reviewers "
              "already dispatched run to their own end state", (

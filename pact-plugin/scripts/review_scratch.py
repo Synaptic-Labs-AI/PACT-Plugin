@@ -166,26 +166,27 @@ threshold or unmeasurable (begin, fail closed); 4 a deletion failed after one
 retry. Reports and warnings go to stderr.
 """
 
-HELP_BEGIN = """\
+HELP_BEGIN = f"""\
 Create round --label (and, with --lane, that lane) under --root, remove the
 oldest rounds beyond --keep, and check free space against --min-free-gb (or
-PACT_REVIEW_MIN_FREE_GB; default 15).
+PACT_REVIEW_MIN_FREE_GB; default {DEFAULT_MIN_FREE_GB:g}).
 
 Missing parent components of the root are created 0o700, and an unmarked root
 is adopted. A later begin clears only registered lanes' tmp, never a reviewer's
 clone that happens to contain a tmp/ directory.
 
 If another session's sweep moved or removed the root after begin saw it and
-before begin opened it, begin refuses (exit 2, 'root moved while begin was
-opening it ... re-run begin') and creates no round and no new root. It checks
-this again just before creating the round (after the sweep, when begin runs
-one) and refuses the same way, with 'root moved before begin could create the
-round'. A root that was not there when begin started and vanishes right after
-begin made it is a creation failure instead (exit 1, 'cannot create root').
+before begin opened it, or another directory took its name, begin refuses
+(exit 2, 'root moved while begin was opening it ... re-run begin') and creates
+no round and no new root. It checks this again just before creating the round
+(after the sweep, when begin runs one) and refuses the same way, with 'root
+moved before begin could create the round'. A root that was not there when
+begin started and vanishes right after begin made it is a creation failure
+instead (exit 1, 'cannot create root').
 
 A begin without --lane prunes this session's surplus rounds and clears the
 retained rounds' tmp directories, then sweeps the root's parent (see sweep
---help). Its 20 s time budget bounds the whole sweep: once it is spent no walk
+--help). Its {SWEEP_BUDGET_SECONDS:g} s time budget bounds the whole sweep: once it is spent no walk
 starts and no root is moved aside, a running walk stops, keeping its root, and
 a running re-check of a root already moved aside stops and moves it back; each
 such root is left for a later sweep. A delete that has started always finishes,
@@ -195,12 +196,12 @@ when there is no marker, one top-level listing (for an aside an earlier delete
 could not finish, also a lookup of the entry that stopped it); the prune of
 this session's own rounds and the clearing of their tmp directories before it
 are not bounded by the budget. A root whose walk needs more than the budget,
-or visits more than 1000000 entries, is never finished by begin, only by the
-sweep command; one that command finds live past 1000000 entries, or after a
+or visits more than {WALK_LIMIT} entries, is never finished by begin, only by the
+sweep command; one that command finds live past {WALK_LIMIT} entries, or after a
 begin's time budget left it and recorded it, or after an earlier such record,
 is recorded instead (again on each such run), dated by the newest counted entry
 that command reaches, walking on to the end unless an unreadable directory,
-a mount point, a walk deeper than 128 directories or an error stops it (or by
+a mount point, a walk deeper than {WALK_DEPTH_LIMIT} directories or an error stops it (or by
 the time of the sweep when that entry is dated ahead), and begin then skips it
 without a walk or a warning while it is the same directory (device and inode),
 whatever its own times, and that date is within the orphan age. A root that
@@ -238,12 +239,16 @@ is reported (exit 4).
 """
 
 HELP_PRUNE = """\
-Keep the newest --keep rounds under --root and remove the others. With --keep 0
-it removes every child it may remove (in a private root this includes a file
+Keep the newest --keep rounds under --root and remove the others. With --keep
+0 it removes every child it may remove (in a private root this includes a file
 named like a round) and then the root itself; a child it will not remove is
-reported and keeps the root (root=left, exit 0 unless a deletion failed). With
---keep 0 it also names each other child it removes (not a round, the session
-marker or the sweep cache) on its own line after the summary line, as
+reported and keeps the root (root=left, exit 0 unless a deletion failed). If
+the root's name is gone by the time prune removes the emptied root (another
+session's sweep moved it aside), it reports root=gone with a warning and leaves
+the emptied directory for that sweep to remove; another directory at the name
+is left alone (root=left, exit 4, 'root changed before removal'). With --keep 0
+it also names each other child it removes (not a round, the session marker, the
+sweep cache or its temporary file) on its own line after the summary line, as
 'review-scratch: prune removed PATH (not a round)'. Prints no JSON.
 """
 
@@ -281,8 +286,8 @@ then crashed before re-checking is deleted by a later sweep however recently
 its directories changed.
 
 Every root or aside kept without a verdict (for example group-writable, a
-foreign marker, no marker and no rNN directory, entry-limit over 1000000
-entries in a round-start begin's walk, walk-limit over 128 directories deep,
+foreign marker, no marker and no rNN directory, entry-limit over {WALK_LIMIT}
+entries in a round-start begin's walk, walk-limit over {WALK_DEPTH_LIMIT} directories deep,
 mount-point, an unreadable directory, no-evidence) is reported as 'sweep kept
 PATH without judging it'; one replaced by another directory between the sweep's
 stat and open is skipped without a warning ('changed during check'). The
@@ -300,7 +305,7 @@ once it lapses, and sweep itself walks it once the safety checks pass; a sweep
 without --dry-run that finishes then drops the record, while --dry-run and a
 sweep stopped by an error write no cache, so the record stays until a sweep
 that finishes drops it or it lapses at the orphan age. A root the sweep command
-finds live past 1000000 entries, or that holds a budget record or an earlier
+finds live past {WALK_LIMIT} entries, or that holds a budget record or an earlier
 such record, is recorded (again on each such run) as 'found live by the sweep
 command' instead, dated by the newest counted entry the sweep command reaches,
 walking on to the end unless an unreadable directory, a mount point, a walk
@@ -320,28 +325,29 @@ a change between that check and the write is not covered.
 
 An idle root is renamed aside to .pact-review-sweeping-TAG-PID-HEX, re-checked
 and deleted; a heartbeat that reaches the moved root itself before the re-check
-(its session already held it open) renames it back; a begin that starts after
-the move makes a fresh root at the name instead, so the aside is still deleted,
-with a warning that the old root's rounds are lost when a directory is at the
-name just before or just after the delete (the warning names a non-directory
-there as one instead); and when its name was taken meanwhile it stays aside
-with a warning. A leftover aside is skipped while its PID lives and it changed
-within 1 h; one found live is renamed back to pact-review-TAG when its own
-marker names TAG, the run is not --dry-run and that name is free. Whether a
-sweeper still runs is read from that PID alone, so sessions sharing a temp
-directory must see each other's process IDs: a sweeper in another PID namespace
-can be taken for dead and its aside taken over. An aside whose delete fails
-exits 4 and is kept while the entry it could not remove remains or, when the
-aside itself could not be removed, while its device, inode and times are
-unchanged. That record is written only when you have your own root
-(pact-review-SESSION under --parent), so without one every sweep exits 4 on
-that aside again, and it lapses at the orphan age.
+(its session already held it open) renames it back; an aside that is empty at
+the re-check is deleted, not renamed back; a begin that starts after the move
+makes a fresh root at the name instead, so the aside is still deleted, with
+a warning that the old root's rounds are lost when a directory is at the name
+just before or just after the delete (the warning names a non-directory there
+as one instead); and when its name was taken meanwhile it stays aside with a
+warning. A leftover aside is skipped while its PID lives and it changed within
+1 h; one found live is renamed back to pact-review-TAG when its own marker
+names TAG, the run is not --dry-run and that name is free. Whether a sweeper
+still runs is read from that PID alone, so sessions sharing a temp directory
+must see each other's process IDs: a sweeper in another PID namespace can be
+taken for dead and its aside taken over. An aside whose delete fails exits
+4 and is kept while the entry it could not remove remains or, when the aside
+itself could not be removed, while its device, inode and times are unchanged.
+That record is written only when you have your own root (pact-review-SESSION
+under --parent), so without one every sweep exits 4 on that aside again, and it
+lapses at the orphan age.
 
 Not closed: a file a process inside the tree writes after the re-check is
 deleted; without no-replace renames an empty directory made at the aside name
 can be replaced. Output: one JSON line {{swept, skipped, failed, dry_run}}.
 sweep has no time budget and no entry limit: it walks a root of any size to a
-verdict (the 128-deep limit still applies) and judges again a root a
+verdict (the {WALK_DEPTH_LIMIT}-deep limit still applies) and judges again a root a
 round-start begin kept for the entry limit.
 """
 
@@ -869,7 +875,7 @@ def report_unsafe(path, reason, warnings):
     warnings.append(f"review-scratch: warning: skipped {path}: {reason}")
 
 
-def _fchmod_private_dir(path, parent_fd=None, name=None):
+def _fchmod_private_dir(path, parent_fd=None, name=None, expect=None):
     """Open a directory 0o700, repairing a non-readable one through its parent.
 
     Returns the open descriptor; the caller closes it. With parent_fd the name
@@ -879,7 +885,8 @@ def _fchmod_private_dir(path, parent_fd=None, name=None):
     the re-resolution this helper refuses (the root is the only such caller,
     and an unopenable root is the documented usage error). `name` is the entry
     to open under parent_fd, so a caller that created one name cannot open
-    another; when omitted it is derived from path.
+    another; when omitted it is derived from path. With expect, a (st_dev, st_ino)
+    pair, a directory opened that is not that one raises RootVanished untouched.
     """
     try:
         if parent_fd is None:
@@ -892,6 +899,12 @@ def _fchmod_private_dir(path, parent_fd=None, name=None):
         if exc.errno in (errno.ELOOP, errno.ENOTDIR):
             raise Refusal(f"scratch path must be a plain directory: {path}")
         raise
+    if expect is not None:
+        opened = os.fstat(fd)
+        if (opened.st_dev, opened.st_ino) != expect:
+            # Another directory took the name after the caller saw it: refuse, never touch it.
+            os.close(fd)
+            raise RootVanished(errno.ENOENT, os.strerror(errno.ENOENT), path)
     try:
         os.fchmod(fd, 0o700)
     except OSError:
@@ -904,17 +917,18 @@ class RootVanished(FileNotFoundError):
     """The root was gone when it came to open it (another session's sweep took it)."""
 
 
-def _ensure_private_dir(path, existed=False):
+def _ensure_private_dir(path, seen=None):
     """Create path and any missing parents 0o700, never following a leaf link.
 
-    Raises RootVanished when a path that already existed is gone at the open, or
-    when existed (the caller saw path before) and it is gone before this call
-    makes it (another session's sweep moved or removed it); a path made in that
-    case is removed again when empty. Any other failure, including a parent that
-    vanished before path was made or a path this call made that is gone at the
-    open, stays OSError.
+    seen is the (st_dev, st_ino) the caller found at path, or None. Raises
+    RootVanished when a path that already existed is gone at the open, or, with
+    seen, when path is gone before this call makes it or the directory opened is
+    not the one seen (another session's sweep moved or removed it, and maybe
+    another directory took the name); a path made in that case is removed again
+    when empty. Any other failure, including a parent that vanished before path
+    was made or a path this call made that is gone at the open, stays OSError.
     """
-    if existed and not os.path.lexists(path):
+    if seen is not None and not os.path.lexists(path):
         raise RootVanished(errno.ENOENT, os.strerror(errno.ENOENT), path)
     missing = []
     probe = path
@@ -938,7 +952,7 @@ def _ensure_private_dir(path, existed=False):
         created = True
     except FileExistsError:
         pass
-    if created and existed:
+    if created and seen is not None:
         # Gone between the check above and the mkdir: refuse, not a fresh root.
         try:
             os.rmdir(path)
@@ -946,19 +960,22 @@ def _ensure_private_dir(path, existed=False):
             pass
         raise RootVanished(errno.ENOENT, os.strerror(errno.ENOENT), path)
     try:
-        os.close(_fchmod_private_dir(path))
+        os.close(_fchmod_private_dir(path, expect=seen))
+    except RootVanished:
+        raise
     except FileNotFoundError as exc:
         if not created and not os.path.lexists(path):
             raise RootVanished(*exc.args) from exc
         raise
 
 
-def ensure_private_root(path, existed=False):
+def ensure_private_root(path, seen=None):
     """Create the root 0o700; a non-readable root stays the documented exit 1.
 
-    existed: begin saw the root before this call, so a root gone now was moved.
+    seen: the (st_dev, st_ino) begin found at the root before this call, so a
+    root gone or replaced now was moved.
     """
-    _ensure_private_dir(path, existed)
+    _ensure_private_dir(path, seen)
 
 
 def ensure_private_child(parent_fd, name, display_path):
@@ -1540,25 +1557,29 @@ def write_exit3(message, warnings, failures):
 
 
 def rmdir_root(root_real, root_st):
-    """rmdir the emptied root through its parent's descriptor, checking dev/ino."""
+    """rmdir the emptied root through its parent's descriptor, checking dev/ino.
+
+    Returns (failures, gone): gone is True when nothing is at the name any more
+    (another session's sweep moved the root aside), so nothing was removed.
+    """
     name = os.path.basename(root_real)
     try:
         parent_fd = os.open(os.path.dirname(root_real), os.O_RDONLY | os.O_DIRECTORY)
     except OSError as exc:
-        return [(root_real, f"{type(exc).__name__}: {exc}")]
+        return [(root_real, f"{type(exc).__name__}: {exc}")], False
     try:
         try:
             st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
         except FileNotFoundError:
-            return []
+            return [], True
         if (st.st_dev, st.st_ino) != (root_st.st_dev, root_st.st_ino):
-            return [(root_real, "root changed before removal")]
+            return [(root_real, "root changed before removal")], False
         os.rmdir(name, dir_fd=parent_fd)
     except OSError as exc:
-        return [(root_real, f"{type(exc).__name__}: {exc}")]
+        return [(root_real, f"{type(exc).__name__}: {exc}")], False
     finally:
         os.close(parent_fd)
-    return []
+    return [], False
 
 
 def _pid_alive(pid):
@@ -1589,6 +1610,12 @@ def _has_round_dir(fd):
             ROUND_RE.fullmatch(entry.name) and entry.is_dir(follow_symlinks=False)
             for entry in entries
         )
+
+
+def _is_empty_dir(fd):
+    """True when the directory open at fd has no entries."""
+    with os.scandir(fd) as entries:
+        return next(entries, None) is None
 
 
 def check_sweep_parent_arg(parent):
@@ -2586,6 +2613,13 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         verdict, detail = judge(fd, new_display, deadline, touch=lambda: stamp(fd))
         if verdict == "no-evidence" and kind == "leftover":
             verdict = "fresh" if detail == FUTURE_DETAIL else "stale"
+        if verdict == "no-evidence" and not detail and _is_empty_dir(fd):
+            # An empty root is judged no-evidence and never moved aside, so one found
+            # empty here was emptied after the move, by its own session (prune --keep 0
+            # or end), which wants it gone. A begin of that session that still writes
+            # into it through a descriptor opened before the move refuses at its own
+            # root-moved check before it creates a round, so the delete takes no round.
+            verdict = "stale"
         if verdict != "stale":
             why = "sweep time budget spent at the re-check" if verdict == "budget" else "live after rename"
             if not rename_back(why):
@@ -2984,9 +3018,21 @@ def cmd_prune(args):
         os.close(root_fd)
     root_report = ""
     if args.keep == 0:
+        gone = False
         if not unsafe_left and not failures and root_st is not None:
-            failures.extend(rmdir_root(root_real, root_st))
-        root_report = " root=left" if (unsafe_left or failures) else " root=removed"
+            root_failures, gone = rmdir_root(root_real, root_st)
+            failures.extend(root_failures)
+        if unsafe_left or failures:
+            root_report = " root=left"
+        elif gone:
+            root_report = " root=gone"
+            warnings.append(
+                f"review-scratch: warning: root {root_real} was moved aside during the prune"
+                " (another session's sweep); its emptied directory is left for that sweep"
+                " to remove"
+            )
+        else:
+            root_report = " root=removed"
     kept_labels = ",".join(label for _, label, _ in kept) or "-"
     pruned_labels = label_list(pruned)
     skipped_labels = ",".join(skipped) or "-"
@@ -3011,6 +3057,13 @@ def _is_non_dir_at(parent_fd, name):
     return not stat.S_ISDIR(st.st_mode)
 
 
+def _is_marker_or_cache(name):
+    """The session marker, the sweep cache, or a sweep's temporary cache file."""
+    return name in (SESSION_MARKER, SWEEP_CACHE) or (
+        name.startswith(SWEEP_CACHE + ".") and name.endswith(".tmp")
+    )
+
+
 def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, warnings,
                         rounds=(), removed=None):
     """At --keep 0, remove every remaining child of the root; the marker goes last.
@@ -3023,7 +3076,7 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
     unsafe_left = bool(skipped)
 
     def note_removed(name, path):
-        if removed is not None and name not in rounds and name not in (SESSION_MARKER, SWEEP_CACHE):
+        if removed is not None and name not in rounds and not _is_marker_or_cache(name):
             removed.append(path)
     done = {os.path.basename(path) for path in pruned} | set(skipped)
     try:
@@ -3107,7 +3160,10 @@ def cmd_begin(args):
     # while it was open are judged by their own mode, not trusted.
     private = root_state is None or (root_state.st_mode & 0o077) == 0
     try:
-        ensure_private_root(root_real, existed=root_state is not None)
+        ensure_private_root(
+            root_real,
+            seen=None if root_state is None else (root_state.st_dev, root_state.st_ino),
+        )
     except RootVanished:
         raise Refusal(root_moved_refusal(root_real))
     except OSError as exc:
