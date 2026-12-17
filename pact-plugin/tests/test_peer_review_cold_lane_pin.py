@@ -640,7 +640,8 @@ class TestReviewScratchLifecycle:
         ("`begin` exits 1 (a usage error, including a malformed session, label or lane, or a relative root, "
          "or a root it cannot create, including an unreadable one), "
          "2 (a refused root: unsafe, misnamed, holding another session's marker, or moved by another session's "
-         "sweep, which the message names as `root moved`) or 3 "
+         "sweep, which the message names as `root moved`; or a refused round: a round path that is not a plain "
+         "directory inside the root, or a `tmp` under the round that is not a directory) or 3 "
          "(free space below the threshold or unmeasurable) without creating a "
          "usable round and prints no JSON", (
          "the begin failure contract — no usable round and no JSON on 1/2/3")),
@@ -655,7 +656,7 @@ class TestReviewScratchLifecycle:
          "`failed=<path>: <error>`, and the round still counts as not started — "
          "record the leftover path with the refusal", (
          "the usable-round creation-failure leftover sentence")),
-        ("On exit 1 or 2, fix the flag, root, session, label or environment "
+        ("On exit 1 or 2, fix the flag, root, round, session, label or environment "
          "setting the message names and re-run", (
          "the exit-1/2 fix-and-rerun route")),
         ('if the re-run cannot proceed, record the round as not started as the '
@@ -702,7 +703,8 @@ class TestReviewScratchLifecycle:
          "the round-start begin's shell timeout")),
         ("to reclaim that root, and report its exit and warning lines to the user. If that `sweep` is cut off or "
          "keeps running in the background, wait for it to finish or stop it with `TaskStop`, and continue: it never "
-         "deletes a round in this session's own root.", (
+         "deletes a round in this session's own root, though a moved-aside leftover of this session's tag that a "
+         "crashed sweep left behind is judged like any other root and can be removed.", (
          "what to do with a reclaiming sweep that is cut off or backgrounded")),
         ("If `begin` is killed before it prints its JSON, or keeps running in the background past the timeout, "
          "re-run the same `begin` with the same label and use the round it prints; if the first `begin` still "

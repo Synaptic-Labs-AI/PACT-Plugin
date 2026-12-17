@@ -204,7 +204,9 @@ class TestStep3ReviewScratchSweep:
         )
         assert (
             "The sweep does not wait for this: it never deletes a round in this "
-            "session's own root, where its live rounds are."
+            "session's own root, where its live rounds are, though a moved-aside leftover "
+            "of this session's tag that a crashed sweep left behind is judged like any "
+            "other root and can be removed."
         ) in step3, (
             "step 3 no longer says the sweep runs whatever the state of this "
             "session's own rounds"
@@ -245,8 +247,9 @@ class TestStep3ReviewScratchSweep:
 
     def test_the_sweep_runs_before_the_keep_0_prune(self, step3):
         # DESIGN-INTENT: the sweep reads its cannot-delete records from this
-        # session's own root, which prune --keep 0 removes; pruning first makes
-        # wrap-up's sweep fail on the same undeletable root at every run.
+        # session's own root, which prune --keep 0 removes; pruning first would
+        # make wrap-up's own sweep exit 4 on that undeletable root instead of
+        # reporting the cached keep.
         sweep = step3.find(" sweep --session 3f2a9c1e")
         prune = step3.find("prune --session 3f2a9c1e")
         assert sweep != -1 and prune != -1, "step 3 lost the sweep or the prune"

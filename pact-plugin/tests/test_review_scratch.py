@@ -3956,6 +3956,32 @@ def test_keep_zero_names_no_entry_it_failed_to_remove(tmp_path, capsys, monkeypa
     assert (root / failing).exists()
 
 
+def test_keep_zero_never_names_a_round_its_retry_removed(tmp_path, capsys, monkeypatch):
+    """A round the main loop failed to remove and the children pass then
+    removed is a round, so it gets no 'prune removed' line."""
+    root = make_root(tmp_path)
+    make_round(root, "r01", files=("x.txt",))
+    (root / "loose.txt").write_text("z", encoding="utf-8")
+    real_remove = review_scratch.safe_remove_at
+    calls = []
+
+    def safe_remove_at(parent_fd, name, path, warnings):
+        calls.append(name)
+        if calls.count("r01") == 1 and name == "r01":
+            return [(path, "PermissionError: [Errno 13] Permission denied")]
+        return real_remove(parent_fd, name, path, warnings)
+
+    monkeypatch.setattr(review_scratch, "safe_remove_at", safe_remove_at)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    assert calls.count("r01") == 2, calls  # failed once, then retried
+    assert rc == review_scratch.OK, err
+    assert not root.exists()
+    real = os.path.realpath(root)
+    assert [line for line in err.splitlines() if "prune removed" in line] == [
+        f"review-scratch: prune removed {os.path.join(real, 'loose.txt')} (not a round)"
+    ], err
+
+
 def test_keep_one_names_no_entry_as_removed(tmp_path, capsys):
     """Only --keep 0 removes entries that are not rounds, so only it names them."""
     root = make_root(tmp_path)
@@ -5805,6 +5831,27 @@ def test_a_root_live_within_the_entry_limit_gets_no_live_record(tmp_path, capsys
     assert _reasons(payload)[big.name].startswith("live: "), payload
     assert big.name not in _own_cache(parent)
 
+
+
+@pytest.mark.parametrize(
+    "reason, stale_stamps",
+    [("no-marker", False), ("entry-limit", False), ("no-evidence: nothing to date", True)],
+    ids=["no-marker", "entry-limit", "no-evidence-changed"],
+)
+def test_a_record_of_another_reason_gives_a_root_found_live_no_live_record(tmp_path, capsys, clock, reason, stale_stamps):
+    """Only a budget record or an earlier live record makes the sweep command
+    record a root it finds live within the entry limit; a cached record of any
+    other reason that the walk goes past leaves no record."""
+    parent = sweep_parent_dir(tmp_path)
+    big = _live_big_root(parent)
+    record = _record_for(big, reason)
+    if stale_stamps:
+        record["mtime_ns"] -= 1  # the root changed since, so the record no longer keeps it
+    _write_own_cache(parent, {big.name: record})
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload)[big.name].startswith("live: "), payload
+    assert big.name not in _own_cache(parent), _own_cache(parent)
 
 @pytest.mark.parametrize("trigger", _LIVE_TRIGGERS)
 @pytest.mark.parametrize("past_expiry", [False, True], ids=["last-second-held", "lapsed"])

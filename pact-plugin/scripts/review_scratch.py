@@ -74,8 +74,9 @@ SWEEP_CACHE_MAX_BYTES = 1 << 20
 SWEEP_BUDGET_SECONDS = 20  # a round-start begin's sweep stops starting work after this
 ENTRY_LIMIT_REASON = "entry-limit"  # a round-start walk past WALK_LIMIT entries
 BUDGET_REASON = "budget"  # a cache record a round-start begin skips; the sweep command walks it
-# A root the sweep command found live past WALK_LIMIT entries or after a budget
-# record: a round-start begin skips it silently while the record holds.
+# A root the sweep command found live past WALK_LIMIT entries, after a budget
+# record, or after an earlier live record (re-dated): a round-start begin skips
+# it silently while the record holds.
 LIVE_REASON = "found live by the sweep command"
 OVERRUN_SKIP = "walk overran an earlier begin's time budget (cached)"
 
@@ -2424,9 +2425,10 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                 or (cached is not None and cached["reason"] in (BUDGET_REASON, LIVE_REASON))
             ):
                 # A round-start begin would stop at its entry limit or time budget and
-                # warn (an earlier live record re-dates): record the live verdict, dated by the entry that showed it (not
-                # past now). A root whose evidence later stops counting can turn stale
-                # sooner; begin leaves it until the record lapses, the sweep command not.
+                # warn (an earlier live record re-dates): record the live verdict, dated
+                # by the entry that showed it (not past now). A root whose evidence later
+                # stops counting can turn stale sooner; begin leaves it until the record
+                # lapses, the sweep command not.
                 try:
                     cst = os.fstat(fd)
                 except OSError:
