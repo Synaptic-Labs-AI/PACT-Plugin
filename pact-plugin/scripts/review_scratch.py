@@ -288,8 +288,11 @@ judging it ('cannot judge: unreadable directory PATH'), unless it has no search
 own modification and change times. An earlier sweeper's aside is judged like a
 root, except that one with nothing to date is removed and one holding a file or
 directory dated over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is treated as live (renamed back like any
-live aside). So an aside whose sweeper crashed while deleting it is kept until
-the directories that delete changed are older than the orphan age.
+live aside). So an aside whose sweeper crashed while deleting it is kept, or
+renamed back to pact-review-TAG when its own marker survived and that name is
+free, until the directories that delete changed are older than the orphan age,
+and a later sweep then removes it: a 'found ... live and renamed it back'
+warning can name such remains, not only a live session's root.
 
 Every root or aside kept without a verdict (for example group-writable, a
 foreign marker, no marker and no rNN directory, entry-limit over

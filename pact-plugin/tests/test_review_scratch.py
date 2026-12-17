@@ -7150,6 +7150,31 @@ def test_an_unreadable_subdirectory_counts_from_exactly_the_orphan_age_to_1_h_ah
             os.chmod(drop, 0o700)
 
 
+def test_a_partial_delete_with_its_marker_is_renamed_back_then_swept_once_idle(tmp_path, capsys, monkeypatch):
+    """A sweeper killed mid-delete left an aside whose marker survived: while the
+    directories that delete emptied are fresh, a later sweep finds it live and
+    renames it back to its root's free name, with the found-live warning; once
+    those directories pass the orphan age, the next sweep removes the root."""
+    clock_at = [NOW]
+    monkeypatch.setattr(review_scratch, "_now", lambda: clock_at[0])
+    parent = sweep_parent_dir(tmp_path)
+    aside = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-424242-{LEFTOVER_SUFFIX}"
+    (aside / "r01" / "emptied").mkdir(mode=0o700, parents=True)
+    (aside / review_scratch.SESSION_MARKER).write_text("0a1b2c3d\n", encoding="utf-8")
+    _age(aside / review_scratch.SESSION_MARKER, 200)
+    _age(aside / "r01" / "emptied", 2)  # the killed delete emptied it 2 h before NOW
+    _age(aside / "r01", 2)
+    _age(aside, 2)
+    root = parent / "pact-review-0a1b2c3d"
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [] and root.is_dir() and not aside.exists(), payload
+    assert f"review-scratch: warning: sweep found {aside} live and renamed it back to {root}\n" in err
+    clock_at[0] = NOW + 97 * HOUR
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(root)] and not root.exists(), payload
+
 @needs_non_root
 @pytest.mark.parametrize(("hours", "kept"), [(1, True), (200, False)])
 def test_a_leftover_with_an_unsearchable_directory_is_judged_not_stranded(
@@ -11131,9 +11156,10 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "A moved-aside root that an interrupted sweep left behind is judged like a root, by its files and "
         "directories, including a subdirectory the walk cannot read, except that one with nothing to date is "
         "removed, while one holding a file or directory dated more than 1 h ahead is treated as live and renamed "
-        "back like any live aside. So one whose sweeper crashed while deleting it is kept until the directories "
-        "that delete changed are older than the orphan age, which holds disk space but never deletes a root a "
-        "crashed sweeper found live.",
+        "back like any live aside. So one whose sweeper crashed while deleting it is kept, or renamed back to its "
+        "session root's name when its own marker survived and that name is free, until the directories that "
+        "delete changed are older than the orphan age, which holds disk space but never deletes a root a crashed "
+        "sweeper found live.",
         "one more than 128 directories deep, one whose walk in a round-start `begin` visits more than 1000000 "
         "entries (the `sweep` command has no entry limit, so it judges such a root again and removes it once idle),",
         "even when it holds only directories; one with nothing it can date is kept instead",
@@ -11177,7 +11203,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "that session's earlier rounds are lost`; the name is checked just before and just after the delete, and a "
         "non-directory there is named as `a non-directory entry` instead; when only the check before the delete saw "
         "the entry, the warning says `had made` or `was`. When a write the liveness rule counts (to a single-link "
-        "file, or to a directory except in a leftover aside), such as a heartbeat, reaches the moved root itself "
+        "file or to a directory), such as a heartbeat, reaches the moved root itself "
         "before the sweep's re-check, the re-check finds the root live and moves it back.",
         "A caller mistake is a usage error (exit 1), checked before any safety refusal: a malformed or too-long "
         "`--session`, `--label` or `--lane` (for `begin`, `end` and `prune` as for `sweep`), and a relative "
@@ -11191,8 +11217,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "its modification and change times, and a no-marker root's activity by its change time and a leftover aside's "
         "by the later of its modification and change times, so rewriting an existing file in place with a tool that restores its old modification time does not count; creating an entry in a directory below a session root "
         "still does, since it changes that directory's time. A round an older plugin version has just created, which holds only directories, is therefore "
-        "kept, unless a sweeper crashes after moving its root aside and before re-checking it: a later sweep judges "
-        "that aside by its files only and deletes it.",
+        "kept, also when a sweeper crashes after moving its root aside and before re-checking it: a later sweep "
+        "judges that aside like a root, so its directories count.",
         "only the prune waits for live rounds, since the sweep never deletes a round in this session's root at its "
         "own path; a leftover aside of this session's tag is judged like any other. Wrap-up runs the sweep with a "
         "shell timeout of at least 10 minutes and never stops it: a sweep moved to the background at its timeout is "
@@ -11408,6 +11434,8 @@ def test_the_changelog_states_each_rule_the_code_holds(phrase):
     "only files count",
     "leaves the interrupted delete for an hour after",
     "stop that `begin` or wait for it to finish",
+    "by its files only",
+    "except in a leftover aside",
 ])
 def test_the_changelog_drops_the_wording_its_rules_replaced(phrase):
     """The wording a narrower, removed or repeated rule replaced is gone."""
@@ -11930,8 +11958,10 @@ def test_every_help_text_is_wrapped_to_the_terminal_width():
             "warning 'contents dated in the future', while those entries are dated ahead",
             "a file with more than one hard link never counts, so writes only to hard-linked files (such as git "
             "objects a clone shares with another checkout) do not keep a root alive;",
-            "So an aside whose sweeper crashed while deleting it is kept until the directories that delete changed "
-            "are older than the orphan age.",
+            "So an aside whose sweeper crashed while deleting it is kept, or renamed back to pact-review-TAG when its "
+            "own marker survived and that name is free, until the directories that delete changed are older than the "
+            "orphan age, and a later sweep then removes it: a 'found ... live and renamed it back' warning can name "
+            "such remains, not only a live session's root.",
             "A root a round-start begin's budget leaves after walking it is recorded too: it makes a later "
             "round-start begin skip that root "
             "while the record holds and visit it last once it lapses, and sweep itself walks it once the safety checks "
@@ -12005,7 +12035,7 @@ def test_every_help_text_is_wrapped_to_the_terminal_width():
             "live past the entry limit", "finds live only past 1000000 entries",
             "or that holds a budget record, is recorded as", "dated by the entry that showed it live",
             "which the sweep command then walks to the end for", "unless something would keep the root",
-            "only files count toward its age", "however recently its directories changed",
+            "only files count toward its age", "however recently its directories changed", "by its files only",
             "keeps the aside when its own time is within the orphan age"]),
     ],
     ids=["main", "begin", "end", "prune", "sweep"],
