@@ -37,7 +37,7 @@ hook fail-open would allow the destructive Edit; a script fail-open only
 produces an UNEVALUABLE that the command must handle.
 
 Usage:
-  python3 "${CLAUDE_PLUGIN_ROOT}/scripts/archive_pin.py" --index N
+  python3 "{plugin_root}/scripts/archive_pin.py" --index N
   # tests only, and the store must be PRESENT first: the memory CLI refuses a
   # `--db-path` naming an absent store for each command other than `setup`.
   python3 .../pact-memory/scripts/cli.py setup --db-path /tmp/test.db

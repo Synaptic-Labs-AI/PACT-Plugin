@@ -924,6 +924,8 @@ SHELL_COMMANDS = {
         "git branch -d": "counted",
         "SHA=<head>": "counted",  # first line of the watcher loop, armed in the background
         "git worktree list": "read",
+        "test -e '<path>' -o -L '<path>' && echo PRESENT || echo ABSENT": "read",
+        "find '<folder>/' -maxdepth 1 -name '<file name>'": "read",
         "cat " + _TASK_FILE + '{team_name}/{taskId}.json" | jq .metadata.<key>': "read",
         "gh pr list": "read",
         "gh issue create": "counted",
@@ -945,6 +947,15 @@ SHELL_COMMANDS = {
         "sleep 60": "counted",
         "done": "counted",
         "echo \"TIMED OUT after 30 minutes — still pending:\"; printf '%s\\n' \"$OUT\"; exit 1": "counted",
+        # Named by the file-probe rule as a form not to probe with, and a form
+        # to keep; the placeholder reads as a redirect, so as written it counts.
+        "grep -c": "read",
+        "grep -q": "read",
+        "wc -l": "read",
+        "cat <task file> | jq ...": "counted",
+        # The completion-marker form the file-probe rule tells an agent to run a
+        # background command with; it writes files, so it counts.
+        "<command> > out 2>&1; echo rc=$? > out.done": "counted",
     },
 }
 # Commands the lead files named before their git and gh lists moved into

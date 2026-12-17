@@ -76,6 +76,7 @@ from __future__ import annotations
 # ─── stdlib first (used by _emit_load_failure_deny BEFORE wrapped imports) ───
 import json
 import os
+import re
 import sys
 from typing import NoReturn
 
@@ -324,6 +325,8 @@ try:
 
     import shared.pact_context as pact_context
     from shared import BOOTSTRAP_MARKER_NAME
+    from shared.constants import COMPACT_SUMMARY_NAME
+    from shared.paths import get_claude_config_dir
     from shared.marker_schema import (
         MARKER_MAX_BYTES,
         MARKER_SCHEMA_VERSION,
@@ -747,26 +750,106 @@ def _check_tool_allowed(input_data: dict) -> str | None:
 
 
 # The tools a read of the compaction summary arrives as: the lead's recovery
-# Read, and the secretary's Read or Bash.
-_SUMMARY_READ_TOOLS = frozenset({"Read", "Bash"})
+# Read, the secretary's Glob, Read or Bash, and a Grep over the file.
+_SUMMARY_READ_TOOLS = frozenset({"Read", "Glob", "Grep", "Bash"})
+# The name without its extension, so the archive rename compact-summary-<ts>.txt also settles.
+_SUMMARY_STEM = COMPACT_SUMMARY_NAME.rsplit(".", 1)[0]
+
+
+def _search_root_may_hold_summary(root, cwd) -> bool:
+    """True when a Glob or Grep search root is the pact-sessions directory, inside it or above it.
+
+    Summaries live only under pact-sessions in the config root, so a search rooted
+    anywhere else never reaches one. A relative root is joined to the frame cwd, and
+    no root means the cwd. Both sides are resolved with realpath, which reads links
+    but lists no directory. A root that cannot be worked out counts as holding one.
+    """
+    try:
+        if isinstance(root, str) and root:
+            root = os.path.expanduser(root)
+            if not os.path.isabs(root):
+                root = os.path.join(cwd, root)
+        else:
+            root = cwd
+        if not os.path.isabs(root):
+            return True
+        root = os.path.realpath(root)
+        sessions = os.path.realpath(get_claude_config_dir() / "pact-sessions")
+        return os.path.commonpath([root, sessions]) in (root, sessions)
+    except Exception:
+        return True
+
+
+def _glob_root(tool_input):
+    """The folder a Glob searches: an absolute pattern's literal prefix, else its path."""
+    pattern = tool_input.get("pattern")
+    if isinstance(pattern, str) and os.path.isabs(pattern):
+        return os.path.dirname(re.split(r"[*?[{]", pattern, maxsplit=1)[0])
+    return tool_input.get("path")
+
+
+def _grep_may_read_summary(tool_input, cwd) -> bool:
+    """True when a Grep may read the summary: its search root may hold one.
+
+    Its pattern is a regex over file contents and names no file, and its glob is
+    not read. A search root _search_root_may_hold_summary rules out never settles.
+    Otherwise it settles, except for a path naming one existing file other than
+    the summary, which is all the Grep reads. A path whose name, or whose resolved
+    path, names the summary settles, so a link to the summary under another name
+    does. A relative path with no string cwd to resolve it against settles.
+    Input that is not a dict has no readable path, so it is judged by the cwd as a
+    Grep with no path is, the same fallback Glob uses.
+    """
+    path = tool_input.get("path") if isinstance(tool_input, dict) else None
+    if not _search_root_may_hold_summary(path, cwd):
+        return False
+    if not isinstance(path, str) or not path:
+        return True
+    path = os.path.expanduser(path)
+    if not os.path.isabs(path) and not isinstance(cwd, str):
+        return True
+    full = os.path.join(cwd if isinstance(cwd, str) else "", path)
+    try:
+        resolved = os.path.realpath(full)
+    except (OSError, ValueError):
+        return True
+    if _SUMMARY_STEM in path.lower() or _SUMMARY_STEM in resolved.lower():
+        return True
+    return not os.path.isfile(full)
 
 
 def _settle_before_summary_read(input_data: dict) -> None:
-    """Settle staged compaction summaries before a Read or Bash that names one.
+    """Settle staged compaction summaries before a Read, Glob, Grep or Bash that may read one.
 
-    postcompact_archive stages each summary instead of writing
-    compact-summary.txt, because in every capture the transcript records that
-    say whose compaction it was landed after the compaction hooks had returned.
-    This hook runs before the tool does, so settling here puts the lead's
-    summary in place before the read opens the file. Every other call pays one
-    string test: the import sits after that test and inside the try, so a broken
-    module can never reach this gate's decision. Never raises, and never changes
-    the decision.
+    Settle rule: a Read or Bash settles when its input names the summary. A Glob
+    or Grep settles when its search root is the pact-sessions directory, inside it
+    or above it, whatever its pattern or glob; a Grep whose path names one existing
+    file other than the summary does not (_grep_may_read_summary). When unsure, it
+    settles: settling is harmless while no stage is pending.
+    Cost: a Read or Bash pays one string test, a Glob or Grep a realpath of its
+    root and one of <config>/pact-sessions, and a Grep of one path also a
+    realpath of that path and a file test. A call that settles also lists the
+    session folder, and polls each staged summary younger than
+    compaction_owner.FRESH_S whose owner is not yet known for up to
+    compaction_owner.READ_WAIT_S, ending the pass at the first one still unknown.
+    So while a summary is pending, a Glob or Grep with no path in a session whose
+    cwd is at, inside or above <config>/pact-sessions can wait that long per
+    summary.
+    Never raises, and never changes the decision.
     """
     try:
-        if input_data.get("tool_name") not in _SUMMARY_READ_TOOLS:
+        tool_name = input_data.get("tool_name")
+        if tool_name not in _SUMMARY_READ_TOOLS:
             return
-        if "compact-summary" not in json.dumps(input_data.get("tool_input")):
+        tool_input = input_data.get("tool_input")
+        if tool_name == "Grep":
+            if not _grep_may_read_summary(tool_input, input_data.get("cwd")):
+                return
+        elif tool_name == "Glob":
+            root = _glob_root(tool_input) if isinstance(tool_input, dict) else None
+            if not _search_root_may_hold_summary(root, input_data.get("cwd")):
+                return
+        elif _SUMMARY_STEM not in json.dumps(tool_input).lower():
             return
         from shared import compaction_owner
 
