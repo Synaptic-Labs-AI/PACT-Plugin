@@ -5038,10 +5038,10 @@ def test_a_record_is_dropped_for_a_root_whose_marker_is_refused(tmp_path, capsys
     root, _record = _stale_root_with_record(parent)
     real_read = review_scratch.read_session_marker_at
 
-    def refusing_read(fd, display):
+    def refusing_read(fd, display, **kwargs):
         if display.endswith(root.name):
             raise review_scratch.Refusal("unreadable marker")
-        return real_read(fd, display)
+        return real_read(fd, display, **kwargs)
 
     monkeypatch.setattr(review_scratch, "read_session_marker_at", refusing_read)
     rc, payload, err = _sweep(capsys, parent)
@@ -6890,6 +6890,39 @@ def test_a_root_whose_marker_names_its_own_session_again_is_judged_not_kept_from
     assert not root.exists()
 
 
+def _marker_owned_by_another_user(monkeypatch, root):
+    """Make the fstat of ROOT's marker report another uid, for any test user."""
+    marker = os.stat(root / review_scratch.SESSION_MARKER)
+    target = (marker.st_dev, marker.st_ino)
+    real_fstat = os.fstat
+
+    def fstat(fd):
+        st = real_fstat(fd)
+        if (st.st_dev, st.st_ino) != target:
+            return st
+        fields = list(st[:10])
+        fields[4] = os.geteuid() + 1  # st_uid
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(review_scratch.os, "fstat", fstat)
+
+
+def test_a_root_whose_marker_another_user_owns_is_kept_not_judged(tmp_path, capsys, clock, monkeypatch):
+    """The sweep refuses a marker that names the root's tag but is owned by
+    another user: the root is kept, reported and recorded, never swept."""
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)  # the record lives in your own root
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    _marker_owned_by_another_user(monkeypatch, root)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    reason = f"marker: session marker must be owned by the current user: {root / review_scratch.SESSION_MARKER}"
+    assert _reasons(payload)[root.name] == reason, payload
+    assert _kept_line(root, reason) in err, err
+    assert payload["swept"] == [] and (root / "r01" / "lane" / "f.txt").is_file()
+    assert _own_cache(parent)[root.name]["reason"] == reason
+
+
 @pytest.mark.parametrize("refusal", ["refused-read", pytest.param("mode-000", marks=needs_non_root)])
 def test_a_root_whose_refused_marker_is_readable_again_is_judged_not_kept_from_its_record(
     tmp_path, capsys, clock, monkeypatch, refusal
@@ -6907,10 +6940,10 @@ def test_a_root_whose_refused_marker_is_readable_again_is_judged_not_kept_from_i
     if refusal == "mode-000":
         os.chmod(marker, 0o000)
     else:
-        def refusing_read(fd, display):
+        def refusing_read(fd, display, **kwargs):
             if display.endswith(root.name):
                 raise review_scratch.Refusal(f"cannot read session marker {display}: refused")
-            return real_read(fd, display)
+            return real_read(fd, display, **kwargs)
 
         monkeypatch.setattr(review_scratch, "read_session_marker_at", refusing_read)
     rc, payload, err = _sweep(capsys, parent)
@@ -7574,6 +7607,42 @@ def test_a_recheck_after_the_rename_that_runs_out_of_time_moves_the_root_back(
         assert (root / "r01" / "lane" / "f.txt").is_file() and _asides(parent) == []
         assert _budget_line(root) in err, err
         _assert_budget_record(parent, root)
+
+
+def test_a_recheck_overrun_records_nothing_when_another_directory_holds_the_name_after_the_move_back(
+    tmp_path, capsys, monkeypatch
+):
+    """The budget record after a re-check overrun is written only for the
+    directory that was moved back: when another directory holds the name by the
+    time it is stat'd, nothing is recorded for that name."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    clock = _monotonic_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    displaced = parent / "displaced"
+    real_rename = review_scratch._rename_noreplace_at
+    swapped = []
+
+    def back_then_displaced(src, dst, dir_fd):
+        done = real_rename(src, dst, dir_fd)
+        if dst == root.name and src.startswith(review_scratch.SWEEPING_PREFIX):
+            if not done:  # no native no-replace rename: finish the move back here
+                os.rename(src, dst, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                done = True
+            # Between the move back and the record's stat, another directory takes the name.
+            os.rename(dst, displaced.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            os.mkdir(dst, 0o700, dir_fd=dir_fd)
+            swapped.append(dst)
+        return done
+
+    monkeypatch.setattr(review_scratch, "_rename_noreplace_at", back_then_displaced)
+    walks = _spend_budget_on_walk(monkeypatch, clock, 2)
+    rc, out, err = _begin_own(capsys, parent)
+    assert rc == 0, err
+    assert len(walks) == 2 and swapped == [root.name], (walks, swapped)
+    assert json.loads(out)["swept"] == []
+    assert (displaced / "r01" / "lane" / "f.txt").is_file() and root.is_dir()
+    assert root.name not in _own_cache(parent), "a budget record was written for a directory never walked"
 
 
 @pytest.mark.parametrize("spent", ["at-the-recheck", "before-the-rename"])
@@ -9202,8 +9271,9 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         f"Its {review_scratch.SWEEP_BUDGET_SECONDS:g} s time budget bounds the whole sweep: after it no root's first "
         "check starts and no root is moved aside, a first check still running stops and leaves its root where it "
         "was, and a second check still running after a root was moved aside stops and moves the root back; each such "
-        "root is left for a later sweep. A delete that has started always finishes, so a round-start `begin` can "
-        "take the budget plus at most one root's delete. "
+        "root is left for a later sweep. A delete that has started always finishes, so the sweep can take the budget "
+        "plus at most one root's delete; the `begin`'s prune of its own rounds and the clearing of their `tmp` "
+        "directories are not bounded by the budget. "
         "The cold-lane instructions run that `begin` with a shell timeout of at least 10 minutes and, when it is "
         "killed before printing its JSON, re-run it with the same label, which reuses the round if the killed "
         "`begin` had already made it; the re-run's sweep finishes the interrupted delete "
@@ -9218,8 +9288,9 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "`sweep deleted ASIDE, judged idle past the orphan age, while its session has made a fresh root at ROOT; "
         "that session's earlier rounds are lost`; the name is checked just before and just after the delete, and a "
         "non-directory there is named as `a non-directory entry` instead; when only the check before the delete saw "
-        "the entry, the warning says `had made` or `was`. A heartbeat or any other write that "
-        "reaches the moved root itself before the sweep's re-check moves it back.",
+        "the entry, the warning says `had made` or `was`. A write the liveness rule counts (to a single-link "
+        "file, or to a directory except in a leftover aside), such as a heartbeat, that reaches the moved root "
+        "itself before the sweep's re-check moves it back.",
         "A caller mistake is a usage error (exit 1), checked before any safety refusal: a malformed or too-long "
         "`--session`, `--label` or `--lane` (for `begin`, `end` and `prune` as for `sweep`), and a relative "
         "`--root` or `--parent` or one with a `..` component. A root of `/`, a wrong root name, the home "
@@ -9321,6 +9392,8 @@ def test_the_changelog_states_each_rule_the_code_holds(phrase):
     "only files and subdirectories the walk cannot read count",
     "can take the budget plus a re-check and a delete of every dead root it judged within it",
     "A root whose check ran out is recorded",
+    "so a round-start `begin` can take the budget plus at most one root's delete",
+    "A heartbeat or any other write that reaches the moved root",
     "is a usage error (exit 1) rather than a safety refusal (exit 2)",
     "re-run it with the same label: its sweep finishes the interrupted delete",
     "(refused with `--lane`)", "so that session's next `begin` visits it last",
@@ -9664,7 +9737,9 @@ def test_an_entry_the_gate_skips_for_good_is_neither_reported_nor_recorded(tmp_p
             "any error inside the sweep stops it with a warning, and begin goes on to create the round and keeps its "
             "own exit.",
             "A root whose walk needs more than the budget is never finished by begin, only by the sweep command.",
-            "A delete that has started always finishes, so a begin can take the budget plus at most one root's delete.",
+            "A delete that has started always finishes, so the sweep can take the budget plus at most one root's "
+            "delete; the prune of this session's own rounds and the clearing of their tmp directories before it are "
+            "not bounded by the budget.",
             "an exit-3 refusal gives the sweep command that finishes them, as it does when the sweep stopped on an "
             "error other than a refused parent, for which it says what to fix instead; when neither happened but the "
             "sweep kept roots without judging them, it gives the sweep command that re-checks them instead.",
@@ -9672,6 +9747,7 @@ def test_an_entry_the_gate_skips_for_good_is_neither_reported_nor_recorded(tmp_p
             "directories, then sweeps the root's parent (see sweep --help).",
         ], [
             "covers only the liveness walks", "deletes every dead root it judged within the budget",
+            "so a begin can take the budget plus at most one root's delete",
             "A root whose walk stopped is recorded",
             "always finishes its re-check",
             "A begin without --lane first sweeps the root's parent",

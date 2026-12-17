@@ -181,8 +181,9 @@ retained rounds' tmp directories, then sweeps the root's parent (see sweep
 walk starts and no root is moved aside, a running walk stops, keeping its
 root, and a running re-check of a root already moved aside stops and moves it
 back; each such root is left for a later sweep. A delete that has started
-always finishes, so a begin can take the budget plus at most one root's
-delete. A root whose walk
+always finishes, so the sweep can take the budget plus at most one root's
+delete; the prune of this session's own rounds and the clearing of their tmp
+directories before it are not bounded by the budget. A root whose walk
 needs more than the budget is never finished by begin, only by the sweep
 command. A root the budget leaves after walking it (its walk stopped, it was
 judged stale after the budget was spent, or its re-check stopped and it was
@@ -482,11 +483,12 @@ def read_session_marker(root):
     return text or None
 
 
-def read_session_marker_at(root_fd, root_display):
+def read_session_marker_at(root_fd, root_display, owned=False):
     """read_session_marker through an open root descriptor.
 
     The descriptor pins the root: a later retarget of a symlinked --root
     component cannot change which marker is read or which tree it guards.
+    owned (the sweep's read) also refuses a marker another user owns.
     """
     display = os.path.join(root_display, SESSION_MARKER)
     try:
@@ -506,6 +508,8 @@ def read_session_marker_at(root_fd, root_display):
             raise Refusal(f"cannot inspect session marker {display}: {exc}")
         if not stat.S_ISREG(st.st_mode):
             raise Refusal(f"session marker must be a regular file: {display}")
+        if owned and st.st_uid != os.geteuid():
+            raise Refusal(f"session marker must be owned by the current user: {display}")
         try:
             data = os.read(fd, 4096)
         except OSError as exc:
@@ -2257,7 +2261,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             return unjudged_walk(reason, fd)
 
         try:
-            found = read_session_marker_at(fd, display)
+            found = read_session_marker_at(fd, display, owned=True)
         except Refusal as exc:
             return kept_unvouched(f"{MARKER_REFUSED_PREFIX}{exc}")
         if found is not None and found != tag:
@@ -2308,7 +2312,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             return skip("sweep time budget spent")
         verdict, detail = judge(fd, display, deadline)
         if verdict == "budget":
-            # The walk itself ran out: visit this root after the others next time.
+            # The walk itself ran out: the next round-start begin skips it while the record holds.
             cache_out[name] = budget_record(fst)
             left.append(display)
             return skip("sweep time budget spent")
@@ -2492,9 +2496,10 @@ def sweep_parent(parent, own_session, orphan_hours, dry_run, warnings, result=No
     A caller-supplied result is filled in place, so it keeps what was already
     swept when the sweep raises partway. With a deadline (a _monotonic() value)
     no root's walk starts after it passes and a first walk stops at it; each
-    such root is appended to left, and a root whose walk ran out is recorded so
-    the next budgeted sweep skips it (also appended to left) while the record
-    holds, and visits it last once it lapses.
+    such root is appended to left. A root the budget leaves after walking it (a
+    first walk that ran out, a stale root left unmoved, a re-check that ran out
+    and moved it back) is recorded so the next budgeted sweep skips it (also
+    appended to left) while the record holds, and visits it last once it lapses.
     """
     left = [] if left is None else left
     if result is None:
