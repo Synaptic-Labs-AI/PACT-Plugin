@@ -5548,18 +5548,63 @@ def test_a_reused_pid_does_not_keep_an_old_leftover(tmp_path, capsys, clock):
     assert not old.exists()
 
 
-def test_the_liveness_walk_stops_at_the_limit(tmp_path, capsys, clock, monkeypatch):
-    """A walk past WALK_LIMIT entries keeps the root as walk-limit."""
+def _budgeted_reasons(parent):
+    """The skip reasons of a sweep run as a round-start begin runs it, with a
+    deadline that never passes, so only the walk's own limits can stop it."""
+    result = review_scratch.sweep_parent(
+        str(parent), OWN, 96, False, [], deadline=review_scratch._monotonic() + 10 ** 6
+    )
+    return _reasons(result)
+
+
+def _big_root(parent):
+    return make_session_root(parent, "0a1b2c3d", age_hours=200, files=tuple(f"r01/f{i}.txt" for i in range(5)))
+
+
+def test_the_sweep_command_removes_a_stale_root_past_the_entry_limit(tmp_path, capsys, clock, monkeypatch):
+    """The sweep command has no time budget, so it walks a stale root however
+    many entries it holds; the entry limit binds only a round-start begin."""
     monkeypatch.setattr(review_scratch, "WALK_LIMIT", 3)
     parent = sweep_parent_dir(tmp_path)
-    big = make_session_root(
-        parent, "0a1b2c3d", age_hours=200, files=tuple(f"r01/f{i}.txt" for i in range(5))
-    )
+    big = _big_root(parent)
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
-    assert payload["swept"] == []
-    assert _reasons(payload)[big.name] == "walk-limit"
+    assert payload["swept"] == [str(big)], err
+    assert not big.exists()
+
+
+def test_a_round_start_begin_keeps_and_records_a_root_past_the_entry_limit(tmp_path, capsys, clock, monkeypatch):
+    """A round-start begin still stops a walk past WALK_LIMIT entries: it keeps
+    the root as entry-limit, records it, and the next begin names it from the record."""
+    monkeypatch.setattr(review_scratch, "WALK_LIMIT", 3)
+    parent = sweep_parent_dir(tmp_path)
+    big = _big_root(parent)
+    rc, _out, err = _begin_own(capsys, parent)
+    assert rc == 0, err
+    kept = f"{review_scratch.UNJUDGED_PREFIX}{big} without judging it: entry-limit; "
+    assert kept + "run the sweep command, which has no entry limit, to judge it" in err, err
+    assert _own_cache(parent)[big.name]["reason"] == "entry-limit"
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--session", OWN, "--label", "r02",
+        "--min-free-gb", "0",
+    )
+    assert rc == 0, err
+    assert f"{review_scratch.UNJUDGED_PREFIX}{big} without judging it: entry-limit (cached)" in err, err
     assert big.is_dir()
+
+
+def test_the_sweep_command_judges_again_a_root_recorded_for_the_entry_limit(tmp_path, capsys, clock, monkeypatch):
+    """An entry-limit record only spares a round-start begin the walk: the sweep
+    command walks the root again, without the entry limit, and removes it."""
+    monkeypatch.setattr(review_scratch, "WALK_LIMIT", 3)
+    parent = sweep_parent_dir(tmp_path)
+    big = _big_root(parent)
+    _write_own_cache(parent, {big.name: _record_for(big, "entry-limit")})
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert "(cached)" not in err, err
+    assert payload["swept"] == [str(big)], err
+    assert big.name not in _own_cache(parent)
 
 
 def test_the_aside_name_is_unique_per_sweep(tmp_path, capsys, clock, monkeypatch):
@@ -5617,6 +5662,12 @@ class _SortedScandir:
         return False
 
 
+def test_the_two_walk_limits_keep_a_root_under_their_own_reasons():
+    """A round-start walk past the entry limit and any walk past the depth limit
+    are recorded under different reasons, so the sweep command can judge the first again."""
+    assert (review_scratch.ENTRY_LIMIT_REASON, review_scratch.WALK_DEPTH_LIMIT) == ("entry-limit", 128)
+
+
 def test_walk_limit_is_one_million():
     """The cap is high enough for a real dead root (261294 entries measured)."""
     assert review_scratch.WALK_LIMIT == 1_000_000
@@ -5633,9 +5684,7 @@ def test_the_walk_stops_at_the_first_fresh_entry(tmp_path, capsys, clock, monkey
         files=("r01/a-fresh.txt",) + tuple(f"r01/old{i}.txt" for i in range(5)),
     )
     os.utime(root / "r01" / "a-fresh.txt", (NOW, NOW))
-    rc, payload, err = _sweep(capsys, parent)
-    assert rc == 0, err
-    assert _reasons(payload)[root.name] == f"live: {root / 'r01' / 'a-fresh.txt'}"
+    assert _budgeted_reasons(parent)[root.name] == f"live: {root / 'r01' / 'a-fresh.txt'}"
 
 
 def test_a_lane_begin_does_not_sweep(tmp_path, capsys, monkeypatch):
@@ -5916,9 +5965,7 @@ def test_a_root_marker_is_judged_before_its_subdirectories(tmp_path, capsys, clo
         files=tuple(f"r01/old{i}.txt" for i in range(5)) + ("zz-fresh.txt",),
     )
     os.utime(root / "zz-fresh.txt", (NOW, NOW))
-    rc, payload, err = _sweep(capsys, parent)
-    assert rc == 0, err
-    assert _reasons(payload)[root.name] == f"live: {root / 'zz-fresh.txt'}"
+    assert _budgeted_reasons(parent)[root.name] == f"live: {root / 'zz-fresh.txt'}"
 
 
 def test_an_exit3_lane_begin_prints_no_sweep_lines(tmp_path, capsys, monkeypatch):
@@ -6164,13 +6211,14 @@ def test_a_read_only_marker_still_gets_its_heartbeat(tmp_path, capsys, monkeypat
 
 
 def _cache_fixture(tmp_path, monkeypatch):
-    """A parent holding the sweeper's own root and one stale root the walk limit
-    keeps unjudged; returns (parent, own, stale, walked) where walked lists the
-    displays judge_liveness_fd was called with."""
-    monkeypatch.setattr(review_scratch, "WALK_LIMIT", 1)
+    """A parent holding the sweeper's own root and one stale root the depth
+    limit keeps unjudged (walk-limit, a record both commands honour); returns
+    (parent, own, stale, walked) where walked lists the displays
+    judge_liveness_fd was called with."""
+    monkeypatch.setattr(review_scratch, "WALK_DEPTH_LIMIT", 1)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
-    stale = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/a.txt", "r01/b.txt"))
+    stale = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/a.txt", "r01/sub/b.txt"))
     real_judge = review_scratch.judge_liveness_fd
     walked = []
 
@@ -6507,7 +6555,7 @@ def test_a_creation_failure_after_the_sweep_carries_the_sweep_report(
     lines = err.splitlines()
     assert any(x.startswith(f"review-scratch: sweep parent={parent} ") for x in lines), err
     assert any(
-        x.startswith(f"{review_scratch.UNJUDGED_PREFIX}{stale} without judging it: walk-limit") for x in lines
+        x.startswith(f"{review_scratch.UNJUDGED_PREFIX}{stale} without judging it: entry-limit") for x in lines
     ), err
 
 
@@ -7239,8 +7287,9 @@ def test_a_tree_deeper_than_the_depth_limit_is_kept_as_walk_limit_and_cached(
     tmp_path, capsys, clock, monkeypatch
 ):
     """A walk that would open a directory more than WALK_DEPTH_LIMIT
-    levels below the root keeps it as walk-limit, a lasting reason, so the next
-    sweep names it from the cache; a shallower stale root is still swept."""
+    levels below the root keeps it as walk-limit, a lasting reason; a shallower
+    stale root is still swept. Both the sweep command and a round-start begin
+    name it from the record."""
     monkeypatch.setattr(review_scratch, "WALK_DEPTH_LIMIT", 2)
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
@@ -7253,6 +7302,9 @@ def test_a_tree_deeper_than_the_depth_limit_is_kept_as_walk_limit_and_cached(
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert _reasons(payload)[deep.name] == "walk-limit (cached)"
+    rc, _out, err = _begin_own(capsys, parent)
+    assert rc == 0, err
+    assert f"{review_scratch.UNJUDGED_PREFIX}{deep} without judging it: walk-limit (cached)" in err, err
     assert deep.is_dir()
 
 
@@ -9232,7 +9284,14 @@ def test_the_finish_command_keeps_the_age_begin_used_when_the_environment_names_
     assert idle.is_dir()
 
 
-def _changelog_entry(version):
+_PLUGIN_VERSION = json.loads(
+    (Path(__file__).resolve().parents[1] / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")
+)["version"]
+
+
+def _changelog_entry(version=_PLUGIN_VERSION):
+    """This release's CHANGELOG section, whitespace-collapsed; the version comes
+    from plugin.json, so a renumbered release still finds its own notes."""
     text = (Path(__file__).resolve().parents[2] / "CHANGELOG.md").read_text(encoding="utf-8")
     start = text.index(f"## v{version}:")
     end = text.find("\n## ", start + 1)
@@ -9242,7 +9301,7 @@ def _changelog_entry(version):
 def test_the_changelog_states_only_single_link_files_keep_a_root_live():
     """A hardlinked file is never evidence, so the release note must not
     say any file keeps a root live."""
-    entry = _changelog_entry("4.9.7")
+    entry = _changelog_entry()
     assert "A root stays live while any single-link file in it, or any directory below it, changed" in entry
     assert "any file in it" not in entry
 
@@ -9259,7 +9318,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "within the orphan age, so one with nothing to date is removed, while one holding a file or directory dated "
         "more than 1 h ahead is treated as live and renamed back like any live aside. An aside whose name carries a PID below 1 "
         "is never read as a live sweeper's.",
-        "one with more than 1000000 entries or more than 128 directories deep",
+        "one more than 128 directories deep, one whose walk in a round-start `begin` visits more than 1000000 "
+        "entries (the `sweep` command has no entry limit, so it judges such a root again and removes it once idle),",
         "even when it holds only directories; one with nothing it can date is kept instead",
         "Sessions whose `TMPDIR` resolves to different directories never sweep each other.",
         "When a round-start `begin`'s sweep ran, its exit-3 refusal states the orphan age after which the sweep "
@@ -9271,12 +9331,13 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "unreadable), the refusal says so and what that directory needs instead of naming a command. When the sweep was skipped the refusal says the sweep did not run, with an orphan "
         "age of 0 it names the flag or variable that disabled the sweep, and a `begin --lane`, which does not "
         "sweep, adds nothing about it.",
-        f"Its {review_scratch.SWEEP_BUDGET_SECONDS:g} s time budget bounds the whole sweep: after it no root's first "
-        "check starts and no root is moved aside, a first check still running stops and leaves its root where it "
-        "was, and a second check still running after a root was moved aside stops and moves the root back; each such "
-        "root is left for a later sweep. A delete that has started always finishes, so the sweep can take the budget "
-        "plus at most one root's delete, plus, for each root it does not walk, a marker read and, when there is no "
-        "marker, one top-level listing; the `begin`'s prune of its own rounds and the clearing of their `tmp` "
+        f"Its {review_scratch.SWEEP_BUDGET_SECONDS:g} s time budget bounds the whole sweep: after it no root's walk "
+        "starts and no root is moved aside, a walk still running stops and leaves its root where it was, and a "
+        "re-check still running after a root was moved aside stops and moves the root back; each such root is left "
+        "for a later sweep. A delete that has started always finishes, so the sweep can take the budget plus at most "
+        "one root's delete, plus, for each root it does not walk, a few fixed-size metadata reads, a marker read "
+        "and, when there is no marker, one top-level listing (for an aside an earlier delete could not finish, also "
+        "a lookup of the entry that stopped it); the `begin`'s prune of its own rounds and the clearing of their `tmp` "
         "directories are not bounded by the budget. "
         "The cold-lane instructions run that `begin` with a shell timeout of at least 10 minutes and, when it is "
         "killed before printing its JSON, re-run it with the same label, which reuses the round if the killed "
@@ -9306,7 +9367,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "it alive. A round an older plugin version has just created, which holds only directories, is therefore "
         "kept, unless a sweeper crashes after moving its root aside and before re-checking it: a later sweep judges "
         "that aside by its files only and deletes it.",
-        "only the prune waits for live rounds, since the sweep never touches this session's own root; a leftover "
+        "only the prune waits for live rounds, since the sweep never deletes anything in this session's own root; "
+        "a leftover "
         "aside of this session's tag is judged like any other. Wrap-up runs the sweep with a shell timeout of at "
         "least 10 minutes, re-runs it if it is cut off, and waits for a sweep moved to the background to finish "
         "before the prune.",
@@ -9337,8 +9399,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "round, naming `PACT_REVIEW_ORPHAN_HOURS` beside the 96 h default, and that writes only to hard-linked files in "
         "it do not keep it alive.",
         "An internal error exits 1 with a traceback; `--help` now says so.",
-        "no longer stay in the temp directory forever, except a root the sweep keeps with a warning (one past the walk "
-        "limit, one with nothing it can date, one with no marker and no `rNN` directory, one whose marker names "
+        "no longer stay in the temp directory forever, except a root the sweep keeps with a warning (one more than 128 "
+        "directories deep, one with nothing it can date, one with no marker and no `rNN` directory, one whose marker names "
         "another session, one holding a mount point, one holding a directory it cannot read, one with unsafe "
         "permissions or on another device), which is "
         "removed by hand, and one whose check overran a round-start `begin`'s time budget, which waits for the "
@@ -9384,8 +9446,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
     ],
 )
 def test_the_changelog_states_each_rule_the_code_holds(phrase):
-    """Each 4.9.7 rule with no other pin is bound by its load-bearing phrase."""
-    assert phrase in _changelog_entry("4.9.7")
+    """Each rule of this release's notes with no other pin is bound by its load-bearing phrase."""
+    assert phrase in _changelog_entry()
 
 
 @pytest.mark.parametrize("phrase", [
@@ -9419,10 +9481,12 @@ def test_the_changelog_states_each_rule_the_code_holds(phrase):
     "always with `--orphan-hours` set to the exact age in use",
     "stays correct when a timed-out `begin` keeps running in the background",
     "An OS error or refusal inside a `begin`'s sweep", "any other error is no longer turned into a warning",
+    "no root's first check starts", "a first check still running", "a second check still running",
+    "never touches this session's own root",
 ])
 def test_the_changelog_drops_the_wording_its_rules_replaced(phrase):
     """The wording a narrower, removed or repeated rule replaced is gone."""
-    assert phrase not in _changelog_entry("4.9.7")
+    assert phrase not in _changelog_entry()
 
 
 def test_a_root_with_no_marker_and_no_round_warns_once_and_is_never_deleted(tmp_path, capsys, clock):
@@ -9703,6 +9767,19 @@ def test_an_entry_the_gate_skips_for_good_is_neither_reported_nor_recorded(tmp_p
         assert root.is_dir()
 
 
+def test_every_help_text_is_wrapped_to_the_terminal_width():
+    """--help prints each text as written, so no line runs past 79 columns
+    and leaves the next one ragged."""
+    long = [
+        (name, line)
+        for name in dir(review_scratch)
+        if name.startswith("HELP_") and isinstance(getattr(review_scratch, name), str)
+        for line in getattr(review_scratch, name).splitlines()
+        if len(line) > 79
+    ]
+    assert long == [], long
+
+
 @pytest.mark.parametrize(
     "argv, phrases, gone",
     [
@@ -9740,10 +9817,12 @@ def test_an_entry_the_gate_skips_for_good_is_neither_reported_nor_recorded(tmp_p
             "PACT_REVIEW_ORPHAN_HOURS, as for sweep and wrap-up.",
             "any error inside the sweep stops it with a warning, and begin goes on to create the round and keeps its "
             "own exit.",
-            "A root whose walk needs more than the budget is never finished by begin, only by the sweep command.",
+            "A root whose walk needs more than the budget, or visits more than 1000000 entries, is never finished by "
+            "begin, only by the sweep command.",
             "A delete that has started always finishes, so the sweep can take the budget plus at most one root's "
-            "delete, plus, for each root it does not walk, a marker read and, when there is no marker, one top-level "
-            "listing; the prune of this session's own rounds and the clearing of their tmp directories before it are "
+            "delete, plus, for each root it does not walk, a few fixed-size metadata reads, a marker read and, when "
+            "there is no marker, one top-level listing (for an aside an earlier delete could not finish, also a "
+            "lookup of the entry that stopped it); the prune of this session's own rounds and the clearing of their tmp directories before it are "
             "not bounded by the budget.",
             "an exit-3 refusal gives the sweep command that finishes them, as it does when the sweep stopped on an "
             "error other than a refused parent, for which it says what to fix instead; when neither happened but the "
@@ -9811,11 +9890,15 @@ def test_an_entry_the_gate_skips_for_good_is_neither_reported_nor_recorded(tmp_p
             "the root without judging it ('cannot judge: unreadable directory PATH'). An aside with nothing to date is "
             "removed; one holding a file or directory dated over 1 h ahead is treated as live (renamed back like any live "
             "aside).",
-            "or 128 deep, mount-point, an unreadable directory, no-evidence) is reported as",
+            "entry-limit over 1000000 entries in a round-start begin's walk, walk-limit over 128 directories deep, "
+            "mount-point, an unreadable directory, no-evidence) is reported as",
+            "sweep has no time budget and no entry limit: it walks a root of any size to a verdict (the 128-deep "
+            "limit still applies) and judges again a root a round-start begin kept for the entry limit.",
             "Every root or aside kept without a verdict",
             "is reported as 'sweep kept PATH without judging it'",
             "The no-marker, marker-mismatch, unusable-marker ('marker: ...', a marker that is not a regular file of "
-            "yours), group/other-writable, other-device, walk-limit, mount-point, unreadable-directory and no-evidence "
+            "yours), group/other-writable, other-device, entry-limit, walk-limit, mount-point, unreadable-directory and "
+            "no-evidence "
             "keeps are also recorded in .pact-review-sweep-cache in your own root",
             "the next sweep reuses the record ('(cached)')",
             "a round-start begin then skips a no-marker, marker-mismatch, unusable-marker, group/other-writable or "

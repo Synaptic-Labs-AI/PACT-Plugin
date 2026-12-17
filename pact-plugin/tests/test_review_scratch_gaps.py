@@ -539,7 +539,8 @@ def test_an_exit3_begin_with_a_bad_orphan_age_env_says_why_the_sweep_did_not_run
 
 def _unjudged_cases():
     def walk_limit(monkeypatch, root, parent):
-        monkeypatch.setattr(review_scratch, "WALK_LIMIT", 1)
+        # The depth cap: the sweep command has no entry cap.
+        monkeypatch.setattr(review_scratch, "WALK_DEPTH_LIMIT", 1)
         return "walk-limit"
 
     def mount_point(monkeypatch, root, parent):
@@ -636,7 +637,7 @@ def test_sweep_names_every_root_it_keeps_without_judging(tmp_path, capsys, clock
 
 def test_an_exit3_begin_names_the_roots_kept_without_judging(tmp_path, capsys, clock, monkeypatch):
     """The free-space refusal lists each unjudged root, here one kept for the
-    walk limit, a lasting reason no idle age removes."""
+    entry limit, which only the sweep command judges again."""
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
     monkeypatch.setattr(review_scratch, "WALK_LIMIT", 1)
     parent, stale = _stale_parent(tmp_path)
@@ -645,9 +646,9 @@ def test_an_exit3_begin_names_the_roots_kept_without_judging(tmp_path, capsys, c
         capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01", "--min-free-gb", "15"
     )
     assert rc == review_scratch.BELOW_THRESHOLD, err
-    assert f"{review_scratch.UNJUDGED_PREFIX}{stale} without judging it: walk-limit" in err
+    assert f"{review_scratch.UNJUDGED_PREFIX}{stale} without judging it: entry-limit" in err
     summary = "the sweep kept 1 root(s) without judging them (listed below)"
-    kept = f"{review_scratch.UNJUDGED_PREFIX}{stale} without judging it: walk-limit"
+    kept = f"{review_scratch.UNJUDGED_PREFIX}{stale} without judging it: entry-limit"
     assert summary in err
     assert err.index(summary) < err.index(kept), "the kept roots print above the line that says below"
     assert stale.is_dir()

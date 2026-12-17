@@ -71,6 +71,7 @@ TOUCH_EVERY_ENTRIES = 1000  # a deleting sweeper re-stamps its aside this often
 SWEEP_CACHE = ".pact-review-sweep-cache"  # in the sweeper's own root; never a round
 SWEEP_CACHE_MAX_BYTES = 1 << 20
 SWEEP_BUDGET_SECONDS = 20  # a round-start begin's sweep stops starting work after this
+ENTRY_LIMIT_REASON = "entry-limit"  # a round-start walk past WALK_LIMIT entries
 BUDGET_REASON = "budget"  # a cache record a round-start begin skips; the sweep command walks it
 OVERRUN_SKIP = "walk overran an earlier begin's time budget (cached)"
 
@@ -177,34 +178,35 @@ round (after the sweep, when begin runs one) and refuses the same way, with
 
 A begin without --lane prunes this session's surplus rounds and clears the
 retained rounds' tmp directories, then sweeps the root's parent (see sweep
---help). Its 20 s time budget bounds the whole sweep: once it is spent no
-walk starts and no root is moved aside, a running walk stops, keeping its
-root, and a running re-check of a root already moved aside stops and moves it
-back; each such root is left for a later sweep. A delete that has started
-always finishes, so the sweep can take the budget plus at most one root's
-delete, plus, for each root it does not walk, a marker read and, when there is
-no marker, one top-level listing; the prune of this session's own rounds and
-the clearing of their tmp directories before it are not bounded by the budget.
-A root whose walk
-needs more than the budget is never finished by begin, only by the sweep
+--help). Its 20 s time budget bounds the whole sweep: once it is spent no walk
+starts and no root is moved aside, a running walk stops, keeping its root, and
+a running re-check of a root already moved aside stops and moves it back; each
+such root is left for a later sweep. A delete that has started always finishes,
+so the sweep can take the budget plus at most one root's delete, plus, for each
+root it does not walk, a few fixed-size metadata reads, a marker read and, when
+there is no marker, one top-level listing (for an aside an earlier delete could
+not finish, also a lookup of the entry that stopped it); the prune of this
+session's own rounds and the clearing of their tmp directories before it are
+not bounded by the budget. A root whose walk needs more than the budget, or
+visits more than 1000000 entries, is never finished by begin, only by the sweep
 command. A root the budget leaves after walking it (its walk stopped, it was
 judged stale after the budget was spent, or its re-check stopped and it was
-moved back) is recorded in this session's own root:
-while the root's own times are unchanged and the record is within the orphan
-age, this session's next begin skips it without a walk, and after that visits
-it last; a sweep command without --dry-run that finishes judges it and drops
-the record (--dry-run, or a sweep stopped by an error, writes no cache, so the
-record stays until a sweep that finishes drops it or it lapses at the orphan
-age). One warning lists the roots the budget left and another the roots skipped
-as recorded overruns, and an exit-3 refusal gives the sweep command that
-finishes them, as it does when the sweep stopped on an error other than a
-refused parent, for which it says what to fix instead; when neither happened
-but the sweep kept roots without judging them, it gives the sweep command that
-re-checks them instead. That command repeats --orphan-hours only when this
-begin was given it; otherwise the age comes from PACT_REVIEW_ORPHAN_HOURS, as
-for sweep and wrap-up. An invalid PACT_REVIEW_ORPHAN_HOURS or --session skips
-the sweep with a warning; any error inside the sweep stops it with a warning,
-and begin goes on to create the round and keeps its own exit.
+moved back) is recorded in this session's own root: while the root's own times
+are unchanged and the record is within the orphan age, this session's next
+begin skips it without a walk, and after that visits it last; a sweep command
+without --dry-run that finishes judges it and drops the record (--dry-run, or a
+sweep stopped by an error, writes no cache, so the record stays until a sweep
+that finishes drops it or it lapses at the orphan age). One warning lists the
+roots the budget left and another the roots skipped as recorded overruns, and
+an exit-3 refusal gives the sweep command that finishes them, as it does when
+the sweep stopped on an error other than a refused parent, for which it says
+what to fix instead; when neither happened but the sweep kept roots without
+judging them, it gives the sweep command that re-checks them instead. That
+command repeats --orphan-hours only when this begin was given it; otherwise the
+age comes from PACT_REVIEW_ORPHAN_HOURS, as for sweep and wrap-up. An invalid
+PACT_REVIEW_ORPHAN_HOURS or --session skips the sweep with a warning; any error
+inside the sweep stops it with a warning, and begin goes on to create the round
+and keeps its own exit.
 
 Output: one JSON object on stdout when the round is created (also on exit 4),
 none on exit 1, 2 or 3. Keys: root, round_dir, scratch_dir, tmp, tmpdir_len,
@@ -258,22 +260,24 @@ then crashed before re-checking is deleted by a later sweep however recently
 its directories changed.
 
 Every root or aside kept without a verdict (for example group-writable, a
-foreign marker, no marker and no rNN directory, walk-limit over 1000000 entries
-or 128 deep, mount-point, an unreadable directory, no-evidence) is reported as
-'sweep kept PATH without judging it'; one replaced by another directory between
-the sweep's stat and open is skipped without a warning ('changed during
-check'). The no-marker, marker-mismatch, unusable-marker ('marker: ...', a
-marker that is not a regular file of yours), group/other-writable,
-other-device, walk-limit, mount-point, unreadable-directory and no-evidence
+foreign marker, no marker and no rNN directory, entry-limit over 1000000
+entries in a round-start begin's walk, walk-limit over 128 directories deep,
+mount-point, an unreadable directory, no-evidence) is reported as 'sweep kept
+PATH without judging it'; one replaced by another directory between the
+sweep's stat and open is skipped without a warning ('changed during check').
+The no-marker, marker-mismatch, unusable-marker ('marker: ...', a marker that
+is not a regular file of yours), group/other-writable, other-device,
+entry-limit, walk-limit, mount-point, unreadable-directory and no-evidence
 keeps are also recorded in .pact-review-sweep-cache in your own root; while the
 root is unchanged within the orphan age the next sweep reuses the record
-('(cached)'), and a round-start begin then skips a no-marker, marker-mismatch,
+('(cached)'), except that the sweep command judges an entry-limit root again,
+and a round-start begin then skips a no-marker, marker-mismatch,
 unusable-marker, group/other-writable or other-device root without the
 warning. A root a round-start begin's budget leaves after walking it is
-recorded too: it makes a later
-round-start begin skip that root while the record holds and visit it last once
-it lapses, and sweep itself walks it once the safety checks pass; a sweep
-without --dry-run that finishes then drops the record, while --dry-run and a
+recorded too: it makes a later round-start begin skip that root while the
+record holds and visit it last once it lapses, and sweep itself walks it once
+the safety checks pass; a sweep without --dry-run that finishes then drops the
+record, while --dry-run and a
 sweep stopped by an error write no cache, so the record stays until a sweep
 that finishes drops it or it lapses at the orphan age. Any other record only
 keeps a root or aside; a missing or malformed one reads as no record, and a
@@ -302,7 +306,9 @@ on that aside again, and it lapses at the orphan age.
 Not closed: a file a process inside the tree writes after the re-check is
 deleted; without no-replace renames an empty directory made at the aside name
 can be replaced. Output: one JSON line {swept, skipped, failed, dry_run}.
-sweep has no time budget.
+sweep has no time budget and no entry limit: it walks a root of any size to a
+verdict (the 128-deep limit still applies) and judges again a root a
+round-start begin kept for the entry limit.
 """
 
 
@@ -1576,8 +1582,9 @@ def _unreadable_dir_fresh(st, now, threshold_s):
     return now - threshold_s <= st.st_mtime <= now + FUTURE_SLACK_SECONDS
 
 
-def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_dirs=False):
-    """Judge a pinned candidate: ("fresh"|"stale"|"no-evidence"|"walk-limit"|"mount-point"|"unreadable"|"error"|"budget", detail).
+def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_dirs=False,
+                      entry_cap=True):
+    """Judge a pinned candidate: ("fresh"|"stale"|"no-evidence"|"entry-limit"|"walk-limit"|"mount-point"|"unreadable"|"error"|"budget", detail).
 
     What counts is in HELP_SWEEP; count_dirs adds directories below the root.
     Each directory's entries are judged before its subdirectories, and the walk
@@ -1586,7 +1593,9 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_d
     own mtime; a vanished entry is skipped. A walk that found no fresh entry
     but skipped one dated over 1 h ahead gives no-evidence with FUTURE_DETAIL,
     however old its other entries are. With a
-    deadline (a _monotonic() value) a walk still running stops with "budget". Makes no
+    deadline (a _monotonic() value) a walk still running stops with "budget". With
+    entry_cap a walk past WALK_LIMIT entries stops with "entry-limit"; one past
+    WALK_DEPTH_LIMIT directories deep always stops with "walk-limit". Makes no
     mutation; any other OSError returns error, which keeps the root.
     """
     stack = []
@@ -1610,8 +1619,8 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_d
                     child = os.path.join(path, entry.name)
                     current = child
                     visited += 1
-                    if visited > WALK_LIMIT:
-                        return ("walk-limit", child), []
+                    if entry_cap and visited > WALK_LIMIT:
+                        return ("entry-limit", child), []
                     if visited % 256 == 0 and out_of_time():
                         return ("budget", child), []
                     try:
@@ -2092,8 +2101,10 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
     def judge(fd, where, limit):
         # A leftover aside's directory times are not evidence: a dead sweeper's
         # partial delete refreshed every directory it emptied.
+        # Only a round-start begin caps the entries a walk visits; the sweep command walks all.
         return judge_liveness_fd(
-            fd, where, _now(), threshold_s, limit, count_dirs=kind == "root"
+            fd, where, _now(), threshold_s, limit, count_dirs=kind == "root",
+            entry_cap=deadline is not None,
         )
 
     def out_of_time():
@@ -2285,6 +2296,8 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             # so one whose marker has since been fixed is judged, not kept.
             and cached["reason"] not in (BUDGET_REASON, NO_MARKER_REASON, MARKER_MISMATCH_REASON)
             and not cached["reason"].startswith(MARKER_REFUSED_PREFIX)
+            # The sweep command has no entry cap, so it judges an entry-limit keep again.
+            and not (deadline is None and cached["reason"].startswith(ENTRY_LIMIT_REASON))
             and _sweep_cache_hit(cached, fst, _now(), threshold_s)
             and _stuck_entry_matches(cached, fd)
         ):
@@ -2330,7 +2343,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             return skip(f"live: {detail}")
         if verdict == "no-evidence":
             return unjudged_walk(_no_evidence_reason(detail), fd)
-        if verdict == "walk-limit":
+        if verdict in ("walk-limit", "entry-limit"):
             return unjudged_walk(verdict, fd)
         if verdict in ("mount-point", "unreadable"):
             return unjudged_walk(f"cannot judge: {detail}", fd)
@@ -2427,8 +2440,8 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                     cache_out[name] = budget_record(bst)
                 left.append(display)
                 return skip("sweep time budget spent")
-            if verdict == "walk-limit":
-                return unjudged_walk("walk-limit after rename", fd)
+            if verdict in ("walk-limit", "entry-limit"):
+                return unjudged_walk(f"{verdict} after rename", fd)
             if verdict in ("mount-point", "unreadable"):
                 return unjudged_walk(f"cannot judge after rename: {detail}", fd)
             if verdict == "error":
@@ -2580,6 +2593,12 @@ def _no_evidence_reason(detail, suffix=""):
 
 def unjudged_warning(path, reason):
     """The line for a root the sweep kept without reaching a liveness verdict."""
+    if reason.startswith(ENTRY_LIMIT_REASON):
+        # Only a round-start begin caps a walk's entries; the sweep command judges it.
+        return (
+            f"{UNJUDGED_PREFIX}{path}{UNJUDGED_MARK}{reason}; "
+            f"run the sweep command, which has no entry limit, to judge it"
+        )
     later = (
         ", or a later sweep removes it once those dates plus the orphan age pass"
         if FUTURE_DETAIL in reason else ""

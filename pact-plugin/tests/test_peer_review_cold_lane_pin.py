@@ -698,7 +698,9 @@ class TestReviewScratchLifecycle:
          "it sat idle past the orphan age, but it may reappear if that sweep moves the root back", (
          "the absent-round disclosure")),
         (f"this round-start `begin`'s sweep can take its {BUDGET} budget plus at most one root's delete, plus, for "
-         "each root it does not walk, a marker read and, when there is no marker, one top-level listing, and its "
+         "each root it does not walk, a few fixed-size metadata reads, a marker read and, when there is no marker, "
+         "one top-level listing (for an aside an earlier delete could not finish, also a lookup of the entry that "
+         "stopped it), and its "
          "prune of this session's own rounds and their `tmp` directories is not bounded by that budget, so run it "
          "with a shell timeout of at least 10 minutes", (
          "the round-start begin delete-time clause and its shell timeout")),
