@@ -5942,20 +5942,27 @@ def test_a_replaced_root_voids_its_live_record(tmp_path, capsys, monkeypatch, tr
 def _visits_to_fresh(monkeypatch, capsys, parent, root):
     """The entries the sweep command's walk of ROOT counts up to its fresh entry."""
     real = review_scratch.judge_liveness_fd
-    seen = {}
+    seen = []
 
     def judge(fd, display, *args, **kwargs):
-        verdict = real(fd, display, *args, **kwargs)
-        if os.path.basename(display) == root.name:
-            seen.update(kwargs.get("facts") or {})
-        return verdict
+        facts = kwargs.get("facts")
+        if os.path.basename(display) == root.name and facts and "walk_on" in facts:
+            walk_on = facts["walk_on"]
+
+            def counted(visited):  # the walk asks walk_on once, at its first fresh entry
+                seen.append(visited)
+                return walk_on(visited)
+
+            facts["walk_on"] = counted
+        return real(fd, display, *args, **kwargs)
 
     monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge)
     rc, payload, err = _sweep(capsys, parent)
     monkeypatch.setattr(review_scratch, "judge_liveness_fd", real)
     assert rc == 0, err
     assert _reasons(payload)[root.name].startswith("live: "), payload
-    return seen["visited"]
+    assert len(seen) == 1, seen
+    return seen[0]
 
 
 @pytest.mark.parametrize("past_limit", [True, False], ids=["one-past-the-limit", "at-the-limit"])
@@ -9720,6 +9727,59 @@ def test_begin_refuses_a_root_that_vanished_before_its_open(tmp_path, capsys, mo
         assert "root moved" not in err, err
 
 
+@pytest.mark.parametrize("when", ["before-the-pre-check", "before-the-mkdir"])
+def test_begin_refuses_a_root_moved_after_it_saw_the_root(tmp_path, capsys, monkeypatch, when):
+    """A root begin saw at its path, then moved aside by another session's sweep
+    before begin's own create, is refused as moved (exit 2) rather than made
+    again: begin leaves no fresh root at the path and the aside as it was."""
+    parent = sweep_parent_dir(tmp_path)
+    root = parent / f"pact-review-{OWN}"
+    root.mkdir(mode=0o700)
+    (root / review_scratch.SESSION_MARKER).write_text(OWN, encoding="utf-8")
+    (root / "r01").mkdir(mode=0o700)
+    real = os.path.realpath(root)
+    aside = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-1-ab"
+
+    def move_aside():
+        os.rename(real, aside)
+
+    if when == "before-the-pre-check":
+        real_ensure = review_scratch.ensure_private_root
+
+        def ensure(path, *args, **kwargs):
+            move_aside()
+            return real_ensure(path, *args, **kwargs)
+
+        monkeypatch.setattr(review_scratch, "ensure_private_root", ensure)
+        real_mkdir = os.mkdir
+        made = []
+
+        def mkdir(path, *args, **kwargs):
+            made.append(os.fspath(path))
+            return real_mkdir(path, *args, **kwargs)
+
+        monkeypatch.setattr(review_scratch.os, "mkdir", mkdir)
+    else:
+        real_mkdir = os.mkdir
+
+        def mkdir(path, *args, **kwargs):
+            if os.fspath(path) == real and os.path.isdir(real):
+                move_aside()
+            return real_mkdir(path, *args, **kwargs)
+
+        monkeypatch.setattr(review_scratch.os, "mkdir", mkdir)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r02",
+        "--min-free-gb", "0", "--orphan-hours", "0",
+    )
+    assert (rc, out) == (review_scratch.REFUSED, ""), err
+    assert f"review-scratch: refused: {review_scratch.root_moved_refusal(real)}\n" in err, err
+    assert not os.path.lexists(real), "begin made a fresh root in place of the one it saw"
+    assert sorted(p.name for p in aside.iterdir()) == sorted([review_scratch.SESSION_MARKER, "r01"])
+    if when == "before-the-pre-check":
+        assert real not in made, "begin made the root again before refusing"
+
+
 @pytest.mark.parametrize("case", ["parent-vanished", "all-made"])
 def test_begin_never_recreates_a_vanished_intermediate_parent(tmp_path, capsys, monkeypatch, case):
     """begin makes each missing component 0o700 itself and the root only as
@@ -10346,7 +10406,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "sweep finishes it. A timed-out `begin` that keeps running in the background can recreate a round after "
         "`end` removed it, so the cold-lane instructions stop that `begin` or wait for it to finish before running "
         "`end` for that round.",
-        "instead of writing a round into it. It re-checks its root just before creating the round, after the sweep "
+        "instead of writing a round into it or into a new root made in its place. It re-checks its root just before creating the round, after the sweep "
         "when it runs one (a `begin --lane` re-checks too), and refuses with `root moved before begin could create "
         "the round` when the root has moved since.",
         "A sweep that deletes a moved-aside root whose session has since made a fresh root under the same name warns "
@@ -10438,9 +10498,10 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "limit, so it judges such a root again and removes it once idle), one with no marker and no `rNN` round "
         "directory, one whose marker names another session, one holding a mount point, one holding a directory the "
         "sweep cannot read, and one of yours that is group- or other-writable or on another device.",
-        "A parent of the root that vanishes while `begin` creates the root is not made again, and a root that "
-        "vanishes after `begin` made it is not refused as moved: `begin` exits 1 (`cannot create root`).",
-        "when another session's sweep moved or removed its existing root while it was opening it",
+        "A parent of the root that vanishes while `begin` creates the root is not made again, and a root that was "
+        "not there when `begin` started and vanishes after `begin` made it is not refused as moved: `begin` exits 1 "
+        "(`cannot create root`).",
+        "when another session's sweep moved or removed its root after it saw the root and before it opened it",
         "The peer-review instructions list a moved root among the exit-2 refusals and re-run `begin` on it rather "
         "than stopping the round's reviewers.",
         "`sweep --help` states this too: a sweeper in another PID namespace can be taken for dead and its aside "
@@ -10455,7 +10516,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "A root the `sweep` command finds live after more than 1000000 entries, or one holding a record that a "
         "round-start `begin`'s time budget left or an earlier such record, is recorded (again on each such run) in "
         "the sweeping session's own root as `found live by the sweep command`, dated by the newest counted entry the "
-        "`sweep` command reaches, walking on to the end unless something would keep the root (or by the time of "
+        "`sweep` command reaches, walking on to the end unless an unreadable directory, a mount point, a walk deeper "
+        "than 128 directories or an error stops it (or by the time of "
         "the sweep when that entry is dated ahead); while it is the same directory (device and inode), whatever its own times, and that date is "
         "within the orphan age, a round-start `begin` skips it without walking it or warning, so it no longer asks "
         "for the `sweep` command every round. The `sweep` command never reuses that record and judges the root "
@@ -10527,6 +10589,8 @@ def test_the_changelog_states_each_rule_the_code_holds(phrase):
     "time budget left, is recorded in the sweeping session's own root",
     "dated by the entry that showed it live (or by",
     "which the `sweep` command then walks to the end for",
+    "unless something would keep the root",
+    "its existing root while it was opening it",
 ])
 def test_the_changelog_drops_the_wording_its_rules_replaced(phrase):
     """The wording a narrower, removed or repeated rule replaced is gone."""
@@ -10874,8 +10938,8 @@ def test_every_help_text_is_wrapped_to_the_terminal_width():
         (["begin"], [
             "Missing parent components of the root are created 0o700",
             "never a reviewer's clone that happens to contain a tmp/ directory",
-            "begin refuses (exit 2, 'root moved while begin was opening it ... re-run begin') and creates no round. "
-            "It checks this again just before creating the round (after the sweep, when begin runs one) and refuses "
+            "begin refuses (exit 2, 'root moved while begin was opening it ... re-run begin') and creates no round "
+            "and no new root. It checks this again just before creating the round (after the sweep, when begin runs one) and refuses "
             "the same way, with 'root moved before begin could create the round'.",
             f"Its {review_scratch.SWEEP_BUDGET_SECONDS:g} s time budget bounds the whole sweep: once it is spent no walk starts and no root is "
             "moved aside, a running walk stops, keeping its root, and a running re-check of a root already moved aside "
@@ -10894,8 +10958,8 @@ def test_every_help_text_is_wrapped_to_the_terminal_width():
             "A root whose walk needs more than the budget, or visits more than 1000000 entries, is never finished by "
             "begin, only by the sweep command; one that command finds live past 1000000 entries, or after a begin's "
             "time budget left it and recorded it, or after an earlier such record, is recorded instead (again on each "
-            "such run), dated by the newest counted entry that command reaches, walking on to the end unless "
-            "something would keep the root (or by "
+            "such run), dated by the newest counted entry that command reaches, walking on to the end unless an "
+            "unreadable directory, a mount point, a walk deeper than 128 directories or an error stops it (or by "
             "the time of the sweep when that entry is dated ahead), and begin then skips it without a walk or a "
             "warning while it is the same directory (device and inode), whatever its own times, and that date is "
             "within the orphan age. A root that turns stale sooner (its evidence hard-linked, removed or back-dated) "
@@ -10909,6 +10973,10 @@ def test_every_help_text_is_wrapped_to_the_terminal_width():
             "an exit-3 refusal gives the sweep command that finishes them, as it does when the sweep stopped on an "
             "error other than a refused parent, for which it says what to fix instead; when neither happened but the "
             "sweep kept roots without judging them, it gives the sweep command that re-checks them instead.",
+            "If another session's sweep moved or removed the root after begin saw it and before begin opened it, "
+            "begin refuses",
+            "A root that was not there when begin started and vanishes right after begin made it is a creation "
+            "failure instead (exit 1, 'cannot create root').",
             "A begin without --lane prunes this session's surplus rounds and clears the retained rounds' tmp "
             "directories, then sweeps the root's parent (see sweep --help).",
             "An invalid PACT_REVIEW_ORPHAN_HOURS, or a --session that is well-formed but not 8 lowercase hex "
@@ -10920,6 +10988,9 @@ def test_every_help_text_is_wrapped_to_the_terminal_width():
             "and recorded it, is recorded instead,",
             "dated by the entry that showed it live",
             "which that command walks to the end for",
+            "unless something would keep the root",
+            "moved or removed the root while begin",
+            "a root that already existed while",
             "covers only the liveness walks", "deletes every dead root it judged within the budget",
             "so a begin can take the budget plus at most one root's delete",
             "A root whose walk stopped is recorded",
@@ -10968,8 +11039,8 @@ def test_every_help_text_is_wrapped_to_the_terminal_width():
             "by an error write no cache, so the record stays until a sweep that finishes drops it or it lapses at the "
             "orphan age. A root the sweep command finds live past 1000000 entries, or that holds a budget record or an "
             "earlier such record, is recorded (again on each such run) as 'found live by the sweep command' instead, "
-            "dated by the newest counted entry the sweep command reaches, walking on to the end unless something "
-            "would keep the root (or by the "
+            "dated by the newest counted entry the sweep command reaches, walking on to the end unless an unreadable "
+            "directory, a mount point, a walk deeper than 128 directories or an error stops it (or by the "
             "time of the sweep when that entry is dated ahead): a round-start begin skips it without a walk or a "
             "warning while it is the same directory (device and inode), whatever its own times, and that date is "
             "within the orphan age, and the sweep command never reuses it. A root that turns stale sooner (its "
@@ -11024,7 +11095,7 @@ def test_every_help_text_is_wrapped_to_the_terminal_width():
             "a round-start begin then skips a no-marker root", "mount-point and no-evidence keeps are also recorded",
             "live past the entry limit", "finds live only past 1000000 entries",
             "or that holds a budget record, is recorded as", "dated by the entry that showed it live",
-            "which the sweep command then walks to the end for"]),
+            "which the sweep command then walks to the end for", "unless something would keep the root"]),
     ],
     ids=["main", "begin", "end", "prune", "sweep"],
 )
