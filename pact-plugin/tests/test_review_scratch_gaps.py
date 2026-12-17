@@ -647,7 +647,7 @@ def test_an_exit3_begin_names_the_roots_kept_without_judging(tmp_path, capsys, c
     )
     assert rc == review_scratch.BELOW_THRESHOLD, err
     assert f"{review_scratch.UNJUDGED_PREFIX}{stale} without judging it: entry-limit" in err
-    summary = "the sweep kept 1 root(s) without judging them (listed below)"
+    summary = "the sweep kept 1 root(s) without judging them for a lasting reason (listed below)"
     kept = f"{review_scratch.UNJUDGED_PREFIX}{stale} without judging it: entry-limit"
     assert summary in err
     assert err.index(summary) < err.index(kept), "the kept roots print above the line that says below"

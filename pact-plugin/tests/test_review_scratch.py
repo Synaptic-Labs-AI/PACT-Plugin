@@ -6555,17 +6555,81 @@ def test_the_free_space_hint_offers_a_re_check_for_roots_kept_without_judging(tm
     command = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {parent}"
     suffix = "" if hours is None else f" --orphan-hours {hours}"
     assert (
-        "; the sweep kept 1 root(s) without judging them (listed below); no idle age removes one kept for a "
-        "lasting reason other than contents dated in the future, which a later sweep removes once those dates "
-        "plus the orphan age pass, or the entry limit, which the sweep command judges again, and a later sweep "
-        "judges again one kept for a one-off error (such as EMFILE)"
+        "; the sweep kept 1 root(s) without judging them for a lasting reason (listed below); no idle age "
+        "removes one other than contents dated in the future, which a later sweep removes once those dates "
+        "plus the orphan age pass, or the entry limit, which the sweep command judges again"
         f"; to re-check them run: {command}{suffix}\n"
     ) in err, err
+    assert "passing reason" not in err, err
     assert "kept for a lasting reason, and a later sweep" not in err, err
     assert "--orphan-hours 24" not in err, err
     assert err.count("--orphan-hours") == (0 if hours is None else 1), err
     assert "and no idle age removes those" not in err, err
     assert kept.is_dir()
+
+
+@pytest.mark.parametrize("mix", ["new-root-only", "new-root-and-one-off", "new-root-and-lasting"])
+def test_an_exit3_hint_never_counts_a_root_in_the_making_as_a_lasting_keep(tmp_path, capsys, monkeypatch, mix):
+    """A root kept because another session's begin may still be making it is
+    kept for a passing reason, like one kept for a one-off error: the
+    free-space refusal counts it apart from the lasting keeps and says a later
+    sweep judges it again. With only passing keeps it offers no re-check command
+    and no lasting-reason advice; with a lasting keep beside it, each count
+    names only its own roots."""
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _path: types.SimpleNamespace(free=1))
+    parent = sweep_parent_dir(tmp_path)
+    young = make_session_root(parent, "0a1b2c3d", marker=False, files=("junk/f.txt",))
+    lasting = None
+    if mix == "new-root-and-lasting":
+        lasting = make_session_root(parent, "0a1b2c3e", age_hours=200)
+        (lasting / review_scratch.SESSION_MARKER).write_text("deadbeef\n", encoding="utf-8")
+    one_off = None
+    if mix == "new-root-and-one-off":
+        one_off = make_session_root(parent, "0a1b2c3f", files=("r01/busy.txt",))
+
+        def emfile(_fd):
+            raise OSError(errno.EMFILE, "Too many open files")
+
+        _wrap_module_stat(monkeypatch, "busy.txt", emfile)
+    changed = os.stat(young).st_ctime
+    if one_off is not None:
+        stale = changed - 200 * HOUR  # idle past the orphan age, so the walk reaches busy.txt
+        _date_subdirs(one_off, stale)
+        for path in (one_off / review_scratch.SESSION_MARKER, one_off / "r01" / "busy.txt"):
+            os.utime(path, (stale, stale))
+    monkeypatch.setattr(review_scratch, "_now", lambda: changed + 60)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--session", OWN, "--label", "r01",
+        "--min-free-gb", "15",
+    )
+    assert rc == review_scratch.BELOW_THRESHOLD, err
+    assert out == ""
+    refusal = err.splitlines()[0]
+    passing = (
+        f"; the sweep kept {1 if one_off is None else 2} root(s) without judging them for a passing reason "
+        "(listed below); a later sweep judges them again"
+    )
+    command = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {parent}"
+    if lasting is None:
+        assert refusal.endswith(f"swept after 96 h idle{passing}"), refusal
+        assert "lasting reason" not in refusal and "no idle age removes" not in refusal, refusal
+        assert "to re-check them run" not in refusal and " sweep --session " not in refusal, refusal
+        if one_off is not None:
+            assert f"{review_scratch.UNJUDGED_PREFIX}{one_off} without judging it: cannot judge: " in err, err
+    else:
+        assert refusal.endswith(
+            "; the sweep kept 1 root(s) without judging them for a lasting reason (listed below); no idle age "
+            "removes one other than contents dated in the future, which a later sweep removes once those dates "
+            f"plus the orphan age pass, or the entry limit, which the sweep command judges again"
+            f"; to re-check them run: {command}{passing}"
+        ), refusal
+        assert f"{review_scratch.UNJUDGED_PREFIX}{lasting} without judging it: marker mismatch" in err, err
+    assert "by hand" not in refusal, refusal
+    assert (
+        f"{review_scratch.UNJUDGED_PREFIX}{young} without judging it: {review_scratch.NEW_ROOT_REASON}; "
+        "another session's begin may still be making it, so a later sweep judges it again"
+    ) in err, err
+    assert young.is_dir() and all(kept is None or kept.is_dir() for kept in (lasting, one_off))
 
 
 @pytest.mark.parametrize("parent_name", ["open", "missing"])
@@ -10627,19 +10691,44 @@ def test_begin_refuses_a_root_taken_before_it_could_open_it(tmp_path, capsys, mo
     assert how == "removed" or not (taken["aside"] / "r01").exists()
 
 
-def test_a_refusal_for_a_root_still_at_its_path_keeps_its_own_text(tmp_path, capsys, monkeypatch):
-    """Only a root that left its path gets the re-run advice."""
+@pytest.mark.parametrize("name", ["same-directory", "another-directory"])
+@pytest.mark.parametrize("step", ["check_session", "scan_rounds"])
+def test_a_refusal_for_a_root_still_at_its_path_keeps_its_own_text(tmp_path, capsys, monkeypatch, step, name):
+    """Only a root that left its path gets the re-run advice. A refusal from
+    the marker check or the scan keeps its own text while the root's name still
+    holds the directory begin opened; when the name holds another directory
+    (another session's sweep moved the root aside and a begin made a fresh one
+    there), it is the moved-root refusal (exit 2), not the original."""
     parent = sweep_parent_dir(tmp_path)
     root = parent / f"pact-review-{OWN}"
+    root.mkdir(mode=0o700)
+    real = os.path.realpath(root)
+    aside = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-1-ab"
+    if step == "check_session":
+        (root / review_scratch.SESSION_MARKER).write_text("deadbeef\n", encoding="utf-8")
+        original = f"session marker 'deadbeef' does not match --session '{OWN}': {real}"
+    else:
+        original = f"cannot read root {real}"
+    real_step = getattr(review_scratch, step)
 
-    def unreadable(root_path, *_args, **_kwargs):
-        raise OSError(errno.EIO, "Input/output error", root_path)
+    def refused(*args, **kwargs):
+        if name == "another-directory":
+            os.rename(real, aside)
+            os.mkdir(real, 0o700)
+        if step == "scan_rounds":
+            raise OSError(errno.EIO, "Input/output error", real)
+        return real_step(*args, **kwargs)
 
-    monkeypatch.setattr(review_scratch, "scan_rounds", unreadable)
+    monkeypatch.setattr(review_scratch, step, refused)
     rc, out, err = run(capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01", "--orphan-hours", "0")
-    assert rc == review_scratch.REFUSED, err
-    assert f"cannot read root {root}" in err
-    assert "root moved" not in err
+    assert (rc, out) == (review_scratch.REFUSED, ""), err
+    if name == "same-directory":
+        assert original in err, err
+        assert "root moved" not in err, err
+    else:
+        assert f"review-scratch: refused: {review_scratch.root_moved_refusal(real)}\n" in err, err
+        assert original not in err, err
+        assert os.listdir(real) == [], "begin wrote into the directory now at the name"
 
 
 _ENTRY = {"path": "r01/stuck.txt", "dev": 1, "ino": 2}
@@ -10872,10 +10961,12 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "Sessions whose `TMPDIR` resolves to different directories never sweep each other.",
         "When a round-start `begin`'s sweep ran, its exit-3 refusal states the orphan age after which the sweep "
         "removes other sessions' roots, and names the `sweep` command only when the sweep left a root unfinished, "
-        "stopped on an error, or kept one without judging it, with `--orphan-hours` only when that `begin` was "
+        "stopped on an error, or kept one without judging it for a lasting reason, with `--orphan-hours` only when that `begin` was "
         "given it, so otherwise the command takes its age from `PACT_REVIEW_ORPHAN_HOURS` as `sweep` and wrap-up "
         "do; it never suggests a shorter age. Its note on roots kept without judging them says a later sweep removes "
-        "one kept for contents dated in the future once those dates plus the orphan age pass. When the sweep stopped because its parent was refused (unopenable, unsafe or "
+        "one kept for contents dated in the future once those dates plus the orphan age pass. It counts roots kept "
+        "for a passing reason (a no-marker root changed within the last hour, or a one-off error) apart from the "
+        "lasting ones and says a later sweep judges them again, without advising removal by hand. When the sweep stopped because its parent was refused (unopenable, unsafe or "
         "unreadable), the refusal says so and what that directory needs instead of naming a command. When the sweep was skipped the refusal says the sweep did not run, with an orphan "
         "age of 0 it names the flag or variable that disabled the sweep, and a `begin --lane`, which does not "
         "sweep, adds nothing about it.",
@@ -10894,7 +10985,9 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "sweep finishes it. A timed-out `begin` that keeps running in the background can recreate a round after "
         "`end` removed it, so the cold-lane instructions stop that `begin` or wait for it to finish before running "
         "`end` for that round.",
-        "instead of writing a round into it or into a new root made in its place. It re-checks its root just before creating the round, after the sweep "
+        "instead of writing a round into it or into a new root made in its place. When its marker check or round "
+        "scan refuses, it compares the directory at the root's path with the one it opened and gives the `root "
+        "moved` refusal instead when they differ or the path is gone. It re-checks its root just before creating the round, after the sweep "
         "when it runs one (a `begin --lane` re-checks too), and refuses with `root moved before begin could create "
         "the round` when the root has moved since.",
         "A sweep that deletes a moved-aside root whose session has since made a fresh root under the same name warns "
@@ -10994,9 +11087,10 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "when another session's sweep moved or removed its root after it saw the root and before it opened it",
         "The peer-review instructions list a moved root among the exit-2 refusals and re-run `begin` on it rather "
         "than stopping the round's reviewers, then re-run `begin` with the same label and `--lane` for each warm "
-        "reviewer already dispatched and send each reviewer already dispatched a message to check its scratch and "
-        "rebuild whatever is missing: each warm reviewer by `SendMessage`, and the cold reviewer by resume while it "
-        "is still running, or, when it has already returned, at the start of its same-round re-check message if it "
+        "reviewer already dispatched and send each reviewer already dispatched a message to check the scratch path "
+        "it was given (`{scratch_dir}` for the cold reviewer) and rebuild whatever is missing: each warm reviewer "
+        "by `SendMessage`, and the cold reviewer by `SendMessage` to its recorded agentId while it is still "
+        "running, as for a HALT, or, when it has already returned, at the start of its same-round re-check message if it "
         "gets one. The cold-lane prompt tells the cold reviewer to act on that message and continue.",
         "`sweep --help` states this too: a sweeper in another PID namespace can be taken for dead and its aside "
         "taken over.",

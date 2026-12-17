@@ -54,6 +54,7 @@ SWEEP_TAG_RE = re.compile(r"[0-9a-f]{8}")
 SWEEP_ROOT_RE = re.compile(r"pact-review-([0-9a-f]{8})")
 UNJUDGED_PREFIX = "review-scratch: warning: sweep kept "
 UNJUDGED_MARK = " without judging it: "
+JUDGED_AGAIN_TAIL = "a later sweep judges it again"  # ends every keep a later sweep re-judges
 NO_MARKER_REASON = "no-marker"  # no marker and no rNN directory: maybe not the helper's
 NEW_ROOT_SECONDS = 3600  # a no-marker root changed within this may be one a begin is still making
 NEW_ROOT_REASON = f"{NO_MARKER_REASON}, changed within the last {NEW_ROOT_SECONDS / 3600:g} h"
@@ -2796,7 +2797,7 @@ def unjudged_warning(path, reason, again=False):
     if again:
         return (
             f"{UNJUDGED_PREFIX}{path}{UNJUDGED_MARK}{reason}; "
-            f"not recorded, so a later sweep judges it again"
+            f"not recorded, so {JUDGED_AGAIN_TAIL}"
         )
     if reason.startswith(ENTRY_LIMIT_REASON):
         # Only a round-start begin caps a walk's entries; the sweep command judges it.
@@ -2807,7 +2808,7 @@ def unjudged_warning(path, reason, again=False):
     if reason == NEW_ROOT_REASON:
         return (
             f"{UNJUDGED_PREFIX}{path}{UNJUDGED_MARK}{reason}; another session's begin "
-            f"may still be making it, so a later sweep judges it again"
+            f"may still be making it, so {JUDGED_AGAIN_TAIL}"
         )
     later = (
         ", or a later sweep removes it once those dates plus the orphan age pass"
@@ -3197,8 +3198,8 @@ def cmd_begin(args):
             except OSError as exc:
                 raise Refusal(f"cannot read root {root_real}: {exc}")
         except Refusal:
-            if not os.path.lexists(root_real):
-                raise Refusal(root_moved_refusal(root_real))
+            # A name now holding another directory is a moved root too, not the refusal.
+            ensure_root_at_path(root_fd, root_real)
             raise
         warnings.extend(scan_warnings)
 
@@ -3438,23 +3439,29 @@ def cmd_begin(args):
                             f"; the sweep {' and '.join(parts)}; to finish it run: "
                             f"{sweep_command}{same_age}"
                         )
-                    unjudged_count = sum(
-                        line.startswith(UNJUDGED_PREFIX) and UNJUDGED_MARK in line
-                        for line in sweep_warnings
-                    )
-                    if unjudged_count:
+                    kept = [
+                        line for line in sweep_warnings
+                        if line.startswith(UNJUDGED_PREFIX) and UNJUDGED_MARK in line
+                    ]
+                    passing = sum(line.endswith(JUDGED_AGAIN_TAIL) for line in kept)
+                    lasting = len(kept) - passing
+                    if lasting:
                         sweep_hint += (
-                            f"; the sweep kept {unjudged_count} root(s) without judging them "
-                            "(listed below); no idle age removes one kept for a lasting reason "
-                            "other than contents dated in the future, which a later sweep removes "
-                            "once those dates plus the orphan age pass, or the entry limit, which "
-                            "the sweep command judges again, and a later sweep judges again one "
-                            "kept for a one-off error (such as EMFILE)"
+                            f"; the sweep kept {lasting} root(s) without judging them for a "
+                            "lasting reason (listed below); no idle age removes one other than "
+                            "contents dated in the future, which a later sweep removes once those "
+                            "dates plus the orphan age pass, or the entry limit, which the sweep "
+                            "command judges again"
                         )
                         if not parts:
                             sweep_hint += (
                                 f"; to re-check them run: {sweep_command}{same_age}"
                             )
+                    if passing:
+                        sweep_hint += (
+                            f"; the sweep kept {passing} root(s) without judging them for a "
+                            "passing reason (listed below); a later sweep judges them again"
+                        )
                 write_exit3(
                     f"review-scratch: refused: {free / GIB:.1f} GiB free at {root_real}, threshold "
                     f"{threshold_gb:g} GiB after pruning {len(pruned)} round(s) "

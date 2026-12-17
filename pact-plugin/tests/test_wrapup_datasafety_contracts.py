@@ -204,8 +204,7 @@ class TestStep3ReviewScratchSweep:
         )
         assert (
             "The sweep does not wait for this: it never deletes a round in this "
-            "session's root at its own path, where its live rounds are; an aside "
-            "carrying this session's tag is judged like any other. Report a non-zero exit"
+            "session's root at its own path. Report a non-zero exit"
         ) in step3, (
             "step 3 no longer says the sweep runs whatever the state of this "
             "session's own rounds"
@@ -240,7 +239,9 @@ class TestStep3ReviewScratchSweep:
                     "if it does not finish",
                     "TaskStop",
                     "still running when its shell timeout ends",
-                    "this session's own root"):
+                    "this session's own root",
+                    "where its live rounds are",
+                    "an aside carrying this session's tag"):
             assert old not in step3, f"step 3 still carries the replaced wording {old!r}"
         assert (
             'run `python3 "{plugin_root}/scripts/review_scratch.py" sweep --session 3f2a9c1e '

@@ -704,8 +704,8 @@ class TestReviewScratchLifecycle:
         ("to reclaim that root, and report its exit and warning lines to the user. Never stop that sweep: if it is "
          "moved to the background at its shell timeout, wait for that background task to finish. If it ended without "
          "finishing (stopped at its shell timeout), run the same sweep once more, and if that one also ends without "
-         "finishing, continue: it never deletes a round in this session's root at its own path, where its live "
-         "rounds are; an aside carrying this session's tag is judged like any other. The cold call omits `--lane`.", (
+         "finishing, continue: it never deletes a round in this session's root at its own path. The cold call omits "
+         "`--lane`.", (
          "what to do with a reclaiming sweep that is backgrounded or stopped at its timeout, and what is protected")),
         ("If `begin` is killed before it prints its JSON, or keeps running in the background past the timeout, "
          "re-run the same `begin` with the same label and use the round it prints; if the first `begin` still "
@@ -897,9 +897,11 @@ class TestReviewScratchLifecycle:
              "the moved-root refusal re-runs begin instead of stopping the reviewers")),
             ("so re-run that `begin` as for any other exit 2. After that re-run succeeds, re-run `begin` with the "
              "same label and `--lane` for every warm reviewer of the round already dispatched, then send every "
-             "reviewer already dispatched the rebuild message `Check your scratch path and rebuild whatever is "
-             "missing under it before you continue.`: each warm reviewer with `SendMessage`, and the cold reviewer "
-             "by resume while it is still running. A cold reviewer that has already returned gets no message; if it is "
+             "reviewer already dispatched the rebuild message `Check <path> and rebuild whatever is missing under it "
+             "before you continue.`, with `<path>` the scratch path that reviewer was given (`{scratch_dir}` for "
+             "the cold reviewer, its lane path for a warm one): each warm reviewer with `SendMessage`, and the cold "
+             "reviewer, while it is still running, with `SendMessage` to its recorded agentId, as for a HALT. A cold "
+             "reviewer that has already returned gets no message; if it is "
              "resumed for the same-round re-check, that re-check message starts with the rebuild message. Exit 3 is "
              "not this case", (
              "after a moved-root re-run the lead re-runs each warm lane and sends each reviewer the rebuild message "
@@ -1112,7 +1114,7 @@ class TestChannelsClause:
         ("Do not query pact-memory", "the bar on pact-memory queries"),
         ("If the lead sends you HALT, stop at once and return your report so far, with its coverage boundary", (
          "the HALT instruction the lead's HALT route relies on")),
-        ("If the lead tells you to check your scratch path and rebuild whatever is missing under it, do that and "
+        ("If the lead tells you to check {scratch_dir} and rebuild whatever is missing under it, do that and "
          "continue.", "the rebuild instruction the lead's moved-root message relies on"),
     ])
     def test_channels_token_present(self, token, lost):
@@ -2517,7 +2519,12 @@ class TestDuplicateColdFindingsMerge:
 
 
 @pytest.mark.parametrize("old, lost", [
-    ("warm or cold, with `SendMessage`", "the cold reviewer is reached by resume, never by SendMessage"),
+    ("warm or cold, with `SendMessage`", "each lane's route to the rebuild message is named apart"),
+    ("by resume while it is still running", "a running cold reviewer gets the rebuild message by SendMessage, not resume"),
+    ("Check your scratch path", "the rebuild message names the scratch path that reviewer was given"),
+    ("check your scratch path", "the cold prompt's rebuild line names {scratch_dir}"),
+    ("where its live rounds are", "the protection sentence carries no clause without an action"),
+    ("an aside carrying this session's tag", "the aside clause gives the agent no action"),
     ("this session's own root", "only this session's root at its own path is protected, not an aside with its tag"),
     ("wait for it to finish or stop it with `TaskStop`", "a reclaiming sweep is never stopped"),
 ])
