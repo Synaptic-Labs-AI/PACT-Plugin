@@ -325,13 +325,10 @@ try:
     from shared.task_utils import is_teachback_subject as _is_teachback_subject
     from shared.task_utils import normalize_task_id as _norm_id
     from shared.task_utils import (
-        fold_team_name,
         iter_team_task_jsons,
         open_blocker_ids,
         read_task_json,
         resolve_task_dir,
-        sanitize_task_id,
-        task_dir_for,
     )
     from shared.teachback_schema import (
         DISPATCH_VARIETY_KEYS,
@@ -992,39 +989,23 @@ def _emit_dispatch_site(
 
 
 def _read_task_without_context(task_id: object, input_data: dict) -> dict:
-    """The completed task for a lead's no-context completion, read from the
-    store the stdin session_id names; {} when it cannot be named reliably.
+    """The completed task for a lead's no-context completion: read from the
+    store of the team whose config.json leadSessionId is the stdin
+    session_id, else from the store named by the session_id; {} when neither
+    holds it or the session_id is blank.
 
     With no persisted context, resolve_task_dir has no candidates and the real
     PostToolUse(TaskUpdate) response carries no task, so the lead-side
-    deferral could never see the owner or the HANDOFF. Candidates: the team
-    whose config.json leadSessionId equals the session_id, then the store
-    named by the session_id itself, each as its folded name and then as
-    given (read_task_json's own order). The store read is the one whose
-    validated directory holds <task_id>.json; nothing is read when no store
-    holds it or more than one distinct store does. The read is
-    named-store-only and reaches that store: when the folded store lacks the
-    file, read_task_json falls through to the name as given. Never raises."""
-    try:
-        session_id = input_data.get("session_id")
-        if not isinstance(session_id, str) or not session_id.strip():
-            return {}
-        safe_id = sanitize_task_id(str(task_id))
-        if not safe_id:
-            return {}
-        file_name = f"{safe_id}.json"
-        holders: dict = {}  # resolved store path -> name to read
-        for candidate in (pact_context.identity_matched_team(session_id), session_id):
-            for name in (fold_team_name(candidate), candidate) if candidate else ():
-                store = task_dir_for(name) if name else None
-                if store is not None and (store / file_name).is_file():
-                    holders.setdefault(store.resolve(), name)
-        if len(holders) != 1:
-            return {}
-        task = read_task_json(str(task_id), next(iter(holders.values())), base_fallback=False)
-        return task if isinstance(task, dict) else {}
-    except Exception:
+    deferral could never see the owner or the HANDOFF. It feeds only the
+    deferral line and the failure-log entry. read_task_json reads the named
+    store only (folded name first, then as given), so no store path is
+    compared."""
+    session_id = input_data.get("session_id")
+    if not isinstance(session_id, str) or not session_id.strip():
         return {}
+    return read_task_json(
+        str(task_id), pact_context.identity_matched_team(session_id), base_fallback=False
+    ) or read_task_json(str(task_id), session_id, base_fallback=False)
 
 
 def _emit_lead_side_agent_handoff(
@@ -1076,7 +1057,8 @@ def _emit_lead_side_agent_handoff(
     `PACT handoff emit deferred:` stderr line with source=task_lifecycle_gate
     and frame=lead, and appends the one handoff_emit_deferred failure-log
     entry for that completion, carrying input_data's cwd (the emitter writes
-    none). Any other frame without a journal returns silently.
+    none). Any other frame without a journal, and a fire whose stdin has no
+    non-blank session_id, returns silently.
 
     Best-effort: fail-open on any error (matches append_event's policy and
     this hook's livelock-safe exit-0 posture; never raises to the caller).
@@ -1130,7 +1112,11 @@ def _emit_lead_side_agent_handoff(
         # F3 twin: agent_handoff_emitter.main.
         if not get_journal_path():
             frame_data = input_data if isinstance(input_data, dict) else {}
-            if not pact_context.is_lead(frame_data):
+            session_id = frame_data.get("session_id")
+            # No session_id: no dedupe key, so each fire would add an entry.
+            if not pact_context.is_lead(frame_data) or not (
+                isinstance(session_id, str) and session_id.strip()
+            ):
                 return
             try:
                 print(
@@ -1144,7 +1130,7 @@ def _emit_lead_side_agent_handoff(
                 FRAME_LEAD,
                 raw_task_id,
                 frame_data.get("cwd"),
-                frame_data.get("session_id"),
+                session_id,
             )
             return
         # #917 R2 (validate-before-claim): THE SUBSTITUTION IS THE SHARED

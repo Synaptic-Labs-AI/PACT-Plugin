@@ -35,7 +35,9 @@ LEAD = "PACT:pact-orchestrator"
 SUBJECT = "turn-end subject"
 HANDOFF = {"produced": "p", "decisions": "d", "reasoning_chain": "r",
            "uncertainty": "u", "integration": "i", "open_questions": "q"}
-PREFIX = "PACT handoff emit deferred: reason=session_context_unavailable"
+PREFIX = "PACT handoff emit deferred:"
+MISSING = f"{PREFIX} reason=session_context_missing"
+NO_DIR = f"{PREFIX} reason=session_context_no_project_dir"
 
 
 def _env(home: Path) -> dict:
@@ -229,32 +231,29 @@ def test_agent_id_frame_after_a_lead_resume_still_steps_aside(tmp_path):
     assert _rows(home, "agent_handoff") == []
 
 
-def _assert_lead_deferral(result, home: Path, entries: list[str]) -> None:
-    assert result.stderr.splitlines() == [
-        f"{PREFIX} frame=lead source=agent_handoff_emitter task_id=7"
-    ]
-    assert [e["classification"] for e in _failures(home)] == entries
-    assert _rows(home, "agent_handoff") == []
-
-
-def test_no_context_agent_id_frame_found_by_team_scan_defers_as_lead(tmp_path):
-    """Lead by the team-config scan alone: the line, but no failure-log
-    entry (only a lead agent_type writes one)."""
+def test_no_context_agent_id_frame_defers_as_teammate(tmp_path):
+    """The in-process frame's session is the team's leadSessionId, but its
+    non-lead agent_type makes it frame=teammate: the line, and no failure-log
+    entry."""
     home = _home(tmp_path, context=False)
     frame = _turn_end_frame()
     frame.pop("team_name")
-    _assert_lead_deferral(_run(home, frame), home, [])
+    assert _run(home, frame).stderr.splitlines() == [
+        f"{MISSING} frame=teammate source=agent_handoff_emitter task_id=7"
+    ]
+    assert _failures(home) == [] and _rows(home, "agent_handoff") == []
 
 
-def test_no_context_lead_agent_type_frame_writes_no_emitter_entry(tmp_path):
-    """A lead agent_type frame gets the frame=lead line from the emitter but
-    no failure-log entry: only the lead-side emit writes one. The frame keeps
+def test_no_context_lead_agent_type_frame_prints_nothing_from_the_emitter(tmp_path):
+    """A lead agent_type frame gets no line and no failure-log entry from the
+    emitter: the lead-side emit reports that completion. The frame keeps
     agent_id to show it plays no part in the deferral."""
     home = _home(tmp_path, context=False)
     frame = _turn_end_frame(agent_type=LEAD)
     for key in ("teammate_name", "team_name"):
         frame.pop(key)
-    _assert_lead_deferral(_run(home, frame), home, [])
+    assert _run(home, frame).stderr == ""
+    assert _failures(home) == [] and _rows(home, "agent_handoff") == []
 
 
 def test_teammate_self_completion_without_a_journal_path_is_silent(tmp_path):
@@ -267,6 +266,21 @@ def test_teammate_self_completion_without_a_journal_path_is_silent(tmp_path):
     assert PREFIX not in result.stdout + result.stderr
     assert _failures(home) == []
     assert _rows(home, "agent_handoff") == []
+
+
+def test_teammate_self_completion_without_a_journal_path_is_reported_by_the_emitter(tmp_path):
+    """The teammate's own completion with no journal: the real gate prints
+    nothing (not an is_lead frame), and the TaskCompleted that follows in the
+    teammate's frame prints the one line, naming the missing project_dir. That
+    line is the only report of the lost row."""
+    home = _home(tmp_path, project_dir="")
+    gate = _self_complete(home)
+    emitter = _run(home, _turn_end_frame())
+    assert [x for x in (gate.stderr + emitter.stderr).splitlines()
+            if x.startswith(PREFIX)] == [
+        f"{NO_DIR} frame=teammate source=agent_handoff_emitter task_id=7"
+    ]
+    assert _failures(home) == [] and _rows(home, "agent_handoff") == []
 
 
 def test_self_completion_without_a_journal_path_recovers_by_a_handoff_rewrite(tmp_path):

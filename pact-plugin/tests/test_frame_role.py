@@ -10,14 +10,18 @@ import json
 import pytest
 
 from shared.failure_log import read_failures
+import shared.pact_context as pact_context
 from shared.frame_role import (
     DEFERRAL_CLASSIFICATION,
     FRAME_LEAD,
     FRAME_TEAMMATE,
     FRAME_UNKNOWN,
+    REASON_SESSION_CONTEXT_MISSING,
+    REASON_SESSION_CONTEXT_NO_PROJECT_DIR,
     classify_frame,
     deferral_line,
     note_deferral,
+    unavailable_reason,
 )
 from shared.paths import get_claude_config_dir
 
@@ -40,6 +44,20 @@ class TestClassifyFrame:
         _seed_team_config(SID)
         assert classify_frame({"session_id": SID, "teammate_name": "x"}) == FRAME_LEAD
 
+    @pytest.mark.parametrize("agent_type", ["architect", "pact-architect"])
+    def test_non_lead_agent_type_is_teammate_even_when_the_team_scan_matches(
+            self, agent_type):
+        """An in-process teammate (member name) or a separate-process one
+        (pact-<specialist>) is a teammate, though its session_id is the team's
+        leadSessionId: the agent_type check runs before the team scan."""
+        _seed_team_config(SID)
+        frame = {"agent_type": agent_type, "session_id": SID, "teammate_name": "x"}
+        assert classify_frame(frame) == FRAME_TEAMMATE
+
+    def test_blank_agent_type_falls_through_to_the_team_scan(self):
+        _seed_team_config(SID)
+        assert classify_frame({"agent_type": "  ", "session_id": SID}) == FRAME_LEAD
+
     def test_session_matching_no_team_with_teammate_name_is_teammate(self):
         _seed_team_config("some-other-session")
         assert classify_frame({"session_id": SID, "teammate_name": "x"}) == FRAME_TEAMMATE
@@ -52,11 +70,46 @@ class TestClassifyFrame:
         assert classify_frame({"agent_type": ["list"], "session_id": 5}) == FRAME_UNKNOWN
 
 
+def _cached_context(monkeypatch, **fields):
+    context = {"team_name": "", "session_id": "", "project_dir": ""}
+    context.update(fields)
+    monkeypatch.setattr(pact_context, "_cache", context)
+
+
+class TestUnavailableReason:
+    def test_no_context_loaded_is_missing(self, monkeypatch):
+        _cached_context(monkeypatch)
+        assert unavailable_reason() == REASON_SESSION_CONTEXT_MISSING
+
+    def test_loaded_context_without_project_dir_is_no_project_dir(self, monkeypatch):
+        _cached_context(monkeypatch, team_name="t", session_id=SID)
+        assert unavailable_reason() == REASON_SESSION_CONTEXT_NO_PROJECT_DIR
+
+    def test_loaded_context_with_project_dir_is_missing(self, monkeypatch):
+        """Only a harness that patches the journal path reaches this state."""
+        _cached_context(monkeypatch, session_id=SID, project_dir="/p")
+        assert unavailable_reason() == REASON_SESSION_CONTEXT_MISSING
+
+    def test_a_raising_context_read_is_missing(self, monkeypatch):
+        def boom():
+            raise RuntimeError("x")
+        monkeypatch.setattr(pact_context, "get_pact_context", boom)
+        assert unavailable_reason() == REASON_SESSION_CONTEXT_MISSING
+
+
 class TestDeferralLine:
-    def test_exact_format(self):
+    def test_exact_format(self, monkeypatch):
+        _cached_context(monkeypatch)
         assert deferral_line("agent_handoff_emitter", FRAME_LEAD, "7") == (
-            "PACT handoff emit deferred: reason=session_context_unavailable "
+            "PACT handoff emit deferred: reason=session_context_missing "
             "frame=lead source=agent_handoff_emitter task_id=7"
+        )
+
+    def test_exact_format_without_project_dir(self, monkeypatch):
+        _cached_context(monkeypatch, team_name="t", session_id=SID)
+        assert deferral_line("task_lifecycle_gate", FRAME_LEAD, "7") == (
+            "PACT handoff emit deferred: reason=session_context_no_project_dir "
+            "frame=lead source=task_lifecycle_gate task_id=7"
         )
 
     def test_task_id_cannot_split_the_line(self):

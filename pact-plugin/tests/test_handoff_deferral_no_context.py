@@ -26,7 +26,7 @@ SID = "eeeeeeee-4444-5555-6666-777777777777"
 SLUG = "deferral-project"
 HANDOFF = {"produced": "p", "decisions": "d", "reasoning_chain": "r",
            "uncertainty": "u", "integration": "i", "open_questions": "q"}
-PREFIX = "PACT handoff emit deferred: reason=session_context_unavailable"
+PREFIX = "PACT handoff emit deferred: reason=session_context_missing"
 
 
 def _home(tmp_path: Path) -> Path:
@@ -99,20 +99,27 @@ def _assert_deferred(result, home: Path, frame: str) -> None:
     assert _markers(home) == []
 
 
-def test_lead_frame_defers_with_stderr_and_no_failure_entry(tmp_path):
-    """The emitter cannot read the task without context, so it prints its
-    line and writes no failure-log entry; the lead-side emit is the one
-    writer."""
+def _assert_silent_deferral(result, home: Path) -> None:
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"suppressOutput": True}
+    assert result.stderr == ""
+    assert _handoff_rows(home) == [] and _markers(home) == []
+
+
+def test_lead_frame_defers_silently(tmp_path):
+    """An is_lead frame (a lead started with --agent) prints nothing from the
+    emitter and writes no failure-log entry: the lead-side emit reports that
+    completion. Control: the same home and task in a teammate frame prints."""
     home = _home(tmp_path)
-    result = _run(home, agent_type="PACT:pact-orchestrator")
-    _assert_deferred(result, home, "lead")
+    _assert_silent_deferral(_run(home, agent_type="PACT:pact-orchestrator"), home)
     assert _failures(home) == []
+    _assert_deferred(_run(home, agent_type="pact-architect"), home, "teammate")
 
 
 def test_lead_without_agent_type_found_by_team_config_is_lead(tmp_path):
-    """frame=lead from the team-config scan alone (an in-process teammate,
-    or a lead launched without --agent) prints the line but writes no
-    failure-log entry: only an agent_type lead spelling writes one."""
+    """frame=lead from the team-config scan alone (a lead launched without
+    --agent: no agent_type) prints the line but writes no failure-log entry:
+    only an agent_type lead spelling writes one."""
     home = _home(tmp_path)
     team = home / ".claude" / "teams" / TEAM
     team.mkdir(parents=True)
@@ -122,10 +129,12 @@ def test_lead_without_agent_type_found_by_team_config_is_lead(tmp_path):
     assert _failures(home) == []
 
 
-def test_in_process_teammate_frame_writes_no_failure_log_entry(tmp_path):
+def test_in_process_teammate_frame_prints_as_teammate(tmp_path):
     """The recorded in-process teammate TaskCompleted (role_frames): agent_id,
     the member name as agent_type, and a session_id that is the team's
-    leadSessionId."""
+    leadSessionId. Its agent_type makes it frame=teammate, not lead. With no
+    context this fire is the only report of a teammate self-completion: the
+    lead-side emit is silent outside an is_lead frame. No failure-log entry."""
     home = _home(tmp_path)
     team = home / ".claude" / "teams" / TEAM
     team.mkdir(parents=True)
@@ -135,7 +144,7 @@ def test_in_process_teammate_frame_writes_no_failure_log_entry(tmp_path):
     frame.update(session_id=SID, team_name=TEAM, task_id="7",
                  task_subject="deferral subject", cwd="/w")
     result = _run(home, **frame)
-    _assert_deferred(result, home, "lead")
+    _assert_deferred(result, home, "teammate")
     assert _failures(home) == []
 
 
@@ -175,7 +184,7 @@ def test_separate_process_teammate_frame_defers_with_stderr_only(tmp_path):
 
 def test_redispatch_after_the_context_persists_emits_exactly_once(tmp_path):
     home = _home(tmp_path)
-    _assert_deferred(_run(home, agent_type="PACT:pact-orchestrator"), home, "lead")
+    _assert_silent_deferral(_run(home, agent_type="PACT:pact-orchestrator"), home)
     _persist_context(home)
     for _ in range(2):
         result = _run(home, agent_type="PACT:pact-orchestrator")
@@ -184,7 +193,7 @@ def test_redispatch_after_the_context_persists_emits_exactly_once(tmp_path):
     assert [r.get("task_id") for r in _handoff_rows(home)] == ["7"]
 
 
-LEAD_FRAME = {"agent_type": "PACT:pact-orchestrator", "cwd": "/w"}
+LEAD_FRAME = {"agent_type": "PACT:pact-orchestrator", "cwd": "/w", "session_id": SID}
 
 
 def test_lead_side_twin_defers_with_the_same_token(capsys):

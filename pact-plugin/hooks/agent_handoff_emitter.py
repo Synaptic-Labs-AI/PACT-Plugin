@@ -42,34 +42,40 @@ context": in production it is "" exactly when pact_context.get_session_dir()
 is, and it is the name existing test harnesses patch to model a writable
 process. It writes no journal row and
 claims NO emitted-marker. It prints one stderr line,
-  PACT handoff emit deferred: reason=session_context_unavailable frame=<lead|teammate> source=agent_handoff_emitter task_id=<id>
-except for frame=unknown (no lead agent_type, no team whose leadSessionId is
-this session, no teammate_name), which stdin does not identify as a PACT
-session, and prints nothing. A lead started without --agent whose team config
-does not exist yet is such a frame, so its completion prints no line. It
-writes NO failure-log entry: it cannot read the task, so it cannot tell
-whether a row would have been written. The --agent lead's own completion
-passes through task_lifecycle_gate._emit_lead_side_agent_handoff, which checks
-eligibility first and is the one writer of the handoff_emit_deferred entry.
-The platform can fire TaskCompleted more than once for one task: an in-process
-teammate's task fires in the teammate's own frame at each of its turn ends,
-and fires in the lead frame when the lead completes it. Each fire writes its
-own line. Group lines by task_id: repeats for one task are one event, not
-several losses.
-A teachback task (its task_subject is a teachback subject) never carries a
-row, so it prints no line; the payload has no owner or metadata, so every
-other task prints one.
+  PACT handoff emit deferred: reason=<session_context_missing|session_context_no_project_dir> frame=<lead|teammate> source=agent_handoff_emitter task_id=<id>
+where reason is session_context_missing with no usable context file and
+session_context_no_project_dir when the file loaded with a blank project_dir.
+It prints nothing in three frames:
+- an is_lead frame (a lead started with --agent): its completion passes
+  through task_lifecycle_gate._emit_lead_side_agent_handoff, which checks
+  eligibility, prints the same line and writes the one handoff_emit_deferred
+  failure-log entry;
+- frame=unknown (no agent_type, no team whose leadSessionId is this session,
+  no teammate_name), which stdin does not identify as a PACT session, such as
+  a lead started without --agent before its team config exists;
+- a teachback task (its task_subject is a teachback subject), which never
+  carries a row.
+Every other frame prints: frame=teammate for a frame with a non-blank,
+non-lead agent_type (a separate-process or in-process teammate, or an
+Agent-tool subagent), and frame=lead for a lead started without --agent that
+the team config names. The emitter writes NO failure-log entry: it cannot
+read the task, so it cannot tell whether a row would have been written. The
+payload has no owner or metadata, so a task with no HANDOFF prints too.
+The platform can fire TaskCompleted more than once for one task: an
+in-process teammate's task fires in the teammate's own frame at each of its
+turn ends. Each fire writes its own line. Group lines by task_id: repeats
+for one task are one event, not several losses. A frame=teammate line alone
+does not show a lost row: a separate-process teammate's row is journaled by
+the lead-side emit, and a turn end is not a completion. A row is missing
+only when the task is completed and has none. For a teammate that completes
+its own task with no context, this line is the only report: the lead-side
+emit is silent outside an is_lead frame.
 It exits 0 with suppressOutput. For a lead frame or a frame with no
 agent_type, re-dispatching TaskCompleted after the context is persisted emits
 exactly once (the marker is content-keyed and was never claimed); an
 in-process teammate or Agent-tool subagent frame on an owned task is skipped
-instead, and the lead-side emit writes that row.
-frame=teammate is the normal path for a separate-process teammate, whose
-HANDOFF is journaled by the lead-side emit. frame=lead also fires at an
-in-process teammate's turn end, which is not a completion and loses nothing,
-so a frame=lead line alone does not show a lost row: a row is missing only
-when the task is completed and has none. A HANDOFF on a task that is never
-completed gets no row and is not harvested: it is not accepted work.
+instead, and the lead-side emit writes that row. A HANDOFF on a task that is
+never completed gets no row and is not harvested: it is not accepted work.
 
 The transition signal is `hook_event_name`. The disk-status read is a
 fallback only — used when stdin lacks `hook_event_name`. The disk-state
@@ -176,13 +182,16 @@ def main() -> None:
         # context": it is "" exactly when get_session_dir() is, and it is the
         # name existing harnesses patch to model a writable process. Record why
         # and DEFER. No marker is claimed, so a later fire with context (the
-        # lead-side emit, or a host re-dispatch) emits exactly once. A tmux
-        # teammate takes this path on every completion by design. A frame
-        # classified unknown is not identified by stdin as a PACT session (a
-        # lead started without --agent before its team config exists is one)
-        # and stays silent. No
-        # failure-log entry here: the task is unreadable, so eligibility is
-        # unknown; the lead-side emit, which checks it first, writes the entry.
+        # lead-side emit, or a host re-dispatch) emits exactly once. Stay
+        # silent in an is_lead frame: the lead-side emit reports that same
+        # completion after checking eligibility. Print in every other frame,
+        # because outside an is_lead frame the lead-side emit is silent, so a
+        # teammate self-completion has no other report. A frame classified
+        # unknown is not identified by stdin as a PACT session (a lead started
+        # without --agent before its team config exists is one) and stays
+        # silent. No failure-log entry here: the task is unreadable, so
+        # eligibility is unknown; the lead-side emit, which checks it first,
+        # writes the entry.
         # This is also the #917 marker-claim precondition: it runs before
         # handoff_already_emitted, so a fire with no journal never claims the
         # O_EXCL marker. A journal that resolves but fails to write is handled by
@@ -196,8 +205,13 @@ def main() -> None:
             # The payload's only eligibility signal is the subject: no owner,
             # no metadata, and no disk read on this path.
             subject_value = input_data.get("task_subject")
-            if frame != FRAME_UNKNOWN and not (
-                isinstance(subject_value, str) and is_teachback_subject(subject_value)
+            if (
+                frame != FRAME_UNKNOWN
+                and not pact_context.is_lead(input_data)
+                and not (
+                    isinstance(subject_value, str)
+                    and is_teachback_subject(subject_value)
+                )
             ):
                 try:
                     print(

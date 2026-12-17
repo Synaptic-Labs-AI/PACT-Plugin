@@ -31,7 +31,11 @@ PROJECT_DIR = f"/tmp/{SLUG}"
 LEAD_AGENT_TYPE = "PACT:pact-orchestrator"
 HANDOFF = {"produced": "p", "decisions": "d", "reasoning_chain": "r",
            "uncertainty": "u", "integration": "i", "open_questions": "q"}
-TOKEN = "PACT handoff emit deferred: reason=session_context_unavailable"
+PREFIX = "PACT handoff emit deferred:"
+TOKEN = f"{PREFIX} reason=session_context_missing"
+NO_DIR_TOKEN = f"{PREFIX} reason=session_context_no_project_dir"
+# A separate-process teammate's TaskCompleted frame: the emitter prints for it.
+TEAMMATE_FRAME = {"agent_type": "pact-architect", "teammate_name": "architect"}
 
 
 def _home(tmp_path, *, task=None, context=False, lead_session=None):
@@ -105,7 +109,7 @@ def _markers(home):
 
 
 def _token_lines(result):
-    return [x for x in result.stderr.splitlines() if x.startswith(TOKEN)]
+    return [x for x in result.stderr.splitlines() if x.startswith(PREFIX)]
 
 
 # --- Negative arm: context PRESENT, a legitimate no-handoff exit -------------
@@ -155,10 +159,10 @@ def test_context_present_no_handoff_exit_emits_no_token(tmp_path, exit_name):
 def test_no_context_task_without_a_handoff_still_gets_the_token(tmp_path, exit_name):
     task, frame = NO_HANDOFF_EXITS[exit_name]
     home = _home(tmp_path, task=task)
-    result = _run(EMITTER, home, _emitter_payload(agent_type=LEAD_AGENT_TYPE, **frame))
+    result = _run(EMITTER, home, _emitter_payload(**TEAMMATE_FRAME, **frame))
     assert result.returncode == 0, result.stderr
     assert _token_lines(result) == [
-        f"{TOKEN} frame=lead source=agent_handoff_emitter task_id=7"
+        f"{TOKEN} frame=teammate source=agent_handoff_emitter task_id=7"
     ]
     assert _failures(home) == []
 
@@ -213,11 +217,11 @@ def test_unwritable_failure_log_still_exits_zero_with_the_token(tmp_path):
     # A regular FILE where the pact-sessions directory belongs: the
     # failure-log append cannot create its parent and must fail open.
     (home / ".claude" / "pact-sessions").write_text("not a dir", encoding="utf-8")
-    result = _run(EMITTER, home, _emitter_payload(agent_type=LEAD_AGENT_TYPE))
+    result = _run(EMITTER, home, _emitter_payload(**TEAMMATE_FRAME))
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {"suppressOutput": True}
     assert _token_lines(result) == [
-        f"{TOKEN} frame=lead source=agent_handoff_emitter task_id=7"
+        f"{TOKEN} frame=teammate source=agent_handoff_emitter task_id=7"
     ]
     assert _markers(home) == []
 
@@ -259,12 +263,12 @@ def test_b2_hook_process_defers_with_the_same_token(tmp_path):
 
 
 @pytest.mark.parametrize("holders, expected", [
-    ((TEAM,), 1), ((SID,), 1), ((TEAM, SID), 0), ((), 0)])
+    ((TEAM,), 1), ((SID,), 1), ((TEAM, SID), 1), ((), 0)])
 def test_b2_no_context_reads_the_one_candidate_store_holding_the_task(
         tmp_path, holders, expected):
     """The team store and a store named for the session both exist. The gate
-    reads the one that holds 7.json (one line, one entry); when both hold it,
-    or neither does, it reads nothing (no line, no entry)."""
+    reads the team store first, then the session store: one line and one
+    entry when either holds 7.json, including both; none when neither does."""
     home = _home(tmp_path, lead_session=SID)
     tasks = home / ".claude" / "tasks"
     team_file = tasks / TEAM / "7.json"
@@ -273,6 +277,26 @@ def test_b2_no_context_reads_the_one_candidate_store_holding_the_task(
     (tasks / SID).mkdir()
     for store in holders:
         (tasks / store / "7.json").write_text(record, encoding="utf-8")
+    result = _run(GATE, home, B2_PAYLOAD)
+    assert result.returncode == 0, result.stderr
+    assert (len(_token_lines(result)), len(_failures(home))) == (expected, expected)
+
+
+@pytest.mark.parametrize("team_has_handoff, expected", [(True, 1), (False, 0)])
+def test_b2_no_context_reads_the_team_store_before_the_session_store(
+        tmp_path, team_has_handoff, expected):
+    """Both stores hold 7.json and only one copy carries the HANDOFF. The gate
+    reads the team store's copy: a line and an entry when that copy has the
+    HANDOFF, none when only the session store's copy has it."""
+    home = _home(tmp_path, lead_session=SID)
+    tasks = home / ".claude" / "tasks"
+    record = json.loads((tasks / TEAM / "7.json").read_text(encoding="utf-8"))
+    bare = {**record, "metadata": {}}
+    (tasks / SID).mkdir()
+    (tasks / TEAM / "7.json").write_text(
+        json.dumps(record if team_has_handoff else bare), encoding="utf-8")
+    (tasks / SID / "7.json").write_text(
+        json.dumps(bare if team_has_handoff else record), encoding="utf-8")
     result = _run(GATE, home, B2_PAYLOAD)
     assert result.returncode == 0, result.stderr
     assert (len(_token_lines(result)), len(_failures(home))) == (expected, expected)
@@ -302,9 +326,9 @@ def test_b2_no_context_reads_only_the_named_store(tmp_path, where, expected):
     ("architect: TEACHBACK for x", 0), ("architect: build x", 1)])
 def test_emitter_no_context_line_skips_a_teachback_subject(tmp_path, subject, lines):
     """The emitter's no-context line is skipped for a teachback subject and
-    printed for any other (control), in a lead frame."""
+    printed for any other (control), in a teammate frame."""
     home = _home(tmp_path, lead_session=SID)
-    result = _run(EMITTER, home, _emitter_payload(agent_type=LEAD_AGENT_TYPE,
+    result = _run(EMITTER, home, _emitter_payload(**TEAMMATE_FRAME,
                                                   task_subject=subject))
     assert result.returncode == 0, result.stderr
     assert len(_token_lines(result)) == lines, result.stderr
@@ -315,7 +339,8 @@ def test_b2_no_context_with_a_blank_session_id_reads_no_store(tmp_path, session_
     """A blank or missing session_id names no store, even when a store dir
     with that exact name holds the task: no line, no entry. Two checks give
     this: the lookup's own session_id guard and task_dir_for's name
-    validation; removing either one alone leaves the result unchanged."""
+    validation, and the lead-side deferral's own session_id guard covers
+    the same frame."""
     home = _home(tmp_path, lead_session=SID)
     tasks = home / ".claude" / "tasks"
     if session_id:
@@ -329,20 +354,65 @@ def test_b2_no_context_with_a_blank_session_id_reads_no_store(tmp_path, session_
     assert _token_lines(result) == [] and _failures(home) == []
 
 
+@pytest.mark.parametrize("session_id, expected", [(None, (0, 0)), (SID, (2, 1))])
+def test_b2_no_session_id_with_the_task_in_the_response_does_not_defer(
+        tmp_path, session_id, expected):
+    """The TaskUpdate response carries the task, so no store read is needed.
+    With no session_id, two fires print no line and write no failure-log
+    entry, so entries without a dedupe_key cannot pile up. Control: with the
+    session_id, two fires print two lines and log one entry."""
+    home = _home(tmp_path, lead_session=SID)
+    record = json.loads((home / ".claude" / "tasks" / TEAM / "7.json").read_text(encoding="utf-8"))
+    payload = dict(B2_PAYLOAD)
+    payload.pop("session_id")
+    if session_id is not None:
+        payload["session_id"] = session_id
+    payload["tool_response"] = {**payload["tool_response"], "task": record}
+    lines = []
+    for _ in range(2):
+        result = _run(GATE, home, payload)
+        assert result.returncode == 0, result.stderr
+        lines += _token_lines(result)
+    assert (len(lines), len(_failures(home))) == expected
+    assert all("dedupe_key" in entry for entry in _failures(home))
+
+
+def test_b2_no_context_reads_a_store_reached_by_two_spellings(tmp_path):
+    """Two spellings of one store, as a case-insensitive filesystem gives:
+    tasks/mixed-team is a symlink to tasks/Mixed-Team, the store of the team
+    Mixed-Team that leads this session. The gate reads the task once: one
+    line, one entry."""
+    home = _home(tmp_path)
+    claude = home / ".claude"
+    record = (claude / "tasks" / TEAM / "7.json").read_text(encoding="utf-8")
+    (claude / "tasks" / TEAM).rename(tmp_path / "moved")
+    team = claude / "teams" / "Mixed-Team"
+    team.mkdir(parents=True)
+    (team / "config.json").write_text(json.dumps({"leadSessionId": SID}), encoding="utf-8")
+    store = claude / "tasks" / "Mixed-Team"
+    store.mkdir()
+    (store / "7.json").write_text(record, encoding="utf-8")
+    (claude / "tasks" / "mixed-team").symlink_to(store, target_is_directory=True)
+    result = _run(GATE, home, B2_PAYLOAD)
+    assert result.returncode == 0, result.stderr
+    assert (len(_token_lines(result)), len(_failures(home))) == (1, 1)
+
+
 # Case-sensitive filesystem required (Linux CI): the stores differ only by case.
 # Each value: True = 7.json with a HANDOFF, False = 7.json without, None = no file.
 @pytest.mark.parametrize("stores, expected", [
     ({"mixed-team": True}, 1), ({"Mixed-Team": True}, 1),
     ({"mixed-team": None, "Mixed-Team": True}, 1),
     ({"mixed-team": True, "Mixed-Team": None}, 1),
-    ({"mixed-team": True, "Mixed-Team": True}, 0),
+    ({"mixed-team": True, "Mixed-Team": True}, 1),
     ({"mixed-team": False, "Mixed-Team": True}, 0)])
 def test_b2_no_context_reads_the_case_variant_store_holding_the_task(
         tmp_path, stores, expected):
     """A team dir named Mixed-Team leads this session; its store may exist as
     mixed-team, as Mixed-Team, or both. The gate reads the one store that
     holds 7.json (one line, one entry), even when the other case variant
-    exists without it; when both hold 7.json it reads neither."""
+    exists without it; when both hold 7.json it reads the lowercase one, as
+    read_task_json does wherever it reads a named store."""
     home = _home(tmp_path)
     claude = home / ".claude"
     (claude / "tasks" / TEAM).rename(tmp_path / "moved")
@@ -388,7 +458,7 @@ def test_b2_late_handoff_writes_print_each_time_and_log_once(tmp_path):
         result = _run(GATE, home, payload)
         assert result.returncode == 0, result.stderr
         lines += _token_lines(result)
-    assert lines == [f"{TOKEN} frame=lead source=task_lifecycle_gate task_id=7"] * 3
+    assert lines == [f"{NO_DIR_TOKEN} frame=lead source=task_lifecycle_gate task_id=7"] * 3
     assert len(_failures(home)) == 1
     assert _handoff_rows(home) == [] and _markers(home) == []
 
@@ -411,13 +481,14 @@ def test_b2_completion_then_late_handoff_writes_log_once(tmp_path):
 def test_emitter_context_without_project_dir_prints_one_deferral_line(tmp_path):
     """A context file that names the team but has no project_dir: the
     journal path resolves to '', so the real emitter prints exactly one
-    deferral line and writes no row and no marker."""
+    deferral line, naming the missing project_dir, and writes no row and no
+    marker."""
     home = _home(tmp_path, lead_session=SID)
     _context_without_project_dir(home)
-    result = _run(EMITTER, home, _emitter_payload(agent_type=LEAD_AGENT_TYPE))
+    result = _run(EMITTER, home, _emitter_payload(**TEAMMATE_FRAME))
     assert result.returncode == 0, result.stderr
     assert _token_lines(result) == [
-        f"{TOKEN} frame=lead source=agent_handoff_emitter task_id=7"
+        f"{NO_DIR_TOKEN} frame=teammate source=agent_handoff_emitter task_id=7"
     ]
     assert _handoff_rows(home) == [] and _markers(home) == []
 
@@ -491,11 +562,12 @@ def test_b2_two_sessions_deferring_one_task_id_log_two_entries(tmp_path):
 
 
 def test_b2_task_ids_sharing_a_long_prefix_log_two_entries(tmp_path):
-    """Two task ids that share their first 120 characters each keep their
-    own failure-log entry: the dedupe compares the whole id."""
+    """Two task ids that share their first 128 characters, the cap on the
+    printed task_id, and differ only past it each keep their own failure-log
+    entry: the dedupe key holds the whole journal-form id, not the printed one."""
     home = _home(tmp_path, lead_session=SID)
     store = home / ".claude" / "tasks" / TEAM
-    ids = ["7" * 120 + "a", "7" * 120 + "b"]
+    ids = ["7" * 128 + "a", "7" * 128 + "b"]
     for task_id in ids:
         (store / f"{task_id}.json").write_text(json.dumps({
             "id": task_id, "owner": "architect", "subject": "coverage subject",
@@ -576,7 +648,7 @@ def test_both_writers_render_the_task_id_the_same(tmp_path, raw_id, stem, render
                        "metadata": {"handoff": HANDOFF}})
     store = home / ".claude" / "tasks" / TEAM
     (store / "7.json").rename(store / f"{stem}.json")
-    emitter = _run(EMITTER, home, _emitter_payload(agent_type=LEAD_AGENT_TYPE, task_id=raw_id))
+    emitter = _run(EMITTER, home, _emitter_payload(**TEAMMATE_FRAME, task_id=raw_id))
     gate = _run(GATE, home, _b2_payload(raw_id))
     assert [_token_lines(r)[0].rsplit(" ", 1)[1] for r in (emitter, gate)] == [
         f"task_id={rendered}", f"task_id={rendered}"
@@ -604,7 +676,10 @@ def test_deferral_line_task_id_is_the_journal_row_task_id_made_report_safe(
                        "metadata": {"handoff": HANDOFF}})
     store = home / ".claude" / "tasks" / TEAM
     (store / "7.json").rename(store / f"{stem}.json")
-    payload = _emitter_payload(agent_type=LEAD_AGENT_TYPE, task_id=task_id)
+    # No agent_type: a lead started without --agent, named by the team
+    # config. It prints when deferred and keeps its emit once the context
+    # exists.
+    payload = _emitter_payload(task_id=task_id)
     deferred = _run(EMITTER, home, payload)
     _persist_context(home)
     emitted = _run(EMITTER, home, payload)
@@ -643,18 +718,17 @@ def test_two_emitter_fires_and_a_b2_fire_journal_exactly_one_row(tmp_path):
 # --- Re-dispatch with team_name and teammate_name in the payload ------------
 # A constructed frame: the recorded teammate TaskCompleted carries team_name
 # and teammate_name, the recorded lead one carries neither, and this frame
-# pairs a lead agent_type with both. With both present, a
+# pairs no agent_type with both. With both present, a
 # deferral that claimed the marker from stdin would hold the exact key the
 # later emit needs. The arm pins that the deferral claims nothing even when
 # the key is derivable, and that the re-dispatch then emits exactly once.
 
 def test_redispatch_with_team_name_in_the_payload_emits_exactly_once(tmp_path):
     home = _home(tmp_path)
-    payload = _emitter_payload(agent_type=LEAD_AGENT_TYPE, team_name=TEAM,
-                               teammate_name="architect")
+    payload = _emitter_payload(team_name=TEAM, teammate_name="architect")
     first = _run(EMITTER, home, payload)
     assert _token_lines(first) == [
-        f"{TOKEN} frame=lead source=agent_handoff_emitter task_id=7"
+        f"{TOKEN} frame=teammate source=agent_handoff_emitter task_id=7"
     ]
     assert _markers(home) == []
     _persist_context(home)
@@ -674,7 +748,7 @@ def test_redispatch_with_team_name_in_the_payload_emits_exactly_once(tmp_path):
 def test_repeated_emitter_fires_and_a_b2_fire_write_one_entry(tmp_path):
     home = _home(tmp_path, lead_session=SID)
     for _ in range(2):
-        result = _run(EMITTER, home, _emitter_payload(agent_type=LEAD_AGENT_TYPE))
+        result = _run(EMITTER, home, _emitter_payload(**TEAMMATE_FRAME))
         assert result.returncode == 0, result.stderr
         assert len(_token_lines(result)) == 1
     assert _failures(home) == []
