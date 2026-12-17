@@ -670,13 +670,15 @@ class TestArmAShellShapeLint:
         # pairs the check takes up to four more until the best times pass; a quadratic
         # scan fails all seven.
         def cpu(unit):
+            was_enabled = gc.isenabled()
             gc.disable()
             try:
                 start = time.process_time()
                 assert not unit_is_bare_probe(unit)
                 return time.process_time() - start
             finally:
-                gc.enable()
+                if was_enabled:
+                    gc.enable()
 
         short_unit = word * (30_000 // len(word))
         long_unit = short_unit * 8

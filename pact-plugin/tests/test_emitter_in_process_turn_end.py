@@ -405,12 +405,55 @@ def test_earlier_rule_raising_still_writes_the_completion_row(tmp_path):
 
 def test_later_rule_raising_after_the_emit_writes_exactly_one_row(tmp_path):
     """The HANDOFF schema check runs after the completion emit. When it
-    raises, the exception path emits again and the marker makes that a
-    no-op: exactly one row."""
+    raises, the exception path sees that the completion block already
+    emitted and does not emit again: exactly one row."""
     home = _home(tmp_path)
     _complete_on_disk(home)
     _gate_with_raising_rule(home, _in_process_completion(), "validate_handoff_schema")
     assert [r.get("task_id") for r in _rows(home, "agent_handoff")] == ["7"]
+
+
+def test_rule_raising_on_a_non_completing_write_writes_no_row(tmp_path):
+    """The exception path emits only for TaskUpdate(status=completed): a rule
+    raising on an in-progress write of an owned task with a HANDOFF must not
+    journal a row before the work is accepted."""
+    home = _home(tmp_path)
+    payload = _in_process_completion(metadata={"audit_summary": "GREEN"})
+    payload["tool_input"]["status"] = "in_progress"
+    _gate_with_raising_rule(home, payload, "_writeback_audit_recovery")
+    assert _rows(home, "agent_handoff") == []
+    assert _markers(home) == []
+
+
+def test_rule_raising_in_a_non_canonical_frame_writes_no_row(tmp_path):
+    """The persisted context resolves a journal, but with no team config the
+    frame fails is_canonical_journal_frame, so the exception path must not
+    emit there."""
+    home = _home(tmp_path, lead_session_id=None)
+    _complete_on_disk(home)
+    _gate_with_raising_rule(
+        home, _in_process_completion(metadata={"audit_summary": "GREEN"}),
+        "_writeback_audit_recovery",
+    )
+    assert _session_dir(home).joinpath("pact-session-context.json").exists()
+    assert _rows(home, "agent_handoff") == []
+    assert _markers(home) == []
+
+
+@pytest.mark.parametrize("metadata, expected", [
+    ({"gate_writeback": True}, []),
+    ({}, ["7"]),
+])
+def test_exception_path_skips_a_gate_writeback(tmp_path, metadata, expected):
+    """evaluate_lifecycle itself raises, so main()'s exception path sees the
+    write first: it skips the gate's own writeback and emits for any other
+    completion."""
+    home = _home(tmp_path)
+    _complete_on_disk(home)
+    _gate_with_raising_rule(
+        home, _in_process_completion(metadata=metadata), "evaluate_lifecycle",
+    )
+    assert [r.get("task_id") for r in _rows(home, "agent_handoff")] == expected
 
 
 # --- The emitter steps aside only when a store resolved ----------------------

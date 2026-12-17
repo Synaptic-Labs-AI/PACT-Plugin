@@ -1057,14 +1057,19 @@ def _emit_completion_handoff(
     )
 
 
-def _emit_completion_handoff_after_failure(input_data: dict) -> None:
+def _emit_completion_handoff_after_failure(
+    input_data: dict, decision: dict | None = None
+) -> None:
     """main()'s exception path. A rule that raises before the completion block
     would otherwise skip the lead-side emit, which is the only writer of an
     owned task's row for an in-process teammate frame (the emitter steps aside
-    there). Re-derive the completion and emit. A row the completion block
-    already wrote is not written again: the marker is content-keyed. Never
-    raises."""
+    there). Re-derive the completion and emit. Skip when the completion block
+    already ran the emit in this fire (decision["completion_emitted"]): a
+    second run writes no row, but on a fire with no session context it would
+    print a second deferral line. Never raises."""
     try:
+        if decision and decision.get("completion_emitted"):
+            return
         tool_input = input_data.get("tool_input")
         if (
             input_data.get("tool_name") != "TaskUpdate"
@@ -2072,7 +2077,9 @@ def evaluate_lifecycle(
     ``decision`` (keyword-only out-parameter): when a dict is passed, the
     completion block writes ``decision["actor"]`` (the resolved actor plus
     ``task_id`` and ``owner_match``) for the lifecycle_decision journal
-    event. Callers that do not pass it are unaffected.
+    event, and ``decision["completion_emitted"] = True`` once it has run the
+    lead-side emit, so main()'s exception path does not run it again. Callers
+    that do not pass it are unaffected.
     """
     advisories: list[tuple[str, str]] = []
     tool_name = input_data.get("tool_name", "")
@@ -2457,6 +2464,8 @@ def evaluate_lifecycle(
         # flag, and that frame DOES write the canonical journal.
         if pact_context.is_canonical_journal_frame(input_data):
             _emit_completion_handoff(input_data, team_name, task_id, task)
+            if decision is not None:
+                decision["completion_emitted"] = True
             # task_metadata_snapshot seam — lead completion (additive-after;
             # hermetic). Mirrors non-handoff sibling metadata into the
             # journal at the lead's acceptance-commit, the completion-time
@@ -3402,6 +3411,8 @@ def main() -> None:
         print(_SUPPRESS_OUTPUT)
         sys.exit(0)
 
+    # Created before the try so the exception path can read it.
+    decision: dict = {}
     try:
         # ORDERING IS LOAD-BEARING: init() must run BEFORE evaluate_lifecycle().
         # The frame gates below resolve the team through get_team_name(), and an
@@ -3409,10 +3420,9 @@ def main() -> None:
         # degrades SILENTLY to is_lead and a canonical-frame emit is lost with no
         # record. Do not move this call and do not make it lazy.
         pact_context.init(input_data)
-        decision: dict = {}
         advisories = evaluate_lifecycle(input_data, decision=decision)
     except Exception as e:  # noqa: BLE001 — runtime catch-all → advisory
-        _emit_completion_handoff_after_failure(input_data)
+        _emit_completion_handoff_after_failure(input_data, decision)
         _emit_load_failure_advisory("runtime", e, input_data)
         return  # unreachable; helper exits
 

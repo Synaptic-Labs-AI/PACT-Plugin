@@ -103,12 +103,14 @@ should re-measure rather than cite it.
   stdin, one across three completion paths and one where a teammate ended its
   turn twice on an in-progress task; every in-process teammate TaskCompleted
   fire they recorded (8) carried the teammate's own `agent_type`.
-  `agent_handoff_emitter` skips its handoff emit on an owned task for every
-  frame with a non-blank, non-lead `agent_type` that passes
-  `is_canonical_journal_frame`: in-process teammates and Agent-tool subagents.
-  That is harmless for both, because the lead-side emit writes the row at the
-  `TaskUpdate(status=completed)` that completes the task. An unowned task, a
-  lead frame and a frame with no `agent_type` keep the emit.
+  `agent_handoff_emitter` skips its handoff emit on an owned task in a
+  resolved task store for every frame with a non-blank, non-lead `agent_type`
+  that passes `is_canonical_journal_frame`: in-process teammates and
+  Agent-tool subagents. That is harmless for both, because the lead-side emit
+  writes the row at the `TaskUpdate(status=completed)` that completes the
+  task. An unowned task, a lead frame, a frame with no `agent_type`, a frame
+  with no team config and a task read with no resolved task store keep the
+  emit.
 - **`team_name`** — absent on most events; present on stdin only for a
   **teammate `TaskCompleted`** frame (see the table). It identifies the team,
   not the role, and it is NOT a "this is a teammate" flag you can rely on for

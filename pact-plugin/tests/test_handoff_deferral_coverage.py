@@ -8,7 +8,8 @@ and the get_journal_path / get_session_dir equivalence the deferral check
 relies on.
 
 Every hook arm runs the REAL hook as a child process against a seeded home.
-Nothing is patched in the child.
+Nothing is patched in the child, except the one test that replaces a rule
+with one that raises, which says so.
 """
 
 import json
@@ -262,6 +263,34 @@ def test_b2_hook_process_defers_with_the_same_token(tmp_path):
         ("handoff_emit_deferred", None, "/w")
     ]
     assert "source=task_lifecycle_gate" in _failures(home)[0]["error"]
+    assert _handoff_rows(home) == [] and _markers(home) == []
+
+
+def test_b2_rule_raising_after_the_emit_prints_the_line_once(tmp_path):
+    """No context, the real lead frame, and the artifact-paths rule, which
+    runs after the completion emit, replaced in the child by one that raises.
+    The exception path must not run the emit a second time: one line and one
+    failure-log entry for the fire."""
+    home = _home(tmp_path, lead_session=SID)
+    script = (
+        "import task_lifecycle_gate as g\n"
+        "def _boom(*args, **kwargs):\n"
+        "    raise RuntimeError('rule failed')\n"
+        "g._phase_artifact_requirement = _boom\n"
+        "g.main()\n"
+    )
+    result = subprocess.run(
+        [CHILD_PYTHON, "-c", script], input=json.dumps(B2_PAYLOAD),
+        capture_output=True, text=True, timeout=30, cwd=str(home),
+        env={**_env(home), "PYTHONPATH": str(HOOKS_DIR)},
+    )
+    assert result.returncode == 0, result.stderr
+    # The patched rule really raised: the gate printed its runtime advisory.
+    assert "rule failed" in result.stdout
+    assert _token_lines(result) == [
+        f"{TOKEN} frame=lead source=task_lifecycle_gate task_id=7"
+    ]
+    assert len(_failures(home)) == 1
     assert _handoff_rows(home) == [] and _markers(home) == []
 
 
