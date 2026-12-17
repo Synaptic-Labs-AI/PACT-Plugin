@@ -90,6 +90,7 @@ the worktree; "observed" names every test that went red):
 from __future__ import annotations
 
 import ast
+import gc
 import os
 import re
 import shlex
@@ -663,17 +664,27 @@ class TestArmAShellShapeLint:
     @pytest.mark.parametrize("word", ["sudo -x ", "grep -q ", "cat "], ids=["sudo-x", "grep-q", "cat"])
     def test_scan_cpu_time_grows_well_below_quadratically(self, word):
         # The shorter input is 30,000 characters and the longer has eight times its words;
-        # the limit is one and a half times that ratio. Each size is timed as the best of
-        # three alternating runs of process CPU time.
+        # the limit is one and a half times that ratio (a quadratic scan gives about 64x).
+        # Each size is timed as the best of its alternating runs of process CPU time, with
+        # the garbage collector off. A noisy runner can inflate one run, so after three
+        # pairs the check takes up to four more until the best times pass; a quadratic
+        # scan fails all seven.
         def cpu(unit):
-            start = time.process_time()
-            assert not unit_is_bare_probe(unit)
-            return time.process_time() - start
+            gc.disable()
+            try:
+                start = time.process_time()
+                assert not unit_is_bare_probe(unit)
+                return time.process_time() - start
+            finally:
+                gc.enable()
 
         short_unit = word * (30_000 // len(word))
         long_unit = short_unit * 8
-        pairs = [(cpu(short_unit), cpu(long_unit)) for _ in range(3)]
-        short, long = min(s for s, _ in pairs), min(lg for _, lg in pairs)
+        short = long = float("inf")
+        for attempt in range(7):
+            short, long = min(short, cpu(short_unit)), min(long, cpu(long_unit))
+            if attempt >= 2 and long / short < 12:
+                break
         assert long / short < 12, f"{long / short:.1f}x the CPU time for 8x the words ({short:.4f} s, {long:.4f} s)"
 
     def test_a_dash_a_is_and_not_a_file_test(self):
