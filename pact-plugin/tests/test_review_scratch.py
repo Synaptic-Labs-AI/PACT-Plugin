@@ -7554,6 +7554,42 @@ def test_a_failed_move_back_is_a_failure_naming_where_it_was_left(tmp_path, caps
     assert (parent / calls[0][1]).is_dir()
 
 
+def test_a_sweep_stopped_after_a_failed_move_back_still_names_that_failure(tmp_path, capsys, clock, monkeypatch):
+    """A sweep command that raises after a move back failed writes the failure
+    as begin does, 'sweep failed PATH: ERROR', and the 'sweep stopped' line, so
+    the aside the root was left under is not lost with the error."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    real_rename = review_scratch._rename_noreplace_at
+    real_sweep_one = review_scratch._sweep_one
+    calls = []
+
+    def swap_then_fail_back(src, dst, dir_fd):
+        calls.append((src, dst))
+        if len(calls) == 1:
+            os.rename(root, parent / "moved-by-another-sweeper")
+            root.mkdir(mode=0o700)
+            return real_rename(src, dst, dir_fd)
+        raise OSError(errno.EIO, "Input/output error", dst)
+
+    def raise_after_it(parent_fd, pdisp, name, *args, **kwargs):
+        outcome = real_sweep_one(parent_fd, pdisp, name, *args, **kwargs)
+        if name == root.name:
+            raise review_scratch.Refusal("boom")
+        return outcome
+
+    monkeypatch.setattr(review_scratch, "_rename_noreplace_at", swap_then_fail_back)
+    monkeypatch.setattr(review_scratch, "_sweep_one", raise_after_it)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 2, err
+    assert payload == {}
+    assert len(calls) == 2, calls
+    failed = f"review-scratch: warning: sweep failed {root}: rename back failed, left as {parent}/{calls[0][1]}: "
+    assert failed in err, err
+    assert "review-scratch: warning: sweep stopped: boom\n" in err, err
+    assert (parent / calls[0][1]).is_dir()
+
+
 # ---------------------------------------------------------------------------
 # Depth-limited walk, and a sweep that raises after removing roots.
 # ---------------------------------------------------------------------------
@@ -9713,6 +9749,11 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "(`cannot create root`).",
         "The peer-review instructions list a moved root among the exit-2 refusals and re-run `begin` on it rather "
         "than stopping the round's reviewers.",
+        "`sweep --help` states this too: a sweeper in another PID namespace can be taken for dead and its aside "
+        "taken over.",
+        "The `sweep` command stopped by an error also prints each entry it had failed on as `sweep failed PATH: "
+        "ERROR` (such as an aside it could not rename back), and prints its `sweep stopped` line when it had "
+        "removed or failed on any.",
     ],
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
@@ -9722,6 +9763,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "summary-kept-roots", "killed-begin-sweep-command", "unusable-cache-replaced", "stopped-warning-wording",
         "future-dated-named", "stuck-entry-no-symlink", "future-dated-removal", "any-sweep-error-creates-round",
         "kept-without-judging-kinds", "vanished-parent-exit-1", "moved-root-peer-review",
+        "pid-namespace-help", "sweep-command-failed-on-stop",
     ],
 )
 def test_the_changelog_states_each_rule_the_code_holds(phrase):
@@ -9798,6 +9840,7 @@ def test_the_sweep_help_cache_paragraph_has_no_stray_short_line(capsys):
     paragraphs = re.split(r"\n[ \t]*\n", capsys.readouterr().out)
     found = [p for p in paragraphs if p.startswith("Every root or aside kept without a verdict")]
     assert len(found) == 1, "sweep --help lost its cache paragraph"
+    assert found[0].endswith("a change between that check and the write is not covered."), found[0]
     lines = found[0].splitlines()
     longest = max(len(line) for line in lines)
     assert [line for line in lines[:-1] if len(line) < longest / 2] == []
@@ -10200,6 +10243,9 @@ def test_every_help_text_is_wrapped_to_the_terminal_width():
             "A disabled sweep checks the --parent argument (a relative or '..' path exits 1) but never opens the "
             "parent, so a missing or unsafe parent is not refused.",
             "A root with nothing to date is kept (no-evidence).",
+            "Whether a sweeper still runs is read from that PID alone, so sessions sharing a temp directory must see "
+            "each other's process IDs: a sweeper in another PID namespace can be taken for dead and its aside taken "
+            "over.",
             "while those entries are dated ahead: a later sweep removes it once those dates plus the orphan age pass, "
             "or remove it by hand once its session is dead. A directory below a root that the walk cannot read keeps "
             "the root without judging it ('cannot judge: unreadable directory PATH'). An aside with nothing to date is "

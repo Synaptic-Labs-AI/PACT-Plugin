@@ -296,12 +296,15 @@ name just before or just after the delete (the warning names a non-directory
 there as one instead); and when its name was taken meanwhile it stays aside
 with a warning. A leftover aside is skipped while its PID lives and it changed
 within 1 h; one found live is renamed back to pact-review-TAG when its own
-marker names TAG, the run is not --dry-run and that name is free. An aside
-whose delete fails exits 4 and is kept while the entry it could not remove
-remains or, when the aside itself could not be removed, while its device, inode
-and times are unchanged. That record is written only when you have your own
-root (pact-review-SESSION under --parent), so without one every sweep exits 4
-on that aside again, and it lapses at the orphan age.
+marker names TAG, the run is not --dry-run and that name is free. Whether a
+sweeper still runs is read from that PID alone, so sessions sharing a temp
+directory must see each other's process IDs: a sweeper in another PID namespace
+can be taken for dead and its aside taken over. An aside whose delete fails
+exits 4 and is kept while the entry it could not remove remains or, when the
+aside itself could not be removed, while its device, inode and times are
+unchanged. That record is written only when you have your own root
+(pact-review-SESSION under --parent), so without one every sweep exits 4 on
+that aside again, and it lapses at the orphan age.
 
 Not closed: a file a process inside the tree writes after the re-check is
 deleted; without no-replace renames an empty directory made at the aside name
@@ -2699,7 +2702,9 @@ def cmd_sweep(args):
     except Exception as exc:
         for warning in warnings:
             sys.stderr.write(warning + "\n")
-        if result["swept"]:
+        for item in result["failed"]:
+            sys.stderr.write(f"review-scratch: warning: sweep failed {item['path']}: {item['error']}\n")
+        if result["swept"] or result["failed"]:
             sys.stderr.write(sweep_stopped_warning(exc, result, args.dry_run) + "\n")
         raise
     print(json.dumps({**result, "dry_run": bool(args.dry_run)}))
