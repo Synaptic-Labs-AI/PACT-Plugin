@@ -6,6 +6,8 @@ Ensures SKILL.md exists, has valid YAML frontmatter, includes all three workflow
 variants, supporting sections, keyword routing, and critical protocol references.
 """
 
+import re
+
 import pytest
 from pathlib import Path
 import yaml
@@ -589,8 +591,9 @@ class TestLedgerPruneRulings:
             "If the session directory does not exist under `{config_dir}`, "
             "the section cannot be verified from this root: it stays."
         ) in bullet
-        # An id-less header resolves by prefix glob only on exactly one match.
-        assert "two or more matches mean the section cannot be verified: it stays" in bullet
+        # An id-less header resolves by prefix find only on exactly one line.
+        assert ("two or more lines, a line whose project folder is not a project by the shape above, "
+                "or a non-zero exit mean the section cannot be verified: it stays") in bullet
         assert "A `{team_id}` of any other shape with no project or session id cannot be resolved: the section stays" in bullet
         assert "In every other verification outcome, the section stays" in bullet
         # A null start is could-not-verify, never complete: the CLI prints the
@@ -645,9 +648,45 @@ class TestLedgerPruneRulings:
 
     def test_id_less_header_resolves_only_on_exactly_one_match(self, skill_content):
         bullet = _prune_bullet(skill_content)
-        assert "glob `{config_dir}/pact-sessions/*/XXXXXXXX-*`" in bullet
-        assert "exactly one match is the session directory, continue with it as if the header had named it" in bullet
-        assert "no match means the session cannot be located from this config root: it stays" in bullet
+        assert "-name 'XXXXXXXX-*'" in bullet
+        assert "exactly one line is the session directory, continue with it as if the header had named it" in bullet
+        assert "no line means the session cannot be located from this config root: it stays" in bullet
+
+    def test_a_project_name_outside_the_shape_counts_as_no_project(self, skill_content):
+        bullet = _prune_bullet(skill_content)
+        head, tail = "A project is a run of letters, digits, ", "; any other shape counts as no project."
+        start = bullet.find(head)
+        assert start != -1, f"no {head!r} sentence in the prune bullet"
+        end = bullet.find(tail, start)
+        assert end != -1, bullet[start:start + 200]
+        extra = re.findall(r"`([^`]+)`", bullet[start + len(head):end])
+        # The session-dir builder writes only these characters into the project
+        # folder, so a wider set admits names that never reach disk, such as #h,
+        # which an unanchored Glob pattern reads as matching every project.
+        assert sorted(extra) == ["-", "_"], extra
+        shape = re.compile("[A-Za-z0-9%s]+" % re.escape("".join(extra)))
+        for name in ("example_com", "a-b", "PACT-prompt"):
+            assert shape.fullmatch(name), name
+        for name in ("example.com", "#h", ".", "..", "", "my app", "a/b"):
+            assert not shape.fullmatch(name), name
+
+    def test_a_find_line_with_a_session_folder_outside_the_shape_stays_and_is_reported(self, skill_content):
+        bullet = _prune_bullet(skill_content)
+        head = "A line whose session folder name holds any character other than letters, digits, "
+        tail = " cannot be verified either: the section stays; report that line to the team-lead."
+        start = bullet.find(head)
+        assert start != -1, f"no {head!r} sentence in the prune bullet"
+        end = bullet.find(tail, start)
+        assert end != -1, bullet[start:start + 200]
+        extra = re.findall(r"`([^`]+)`", bullet[start + len(head):end])
+        # The same character set as the project rule: a session folder name
+        # with _ is accepted, and anything else outside it stays and is reported.
+        assert sorted(extra) == ["-", "_"], extra
+        shape = re.compile("[A-Za-z0-9%s]+" % re.escape("".join(extra)))
+        for name in ("0123abcd-0000-4000-8000-0123456789ab", "a_b", "a-b_c"):
+            assert shape.fullmatch(name), name
+        for name in ("a.b", "a b", "#h", ".", "..", "", "a/b"):
+            assert not shape.fullmatch(name), name
 
     def test_equal_ts_is_not_later(self, skill_content):
         bullet = _prune_bullet(skill_content)

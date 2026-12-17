@@ -422,9 +422,9 @@ COVERED_L2 = {
     # attribution. Its non-mocked L2 test runs the real hooks over a temporary
     # projects tree with the platform's transcript layout.
     "postcompact_archive": "test_compaction_owner_seam.py",
-    # bootstrap_gate settles staged compaction summaries before a Read or Bash
-    # that names one. The same non-mocked L2 test runs the real hook as a child
-    # process after the transcript record lands.
+    # bootstrap_gate settles staged compaction summaries before a Read, Glob, Grep
+    # or Bash that may read one. The same non-mocked L2 test runs the real hook as a
+    # child process for a Read, a Glob and a Grep after the transcript record lands.
     "bootstrap_gate": "test_compaction_owner_seam.py",
     # pin_caps_gate joined SEAM_DEPENDENT_HOOKS when it began gating frames by
     # PACT team membership. Its non-mocked L2 test runs the real hook against a

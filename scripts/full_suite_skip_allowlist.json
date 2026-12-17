@@ -39,6 +39,12 @@
       "allowed": 1
     },
     {
+      "file": "tests/test_harvest_ledger_read_contract.py",
+      "reason": "no rg on PATH; CI runners ship none",
+      "match": "exact",
+      "allowed": 1
+    },
+    {
       "file": "tests/test_pin_caps_gate_paths.py",
       "reason": "the tmp volume matches names with case, so a case-variant spelling names another file",
       "match": "exact",

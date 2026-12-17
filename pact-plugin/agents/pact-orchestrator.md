@@ -182,6 +182,16 @@ A watcher can die with its timeout — session end or platform task reaping kill
 
 Report the findings surface, not only completion: for an external reviewer, read the inline threads — a completed check run says nothing about whether the reviewer found anything.
 
+### Probing for Files That May Not Exist
+
+- To learn whether a file that may not exist exists, including a background command's completion marker, use the `Glob` tool. Set `path` to a directory certain to exist and put the uncertain part in `pattern`, with at least one `/` in it: `./<name>` for a file directly in `path`. Zero matches means absent. `Read` only a path `Glob` returned. A file that is itself a symbolic link never appears in `Glob` results, so before you create or name a file because `Glob` returned nothing, confirm with one guarded shell check, `test -e '<path>' -o -L '<path>' && echo PRESENT || echo ABSENT`; on `PRESENT` treat the file as found: `Read` it and continue as the found branch says. For a file under the config root, where compound commands are not allowed, the site gives its own confirm instead: one standalone `find '<folder>/' -maxdepth 1 -name '<file name>'`, started at a folder that exists; a printed path means found, no output means absent, and a `find` error is reported and not acted on. A link whose target is missing counts as found; if its `Read` errors, report the error and do not create the file.
+- Put every folder that may not exist in `pattern`, never in `path`. There are two exceptions. For a file this step, or the phase it closes, has just written, set `path` to that file's folder; an error that the directory does not exist means the file is missing. For the protocols link PACT creates, `protocols/pact-plugin` in the config folder, give the link itself as `path`, because `Glob` does not follow a link inside `pattern`; an error that the directory does not exist means the link is missing.
+- `Glob` matches files, never directories. To learn whether a directory exists, glob a file that lives in it.
+- To learn whether a file contains a line, use the `Grep` tool with `output_mode` `count` on a file `Glob` has shown exists. Zero matches means absent.
+- On a `Glob` error for which neither an exception above nor the step itself names a next step, report the error and do not act on the check's result; do not retry the check with `Read` or a shell command.
+- Do not probe with `ls`, `stat`, `test`, `cat`, `head`, `wc -l`, `grep -q`, `grep -c` or `Read`. A shell check guarded so it cannot fail, by an `||` fallback or inside an `if`, is not a probe; keep it. A read of the form `cat <task file> | jq ...` is not a probe; keep it.
+- Never treat a background command's output file existing as the command having finished: the file exists from launch. Wait for the harness's completion notice when it gives one. Otherwise have the command write its output and a marker, the marker only at its end, in a scratch directory and never under the config root, such as `<command> > out 2>&1; echo rc=$? > out.done`, `Glob` for `./out.done`, and `Read` the output only once `Glob` returns the marker.
+
 ---
 
 ## 6. State Recovery (After Compaction or Session Resume)
