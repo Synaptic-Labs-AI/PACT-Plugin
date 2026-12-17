@@ -175,53 +175,56 @@ Missing parent components of the root are created 0o700, and an unmarked root
 is adopted. A later begin clears only registered lanes' tmp, never a reviewer's
 clone that happens to contain a tmp/ directory.
 
-If another session's sweep moved or removed the root while begin was opening
-it, begin refuses (exit 2, 'root moved while begin was opening it ... re-run
-begin') and creates no round. It checks this again just before creating the
-round (after the sweep, when begin runs one) and refuses the same way, with
-'root moved before begin could create the round'.
+If another session's sweep moved or removed a root that already existed while
+begin was opening it, begin refuses (exit 2, 'root moved while begin was
+opening it ... re-run begin') and creates no round. It checks this again just
+before creating the round (after the sweep, when begin runs one) and refuses
+the same way, with 'root moved before begin could create the round'. A root
+that vanishes right after begin made it is a creation failure instead (exit 1,
+'cannot create root').
 
 A begin without --lane prunes this session's surplus rounds and clears the
 retained rounds' tmp directories, then sweeps the root's parent (see sweep
---help). Its 20 s time budget bounds the whole sweep: once it is spent no
-walk starts and no root is moved aside, a running walk stops, keeping its
-root, and a running re-check of a root already moved aside stops and moves
-it back; each such root is left for a later sweep. A delete that has started
-always finishes, so the sweep can take the budget plus at most one root's
-delete, plus, for each root it does not walk, a few fixed-size metadata reads,
-a marker read and, when there is no marker, one top-level listing (for an aside
+--help). Its 20 s time budget bounds the whole sweep: once it is spent no walk
+starts and no root is moved aside, a running walk stops, keeping its root,
+and a running re-check of a root already moved aside stops and moves it back;
+each such root is left for a later sweep. A delete that has started always
+finishes, so the sweep can take the budget plus at most one root's delete,
+plus, for each root it does not walk, a few fixed-size metadata reads, a
+marker read and, when there is no marker, one top-level listing (for an aside
 an earlier delete could not finish, also a lookup of the entry that stopped
 it); the prune of this session's own rounds and the clearing of their tmp
 directories before it are not bounded by the budget. A root whose walk needs
 more than the budget, or visits more than 1000000 entries, is never finished
 by begin, only by the sweep command; one that command finds live past 1000000
-entries, or after a begin's time budget left it and recorded it, or after
-an earlier such record, is recorded instead (again on each such run), dated
-by the newest counted entry in it, which that command walks to the end for
-(or by the time of the sweep when that entry is dated ahead), and begin then
-skips it without a walk or a warning while it is the same directory (device
-and inode), whatever its own times, and that date is within the orphan age. A
-root that turns stale sooner (its evidence hard-linked, removed or back-dated)
-is left by begin until the record lapses, at most one orphan age after that
-entry; the sweep command removes it at once. A root the budget leaves after
-walking it (its walk stopped, it was judged stale after the budget was spent,
-or its re-check stopped and it was moved back) is recorded in this session's
-own root: while the root's own times are unchanged and the record is within the
-orphan age, this session's next begin skips it without a walk, and after that
-visits it last; a sweep command without --dry-run that finishes judges it and
-drops the record (--dry-run, or a sweep stopped by an error, writes no cache,
-so the record stays until a sweep that finishes drops it or it lapses at the
-orphan age). One warning lists the roots the budget left and another the roots
-skipped as recorded overruns, and an exit-3 refusal gives the sweep command
-that finishes them, as it does when the sweep stopped on an error other than
-a refused parent, for which it says what to fix instead; when neither happened
-but the sweep kept roots without judging them, it gives the sweep command that
-re-checks them instead. That command repeats --orphan-hours only when this
-begin was given it; otherwise the age comes from PACT_REVIEW_ORPHAN_HOURS,
-as for sweep and wrap-up. An invalid PACT_REVIEW_ORPHAN_HOURS, or a --session
-that is well-formed but not 8 lowercase hex characters, skips the sweep with a
-warning; any error inside the sweep stops it with a warning, and begin goes on
-to create the round and keeps its own exit.
+entries, or after a begin's time budget left it and recorded it, or after an
+earlier such record, is recorded instead (again on each such run), dated by
+the newest counted entry that command reaches, walking on to the end unless
+something would keep the root (or by the time of the sweep when that entry
+is dated ahead), and begin then skips it without a walk or a warning while
+it is the same directory (device and inode), whatever its own times, and that
+date is within the orphan age. A root that turns stale sooner (its evidence
+hard-linked, removed or back-dated) is left by begin until the record lapses,
+at most one orphan age after that entry; the sweep command removes it at once.
+A root the budget leaves after walking it (its walk stopped, it was judged
+stale after the budget was spent, or its re-check stopped and it was moved
+back) is recorded in this session's own root: while the root's own times are
+unchanged and the record is within the orphan age, this session's next begin
+skips it without a walk, and after that visits it last; a sweep command without
+--dry-run that finishes judges it and drops the record (--dry-run, or a sweep
+stopped by an error, writes no cache, so the record stays until a sweep that
+finishes drops it or it lapses at the orphan age). One warning lists the roots
+the budget left and another the roots skipped as recorded overruns, and an
+exit-3 refusal gives the sweep command that finishes them, as it does when
+the sweep stopped on an error other than a refused parent, for which it says
+what to fix instead; when neither happened but the sweep kept roots without
+judging them, it gives the sweep command that re-checks them instead. That
+command repeats --orphan-hours only when this begin was given it; otherwise
+the age comes from PACT_REVIEW_ORPHAN_HOURS, as for sweep and wrap-up. An
+invalid PACT_REVIEW_ORPHAN_HOURS, or a --session that is well-formed but not 8
+lowercase hex characters, skips the sweep with a warning; any error inside the
+sweep stops it with a warning, and begin goes on to create the round and keeps
+its own exit.
 
 Output: one JSON object on stdout when the round is created (also on exit 4),
 none on exit 1, 2 or 3. Keys: root, round_dir, scratch_dir, tmp, tmpdir_len,
@@ -277,42 +280,42 @@ does not count. So a root of only directories that a sweeper moved aside and
 then crashed before re-checking is deleted by a later sweep however recently
 its directories changed.
 
-Every root or aside kept without a verdict (for example group-writable,
-a foreign marker, no marker and no rNN directory, entry-limit over 1000000
-entries in a round-start begin's walk, walk-limit over 128 directories
-deep, mount-point, an unreadable directory, no-evidence) is reported as
-'sweep kept PATH without judging it'; one replaced by another directory
-between the sweep's stat and open is skipped without a warning ('changed
-during check'). The no-marker, marker-mismatch, unusable-marker ('marker:
-...', a marker that is not a regular file of yours), group/other-writable,
-other-device, entry-limit, walk-limit, mount-point, unreadable-directory and
-no-evidence keeps are also recorded in .pact-review-sweep-cache in your own
-root; while the root is unchanged within the orphan age the next sweep reuses
-the record ('(cached)'), except that the sweep command judges an entry-limit
-root again, and a round-start begin then skips a no-marker, marker-mismatch,
-unusable-marker, group/other-writable or other-device root without the warning.
-A root a round-start begin's budget leaves after walking it is recorded too:
-it makes a later round-start begin skip that root while the record holds and
-visit it last once it lapses, and sweep itself walks it once the safety checks
-pass; a sweep without --dry-run that finishes then drops the record, while
---dry-run and a sweep stopped by an error write no cache, so the record stays
-until a sweep that finishes drops it or it lapses at the orphan age. A root the
-sweep command finds live past 1000000 entries, or that holds a budget record
-or an earlier such record, is recorded (again on each such run) as 'found live
-by the sweep command' instead, dated by the newest counted entry in it, which
-the sweep command then walks to the end for (or by the time of the sweep when
-that entry is dated ahead): a round-start begin skips it without a walk or
-a warning while it is the same directory (device and inode), whatever its own
-times, and that date is within the orphan age, and the sweep command never
-reuses it. A root that turns stale sooner (its evidence hard-linked, removed
-or back-dated) is left by a round-start begin until the record lapses, at most
-one orphan age after that entry; the sweep command removes it at once. Any
-other record only keeps a root or aside; a missing or malformed one reads as
-no record, and a sweep without --dry-run that finishes first removes an empty
-directory at that name (a non-empty one stays), then replaces the file with
-its own records, or unlinks the file's name when it has none; it writes nothing
-when another sweep of this session changed the file after this one read it;
-a change between that check and the write is not covered.
+Every root or aside kept without a verdict (for example group-writable, a
+foreign marker, no marker and no rNN directory, entry-limit over 1000000
+entries in a round-start begin's walk, walk-limit over 128 directories deep,
+mount-point, an unreadable directory, no-evidence) is reported as 'sweep kept
+PATH without judging it'; one replaced by another directory between the sweep's
+stat and open is skipped without a warning ('changed during check'). The
+no-marker, marker-mismatch, unusable-marker ('marker: ...', a marker that is
+not a regular file of yours), group/other-writable, other-device, entry-limit,
+walk-limit, mount-point, unreadable-directory and no-evidence keeps are also
+recorded in .pact-review-sweep-cache in your own root; while the root is
+unchanged within the orphan age the next sweep reuses the record ('(cached)'),
+except that the sweep command judges an entry-limit root again, and a
+round-start begin then skips a no-marker, marker-mismatch, unusable-marker,
+group/other-writable or other-device root without the warning. A root a
+round-start begin's budget leaves after walking it is recorded too: it makes a
+later round-start begin skip that root while the record holds and visit it last
+once it lapses, and sweep itself walks it once the safety checks pass; a sweep
+without --dry-run that finishes then drops the record, while --dry-run and a
+sweep stopped by an error write no cache, so the record stays until a sweep
+that finishes drops it or it lapses at the orphan age. A root the sweep command
+finds live past 1000000 entries, or that holds a budget record or an earlier
+such record, is recorded (again on each such run) as 'found live by the sweep
+command' instead, dated by the newest counted entry the sweep command reaches,
+walking on to the end unless something would keep the root (or by the time of
+the sweep when that entry is dated ahead): a round-start begin skips it without
+a walk or a warning while it is the same directory (device and inode), whatever
+its own times, and that date is within the orphan age, and the sweep command
+never reuses it. A root that turns stale sooner (its evidence hard-linked,
+removed or back-dated) is left by a round-start begin until the record lapses,
+at most one orphan age after that entry; the sweep command removes it at once.
+Any other record only keeps a root or aside; a missing or malformed one reads
+as no record, and a sweep without --dry-run that finishes first removes an
+empty directory at that name (a non-empty one stays), then replaces the file
+with its own records, or unlinks the file's name when it has none; it writes
+nothing when another sweep of this session changed the file after this one read
+it; a change between that check and the write is not covered.
 
 An idle root is renamed aside to .pact-review-sweeping-TAG-PID-HEX, re-checked
 and deleted; a heartbeat that reaches the moved root itself before the re-check
@@ -903,9 +906,10 @@ class RootVanished(FileNotFoundError):
 def _ensure_private_dir(path):
     """Create path and any missing parents 0o700, never following a leaf link.
 
-    Raises RootVanished when path is gone at the open (another session's sweep
-    moved or removed it); any other failure, including a parent that vanished
-    before path was made, stays OSError.
+    Raises RootVanished when a path that already existed is gone at the open
+    (another session's sweep moved or removed it); any other failure, including
+    a parent that vanished before path was made or a path this call made that is
+    gone at the open, stays OSError.
     """
     missing = []
     probe = path
@@ -923,14 +927,16 @@ def _ensure_private_dir(path):
         except FileExistsError:
             continue
         os.close(_fchmod_private_dir(component))
+    created = False
     try:
         os.mkdir(path, 0o700)  # never re-creates a vanished parent: that stays OSError
+        created = True
     except FileExistsError:
         pass
     try:
         os.close(_fchmod_private_dir(path))
     except FileNotFoundError as exc:
-        if not os.path.lexists(path):
+        if not created and not os.path.lexists(path):
             raise RootVanished(*exc.args) from exc
         raise
 
@@ -1636,7 +1642,8 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, count_dirs, entry_
 
     What counts is in HELP_SWEEP; count_dirs adds directories below the root.
     Each directory's entries are judged before its subdirectories, and the walk
-    returns at the first fresh one. A subdirectory that cannot be read gives
+    returns at the first fresh one unless facts' "walk_on" goes on (see
+    judge_liveness_fd). A subdirectory that cannot be read gives
     "unreadable" with count_dirs (a session root) and is otherwise judged by its
     own mtime; a vanished entry is skipped. A walk that found no fresh entry
     but skipped one dated over 1 h ahead gives no-evidence with FUTURE_DETAIL,
@@ -1647,9 +1654,9 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, count_dirs, entry_
     given, is called at most once per STAMP_EVERY_SECONDS, checked every 256
     entries and before each subdirectory the walk enters (the re-check stamps its
     aside with it); apart from that it makes no mutation. Any other OSError
-    returns error, which keeps the root. facts, when given, receives "visited" (the
-    entries counted) and, on a fresh verdict, "fresh_mtime" (that entry's mtime),
-    and "newest_mtime", the newest counted entry the walk reached.
+    returns error, which keeps the root. facts, when given, receives "newest_mtime"
+    (the newest counted entry the walk reached) and, at the first fresh entry,
+    "visited" (the entries counted up to it).
     """
     stack = []
     current = display
@@ -1661,13 +1668,12 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, count_dirs, entry_
     def out_of_time():
         return deadline is not None and _monotonic() >= deadline
 
-    def fresh(child, mtime):
+    def fresh(child):
         """The fresh verdict, or None when the walk goes on (see judge_liveness_fd)."""
         if facts is not None:
             if "first" in facts:
                 return None
             facts["visited"] = visited
-            facts["fresh_mtime"] = mtime
             walk_on = facts.get("walk_on")
             if walk_on is not None and walk_on(visited):
                 facts["first"] = ("fresh", child)
@@ -1716,7 +1722,7 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, count_dirs, entry_
                         elif count_dirs:
                             counted_at(st.st_mtime)
                             if st.st_mtime >= now - threshold_s:
-                                verdict = fresh(child, st.st_mtime)
+                                verdict = fresh(child)
                                 if verdict:
                                     return verdict, []
                             counted = True
@@ -1729,7 +1735,7 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, count_dirs, entry_
                         continue
                     counted_at(mtime)
                     if mtime >= now - threshold_s:
-                        verdict = fresh(child, mtime)
+                        verdict = fresh(child)
                         if verdict:
                             return verdict, []
                     counted = True
@@ -1776,8 +1782,7 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, count_dirs, entry_
                 # A session root's unreadable directory gives no age to trust: keep the root.
                 return ("unreadable", f"unreadable directory {child}")
             if _unreadable_dir_fresh(dir_st, now, threshold_s):
-                counted_at(dir_st.st_mtime)
-                verdict = fresh(child, dir_st.st_mtime)
+                verdict = fresh(child)
                 if verdict:
                     return verdict
     except OSError as exc:

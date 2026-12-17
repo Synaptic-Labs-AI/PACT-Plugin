@@ -703,8 +703,7 @@ class TestReviewScratchLifecycle:
          "the round-start begin's shell timeout")),
         ("to reclaim that root, and report its exit and warning lines to the user. If that `sweep` is cut off or "
          "keeps running in the background, wait for it to finish or stop it with `TaskStop`, and continue: it never "
-         "deletes a round in this session's own root, though a moved-aside leftover of this session's tag that a "
-         "crashed sweep left behind is judged like any other root and can be removed.", (
+         "deletes a round in this session's own root. The cold call omits `--lane`.", (
          "what to do with a reclaiming sweep that is cut off or backgrounded")),
         ("If `begin` is killed before it prints its JSON, or keeps running in the background past the timeout, "
          "re-run the same `begin` with the same label and use the round it prints; if the first `begin` still "

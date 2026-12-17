@@ -204,12 +204,14 @@ class TestStep3ReviewScratchSweep:
         )
         assert (
             "The sweep does not wait for this: it never deletes a round in this "
-            "session's own root, where its live rounds are, though a moved-aside leftover "
-            "of this session's tag that a crashed sweep left behind is judged like any "
-            "other root and can be removed."
+            "session's own root, where its live rounds are. Report a non-zero exit"
         ) in step3, (
             "step 3 no longer says the sweep runs whatever the state of this "
             "session's own rounds"
+        )
+        assert "moved-aside leftover" not in step3, (
+            "step 3 still carries the leftover disclosure, which the sweep's help and "
+            "the changelog carry instead"
         )
         assert (
             "the first 8 characters of the session id), with a shell timeout of "
@@ -264,7 +266,8 @@ class TestStep3ReviewScratchSweep:
         assert (
             "Tell the user that a session idle longer than the orphan age of the session that sweeps that temp directory (its "
             f"`--orphan-hours` or `PACT_REVIEW_ORPHAN_HOURS`, {ORPHAN_AGE} by default and never under {MIN_ORPHAN_AGE}) "
-            "can lose that kept round to another session's sweep, and that writes only to hard-linked files in it (such as git objects a "
+            "can lose that whole review root, its kept round and everything else in it, to another session's sweep, and that writes "
+            "only to hard-linked files in it (such as git objects a "
             "clone shares with another checkout) do not keep it alive."
         ) in prune[0], (
             "refresh.md lost the sentence that a long-idle session can lose its "
@@ -282,7 +285,8 @@ class TestStep3ReviewScratchSweep:
         assert (
             "Tell the user that a session paused longer than the orphan age of the session that sweeps that temp directory (its "
             f"`--orphan-hours` or `PACT_REVIEW_ORPHAN_HOURS`, {ORPHAN_AGE} by default and never under {MIN_ORPHAN_AGE}) "
-            "can lose that kept round to another session's sweep, and that writes only to hard-linked files in it (such as git objects a "
+            "can lose that whole review root, its kept round and everything else in it, to another session's sweep, and that writes "
+            "only to hard-linked files in it (such as git objects a "
             "clone shares with another checkout) do not keep it alive."
         ) in prune[0], (
             "pause.md lost the sentence that a long pause can lose its kept round "
