@@ -7596,14 +7596,48 @@ def test_a_sweep_stopped_after_a_failed_move_back_still_names_that_failure(tmp_p
     assert (parent / calls[0][1]).is_dir()
 
 
-def test_the_peer_review_entry_limit_trigger_quotes_the_warning_begin_prints():
+_ENTRY_LIMIT_TRIGGER = "run the sweep command, which has no entry limit"
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        review_scratch.ENTRY_LIMIT_REASON,  # a first walk
+        f"{review_scratch.ENTRY_LIMIT_REASON} (cached)",  # a later begin reusing the record
+        f"{review_scratch.ENTRY_LIMIT_REASON} after rename",  # the re-check after the move aside
+        f"{review_scratch.ENTRY_LIMIT_REASON} after rename (cached)",
+    ],
+    ids=["first-walk", "cached", "after-rename", "after-rename-cached"],
+)
+def test_the_peer_review_entry_limit_trigger_quotes_the_warning_begin_prints(reason):
     """The cold-lane trigger names the entry-limit keep by a fragment of the
-    warning begin really prints, so a reader can match one to the other."""
-    fragment = "entry-limit; run the sweep command"
-    warning = review_scratch.unjudged_warning("/p/pact-review-0a1b2c3d", review_scratch.ENTRY_LIMIT_REASON)
-    assert fragment in warning, warning
+    warning begin prints for every form of that keep, so a reader can match one
+    to the other from the first round start on."""
+    warning = review_scratch.unjudged_warning("/p/pact-review-0a1b2c3d", reason)
+    assert _ENTRY_LIMIT_TRIGGER in warning, warning
     peer_review = Path(__file__).resolve().parents[1] / "commands" / "peer-review.md"
-    assert f"(`{fragment}`)" in peer_review.read_text(encoding="utf-8")
+    assert f"(`{_ENTRY_LIMIT_TRIGGER}`)" in peer_review.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("cached", ["", " (cached)"], ids=["fresh", "cached"])
+@pytest.mark.parametrize(
+    "reason",
+    [
+        review_scratch.NO_MARKER_REASON,
+        review_scratch.MARKER_MISMATCH_REASON,
+        review_scratch.NO_EVIDENCE_REASON,
+        review_scratch._no_evidence_reason(review_scratch.FUTURE_DETAIL),
+        "walk-limit",
+        "walk-limit after rename",
+        "cannot judge: unreadable directory /p/pact-review-0a1b2c3d/r01",
+        "cannot judge after rename: mount-point /p/pact-review-0a1b2c3d/r01",
+    ],
+)
+def test_no_other_unjudged_keep_matches_the_entry_limit_trigger(reason, cached):
+    """Only an entry-limit keep sends the cold lane to the sweep command."""
+    warning = review_scratch.unjudged_warning("/p/pact-review-0a1b2c3d", reason + cached)
+    assert warning.startswith(review_scratch.UNJUDGED_PREFIX), warning
+    assert _ENTRY_LIMIT_TRIGGER not in warning, warning
 
 
 def test_a_printed_orphan_age_stays_short_and_reparses_to_the_same_age():
@@ -7790,6 +7824,53 @@ def test_begin_writes_its_stopped_sweep_line_after_the_failed_lines(tmp_path, ca
     stopped = "review-scratch: warning: sweep stopped: boom\n"
     assert kept_line in err and failed in err and stopped in err, err
     assert err.index(kept_line) < err.index(failed) < err.index(stopped), err
+    sweep_lines = [line for line in err.splitlines() if line.startswith("review-scratch: warning: sweep ")]
+    assert sweep_lines[-1] + "\n" == stopped, err
+
+
+@pytest.mark.parametrize("min_free", ["0", "1000000000"], ids=["created-round", "exit-3-refusal"])
+def test_begin_writes_its_budget_warning_before_the_failed_and_stopped_lines(tmp_path, capsys, clock, monkeypatch, min_free):
+    """A round-start begin whose sweep both spends its time budget and then
+    raises prints the budget warning with the collected warnings, then each
+    'sweep failed' line, then the 'sweep stopped' line last."""
+    box = _monotonic_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    kept = make_session_root(parent, "0a0a0a0a", marker=False, files=())  # judged first, kept as no-marker
+    stale = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    late = make_session_root(parent, "0b1b2c3d", age_hours=200, files=("f.txt",))  # reached after the budget
+    real_rename = review_scratch._rename_noreplace_at
+    real_sweep_one = review_scratch._sweep_one
+    calls = []
+
+    def swap_then_fail_back(src, dst, dir_fd):
+        calls.append((src, dst))
+        if len(calls) == 1:
+            os.rename(stale, parent / "moved-by-another-sweeper")
+            stale.mkdir(mode=0o700)
+            return real_rename(src, dst, dir_fd)
+        raise OSError(errno.EIO, "Input/output error", dst)
+
+    def spend_then_raise(parent_fd, pdisp, name, *args, **kwargs):
+        outcome = real_sweep_one(parent_fd, pdisp, name, *args, **kwargs)
+        if name == stale.name:
+            box[0] = review_scratch.SWEEP_BUDGET_SECONDS
+        if name == late.name:
+            raise review_scratch.Refusal("boom")
+        return outcome
+
+    monkeypatch.setattr(review_scratch, "_rename_noreplace_at", swap_then_fail_back)
+    monkeypatch.setattr(review_scratch, "_sweep_one", spend_then_raise)
+    root = parent / f"pact-review-{OWN}"
+    rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", min_free)
+    assert rc == (0 if min_free == "0" else review_scratch.BELOW_THRESHOLD), err
+    assert len(calls) == 2, calls
+    assert late.is_dir()
+    kept_line = f"review-scratch: warning: sweep kept {kept} without judging it: "
+    budget = _budget_line(late)
+    failed = f"review-scratch: warning: sweep failed {stale}: rename back failed, left as {parent}/{calls[0][1]}: "
+    stopped = "review-scratch: warning: sweep stopped: boom\n"
+    assert kept_line in err and budget in err and failed in err and stopped in err, err
+    assert err.index(kept_line) < err.index(budget) < err.index(failed) < err.index(stopped), err
     sweep_lines = [line for line in err.splitlines() if line.startswith("review-scratch: warning: sweep ")]
     assert sweep_lines[-1] + "\n" == stopped, err
 
