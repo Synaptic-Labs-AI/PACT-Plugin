@@ -1008,6 +1008,86 @@ def _read_task_without_context(task_id: object, input_data: dict) -> dict:
     ) or read_task_json(str(task_id), session_id, base_fallback=False)
 
 
+def _completion_task(task_id: str, team_name: str, tool_response: object) -> dict:
+    """The task a TaskUpdate(status=completed) completed: tool_response.task
+    when it carries dict metadata, else the file in the named store, which
+    REPLACES the whole response task (subject, owner and metadata); the
+    response task is kept when that read misses. Named store only: a
+    bare-base file is not this store's task and must never be journaled under
+    this store's `team`."""
+    task = tool_response.get("task") if isinstance(tool_response, dict) else None
+    if not isinstance(task, dict) or not isinstance(task.get("metadata"), dict):
+        disk_task = (
+            read_task_json(task_id, team_name, base_fallback=False)
+            if team_name else {}
+        )
+        if disk_task or not isinstance(task, dict):
+            task = disk_task
+    return task
+
+
+def _emit_completion_handoff(
+    input_data: dict, team_name: str, task_id: str, task: dict
+) -> None:
+    """The lead-side agent_handoff emit for a completed task. The caller has
+    checked is_canonical_journal_frame. With no session journal in an is_lead
+    frame and a task without dict metadata, the task is read from the store
+    stdin names (_read_task_without_context); that read feeds only this emit,
+    whose eligibility checks still decide."""
+    owner = task.get("owner") or ""
+    if not isinstance(owner, str):
+        owner = ""
+    subject = task.get("subject") or ""
+    raw_metadata = task.get("metadata")
+    metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
+    if (
+        not isinstance(raw_metadata, dict)
+        and not get_journal_path()
+        and pact_context.is_lead(input_data)
+    ):
+        found = _read_task_without_context(task_id, input_data)
+        found_owner = found.get("owner")
+        owner = found_owner if isinstance(found_owner, str) else ""
+        found_subject = found.get("subject")
+        subject = found_subject if isinstance(found_subject, str) else ""
+        found_metadata = found.get("metadata")
+        metadata = found_metadata if isinstance(found_metadata, dict) else {}
+    _emit_lead_side_agent_handoff(
+        team_name, task_id, owner, subject, metadata, input_data=input_data,
+    )
+
+
+def _emit_completion_handoff_after_failure(input_data: dict) -> None:
+    """main()'s exception path. A rule that raises before the completion block
+    would otherwise skip the lead-side emit, which is the only writer of an
+    owned task's row for an in-process teammate frame (the emitter steps aside
+    there). Re-derive the completion and emit. A row the completion block
+    already wrote is not written again: the marker is content-keyed. Never
+    raises."""
+    try:
+        tool_input = input_data.get("tool_input")
+        if (
+            input_data.get("tool_name") != "TaskUpdate"
+            or not isinstance(tool_input, dict)
+            or tool_input.get("status") != "completed"
+        ):
+            return
+        incoming = tool_input.get("metadata")
+        if isinstance(incoming, dict) and incoming.get("gate_writeback") is True:
+            return
+        if not pact_context.is_canonical_journal_frame(input_data):
+            return
+        resolved_task_dir = resolve_task_dir()
+        team_name = resolved_task_dir.name if resolved_task_dir else ""
+        task_id = _norm_id(tool_input.get("taskId"))
+        task = _completion_task(
+            task_id, team_name, extract_tool_response(input_data)
+        )
+        _emit_completion_handoff(input_data, team_name, task_id, task)
+    except Exception:
+        pass
+
+
 def _emit_lead_side_agent_handoff(
     team_name: str,
     task_id: str,
@@ -2327,24 +2407,11 @@ def evaluate_lifecycle(
         # team_name resolved at function scope above; consumed here by the
         # disk-fallback read and the self-completion carve-out predicate
         # (is_self_complete_exempt keys on team-config agentType).
-        # Final post-state — prefer tool_response.task; fallback to bare dict.
-        task = tool_response.get("task") if isinstance(tool_response, dict) else None
-        if not isinstance(task, dict) or not isinstance(task.get("metadata"), dict):
-            # Fall back to disk if harness output didn't include the task, or
-            # included one without metadata. A disk task REPLACES the whole
-            # response task, so every reader below (the teachback checks, the
-            # HANDOFF schema advisory, the artifact-paths backstop, the
-            # lead-side emit and its metadata snapshot, and the self-completion
-            # rule) sees the disk subject, owner and metadata, not only the
-            # HANDOFF. Keep the response task when the disk read misses.
-            # Named store only: a bare-base file is not this store's task and
-            # must never be journaled under this store's `team`.
-            disk_task = (
-                read_task_json(task_id, team_name, base_fallback=False)
-                if team_name else {}
-            )
-            if disk_task or not isinstance(task, dict):
-                task = disk_task
+        # Final post-state — prefer tool_response.task; fallback to disk.
+        # Every reader below (the teachback checks, the HANDOFF schema
+        # advisory, the artifact-paths backstop, the lead-side emit and its
+        # metadata snapshot, and the self-completion rule) reads this task.
+        task = _completion_task(task_id, team_name, tool_response)
 
         subject = task.get("subject") or ""
         is_teachback = _is_teachback_subject(subject)
@@ -2389,27 +2456,7 @@ def evaluate_lifecycle(
         # restore is_lead: it returns False for a lead launched with no --agent
         # flag, and that frame DOES write the canonical journal.
         if pact_context.is_canonical_journal_frame(input_data):
-            emit_owner, emit_subject, emit_metadata = owner, subject, metadata
-            # No context: the store is unresolved and the real response has
-            # no task (or one without metadata), so read it from the store
-            # stdin names. Feeds only this
-            # emit, whose eligibility checks still decide.
-            if (
-                not isinstance(task.get("metadata"), dict)
-                and not get_journal_path()
-                and pact_context.is_lead(input_data)
-            ):
-                found = _read_task_without_context(task_id, input_data)
-                found_owner = found.get("owner")
-                emit_owner = found_owner if isinstance(found_owner, str) else ""
-                found_subject = found.get("subject")
-                emit_subject = found_subject if isinstance(found_subject, str) else ""
-                found_metadata = found.get("metadata")
-                emit_metadata = found_metadata if isinstance(found_metadata, dict) else {}
-            _emit_lead_side_agent_handoff(
-                team_name, task_id, emit_owner, emit_subject, emit_metadata,
-                input_data=input_data,
-            )
+            _emit_completion_handoff(input_data, team_name, task_id, task)
             # task_metadata_snapshot seam — lead completion (additive-after;
             # hermetic). Mirrors non-handoff sibling metadata into the
             # journal at the lead's acceptance-commit, the completion-time
@@ -2981,23 +3028,35 @@ def evaluate_lifecycle(
         # advisory (never blocks), the backstop is the guarantee, and a
         # journal-emit failure must never break completion. One lost durable
         # record is strictly better than a stranded completion.
+        task_bs = task_a
+        # No context file: the store is unresolved, so task_a is empty. Read
+        # the task from the store stdin names, as the completion block does,
+        # so a late HANDOFF on a completed task defers and logs.
         if (
             isinstance(incoming_handoff, dict)
             and incoming_handoff
-            and isinstance(task_a, dict)
-            and task_a
-            and task_a.get("status") == "completed"
+            and not (isinstance(task_a, dict) and task_a)
+            and not get_journal_path()
+            and pact_context.is_lead(input_data)
+        ):
+            task_bs = _read_task_without_context(task_id, input_data)
+        if (
+            isinstance(incoming_handoff, dict)
+            and incoming_handoff
+            and isinstance(task_bs, dict)
+            and task_bs
+            and task_bs.get("status") == "completed"
             and pact_context.is_canonical_journal_frame(input_data)
         ):
-            owner_bs = task_a.get("owner") or ""
-            subject_bs = task_a.get("subject") or ""
+            owner_bs = task_bs.get("owner") or ""
+            subject_bs = task_bs.get("subject") or ""
             # Pass the incoming handoff merged onto the on-disk metadata view so
             # the emitter sees it explicitly (order-independent: the platform's
             # synchronous metadata write has landed by PostToolUse, so the
             # on-disk handoff IS the incoming handoff — but pass it resolved to
             # stay correct regardless of write-ordering). _emit_lead_side_agent_handoff
             # re-validates owner/teachback/signal/handoff-dict + dedups.
-            meta_bs = task_a.get("metadata") if isinstance(task_a.get("metadata"), dict) else {}
+            meta_bs = task_bs.get("metadata") if isinstance(task_bs.get("metadata"), dict) else {}
             meta_for_emit = {**meta_bs, "handoff": incoming_handoff}
             _emit_lead_side_agent_handoff(
                 team_name, task_id, owner_bs, subject_bs, meta_for_emit,
@@ -3353,6 +3412,7 @@ def main() -> None:
         decision: dict = {}
         advisories = evaluate_lifecycle(input_data, decision=decision)
     except Exception as e:  # noqa: BLE001 — runtime catch-all → advisory
+        _emit_completion_handoff_after_failure(input_data)
         _emit_load_failure_advisory("runtime", e, input_data)
         return  # unreachable; helper exits
 

@@ -2618,7 +2618,7 @@ After a compaction, if a PACT workflow you started is still in progress in `Task
 
 - `session_init.py`, on malformed or incomplete stdin: `malformed_json`, `missing_session_id`, `non_string_session_id`, `empty_session_id`, `sentinel_session_id`, `other`
 - `pin_caps_gate.py`: `pin_caps_gate_baseline_read`, `pin_caps_gate_decision`, `pin_caps_gate_unexpected`
-- `task_lifecycle_gate.py`, by a lead started with `--agent` with no persisted session context, on an eligible task completion (the task has an owner, is not a teachback or signal task, and carries a HANDOFF), or on a later HANDOFF write on that completed task when the context file exists without `project_dir`: `handoff_emit_deferred`
+- `task_lifecycle_gate.py`, by a lead started with `--agent` with no usable session context (no context file, or one without `project_dir` or `session_id`), on an eligible task completion (the task has an owner, is not a teachback or signal task, and carries a HANDOFF), or on a later HANDOFF write on that completed task: `handoff_emit_deferred`
 
 When debugging session start failures that produce no per-session directory, or a HANDOFF missing from the journal, check for this log with the `Glob` tool (`path` `{config_dir}/pact-sessions`, `pattern` `./_session_init_failures.log`) and `Read` it only if `Glob` returns it; the newest entries are at its end. Each entry records a UTC timestamp, classification, truncated error text (≤200 chars), cwd, and source; a `handoff_emit_deferred` entry has no source and carries a `dedupe_key`. Group `handoff_emit_deferred` entries by their `dedupe_key`, not by task id alone: each session gets its own entry for a task id, so two entries with one task id and different `dedupe_key` values are two events.
 

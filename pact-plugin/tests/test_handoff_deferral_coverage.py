@@ -653,6 +653,38 @@ def test_b2_late_handoff_writes_print_each_time_and_log_once(tmp_path):
     assert _handoff_rows(home) == [] and _markers(home) == []
 
 
+def _context_with_a_blank_session_id(home):
+    """A context that names the team and has a project_dir but a blank
+    session_id: the store resolves, the journal does not."""
+    session_dir = _session_dir(home)
+    session_dir.mkdir(parents=True, exist_ok=True)
+    (session_dir / "pact-session-context.json").write_text(json.dumps({
+        "team_name": TEAM, "session_id": "", "project_dir": PROJECT_DIR,
+        "plugin_root": "", "started_at": "2026-01-01T00:00:00Z",
+    }), encoding="utf-8")
+
+
+def test_b2_late_handoff_writes_with_a_blank_context_session_id_print_missing_and_log_once(tmp_path):
+    """A context file with a project_dir but a blank session_id resolves the
+    store, so a metadata-only HANDOFF write on a completed task reaches the
+    lead-side emit, but no journal: each of two writes prints the deferral line
+    with reason=session_context_missing, and the failure log keeps one entry."""
+    home = _home(tmp_path, lead_session=SID)
+    _context_with_a_blank_session_id(home)
+    payload = _b2_payload()
+    payload["tool_input"] = {"taskId": "7", "metadata": {"handoff": HANDOFF}}
+    lines = []
+    for _ in range(2):
+        result = _run(GATE, home, payload)
+        assert result.returncode == 0, result.stderr
+        lines += _token_lines(result)
+    assert lines == [f"{TOKEN} frame=lead source=task_lifecycle_gate task_id=7"] * 2
+    failures = _failures(home)
+    assert [f["classification"] for f in failures] == ["handoff_emit_deferred"]
+    assert failures[0]["error"] == lines[0]
+    assert _handoff_rows(home) == [] and _markers(home) == []
+
+
 def test_b2_completion_then_late_handoff_writes_log_once(tmp_path):
     """The completion and two later HANDOFF writes on one task: 3 lines, 1
     entry."""
@@ -683,15 +715,27 @@ def test_emitter_context_without_project_dir_prints_one_deferral_line(tmp_path):
     assert _handoff_rows(home) == [] and _markers(home) == []
 
 
-def test_b2_late_handoff_write_without_a_context_file_prints_nothing(tmp_path):
-    """With no context file the store is unresolved, so a metadata-only
-    HANDOFF write never reaches the deferral: no line, no entry."""
-    home = _home(tmp_path, lead_session=SID)
+@pytest.mark.parametrize("status, expected", [("completed", 1), ("in_progress", 0)])
+def test_b2_late_handoff_write_without_a_context_file_defers_on_a_completed_task(
+    tmp_path, status, expected,
+):
+    """With no context file the store is unresolved, so the late-HANDOFF
+    backstop reads the task through the team whose leadSessionId is this
+    session. On a completed task it defers like the completion: one line,
+    one entry, no row and no marker. A task that is not completed gets
+    neither."""
+    record = {"id": "7", "owner": "architect", "subject": "coverage subject",
+              "status": status, "metadata": {"handoff": HANDOFF}}
+    home = _home(tmp_path, task=record, lead_session=SID)
     late = _b2_payload()
     late["tool_input"] = {"taskId": "7", "metadata": {"handoff": HANDOFF}}
     result = _run(GATE, home, late)
     assert result.returncode == 0, result.stderr
-    assert _token_lines(result) == [] and _failures(home) == []
+    assert _token_lines(result) == [
+        f"{TOKEN} frame=lead source=task_lifecycle_gate task_id=7"
+    ] * expected
+    assert len(_failures(home)) == expected
+    assert _handoff_rows(home) == [] and _markers(home) == []
 
 
 def test_b2_two_completions_without_a_context_file_print_twice_and_log_once(tmp_path):

@@ -26,7 +26,8 @@ AND
 AND
 (2b) the frame is not an in-process teammate frame (a non-blank, non-lead
      agent_type that passes pact_context.is_canonical_journal_frame) on an
-     OWNED task; those defer to the lead-side emit at the real completion,
+     OWNED task in a resolved task store; those defer to the lead-side emit
+     at the real completion,
      because TaskCompleted also fires at an in-process teammate's turn end. A
      frame with no agent_type and an unowned task keep this emit: the
      lead-side emit needs an owner
@@ -82,8 +83,9 @@ owned task is skipped and writes no row: the lead-side emit already ran at
 the completing TaskUpdate and does not run again, so that teammate recovers
 by re-writing metadata.handoff once the context exists. A HANDOFF on an
 owned task that is never completed gets no row from an in-process teammate or
-Agent-tool subagent frame. An unowned task, or a frame with no team config,
-still gets a row at that frame's TaskCompleted fire.
+Agent-tool subagent frame. An unowned task, a frame with no team config, or a
+task read with no resolved task store still gets a row at that frame's
+TaskCompleted fire.
 
 The transition signal is `hook_event_name`. The disk-status read is a
 fallback only — used when stdin lacks `hook_event_name`. The disk-state
@@ -498,10 +500,13 @@ def main() -> None:
         # the lead-side emit never writes. The snapshot above still fires.
         # This skip relies on that lead-side emit: the row is written only if
         # the completing TaskUpdate(status=completed) reaches PostToolUse in a
-        # canonical journal frame.
+        # canonical journal frame. Step aside only when a store resolved: the
+        # lead-side emit reads the named store and nothing else, so with no
+        # store it cannot write the row this emit read from the base dir.
         frame_agent_type = input_data.get("agent_type")
         if (
-            isinstance(owner_value, str)
+            team_name
+            and isinstance(owner_value, str)
             and isinstance(frame_agent_type, str)
             and frame_agent_type.strip()
             and not pact_context.is_lead(input_data)

@@ -8,7 +8,8 @@ for an owned task in a frame whose agent_type is a non-blank, non-lead value
 and that passes pact_context.is_canonical_journal_frame; the lead-side emit in
 task_lifecycle_gate.py writes the row at the real completion. Every run is a
 REAL hook child process against a seeded home (persisted session context,
-team config with leadSessionId); nothing is patched in the child. The
+team config with leadSessionId); nothing is patched in the child, except
+that the gate-exception runs replace one rule with one that raises. The
 in-process frames come from the recorded frames in fixtures/role_frames.py.
 """
 
@@ -345,4 +346,83 @@ def test_subagent_frame_steps_aside_and_the_gate_writes_the_row(tmp_path):
     _run(home, _subagent_task_completed())
     assert _rows(home, "agent_handoff") == []
     _self_complete(home, captured_posttooluse_subagent_taskupdate_completed)
+    assert [r.get("task_id") for r in _rows(home, "agent_handoff")] == ["7"]
+
+
+# --- The gate's completion emit survives a rule that raises ------------------
+# main() turns an exception from evaluate_lifecycle into an advisory. These
+# runs patch ONE rule in the child to raise; everything else is the real hook.
+
+def _gate_with_raising_rule(home: Path, payload: dict, rule: str):
+    """Run task_lifecycle_gate.main() in a child with `rule` replaced by a
+    function that raises."""
+    script = (
+        "import task_lifecycle_gate as g\n"
+        "def _boom(*args, **kwargs):\n"
+        "    raise RuntimeError('rule failed')\n"
+        f"setattr(g, {rule!r}, _boom)\n"
+        "g.main()\n"
+    )
+    result = subprocess.run(
+        [CHILD_PYTHON, "-c", script], input=json.dumps(payload),
+        capture_output=True, text=True, timeout=30, cwd=str(home),
+        env={**_env(home), "PYTHONPATH": str(HOOKS_DIR)},
+    )
+    assert result.returncode == 0, result.stderr
+    # The patched rule really raised: the gate printed its runtime advisory.
+    assert "rule failed" in result.stdout
+    return result
+
+
+def _complete_on_disk(home: Path) -> None:
+    record = json.loads(_task(home).read_text(encoding="utf-8"))
+    record["status"] = "completed"
+    _task(home).write_text(json.dumps(record), encoding="utf-8")
+
+
+def _in_process_completion(**tool_input) -> dict:
+    frame = recorded_fields_posttooluse_teammate_inprocess_taskupdate_completed()
+    frame.pop("_meta")
+    frame.update(session_id=SID, cwd="/w",
+                 tool_input={"taskId": "7", "status": "completed", **tool_input})
+    return frame
+
+
+def test_earlier_rule_raising_still_writes_the_completion_row(tmp_path):
+    """The audit-summary mirror rule runs before the completion block. When it
+    raises, the in-process teammate's completion still journals the row the
+    emitter stepped aside for."""
+    home = _home(tmp_path)
+    _run(home, _turn_end_frame())
+    assert _rows(home, "agent_handoff") == []
+    _complete_on_disk(home)
+    _gate_with_raising_rule(
+        home, _in_process_completion(metadata={"audit_summary": "GREEN"}),
+        "_writeback_audit_recovery",
+    )
+    assert [r.get("task_id") for r in _rows(home, "agent_handoff")] == ["7"]
+
+
+def test_later_rule_raising_after_the_emit_writes_exactly_one_row(tmp_path):
+    """The HANDOFF schema check runs after the completion emit. When it
+    raises, the exception path emits again and the marker makes that a
+    no-op: exactly one row."""
+    home = _home(tmp_path)
+    _complete_on_disk(home)
+    _gate_with_raising_rule(home, _in_process_completion(), "validate_handoff_schema")
+    assert [r.get("task_id") for r in _rows(home, "agent_handoff")] == ["7"]
+
+
+# --- The emitter steps aside only when a store resolved ----------------------
+
+def test_no_resolved_store_keeps_the_in_process_emit(tmp_path):
+    """The task file sits at the bare tasks base and no store resolves: the
+    emitter reads it there, but the gate reads only a named store and would
+    write nothing, so the emitter keeps its emit."""
+    home = _home(tmp_path)
+    store_file = _task(home)
+    base_file = store_file.parent.parent / "7.json"
+    store_file.replace(base_file)
+    store_file.parent.rmdir()
+    _run(home, _turn_end_frame())
     assert [r.get("task_id") for r in _rows(home, "agent_handoff")] == ["7"]

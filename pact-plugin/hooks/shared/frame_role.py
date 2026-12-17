@@ -132,11 +132,11 @@ def note_deferral(
     cwd: object = None,
     session_id: object = None,
 ) -> None:
-    """Failure-log entry. Call it only from a frame whose agent_type is a
-    PACT lead spelling (pact_context.is_lead); a frame classified lead by the
-    team-config scan alone (a lead launched without --agent) must not call
-    it. A teammate or unknown frame writes
-    nothing here either. Never raises. At most one entry per session, source
+    """Failure-log entry. Writes nothing unless frame is FRAME_LEAD; it does
+    not check is_lead itself, so the caller must call it only from a frame
+    whose agent_type is a PACT lead spelling (pact_context.is_lead), never
+    from a frame classified lead by the team-config scan alone (a lead
+    launched without --agent). Never raises. At most one entry per session, source
     and task_id while that entry is in the log: the dedupe key is the
     session_id, source and journal_task_id(task_id), untruncated, so repeated
     writes or completions of one task in one session log once. A raw id with
