@@ -3979,7 +3979,7 @@ def test_an_error_checking_an_emptied_aside_keeps_the_root(tmp_path, capsys, mon
     assert [line for line in err.splitlines() if "Too many open files" in line] == [
         f"review-scratch: sweep parent={parent} orphan_hours=96 dry_run=no swept=- "
         f"skipped={stale.name}({reason}) failed=-",
-        _kept_line(stale, reason).rstrip("\n"),
+        _again_line(stale, reason),
     ], err
 
 
@@ -4428,6 +4428,14 @@ def test_an_fstat_error_on_a_candidate_keeps_it_unjudged_and_uncached(tmp_path, 
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert payload["swept"] == [str(root)], "a transient fstat error was cached"
+
+
+def _again_line(path, reason):
+    """The line the sweep writes for a root kept for a one-off error, which it does not record."""
+    return (
+        f"review-scratch: warning: sweep kept {path} without judging it: {reason}; "
+        "not recorded, so a later sweep judges it again"
+    )
 
 
 def _kept_line(path, reason):
@@ -7872,19 +7880,35 @@ def test_begins_sweep_moves_no_stale_root_aside_once_its_budget_is_spent(tmp_pat
 @pytest.mark.parametrize(
     ("verdict", "line", "cached"),
     [
-        (("no-evidence", ""), "without judging it: no-evidence after rename; ", True),
+        (
+            ("no-evidence", ""),
+            "without judging it: no-evidence after rename; remove it by hand once its session is dead",
+            True,
+        ),
         (
             ("no-evidence", review_scratch.FUTURE_DETAIL),
-            "without judging it: no-evidence after rename: contents dated in the future; ",
+            "without judging it: no-evidence after rename: contents dated in the future; "
+            "remove it by hand once its session is dead, "
+            "or a later sweep removes it once those dates plus the orphan age pass",
             True,
         ),
-        (("mount-point", "mount point at X"), "without judging it: cannot judge after rename: ", True),
+        (
+            ("mount-point", "mount point at X"),
+            "without judging it: cannot judge after rename: mount point at X; "
+            "remove it by hand once its session is dead",
+            True,
+        ),
         (
             ("unreadable", "unreadable directory X"),
-            "without judging it: cannot judge after rename: unreadable directory X; ",
+            "without judging it: cannot judge after rename: unreadable directory X; "
+            "remove it by hand once its session is dead",
             True,
         ),
-        (("error", "boom"), "without judging it: cannot judge after rename: boom", False),
+        (
+            ("error", "boom"),
+            "without judging it: cannot judge after rename: boom; not recorded, so a later sweep judges it again",
+            False,
+        ),
         (
             ("entry-limit", "X"),
             "without judging it: entry-limit after rename; "
@@ -7897,7 +7921,9 @@ def test_the_re_check_after_rename_caches_only_lasting_reasons(
     tmp_path, capsys, clock, monkeypatch, verdict, line, cached
 ):
     """The re-check after the rename caches no-evidence and a mount
-    point, never a transient error; the root is moved back either way."""
+    point, never a transient error; the root is moved back either way. Each
+    line ends with its advice: a recorded keep says to remove it by hand, a
+    one-off error says a later sweep judges it again."""
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
     root = make_session_root(parent, "0a1b2c3d", age_hours=200)
@@ -7914,8 +7940,97 @@ def test_the_re_check_after_rename_caches_only_lasting_reasons(
     rc, _payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert len(calls) == 2 and root.is_dir()
-    assert f"{review_scratch.UNJUDGED_PREFIX}{root} {line}" in err, err
+    assert f"{review_scratch.UNJUDGED_PREFIX}{root} {line}" in err.splitlines(), err
     assert (own / review_scratch.SWEEP_CACHE).exists() is cached
+
+
+def test_a_walk_error_before_the_move_says_a_later_sweep_judges_it_again(tmp_path, capsys, clock, monkeypatch):
+    """A one-off error in the walk before the move aside keeps the root unrecorded,
+    and its warning says a later sweep judges it again, not to remove it by hand."""
+    parent = sweep_parent_dir(tmp_path)
+    own = make_session_root(parent, OWN)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", lambda *a, **k: ("error", "boom"))
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    reason = _reasons(payload)[root.name]
+    assert [line for line in err.splitlines() if str(root) in line and "warning" in line] == [
+        _again_line(root, reason)
+    ], err
+    assert "boom" in reason, payload
+    assert not (own / review_scratch.SWEEP_CACHE).exists()
+    assert root.is_dir() and _asides(parent) == []
+
+
+@pytest.mark.parametrize(
+    ("verdict", "why"),
+    [
+        (("error", "boom"), "cannot judge after rename: boom"),
+        (("mount-point", "mount point at X"), "cannot judge after rename: mount point at X"),
+        (("unreadable", "unreadable directory X"), "cannot judge after rename: unreadable directory X"),
+        (("no-evidence", review_scratch.FUTURE_DETAIL), "no-evidence after rename: contents dated in the future"),
+        (("walk-limit", "X"), "walk-limit after rename"),
+        (("entry-limit", "X"), "entry-limit after rename"),
+        (("fresh", "X"), "live after rename"),
+    ],
+)
+def test_a_re_check_that_cannot_move_the_root_back_names_its_verdict(
+    tmp_path, capsys, clock, monkeypatch, verdict, why
+):
+    """When the root's name is taken again while its aside is re-checked, the
+    warning names the re-check's actual verdict and where the root was left;
+    'live after rename' is said only for a root found live."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    real_judge = review_scratch.judge_liveness_fd
+    calls = []
+
+    def second_call_retakes_the_name(fd, display, now, threshold_s, deadline, **kwargs):
+        calls.append(display)
+        if len(calls) == 2:
+            root.mkdir(mode=0o700)  # the session makes its root again meanwhile
+            return verdict
+        return real_judge(fd, display, now, threshold_s, deadline, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", second_call_retakes_the_name)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    asides = _asides(parent)
+    assert len(asides) == 1 and list(root.iterdir()) == [], sorted(p.name for p in parent.iterdir())
+    message = f"{why}; left as {parent}/{asides[0]} because {root.name} exists"
+    assert [line for line in err.splitlines() if "warning" in line] == [f"review-scratch: warning: {message}"], err
+    assert _reasons(payload)[root.name] == message, payload
+
+
+def test_an_emptiness_check_error_with_the_name_taken_names_the_error(tmp_path, capsys, clock, monkeypatch):
+    """An error from the emptiness check of an emptied aside, with the root's name
+    taken again meanwhile, is named in the warning that says where the root was left."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    real_judge = review_scratch.judge_liveness_fd
+
+    def judge(fd, display, *args, **kwargs):
+        if os.path.basename(display).startswith(review_scratch.SWEEPING_PREFIX):
+            root.mkdir(mode=0o700)  # the session makes its root again meanwhile
+            return ("no-evidence", "")
+        return real_judge(fd, display, *args, **kwargs)
+
+    def is_empty_fails(fd):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge)
+    monkeypatch.setattr(review_scratch, "_is_empty_dir", is_empty_fails)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    asides = _asides(parent)
+    assert len(asides) == 1, sorted(p.name for p in parent.iterdir())
+    aside = f"{parent}/{asides[0]}"
+    message = (
+        f"cannot judge after rename: {aside}: [Errno 24] Too many open files; "
+        f"left as {aside} because {root.name} exists"
+    )
+    assert [line for line in err.splitlines() if "warning" in line] == [f"review-scratch: warning: {message}"], err
+    assert _reasons(payload)[root.name] == message, payload
 
 
 def test_the_sweep_command_judges_again_an_entry_limit_kept_at_the_re_check(
@@ -10769,8 +10884,9 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "only the prune waits for live rounds, since the sweep never deletes a round in this session's own root; "
         "a leftover "
         "aside of this session's tag is judged like any other. Wrap-up runs the sweep with a shell timeout of at "
-        "least 10 minutes, waits for it to finish, also when it is moved to the background, re-runs it once if it "
-        "does not finish, and continues if that run does not finish either.",
+        "least 10 minutes and waits for it to finish; a sweep still running when its timeout ends is stopped with "
+        "`TaskStop` and run once more, and if that one is still running too it is stopped and wrap-up continues. "
+        "The prune never starts while a sweep is running, so it cannot race the sweep's record file.",
         "Set the age with `--orphan-hours` (a usage error with `--lane`) or `PACT_REVIEW_ORPHAN_HOURS`. 0 disables the "
         f"sweep, and any other value below {review_scratch.MIN_ORPHAN_HOURS:g} is refused. A disabled `sweep` command still checks the `--parent` "
         "argument, so a relative or `..` parent exits 1, but it never opens the parent, so a missing or unsafe "
@@ -10885,6 +11001,12 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "session is dead.",
         "An error while checking whether it is empty keeps the root, moves it back and warns, like any other "
         "re-check error.",
+        "A re-check that does not find the root live names its actual reason (an error, a mount point, an "
+        "unreadable directory, the walk or entry limit, or no evidence) when it cannot move the root back because "
+        "the name is taken again, saying where the root was left; `live after rename` is used only for a root "
+        "found live.",
+        "A root kept for a one-off error, before or after the move, is not recorded, and its warning says a later "
+        "sweep judges it again instead of advising to remove it by hand.",
     ],
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
@@ -10897,7 +11019,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "pid-namespace-help", "sweep-command-failed-on-stop", "begin-sweep-line-order",
         "well-formed-session-skip", "found-live-record", "found-live-stale-sooner", "prune-names-removed",
         "prune-root-gone", "sweep-deletes-empty-aside", "moved-root-name-taken", "unsearchable-dir-dated", "new-no-marker-root",
-        "no-marker-clock-set-back", "re-check-empty-error",
+        "no-marker-clock-set-back", "re-check-empty-error", "re-check-names-its-verdict", "one-off-error-judged-again",
     ],
 )
 def test_the_changelog_states_each_rule_the_code_holds(phrase):

@@ -2215,6 +2215,7 @@ class TestClassGuards:
             f"scope it, and that sentence is gone"
         )
 
+
     @pytest.mark.parametrize("anchor", sorted(WARM_SCOPE_BOUND))
     def test_scope_bound_paragraph_sits_under_its_scope_sentence(self, anchor):
         which, scope = WARM_SCOPE_BOUND[anchor]

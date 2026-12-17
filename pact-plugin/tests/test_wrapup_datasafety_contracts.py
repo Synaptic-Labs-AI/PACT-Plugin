@@ -220,18 +220,22 @@ class TestStep3ReviewScratchSweep:
             "step 3 lost the sweep's 10-minute shell timeout"
         )
         assert (
-            "Wait for the sweep to finish, also when it is moved to the background; "
-            "if it does not finish, run the same sweep once more, and if that one does "
-            "not finish either, continue. Then run the same script's `prune"
+            "Wait for the sweep to finish; if it is still running when its shell timeout "
+            "ends, stop it with `TaskStop`, then run the same sweep once more; if that one "
+            "is still running when its shell timeout ends too, stop it with `TaskStop` and "
+            "continue. Never start the prune while a sweep is running. Then run the same "
+            "script's `prune"
         ) in step3, (
-            "step 3 lost the rule to wait for the sweep, backgrounded or not, and to "
-            "re-run it once if it does not finish, before the prune"
+            "step 3 lost the rule to stop a still-running sweep with TaskStop before its "
+            "re-run and to never start the prune while a sweep is running"
         )
         for old in ("Run this only after every review round",
                     "if a round is still live, prune with",
                     "run the same sweep again",
                     "is cut off",
-                    "wait for it to finish before running the prune below"):
+                    "wait for it to finish before running the prune below",
+                    "also when it is moved to the background",
+                    "if it does not finish"):
             assert old not in step3, f"step 3 still carries the replaced wording {old!r}"
         assert (
             'run `python3 "{plugin_root}/scripts/review_scratch.py" sweep --session 3f2a9c1e '

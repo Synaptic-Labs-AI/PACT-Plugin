@@ -2248,9 +2248,9 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
     def fail(path, error):
         result["failed"].append({"path": path, "error": error})
 
-    def unjudged(reason, kept=display):
+    def unjudged(reason, kept=display, again=False):
         """Keep a root no liveness verdict was reached for, and say so on stderr."""
-        warnings.append(unjudged_warning(kept, reason))
+        warnings.append(unjudged_warning(kept, reason, again))
         return skip(reason)
 
     def budget_record(entry_st):
@@ -2334,7 +2334,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         """unjudged() for a walk verdict; a permanent one is recorded so the next
         sweep skips the walk. A transient error (a vanished path, EMFILE) is not."""
         if not permanent:
-            return unjudged(reason)
+            return unjudged(reason, again=True)
         try:
             cst = os.fstat(fd)
         except OSError:
@@ -2624,7 +2624,17 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                 # Kept, renamed back and warned about below, like any re-check error.
                 verdict, detail = "error", f"{new_display}: {exc}"
         if verdict != "stale":
-            why = "sweep time budget spent at the re-check" if verdict == "budget" else "live after rename"
+            # The rename back's own warning names this verdict when the name is taken.
+            if verdict == "budget":
+                why = "sweep time budget spent at the re-check"
+            elif verdict in ("walk-limit", "entry-limit"):
+                why = f"{verdict} after rename"
+            elif verdict in ("mount-point", "unreadable", "error"):
+                why = f"cannot judge after rename: {detail}"
+            elif verdict == "no-evidence":
+                why = _no_evidence_reason(detail, " after rename")
+            else:
+                why = "live after rename"
             if not rename_back(why):
                 return None
             if verdict == "budget":
@@ -2637,16 +2647,8 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                     cache_out[name] = budget_record(bst)
                 left.append(display)
                 return skip("sweep time budget spent")
-            if verdict in ("walk-limit", "entry-limit"):
-                return unjudged_walk(f"{verdict} after rename", fd)
-            if verdict in ("mount-point", "unreadable"):
-                return unjudged_walk(f"cannot judge after rename: {detail}", fd)
-            if verdict == "error":
-                return unjudged_walk(
-                    f"cannot judge after rename: {detail}", fd, permanent=False
-                )
-            if verdict == "no-evidence":
-                return unjudged_walk(_no_evidence_reason(detail, " after rename"), fd)
+            if verdict != "fresh":
+                return unjudged_walk(why, fd, permanent=verdict != "error")
             return skip(f"live after rename: {detail}")
 
         # A begin that started after the move made a fresh root at the session's
@@ -2788,8 +2790,14 @@ def _no_evidence_reason(detail, suffix=""):
     return f"{reason}: {detail}" if detail else reason
 
 
-def unjudged_warning(path, reason):
-    """The line for a root the sweep kept without reaching a liveness verdict."""
+def unjudged_warning(path, reason, again=False):
+    """The line for a root the sweep kept without reaching a liveness verdict;
+    again marks a transient error, which is not recorded."""
+    if again:
+        return (
+            f"{UNJUDGED_PREFIX}{path}{UNJUDGED_MARK}{reason}; "
+            f"not recorded, so a later sweep judges it again"
+        )
     if reason.startswith(ENTRY_LIMIT_REASON):
         # Only a round-start begin caps a walk's entries; the sweep command judges it.
         return (
