@@ -640,8 +640,8 @@ class TestReviewScratchLifecycle:
         ("`begin` exits 1 (a usage error, including a malformed session, label or lane, or a relative root, "
          "or a root it cannot create, including an unreadable one), "
          "2 (a refused root: unsafe, misnamed, holding another session's marker, or moved by another session's "
-         "sweep, which the message names as `root moved`; or a refused round: a round path that is not a plain "
-         "directory inside the root, or a `tmp` under the round that is not a directory) or 3 "
+         "sweep, which the message names as `root moved`; or a refused round: unsafe, not a plain directory inside "
+         "the root, or holding a `tmp` that is not a directory or cannot be inspected) or 3 "
          "(free space below the threshold or unmeasurable) without creating a "
          "usable round and prints no JSON", (
          "the begin failure contract — no usable round and no JSON on 1/2/3")),

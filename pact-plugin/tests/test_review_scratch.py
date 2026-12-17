@@ -6001,6 +6001,92 @@ def test_a_live_record_for_an_entry_dated_ahead_is_dated_by_the_sweep(tmp_path, 
     assert str(big) not in err, err
 
 
+def _two_fresh_root(parent, newer_hours):
+    """A root whose walk reaches an older fresh entry first: a.txt (2 h old) at
+    its top level, scanned before the subdirectory r01, whose z.txt is
+    NEWER_HOURS old (negative: dated ahead)."""
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("a.txt", "r01/z.txt"))
+    _age(root / "a.txt", 2)
+    _age(root / "r01" / "z.txt", newer_hours)
+    return root
+
+
+@pytest.mark.parametrize(
+    "newer_hours, when",
+    [(0.5, NOW - HOUR / 2), (-0.5, NOW), (-2, NOW - 2 * HOUR)],
+    ids=["newest-counted", "dated-ahead-capped", "far-ahead-not-counted"],
+)
+def test_a_live_record_is_dated_by_the_newest_counted_entry(tmp_path, capsys, monkeypatch, newer_hours, when):
+    """The sweep command walks a root it records live to the end and dates the
+    record by its newest counted entry, not the first fresh one it reached; an
+    entry dated less than 1 h ahead counts at the sweep's own time, and one
+    further ahead does not count."""
+    _now_box(monkeypatch)
+    monkeypatch.setattr(review_scratch, "WALK_LIMIT", 0)
+    parent = sweep_parent_dir(tmp_path)
+    (parent / f"pact-review-{OWN}").mkdir(mode=0o700)
+    root = _two_fresh_root(parent, newer_hours)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload)[root.name].startswith("live: "), payload
+    record = _own_cache(parent)[root.name]
+    assert (record["reason"], record["when"]) == (review_scratch.LIVE_REASON, when), record
+
+
+@needs_non_root
+def test_a_live_records_walk_stops_at_a_keep_condition_and_stays_live(tmp_path, capsys, monkeypatch):
+    """A keep condition the walk meets after the first fresh entry ends the
+    walk but not the live verdict: the record is dated by the newest entry
+    counted before it, here the older a.txt, since r01 cannot be read."""
+    _now_box(monkeypatch)
+    monkeypatch.setattr(review_scratch, "WALK_LIMIT", 0)
+    parent = sweep_parent_dir(tmp_path)
+    (parent / f"pact-review-{OWN}").mkdir(mode=0o700)
+    root = _two_fresh_root(parent, 0.5)
+    os.chmod(root / "r01", 0o000)
+    try:
+        rc, payload, err = _sweep(capsys, parent)
+    finally:
+        os.chmod(root / "r01", 0o700)
+    assert rc == 0, err
+    assert _reasons(payload)[root.name].startswith("live: "), payload
+    assert _own_cache(parent)[root.name]["when"] == NOW - 2 * HOUR
+
+
+@pytest.mark.parametrize("caller", ["sweep-command", "begin"])
+def test_a_walk_that_records_nothing_still_stops_at_the_first_fresh_entry(tmp_path, capsys, monkeypatch, caller):
+    """Only a walk whose live verdict the sweep command will record goes on to
+    the end: the sweep command's walk of a root it will not record, and every
+    round-start begin's walk, stop at the first fresh entry, so a.txt at the
+    top level ends the walk before r01 is listed."""
+    _now_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    (parent / f"pact-review-{OWN}").mkdir(mode=0o700)
+    root = _two_fresh_root(parent, 0.5)
+    real_judge, real_scandir = review_scratch.judge_liveness_fd, review_scratch.os.scandir
+    listings = []
+    judging = [False]
+
+    def scandir(target):
+        if judging[0]:
+            listings.append(target)
+        return real_scandir(target)
+
+    def judge(fd, display, *args, **kwargs):
+        judging[0] = os.path.basename(display) == root.name
+        try:
+            return real_judge(fd, display, *args, **kwargs)
+        finally:
+            judging[0] = False
+
+    monkeypatch.setattr(review_scratch.os, "scandir", scandir)
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge)
+    rc, _out, err = _sweep(capsys, parent) if caller == "sweep-command" else _begin_own(capsys, parent)
+    assert rc == 0, err
+    assert len(listings) == 1, listings  # the root itself; r01 is never listed
+    assert root.name not in _own_cache(parent)
+
+
 def test_a_moved_aside_root_found_live_past_the_entry_limit_gets_no_live_record(tmp_path, capsys, monkeypatch):
     """Only a root gets the live record: an aside a dead sweeper left, found
     live past the entry limit (and not restored, having no marker), is judged
@@ -10319,13 +10405,15 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "8 lowercase hex characters, skips the sweep with a `sweep skipped` warning",
         "A root the `sweep` command finds live after more than 1000000 entries, or one holding a record that a "
         "round-start `begin`'s time budget left or an earlier such record, is recorded (again on each such run) in "
-        "the sweeping session's own root as `found live by the sweep command`, dated by the entry that showed it live (or by the time of the sweep when that entry is "
+        "the sweeping session's own root as `found live by the sweep command`, dated by the newest counted entry in "
+        "it, which the `sweep` command then walks to the end for (or by the time of the sweep when that entry is "
         "dated ahead); while it is the same directory (device and inode), whatever its own times, and that date is "
         "within the orphan age, a round-start `begin` skips it without walking it or warning, so it no longer asks "
         "for the `sweep` command every round. The `sweep` command never reuses that record and judges the root "
         "again.",
         "A root that turns stale sooner (its evidence hard-linked, removed or back-dated) is left by a round-start "
-        "`begin` until the record lapses; the `sweep` command removes it at once.",
+        "`begin` until the record lapses, at most one orphan age after that entry; the `sweep` command removes it "
+        "at once.",
         "It names each other child it removes (not a round, the session marker or the sweep cache) on its own line "
         "after its summary line, as `review-scratch: prune removed PATH (not a round)`.",
     ],
@@ -10388,6 +10476,7 @@ def test_the_changelog_states_each_rule_the_code_holds(phrase):
     "naming `PACT_REVIEW_ORPHAN_HOURS` beside the 96 h default",
     "live past the entry limit", "finds live only after more than 1000000 entries",
     "time budget left, is recorded in the sweeping session's own root",
+    "dated by the entry that showed it live (or by",
 ])
 def test_the_changelog_drops_the_wording_its_rules_replaced(phrase):
     """The wording a narrower, removed or repeated rule replaced is gone."""
@@ -10755,11 +10844,12 @@ def test_every_help_text_is_wrapped_to_the_terminal_width():
             "A root whose walk needs more than the budget, or visits more than 1000000 entries, is never finished by "
             "begin, only by the sweep command; one that command finds live past 1000000 entries, or after a begin's "
             "time budget left it and recorded it, or after an earlier such record, is recorded instead (again on each "
-            "such run), dated by the entry that showed it live (or by "
+            "such run), dated by the newest counted entry in it, which that command walks to the end for (or by "
             "the time of the sweep when that entry is dated ahead), and begin then skips it without a walk or a "
             "warning while it is the same directory (device and inode), whatever its own times, and that date is "
             "within the orphan age. A root that turns stale sooner (its evidence hard-linked, removed or back-dated) "
-            "is left by begin until the record lapses; the sweep command removes it at once.",
+            "is left by begin until the record lapses, at most one orphan age after that entry; the sweep command "
+            "removes it at once.",
             "A delete that has started always finishes, so the sweep can take the budget plus at most one root's "
             "delete, plus, for each root it does not walk, a few fixed-size metadata reads, a marker read and, when "
             "there is no marker, one top-level listing (for an aside an earlier delete could not finish, also a "
@@ -10777,6 +10867,7 @@ def test_every_help_text_is_wrapped_to_the_terminal_width():
             "one that command found live past 1000000 entries is recorded, and",
             "the entry that showed it live is within the orphan age",
             "and recorded it, is recorded instead,",
+            "dated by the entry that showed it live",
             "covers only the liveness walks", "deletes every dead root it judged within the budget",
             "so a begin can take the budget plus at most one root's delete",
             "A root whose walk stopped is recorded",
@@ -10825,12 +10916,12 @@ def test_every_help_text_is_wrapped_to_the_terminal_width():
             "by an error write no cache, so the record stays until a sweep that finishes drops it or it lapses at the "
             "orphan age. A root the sweep command finds live past 1000000 entries, or that holds a budget record or an "
             "earlier such record, is recorded (again on each such run) as 'found live by the sweep command' instead, "
-            "dated by the entry that showed it live (or by the "
+            "dated by the newest counted entry in it, which the sweep command then walks to the end for (or by the "
             "time of the sweep when that entry is dated ahead): a round-start begin skips it without a walk or a "
             "warning while it is the same directory (device and inode), whatever its own times, and that date is "
             "within the orphan age, and the sweep command never reuses it. A root that turns stale sooner (its "
-            "evidence hard-linked, removed or back-dated) is left by a round-start begin until the record lapses; the "
-            "sweep command removes it at once. Any other record only keeps a root or aside; a missing or malformed one reads as no record, and "
+            "evidence hard-linked, removed or back-dated) is left by a round-start begin until the record lapses, at "
+            "most one orphan age after that entry; the sweep command removes it at once. Any other record only keeps a root or aside; a missing or malformed one reads as no record, and "
             "a sweep without --dry-run that finishes first removes an empty directory at that name (a non-empty one "
             "stays), then replaces the file with its own records, or unlinks the file's name when it has none; it "
             "writes nothing when another sweep of this session changed the file after this one read it; a change "
@@ -10879,7 +10970,7 @@ def test_every_help_text_is_wrapped_to_the_terminal_width():
             "no sweep removes it: remove it by hand", "The no-marker, walk-limit",
             "a round-start begin then skips a no-marker root", "mount-point and no-evidence keeps are also recorded",
             "live past the entry limit", "finds live only past 1000000 entries",
-            "or that holds a budget record, is recorded as"]),
+            "or that holds a budget record, is recorded as", "dated by the entry that showed it live"]),
     ],
     ids=["main", "begin", "end", "prune", "sweep"],
 )

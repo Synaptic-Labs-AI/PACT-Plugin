@@ -189,20 +189,21 @@ root, and a running re-check of a root already moved aside stops and moves
 it back; each such root is left for a later sweep. A delete that has started
 always finishes, so the sweep can take the budget plus at most one root's
 delete, plus, for each root it does not walk, a few fixed-size metadata reads,
-a marker read and, when there is no marker, one top-level listing (for an
-aside an earlier delete could not finish, also a lookup of the entry that
-stopped it); the prune of this session's own rounds and the clearing of their
-tmp directories before it are not bounded by the budget. A root whose walk
-needs more than the budget, or visits more than 1000000 entries, is never
-finished by begin, only by the sweep command; one that command finds live past
-1000000 entries, or after a begin's time budget left it and recorded it, or
-after an earlier such record, is recorded instead (again on each such run),
-dated by the entry that showed it live (or by the time of the sweep when that
-entry is dated ahead), and begin then skips it without a walk or a warning
-while it is the same directory (device and inode), whatever its own times,
-and that date is within the orphan age. A root that turns stale sooner (its
-evidence hard-linked, removed or back-dated) is left by begin until the record
-lapses; the sweep command removes it at once. A root the budget leaves after
+a marker read and, when there is no marker, one top-level listing (for an aside
+an earlier delete could not finish, also a lookup of the entry that stopped
+it); the prune of this session's own rounds and the clearing of their tmp
+directories before it are not bounded by the budget. A root whose walk needs
+more than the budget, or visits more than 1000000 entries, is never finished
+by begin, only by the sweep command; one that command finds live past 1000000
+entries, or after a begin's time budget left it and recorded it, or after
+an earlier such record, is recorded instead (again on each such run), dated
+by the newest counted entry in it, which that command walks to the end for
+(or by the time of the sweep when that entry is dated ahead), and begin then
+skips it without a walk or a warning while it is the same directory (device
+and inode), whatever its own times, and that date is within the orphan age. A
+root that turns stale sooner (its evidence hard-linked, removed or back-dated)
+is left by begin until the record lapses, at most one orphan age after that
+entry; the sweep command removes it at once. A root the budget leaves after
 walking it (its walk stopped, it was judged stale after the budget was spent,
 or its re-check stopped and it was moved back) is recorded in this session's
 own root: while the root's own times are unchanged and the record is within the
@@ -297,16 +298,17 @@ pass; a sweep without --dry-run that finishes then drops the record, while
 --dry-run and a sweep stopped by an error write no cache, so the record stays
 until a sweep that finishes drops it or it lapses at the orphan age. A root the
 sweep command finds live past 1000000 entries, or that holds a budget record
-or an earlier such record, is recorded (again on each such run) as 'found
-live by the sweep command' instead, dated by the entry that showed it live
-(or by the time of the sweep when that entry is dated ahead): a round-start
-begin skips it without a walk or a warning while it is the same directory
-(device and inode), whatever its own times, and that date is within the orphan
-age, and the sweep command never reuses it. A root that turns stale sooner
-(its evidence hard-linked, removed or back-dated) is left by a round-start
-begin until the record lapses; the sweep command removes it at once. Any other
-record only keeps a root or aside; a missing or malformed one reads as no
-record, and a sweep without --dry-run that finishes first removes an empty
+or an earlier such record, is recorded (again on each such run) as 'found live
+by the sweep command' instead, dated by the newest counted entry in it, which
+the sweep command then walks to the end for (or by the time of the sweep when
+that entry is dated ahead): a round-start begin skips it without a walk or
+a warning while it is the same directory (device and inode), whatever its own
+times, and that date is within the orphan age, and the sweep command never
+reuses it. A root that turns stale sooner (its evidence hard-linked, removed
+or back-dated) is left by a round-start begin until the record lapses, at most
+one orphan age after that entry; the sweep command removes it at once. Any
+other record only keeps a root or aside; a missing or malformed one reads as
+no record, and a sweep without --dry-run that finishes first removes an empty
 directory at that name (a non-empty one stays), then replaces the file with
 its own records, or unlinks the file's name when it has none; it writes nothing
 when another sweep of this session changed the file after this one read it;
@@ -1614,6 +1616,22 @@ def _unreadable_dir_fresh(st, now, threshold_s):
 
 def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_dirs=False,
                       entry_cap=True, touch=None, facts=None):
+    """Judge a pinned candidate; see _judge_walk.
+
+    When facts holds "walk_on" (a callable taking the entries counted so far)
+    and it returns true at the first fresh entry, the walk goes on to its end so
+    facts["newest_mtime"] covers every counted entry; the verdict stays fresh
+    whatever stops that walk early (it then covers the entries reached).
+    """
+    verdict = _judge_walk(root_fd, display, now, threshold_s, deadline, count_dirs,
+                          entry_cap, touch, facts)
+    if facts is not None and "first" in facts:
+        return facts["first"]
+    return verdict
+
+
+def _judge_walk(root_fd, display, now, threshold_s, deadline, count_dirs, entry_cap,
+                touch, facts):
     """Judge a pinned candidate: ("fresh"|"stale"|"no-evidence"|"entry-limit"|"walk-limit"|"mount-point"|"unreadable"|"error"|"budget", detail).
 
     What counts is in HELP_SWEEP; count_dirs adds directories below the root.
@@ -1630,7 +1648,8 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_d
     entries and before each subdirectory the walk enters (the re-check stamps its
     aside with it); apart from that it makes no mutation. Any other OSError
     returns error, which keeps the root. facts, when given, receives "visited" (the
-    entries counted) and, on a fresh verdict, "fresh_mtime" (that entry's mtime).
+    entries counted) and, on a fresh verdict, "fresh_mtime" (that entry's mtime),
+    and "newest_mtime", the newest counted entry the walk reached.
     """
     stack = []
     current = display
@@ -1643,10 +1662,21 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_d
         return deadline is not None and _monotonic() >= deadline
 
     def fresh(child, mtime):
+        """The fresh verdict, or None when the walk goes on (see judge_liveness_fd)."""
         if facts is not None:
+            if "first" in facts:
+                return None
             facts["visited"] = visited
             facts["fresh_mtime"] = mtime
+            walk_on = facts.get("walk_on")
+            if walk_on is not None and walk_on(visited):
+                facts["first"] = ("fresh", child)
+                return None
         return ("fresh", child)
+
+    def counted_at(mtime):
+        if facts is not None:
+            facts["newest_mtime"] = max(facts.get("newest_mtime", mtime), mtime)
 
     def maybe_touch():
         nonlocal touched
@@ -1684,8 +1714,11 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_d
                             # An aside's too: a partial delete never dates a directory ahead.
                             future = True
                         elif count_dirs:
+                            counted_at(st.st_mtime)
                             if st.st_mtime >= now - threshold_s:
-                                return fresh(child, st.st_mtime), []
+                                verdict = fresh(child, st.st_mtime)
+                                if verdict:
+                                    return verdict, []
                             counted = True
                         continue
                     if st.st_nlink > 1:
@@ -1694,8 +1727,11 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_d
                     if mtime > now + FUTURE_SLACK_SECONDS:
                         future = True
                         continue
+                    counted_at(mtime)
                     if mtime >= now - threshold_s:
-                        return fresh(child, mtime), []
+                        verdict = fresh(child, mtime)
+                        if verdict:
+                            return verdict, []
                     counted = True
             return None, subdirs
 
@@ -1740,7 +1776,10 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_d
                 # A session root's unreadable directory gives no age to trust: keep the root.
                 return ("unreadable", f"unreadable directory {child}")
             if _unreadable_dir_fresh(dir_st, now, threshold_s):
-                return fresh(child, dir_st.st_mtime)
+                counted_at(dir_st.st_mtime)
+                verdict = fresh(child, dir_st.st_mtime)
+                if verdict:
+                    return verdict
     except OSError as exc:
         return ("error", f"{current}: {exc}")
     finally:
@@ -2007,9 +2046,10 @@ def _sweep_cache_hit(record, fst, now, threshold_s):
     is), and _stuck_entry_matches then pins it to that aside. One without an
     entry needs all four stamps, so a rename makes the next sweep try again. A
     live record also matches on dev/ino alone: later activity in the root only
-    shows more activity. It is dated by the first fresh entry the walk found, so
-    a root whose evidence later stops counting (hard-linked, removed, back-dated)
-    can turn stale before it lapses; begin then leaves that root until it lapses.
+    shows more activity. It is dated by the newest counted entry the walk
+    reached, capped at now, so a root whose evidence later stops counting
+    (hard-linked, removed, back-dated) can turn stale before it lapses; begin then
+    leaves that root until it lapses, at most one orphan age after that entry.
     """
     pinned = (
         record["reason"].startswith(CANNOT_DELETE_REASON) and "entry" in record
@@ -2405,6 +2445,12 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             left.append(display)
             return skip("sweep time budget spent")
         facts = {}
+        if deadline is None and kind == "root":
+            # The sweep command records a root found live where a round-start begin
+            # would stop at its entry limit or time budget and warn (an earlier live
+            # record re-dates); such a walk goes on past the first fresh entry.
+            cached_live = cached is not None and cached["reason"] in (BUDGET_REASON, LIVE_REASON)
+            facts["walk_on"] = lambda seen: seen > WALK_LIMIT or cached_live
         verdict, detail = judge(fd, display, deadline, facts=facts)
         if verdict == "budget":
             # The walk itself ran out: the next round-start begin skips it while the record holds.
@@ -2420,15 +2466,11 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                 restored = restore_root()
                 if restored is not None:
                     return skip(f"live: {detail}; restored to {restored}")
-            if deadline is None and kind == "root" and (
-                facts.get("visited", 0) > WALK_LIMIT
-                or (cached is not None and cached["reason"] in (BUDGET_REASON, LIVE_REASON))
-            ):
-                # A round-start begin would stop at its entry limit or time budget and
-                # warn (an earlier live record re-dates): record the live verdict, dated
-                # by the entry that showed it (not past now). A root whose evidence later
-                # stops counting can turn stale sooner; begin leaves it until the record
-                # lapses, the sweep command not.
+            if "first" in facts:
+                # Record the live verdict, dated by the newest counted entry the walk
+                # reached (not past now). A root whose evidence later stops counting
+                # can turn stale sooner; begin leaves it until the record lapses, at
+                # most one orphan age after that entry, the sweep command not.
                 try:
                     cst = os.fstat(fd)
                 except OSError:
@@ -2437,7 +2479,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                     cache_out[name] = {
                         "dev": cst.st_dev, "ino": cst.st_ino, "mtime_ns": cst.st_mtime_ns,
                         "ctime_ns": cst.st_ctime_ns, "reason": LIVE_REASON,
-                        "when": min(facts["fresh_mtime"], _now()),
+                        "when": min(facts["newest_mtime"], _now()),
                     }
             return skip(f"live: {detail}")
         if verdict == "no-evidence":
