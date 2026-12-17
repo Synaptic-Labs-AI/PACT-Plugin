@@ -9641,7 +9641,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "still does, since it changes that directory's time. A round an older plugin version has just created, which holds only directories, is therefore "
         "kept, unless a sweeper crashes after moving its root aside and before re-checking it: a later sweep judges "
         "that aside by its files only and deletes it.",
-        "only the prune waits for live rounds, since the sweep never deletes anything in this session's own root; "
+        "only the prune waits for live rounds, since the sweep never deletes a round in this session's own root; "
         "a leftover "
         "aside of this session's tag is judged like any other. Wrap-up runs the sweep with a shell timeout of at "
         "least 10 minutes, re-runs it if it is cut off, and waits for a sweep moved to the background to finish "
@@ -9672,16 +9672,12 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "round, naming `PACT_REVIEW_ORPHAN_HOURS` beside the 96 h default, and that writes only to hard-linked files in "
         "it do not keep it alive.",
         "An internal error exits 1 with a traceback; `--help` now says so.",
-        "no longer stay in the temp directory forever, except a root the sweep keeps with a warning (one more than 128 "
-        "directories deep, one with nothing it can date, one with no marker and no `rNN` directory, one whose marker names "
-        "another session, one holding a mount point, one holding a directory it cannot read, one with unsafe "
-        "permissions or on another device), which is "
-        "removed by hand, one whose walk overran a round-start `begin`'s time budget, which waits for the "
-        "`sweep` command, and one whose walk in a round-start `begin` visits more than 1000000 entries, which the "
-        "`sweep` command judges again.",
+        "### Summary Another session's review or wrap-up now removes the review roots that sessions leave behind when "
+        "they end without wrap-up, once it judges them idle for longer than the orphan age (96 hours by default); a "
+        "root it cannot judge is kept with a warning, as listed below. ### What landed",
         "Whenever a round-start `begin`'s sweep stops at its time budget or skips a root as a recorded overrun, the "
         "cold-lane instructions run the `sweep` command to reclaim it, and wait for that sweep or stop it with "
-        "`TaskStop` when it is cut off or keeps running in the background, since it never deletes anything in this "
+        "`TaskStop` when it is cut off or keeps running in the background, since it never deletes a round in this "
         "session's own root.",
         "A sweep without `--dry-run` that finishes replaces a record file in its own root that it could not use "
         "(malformed or too deeply nested JSON, an oversized file, a file another user owns, or a symlink or other "
@@ -9705,7 +9701,12 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "Any error inside a round-start `begin`'s sweep stops the sweep with a `sweep stopped: ERROR` warning (the "
         "error's type name when it has no message), worded the same whether or not it had removed a root, and `begin` "
         "goes on to create the round.",
-        "one whose marker names another session, one holding a directory the sweep cannot read, and one of yours",
+        "This covers one with nothing it can date, one holding any entry dated more than 1 h ahead however old its "
+        "other entries are (named `no-evidence: contents dated in the future`), one more than 128 directories deep, "
+        "one whose walk in a round-start `begin` visits more than 1000000 entries (the `sweep` command has no entry "
+        "limit, so it judges such a root again and removes it once idle), one with no marker and no `rNN` round "
+        "directory, one whose marker names another session, one holding a mount point, one holding a directory the "
+        "sweep cannot read, and one of yours that is group- or other-writable or on another device.",
         "A parent of the root that vanishes while `begin` creates the root is not made again: `begin` exits 1 "
         "(`cannot create root`).",
         "The peer-review instructions list a moved root among the exit-2 refusals and re-run `begin` on it rather "
@@ -9763,9 +9764,23 @@ def test_the_changelog_states_each_rule_the_code_holds(phrase):
     "skips the root without checking it again", "No idle age removes one kept for any other of these lasting reasons, so",
     "one whose check overran a round-start",
     "and that writes only to hard-linked files do not keep a round alive",
+    "no longer stay in the temp directory forever", "which is removed by hand",
+    "one with unsafe permissions or on another device", "Another session's review or wrap-up can now remove them",
 ])
 def test_the_changelog_drops_the_wording_its_rules_replaced(phrase):
     """The wording a narrower, removed or repeated rule replaced is gone."""
+    assert phrase not in _changelog_entry()
+
+
+def test_no_instruction_or_release_note_says_the_sweep_deletes_nothing_in_this_sessions_root():
+    """The sweep replaces and removes its own record and temporary files in this
+    session's own root, so no command file and no v4.9.7 note may say it deletes
+    nothing there; the rule is that it never deletes a round there."""
+    phrase = "never deletes anything in this session's own root"
+    commands = sorted((Path(__file__).resolve().parents[1] / "commands").glob("*.md"))
+    assert commands, "no command files found"
+    for path in commands:
+        assert phrase not in " ".join(path.read_text(encoding="utf-8").split()), path.name
     assert phrase not in _changelog_entry()
 
 

@@ -202,7 +202,7 @@ class TestStep3ReviewScratchSweep:
             "step 3 lost the live-round keep-1 fallback"
         )
         assert (
-            "The sweep does not wait for this: it never deletes anything in this "
+            "The sweep does not wait for this: it never deletes a round in this "
             "session's own root, where its live rounds are."
         ) in step3, (
             "step 3 no longer says the sweep runs whatever the state of this "
