@@ -5687,12 +5687,6 @@ class _SortedScandir:
         return False
 
 
-def test_the_two_walk_limits_keep_a_root_under_their_own_reasons():
-    """A round-start walk past the entry limit and any walk past the depth limit
-    are recorded under different reasons, so the sweep command can judge the first again."""
-    assert (review_scratch.ENTRY_LIMIT_REASON, review_scratch.WALK_DEPTH_LIMIT) == ("entry-limit", 128)
-
-
 def test_walk_limit_is_one_million():
     """The cap is high enough for a real dead root (261294 entries measured)."""
     assert review_scratch.WALK_LIMIT == 1_000_000
@@ -7239,6 +7233,144 @@ def test_a_failed_stamp_during_the_re_check_still_moves_a_live_root_back(
     assert payload["swept"] == [] and (root / "r01" / "f0.txt").is_file(), payload
     assert _reasons(payload)[root.name] == "live after rename: forced live", payload
     assert err.count("cannot refresh the sweep aside's time") == 1, err
+
+
+def _walk_with_ticking_clock(monkeypatch, root, call, step=10):
+    """Judge ROOT directly with a touch that records the clock, the clock moving
+    STEP seconds at each os.CALL ("stat" or "open"); return (verdict, touches, end)."""
+    box = [0.0]
+    monkeypatch.setattr(review_scratch, "_monotonic", lambda: box[0])
+    real = getattr(os, call)
+
+    def ticking(*args, **kwargs):
+        box[0] += step
+        return real(*args, **kwargs)
+
+    touches = []
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    monkeypatch.setattr(review_scratch.os, call, ticking)
+    try:
+        verdict = review_scratch.judge_liveness_fd(
+            fd, str(root), NOW, 96 * HOUR, None, count_dirs=True, entry_cap=False,
+            touch=lambda: touches.append(box[0]),
+        )
+    finally:
+        monkeypatch.undo()
+        os.close(fd)
+    return verdict, touches, box[0]
+
+
+def test_a_walk_into_many_empty_directories_still_touches(tmp_path, monkeypatch):
+    """Entering a directory lists nothing when it is empty, so the descent itself
+    runs the touch check: a walk that spends its time opening 600 empty
+    directories still touches at least once every STAMP_EVERY_SECONDS."""
+    root = tmp_path / "root"
+    for i in range(600):
+        (root / "r01" / f"d{i}").mkdir(mode=0o700, parents=True)
+    _date_subdirs(root, NOW - 200 * HOUR)
+    verdict, touches, end = _walk_with_ticking_clock(monkeypatch, root, "open")
+    assert verdict == ("stale", ""), verdict
+    assert end > review_scratch.LEFTOVER_ACTIVE_SECONDS, end
+    gaps = [later - earlier for earlier, later in zip([0.0, *touches], [*touches, end])]
+    assert max(gaps) <= review_scratch.STAMP_EVERY_SECONDS + 10, gaps
+
+
+def test_the_walk_touches_once_per_interval_counted_from_the_last_touch(tmp_path, monkeypatch):
+    """With an entry check every 256 s of clock, touch fires at the first check at
+    least STAMP_EVERY_SECONDS after the previous touch (or the walk's start), and
+    never between: the interval is a throttle, and each touch restarts it."""
+    root = tmp_path / "root"
+    (root / "r01").mkdir(mode=0o700, parents=True)
+    for i in range(256 * 12):
+        (root / "r01" / f"f{i}").write_text("x", encoding="utf-8")
+    for path in root.rglob("*"):
+        os.utime(path, (NOW - 200 * HOUR, NOW - 200 * HOUR))
+    verdict, touches, _end = _walk_with_ticking_clock(monkeypatch, root, "stat", step=1)
+    assert verdict == ("stale", ""), verdict
+    every = review_scratch.STAMP_EVERY_SECONDS
+    gaps = [later - earlier for earlier, later in zip([0.0, *touches], touches)]
+    assert len(touches) >= 2, touches
+    assert all(every <= gap < every + 256 for gap in gaps), gaps
+
+
+@pytest.mark.parametrize("kind", ["root", "leftover"])
+def test_only_the_re_check_after_the_rename_stamps_its_aside(tmp_path, capsys, clock, monkeypatch, kind):
+    """The first walk of a root or of a dead sweeper's leftover gets no touch:
+    nothing is ours to stamp until the rename. The re-check after it gets one."""
+    parent = sweep_parent_dir(tmp_path)
+    if kind == "root":
+        target = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    else:
+        target = _dead_leftover(monkeypatch, parent)
+    real_judge = review_scratch.judge_liveness_fd
+    touches = []
+
+    def watched(fd, display, now, threshold_s, deadline, **kwargs):
+        touches.append(kwargs.get("touch"))
+        return real_judge(fd, display, now, threshold_s, deadline, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", watched)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(target)], payload
+    assert len(touches) == 2 and touches[0] is None and callable(touches[1]), touches
+
+
+def test_a_root_that_vanishes_before_its_open_is_skipped_as_vanished(tmp_path, capsys, clock, monkeypatch):
+    """Another sweeper renames the root between this sweeper's stat and its open:
+    the root is skipped as vanished, never kept without judging, and nothing is
+    recorded for it."""
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    real_open = os.open
+    moved = []
+
+    def taken_first(path, *args, **kwargs):
+        if path == root.name and kwargs.get("dir_fd") is not None and not moved:
+            moved.append(True)
+            os.rename(root, parent / "taken-by-another-sweeper")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "open", taken_first)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0 and moved, err
+    assert _reasons(payload)[root.name] == "vanished", payload
+    assert "without judging it" not in err, err
+    assert root.name not in _own_cache(parent)
+
+
+@pytest.mark.parametrize(
+    "verdict",
+    [("walk-limit", "deep"), ("mount-point", "mount point at X"), ("unreadable", "unreadable directory X"),
+     ("no-evidence", "")],
+)
+def test_a_root_kept_at_the_re_check_is_read_from_its_record_next_time(
+    tmp_path, capsys, clock, monkeypatch, verdict
+):
+    """A root kept at the re-check for a lasting reason is recorded on its times
+    after the move back, so the next sweep keeps it from the record without
+    walking it again."""
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    real_judge = review_scratch.judge_liveness_fd
+    calls = []
+
+    def second_call_forced(fd, display, now, threshold_s, deadline, **kwargs):
+        calls.append(display)
+        if len(calls) == 2:
+            return verdict
+        return real_judge(fd, display, now, threshold_s, deadline, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", second_call_forced)
+    rc, _payload, err = _sweep(capsys, parent)
+    assert rc == 0 and root.is_dir(), err
+    reason = _own_cache(parent)[root.name]["reason"]
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload)[root.name] == f"{reason} (cached)", payload
+    assert len(calls) == 2, calls
 
 
 def test_a_root_swapped_before_the_aside_rename_is_moved_back(tmp_path, capsys, clock, monkeypatch):
@@ -9548,8 +9680,9 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "directories deep, one with nothing it can date, one with no marker and no `rNN` directory, one whose marker names "
         "another session, one holding a mount point, one holding a directory it cannot read, one with unsafe "
         "permissions or on another device), which is "
-        "removed by hand, and one whose check overran a round-start `begin`'s time budget, which waits for the "
-        "`sweep` command.",
+        "removed by hand, one whose walk overran a round-start `begin`'s time budget, which waits for the "
+        "`sweep` command, and one whose walk in a round-start `begin` visits more than 1000000 entries, which the "
+        "`sweep` command judges again.",
         "Whenever a round-start `begin`'s sweep stops at its time budget or skips a root as a recorded overrun, the "
         "cold-lane instructions run the `sweep` command to reclaim it.",
         "A sweep without `--dry-run` that finishes replaces a record file in its own root that it could not use "
@@ -9630,6 +9763,7 @@ def test_the_changelog_states_each_rule_the_code_holds(phrase):
     "never touches this session's own root",
     "A root the budget leaves after checking it", "whose check needs more than 20 s",
     "skips the root without checking it again", "No idle age removes one kept for any other of these lasting reasons, so",
+    "one whose check overran a round-start",
 ])
 def test_the_changelog_drops_the_wording_its_rules_replaced(phrase):
     """The wording a narrower, removed or repeated rule replaced is gone."""
@@ -9941,9 +10075,10 @@ def test_every_help_text_is_wrapped_to_the_terminal_width():
             "own exit), a root, round or lane begin cannot create (including an unreadable root), or an internal error (with a traceback); 2 a "
             "safety refusal, including a root of /, a wrong root name, the home directory, a symlinked, "
             "non-directory or unsafe root, an unreadable root for end and prune, a marker naming another session, "
-            "and a missing, unopenable or unsafe sweep parent (not checked when the sweep is disabled);",
+            "and, for the sweep command, a missing, unopenable or unsafe sweep parent (not checked when the sweep is "
+            "disabled);",
         ], ["20 s", "1 usage or environment error", "2 safety refusal;", "non-directory, unsafe or unreadable root",
-            "and a missing, unopenable or unsafe sweep parent;", "or an invalid flag or PACT_REVIEW_* value), a root"]),
+            "and a missing, unopenable or unsafe sweep parent", "session, and a missing, unopenable", "or an invalid flag or PACT_REVIEW_* value), a root"]),
         (["begin"], [
             "Missing parent components of the root are created 0o700",
             "never a reviewer's clone that happens to contain a tmp/ directory",

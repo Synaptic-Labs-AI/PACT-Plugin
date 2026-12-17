@@ -22,7 +22,7 @@ goes only above the newest version. Every PR checks the whole file with
 
 ### Summary
 
-Review roots that sessions leave behind when they end without wrap-up no longer stay in the temp directory forever, except a root the sweep keeps with a warning (one more than 128 directories deep, one with nothing it can date, one with no marker and no `rNN` directory, one whose marker names another session, one holding a mount point, one holding a directory it cannot read, one with unsafe permissions or on another device), which is removed by hand, and one whose check overran a round-start `begin`'s time budget, which waits for the `sweep` command. Another session's review or wrap-up can now remove them once it judges them idle for longer than the orphan age (96 hours by default).
+Review roots that sessions leave behind when they end without wrap-up no longer stay in the temp directory forever, except a root the sweep keeps with a warning (one more than 128 directories deep, one with nothing it can date, one with no marker and no `rNN` directory, one whose marker names another session, one holding a mount point, one holding a directory it cannot read, one with unsafe permissions or on another device), which is removed by hand, one whose walk overran a round-start `begin`'s time budget, which waits for the `sweep` command, and one whose walk in a round-start `begin` visits more than 1000000 entries, which the `sweep` command judges again. Another session's review or wrap-up can now remove them once it judges them idle for longer than the orphan age (96 hours by default).
 
 ### What landed
 

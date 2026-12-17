@@ -156,10 +156,10 @@ exit), a root, round or lane begin cannot create (including an unreadable
 root), or an internal error (with a traceback); 2 a safety refusal, including a
 root of /, a wrong root name, the home directory, a symlinked, non-directory or
 unsafe root, an unreadable root for end and prune, a marker naming another
-session, and a missing, unopenable or unsafe sweep parent (not checked when the
-sweep is disabled); 3 free space below the threshold or unmeasurable (begin,
-fail closed); 4 a deletion failed after one retry. Reports and warnings go to
-stderr.
+session, and, for the sweep command, a missing, unopenable or unsafe sweep
+parent (not checked when the sweep is disabled); 3 free space below the
+threshold or unmeasurable (begin, fail closed); 4 a deletion failed after one
+retry. Reports and warnings go to stderr.
 """
 
 HELP_BEGIN = """\
@@ -1597,7 +1597,8 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_d
     deadline (a _monotonic() value) a walk still running stops with "budget". With
     entry_cap a walk past WALK_LIMIT entries stops with "entry-limit"; one past
     WALK_DEPTH_LIMIT directories deep always stops with "walk-limit". touch, when
-    given, is called every STAMP_EVERY_SECONDS of the walk (the re-check stamps its
+    given, is called at most once per STAMP_EVERY_SECONDS, checked every 256
+    entries and before each subdirectory the walk enters (the re-check stamps its
     aside with it); apart from that it makes no mutation. Any other OSError
     returns error, which keeps the root.
     """
@@ -1611,12 +1612,18 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_d
     def out_of_time():
         return deadline is not None and _monotonic() >= deadline
 
+    def maybe_touch():
+        nonlocal touched
+        if touch is not None and _monotonic() - touched >= STAMP_EVERY_SECONDS:
+            touch()
+            touched = _monotonic()
+
     try:
         root_dev = os.fstat(root_fd).st_dev
 
         def scan(fd, path):
             """Judge fd's non-directories; return (verdict, []) or (None, subdirs)."""
-            nonlocal counted, future, visited, current, touched
+            nonlocal counted, future, visited, current
             subdirs = []
             with os.scandir(fd) as entries:
                 for entry in entries:
@@ -1628,9 +1635,7 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_d
                     if visited % 256 == 0:
                         if out_of_time():
                             return ("budget", child), []
-                        if touch is not None and _monotonic() - touched >= STAMP_EVERY_SECONDS:
-                            touch()
-                            touched = _monotonic()
+                        maybe_touch()
                     try:
                         st = os.stat(entry.name, dir_fd=fd, follow_symlinks=False)
                     except FileNotFoundError:
@@ -1674,6 +1679,7 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_d
             current = child
             if out_of_time():
                 return ("budget", child)
+            maybe_touch()  # entering empty or unreadable directories adds no entries
             if len(stack) > WALK_DEPTH_LIMIT:
                 return ("walk-limit", f"deeper than {WALK_DEPTH_LIMIT} directories at {child}")
             try:
@@ -2249,6 +2255,8 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
 
     try:
         fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+    except FileNotFoundError:
+        return skip("vanished")  # renamed or removed since the lstat, as by another sweeper
     except OSError as exc:
         keep_record(st)
         return unjudged(f"cannot open: {exc}")
