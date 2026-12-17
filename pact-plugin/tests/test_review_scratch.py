@@ -4729,14 +4729,6 @@ def _make_leftover(parent, tag, pid, age_hours):
 def test_sweep_leftovers_follow_the_liveness_rule(tmp_path, capsys, clock, monkeypatch):
     """A stale leftover of a dead sweeper is removed and a fresh one is kept,
     even though its sweeper is dead; one with no counted file is removed."""
-    real_kill = os.kill
-
-    def dead_pid(pid, sig):
-        if pid in (424242, 424243, 424244):
-            raise ProcessLookupError(pid)
-        return real_kill(pid, sig)
-
-    monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
     parent = sweep_parent_dir(tmp_path)
     stale = _make_leftover(parent, "0a1b2c3d", 424242, 200)
     fresh = _make_leftover(parent, "0a1b2c3e", 424243, 1)
@@ -4764,19 +4756,6 @@ def test_sweep_skips_a_leftover_whose_sweeper_is_alive(tmp_path, capsys, clock):
     assert _reasons(payload).get(running.name, "<absent>") == "sweeper running"
     assert (running / "r01" / "f.txt").is_file()
     assert not control.exists()
-
-
-def test_an_aside_named_with_pid_0_is_judged_not_skipped_as_running(tmp_path, capsys, clock):
-    """os.kill(0, 0) signals the process group and succeeds, so PID 0 in
-    an aside's name must not read as a live sweeper; the stale aside is removed."""
-    parent = sweep_parent_dir(tmp_path)
-    leftover = _make_leftover(parent, "0a1b2c3d", 0, 200)
-    _age(leftover, 0.5)  # changed within the hour, so only the PID could keep it
-    rc, payload, err = _sweep(capsys, parent)
-    assert rc == 0, err
-    assert "sweeper running" not in _reasons(payload).values(), payload
-    assert payload["swept"] == [str(leftover)], payload
-    assert not leftover.exists()
 
 
 def _touch_after_rename(monkeypatch, parent, make_name_taken=False):
@@ -5036,14 +5015,6 @@ def test_a_leftover_aside_is_not_kept_live_by_a_fresh_directory(tmp_path, capsys
     """An aside a dead sweeper left keeps the earlier rule, since its
     partial delete refreshes directory times; a fresh subdirectory with no fresh
     file does not keep it."""
-    real_kill = os.kill
-
-    def dead_pid(pid, sig):
-        if pid == 424242:
-            raise ProcessLookupError(pid)
-        return real_kill(pid, sig)
-
-    monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
     parent = sweep_parent_dir(tmp_path)
     leftover = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-424242-{LEFTOVER_SUFFIX}"
     (leftover / "r01" / "lane").mkdir(mode=0o700, parents=True)
@@ -5062,14 +5033,6 @@ def test_a_leftover_aside_is_kept_by_a_fresh_unreadable_subdirectory(tmp_path, c
     """In an aside a dead sweeper left, directory times do not count,
     except a subdirectory the walk cannot read: one changed within the orphan age
     keeps the aside, so its old files are not deleted."""
-    real_kill = os.kill
-
-    def dead_pid(pid, sig):
-        if pid == 424242:
-            raise ProcessLookupError(pid)
-        return real_kill(pid, sig)
-
-    monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
     parent = sweep_parent_dir(tmp_path)
     leftover = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-424242-{LEFTOVER_SUFFIX}"
     locked = leftover / "r01" / "locked"
@@ -5170,14 +5133,6 @@ def test_a_cannot_delete_record_survives_a_sweeper_running_skip(tmp_path, capsys
 def test_a_cannot_delete_record_survives_an_aside_that_cannot_be_opened(tmp_path, capsys, clock, monkeypatch):
     """An aside the sweep cannot open is kept without a verdict,
     so its cannot-delete record is carried forward too."""
-    real_kill = os.kill
-
-    def dead_pid(pid, sig):
-        if pid == 424242:
-            raise ProcessLookupError(pid)
-        return real_kill(pid, sig)
-
-    monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
     parent = sweep_parent_dir(tmp_path)
     aside = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-424242-{LEFTOVER_SUFFIX}"
     (aside / "r01").mkdir(mode=0o700, parents=True)
@@ -5597,27 +5552,31 @@ def test_sweep_and_begin_survive_an_oversized_leftover_pid(tmp_path, capsys, clo
     assert "Traceback" not in err
 
 
-def test_pid_alive_keeps_a_pid_outside_pid_t(tmp_path, capsys, clock):
-    """A 10-digit PID past pid_t passes the regex; os.kill's OverflowError keeps it."""
-    assert review_scratch._pid_alive(2 ** 40) is True
-    parent = sweep_parent_dir(tmp_path)
-    leftover = _make_leftover(parent, "0a1b2c3d", 9999999999, 200)
-    _age(leftover, 0.5)
-    rc, payload, err = _sweep(capsys, parent)
-    assert rc == 0, err
-    assert _reasons(payload)[leftover.name] == "sweeper running"
-    assert leftover.is_dir()
+def test_no_review_scratch_test_patches_os_kill():
+    """Whether a leftover's sweeper still runs is read from its times alone, so a
+    test that fakes a PID's liveness by patching the signal call tells its reader
+    the PID decides, which no code here reads."""
+    kill = "ki" + "ll"
+    tests = Path(__file__).resolve().parent
+    found = []
+    for module in ("test_review_scratch.py", "test_review_scratch_gaps.py"):
+        source = (tests / module).read_text(encoding="utf-8")
+        for number, line in enumerate(source.splitlines(), 1):
+            if f"os.{kill}" in line or f'"{kill}"' in line or f"'{kill}'" in line:
+                found.append(f"{module}:{number}: {line.strip()}")
+    assert found == [], found
+    assert f"os.{kill}" not in Path(review_scratch.__file__).read_text(encoding="utf-8")
 
 
-def test_leftover_owner_mode_gate_runs_before_the_pid(tmp_path, capsys, clock, monkeypatch):
-    """An unsafe leftover is skipped for its mode, and its PID is never read."""
+def test_leftover_owner_mode_gate_runs_before_the_activity_check(tmp_path, capsys, clock, monkeypatch):
+    """An unsafe leftover is skipped for its mode before its activity is read."""
     monkeypatch.setattr(
-        review_scratch, "_pid_alive", lambda pid: pytest.fail(f"PID {pid} was parsed")
+        review_scratch, "_leftover_active", lambda st: pytest.fail("the activity check ran before the mode gate")
     )
     parent = sweep_parent_dir(tmp_path)
     leftover = _make_leftover(parent, "0a1b2c3d", 424242, 200)
     os.chmod(leftover, 0o770)
-    _age(leftover, 0.5)  # recent, so a PID read before the gate would be reached
+    _age(leftover, 0.5)  # recent, so an activity check before the gate would keep it
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert _reasons(payload)[leftover.name] == "group/other-writable"
@@ -5768,14 +5727,6 @@ def test_an_unmarked_root_needs_a_round_directory(tmp_path, capsys, clock):
 def test_an_unmarked_leftover_without_rounds_is_still_removed(tmp_path, capsys, clock, monkeypatch):
     """The rNN rule for an unmarked root is for roots only: a leftover whose marker and rounds a half-finished
     deletion took is still removed when stale and its sweeper is dead."""
-    real_kill = os.kill
-
-    def dead_pid(pid, sig):
-        if pid == 424242:
-            raise ProcessLookupError(pid)
-        return real_kill(pid, sig)
-
-    monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
     parent = sweep_parent_dir(tmp_path)
     leftover = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-424242-{LEFTOVER_SUFFIX}"
     leftover.mkdir(mode=0o700)
@@ -6326,14 +6277,6 @@ def test_a_moved_aside_root_found_live_past_the_entry_limit_gets_no_live_record(
     """Only a root gets the live record: an aside a dead sweeper left, found
     live past the entry limit (and not restored, having no marker), is judged
     again by every sweep."""
-    real_kill = os.kill
-
-    def dead_pid(pid, sig):
-        if pid == 424242:
-            raise ProcessLookupError(pid)
-        return real_kill(pid, sig)
-
-    monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
     _now_box(monkeypatch)
     monkeypatch.setattr(review_scratch, "WALK_LIMIT", 0)
     parent = sweep_parent_dir(tmp_path)
@@ -6495,14 +6438,6 @@ def test_an_unreadable_subdirectory_outranks_contents_dated_ahead(tmp_path, caps
 
 def test_a_dead_leftover_with_only_directories_is_removed(tmp_path, capsys, clock, monkeypatch):
     """A leftover past the PID/activity gate needs no counted file to be removed."""
-    real_kill = os.kill
-
-    def dead_pid(pid, sig):
-        if pid == 424242:
-            raise ProcessLookupError(pid)
-        return real_kill(pid, sig)
-
-    monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
     parent = sweep_parent_dir(tmp_path)
     leftover = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-424242-{LEFTOVER_SUFFIX}"
     (leftover / "r01" / "lane").mkdir(mode=0o700, parents=True)
@@ -6632,11 +6567,25 @@ def test_an_exit3_hint_never_counts_a_root_in_the_making_as_a_lasting_keep(tmp_p
     assert young.is_dir() and all(kept is None or kept.is_dir() for kept in (lasting, one_off))
 
 
-@pytest.mark.parametrize("code", [errno.EMFILE, errno.EACCES], ids=["EMFILE", "EACCES"])
-@pytest.mark.parametrize("site", ["lstat", "open", "fstat", "listing"])
+# The errnos a later sweep would likely not hit again; any other keeps a root for good.
+_TRANSIENT = {errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EINTR, errno.EAGAIN}
+
+
+def test_the_transient_errnos_are_exactly_the_one_off_ones():
+    """The pre-walk keep sites treat exactly these errnos as one-off."""
+    assert review_scratch.TRANSIENT_ERRNOS == _TRANSIENT
+
+
+@pytest.mark.parametrize(
+    "site, code",
+    [(site, code) for site in ("lstat", "open", "fstat", "listing") for code in (errno.EMFILE, errno.EACCES)]
+    + [("open", code) for code in (errno.ENFILE, errno.ENOMEM, errno.EINTR, errno.EAGAIN)],
+    ids=lambda value: errno.errorcode[value] if isinstance(value, int) else value,
+)
 def test_an_error_before_the_walk_is_kept_for_its_errno(tmp_path, capsys, monkeypatch, site, code):
     """An error reading, opening or listing a root before its walk is kept like
-    one during the walk: a transient errno (EMFILE here) is not recorded, its
+    one during the walk: a transient errno (EMFILE at every site, and each other
+    transient errno at the open) is not recorded, its
     warning says a later sweep judges it again, and the free-space refusal counts
     it as a passing keep with no command; any other errno (EACCES here) keeps the
     by-hand advice and counts as a lasting keep with the re-check command."""
@@ -6695,7 +6644,7 @@ def test_an_error_before_the_walk_is_kept_for_its_errno(tmp_path, capsys, monkey
     line = f"{review_scratch.UNJUDGED_PREFIX}{root}{review_scratch.UNJUDGED_MARK}{reason}; "
     refusal = err.splitlines()[0]
     command = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {parent}"
-    if code == errno.EMFILE:
+    if code in _TRANSIENT:
         assert line + "not recorded, so a later sweep judges it again\n" in err, err
         assert refusal.endswith(
             "; the sweep kept 1 root(s) without judging them for a passing reason (listed below); "
@@ -7098,14 +7047,6 @@ def test_an_unreadable_subdirectory_counts_from_exactly_the_orphan_age_to_1_h_ah
     ahead the directory is dated in the future, which keeps the aside as live.
     A session root is kept in every row: within the bounds its directory time
     is fresh, and outside them the unreadable directory keeps it unjudged."""
-    real_kill = os.kill
-
-    def dead_pid(pid, sig):
-        if pid == 424242:
-            raise ProcessLookupError(pid)
-        return real_kill(pid, sig)
-
-    monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
     parent = sweep_parent_dir(tmp_path)
     if kind == "root":
         entry = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/old.txt", "r01/drop/f.txt"))
@@ -7146,8 +7087,8 @@ def _clock_box(monkeypatch, start=NOW):
 
 def _aside_stats_during_delete(monkeypatch, parent, box):
     """Wrap os.unlink: at the first unlink inside an aside, move the clock 2 h on
-    (past the active window); record the aside's stat and the PID its name
-    carries at every unlink, the pair a second sweeper's gate reads."""
+    (past the active window); record the aside's stat at every unlink, which is
+    what a second sweeper's gate reads."""
     real_unlink = os.unlink
     seen = []
 
@@ -7156,9 +7097,10 @@ def _aside_stats_during_delete(monkeypatch, parent, box):
         if aside:
             if not seen:
                 box[0] = NOW + 2 * HOUR
-            match = review_scratch.SWEEP_LEFTOVER_RE.fullmatch(aside[0].name)
-            assert match, f"aside name the gate cannot parse: {aside[0].name}"
-            seen.append((os.stat(aside[0], follow_symlinks=False), int(match.group(2))))
+            assert review_scratch.SWEEP_LEFTOVER_RE.fullmatch(aside[0].name), (
+                f"aside name the gate cannot parse: {aside[0].name}"
+            )
+            seen.append(os.stat(aside[0], follow_symlinks=False))
         return real_unlink(path, *args, **kwargs)
 
     monkeypatch.setattr(review_scratch.os, "unlink", unlink_and_age)
@@ -7166,15 +7108,8 @@ def _aside_stats_during_delete(monkeypatch, parent, box):
 
 
 def _dead_leftover(monkeypatch, parent):
-    """A leftover aside from a dead sweeper (PID 424242) holding two stale files."""
-    real_kill = os.kill
-
-    def dead_pid(pid, sig):
-        if pid == 424242:
-            raise ProcessLookupError(pid)
-        return real_kill(pid, sig)
-
-    monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
+    """A leftover aside a dead sweeper left, unchanged past the active window,
+    holding two stale files."""
     leftover = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-424242-0badc0de"
     for sub in ("a", "b"):
         (leftover / "r01" / sub).mkdir(mode=0o700, parents=True)
@@ -7186,8 +7121,8 @@ def _dead_leftover(monkeypatch, parent):
 def test_a_dead_leftovers_delete_re_stamps_its_aside(tmp_path, capsys, monkeypatch):
     """A dead sweeper's leftover is moved into an aside named with this
     sweeper's PID before its delete, and the delete re-stamps it, so a second
-    sweeper's gate, reading the PID in the aside's name, finds it active past
-    the active window."""
+    sweeper's gate, reading the aside's times, finds it active past the active
+    window."""
     box = _clock_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     leftover = _dead_leftover(monkeypatch, parent)
@@ -7196,7 +7131,7 @@ def test_a_dead_leftovers_delete_re_stamps_its_aside(tmp_path, capsys, monkeypat
     assert rc == 0, err
     assert payload["swept"] == [str(leftover)]
     assert len(seen) >= 2, "the delete never reached a second file"
-    assert any(review_scratch._leftover_active(st, pid) for st, pid in seen[1:]), (
+    assert any(review_scratch._leftover_active(st) for st in seen[1:]), (
         "the aside being deleted looked abandoned to a second sweeper mid-delete"
     )
 
@@ -7241,7 +7176,7 @@ def test_a_long_delete_inside_one_directory_is_re_stamped(tmp_path, capsys, monk
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert payload["swept"] == [str(root)]
-    assert any(review_scratch._leftover_active(st, pid) for st, pid in seen[1:]), (
+    assert any(review_scratch._leftover_active(st) for st in seen[1:]), (
         "a flat delete past the active window was never re-stamped"
     )
 
@@ -7821,14 +7756,6 @@ def test_a_dead_sweepers_aside_holding_an_entry_dated_ahead_is_treated_as_live(
     """An aside of a dead sweeper with an entry dated over 1 h ahead beside old
     files may be live: it is renamed back to its session root's name like any
     live aside, or left as an aside when that name is taken, never deleted."""
-    real_kill = os.kill
-
-    def dead_pid(pid, sig):
-        if pid == 424242:
-            raise ProcessLookupError(pid)
-        return real_kill(pid, sig)
-
-    monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
     parent = sweep_parent_dir(tmp_path)
     aside = _make_leftover(parent, "0a1b2c3d", 424242, 200)
     marker = aside / review_scratch.SESSION_MARKER
@@ -7859,14 +7786,6 @@ def test_an_aside_dated_ahead_at_the_re_check_after_rename_is_kept_not_deleted(t
     """A dead sweeper's aside judged stale whose contents are dated ahead by the
     re-check after the rename counts as found live there: it goes back to its
     aside name and is not deleted."""
-    real_kill = os.kill
-
-    def dead_pid(pid, sig):
-        if pid == 424242:
-            raise ProcessLookupError(pid)
-        return real_kill(pid, sig)
-
-    monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
     parent = sweep_parent_dir(tmp_path)
     aside = _make_leftover(parent, "0a1b2c3d", 424242, 200)
     real_judge = review_scratch.judge_liveness_fd
@@ -7897,14 +7816,6 @@ def test_a_dead_sweepers_aside_whose_only_entry_dated_ahead_is_a_directory_is_tr
     """A directory dated over 1 h ahead is evidence in an aside as a file is
     (a partial delete cannot date one ahead): the aside is renamed back to its
     session root's name, or left as an aside when that name is taken."""
-    real_kill = os.kill
-
-    def dead_pid(pid, sig):
-        if pid == 424242:
-            raise ProcessLookupError(pid)
-        return real_kill(pid, sig)
-
-    monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
     parent = sweep_parent_dir(tmp_path)
     aside = _make_leftover(parent, "0a1b2c3d", 424242, 200)
     marker = aside / review_scratch.SESSION_MARKER
@@ -8372,8 +8283,7 @@ def _slow_re_check(monkeypatch, parent, fail_stamp=False):
         finally:
             walking.clear()
         aside = [p for p in parent.iterdir() if p.name.startswith(review_scratch.SWEEPING_PREFIX)]
-        pid = int(review_scratch.SWEEP_LEFTOVER_RE.fullmatch(aside[0].name).group(2))
-        seen["active"] = review_scratch._leftover_active(real_stat(aside[0], follow_symlinks=False), pid)
+        seen["active"] = review_scratch._leftover_active(real_stat(aside[0], follow_symlinks=False))
         seen["walk_seconds"] = box[0] - NOW
         return ("fresh", "forced live") if fail_stamp else verdict
 
@@ -8893,14 +8803,6 @@ def test_a_root_the_sweep_cannot_delete_is_reported_once_then_cached(
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
     root = parent / "pact-review-0a1b2c3d"
-    real_kill = os.kill
-
-    def dead_pid(pid, sig):
-        if pid in (424242, 999999):
-            raise ProcessLookupError(pid)
-        return real_kill(pid, sig)
-
-    monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
     if origin == "root":
         source = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
     else:
@@ -10149,14 +10051,6 @@ def test_an_exit3_begin_with_roots_left_and_unjudged_prints_only_the_finish_comm
 
 def _live_leftover(monkeypatch, parent, marker="0a1b2c3d"):
     """An aside a killed sweeper (dead PID 424242) left holding a live root."""
-    real_kill = os.kill
-
-    def dead_pid(pid, sig):
-        if pid == 424242:
-            raise ProcessLookupError(pid)
-        return real_kill(pid, sig)
-
-    monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
     aside = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-424242-0badc0de"
     (aside / "r01").mkdir(mode=0o700, parents=True)
     if marker is not None:
@@ -11128,8 +11022,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "its whole review root, its kept round and everything else in it, to another session's sweep,",
         "only files count, and a subdirectory the walk cannot read keeps it only when that subdirectory changed "
         "within the orphan age, so one with nothing to date is removed, while one holding a file or directory dated "
-        "more than 1 h ahead is treated as live and renamed back like any live aside. An aside whose name carries a PID below 1 "
-        "is never read as a live sweeper's.",
+        "more than 1 h ahead is treated as live and renamed back like any live aside.",
         "one more than 128 directories deep, one whose walk in a round-start `begin` visits more than 1000000 "
         "entries (the `sweep` command has no entry limit, so it judges such a root again and removes it once idle),",
         "even when it holds only directories; one with nothing it can date is kept instead",
@@ -11157,9 +11050,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "directories are not bounded by the budget. "
         "The cold-lane instructions run that `begin` with a shell timeout of at least 10 minutes and, when it is "
         "killed before printing its JSON, re-run it with the same label, which reuses the round if the killed "
-        "`begin` had already made it; the re-run's sweep finishes the interrupted delete "
-        "unless the killed `begin` still runs or its PID was reused within the hour, when that process or a later "
-        "sweep finishes it. A timed-out `begin` that keeps running in the background can recreate a round after "
+        "`begin` had already made it; the re-run's sweep leaves the interrupted delete for an hour after the killed "
+        "`begin` last changed its aside, and a later sweep finishes it. A timed-out `begin` that keeps running in the background can recreate a round after "
         "`end` removed it, so the cold-lane instructions stop that `begin` or wait for it to finish before running "
         "`end` for that round.",
         "instead of writing a round into it or into a new root made in its place. When its marker check or round "
@@ -11185,8 +11077,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "A file with more than one hard link never counts, so an outside hard link cannot keep a root alive forever, "
         "and writes only to hard-linked files (such as git objects a clone shares with another checkout) do not keep "
         "it alive. Liveness reads an entry's modification time, a directory the sweep cannot search by the later of "
-        "its modification and change times, and a no-marker root's and a leftover aside's activity by its change "
-        "time, so rewriting an existing file in place with a tool that restores its old modification time does not count; creating an entry in a directory below a session root "
+        "its modification and change times, and a no-marker root's activity by its change time and a leftover aside's "
+        "by the later of its modification and change times, so rewriting an existing file in place with a tool that restores its old modification time does not count; creating an entry in a directory below a session root "
         "still does, since it changes that directory's time. A round an older plugin version has just created, which holds only directories, is therefore "
         "kept, unless a sweeper crashes after moving its root aside and before re-checking it: a later sweep judges "
         "that aside by its files only and deletes it.",
@@ -11213,11 +11105,13 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "`sweep` without `--dry-run` that finishes then drops that record; `--dry-run` and a sweep stopped by an "
         "error write no cache, so the record stays until a sweep that finishes drops it or it lapses at the orphan "
         "age. Roots kept for other recorded reasons stay unjudged as before.",
-        "Whether the sweeper that moved a root aside still runs is read from the PID in the aside's name, so "
-        "sweepers that share a temp directory are assumed to share a PID namespace.",
+        "A leftover aside is skipped as a running sweeper's while it changed within 1 h, whatever the PID in its "
+        "name, since a running sweeper re-stamps its aside more often than that during its re-check and its delete; "
+        "one left by a killed sweeper is taken over once that hour has passed.",
         "No idle age removes one kept for any other of these lasting reasons except the entry limit, so remove it "
         "by hand once its session has ended; a root kept for a one-off error is judged again by a later sweep: any "
-        "error while walking it, and EMFILE, ENFILE, ENOMEM, EINTR or EAGAIN while reading, opening or listing it "
+        "error while walking it except finding a directory it cannot read that someone may search (a lasting keep, "
+        "as above), and EMFILE, ENFILE, ENOMEM, EINTR or EAGAIN while reading, opening or listing it "
         "before the walk; any other error there (such as EACCES or EIO) is a lasting keep.",
         "Warm reviewers are told a scratch path is valid for one round only.",
         "Pause and refresh tell the lead to warn the user that a session idle past the orphan age of the session that "
@@ -11274,8 +11168,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "by `SendMessage`, and the cold reviewer by `SendMessage` to its recorded agentId while it is still "
         "running, as for a HALT, or, when it has already returned, at the start of its same-round re-check message if it "
         "gets one. The cold-lane prompt tells the cold reviewer to act on that message and continue.",
-        "`sweep --help` states this too: a sweeper in another PID namespace can be taken for dead and its aside "
-        "taken over.",
+        "one left by a killed sweeper is taken over once that hour has passed. `sweep --help` states this too.",
         "The `sweep` command stopped by an error also prints each entry it had failed on as `sweep failed PATH: "
         "ERROR` (such as an aside it could not rename back), and prints its `sweep stopped` line when it had "
         "removed or failed on any.",
@@ -11388,6 +11281,12 @@ def test_the_changelog_states_each_rule_the_code_holds(phrase):
     "unless something would keep the root",
     "its existing root while it was opening it",
     "Liveness reads modification times only",
+    "An aside whose name carries a PID below 1",
+    "its PID was reused within the hour",
+    "assumed to share a PID namespace",
+    "can be taken for dead and its aside taken over",
+    "a leftover aside's activity by its change time",
+    "any error while walking it, and EMFILE",
     "a root kept for a one-off error (such as EMFILE while walking it) is judged again by a later sweep.",
 ])
 def test_the_changelog_drops_the_wording_its_rules_replaced(phrase):
@@ -11896,8 +11795,8 @@ def test_every_help_text_is_wrapped_to_the_terminal_width():
         (["sweep"], [
             "renamed back to pact-review-TAG when its own marker names TAG, the run is not --dry-run and that name is free",
             "when its name was taken meanwhile it stays aside with a warning",
-            "A leftover aside is skipped while its PID lives and it changed within "
-            f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h;",
+            "A leftover aside is skipped while it changed within "
+            f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h, whatever the PID in its name",
             "a heartbeat that reaches the moved root itself before the re-check (its session already held it open) "
             "renames it back; an aside that is empty at the re-check is deleted, not renamed back; a begin that starts "
             "after the move makes a fresh root at the name instead, so the aside "
@@ -11946,9 +11845,8 @@ def test_every_help_text_is_wrapped_to_the_terminal_width():
             "parent, so a missing or unsafe parent is not refused.",
             "A root with nothing to date is kept (no-evidence).",
             "--session must be exactly 8 lowercase hex characters; anything else exits 1.",
-            "Whether a sweeper still runs is read from that PID alone, so sessions sharing a temp directory must see "
-            "each other's process IDs: a sweeper in another PID namespace can be taken for dead and its aside taken "
-            "over.",
+            "whatever the PID in its name: a running sweeper re-stamps its aside more often than that, so one left by "
+            "a killed sweeper is taken over once that time has passed.",
             "while those entries are dated ahead: a later sweep removes it once those dates plus the orphan age pass, "
             "or remove it by hand once its session is dead. A directory below a root that the walk cannot read keeps "
             "the root without judging it ('cannot judge: unreadable directory PATH'), unless it has no search (x) "

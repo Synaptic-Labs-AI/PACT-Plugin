@@ -219,15 +219,21 @@ def make_leftover(parent, tag, pid, changed_ago):
     return leftover
 
 
+@pytest.mark.parametrize(
+    "pid", [os.getpid(), 424242, 0, 9999999999], ids=["this-process", "no-such-process", "zero", "past-pid_t"]
+)
 @pytest.mark.parametrize(("changed_ago", "kept"), [(HOUR - 1, True), (HOUR, False)])
-def test_a_live_sweepers_leftover_is_active_for_under_one_hour(
-    tmp_path, capsys, clock, changed_ago, kept
+def test_a_leftover_is_active_for_under_one_hour_whatever_its_pid(
+    tmp_path, capsys, clock, changed_ago, kept, pid
 ):
-    """The PID here is alive (this process); the leftover counts as a running
-    sweeper's only while it changed less than one hour ago."""
+    """A leftover counts as a running sweeper's only while it changed less than
+    one hour ago, whatever PID its name carries: a live one (this process) does
+    not keep an older aside, and one no process has here (a sweeper in another
+    PID namespace looks like that), PID 0 or one past pid_t does not let a
+    recent aside be taken over."""
     parent = tmp_path / "parent"
     parent.mkdir(mode=0o700)
-    leftover = make_leftover(parent, "0a1b2c3d", os.getpid(), changed_ago)
+    leftover = make_leftover(parent, "0a1b2c3d", pid, changed_ago)
     rc, out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(parent))
     assert rc == 0, err
     payload = json.loads(out)
@@ -718,4 +724,4 @@ def test_a_running_delete_keeps_its_aside_active(tmp_path, capsys, monkeypatch, 
     rc, out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(parent))
     assert rc == 0, err
     assert len(seen) >= 2, "the delete never reached a second file"
-    assert review_scratch._leftover_active(seen[-1], os.getpid()), "the aside looked abandoned mid-delete"
+    assert review_scratch._leftover_active(seen[-1]), "the aside looked abandoned mid-delete"

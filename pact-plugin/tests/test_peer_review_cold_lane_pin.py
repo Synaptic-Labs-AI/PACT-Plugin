@@ -632,6 +632,9 @@ class TestReviewScratchLifecycle:
          "characters of the session id", "the session-tag fallback"),
         ("a label that rises by one each review round", "the never-reused label rule"),
         ("never reuse a label", "the explicit label-reuse prohibition"),
+        ("never reuse a label, except for the same-label re-runs below: a `begin` that was killed or keeps running "
+         "in the background, and the `--lane` re-run after `root moved`)", (
+         "the label rule's two same-label exceptions, stated where the rule is")),
         ("fills `{scratch_dir}` with the `scratch_dir` value it prints", (
          "the placeholder fill, from the helper's printed value")),
         ("The cold call omits `--lane`", "the no-lane cold call"),

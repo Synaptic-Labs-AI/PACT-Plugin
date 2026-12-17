@@ -66,8 +66,9 @@ NO_EVIDENCE_REASON = "no-evidence"  # no counted file at all: no age to judge
 FUTURE_DETAIL = "contents dated in the future"  # a root kept for holding an entry dated over 1 h ahead
 NO_MARKER_FUTURE_REASON = f"{NO_MARKER_REASON}: {FUTURE_DETAIL}"  # a no-marker root changed over 1 h ahead
 CANNOT_DELETE_REASON = "cannot delete"  # a stale aside whose delete failed
-# The PID is bounded to ten digits; one too large for a pid_t reads as alive
-# (_pid_alive). The random suffix keeps two sweepers from ever targeting one name.
+# The PID only names the sweeper for a reader; whether one still runs is read from
+# the aside's times (_leftover_active). The random suffix keeps two sweepers from
+# ever targeting one name.
 SWEEP_LEFTOVER_RE = re.compile(r"\.pact-review-sweeping-([0-9a-f]{8})-([0-9]{1,10})-([0-9a-f]{8})")
 MIN_ORPHAN_HOURS = 24.0  # a nonzero orphan age below this is a usage error
 LEFTOVER_ACTIVE_SECONDS = 3600  # a live sweeper's leftover changed within this
@@ -345,12 +346,12 @@ makes a fresh root at the name instead, so the aside is still deleted, with
 a warning that the old root's rounds are lost when a directory is at the name
 just before or just after the delete (the warning names a non-directory there
 as one instead); and when its name was taken meanwhile it stays aside with a
-warning. A leftover aside is skipped while its PID lives and it changed within
-{LEFTOVER_ACTIVE_SECONDS / 3600:g} h; one found live is renamed back to pact-review-TAG when its own marker
-names TAG, the run is not --dry-run and that name is free. Whether a sweeper
-still runs is read from that PID alone, so sessions sharing a temp directory
-must see each other's process IDs: a sweeper in another PID namespace can be
-taken for dead and its aside taken over. An aside whose delete fails exits
+warning. A leftover aside is skipped while it changed within
+{LEFTOVER_ACTIVE_SECONDS / 3600:g} h, whatever the PID in its name: a running sweeper re-stamps its
+aside more often than that, so one left by a killed sweeper is taken over once
+that time has passed. One found live is renamed back to pact-review-TAG when
+its own marker names TAG, the run is not --dry-run and that name is free. An
+aside whose delete fails exits
 4 and is kept while the entry it could not remove remains or, when the aside
 itself could not be removed, while its device, inode and times are unchanged.
 That record is written only when you have your own root (pact-review-SESSION
@@ -1554,25 +1555,12 @@ def rmdir_root(root_real, root_st):
     return [], False
 
 
-def _pid_alive(pid):
-    if pid < 1:
-        return False  # 0 and below signal a process group, never one sweeper
-    if pid == os.getpid():
-        return True
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except (OSError, OverflowError, ValueError):
-        return True  # PermissionError, an out-of-range PID and the rest keep.
-    return True
-
-
-def _leftover_active(st, pid):
-    """A leftover belongs to a running sweeper: its PID is alive and it changed
-    (mtime or ctime) within LEFTOVER_ACTIVE_SECONDS. A reused PID alone no longer keeps it."""
+def _leftover_active(st):
+    """A leftover belongs to a running sweeper while it changed (mtime or ctime)
+    within LEFTOVER_ACTIVE_SECONDS, which a running sweeper's stamps keep it under.
+    Its PID is not read: a sweeper in another PID namespace would look dead."""
     changed = max(st.st_mtime, st.st_ctime)
-    return _now() - changed < LEFTOVER_ACTIVE_SECONDS and _pid_alive(pid)
+    return _now() - changed < LEFTOVER_ACTIVE_SECONDS
 
 
 def _has_round_dir(fd):
@@ -1814,7 +1802,9 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, count_dirs, entry_
                     verdict = fresh(child)
                     if verdict:
                         return verdict
-                continue  # the scan above already counted it by its mtime
+                # The scan above counted it by its mtime, or set future instead when that
+                # mtime was over 1 h ahead.
+                continue
             if _unreadable_dir_fresh(dir_st, now, threshold_s):
                 verdict = fresh(child)
                 if verdict:
@@ -2369,8 +2359,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
     reason = _candidate_unsafe(st, parent_dev)
     if reason is not None:
         return kept_unsafe(reason, st)
-    # The PID is parsed only after the owner/mode gate, so a foreign name is never read.
-    if leftover_match and _leftover_active(st, int(leftover_match.group(2))):
+    if leftover_match and _leftover_active(st):
         keep_record(st)
         return skip("sweeper running")
 
@@ -2505,7 +2494,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             left.append(display)
             return skip("sweep time budget spent")
         if verdict == "no-evidence" and kind == "leftover":
-            # It passed the PID/activity gate: a half-deleted aside with no files is
+            # It passed the activity gate: a half-deleted aside with no files is
             # dead; one holding a file dated ahead may be live, so it counts as found live.
             verdict = "fresh" if detail == FUTURE_DETAIL else "stale"
         if verdict == "fresh":
