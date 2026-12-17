@@ -3812,6 +3812,37 @@ def test_begin_builds_the_sweep_summary_only_when_it_sweeps(tmp_path, capsys, mo
     assert rc == 0, err
     assert len(calls) == (1 if case == "sweeps" else 0), calls
 
+@pytest.mark.parametrize(
+    ("command", "rc_expected"),
+    [("begin-lane", 0), ("end", 0), ("prune", 0), ("sweep", review_scratch.USAGE)],
+)
+def test_only_the_commands_that_sweep_read_the_orphan_hours_variable(
+    tmp_path, capsys, monkeypatch, command, rc_expected
+):
+    """A bogus PACT_REVIEW_ORPHAN_HOURS costs nothing to begin --lane, end and
+    prune, which never read it, while the sweep command refuses it (exit 1)."""
+    root = make_root(tmp_path, f"pact-review-{OWN}")
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 0, err
+    monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "bogus")
+    if command == "begin-lane":
+        args = ["begin", "--root", str(root), "--session", OWN, "--label", "r01", "--lane", "warm",
+                "--min-free-gb", "0"]
+    elif command == "end":
+        args = ["end", "--root", str(root), "--session", OWN, "--label", "r01"]
+    elif command == "prune":
+        args = ["prune", "--root", str(root), "--session", OWN, "--keep", "1"]
+    else:
+        args = ["sweep", "--session", OWN, "--parent", str(tmp_path)]
+    rc, _out, err = run(capsys, *args)
+    assert rc == rc_expected, err
+    if rc_expected == 0:
+        assert "PACT_REVIEW_ORPHAN_HOURS" not in err, err
+    else:
+        assert "PACT_REVIEW_ORPHAN_HOURS" in err, err
+
 def test_begin_sweeps_a_stale_sibling_and_reports_it(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
     parent = sweep_parent_dir(tmp_path)
@@ -9559,9 +9590,10 @@ def _unusable_cache(own, kind, monkeypatch):
     elif kind == "deep-nesting":
         path.write_bytes(b"[" * 200_000)
     elif kind == "oversized":
+        # Past the read's limit, which still leaves room for the records a sweep writes.
         body = b'{"0a0a0a0a": {}}'
-        path.write_bytes(body + b" " * 64)
-        monkeypatch.setattr(review_scratch, "SWEEP_CACHE_MAX_BYTES", len(body))
+        path.write_bytes(body + b" " * 8192)
+        monkeypatch.setattr(review_scratch, "SWEEP_CACHE_MAX_BYTES", 4096)
     elif kind == "foreign-owner":
         path.write_bytes(b'{"0a0a0a0a": {}}')
         cache_ino = path.stat().st_ino
@@ -11356,6 +11388,10 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "exit 1 or 2, and the `--lane` re-run after `root moved`. They also tell the lead to warn the user when a "
         "review is left open across a long break, since a round with nothing written under its root for the orphan "
         "age can be removed by another session's sweep.",
+        "The record file stays within the 1 MiB its read accepts: when a sweep's records would pass that, it drops "
+        "the oldest first and warns once, `sweep record file would pass 1048576 bytes: dropped the N oldest "
+        "record(s); a later sweep judges those roots again`, so a large population keeps its newest records instead "
+        "of losing them all. A dropped record only costs that root a fresh judgement.",
     ],
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
@@ -11369,7 +11405,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "well-formed-session-skip", "found-live-record", "found-live-stale-sooner", "prune-names-removed",
         "prune-root-gone", "sweep-deletes-empty-aside", "moved-root-name-taken", "unsearchable-dir-dated", "new-no-marker-root",
         "no-marker-clock-set-back", "re-check-empty-error", "re-check-names-its-verdict", "one-off-error-judged-again",
-        "label-reuse-and-open-round",
+        "label-reuse-and-open-round", "record-file-capped",
     ],
 )
 def test_the_changelog_states_each_rule_the_code_holds(phrase):
@@ -11695,11 +11731,78 @@ def test_a_cache_that_cannot_be_encoded_leaves_no_tmp(tmp_path, monkeypatch):
         seen = review_scratch._sweep_cache_identity(own_fd)
         monkeypatch.setattr(review_scratch, "json", types.SimpleNamespace(dumps=unencodable))
         with pytest.raises(ValueError, match="cannot encode"):
-            review_scratch._write_sweep_cache(own_fd, {"pact-review-0a1b2c3d": {"reason": "no-marker"}}, {}, seen)
+            review_scratch._write_sweep_cache(own_fd, {"pact-review-0a1b2c3d": {"reason": "no-marker"}}, {}, seen, [])
     finally:
         os.close(own_fd)
     assert sorted(p.name for p in own.iterdir()) == [review_scratch.SWEEP_CACHE]
     assert cache.read_bytes() == before
+
+
+def _numbered_record(i):
+    return {"dev": 1, "ino": i, "mtime_ns": i, "ctime_ns": i, "reason": "no-marker", "when": 1000 + i}
+
+
+@pytest.mark.parametrize("count", [3, 60])
+def test_the_cache_writer_keeps_the_newest_records_within_the_read_limit(tmp_path, monkeypatch, count):
+    """Records that would pass SWEEP_CACHE_MAX_BYTES are dropped oldest first by
+    their time, as many as needed and no more, with one warning; the file then
+    reads back non-empty. Under the limit nothing is dropped or warned."""
+    monkeypatch.setattr(review_scratch, "SWEEP_CACHE_MAX_BYTES", 2048)
+    own = tmp_path / f"pact-review-{OWN}"
+    own.mkdir(mode=0o700)
+    records = {f"pact-review-{i:08x}": _numbered_record(i) for i in range(count)}
+    warnings = []
+    own_fd = os.open(own, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        seen = review_scratch._sweep_cache_identity(own_fd)
+        review_scratch._write_sweep_cache(own_fd, dict(records), {}, seen, warnings)
+        read = review_scratch._read_sweep_cache(own_fd)
+    finally:
+        os.close(own_fd)
+    size = (own / review_scratch.SWEEP_CACHE).stat().st_size
+    assert size <= 2048, size
+    if count == 3:
+        assert read == records and warnings == [], warnings
+        return
+    newest = sorted(records, key=lambda name: records[name]["when"], reverse=True)
+    kept = len(read)
+    assert 0 < kept < count, kept
+    assert set(read) == set(newest[:kept]), sorted(read)
+    one_more = {name: records[name] for name in newest[: kept + 1]}
+    assert len(json.dumps(one_more, sort_keys=True).encode("utf-8")) > 2048
+    assert warnings == [
+        "review-scratch: warning: sweep record file would pass 2048 bytes: "
+        f"dropped the {count - kept} oldest record(s); a later sweep judges those roots again"
+    ], warnings
+
+
+def test_a_sweep_past_the_record_limit_warns_once_and_deletes_nothing_its_records_kept(
+    tmp_path, capsys, clock, monkeypatch
+):
+    """A sweep whose records pass the limit warns once; a root whose record was
+    dropped is judged again by the next sweep and kept for the same reason,
+    never deleted for want of its record."""
+    monkeypatch.setattr(review_scratch, "SWEEP_CACHE_MAX_BYTES", 2048)
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    kept = [
+        make_session_root(parent, f"0a1b2c{i:02x}", age_hours=200, marker=False, files=("loose.txt",))
+        for i in range(24)
+    ]
+    dropped = None
+    for run_number in range(2):
+        rc, payload, err = _sweep(capsys, parent)
+        assert rc == 0, err
+        assert err.count("sweep record file would pass 2048 bytes") == 1, err
+        assert payload["swept"] == [], payload
+        assert all(root.is_dir() for root in kept)
+        reasons = [_reasons(payload)[root.name] for root in kept]
+        assert set(reasons) <= {"no-marker", "no-marker (cached)"}, reasons
+        if run_number == 1:
+            # The roots whose records the first sweep dropped are judged afresh.
+            assert reasons.count("no-marker") == dropped, reasons
+        dropped = int(re.search(r"dropped the (\d+) oldest", err).group(1))
+        assert 0 < dropped < len(kept), err
 
 def test_a_cache_holding_a_malformed_entry_is_rewritten_when_its_records_are_unchanged(tmp_path, capsys, clock):
     """A record file whose valid entries this sweep writes back unchanged, but
@@ -11845,15 +11948,19 @@ def test_every_help_text_is_wrapped_to_the_terminal_width():
             "end and prune warn and recreate a missing or blank marker",
             "a same-device bind mount, or a mount at the deletion target itself, is not detected",
             "Exit codes: 0 ok; 1 a usage error (a malformed --session, --label or --lane, a relative --root or "
-            "--parent or one with a '..' component, or an invalid flag or PACT_REVIEW_* value, except that a "
-            "round-start begin with an invalid PACT_REVIEW_ORPHAN_HOURS skips its sweep with a warning and keeps its "
-            "own exit), a root, round or lane begin cannot create (including an unreadable root), or an internal error (with a traceback); 2 a "
+            "--parent or one with a '..' component, an invalid flag, an invalid PACT_REVIEW_MIN_FREE_GB for begin, "
+            "with or without --lane, when --min-free-gb is not given, or an invalid PACT_REVIEW_ORPHAN_HOURS for "
+            "sweep when --orphan-hours is not given; a round-start begin with an invalid PACT_REVIEW_ORPHAN_HOURS "
+            "skips its sweep with a warning and keeps its own exit; begin --lane, end and prune never read "
+            "PACT_REVIEW_ORPHAN_HOURS, and end, prune and sweep never read PACT_REVIEW_MIN_FREE_GB), a root, round "
+            "or lane begin cannot create (including an unreadable root), or an internal error (with a traceback); 2 a "
             "safety refusal, including a root of /, a wrong root name, the home directory, a symlinked, "
             "non-directory or unsafe root, an unreadable root for end and prune, a marker naming another session, "
             "and, for the sweep command, a missing, unopenable or unsafe sweep parent (not checked when the sweep is "
             "disabled);",
         ], ["20 s", "1 usage or environment error", "2 safety refusal;", "non-directory, unsafe or unreadable root",
-            "and a missing, unopenable or unsafe sweep parent", "session, and a missing, unopenable", "or an invalid flag or PACT_REVIEW_* value), a root"]),
+            "and a missing, unopenable or unsafe sweep parent", "session, and a missing, unopenable", "or an invalid flag or PACT_REVIEW_* value), a root",
+            "or an invalid flag or PACT_REVIEW_* value, except that"]),
         (["begin"], [
             f"(or PACT_REVIEW_MIN_FREE_GB; default {review_scratch.DEFAULT_MIN_FREE_GB:g})",
             "Missing parent components of the root are created 0o700",
@@ -11962,6 +12069,9 @@ def test_every_help_text_is_wrapped_to_the_terminal_width():
             "own marker survived and that name is free, until the directories that delete changed are older than the "
             "orphan age, and a later sweep then removes it: a 'found ... live and renamed it back' warning can name "
             "such remains, not only a live session's root.",
+            f"a sweeper stuck over {review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h inside one system call (a hung "
+            "filesystem) stops re-stamping its aside, so a second sweeper can rename that half-deleted root back to "
+            "its name while the first keeps emptying it, which loses nothing, since the root was already judged idle.",
             "A root a round-start begin's budget leaves after walking it is recorded too: it makes a later "
             "round-start begin skip that root "
             "while the record holds and visit it last once it lapses, and sweep itself walks it once the safety checks "

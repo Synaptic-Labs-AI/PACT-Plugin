@@ -160,17 +160,21 @@ private root (no group/other bits) only a child's owner is checked. A tree
 deeper than RLIMIT_NOFILE allows reports leftovers (exit 4).
 
 Exit codes: 0 ok; 1 a usage error (a malformed --session, --label or --lane, a
-relative --root or --parent or one with a '..' component, or an invalid flag or
-PACT_REVIEW_* value, except that a round-start begin with an invalid
-PACT_REVIEW_ORPHAN_HOURS skips its sweep with a warning and keeps its own
-exit), a root, round or lane begin cannot create (including an unreadable
-root), or an internal error (with a traceback); 2 a safety refusal, including a
-root of /, a wrong root name, the home directory, a symlinked, non-directory or
-unsafe root, an unreadable root for end and prune, a marker naming another
-session, and, for the sweep command, a missing, unopenable or unsafe sweep
-parent (not checked when the sweep is disabled); 3 free space below the
-threshold or unmeasurable (begin, fail closed); 4 a deletion failed after one
-retry. Reports and warnings go to stderr.
+relative --root or --parent or one with a '..' component, an invalid flag, an
+invalid PACT_REVIEW_MIN_FREE_GB for begin, with or without --lane, when
+--min-free-gb is not given, or an invalid PACT_REVIEW_ORPHAN_HOURS for sweep
+when --orphan-hours is not given; a round-start begin with an invalid
+PACT_REVIEW_ORPHAN_HOURS skips its sweep with a warning and keeps its own exit;
+begin --lane, end and prune never read PACT_REVIEW_ORPHAN_HOURS, and end, prune
+and sweep never read PACT_REVIEW_MIN_FREE_GB), a root, round or lane begin
+cannot create (including an unreadable root), or an internal error (with a
+traceback); 2 a safety refusal, including a root of /, a wrong root name, the
+home directory, a symlinked, non-directory or unsafe root, an unreadable root
+for end and prune, a marker naming another session, and, for the sweep command,
+a missing, unopenable or unsafe sweep parent (not checked when the sweep is
+disabled); 3 free space below the threshold or unmeasurable (begin, fail
+closed); 4 a deletion failed after one retry. Reports and warnings go to
+stderr.
 """
 
 HELP_BEGIN = f"""\
@@ -359,7 +363,11 @@ lapses at the orphan age.
 
 Not closed: a file a process inside the tree writes after the re-check is
 deleted; without no-replace renames an empty directory made at the aside name
-can be replaced. Output: one JSON line {{swept, skipped, failed, dry_run}}.
+can be replaced; a sweeper stuck over {LEFTOVER_ACTIVE_SECONDS / 3600:g} h inside one system call (a
+hung filesystem) stops re-stamping its aside, so a second sweeper can rename
+that half-deleted root back to its name while the first keeps emptying it,
+which loses nothing, since the root was already judged idle. Output: one JSON
+line {{swept, skipped, failed, dry_run}}.
 sweep has no time budget and no entry limit: it walks a root of any size to a
 verdict (the {WALK_DEPTH_LIMIT}-deep limit still applies) and judges again a root a
 round-start begin kept for the entry limit.
@@ -2143,7 +2151,7 @@ def _sweep_cache_identity(own_fd):
     return (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
-def _write_sweep_cache(own_fd, records, previous, seen):
+def _write_sweep_cache(own_fd, records, previous, seen, warnings):
     """Replace the cache with this sweep's records; best effort, unchanged is a no-op.
 
     seen is _sweep_cache_identity from before the read. When the entry at the
@@ -2153,6 +2161,8 @@ def _write_sweep_cache(own_fd, records, previous, seen):
     An empty directory at the name is removed first; a non-empty one stays.
     With no records the name is then unlinked, so an entry the read rejected
     (malformed, too deep, non-regular, foreign) is not re-read by every run.
+    Records that would take the file past SWEEP_CACHE_MAX_BYTES, which the read
+    rejects whole, are dropped oldest first by their "when", with one warning.
     """
     if _sweep_cache_identity(own_fd) != seen:
         return
@@ -2166,6 +2176,26 @@ def _write_sweep_cache(own_fd, records, previous, seen):
         return
     # Encoded before the tmp exists, so only an OSError can follow its open.
     encoded = json.dumps(records, sort_keys=True).encode("utf-8")
+    if len(encoded) > SWEEP_CACHE_MAX_BYTES:
+        # A dropped record is a hint lost: the next sweep judges that root again.
+        newest = sorted(records, key=lambda name: records[name]["when"], reverse=True)
+        low, high = 0, len(newest) - 1  # high records are known not to fit
+        while low < high:
+            mid = (low + high + 1) // 2
+            if len(json.dumps({n: records[n] for n in newest[:mid]}, sort_keys=True)) <= SWEEP_CACHE_MAX_BYTES:
+                low = mid
+            else:
+                high = mid - 1
+        kept = {n: records[n] for n in newest[:low]}
+        warnings.append(
+            f"review-scratch: warning: sweep record file would pass {SWEEP_CACHE_MAX_BYTES} bytes: "
+            f"dropped the {len(records) - low} oldest record(s); a later sweep judges those roots again"
+        )
+        records = kept
+        if not records:
+            _unlink_at(own_fd, SWEEP_CACHE)
+            return
+        encoded = json.dumps(records, sort_keys=True).encode("utf-8")
     if records == previous and _read_sweep_cache_bytes(own_fd) == encoded:
         return  # a file holding entries the read dropped is rewritten
     data = memoryview(encoded)
@@ -2731,7 +2761,7 @@ def sweep_parent(parent, own_session, orphan_hours, dry_run, warnings, result=No
                     deadline=deadline, left=left,
                 )
             if own_fd is not None and not dry_run:
-                _write_sweep_cache(own_fd, cache_out, cache_in, seen)
+                _write_sweep_cache(own_fd, cache_out, cache_in, seen, warnings)
         finally:
             if own_fd is not None:
                 os.close(own_fd)
