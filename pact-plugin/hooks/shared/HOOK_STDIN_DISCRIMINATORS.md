@@ -110,7 +110,8 @@ should re-measure rather than cite it.
   writes the row at the `TaskUpdate(status=completed)` that completes the
   task. An unowned task, a lead frame, a frame with no `agent_type`, a frame
   with no team config and a task read with no resolved task store keep the
-  emit.
+  emit. A teachback task gets no row from such a frame, because the lead-side
+  emit never writes a teachback task.
 - **`team_name`** — absent on most events; present on stdin only for a
   **teammate `TaskCompleted`** frame (see the table). It identifies the team,
   not the role, and it is NOT a "this is a teammate" flag you can rely on for

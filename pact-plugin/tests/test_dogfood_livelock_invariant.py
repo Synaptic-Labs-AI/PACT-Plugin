@@ -253,7 +253,8 @@ _EMITTER_STDERR_ALLOWLIST = {
 }
 _STDERR_ALLOWLISTS = {
     "agent_handoff_emitter.py": _EMITTER_STDERR_ALLOWLIST,
-    # A held-wait write error and the outer exception handler, each terminal.
+    # A held-wait error, after which the hook carries on, and the outer
+    # exception handler, which ends the fire; one fire can print both.
     "teammate_idle.py": {"literal:Hook warning (teammate_idle)": 2},
     "stop_background_gate.py": {},
 }

@@ -41,6 +41,15 @@ class TestClassifyFrame:
     def test_lead_agent_type_is_lead(self):
         assert classify_frame({"agent_type": "PACT:pact-orchestrator"}) == FRAME_LEAD
 
+    @pytest.mark.parametrize(
+        "agent_type", [" pact-orchestrator ", "PACT:pact-orchestrator\n"]
+    )
+    def test_padded_lead_agent_type_is_lead(self, agent_type):
+        """A lead spelling with surrounding whitespace is a lead, not a
+        teammate: is_pact_specialist_type strips it and would otherwise
+        match the pact- prefix."""
+        assert classify_frame({"agent_type": agent_type}) == FRAME_LEAD
+
     def test_session_matching_a_team_lead_is_lead(self):
         _seed_team_config(SID)
         assert classify_frame({"session_id": SID, "teammate_name": "x"}) == FRAME_LEAD

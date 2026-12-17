@@ -34,7 +34,10 @@ DEFERRAL_CLASSIFICATION = "handoff_emit_deferred"
 def classify_frame(input_data: dict[str, Any]) -> str:
     """lead | teammate | unknown for a hook frame with NO persisted context.
 
-    lead     = is_lead(input_data), OR no non-blank agent_type and the stdin
+    lead     = is_lead(input_data), OR an agent_type that is a lead spelling
+               once surrounding whitespace is stripped (is_pact_specialist_type
+               strips too, so a padded lead spelling must not reach it), OR
+               no non-blank agent_type and the stdin
                session_id equals some teams/*/config.json leadSessionId (a
                lead launched without --agent).
     teammate = a non-lead agent_type that names a PACT specialist (see
@@ -60,6 +63,8 @@ def classify_frame(input_data: dict[str, Any]) -> str:
             isinstance(teammate_name, str) and bool(teammate_name.strip())
         )
         if isinstance(agent_type, str) and agent_type.strip():
+            if agent_type.strip() in pact_context.LEAD_AGENT_TYPES:
+                return FRAME_LEAD
             if is_pact_specialist_type(agent_type) or has_teammate_name:
                 return FRAME_TEAMMATE
             return FRAME_UNKNOWN

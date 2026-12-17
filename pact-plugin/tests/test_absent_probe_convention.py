@@ -489,6 +489,20 @@ def arm_a_violations(root: Path = PLUGIN_ROOT) -> list[str]:
     return hits
 
 
+def scan_cpu_time(unit: str) -> float:
+    """CPU seconds one scan of unit takes, with the garbage collector off; the
+    collector is turned back on only if it was on before."""
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        start = time.process_time()
+        assert not unit_is_bare_probe(unit)
+        return time.process_time() - start
+    finally:
+        if was_enabled:
+            gc.enable()
+
+
 class TestArmAShellShapeLint:
     @pytest.mark.parametrize(
         "unit",
@@ -669,25 +683,30 @@ class TestArmAShellShapeLint:
         # the garbage collector off. A noisy runner can inflate one run, so after three
         # pairs the check takes up to four more until the best times pass; a quadratic
         # scan fails all seven.
-        def cpu(unit):
-            was_enabled = gc.isenabled()
-            gc.disable()
-            try:
-                start = time.process_time()
-                assert not unit_is_bare_probe(unit)
-                return time.process_time() - start
-            finally:
-                if was_enabled:
-                    gc.enable()
-
         short_unit = word * (30_000 // len(word))
         long_unit = short_unit * 8
         short = long = float("inf")
         for attempt in range(7):
-            short, long = min(short, cpu(short_unit)), min(long, cpu(long_unit))
+            short, long = min(short, scan_cpu_time(short_unit)), min(long, scan_cpu_time(long_unit))
             if attempt >= 2 and long / short < 12:
                 break
         assert long / short < 12, f"{long / short:.1f}x the CPU time for 8x the words ({short:.4f} s, {long:.4f} s)"
+
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_scan_cpu_time_leaves_the_gc_state_as_it_found_it(self, enabled):
+        was_enabled = gc.isenabled()
+        if enabled:
+            gc.enable()
+        else:
+            gc.disable()
+        try:
+            scan_cpu_time("echo hi")
+            assert gc.isenabled() is enabled
+        finally:
+            if was_enabled:
+                gc.enable()
+            else:
+                gc.disable()
 
     def test_a_dash_a_is_and_not_a_file_test(self):
         # -a is the AND of COMPOUND_TEST, so it must not also name a tested path.
