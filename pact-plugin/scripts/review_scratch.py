@@ -182,8 +182,10 @@ walk starts and no root is moved aside, a running walk stops, keeping its
 root, and a running re-check of a root already moved aside stops and moves it
 back; each such root is left for a later sweep. A delete that has started
 always finishes, so the sweep can take the budget plus at most one root's
-delete; the prune of this session's own rounds and the clearing of their tmp
-directories before it are not bounded by the budget. A root whose walk
+delete, plus, for each root it does not walk, a marker read and, when there is
+no marker, one top-level listing; the prune of this session's own rounds and
+the clearing of their tmp directories before it are not bounded by the budget.
+A root whose walk
 needs more than the budget is never finished by begin, only by the sweep
 command. A root the budget leaves after walking it (its walk stopped, it was
 judged stale after the budget was spent, or its re-check stopped and it was

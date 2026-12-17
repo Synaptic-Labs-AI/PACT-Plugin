@@ -6900,9 +6900,12 @@ def _marker_owned_by_another_user(monkeypatch, root):
         st = real_fstat(fd)
         if (st.st_dev, st.st_ino) != target:
             return st
-        fields = list(st[:10])
+        cls, (fields, extra) = st.__reduce__()  # all fields, the ns times included
+        fields = list(fields)
         fields[4] = os.geteuid() + 1  # st_uid
-        return os.stat_result(fields)
+        foreign = cls(fields, extra)
+        assert (foreign.st_mtime_ns, foreign.st_ctime_ns) == (st.st_mtime_ns, st.st_ctime_ns)
+        return foreign
 
     monkeypatch.setattr(review_scratch.os, "fstat", fstat)
 
@@ -9272,7 +9275,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "check starts and no root is moved aside, a first check still running stops and leaves its root where it "
         "was, and a second check still running after a root was moved aside stops and moves the root back; each such "
         "root is left for a later sweep. A delete that has started always finishes, so the sweep can take the budget "
-        "plus at most one root's delete; the `begin`'s prune of its own rounds and the clearing of their `tmp` "
+        "plus at most one root's delete, plus, for each root it does not walk, a marker read and, when there is no "
+        "marker, one top-level listing; the `begin`'s prune of its own rounds and the clearing of their `tmp` "
         "directories are not bounded by the budget. "
         "The cold-lane instructions run that `begin` with a shell timeout of at least 10 minutes and, when it is "
         "killed before printing its JSON, re-run it with the same label, which reuses the round if the killed "
@@ -9288,9 +9292,9 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "`sweep deleted ASIDE, judged idle past the orphan age, while its session has made a fresh root at ROOT; "
         "that session's earlier rounds are lost`; the name is checked just before and just after the delete, and a "
         "non-directory there is named as `a non-directory entry` instead; when only the check before the delete saw "
-        "the entry, the warning says `had made` or `was`. A write the liveness rule counts (to a single-link "
-        "file, or to a directory except in a leftover aside), such as a heartbeat, that reaches the moved root "
-        "itself before the sweep's re-check moves it back.",
+        "the entry, the warning says `had made` or `was`. When a write the liveness rule counts (to a single-link "
+        "file, or to a directory except in a leftover aside), such as a heartbeat, reaches the moved root itself "
+        "before the sweep's re-check, the re-check finds the root live and moves it back.",
         "A caller mistake is a usage error (exit 1), checked before any safety refusal: a malformed or too-long "
         "`--session`, `--label` or `--lane` (for `begin`, `end` and `prune` as for `sweep`), and a relative "
         "`--root` or `--parent` or one with a `..` component. A root of `/`, a wrong root name, the home "
@@ -9738,7 +9742,8 @@ def test_an_entry_the_gate_skips_for_good_is_neither_reported_nor_recorded(tmp_p
             "own exit.",
             "A root whose walk needs more than the budget is never finished by begin, only by the sweep command.",
             "A delete that has started always finishes, so the sweep can take the budget plus at most one root's "
-            "delete; the prune of this session's own rounds and the clearing of their tmp directories before it are "
+            "delete, plus, for each root it does not walk, a marker read and, when there is no marker, one top-level "
+            "listing; the prune of this session's own rounds and the clearing of their tmp directories before it are "
             "not bounded by the budget.",
             "an exit-3 refusal gives the sweep command that finishes them, as it does when the sweep stopped on an "
             "error other than a refused parent, for which it says what to fix instead; when neither happened but the "
