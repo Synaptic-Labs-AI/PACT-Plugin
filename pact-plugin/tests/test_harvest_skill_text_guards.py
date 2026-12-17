@@ -35,7 +35,7 @@ VOCAB = frozenset({
     "audit_summary", "audit_summary_authored", "handoff_addendum",
     "handoff_amendment", "post_completion_verification", "teachback_submit",
 })
-PLATFORM_TOOLS = frozenset({"TaskList", "TaskGet", "TaskUpdate", "TaskCompleted"})
+PLATFORM_TOOLS = frozenset({"TaskList", "TaskGet", "TaskUpdate", "TaskCompleted", "Glob", "Grep"})
 
 
 def _block_names():

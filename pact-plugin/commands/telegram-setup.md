@@ -94,7 +94,7 @@ Install the MCP server dependencies:
 
 ```bash
 python3 -c "
-import sys; sys.path.insert(0, '${CLAUDE_PLUGIN_ROOT}')
+import sys; sys.path.insert(0, '{plugin_root}')
 from telegram.deps import check_dependencies, install_dependencies
 missing = check_dependencies()
 if not missing:

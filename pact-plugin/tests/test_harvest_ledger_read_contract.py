@@ -6,9 +6,11 @@ third class was added: deleting any one of them leaves the other two green.
 
 1. `TestExistenceCountSurvivesTruncation` — the section-existence decision is a
    COUNT OVER HEADER LINES, whose answer is complete by construction at any file
-   size, and not a search of whatever prefix a read returned. The arm EXTRACTS
-   the command from Step 8 and RUNS it against a ledger larger than the read cut
-   with the target section past that cut. The contrast against a
+   size, and not a search of whatever prefix a read returned. One arm pins the
+   whole of Step 8 to an expected text, so no parameter that limits the read can
+   be added in any spelling; the others EXTRACT the `Grep` pattern from Step 8
+   and apply it to a ledger larger than the read cut with the target section
+   past that cut. The contrast against a
    search-what-you-read strategy on the SAME fixture is what makes the property
    measured rather than asserted: the count answers 1 where the prefix search
    answers 0.
@@ -27,18 +29,19 @@ third class was added: deleting any one of them leaves the other two green.
    without naming it.
 
 WHY THE EXTRACTION RATHER THAN A PHRASE PIN: these arms fail if the mechanism is
-removed OR reworded away, because they consume the command rather than matching
-prose around it. A phrase pin over the same text disarms silently when the text
+removed OR reworded away, because they consume the pattern rather than matching
+prose around it, and the whole-text pin reds on any rewording with the changed
+words in its message. A phrase pin over the same text disarms silently when the text
 is correctly reworded, which is a green check that has stopped checking.
 """
 
-import os
+import difflib
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
-from clock_shift.clock_shift_env import carry_clock_shift
 
 SKILL_FILE = (
     Path(__file__).resolve().parents[1]
@@ -75,14 +78,128 @@ UNION_ANCHOR = "UNION of every `Processed task IDs` line"
 # added here, which is the point of a coupling pin.
 UNION_SITES = 3
 
-# The WHOLE command, not just its quoted pattern. Extracting only the pattern
-# and then applying it to a file the ARM chose leaves nothing reading what the
-# SKILL's command searches — measured: rewriting Step 8 to
-# `head -2000 "{ledger path}" | grep -c '...'`, a literal revert to counting
-# over the read prefix, left all eleven arms in this file green.
-_GREP_C_COMMAND = re.compile(r"`([^`]*grep -c '[^']+'[^`]*)`")
-_GREP_C = re.compile(r"grep -c '([^']+)'")
-_SYSTEM_GREP = Path("/usr/bin/grep")
+# The Grep call Step 8 names: its `pattern` value, which the arms below count
+# with. Extracting it from the shipped text rather than restating it here is
+# what makes a reworded or removed count red instead of silently passing.
+_GREP_PATTERN = re.compile(r"`pattern` `(\^## team=[^`]+)`")
+
+
+# The whole of Step 8, from after its heading to the Step 9 heading, as shipped.
+# test_the_shipped_call_counts_over_the_whole_file compares Step 8 to it exactly.
+STEP8_TEXT = (
+    ': Update Processed Task Tracking\n'
+    '\n'
+    "**Save the processed unit tokens to your team's section in agent memory.** Multiple "
+    'secretary instances (one per concurrent team) share this single file; each owns exactly '
+    'its own `## team={your team_id}` section, and **whether yours already exists is decided '
+    'by a count, never by searching what you read** — see **Section semantics** below for '
+    "that count and for the boundary rule on other teams' sections. Append this pass's unit "
+    'tokens to your section in `session_processed_tasks.md`, in the agent-memory directory '
+    'the platform gave you, as a new `Processed task IDs` line, never rewriting the lines '
+    'already there. **Write the unit tokens Step 3 recorded, from both sections, on this '
+    "team's line.** A from-team token carries its `{from}/` prefix, so it never matches a "
+    "token of this team's task of the same number.\n"
+    '\n'
+    'This file is **namespaced by team** so that concurrent secretary instances (one per '
+    "active team, all sharing this single user-scope file) never clobber each other's "
+    'processed-task baselines. The file-format contract:\n'
+    '\n'
+    'File: `session_processed_tasks.md`, in the agent-memory directory the platform gave '
+    'you. Use the path you are given; never build one from your agent type.\n'
+    '```markdown\n'
+    '---\n'
+    'name: session_processed_tasks\n'
+    'description: Work-unit tokens processed per team for dedup on incremental passes. '
+    'NAMESPACED by team to avoid cross-secretary collision (single-file user-scope).\n'
+    'type: reference\n'
+    '---\n'
+    '\n'
+    '# Per-team processed-tasks log (NAMESPACED — multiple concurrent secretary instances '
+    'write here)\n'
+    '\n'
+    '## team={team_id} ({project}, session {session_id})\n'
+    '\n'
+    '{optional one-line session note}\n'
+    '\n'
+    'Processed task IDs (this team): {comma-separated unit tokens}\n'
+    'Last processed (this team): {timestamp}\n'
+    '\n'
+    '## team={other_team_id} ({project}, session {session_id})\n'
+    '\n'
+    '...\n'
+    '```\n'
+    '\n'
+    'Write each `Processed task IDs` line at column 0, exactly as the template shows; never '
+    'place tokens inside a note. `Last processed` is for a human reader; no step compares '
+    'it.\n'
+    '\n'
+    '**Section semantics:**\n'
+    '- The section key is your own `{team_id}` (your spawn `session-XXXXXXXX`). The '
+    'parenthetical `({project}, session {session_id})` carries the exact on-disk names of '
+    'the `pact-sessions/{project}/{session_id}` directory, taken from your own '
+    '`pact-session-context.json` through the `pact_harvest.py resolve-session-dir` '
+    'subcommand named at Step 0; Consolidation Step 3 reads them as a filesystem path, so '
+    'write them verbatim, never a paraphrase or a display name.\n'
+    "- Touch only your own team's section — never modify, overwrite, or remove another "
+    "team's `## team=` section, and on a Standard or Incremental pass do not read one "
+    "either; only the Consolidation Step 3 prune touches other teams' sections. **Within "
+    'your own section every write is still APPEND-ONLY — see the next bullet.**\n'
+    '- Within your own `## team=` section every write is **APPEND-ONLY**, on Standard and '
+    'Incremental passes alike: add a new `Processed task IDs` line and a new `Last '
+    'processed` line, and never rewrite the existing ones. **Readers of this ledger take the '
+    'UNION of every `Processed task IDs` line in the section.** So you never need to have '
+    'read the section you are writing to — which is what makes the write safe, because a '
+    'truncated read looks exactly like a complete one.\n'
+    '- **Decide whether your section exists with a count, never by searching what you '
+    'read.** First check that the ledger exists with the `Glob` tool: `path` the '
+    'agent-memory directory the platform gave you, the directory `{ledger path}` sits in and '
+    'never one built from your agent type, and `pattern` `./session_processed_tasks.md`. When '
+    "`Glob` returns nothing, run one standalone `find '<the agent-memory directory Glob "
+    "searched>/' -maxdepth 1 -name session_processed_tasks.md` before acting on it. At a step "
+    'that only reads the ledger, take the first of these three that applies: if `Glob` returns '
+    'nothing and the `find` prints nothing, or `Glob` errors with `Directory does not exist` '
+    'for that platform-given directory itself, your processed set is empty, so write nothing '
+    'and skip the count; on any other `Glob` error, a `find` error, or an error on any other '
+    'path, refuse and report; if `Glob` returns the ledger or the `find` prints its path, count '
+    'and extract as (d) below says. At this step, take the first of these four branches that '
+    'applies. (a) If `Glob` returns nothing and the `find` prints nothing, the ledger is '
+    'absent: write it with the `Write` tool, the frontmatter and title of the file-format '
+    'contract above followed by your section, and skip the count. (b) If `Glob` errors with '
+    '`Directory does not exist` for that platform-given directory itself, the ledger is absent '
+    'too: write it the same way with the `Write` tool, which creates the directory. If the '
+    '`Write` in (a) or (b) errors, stop: write nothing else to the ledger, report the error to '
+    'the team-lead, and never retry under another file name. (c) **Any other `Glob` error, a '
+    '`find` error, or an error on any other path, is NOT absence: refuse and report, and never '
+    'write a new ledger on it.** (d) If `Glob` returns the ledger or the `find` prints its '
+    'path, count with the '
+    '`Grep` tool: `path` `{ledger path}`, `pattern` `^## team={your team_id}`, `output_mode` '
+    "`count`. The file can exceed a read's line cap, and a section past the cut is invisible "
+    'while the file is intact — so a search of what you received answers "not found" for a '
+    "section that is there. `1`: it exists — extract it with `awk 'f&&/^## team=/{exit} /^## "
+    'team={your team_id}/{f=1} f\' "{ledger path}"`, which reads **the FIRST matching section '
+    'only and stops before the next `## team=` header**, then append. `0` (`Grep` reports no '
+    'matches): it genuinely does not exist — create it (append a new section at the end of '
+    'the file); never recreate the file from scratch. `2` or more: refuse and report — '
+    'duplicates mean an earlier pass already created a second section from a truncated read, '
+    'so do not add a third. **A `Grep` call that returns an error is NOT `0`: refuse and '
+    "report.** **Do not substitute a `sed` range for the extraction above.** `sed -n '/^## "
+    "team={id}/,/^## team=/p'` fails twice over: it RESTARTS after its end pattern, so a "
+    'duplicated team returns both its sections, and its end line is INCLUSIVE, so the next '
+    "team's header lands inside your extract — and appending after that extract writes under "
+    "another team's header.\n"
+    '\n'
+)
+
+
+def _word_diff(expected, actual):
+    """The words that differ between two texts, each with a few words of context."""
+    a, b = re.split(r"(\s+)", expected), re.split(r"(\s+)", actual)
+    out = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag != "equal":
+            context = "".join(a[max(0, i1 - 12):i1])
+            out.append(f"...{context}[-{''.join(a[i1:i2])}-][+{''.join(b[j1:j2])}+]")
+    return "Step 8 differs from STEP8_TEXT:\n" + "\n".join(out)
 
 
 def region(text, start_heading, end_heading):
@@ -102,9 +219,9 @@ def region(text, start_heading, end_heading):
 
 
 def extract_existence_pattern(skill_text, team_id):
-    """The `grep -c` pattern Step 8 names, with its placeholder substituted.
+    """The `Grep` count pattern Step 8 names, with its placeholder substituted.
 
-    Returns `None` when Step 8 carries no `grep -c` — which is the pre-fix
+    Returns `None` when Step 8 carries no count pattern — which is the pre-fix
     state, where existence was decided by searching what had been read. Every
     arm below fails on `None` rather than skipping, so a revert to that state
     reddens instead of quietly passing.
@@ -112,56 +229,35 @@ def extract_existence_pattern(skill_text, team_id):
     step8 = region(skill_text, "### Step 8", "### Step 9")
     if not step8:
         return None
-    found = _GREP_C.findall(step8)
-    # A SECOND `grep -c` would make `search` silently pick whichever came
+    found = _GREP_PATTERN.findall(step8)
+    # A SECOND count pattern would make `search` silently pick whichever came
     # first, and the arms would then measure a command nobody meant to test.
     # Ambiguity is a failure, not a fallback — measured on the sibling arm in
     # this stage, where a looser pattern fell through to a different command
     # and every assertion stayed green.
     assert len(found) <= 1, (
-        f"{len(found)} `grep -c` commands in a {len(step8)}-char Step 8: {found}"
+        f"{len(found)} count patterns in a {len(step8)}-char Step 8: {found}"
     )
     if not found:
         return None
     return found[0].replace("{your team_id}", team_id)
 
 
-def extract_existence_command(skill_text, team_id, ledger_path):
-    """The whole shell command Step 8 names, ready to run.
-
-    The pattern alone cannot express this file's thesis. The claim is that the
-    count is taken over the WHOLE FILE; a command that truncates its input
-    first carries an identical pattern, so only running the command as written
-    can tell the two apart.
-    """
-    step8 = region(skill_text, "### Step 8", "### Step 9")
-    if not step8:
-        return None
-    found = _GREP_C_COMMAND.findall(step8)
-    assert len(found) <= 1, (
-        f"{len(found)} `grep -c` commands in a {len(step8)}-char Step 8: {found}"
-    )
-    if not found:
-        return None
-    return (found[0]
-            .replace("{your team_id}", team_id)
-            .replace("{ledger path}", str(ledger_path)))
-
-
 def count_matches(pattern, text):
-    """`grep -c` semantics in Python: lines matching `pattern`.
+    """Lines of `text` matching `pattern`, as the Grep tool's count mode counts them.
 
-    Equivalent to the extracted command only while the pattern uses no BRE
-    metacharacter beyond a leading `^`; `test_extracted_pattern_is_portable`
-    pins that precondition, and the system-grep arm below measures the
-    equivalence rather than assuming it.
+    Python `re` stands in for ripgrep, the engine behind the Grep tool, and
+    counts the same only while the pattern is a leading `^` and plain text;
+    `test_extracted_pattern_is_portable` pins that precondition. Where rg is
+    on PATH, an arm below also counts the pattern with ripgrep; CI has no rg.
     """
     return len(re.findall(pattern, text, flags=re.MULTILINE))
 
 
 def build_oversized_ledger(path, headers):
     """A ledger whose `headers` all sit PAST `READ_CUT`. Returns its line count."""
-    lines = ["# Session Processed Tasks", "", DECOY_HEADER]
+    # The target header quoted mid-line: an unanchored count reads it as a section.
+    lines = ["# Session Processed Tasks", "", DECOY_HEADER, f"- quoting {TARGET_HEADER}"]
     lines += [f"- decoy narrative line {i}" for i in range(PAD_LINES)]
     for header in headers:
         lines += [header, "Processed task IDs: 1, 2, 3", "Last processed: 2026-09-07", ""]
@@ -178,7 +274,7 @@ def skill_text():
 def pattern(skill_text):
     found = extract_existence_pattern(skill_text, TARGET_TEAM)
     assert found is not None, (
-        "Step 8 names no `grep -c` existence test. The section-existence "
+        "Step 8 names no `Grep` existence count. The section-existence "
         "decision has reverted to a search of what was read, which answers "
         "'not found' for a section that is there but past the read cut."
     )
@@ -193,9 +289,11 @@ class TestExistenceCountSurvivesTruncation:
         # that the pattern is ANCHORED — an unanchored `## team=` would also
         # match the header quoted inside prose, inflating the count.
         assert pattern.startswith("^## team="), pattern
-        assert not set(pattern) & set(r".*[]\+?(){}|$"), (
-            f"pattern carries a regex metacharacter, so the Python count and "
-            f"the shell `grep -c` no longer agree by construction: {pattern!r}"
+        # Not skipped without rg: where rg is absent (CI) the count rests on the
+        # Python stand-in, which is exact only while the text after ^ is plain.
+        assert re.fullmatch(r"\^[^.^$*+?()\[\]{}|\\]+", pattern), (
+            f"pattern carries a regex metacharacter after its ^, so the Python "
+            f"stand-in no longer counts it as the Grep tool would: {pattern!r}"
         )
 
     def test_fixture_exceeds_the_read_cut(self, tmp_path):
@@ -260,7 +358,7 @@ class TestExistenceCountSurvivesTruncation:
         step8 = region(skill_text, "### Step 8", "### Step 9")
         assert step8, "Step 8 region is empty — nothing was read"
         routing = step8[step8.find("`1`:"):]
-        one, rest = routing.split("`0`:", 1)
+        one, rest = routing.split("`0` (", 1)
         zero, two_plus = rest.split("`2` or more:", 1)
 
         # ASSERT WHAT EACH BRANCH ADMITS, NOT WHICH TOKENS IT MENTIONS. A
@@ -287,66 +385,172 @@ class TestExistenceCountSurvivesTruncation:
         # asserting over them fails on correct text.
         assert "refuse and report" in two_plus
 
-    @pytest.mark.skipif(
-        not _SYSTEM_GREP.exists(), reason="no /usr/bin/grep on this platform"
-    )
-    def test_literal_command_agrees_with_the_python_count(self, tmp_path, pattern):
-        """Validates the instrument in BOTH directions against known answers.
-
-        Names the binary absolutely and does not use a bare `grep`: a bare
-        `grep` resolves to whatever shim the operator has installed, and this
-        skill ships to consumers whose tools are not this machine's.
-        """
+    def _ledger_and_prefix(self, tmp_path):
         ledger = tmp_path / "session_processed_tasks.md"
         build_oversized_ledger(ledger, [TARGET_HEADER])
         prefix = tmp_path / "prefix.md"
         prefix.write_text("\n".join(ledger.read_text().splitlines()[:READ_CUT]) + "\n")
+        return ledger, prefix
 
-        def grep_count(path):
-            # `grep -c` exits 1 on zero matches; that is a count, not an error.
+    def test_a_plain_pattern_counts_the_same_in_python_re(self, tmp_path, pattern):
+        """Runs everywhere, CI included: the pattern is a `^` anchor and literal
+        text, so Python `re` counts it as the ripgrep-backed `Grep` tool would.
+        This checks that precondition and the known answers; it does not run
+        ripgrep. The real-ripgrep test below is skipped wherever rg is not
+        installed, CI included, so CI checks the pattern only through this
+        Python stand-in, which holds only as far as the fullmatch precondition."""
+        # The plain-text precondition is pinned once, in test_extracted_pattern_is_portable.
+        ledger, prefix = self._ledger_and_prefix(tmp_path)
+
+        def count(path):
+            # The pattern as the Grep tool takes it, not an escaped copy.
+            return count_matches(pattern, path.read_text())
+
+        assert count(ledger) == 1
+        assert count(prefix) == 0
+
+    @pytest.mark.skipif(shutil.which("rg") is None, reason="no rg on PATH; CI runners ship none")
+    def test_ripgrep_counts_the_pattern_as_the_grep_tool_would(self, tmp_path, pattern):
+        """Where ripgrep exists, the engine behind the `Grep` tool counts the
+        extracted pattern over the same files."""
+        ledger, prefix = self._ledger_and_prefix(tmp_path)
+
+        def count(path):
+            # `rg -c` prints nothing and exits 1 on zero matches; that is a
+            # count, not an error.
             done = subprocess.run(
-                [str(_SYSTEM_GREP), "-c", pattern, str(path)],
-                capture_output=True,
-                text=True,
-            )
+                [shutil.which("rg"), "-c", pattern, str(path)], capture_output=True, text=True)
             assert done.returncode in (0, 1), done.stderr
-            return int(done.stdout.strip())
+            return int(done.stdout.strip() or 0)
 
-        assert grep_count(ledger) == 1
-        assert grep_count(prefix) == 0
+        assert count(ledger) == 1
+        assert count(prefix) == 0
 
-    def test_the_shipped_command_counts_over_the_whole_file(self, tmp_path, skill_text):
-        """THE THESIS OF THIS FILE, executed as written rather than modelled.
+    def test_the_shipped_call_counts_over_the_whole_file(self, skill_text):
+        """THE THESIS OF THIS FILE, checked on the shipped text: the Step 8 call
+        counts over the whole ledger.
 
-        Every other arm here applies the extracted PATTERN to a file the arm
-        chose, so none of them reads what the shipped command searches. A
-        command that truncates its own input carries an identical pattern and
-        is invisible to all of them — measured: rewriting Step 8 to
-        `head -2000 "{ledger path}" | grep -c '...'` left all eleven green.
-
-        This runs the command Step 8 actually names, against a ledger whose
-        target section sits past the read cut, under `/bin/sh` with `PATH`
-        pinned so `grep` is the system binary rather than an operator's shim.
+        Every other arm applies the extracted PATTERN to a file the arm chose.
+        A call that limits its own input carries an identical pattern and is
+        invisible to them, so this arm pins the whole of Step 8 to STEP8_TEXT:
+        any added, removed or changed word, in any spelling, anywhere in Step 8
+        reds, and the message shows the changed words. Change Step 8 and
+        STEP8_TEXT together, after checking that the call still counts over the
+        whole file with no parameter that reads only part of it.
         """
-        ledger = tmp_path / "session_processed_tasks.md"
-        build_oversized_ledger(ledger, [TARGET_HEADER])
-        command = extract_existence_command(skill_text, TARGET_TEAM, ledger)
-        assert command is not None, (
-            "Step 8 names no `grep -c` existence command; the section-existence "
-            "decision has reverted to a search of what was read"
-        )
+        step8 = region(skill_text, "### Step 8", "### Step 9")
+        assert step8, "Step 8 region is empty — nothing was read"
+        assert step8 == STEP8_TEXT, _word_diff(STEP8_TEXT, step8)
 
-        done = subprocess.run(
-            ["/bin/sh", "-c", command],
-            capture_output=True, text=True,
-            env=carry_clock_shift({"PATH": "/usr/bin:/bin", "HOME": os.environ["HOME"]}),
+    def test_the_step8_grep_call_carries_no_limiting_parameter(self, skill_text):
+        # Runs where rg is absent (CI): the call itself, read as parameters.
+        step8 = region(skill_text, "### Step 8", "### Step 9")
+        assert step8, "Step 8 region is empty — nothing was read"
+        head = "count with the `Grep` tool: "
+        start = step8.find(head)
+        assert start != -1, f"no {head!r} call in Step 8"
+        call = step8[start + len(head):step8.find(". ", start)]
+        assert re.fullmatch(r"`[^`]+` `[^`]+`(?:, `[^`]+` `[^`]+`)*", call), (
+            f"the Step 8 Grep call holds text other than its parameters; the count "
+            f"must read the whole file, so it takes no limit in any form: {call!r}"
         )
-        assert done.returncode in (0, 1), done.stderr
-        assert done.stdout.strip() == "1", (
-            f"the shipped command answered {done.stdout.strip()!r} for a section "
-            f"that IS present but sits past line {READ_CUT}. It is counting over "
-            f"part of the file, not over the file: {command!r}"
+        params = dict(re.findall(r"`([^`]+)` `([^`]+)`", call))
+        assert sorted(params) == ["output_mode", "path", "pattern"], (
+            f"the Step 8 Grep call takes {sorted(params)}; the count must read the "
+            f"whole file, so it takes no head_limit, offset or other limiting parameter"
         )
+        assert params["output_mode"] == "count", params
+
+    def test_absent_ledger_is_written_before_the_count_routes(self, skill_text):
+        # The absent-ledger branch precedes the count, so it sits before the
+        # first routing clause and is never read as part of the exists branch.
+        step8 = region(skill_text, "### Step 8", "### Step 9")
+        assert step8, "Step 8 region is empty — nothing was read"
+        first_route = step8.find("`1`:")
+        assert first_route != -1, "no `1`: routing clause in Step 8"
+        before = step8[:first_route].replace("`", "")
+        assert "pattern ./session_processed_tasks.md" in before
+        # The branch, from its condition to "skip the count", must write the
+        # ledger and carry no refusal or negation: a bare "write it" token is
+        # also satisfied by "do not write it".
+        head = "(a) If Glob returns nothing and the find prints nothing, the ledger is absent:"
+        start = before.find(head)
+        assert start != -1, f"no {head!r} clause before the count routes"
+        end = before.find("skip the count", start)
+        assert end != -1, "the absent-ledger branch does not end at 'skip the count'"
+        branch = before[start + len(head):end]
+        assert branch.lstrip().startswith("write it with the Write tool,"), branch
+        assert not re.search(r"\b(?:refuse|never|not|no|don't)\b", branch, re.I), branch
+
+    def test_a_read_only_step_takes_an_absent_ledger_as_an_empty_set(self, skill_text):
+        # The read-only rule: absence (nothing, or the platform-given directory
+        # missing) is an empty set and writes nothing; any other error refuses.
+        step8 = region(skill_text, "### Step 8", "### Step 9")
+        assert step8, "Step 8 region is empty — nothing was read"
+        plain = step8.replace("`", "")
+        head = "At a step that only reads the ledger, take the first of these three that applies:"
+        start = plain.find(head)
+        assert start != -1, f"no {head!r} clause in Step 8"
+        rule = plain[start:plain.find("At this step,", start)]
+        assert ("if Glob returns nothing and the find prints nothing, or Glob errors with Directory does not "
+                "exist for that platform-given directory itself, your processed set is empty, so write nothing "
+                "and skip the count;") in rule, rule
+        assert "on any other Glob error, a find error, or an error on any other path, refuse and report;" in rule, rule
+        assert "if Glob returns the ledger or the find prints its path, count and extract as (d) below says." in rule, rule
+
+    def test_a_missing_memory_directory_is_absence_and_any_other_glob_error_refuses(self, skill_text):
+        step8 = region(skill_text, "### Step 8", "### Step 9")
+        assert step8, "Step 8 region is empty — nothing was read"
+        plain = step8.replace("`", "")
+        assert ("(b) If Glob errors with Directory does not exist for that platform-given directory "
+                "itself, the ledger is absent too: write it the same way with the Write tool") in plain
+        # The refusal arm: the sentence that opens on any other Glob error must
+        # refuse and never write, so a version that drops either reddens.
+        head = "(c) **Any other Glob error, a find error, or an error on any other path,"
+        start = plain.find(head)
+        assert start != -1, f"no {head!r} sentence in Step 8"
+        sentence = plain[start:plain.find(".", start) + 1]
+        assert "is NOT absence: refuse and report" in sentence, sentence
+        assert "never write a new ledger on it" in sentence, sentence
+
+    def test_a_ledger_creating_write_error_stops_and_reports(self, skill_text):
+        # Write refuses to overwrite an unread file, which happens when Glob
+        # wrongly reported the ledger absent: the pass must stop, not retry.
+        step8 = region(skill_text, "### Step 8", "### Step 9")
+        assert step8, "Step 8 region is empty — nothing was read"
+        plain = step8.replace("`", "")
+        head = "If the Write in (a) or (b) errors,"
+        start = plain.find(head)
+        assert start != -1, f"no {head!r} sentence in Step 8"
+        assert plain.find("(b) If Glob errors") < start < plain.find("(c) **Any other Glob error"), start
+        sentence = plain[start:plain.find(".", start) + 1]
+        assert sentence == (
+            "If the Write in (a) or (b) errors, stop: write nothing else to the ledger, "
+            "report the error to the team-lead, and never retry under another file name."), sentence
+
+    def test_the_four_ledger_branches_run_in_order_before_the_count_routes(self, skill_text):
+        step8 = region(skill_text, "### Step 8", "### Step 9")
+        assert step8, "Step 8 region is empty — nothing was read"
+        plain = step8.replace("`", "")
+        markers = (
+            "At a step that only reads the ledger, take the first of these three that applies:",
+            "At this step, take the first of these four branches that applies.",
+            "(a) If Glob returns nothing and the find prints nothing, the ledger is absent:",
+            "(b) If Glob errors with Directory does not exist",
+            "(c) **Any other Glob error",
+            "(d) If Glob returns the ledger or the find prints its path, count with the Grep tool",
+            "1:",
+        )
+        positions = [plain.find(m) for m in markers]
+        assert -1 not in positions, dict(zip(markers, positions))
+        assert positions == sorted(positions), dict(zip(markers, positions))
+
+    def test_a_grep_error_is_refused_after_the_counts(self, skill_text):
+        step8 = region(skill_text, "### Step 8", "### Step 9")
+        assert step8, "Step 8 region is empty — nothing was read"
+        two_plus = step8.find("`2` or more:")
+        assert two_plus != -1, "no `2` or more: routing clause in Step 8"
+        assert "A `Grep` call that returns an error is NOT `0`: refuse and report" in step8[two_plus:]
 
 
 class TestUnionRuleIsCoupledAcrossItsThreeSites:

@@ -40,7 +40,7 @@ SITES = {
     "commands/pin-memory.md": "{plugin_root}",
     "commands/bootstrap.md": "{plugin_root}",
     "commands/wrap-up.md": "{plugin_root}",
-    "commands/prune-memory.md": "${CLAUDE_PLUGIN_ROOT}",
+    "commands/prune-memory.md": "{plugin_root}",
     "agents/pact-orchestrator.md": "{plugin_root}",
 }
 RESOLVED_PATH_SITES = ["commands/pin-memory.md", "commands/prune-memory.md"]
