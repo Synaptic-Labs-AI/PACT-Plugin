@@ -974,9 +974,11 @@ def resolve_min_free_gb(flag_value):
 
 
 def _hours_text(hours):
-    """The exact orphan age for a printed command: an integral value as an int,
-    any other value as repr(), so the command re-parses to the same age."""
-    return str(int(hours)) if float(hours).is_integer() else repr(float(hours))
+    """The exact orphan age for a printed command: an integral value below 1e15
+    as an int, any other value (a fraction, or a huge one such as 1e300) as
+    repr(), so the command re-parses to the same age and stays short."""
+    hours = float(hours)
+    return str(int(hours)) if hours.is_integer() and abs(hours) < 1e15 else repr(hours)
 
 
 def resolve_orphan_hours(flag_value):

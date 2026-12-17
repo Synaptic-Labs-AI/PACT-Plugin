@@ -7559,6 +7559,7 @@ def test_a_sweep_stopped_after_a_failed_move_back_still_names_that_failure(tmp_p
     as begin does, 'sweep failed PATH: ERROR', and the 'sweep stopped' line, so
     the aside the root was left under is not lost with the error."""
     parent = sweep_parent_dir(tmp_path)
+    kept = make_session_root(parent, "0a0a0a0a", marker=False, files=())  # judged first, kept as no-marker
     root = make_session_root(parent, "0a1b2c3d", age_hours=200)
     real_rename = review_scratch._rename_noreplace_at
     real_sweep_one = review_scratch._sweep_one
@@ -7584,10 +7585,28 @@ def test_a_sweep_stopped_after_a_failed_move_back_still_names_that_failure(tmp_p
     assert rc == 2, err
     assert payload == {}
     assert len(calls) == 2, calls
+    kept_line = f"review-scratch: warning: sweep kept {kept} without judging it: "
     failed = f"review-scratch: warning: sweep failed {root}: rename back failed, left as {parent}/{calls[0][1]}: "
-    assert failed in err, err
-    assert "review-scratch: warning: sweep stopped: boom\n" in err, err
+    stopped = "review-scratch: warning: sweep stopped: boom\n"
+    assert kept_line in err and failed in err and stopped in err, err
+    # The ruled order: collected warnings, then each failed entry, then the stopped line.
+    assert err.index(kept_line) < err.index(failed) < err.index(stopped), err
+    sweep_lines = [line for line in err.splitlines() if line.startswith("review-scratch: warning: sweep ")]
+    assert sweep_lines[-1] + "\n" == stopped, err
     assert (parent / calls[0][1]).is_dir()
+
+
+def test_a_printed_orphan_age_stays_short_and_reparses_to_the_same_age():
+    """An integral age prints as an int only below 1e15; a larger one prints as
+    repr(float), so a summary line or suggested command never carries a
+    hundreds-of-digits integer, and every printed age re-parses exactly."""
+    assert review_scratch._hours_text(96.0) == "96"
+    assert review_scratch._hours_text(36.5) == "36.5"
+    for hours in (1e300, 1e15, 999999999999999.0):
+        text = review_scratch._hours_text(hours)
+        assert len(text) <= 24 and float(text) == hours, text
+    assert review_scratch._hours_text(999999999999999.0) == "999999999999999"
+    assert review_scratch._hours_text(1e15) == repr(1e15)
 
 
 # ---------------------------------------------------------------------------
@@ -9621,7 +9640,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "file of yours, and one of yours that is group- or other-writable or on another device, is also recorded in the sweeping session's own root, so while it is unchanged within the "
         "orphan age a later round-start `begin` skips it without the warning; the `sweep` command still reports it.",
         "Pause and refresh tell the lead to warn the user that a session idle past the orphan age of the session that "
-        "sweeps that temp directory (its `PACT_REVIEW_ORPHAN_HOURS`, 96 h by default and never under 24 h) can lose "
+        f"sweeps that temp directory (its `PACT_REVIEW_ORPHAN_HOURS`, 96 h by default and never under "
+        f"{review_scratch.MIN_ORPHAN_HOURS:g} h) can lose "
         "its kept round,",
         "only files count, and a subdirectory the walk cannot read keeps it only when that subdirectory changed "
         "within the orphan age, so one with nothing to date is removed, while one holding a file or directory dated "
@@ -9706,7 +9726,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "by hand once its session has ended; a root kept for a one-off error (such as EMFILE while walking it) is judged again by a later sweep.",
         "Warm reviewers are told a scratch path is valid for one round only.",
         "Pause and refresh tell the lead to warn the user that a session idle past the orphan age of the session that "
-        "sweeps that temp directory (its `PACT_REVIEW_ORPHAN_HOURS`, 96 h by default and never under 24 h) can lose "
+        f"sweeps that temp directory (its `PACT_REVIEW_ORPHAN_HOURS`, 96 h by default and never under "
+        f"{review_scratch.MIN_ORPHAN_HOURS:g} h) can lose "
         "its kept round, and that writes only to hard-linked files in "
         "it do not keep it alive.",
         "An internal error exits 1 with a traceback; `--help` now says so.",
