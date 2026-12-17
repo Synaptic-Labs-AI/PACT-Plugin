@@ -55,6 +55,8 @@ SWEEP_ROOT_RE = re.compile(r"pact-review-([0-9a-f]{8})")
 UNJUDGED_PREFIX = "review-scratch: warning: sweep kept "
 UNJUDGED_MARK = " without judging it: "
 JUDGED_AGAIN_TAIL = "a later sweep judges it again"  # ends every keep a later sweep re-judges
+# Errors a later sweep would likely not hit again: a keep for one is not lasting.
+TRANSIENT_ERRNOS = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EINTR, errno.EAGAIN})
 NO_MARKER_REASON = "no-marker"  # no marker and no rNN directory: maybe not the helper's
 NEW_ROOT_SECONDS = 3600  # a no-marker root changed within this may be one a begin is still making
 NEW_ROOT_REASON = f"{NO_MARKER_REASON}, changed within the last {NEW_ROOT_SECONDS / 3600:g} h"
@@ -2363,7 +2365,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         return skip("vanished")
     except OSError as exc:
         keep_record(None)
-        return unjudged(f"unreadable: {exc}")
+        return unjudged(f"unreadable: {exc}", again=exc.errno in TRANSIENT_ERRNOS)
     reason = _candidate_unsafe(st, parent_dev)
     if reason is not None:
         return kept_unsafe(reason, st)
@@ -2378,14 +2380,14 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         return skip("vanished")  # renamed or removed since the lstat, as by another sweeper
     except OSError as exc:
         keep_record(st)
-        return unjudged(f"cannot open: {exc}")
+        return unjudged(f"cannot open: {exc}", again=exc.errno in TRANSIENT_ERRNOS)
     owned = True
     try:
         try:
             fst = os.fstat(fd)
         except OSError as exc:
             keep_record(st)
-            return unjudged(f"cannot judge: {display}: {exc}")
+            return unjudged(f"cannot judge: {display}: {exc}", again=exc.errno in TRANSIENT_ERRNOS)
         if (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
             return skip("changed during check")
         reason = _candidate_unsafe(fst, parent_dev)
@@ -2431,7 +2433,9 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                 helper_made = _has_round_dir(fd)
             except OSError as exc:
                 keep_record(fst)
-                return unjudged(f"cannot judge: {display}: {exc}")
+                return unjudged(
+                    f"cannot judge: {display}: {exc}", again=exc.errno in TRANSIENT_ERRNOS
+                )
             if not helper_made:
                 if fst.st_ctime > _now() + FUTURE_SLACK_SECONDS:
                     # A clock set back: its change time says nothing about a begin in progress.
@@ -2759,15 +2763,25 @@ def sweep_parent(parent, own_session, orphan_hours, dry_run, warnings, result=No
     return result
 
 
+def _root_moved(root_fd, root_real):
+    """True unless root_real still names the root begin holds open (a path it
+    cannot stat counts as moved); raises OSError when the open root cannot be read."""
+    try:
+        path_st = os.stat(root_real, follow_symlinks=False)
+    except OSError:
+        return True
+    pinned_st = os.fstat(root_fd)
+    return (path_st.st_dev, path_st.st_ino) != (pinned_st.st_dev, pinned_st.st_ino)
+
+
 def ensure_root_at_path(root_fd, root_real, before_round=False):
     """Refuse (exit 2) unless root_real still names the root begin holds open:
     another session's sweep may have moved it aside to delete it."""
     try:
-        path_st = os.stat(root_real, follow_symlinks=False)
-    except OSError:
-        path_st = None
-    pinned_st = os.fstat(root_fd)
-    if path_st is None or (path_st.st_dev, path_st.st_ino) != (pinned_st.st_dev, pinned_st.st_ino):
+        moved = _root_moved(root_fd, root_real)
+    except OSError as exc:
+        raise Refusal(f"cannot check root {root_real}: {exc}")
+    if moved:
         raise Refusal(root_moved_refusal(root_real, before_round))
 
 
@@ -3199,7 +3213,12 @@ def cmd_begin(args):
                 raise Refusal(f"cannot read root {root_real}: {exc}")
         except Refusal:
             # A name now holding another directory is a moved root too, not the refusal.
-            ensure_root_at_path(root_fd, root_real)
+            try:
+                moved = _root_moved(root_fd, root_real)
+            except OSError:
+                moved = False  # the open root cannot be read: the refusal stands
+            if moved:
+                raise Refusal(root_moved_refusal(root_real))
             raise
         warnings.extend(scan_warnings)
 
@@ -3449,9 +3468,9 @@ def cmd_begin(args):
                         sweep_hint += (
                             f"; the sweep kept {lasting} root(s) without judging them for a "
                             "lasting reason (listed below); no idle age removes one other than "
-                            "contents dated in the future, which a later sweep removes once those "
-                            "dates plus the orphan age pass, or the entry limit, which the sweep "
-                            "command judges again"
+                            "one whose warning says a later sweep removes it once its future-dated "
+                            "contents plus the orphan age pass, or the entry limit, which the "
+                            "sweep command judges again"
                         )
                         if not parts:
                             sweep_hint += (
