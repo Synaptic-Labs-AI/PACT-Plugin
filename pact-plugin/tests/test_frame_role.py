@@ -108,6 +108,7 @@ class TestIsPactSpecialistType:
 
     @pytest.mark.parametrize("agent_type", [
         "other:pact-x", "a:b:pact-x", "pact:pact-x", "PACT:a:pact-x",
+        "pact-x:y", "PACT:pact-x:y",
         "PACT:architect", "architect", "", None, 5,
     ])
     def test_other_qualifiers_and_names_are_not(self, agent_type):

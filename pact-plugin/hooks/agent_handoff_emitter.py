@@ -40,12 +40,12 @@ file is absent or unusable, the hook cannot resolve the task store or the
 journal. The check is get_journal_path() == "", which means "no session
 context": in production it is "" exactly when pact_context.get_session_dir()
 is, and it is the name existing test harnesses patch to model a writable
-process. It writes no journal row and
-claims NO emitted-marker. It prints one stderr line,
+process. It writes no journal row and claims NO emitted-marker. It prints
+one stderr line,
   PACT handoff emit deferred: reason=<session_context_missing|session_context_no_project_dir> frame=<lead|teammate> source=agent_handoff_emitter task_id=<id>
 where reason is session_context_missing with no usable context file and
 session_context_no_project_dir when the file loaded with a blank project_dir.
-It prints nothing in three frames:
+It prints nothing in two frames, or for a teachback task:
 - an is_lead frame (a lead started with --agent): its completion passes
   through task_lifecycle_gate._emit_lead_side_agent_handoff, which checks
   eligibility, prints the same line and writes the one handoff_emit_deferred

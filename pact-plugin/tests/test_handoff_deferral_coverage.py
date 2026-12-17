@@ -379,6 +379,52 @@ def test_b2_no_session_id_with_the_task_in_the_response_does_not_defer(
     assert all("dedupe_key" in entry for entry in _failures(home))
 
 
+def test_b2_response_task_without_metadata_reads_the_store(tmp_path):
+    """No context, and the TaskUpdate response carries the task WITHOUT
+    metadata (so no HANDOFF): the gate still reads the task from the store
+    the session names, sees the HANDOFF and defers with one line and one
+    entry. Removing the metadata test from the no-context store read leaves
+    the emit with no HANDOFF, and it falls silent."""
+    home = _home(tmp_path, lead_session=SID)
+    record = json.loads((home / ".claude" / "tasks" / TEAM / "7.json").read_text(encoding="utf-8"))
+    record.pop("metadata")
+    payload = dict(B2_PAYLOAD)
+    payload["tool_response"] = {**payload["tool_response"], "task": record}
+    result = _run(GATE, home, payload)
+    assert result.returncode == 0, result.stderr
+    assert _token_lines(result) == [
+        f"{TOKEN} frame=lead source=task_lifecycle_gate task_id=7"
+    ]
+    assert len(_failures(home)) == 1
+
+
+TEACHBACK_SUBMIT = {
+    "understanding": "u", "most_likely_wrong": "m", "least_confident_item": "l",
+    "first_action": "f",
+    "variety_acknowledgment": {"rationale_articulates_this_dispatch": "yes"},
+}
+MISSING_TEACHBACK = "completed without metadata.teachback_submit"
+
+
+@pytest.mark.parametrize("disk_metadata, warned", [
+    ({"teachback_submit": TEACHBACK_SUBMIT}, False), ({}, True)])
+def test_response_task_without_metadata_reads_teachback_submit_from_disk(
+        tmp_path, disk_metadata, warned):
+    """With the context present, a TaskUpdate response that carries a
+    teachback task without metadata falls back to the task file, so the
+    teachback check reads the disk's teachback_submit and raises no false
+    missing advisory. Control: a disk task without one is still warned."""
+    task = {"id": "7", "owner": "architect", "subject": "architect: TEACHBACK for x",
+            "status": "completed", "metadata": disk_metadata}
+    home = _home(tmp_path, task=task, context=True, lead_session=SID)
+    payload = dict(B2_PAYLOAD)
+    payload["tool_response"] = {**payload["tool_response"],
+                                "task": {k: v for k, v in task.items() if k != "metadata"}}
+    result = _run(GATE, home, payload)
+    assert result.returncode == 0, result.stderr
+    assert (MISSING_TEACHBACK in result.stdout) is warned, result.stdout
+
+
 def test_b2_no_context_reads_a_store_reached_by_two_spellings(tmp_path):
     """Two spellings of one store, as a case-insensitive filesystem gives:
     tasks/mixed-team is a symlink to tasks/Mixed-Team, the store of the team
@@ -652,12 +698,14 @@ def test_note_deferral_keeps_one_entry_per_source(tmp_path):
 
 def test_note_deferral_keeps_distinct_unjournalable_ids_apart(tmp_path):
     """'..' and '/' have no journal form (both sanitise to ''), yet they are
-    different tasks: each logs its own entry, and a repeat adds none."""
+    different tasks: each logs its own entry, and a repeat adds none. './.'
+    has the journal form '..', the same text as the raw '..': the tag on a
+    raw-id key keeps those two apart."""
     home = tmp_path / "home"
     home.mkdir()
     script = (
         "from shared.frame_role import note_deferral\n"
-        "for tid in ('..', '/', '..'):\n"
+        "for tid in ('..', '/', '..', './.'):\n"
         "    note_deferral('task_lifecycle_gate', 'lead', tid, None, "
         + repr(SID) + ")\n"
     )
@@ -667,8 +715,8 @@ def test_note_deferral_keeps_distinct_unjournalable_ids_apart(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     entries = _failures(home)
-    assert len(entries) == 2
-    assert len({e["dedupe_key"] for e in entries}) == 2
+    assert len(entries) == 3
+    assert len({e["dedupe_key"] for e in entries}) == 3
 
 
 @pytest.mark.parametrize("session_id", [None, "", "   "])
@@ -683,7 +731,8 @@ def test_note_deferral_without_a_session_id_appends_every_call(tmp_path, session
 
 
 # './.' sanitises to '..' once and to '' twice, so it pins that the gate passes
-# its RAW id. Each case: (stdin task_id, store file stem, printed task_id).
+# its RAW id to both the stderr line and the failure-log entry. Each case:
+# (stdin task_id, store file stem, printed task_id).
 @pytest.mark.parametrize("raw_id, stem, rendered", [
     ("../7", "7", "7"), ("a/b", "ab", "ab"), ("./.", "..", ".."),
     ("0", "0", "0"), ("7\x7f", "7\x7f", "7"),
@@ -703,6 +752,10 @@ def test_both_writers_render_the_task_id_the_same(tmp_path, raw_id, stem, render
     assert [_token_lines(r)[0].rsplit(" ", 1)[1] for r in (emitter, gate)] == [
         f"task_id={rendered}", f"task_id={rendered}"
     ], (emitter.stderr, gate.stderr)
+    if len(raw_id) < 100:  # the 140-character id's entry is cut at 200
+        assert [e["error"].rsplit(" ", 1)[1] for e in _failures(home)] == [
+            f"task_id={rendered}"
+        ]
 
 
 # (stdin task_id, journal row task_id, line task_id): an ordinary id, integer

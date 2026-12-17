@@ -2329,8 +2329,12 @@ def evaluate_lifecycle(
         task = tool_response.get("task") if isinstance(tool_response, dict) else None
         if not isinstance(task, dict) or not isinstance(task.get("metadata"), dict):
             # Fall back to disk if harness output didn't include the task, or
-            # included one without metadata (the HANDOFF lives there). Keep a
-            # response task when the disk read misses.
+            # included one without metadata. A disk task REPLACES the whole
+            # response task, so every reader below (the teachback checks, the
+            # HANDOFF schema advisory, the artifact-paths backstop, the
+            # lead-side emit and its metadata snapshot, and the self-completion
+            # rule) sees the disk subject, owner and metadata, not only the
+            # HANDOFF. Keep the response task when the disk read misses.
             # Named store only: a bare-base file is not this store's task and
             # must never be journaled under this store's `team`.
             disk_task = (
