@@ -2327,14 +2327,18 @@ def evaluate_lifecycle(
         # (is_self_complete_exempt keys on team-config agentType).
         # Final post-state — prefer tool_response.task; fallback to bare dict.
         task = tool_response.get("task") if isinstance(tool_response, dict) else None
-        if not isinstance(task, dict):
-            # Fall back to disk if harness output didn't include the task.
+        if not isinstance(task, dict) or not isinstance(task.get("metadata"), dict):
+            # Fall back to disk if harness output didn't include the task, or
+            # included one without metadata (the HANDOFF lives there). Keep a
+            # response task when the disk read misses.
             # Named store only: a bare-base file is not this store's task and
             # must never be journaled under this store's `team`.
-            task = (
+            disk_task = (
                 read_task_json(task_id, team_name, base_fallback=False)
                 if team_name else {}
             )
+            if disk_task or not isinstance(task, dict):
+                task = disk_task
 
         subject = task.get("subject") or ""
         is_teachback = _is_teachback_subject(subject)
@@ -2381,9 +2385,14 @@ def evaluate_lifecycle(
         if pact_context.is_canonical_journal_frame(input_data):
             emit_owner, emit_subject, emit_metadata = owner, subject, metadata
             # No context: the store is unresolved and the real response has
-            # no task, so read it from the store stdin names. Feeds only this
+            # no task (or one without metadata), so read it from the store
+            # stdin names. Feeds only this
             # emit, whose eligibility checks still decide.
-            if not task and not get_journal_path() and pact_context.is_lead(input_data):
+            if (
+                not isinstance(task.get("metadata"), dict)
+                and not get_journal_path()
+                and pact_context.is_lead(input_data)
+            ):
                 found = _read_task_without_context(task_id, input_data)
                 found_owner = found.get("owner")
                 emit_owner = found_owner if isinstance(found_owner, str) else ""

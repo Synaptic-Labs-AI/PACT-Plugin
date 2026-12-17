@@ -60,10 +60,11 @@ It prints nothing in three frames:
 Every other frame prints: frame=teammate for a non-lead agent_type that
 names a PACT specialist (a separate-process teammate or a PACT Agent-tool
 subagent) or a frame with a teammate_name (an in-process teammate, whose
-agent_type is its member name), and frame=lead for a lead started without --agent that
-the team config names. The emitter writes NO failure-log entry: it cannot
-read the task, so it cannot tell whether a row would have been written. The
-payload has no owner or metadata, so a task with no HANDOFF prints too.
+agent_type is its member name), and frame=lead for a lead started without
+--agent that the team config names. The emitter writes NO failure-log
+entry: it cannot read the task, so it cannot tell whether a row would have
+been written. The payload has no owner or metadata, so a task with no
+HANDOFF prints too.
 The platform can fire TaskCompleted more than once for one task: an
 in-process teammate's task fires in the teammate's own frame at each of its
 turn ends. Each fire writes its own line. Group lines by task_id: repeats
@@ -75,10 +76,13 @@ its own task with no context, this line is the only report: the lead-side
 emit is silent outside an is_lead frame.
 It exits 0 with suppressOutput. For a lead frame or a frame with no
 agent_type, re-dispatching TaskCompleted after the context is persisted emits
-exactly once (the marker is content-keyed and was never claimed); an
-in-process teammate or Agent-tool subagent frame on an owned task is skipped
-instead, and the lead-side emit writes that row. A HANDOFF on a task that is
-never completed gets no row and is not harvested: it is not accepted work.
+exactly once (the marker is content-keyed and was never claimed). A
+re-dispatch from an in-process teammate or Agent-tool subagent frame on an
+owned task is skipped and writes no row: the lead-side emit already ran at
+the completing TaskUpdate and does not run again, so that teammate recovers
+by re-writing metadata.handoff once the context exists. A HANDOFF on a task
+that is never completed gets no row and is not harvested: it is not accepted
+work.
 
 The transition signal is `hook_event_name`. The disk-status read is a
 fallback only — used when stdin lacks `hook_event_name`. The disk-state
@@ -136,6 +140,7 @@ from shared.agent_handoff_marker import (
     journal_task_id,
     occupant_hash,
     report_safe,
+    task_id_is_missing,
 )
 from shared.frame_role import FRAME_UNKNOWN, classify_frame, deferral_line
 from shared.session_journal import append_event, get_journal_path, make_event
@@ -241,7 +246,7 @@ def main() -> None:
         # no-owner paths that suppress emission anyway.
         raw_task_id = input_data.get("task_id")
         raw_task_subject = input_data.get("task_subject")
-        task_id_was_missing = raw_task_id is None or raw_task_id == ""
+        task_id_was_missing = task_id_is_missing(raw_task_id)
         # #917 R2 (validate-before-claim): treat a WHITESPACE-only subject as
         # missing, not just a falsy one. The journal schema rejects empty /
         # whitespace-only str fields (session_journal._validate_event_schema),

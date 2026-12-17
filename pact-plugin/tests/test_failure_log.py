@@ -222,6 +222,15 @@ class TestAppendRecordFormat:
         assert [e["error"] for e in entries] == ["a", "c"]
         assert entries[0]["dedupe_key"] == entries[1]["dedupe_key"]
 
+    def test_dedupe_key_is_hashed_whole_not_cut(self, failure_log_home):
+        """Two dedupe keys that agree for their first 300 characters, past the
+        200-character cap on the other fields, and differ after it are two
+        entries: the whole key is hashed, never a cut copy."""
+        shared = "k" * 300
+        append_failure("handoff_emit_deferred", "a", dedupe_key=shared + "1")
+        append_failure("handoff_emit_deferred", "b", dedupe_key=shared + "2")
+        assert [e["error"] for e in read_failures()] == ["a", "b"]
+
 
 # ---------------------------------------------------------------------------
 # append_failure: rotation

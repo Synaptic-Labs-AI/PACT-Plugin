@@ -19,6 +19,7 @@ the intended discriminator firing, not an unrelated missing precondition.
 is_lead reads input_data["agent_type"] DIRECTLY against
 {"PACT:pact-orchestrator", "pact-orchestrator"} (pact_context.LEAD_AGENT_TYPES).
 """
+import json
 from pathlib import Path
 
 import pytest
@@ -103,6 +104,47 @@ class TestLeadEmits:
         pact_context(team_name=TEAM, session_id="s1")
         tlg.evaluate_lifecycle(_payload(agent_type=spelling))
         assert len(emit_events) == 1, f"lead spelling {spelling!r} must emit"
+
+
+class TestResponseTaskWithoutMetadata:
+    """A TaskUpdate response whose task has no metadata does not hide the
+    HANDOFF: the gate reads the task file from disk instead."""
+
+    def _response_without_metadata(self):
+        payload = _payload()
+        del payload["tool_response"]["task"]["metadata"]
+        return payload
+
+    def test_reads_the_handoff_from_disk(
+        self, tmp_path, monkeypatch, pact_context, emit_events
+    ):
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        pact_context(team_name=TEAM, session_id="s1")
+        tasks_dir = tmp_path / ".claude" / "tasks" / TEAM
+        tasks_dir.mkdir(parents=True, exist_ok=True)
+        (tasks_dir / "42.json").write_text(json.dumps({
+            "id": "42", "subject": "devops: implement Fix A", "owner": "devops",
+            "status": "completed", "metadata": {"handoff": VALID_HANDOFF},
+        }), encoding="utf-8")
+        tlg.evaluate_lifecycle(self._response_without_metadata())
+        assert len(emit_events) == 1
+        assert emit_events[0]["handoff"] == VALID_HANDOFF
+
+    def test_disk_miss_keeps_the_response_task_and_emits_nothing(
+        self, tmp_path, monkeypatch, pact_context, emit_events
+    ):
+        """With no task file the response task still feeds the other rules:
+        a teammate completing it is told who owns it."""
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        pact_context(team_name=TEAM, session_id="s1")
+        payload = self._response_without_metadata()
+        payload["agent_type"] = "pact-devops-engineer"
+        advisories = tlg.evaluate_lifecycle(payload)
+        assert emit_events == []
+        assert any(
+            rule == "non_lead_completion" and "owned by 'devops'" in message
+            for rule, message in advisories
+        )
 
 
 # =============================================================================

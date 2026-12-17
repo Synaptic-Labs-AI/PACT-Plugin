@@ -20,6 +20,7 @@ from shared.frame_role import (
     REASON_SESSION_CONTEXT_NO_PROJECT_DIR,
     classify_frame,
     deferral_line,
+    is_pact_specialist_type,
     note_deferral,
     unavailable_reason,
 )
@@ -68,6 +69,13 @@ class TestClassifyFrame:
     def test_pact_specialist_agent_type_alone_is_teammate(self, agent_type):
         assert classify_frame({"agent_type": agent_type}) == FRAME_TEAMMATE
 
+    @pytest.mark.parametrize("agent_type", ["other:pact-x", "a:b:pact-x"])
+    def test_foreign_qualified_pact_name_without_teammate_name_is_unknown(
+            self, agent_type):
+        """Only a bare pact-<name> or PACT:pact-<name> names a PACT
+        specialist; another plugin's pact-<name> agent is no PACT frame."""
+        assert classify_frame({"agent_type": agent_type}) == FRAME_UNKNOWN
+
     def test_non_pact_agent_type_with_teammate_name_is_teammate(self):
         """An in-process teammate's agent_type is its member name; its
         teammate_name marks it, though its session matches the team's lead."""
@@ -89,6 +97,21 @@ class TestClassifyFrame:
     def test_hostile_input_never_raises(self):
         assert classify_frame(None) == FRAME_UNKNOWN  # type: ignore[arg-type]
         assert classify_frame({"agent_type": ["list"], "session_id": 5}) == FRAME_UNKNOWN
+
+
+class TestIsPactSpecialistType:
+    @pytest.mark.parametrize(
+        "agent_type", ["pact-architect", "PACT:pact-architect", " pact-x "]
+    )
+    def test_bare_or_pact_qualified_name_is_a_specialist(self, agent_type):
+        assert is_pact_specialist_type(agent_type) is True
+
+    @pytest.mark.parametrize("agent_type", [
+        "other:pact-x", "a:b:pact-x", "pact:pact-x", "PACT:a:pact-x",
+        "PACT:architect", "architect", "", None, 5,
+    ])
+    def test_other_qualifiers_and_names_are_not(self, agent_type):
+        assert is_pact_specialist_type(agent_type) is False
 
 
 def _cached_context(monkeypatch, **fields):
@@ -155,6 +178,10 @@ class TestDeferralLine:
 
     def test_falsy_task_id_is_rendered(self):
         assert deferral_line("s", FRAME_LEAD, 0).endswith("task_id=0")
+
+    @pytest.mark.parametrize("task_id", [False, [], {}])
+    def test_falsy_non_integer_task_id_is_unknown(self, task_id):
+        assert deferral_line("s", FRAME_LEAD, task_id).endswith("task_id=unknown")
 
     @pytest.mark.parametrize("task_id, rendered", [
         ("../7", "7"), ("a/b", "ab"), ("./.", ".."), ("../", "unknown"),

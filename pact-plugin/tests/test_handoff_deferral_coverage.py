@@ -595,6 +595,33 @@ def test_b2_raw_ids_with_one_journal_form_log_one_entry(tmp_path):
     ]
 
 
+def _read_without_context(home, session_id):
+    """task_lifecycle_gate._read_task_without_context('7', {session_id}) in a
+    child process against this home; returns the task dict it read."""
+    script = (
+        "import json, task_lifecycle_gate as g\n"
+        "print(json.dumps(g._read_task_without_context('7', {'session_id': "
+        + repr(session_id) + "})))\n"
+    )
+    result = subprocess.run(
+        [CHILD_PYTHON, "-c", script], capture_output=True, text=True,
+        timeout=30, cwd=str(home), env={**_env(home), "PYTHONPATH": str(HOOKS_DIR)},
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout.splitlines()[-1])
+
+
+def test_no_context_lookup_reads_nothing_for_a_whitespace_session_id(tmp_path):
+    """A whitespace-only session_id reads no store, even when a team config
+    names that same value as its leadSessionId, so the team scan alone would
+    resolve the team's store: the lookup's own blank check is what refuses
+    it. The matching non-blank session_id reads the task from that store."""
+    blank = _home(tmp_path / "blank", lead_session="   ")
+    assert _read_without_context(blank, "   ") == {}
+    named = _home(tmp_path / "named", lead_session=SID)
+    assert _read_without_context(named, SID)["id"] == "7"
+
+
 def _note_deferrals(home, calls):
     """Run note_deferral(source, 'lead', '7', None, session_id) for each
     (source, session_id) in a child process against this home."""

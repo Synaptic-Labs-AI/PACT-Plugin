@@ -143,6 +143,6 @@ After a compaction, if a PACT workflow you started is still in progress in `Task
 
 When a session start left no per-session directory, or a HANDOFF is missing from the journal, inspect this log with `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/pact-sessions/_session_init_failures.log" | tail -20`. Each entry records a UTC timestamp, classification, truncated error text (≤200 chars), cwd, and source; a `handoff_emit_deferred` entry has no source and carries a `dedupe_key`. Group `handoff_emit_deferred` entries by their `dedupe_key`, not by task id alone: each session gets its own entry for a task id, so two entries with one task id and different `dedupe_key` values are two events.
 
-No `handoff_emit_deferred` entry does not mean no `agent_handoff` row was lost: an in-process teammate that completes its own task before the session context exists leaves no entry. For such a completed task with no `agent_handoff` row, re-write its `metadata.handoff` once the session context exists; re-dispatching TaskCompleted does not write the row.
+No `handoff_emit_deferred` entry does not mean no `agent_handoff` row was lost: a teammate that completes its own task before the session context exists, and a completion in a lead started without `--agent`, leave no entry. For a completed task with no `agent_handoff` row, re-write its `metadata.handoff` from the lead once the session context exists.
 
 ---

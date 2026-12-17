@@ -78,15 +78,20 @@ def classify_frame(input_data: dict[str, Any]) -> str:
 
 
 def is_pact_specialist_type(agent_type: object) -> bool:
-    """True when agent_type names a PACT specialist: after an optional
-    plugin qualifier ("PACT:"), it starts with "pact-", as in "pact-architect"
-    or "PACT:pact-architect". A prefix test, not the agents/ registry: the
+    """True when agent_type names a PACT specialist: a bare "pact-<name>" or
+    "PACT:pact-<name>", as in "pact-architect" or "PACT:pact-architect". Any
+    other qualifier ("other:pact-x", "a:b:pact-x") is not one; the "PACT"
+    qualifier is case-sensitive, as is_lead's spellings are. A prefix test,
+    not the agents/ registry: the
     registry needs the plugin root from the persisted context, which this
     frame does not have. Call it after is_lead, which claims the lead
     spellings. Never raises."""
     if not isinstance(agent_type, str):
         return False
-    return agent_type.strip().rsplit(":", 1)[-1].startswith("pact-")
+    name = agent_type.strip()
+    if name.startswith("PACT:"):
+        name = name[len("PACT:"):]
+    return name.startswith("pact-") and ":" not in name
 
 
 def unavailable_reason() -> str:
