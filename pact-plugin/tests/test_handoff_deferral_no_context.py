@@ -255,3 +255,37 @@ def test_lead_side_twin_non_lead_frame_without_journal_is_silent(capsys, frame):
     assert capsys.readouterr().err == ""
     assert read_failures() == []
 
+
+GATE = HOOKS_DIR / "task_lifecycle_gate.py"
+
+
+def test_lead_side_twin_keeps_a_response_task_with_metadata_on_a_store_miss(tmp_path):
+    """b2 as a real gate process, no context, a lead started with --agent: the
+    TaskUpdate response carries the whole task (owner, dict metadata with a
+    HANDOFF) and neither the team store nor the session store holds 7.json.
+    The gate keeps the response task, so it defers with one line and one
+    entry; a store read in its place would find nothing and stay silent."""
+    home = tmp_path / "home"
+    team = home / ".claude" / "teams" / TEAM
+    team.mkdir(parents=True)
+    (team / "config.json").write_text(json.dumps({"leadSessionId": SID}), encoding="utf-8")
+    payload = {
+        **LEAD_FRAME, "hook_event_name": "PostToolUse", "tool_name": "TaskUpdate",
+        "tool_input": {"taskId": "7", "status": "completed"},
+        "tool_response": {"task": {
+            "id": "7", "owner": "architect", "subject": "deferral subject",
+            "status": "completed", "metadata": {"handoff": HANDOFF},
+        }},
+    }
+    result = subprocess.run(
+        [CHILD_PYTHON, str(GATE)], input=json.dumps(payload),
+        capture_output=True, text=True, timeout=30, cwd=str(home),
+        env={"HOME": str(home), "CLAUDE_PROJECT_DIR": f"/tmp/{SLUG}",
+             "PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    assert result.returncode == 0, result.stderr
+    assert [x for x in result.stderr.splitlines() if x.startswith(PREFIX)] == [
+        f"{PREFIX} frame=lead source=task_lifecycle_gate task_id=7"
+    ]
+    assert [e["classification"] for e in _failures(home)] == ["handoff_emit_deferred"]
+    assert _handoff_rows(home) == [] and _markers(home) == []

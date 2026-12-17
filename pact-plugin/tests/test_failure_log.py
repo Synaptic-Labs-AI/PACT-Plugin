@@ -231,6 +231,16 @@ class TestAppendRecordFormat:
         append_failure("handoff_emit_deferred", "b", dedupe_key=shared + "2")
         assert [e["error"] for e in read_failures()] == ["a", "b"]
 
+    def test_dedupe_key_with_a_lone_surrogate_writes_one_entry(self, failure_log_home):
+        """A dedupe key holding a lone surrogate, as a JSON stdin id can
+        decode to, is hashed and logged once: one entry with a 64-character
+        hex dedupe_key, not a swallowed encode error and no entry."""
+        append_failure("handoff_emit_deferred", "a", dedupe_key="s\x00h\x00\ud800")
+        entries = read_failures()
+        assert [e["error"] for e in entries] == ["a"]
+        assert len(entries[0]["dedupe_key"]) == 64
+        int(entries[0]["dedupe_key"], 16)
+
 
 # ---------------------------------------------------------------------------
 # append_failure: rotation

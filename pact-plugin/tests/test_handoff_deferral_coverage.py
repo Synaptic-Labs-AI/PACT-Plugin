@@ -17,7 +17,10 @@ from pathlib import Path
 
 import pytest
 
-from fixtures.role_frames import captured_lead_posttooluse_taskupdate_completed
+from fixtures.role_frames import (
+    captured_lead_posttooluse_taskupdate_completed,
+    recorded_fields_posttooluse_teammate_inprocess_taskupdate_completed,
+)
 from helpers import CHILD_PYTHON
 
 HOOKS_DIR = Path(__file__).resolve().parents[1] / "hooks"
@@ -487,6 +490,31 @@ def test_integer_task_id_on_a_metadata_write_runs_every_rule(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "runtime failure" not in result.stdout, result.stdout
     assert "Hook load error" not in result.stderr, result.stderr
+
+
+NON_LEAD_COMPLETION = "Only the lead completes tasks"
+
+
+@pytest.mark.parametrize("disk_metadata, flagged", [
+    ({"completion_type": "signal", "type": "blocker"}, False), ({}, True)])
+def test_response_task_without_metadata_reads_the_disk_metadata_for_self_completion(
+        tmp_path, disk_metadata, flagged):
+    """The self-completion rule reads the task file's metadata when the
+    response task has none: an in-process teammate completing its own signal
+    task, whose signal metadata is on disk only, is exempt and not flagged.
+    Control: with no signal metadata on disk the completion is flagged."""
+    task = {"id": "7", "owner": "preparer", "subject": "coverage subject",
+            "status": "completed", "metadata": disk_metadata}
+    home = _home(tmp_path, task=task, context=True, lead_session=SID)
+    frame = recorded_fields_posttooluse_teammate_inprocess_taskupdate_completed()
+    frame.pop("_meta")
+    frame.update(session_id=SID, cwd="/w",
+                 tool_input={"taskId": "7", "status": "completed"},
+                 tool_response={"task": {k: v for k, v in task.items()
+                                         if k != "metadata"}})
+    result = _run(GATE, home, frame)
+    assert result.returncode == 0, result.stderr
+    assert (NON_LEAD_COMPLETION in _context_text(result)) is flagged, result.stdout
 
 
 def test_response_task_without_metadata_reads_the_disk_subject_for_the_teachback_check(

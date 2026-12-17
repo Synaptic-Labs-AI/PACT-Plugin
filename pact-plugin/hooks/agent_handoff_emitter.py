@@ -80,9 +80,10 @@ exactly once (the marker is content-keyed and was never claimed). A
 re-dispatch from an in-process teammate or Agent-tool subagent frame on an
 owned task is skipped and writes no row: the lead-side emit already ran at
 the completing TaskUpdate and does not run again, so that teammate recovers
-by re-writing metadata.handoff once the context exists. A HANDOFF on a task
-that is never completed gets no row and is not harvested: it is not accepted
-work.
+by re-writing metadata.handoff once the context exists. A HANDOFF on an
+owned task that is never completed gets no row from an in-process teammate or
+Agent-tool subagent frame. An unowned task, or a frame with no team config,
+still gets a row at that frame's TaskCompleted fire.
 
 The transition signal is `hook_event_name`. The disk-status read is a
 fallback only — used when stdin lacks `hook_event_name`. The disk-state

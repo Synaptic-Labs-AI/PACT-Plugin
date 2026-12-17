@@ -145,8 +145,8 @@ def note_deferral(
     non-blank string session_id every call appends. Its one caller is the
     lead-side emit, after the eligibility checks.
 
-    The failure log's source field names the session source, so it is left
-    unset; the hook name is in the error text (source=<hook>)."""
+    The failure log's source field is left unset; the hook name is in the
+    error text (source=<hook>)."""
     if frame != FRAME_LEAD:
         return
     try:

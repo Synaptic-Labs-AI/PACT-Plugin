@@ -115,8 +115,9 @@ def append_failure(
         error          — free-form error detail, truncated to 200 chars;
                          None is tolerated and normalized to an empty string
         cwd            — current working directory (optional)
-        source         — session source hint (optional, e.g. "startup",
-                         "resume", "compact")
+        source         — caller-chosen hint (optional): the session source
+                         ("startup", "resume", "compact") from session_init,
+                         the tool name from pin_caps_gate
         dedupe_key     — sha256 hex of the caller's dedupe key; present only
                          when one was given
 
@@ -136,8 +137,9 @@ def append_failure(
                sites may occasionally pass None unintentionally, and the
                ring buffer handles it gracefully rather than raising.
         cwd: Current working directory at the time of failure (optional).
-        source: Session source string from stdin input (optional); left
-                unset by note_deferral, which puts the hook name in error.
+        source: Caller-chosen hint (optional): session_init passes the
+                session source, pin_caps_gate the tool name; note_deferral
+                leaves it unset and puts the hook name in error.
         dedupe_key: When given, the record stores its sha256 hex as
                 "dedupe_key", and nothing is appended if a kept entry already
                 has this classification and that dedupe_key. The full key is

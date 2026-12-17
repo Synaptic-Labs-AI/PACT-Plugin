@@ -297,9 +297,9 @@ def test_writability_check_precedes_marker_claim_in_source():
 
 def test_no_context_fire_does_not_retry_inside_the_hook():
     """PACT does not retry inside the hook: each writer calls get_journal_path
-    once, and neither sleeps nor loops with while. A fire with no context
-    defers at once; only a later fire can write the row (pinned by
-    test_unwritable_fire_defers_no_marker_no_event and
+    once, outside any loop, and neither sleeps nor loops with while. A fire
+    with no context defers at once; only a later fire can write the row
+    (pinned by test_unwritable_fire_defers_no_marker_no_event and
     test_redispatch_after_the_context_persists_emits_exactly_once)."""
     for fn in (b1.main, tlg._emit_lead_side_agent_handoff):
         tree = ast.parse(inspect.getsource(fn))
@@ -312,6 +312,15 @@ def test_no_context_fire_does_not_retry_inside_the_hook():
         assert called.count("get_journal_path") == 1, (fn.__name__, called)
         assert "sleep" not in called, fn.__name__
         assert not any(isinstance(n, ast.While) for n in ast.walk(tree)), fn.__name__
+        # A for loop is legitimate elsewhere in these functions, but not
+        # around the journal check: that would be a retry.
+        loops = [n for n in ast.walk(tree) if isinstance(n, (ast.For, ast.AsyncFor))]
+        assert not any(
+            isinstance(inner, ast.Call)
+            and (getattr(inner.func, "id", None) == "get_journal_path"
+                 or getattr(inner.func, "attr", None) == "get_journal_path")
+            for loop in loops for inner in ast.walk(loop)
+        ), fn.__name__
 
 
 class TestMarkerKeyConvergence:
