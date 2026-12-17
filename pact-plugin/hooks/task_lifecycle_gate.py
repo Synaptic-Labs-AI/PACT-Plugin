@@ -2058,7 +2058,7 @@ def evaluate_lifecycle(
             if isinstance(incoming_metadata, dict)
             else None
         )
-        ah_task_id = tool_input.get("taskId", "") or ""
+        ah_task_id = _norm_id(tool_input.get("taskId"))
         if incoming_audit is not None and team_name and ah_task_id:
             ah_task = read_task_json(ah_task_id, team_name)
             ah_meta = ah_task.get("metadata") if isinstance(ah_task, dict) else None
@@ -2321,7 +2321,9 @@ def evaluate_lifecycle(
     # ③ TaskUpdate-to-completed rules — paired-send, handoff presence,
     # handoff schema, self-completion
     if tool_name == "TaskUpdate" and tool_input.get("status") == "completed":
-        task_id = tool_input.get("taskId", "") or ""
+        # A JSON-number taskId must reach read_task_json as a string; integer
+        # 0 is a real id ("0").
+        task_id = _norm_id(tool_input.get("taskId"))
         # team_name resolved at function scope above; consumed here by the
         # disk-fallback read and the self-completion carve-out predicate
         # (is_self_complete_exempt keys on team-config agentType).
@@ -2759,7 +2761,7 @@ def evaluate_lifecycle(
         # write-time rules below all consume one disk read per
         # non-completed TaskUpdate. Single-pay disk cost across all
         # write-time rules that need task_a's subject + blocks.
-        task_id = tool_input.get("taskId", "") or ""
+        task_id = _norm_id(tool_input.get("taskId"))
         # Named store only: a bare-base file is not this store's task and
         # must never be journaled under this store's `team`.
         task_a = (

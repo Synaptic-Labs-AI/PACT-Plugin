@@ -455,6 +455,40 @@ def test_response_task_without_metadata_journals_the_disk_owner_and_subject(tmp_
         ("architect", "coverage subject")]
 
 
+@pytest.mark.parametrize("response_task", [False, True])
+def test_integer_task_id_reads_the_task_from_disk_and_journals_the_row(
+        tmp_path, response_task):
+    """A JSON-number taskId reaches the disk read as a string: the gate exits
+    0 with no load-failure advisory and journals the HANDOFF row under "7",
+    both for the recorded response with no task and for a response task
+    without metadata."""
+    task = {"id": "7", "owner": "architect", "subject": "coverage subject",
+            "status": "completed", "metadata": {"handoff": HANDOFF}}
+    home = _home(tmp_path, task=task, context=True, lead_session=SID)
+    payload = _response_without_metadata(task) if response_task else dict(B2_PAYLOAD)
+    payload["tool_input"] = {"taskId": 7, "status": "completed"}
+    result = _run(GATE, home, payload)
+    assert result.returncode == 0, result.stderr
+    assert "runtime failure" not in result.stdout, result.stdout
+    assert "Hook load error" not in result.stderr, result.stderr
+    assert [(r.get("task_id"), r.get("agent")) for r in _handoff_rows(home)] == [
+        ("7", "architect")]
+
+
+def test_integer_task_id_on_a_metadata_write_runs_every_rule(tmp_path):
+    """A JSON-number taskId on a non-completing metadata write reaches both
+    disk reads (the audit_summary mirror and the shared write-time read) as
+    a string, so the gate does not abort into its runtime-failure advisory."""
+    home = _home(tmp_path, context=True, lead_session=SID)
+    payload = dict(B2_PAYLOAD)
+    payload["agent_type"] = "pact-architect"
+    payload["tool_input"] = {"taskId": 7, "metadata": {"audit_summary": "GREEN"}}
+    result = _run(GATE, home, payload)
+    assert result.returncode == 0, result.stderr
+    assert "runtime failure" not in result.stdout, result.stdout
+    assert "Hook load error" not in result.stderr, result.stderr
+
+
 def test_response_task_without_metadata_reads_the_disk_subject_for_the_teachback_check(
         tmp_path):
     """The teachback check reads the task file's subject: a file subject that
