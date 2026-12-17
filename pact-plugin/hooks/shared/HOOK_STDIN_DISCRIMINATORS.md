@@ -98,16 +98,17 @@ should re-measure rather than cite it.
   Such a frame also fires at the teammate's TURN END while it holds an
   in-progress task, so it is not a completion signal. Measured live with the
   4.9.5 plugin: a teammate's turn-end TaskCompleted fire wrote an
-  `agent_handoff` row for a task that still read `in_progress` after the
-  fire, so the fire does not complete the task. Two live probes recorded each hook's stdin, one across
-  three completion paths and one where a teammate ended its turn twice on an
-  in-progress task; every in-process teammate TaskCompleted fire they
-  recorded (8) carried the teammate's own `agent_type`. `agent_handoff_emitter` skips its handoff emit on an
-  owned task for every frame with a non-blank, non-lead `agent_type` that
-  passes `is_canonical_journal_frame`: in-process teammates and Agent-tool
-  subagents. That is harmless for both, because the lead-side emit writes the
-  row at the `TaskUpdate(status=completed)` that completes the task. An
-  unowned task, a lead frame and a frame with no `agent_type` keep the emit.
+  `agent_handoff` row for a task that still read `in_progress` after the fire,
+  so the fire does not complete the task. Two live probes recorded each hook's
+  stdin, one across three completion paths and one where a teammate ended its
+  turn twice on an in-progress task; every in-process teammate TaskCompleted
+  fire they recorded (8) carried the teammate's own `agent_type`.
+  `agent_handoff_emitter` skips its handoff emit on an owned task for every
+  frame with a non-blank, non-lead `agent_type` that passes
+  `is_canonical_journal_frame`: in-process teammates and Agent-tool subagents.
+  That is harmless for both, because the lead-side emit writes the row at the
+  `TaskUpdate(status=completed)` that completes the task. An unowned task, a
+  lead frame and a frame with no `agent_type` keep the emit.
 - **`team_name`** — absent on most events; present on stdin only for a
   **teammate `TaskCompleted`** frame (see the table). It identifies the team,
   not the role, and it is NOT a "this is a teammate" flag you can rely on for

@@ -141,8 +141,9 @@ def append_failure(
                 session source, pin_caps_gate the tool name; note_deferral
                 leaves it unset and puts the hook name in error.
         dedupe_key: When given, the record stores its sha256 hex as
-                "dedupe_key", and nothing is appended if a kept entry already
-                has this classification and that dedupe_key. The full key is
+                "dedupe_key", and nothing is appended if an entry that this
+                append's rotation keeps already has this classification and
+                that dedupe_key. The full key is
                 hashed, never a truncated copy. The check runs under the same
                 lock as the append, so concurrent callers log once. None
                 appends every call.
@@ -212,15 +213,17 @@ def append_failure(
                     continue
                 kept.append(stripped)
 
-            if "dedupe_key" in record and any(
-                _same_entry(line, record) for line in kept
-            ):
-                return
-
             # Ring buffer cap: keep the most recent (MAX_ENTRIES - 1) so the
             # new record lands within the cap.
             if len(kept) > MAX_ENTRIES - 1:
                 kept = kept[-(MAX_ENTRIES - 1):]
+
+            # After the trim: an entry this append would drop must not
+            # suppress it.
+            if "dedupe_key" in record and any(
+                _same_entry(line, record) for line in kept
+            ):
+                return
 
             new_line = json.dumps(record, separators=(",", ":"))
             kept.append(new_line)
