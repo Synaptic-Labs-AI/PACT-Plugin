@@ -632,9 +632,10 @@ class TestReviewScratchLifecycle:
          "characters of the session id", "the session-tag fallback"),
         ("a label that rises by one each review round", "the never-reused label rule"),
         ("never reuse a label", "the explicit label-reuse prohibition"),
-        ("never reuse a label, except for the same-label re-runs below: a `begin` that was killed or keeps running "
-         "in the background, and the `--lane` re-run after `root moved`)", (
-         "the label rule's two same-label exceptions, stated where the rule is")),
+        ("never reuse a label, except for the same-label re-runs below: a retry after exit 1, 2 or 3, a `begin` that "
+         "was killed or keeps running in the background, a warm lane's one re-run after exit 1 or 2, and the "
+         "`--lane` re-run after `root moved`)", (
+         "the label rule's same-label exceptions, every one named where the rule is")),
         ("fills `{scratch_dir}` with the `scratch_dir` value it prints", (
          "the placeholder fill, from the helper's printed value")),
         ("The cold call omits `--lane`", "the no-lane cold call"),
@@ -712,9 +713,13 @@ class TestReviewScratchLifecycle:
          "what to do with a reclaiming sweep that is backgrounded or stopped at its timeout, and what is protected")),
         ("If `begin` is killed before it prints its JSON, or keeps running in the background past the timeout, "
          "re-run the same `begin` with the same label and use the round it prints; if the first `begin` still "
-         "runs in the background, stop it with `TaskStop` or wait for it to finish before running `end` for that "
-         "round, since it can recreate a round that `end` removed.", (
-         "the killed- and background-begin re-run rule and its stop-before-end condition")),
+         "runs in the background, never stop it, as with the sweep below: wait for that background task to finish "
+         "before running `end` for that round, since it can recreate a round that `end` removed.", (
+         "the killed- and background-begin re-run rule and its wait-before-end condition")),
+        ("never while a warm reviewer of that round still runs probes in its lane. Until then, a round with nothing "
+         "written under its root for the orphan age can be removed by another session's sweep: when you leave a "
+         "review open across a long break, tell the user.", (
+         "the open-round warning, placed where the round's end state is defined")),
         (f"Whenever a round-start `begin` warns that its sweep stopped at its {BUDGET} time budget, skipped a root "
          "whose walk overran an earlier budget, or kept a root without judging it at its entry limit "
          "(`run the sweep command, which has no entry limit`), run the same script's `sweep` with the same `--session` tag and "
@@ -2530,6 +2535,8 @@ class TestDuplicateColdFindingsMerge:
     ("an aside carrying this session's tag", "the aside clause gives the agent no action"),
     ("this session's own root", "only this session's root at its own path is protected, not an aside with its tag"),
     ("wait for it to finish or stop it with `TaskStop`", "a reclaiming sweep is never stopped"),
+    ("stop it with `TaskStop` or wait for it to finish before running `end`", "a backgrounded begin is never stopped"),
+    ("the same-label re-runs below: a `begin` that was killed", "the label exceptions start with the exit retries"),
 ])
 def test_review_scratch_drops_the_replaced_wording(old, lost):
     """The moved-root rebuild message and the reclaiming sweep no longer use the

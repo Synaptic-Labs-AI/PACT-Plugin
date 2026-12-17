@@ -282,18 +282,14 @@ so a root of only old directories is idle. A root with nothing to date is kept
 old its other entries are, with the warning 'contents dated in the future',
 while those entries are dated ahead: a later sweep removes it once those dates
 plus the orphan age pass, or remove it by hand once its session is dead. A
-directory below a root that the walk cannot read keeps the root without
+directory below a root or an aside that the walk cannot read keeps it without
 judging it ('cannot judge: unreadable directory PATH'), unless it has no search
 (x) permission for anyone: then it counts as an entry dated by the later of its
-own modification and change times. An aside with nothing
-to date is removed; one holding a file or directory dated over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is
-treated as live (renamed back like any live aside).
-In an earlier sweeper's aside only files count toward its age (a directory
-dated over {FUTURE_SLACK_SECONDS / 3600:g} h ahead still keeps it, as above); a subdirectory the walk cannot
-read keeps the aside when its own time is within the orphan age, and otherwise
-does not count. So a root of only directories that a sweeper moved aside and
-then crashed before re-checking is deleted by a later sweep however recently
-its directories changed.
+own modification and change times. An earlier sweeper's aside is judged like a
+root, except that one with nothing to date is removed and one holding a file or
+directory dated over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is treated as live (renamed back like any
+live aside). So an aside whose sweeper crashed while deleting it is kept until
+the directories that delete changed are older than the orphan age.
 
 Every root or aside kept without a verdict (for example group-writable, a
 foreign marker, no marker and no rNN directory, entry-limit over
@@ -1617,12 +1613,7 @@ def _not_a_directory_warning(path):
     return f"review-scratch: warning: skipped {path}: not a directory"
 
 
-def _unreadable_dir_fresh(st, now, threshold_s):
-    """An unreadable subdirectory's own lstat mtime: fresh is evidence, else none."""
-    return now - threshold_s <= st.st_mtime <= now + FUTURE_SLACK_SECONDS
-
-
-def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_dirs=False,
+def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None,
                       entry_cap=True, touch=None, facts=None):
     """Judge a pinned candidate; see _judge_walk.
 
@@ -1631,23 +1622,22 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_d
     facts["newest_mtime"] covers every counted entry; the verdict stays fresh
     whatever stops that walk early (it then covers the entries reached).
     """
-    verdict = _judge_walk(root_fd, display, now, threshold_s, deadline, count_dirs,
-                          entry_cap, touch, facts)
+    verdict = _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch,
+                          facts)
     if facts is not None and "first" in facts:
         return facts["first"]
     return verdict
 
 
-def _judge_walk(root_fd, display, now, threshold_s, deadline, count_dirs, entry_cap,
-                touch, facts):
+def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, facts):
     """Judge a pinned candidate: ("fresh"|"stale"|"no-evidence"|"entry-limit"|"walk-limit"|"mount-point"|"unreadable"|"error"|"budget", detail).
 
-    What counts is in HELP_SWEEP; count_dirs adds directories below the root.
+    What counts is in HELP_SWEEP: files and directories below the candidate.
     Each directory's entries are judged before its subdirectories, and the walk
     returns at the first fresh one unless facts' "walk_on" goes on (see
     judge_liveness_fd). A subdirectory that cannot be read gives
-    "unreadable" with count_dirs (a session root) and is otherwise judged by its
-    own mtime; a vanished entry is skipped. A walk that found no fresh entry
+    "unreadable" when it is searchable and is otherwise dated by the later of its
+    mtime and ctime; a vanished entry is skipped. A walk that found no fresh entry
     but skipped one dated over 1 h ahead gives no-evidence with FUTURE_DETAIL,
     however old its other entries are. With a
     deadline (a _monotonic() value) a walk still running stops with "budget". With
@@ -1717,15 +1707,14 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, count_dirs, entry_
                             return ("mount-point", f"mount point at {child}"), []
                         subdirs.append((entry.name, child, st))
                         if st.st_mtime > now + FUTURE_SLACK_SECONDS:
-                            # An aside's too: a partial delete never dates a directory ahead.
                             future = True
-                        elif count_dirs:
-                            counted_at(st.st_mtime)
-                            if st.st_mtime >= now - threshold_s:
-                                verdict = fresh(child)
-                                if verdict:
-                                    return verdict, []
-                            counted = True
+                            continue
+                        counted_at(st.st_mtime)
+                        if st.st_mtime >= now - threshold_s:
+                            verdict = fresh(child)
+                            if verdict:
+                                return verdict, []
+                        counted = True
                         continue
                     if st.st_nlink > 1:
                         continue
@@ -1778,37 +1767,35 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, count_dirs, entry_
                         return verdict
                     stack[-1] = (child_fd, iter(child_subdirs), True)
                     continue
-            if count_dirs:
-                if dir_st.st_mode & 0o111:
-                    # A session root's unreadable directory gives no age to trust: keep the root.
-                    return ("unreadable", f"unreadable directory {child}")
-                # No one may search it, so nothing below it can be created or changed
-                # through a path, and making it searchable again is a chmod that sets its
-                # ctime: the later of its mtime and ctime bounds every such write. Not
-                # covered: a process holding a descriptor or cwd below it can still write
-                # there without changing either time. Accepted because a live session would
-                # have to do nothing else for the whole orphan age, with no marker heartbeat.
-                # Also not covered: a privileged writer (CAP_DAC_OVERRIDE) that ignores the
-                # missing x bit, and a bind mount of one of its subdirectories made elsewhere,
-                # whose writes land below it through the other path. Accepted because both
-                # need deliberate privileged action on another session's scratch, which a
-                # helper-made root never invites.
-                dated = max(dir_st.st_mtime, dir_st.st_ctime)
-                if dated > now + FUTURE_SLACK_SECONDS:
-                    future = True
-                    continue
-                counted_at(dated)
-                if dated >= now - threshold_s:
-                    verdict = fresh(child)
-                    if verdict:
-                        return verdict
-                # The scan above counted it by its mtime, or set future instead when that
-                # mtime was over 1 h ahead.
+            if dir_st.st_mode & 0o111:
+                # An unreadable directory gives no age to trust: keep the candidate. A
+                # leftover aside too: our delete fchmods each child to 0700 before entering
+                # it and a root holding one is never moved aside, so one found in an aside
+                # was made after the move, by a live session.
+                return ("unreadable", f"unreadable directory {child}")
+            # No one may search it, so nothing below it can be created or changed
+            # through a path, and making it searchable again is a chmod that sets its
+            # ctime: the later of its mtime and ctime bounds every such write. Not
+            # covered: a process holding a descriptor or cwd below it can still write
+            # there without changing either time. Accepted because a live session would
+            # have to do nothing else for the whole orphan age, with no marker heartbeat.
+            # Also not covered: a privileged writer (CAP_DAC_OVERRIDE) that ignores the
+            # missing x bit, and a bind mount of one of its subdirectories made elsewhere,
+            # whose writes land below it through the other path. Accepted because both
+            # need deliberate privileged action on another session's scratch, which a
+            # helper-made root never invites.
+            dated = max(dir_st.st_mtime, dir_st.st_ctime)
+            if dated > now + FUTURE_SLACK_SECONDS:
+                future = True
                 continue
-            if _unreadable_dir_fresh(dir_st, now, threshold_s):
+            counted_at(dated)
+            if dated >= now - threshold_s:
                 verdict = fresh(child)
                 if verdict:
                     return verdict
+            # The scan above counted it by its mtime, or set future instead when that
+            # mtime was over 1 h ahead.
+            continue
     except OSError as exc:
         return ("error", f"{current}: {exc}")
     finally:
@@ -2224,12 +2211,10 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
     left = [] if left is None else left
 
     def judge(fd, where, limit, touch=None, facts=None):
-        # A leftover aside's directory times are not evidence: a dead sweeper's
-        # partial delete refreshed every directory it emptied.
         # Only a round-start begin caps the entries a walk visits; the sweep command walks all.
         return judge_liveness_fd(
-            fd, where, _now(), threshold_s, limit, count_dirs=kind == "root",
-            entry_cap=deadline is not None, touch=touch, facts=facts,
+            fd, where, _now(), threshold_s, limit, entry_cap=deadline is not None,
+            touch=touch, facts=facts,
         )
 
     def out_of_time():
@@ -2494,8 +2479,8 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             left.append(display)
             return skip("sweep time budget spent")
         if verdict == "no-evidence" and kind == "leftover":
-            # It passed the activity gate: a half-deleted aside with no files is
-            # dead; one holding a file dated ahead may be live, so it counts as found live.
+            # It passed the activity gate: a half-deleted aside with nothing to date is
+            # dead; one holding an entry dated ahead may be live, so it counts as found live.
             verdict = "fresh" if detail == FUTURE_DETAIL else "stale"
         if verdict == "fresh":
             if kind == "leftover" and found == tag and not dry_run:
@@ -3346,7 +3331,10 @@ def cmd_begin(args):
         # removed or failed something: begin's own report reserves failed= for
         # its own leftovers. Every exit-3 refusal carries it, so a refused begin
         # says why sibling roots were kept.
-        sweep_summary = sweep_summary_line(parent, orphan_hours, False, sweep_result)
+        sweep_summary = (
+            sweep_summary_line(parent, orphan_hours, False, sweep_result)
+            if sweeps and sweep_skip is None else ""
+        )
         sweep_detail = list(sweep_warnings)
         sweep_detail.extend(
             f"review-scratch: warning: sweep failed {item['path']}: {item['error']}"
