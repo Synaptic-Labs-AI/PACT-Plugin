@@ -568,6 +568,7 @@ _CAPTURED_FRAMES.update({
     },
 })
 
+
 def captured_frame(label):
     """Return a deep copy of the captured frame stored under ``label``.
 
@@ -810,9 +811,10 @@ def captured_taskcompleted_subagent():
 
 
 def recorded_fields_taskcompleted_teammate_inprocess_turn_end():
-    """A recorded FIELD LIST, not a recorded key set: in-process teammate TaskCompleted fired at its TURN END on an
-    in-progress task: agent_id and teammate_name present, agent_type the
-    member name, session_id the lead's. Only the recorded fields are real."""
+    """A recorded FIELD LIST, not a recorded key set: in-process teammate
+    TaskCompleted fired at its TURN END on an in-progress task: agent_id and
+    teammate_name present, agent_type the member name, session_id the
+    lead's. Only the recorded fields are real."""
     return captured_frame("taskcompleted_teammate_inprocess_turn_end")
 
 

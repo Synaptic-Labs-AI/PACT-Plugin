@@ -147,6 +147,12 @@ class TestUnavailableReason:
         _cached_context(monkeypatch, team_name="t")
         assert unavailable_reason() == REASON_SESSION_CONTEXT_NO_PROJECT_DIR
 
+    def test_session_id_alone_without_project_dir_is_no_project_dir(self, monkeypatch):
+        """A file whose only value is session_id loaded a value, so a blank
+        project_dir reads no_project_dir."""
+        _cached_context(monkeypatch, session_id=SID)
+        assert unavailable_reason() == REASON_SESSION_CONTEXT_NO_PROJECT_DIR
+
     def test_a_raising_context_read_is_missing(self, monkeypatch):
         def boom():
             raise RuntimeError("x")

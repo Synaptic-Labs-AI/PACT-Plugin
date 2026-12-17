@@ -425,6 +425,86 @@ def test_response_task_without_metadata_reads_teachback_submit_from_disk(
     assert (MISSING_TEACHBACK in result.stdout) is warned, result.stdout
 
 
+def _response_without_metadata(task, **response_fields):
+    """B2_PAYLOAD whose tool_response carries `task` without its metadata,
+    with `response_fields` overriding the disk task's values."""
+    response_task = {k: v for k, v in task.items() if k != "metadata"}
+    response_task.update(response_fields)
+    payload = dict(B2_PAYLOAD)
+    payload["tool_response"] = {**payload["tool_response"], "task": response_task}
+    return payload
+
+
+def _context_text(result):
+    """The advisory text the gate returned, or "" when it returned none."""
+    output = json.loads(result.stdout)
+    return output.get("hookSpecificOutput", {}).get("additionalContext", "")
+
+
+def test_response_task_without_metadata_journals_the_disk_owner_and_subject(tmp_path):
+    """The task file replaces the WHOLE metadata-less response task, not only
+    its metadata: when the response's owner and subject differ from the
+    file's, the lead-side emit journals the file's owner and subject."""
+    task = {"id": "7", "owner": "architect", "subject": "coverage subject",
+            "status": "completed", "metadata": {"handoff": HANDOFF}}
+    home = _home(tmp_path, task=task, context=True, lead_session=SID)
+    result = _run(GATE, home, _response_without_metadata(
+        task, owner="response-owner", subject="response subject"))
+    assert result.returncode == 0, result.stderr
+    assert [(r.get("agent"), r.get("task_subject")) for r in _handoff_rows(home)] == [
+        ("architect", "coverage subject")]
+
+
+def test_response_task_without_metadata_reads_the_disk_subject_for_the_teachback_check(
+        tmp_path):
+    """The teachback check reads the task file's subject: a file subject that
+    names a teachback, with no teachback_submit, is warned even though the
+    response subject names ordinary work."""
+    task = {"id": "7", "owner": "architect", "subject": "architect: TEACHBACK for x",
+            "status": "completed", "metadata": {}}
+    home = _home(tmp_path, task=task, context=True, lead_session=SID)
+    result = _run(GATE, home, _response_without_metadata(
+        task, subject="architect: implement x"))
+    assert result.returncode == 0, result.stderr
+    assert MISSING_TEACHBACK in _context_text(result), result.stdout
+
+
+SCHEMA_ADVISORY = "Task 7 metadata.handoff missing required fields: produced"
+
+
+@pytest.mark.parametrize("disk_handoff, warned", [
+    ({k: v for k, v in HANDOFF.items() if k != "produced"}, True), (HANDOFF, False)])
+def test_response_task_without_metadata_reads_the_disk_handoff_for_the_schema_advisory(
+        tmp_path, disk_handoff, warned):
+    """The completion-time HANDOFF schema advisory reads the task file's
+    HANDOFF when the response task has no metadata. Control: a complete
+    HANDOFF draws no advisory."""
+    task = {"id": "7", "owner": "architect", "subject": "coverage subject",
+            "status": "completed", "metadata": {"handoff": disk_handoff}}
+    home = _home(tmp_path, task=task, context=True, lead_session=SID)
+    result = _run(GATE, home, _response_without_metadata(task))
+    assert result.returncode == 0, result.stderr
+    assert (SCHEMA_ADVISORY in _context_text(result)) is warned, result.stdout
+
+
+ARTIFACT_ADVISORY = "completed without an artifact_paths journal event"
+
+
+@pytest.mark.parametrize("disk_metadata, warned", [
+    ({"handoff": HANDOFF, "skipped": True}, False), ({"handoff": HANDOFF}, True)])
+def test_response_task_without_metadata_reads_the_disk_skip_for_the_artifact_backstop(
+        tmp_path, disk_metadata, warned):
+    """The artifact-paths backstop reads metadata.skipped from the task file
+    when the response task has no metadata, so a skipped phase draws no
+    nudge. Control: the same phase task without the skip is nudged."""
+    task = {"id": "7", "owner": "architect", "subject": "PREPARE: coverage-feature",
+            "status": "completed", "metadata": disk_metadata}
+    home = _home(tmp_path, task=task, context=True, lead_session=SID)
+    result = _run(GATE, home, _response_without_metadata(task))
+    assert result.returncode == 0, result.stderr
+    assert (ARTIFACT_ADVISORY in _context_text(result)) is warned, result.stdout
+
+
 def test_b2_no_context_reads_a_store_reached_by_two_spellings(tmp_path):
     """Two spellings of one store, as a case-insensitive filesystem gives:
     tasks/mixed-team is a symlink to tasks/Mixed-Team, the store of the team

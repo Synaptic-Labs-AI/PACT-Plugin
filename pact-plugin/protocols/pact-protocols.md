@@ -2541,7 +2541,7 @@ Events are JSONL entries with common fields `v` (schema version), `type`, and `t
 | `phase_transition` | orchestrate, comPACT | `phase`, `status` (`started`/`completed`) | Determine current phase |
 | `checkpoint` | orchestrate command | `phase` (+ workflow-specific snapshot) | Fast recovery point |
 | `agent_dispatch` | orchestrate, comPACT | `agent`, `task_id`, `phase` | Track active agents |
-| `agent_handoff` | agent_handoff_emitter hook | `agent`, `task_id`, `task_subject`, `handoff` (dict) | Completed work (GC-proof HANDOFF store) |
+| `agent_handoff` | agent_handoff_emitter hook; task_lifecycle_gate hook (lead-side emit) | `agent`, `task_id`, `task_subject`, `handoff` (dict) | Completed work (GC-proof HANDOFF store) |
 | `commit` | orchestrate, comPACT | `sha`, `message`, `phase` | Track committed work |
 | `s2_state_seeded` | orchestrate command | `worktree`, `agents`, `boundaries` | Restore S2 coordination state |
 | `review_dispatch` | peer-review command | `pr_number`, `pr_url`, `reviewers` | Track review phase |
