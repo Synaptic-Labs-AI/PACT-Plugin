@@ -634,7 +634,8 @@ class TestReviewScratchLifecycle:
          "the rule to report every warning begin prints"),
         ("`begin` exits 1 (a usage error, including a malformed session, label or lane, or a relative root, "
          "or a root it cannot create, including an unreadable one), "
-         "2 (a refused root: unsafe, misnamed or holding another session's marker) or 3 "
+         "2 (a refused root: unsafe, misnamed, holding another session's marker, or moved by another session's "
+         "sweep, which the message names as `root moved`) or 3 "
          "(free space below the threshold or unmeasurable) without creating a "
          "usable round and prints no JSON", (
          "the begin failure contract — no usable round and no JSON on 1/2/3")),
@@ -724,18 +725,9 @@ class TestReviewScratchLifecycle:
             f"the cold lane's Dispatch paragraph lost {lost} ({token!r})"
         )
 
-    def test_absent_is_not_stated_as_certainly_the_sweep(self):
-        """absent= can also mean a wrong label, so the paragraph no
-        longer says the sweep removed the round."""
-        assert "another session's sweep removed the round after it sat idle" not in _paragraph(
-            self.DISPATCH_MARKER
-        ), "the Dispatch paragraph again says absent= always means the sweep removed the round"
-        for old in (
-            "the round is gone: most likely", "can take as long as deleting a dead root",
-            "plus the time to delete every dead root it judged within that budget",
-            "the round was not created", "2 (a refused root, session or label)", "`begin` exits 1 (usage)",
-            "unsafe, misnamed, unreadable or holding",
-        ):
+    def test_dispatch_drops_the_exit_wording_main_shipped(self):
+        """The exit list main shipped was replaced by the reclassified exits."""
+        for old in ("2 (a refused root, session or label)", "`begin` exits 1 (usage)"):
             assert old not in _paragraph(self.DISPATCH_MARKER), (
                 f"the Dispatch paragraph still carries the replaced wording {old!r}"
             )
@@ -776,18 +768,6 @@ class TestReviewScratchLifecycle:
                 f"the {step!r} lifecycle step names review_scratch.py — the "
                 f"script's one home is the Dispatch paragraph"
             )
-
-    def test_dispatch_drops_the_replaced_killed_begin_wording(self):
-        """The explanation of who finishes a killed begin's delete was replaced
-        by the instruction to run the sweep command; none of it may return."""
-        section = _cold_section()
-        for old in (
-            "a kill after the round directory is made leaves the round",
-            "the same-label re-run is still correct",
-            "The re-run's sweep finishes the interrupted delete",
-            "If that re-run warns that its sweep stopped",
-        ):
-            assert old not in section, f"the cold lane still carries the replaced wording {old!r}"
 
     def test_scratch_dir_definition_names_the_round_layout(self):
         lines = [ln for ln in _peer_review_text().splitlines()
@@ -893,6 +873,9 @@ class TestReviewScratchLifecycle:
              "the exit-2 qualifier on the round-path refusal")),
             ("stop the reviewers already running with `TaskStop` first and end "
              "the round at that end state", "the round-path refusal recovery"),
+            ("A `root moved` refusal is not this case: another session's sweep moved the root, so re-run "
+             "that `begin` as for any other exit 2.", (
+             "the moved-root refusal re-runs begin instead of stopping the reviewers")),
             ("Exit 3 is not this case: its free-space message names the root, "
              "but it keeps the exit-3 disposition above, so the reviewers "
              "already dispatched run to their own end state", (

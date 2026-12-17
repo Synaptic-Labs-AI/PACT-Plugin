@@ -79,9 +79,10 @@ def make_review_root(tmp_path, tag="0a1b2c3d"):
     return root, marker
 
 
-@pytest.mark.parametrize(("ahead_seconds", "kept"), [(HOUR, True), (HOUR + 1, False)])
-def test_sweep_counts_a_file_exactly_one_hour_ahead(tmp_path, capsys, clock, ahead_seconds, kept):
-    """A file at most 1 h in the future is live evidence; one second past it is ignored."""
+@pytest.mark.parametrize(("ahead_seconds", "live"), [(HOUR, True), (HOUR + 1, False)])
+def test_sweep_counts_a_file_exactly_one_hour_ahead(tmp_path, capsys, clock, ahead_seconds, live):
+    """A file at most 1 h in the future is live evidence; one second past it
+    keeps the root unjudged as dated in the future."""
     parent = tmp_path / "parent"
     parent.mkdir(mode=0o700)
     root = make_session_root(parent, "0a1b2c3d", files=("r01/old.txt", "r01/ahead.txt"))
@@ -90,12 +91,12 @@ def test_sweep_counts_a_file_exactly_one_hour_ahead(tmp_path, capsys, clock, ahe
     rc, out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(parent))
     assert rc == 0, err
     payload = json.loads(out)
-    assert root.is_dir() is kept
-    if kept:
-        reasons = {os.path.basename(item["path"]): item["reason"] for item in payload["skipped"]}
+    assert root.is_dir() and payload["swept"] == [], payload
+    reasons = {os.path.basename(item["path"]): item["reason"] for item in payload["skipped"]}
+    if live:
         assert reasons.get(root.name, "<absent>").startswith("live: ")
     else:
-        assert payload["swept"] == [str(root)]
+        assert reasons.get(root.name) == "no-evidence: contents dated in the future", payload
 
 
 @pytest.mark.parametrize("command", ["begin", "end", "prune"])

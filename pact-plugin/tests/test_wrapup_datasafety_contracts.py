@@ -217,10 +217,7 @@ class TestStep3ReviewScratchSweep:
             "backgrounded one before the prune"
         )
         for old in ("Run this only after every review round",
-                    "no data is lost: run the same sweep again",
-                    "a later sweep finishes any delete it interrupted",
-                    "if a round is still live, prune with",
-                    "it never touches this session's own review rounds"):
+                    "if a round is still live, prune with"):
             assert old not in step3, f"step 3 still carries the replaced wording {old!r}"
         assert (
             'run `python3 "{plugin_root}/scripts/review_scratch.py" sweep --session 3f2a9c1e '

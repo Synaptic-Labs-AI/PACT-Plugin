@@ -4637,10 +4637,11 @@ def test_sweep_keeps_a_future_only_root_as_no_evidence(tmp_path, capsys, clock):
     assert not control.exists()
 
 
-@pytest.mark.parametrize("ahead_minutes, kept", [(59, True), (61, False)])
-def test_sweep_future_slack_boundary(tmp_path, capsys, clock, ahead_minutes, kept):
+@pytest.mark.parametrize("ahead_minutes, live", [(59, True), (61, False)])
+def test_sweep_future_slack_boundary(tmp_path, capsys, clock, ahead_minutes, live):
     """A stale file plus one file ahead of now: within the 1 h slack the future
-    file is live evidence; past it, it is ignored and the stale file decides."""
+    file is live evidence; past it, the root is kept unjudged as dated in the
+    future, never swept on the stale file."""
     parent = sweep_parent_dir(tmp_path)
     root = make_session_root(
         parent, "0a1b2c3d", age_hours=200, marker=False,
@@ -4650,11 +4651,11 @@ def test_sweep_future_slack_boundary(tmp_path, capsys, clock, ahead_minutes, kep
     os.utime(root / "r01/ahead.txt", (ahead, ahead))
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
-    assert root.is_dir() is kept
-    if kept:
+    assert root.is_dir() and payload["swept"] == [], payload
+    if live:
         assert _reasons(payload).get(root.name, "<absent>").startswith("live: ")
     else:
-        assert payload["swept"] == [str(root)]
+        assert _reasons(payload).get(root.name) == FUTURE_REASON, payload
 
 
 def test_sweep_judges_a_symlink_by_its_own_time(tmp_path, capsys, clock):
@@ -6621,6 +6622,159 @@ def test_a_root_with_no_counted_file_is_reported_and_cached(tmp_path, capsys, cl
         f"{root} without judging it: {FUTURE_REASON} (cached); remove it by hand once its session is dead, "
         "or a later sweep removes it once those dates plus the orphan age pass\n"
     ) in err, err
+
+def _old_root_with_a_file_dated_ahead(parent, tag="0a1b2c3d"):
+    """A marked root whose marker and round file are 200 h old, plus one
+    counted file dated past the future slack."""
+    root = make_session_root(parent, tag, age_hours=200)
+    ahead = root / "r01" / "lane" / "new.txt"
+    ahead.write_text("x", encoding="utf-8")
+    os.utime(ahead, (NOW + AHEAD, NOW + AHEAD))
+    return root, ahead
+
+
+def test_a_root_holding_one_entry_dated_ahead_is_kept_beside_old_entries(tmp_path, capsys, clock):
+    """Contents dated over 1 h ahead keep a root unjudged whatever the age of
+    its other entries: an old marker and an old file do not make it stale."""
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)  # the record lives in your own root
+    root, _ahead = _old_root_with_a_file_dated_ahead(parent)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [], payload
+    assert root.is_dir() and (root / review_scratch.SESSION_MARKER).is_file()
+    assert _reasons(payload)[root.name] == FUTURE_REASON, payload
+    assert f"{review_scratch.UNJUDGED_PREFIX}{root} without judging it: {FUTURE_REASON}; " in err, err
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload)[root.name] == f"{FUTURE_REASON} (cached)", payload
+
+
+@pytest.mark.parametrize(
+    ("hours_later", "swept"),
+    [(1, False), (review_scratch.DEFAULT_ORPHAN_HOURS + 4, True)],
+    ids=["within-the-age", "past-the-age"],
+)
+def test_a_root_whose_entry_dated_ahead_has_come_into_range_is_judged_normally(
+    tmp_path, capsys, monkeypatch, hours_later, swept
+):
+    """Once the clock passes an entry that was dated ahead it counts like any
+    other: the root is live within the orphan age and swept once that age
+    has passed since the entry's date."""
+    parent = sweep_parent_dir(tmp_path)
+    root, _ahead = _old_root_with_a_file_dated_ahead(parent)
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW + AHEAD + hours_later * HOUR)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert (str(root) in payload["swept"]) is swept, payload
+    assert root.exists() is not swept
+    if not swept:
+        assert _reasons(payload)[root.name].startswith("live: "), payload
+
+
+def test_a_root_dated_ahead_at_the_re_check_after_rename_is_moved_back_and_kept(tmp_path, capsys, clock, monkeypatch):
+    """A root judged stale whose contents are dated ahead by the re-check after
+    the rename is moved back to its name and kept unjudged, never deleted."""
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    real_judge = review_scratch.judge_liveness_fd
+    calls = []
+
+    def date_ahead_before_the_re_check(fd, display, now, threshold_s, deadline, **kwargs):
+        calls.append(display)
+        if len(calls) == 2:
+            ahead = os.path.join(display, "r01", "lane", "new.txt")
+            with open(ahead, "w", encoding="utf-8") as handle:
+                handle.write("x")
+            os.utime(ahead, (NOW + AHEAD, NOW + AHEAD))
+        return real_judge(fd, display, now, threshold_s, deadline, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", date_ahead_before_the_re_check)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert len(calls) == 2, calls
+    assert payload["swept"] == [], payload
+    assert root.is_dir() and (root / "r01" / "lane" / "new.txt").is_file()
+    assert f"{review_scratch.UNJUDGED_PREFIX}{root} without judging it: no-evidence after rename: " in err, err
+    assert "contents dated in the future" in err, err
+    assert not [p for p in parent.iterdir() if p.name.startswith(review_scratch.SWEEPING_PREFIX)]
+
+
+@pytest.mark.parametrize("name_taken", [False, True], ids=["restored", "name-taken"])
+def test_a_dead_sweepers_aside_holding_an_entry_dated_ahead_is_treated_as_live(
+    tmp_path, capsys, clock, monkeypatch, name_taken
+):
+    """An aside of a dead sweeper with an entry dated over 1 h ahead beside old
+    files may be live: it is renamed back to its session root's name like any
+    live aside, or left as an aside when that name is taken, never deleted."""
+    real_kill = os.kill
+
+    def dead_pid(pid, sig):
+        if pid == 424242:
+            raise ProcessLookupError(pid)
+        return real_kill(pid, sig)
+
+    monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
+    parent = sweep_parent_dir(tmp_path)
+    aside = _make_leftover(parent, "0a1b2c3d", 424242, 200)
+    marker = aside / review_scratch.SESSION_MARKER
+    marker.write_text("0a1b2c3d\n", encoding="utf-8")
+    _age(marker, 200)
+    ahead = aside / "r01" / "new.txt"
+    ahead.write_text("x", encoding="utf-8")
+    os.utime(ahead, (NOW + AHEAD, NOW + AHEAD))
+    home = parent / "pact-review-0a1b2c3d"
+    if name_taken:
+        make_session_root(parent, "0a1b2c3d", age_hours=1)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [], payload
+    reason = _reasons(payload)[aside.name]
+    if name_taken:
+        assert reason == "live: contents dated in the future", payload
+        assert aside.is_dir() and ahead.is_file()
+        _, again, _ = _sweep(capsys, parent)
+        assert _reasons(again)[aside.name] == "live: contents dated in the future", again
+    else:
+        assert reason == f"live: contents dated in the future; restored to {home}", payload
+        assert not aside.exists()
+        assert (home / "r01" / "new.txt").is_file()
+        assert f"sweep found {aside} live and renamed it back to {home}" in err, err
+
+def test_an_aside_dated_ahead_at_the_re_check_after_rename_is_kept_not_deleted(tmp_path, capsys, clock, monkeypatch):
+    """A dead sweeper's aside judged stale whose contents are dated ahead by the
+    re-check after the rename counts as found live there: it goes back to its
+    aside name and is not deleted."""
+    real_kill = os.kill
+
+    def dead_pid(pid, sig):
+        if pid == 424242:
+            raise ProcessLookupError(pid)
+        return real_kill(pid, sig)
+
+    monkeypatch.setattr(review_scratch.os, "kill", dead_pid)
+    parent = sweep_parent_dir(tmp_path)
+    aside = _make_leftover(parent, "0a1b2c3d", 424242, 200)
+    real_judge = review_scratch.judge_liveness_fd
+    calls = []
+
+    def date_ahead_before_the_re_check(fd, display, now, threshold_s, deadline, **kwargs):
+        calls.append(display)
+        if len(calls) == 2:
+            ahead = os.path.join(display, "r01", "new.txt")
+            with open(ahead, "w", encoding="utf-8") as handle:
+                handle.write("x")
+            os.utime(ahead, (NOW + AHEAD, NOW + AHEAD))
+        return real_judge(fd, display, now, threshold_s, deadline, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", date_ahead_before_the_re_check)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert len(calls) == 2, calls
+    assert payload["swept"] == [], payload
+    assert aside.is_dir() and (aside / "r01" / "new.txt").is_file()
+    assert _reasons(payload)[aside.name] == "live after rename: contents dated in the future", payload
 
 
 @pytest.mark.parametrize(
@@ -8728,7 +8882,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "Pause and refresh tell the lead to warn the user that a session idle past the orphan age can lose its kept round, "
         "naming `PACT_REVIEW_ORPHAN_HOURS` beside the 96 h default,",
         "only files count, and a subdirectory the walk cannot read keeps it only when that subdirectory changed "
-        "within the orphan age, so one with nothing to date is removed. An aside whose name carries a PID below 1 "
+        "within the orphan age, so one with nothing to date is removed, while one holding a file dated more than "
+        "1 h ahead is treated as live and renamed back like any live aside. An aside whose name carries a PID below 1 "
         "is never read as a live sweeper's.",
         "one with more than 1000000 entries or more than 128 directories deep",
         "even when it holds only directories; one with nothing it can date is kept instead",
@@ -8810,7 +8965,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "A sweep without `--dry-run` that finishes replaces a record file in its own root that it could not use "
         "(malformed or too deeply nested JSON, an oversized file, a file another user owns, or a symlink or other "
         "non-directory entry at that name) with its own records, or unlinks that name when it has none, so later "
-        "runs stop re-reading it; a short write is retried until the whole file is written, and a failed write "
+        "runs stop re-reading it; a file whose records are unchanged is still rewritten when it also holds entries "
+        "the read dropped; a short write is retried until the whole file is written, and a failed write "
         "leaves the old file in place and no temporary file; an empty directory at that name is removed first, and a "
         "non-empty one stays. A dry "
         "run, a sweep stopped by an error, and a sweep that finds the entry at that name changed since it read it "
@@ -8818,8 +8974,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "the write is not covered.",
         "stops the sweep with a `sweep stopped: ERROR` warning (the error's type name when it has no message), worded "
         "the same whether or not it had removed a root",
-        "one with nothing it can date (named `no-evidence: contents dated in the future` when its entries are dated "
-        "more than 1 h ahead)",
+        "one holding any entry dated more than 1 h ahead however old its other entries are (named "
+        "`no-evidence: contents dated in the future`)",
         "as long as the file the delete could not remove is still there, found without following a symlinked "
         "directory on its path.",
         "One kept because its contents are dated in the future stays while they are dated ahead, and a later sweep "
@@ -8831,6 +8987,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "one whose marker names another session, one holding a directory the sweep cannot read, and one of yours",
         "A parent of the root that vanishes while `begin` creates the root is not made again: `begin` exits 1 "
         "(`cannot create root`).",
+        "The peer-review instructions list a moved root among the exit-2 refusals and re-run `begin` on it rather "
+        "than stopping the round's reviewers.",
     ],
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
@@ -8839,7 +8997,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "one-off-unjudged", "reviewer-hardlink", "pause-refresh-hardlink", "internal-error",
         "summary-kept-roots", "killed-begin-sweep-command", "unusable-cache-replaced", "stopped-warning-wording",
         "future-dated-named", "stuck-entry-no-symlink", "future-dated-removal", "any-sweep-error-creates-round",
-        "unreadable-directory-kept", "vanished-parent-exit-1",
+        "unreadable-directory-kept", "vanished-parent-exit-1", "moved-root-peer-review",
     ],
 )
 def test_the_changelog_states_each_rule_the_code_holds(phrase):
@@ -9037,6 +9195,41 @@ def test_a_cache_that_cannot_be_encoded_leaves_no_tmp(tmp_path, monkeypatch):
     assert sorted(p.name for p in own.iterdir()) == [review_scratch.SWEEP_CACHE]
     assert cache.read_bytes() == before
 
+def test_a_cache_holding_a_malformed_entry_is_rewritten_when_its_records_are_unchanged(tmp_path, capsys, clock):
+    """A record file whose valid entries this sweep writes back unchanged, but
+    which also holds an entry the read drops as malformed, is replaced by this
+    sweep's own records, so the malformed entry is not re-read by every run."""
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    kept = make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("loose.txt",))
+    rc, _payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    cache = parent / f"pact-review-{OWN}" / review_scratch.SWEEP_CACHE
+    valid = json.loads(cache.read_text(encoding="utf-8"))
+    assert list(valid) == [kept.name], valid
+    cache.write_text(
+        json.dumps({**valid, "pact-review-0f0f0f0f": {"reason": "no-marker"}}, sort_keys=True), encoding="utf-8"
+    )
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload)[kept.name] == "no-marker (cached)", payload
+    assert json.loads(cache.read_text(encoding="utf-8")) == valid
+
+
+def test_a_cache_already_holding_exactly_its_records_is_not_rewritten(tmp_path, capsys, clock):
+    """A record file whose content is already what this sweep would write is
+    left as it is: the same inode, not a replacement."""
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("loose.txt",))
+    rc, _payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    cache = parent / f"pact-review-{OWN}" / review_scratch.SWEEP_CACHE
+    before = cache.stat().st_ino
+    rc, _payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert cache.stat().st_ino == before
+
 
 def test_an_unsafe_root_that_changed_since_its_record_warns_again(tmp_path, capsys, clock):
     """A cached unsafe keep holds only while the root's times are unchanged: a
@@ -9193,7 +9386,9 @@ def test_an_entry_the_gate_skips_for_good_is_neither_reported_nor_recorded(tmp_p
             "before or just after the delete (the warning names a non-directory there as one instead)",
             "when the aside itself could not be removed, while its device, inode and times are unchanged",
             "A root is idle when no single-link file and no directory below it changed within the orphan age",
-            "times over 1 h ahead and the root's own time never count, so a root of only old directories is idle",
+            "the root's own time never counts, so a root of only old directories is idle",
+            "A root holding any entry dated over 1 h ahead is kept however old its other entries are, with the "
+            "warning 'contents dated in the future', while those entries are dated ahead",
             "a file with more than one hard link never counts, so writes only to hard-linked files (such as git "
             "objects a clone shares with another checkout) do not keep a root alive;",
             "So a root of only directories that a sweeper moved aside and then crashed before re-checking is deleted "
@@ -9214,11 +9409,11 @@ def test_an_entry_the_gate_skips_for_good_is_neither_reported_nor_recorded(tmp_p
             "(96 h; set by --orphan-hours or PACT_REVIEW_ORPHAN_HOURS, 0 disables, other values below 24 exit 1). "
             "A disabled sweep checks the --parent argument (a relative or '..' path exits 1) but never opens the "
             "parent, so a missing or unsafe parent is not refused.",
-            "A root with nothing to date is kept (no-evidence); when it holds entries dated over 1 h ahead the warning "
-            "says 'contents dated in the future', and it is kept while they are dated ahead: a later sweep removes it "
-            "once those dates plus the orphan age pass, or remove it by hand once its session is dead. A directory "
-            "below a root that the walk cannot read keeps the root without judging it ('cannot judge: unreadable "
-            "directory PATH'). An aside with nothing to date is removed.",
+            "A root with nothing to date is kept (no-evidence).",
+            "while those entries are dated ahead: a later sweep removes it once those dates plus the orphan age pass, "
+            "or remove it by hand once its session is dead. A directory below a root that the walk cannot read keeps "
+            "the root without judging it ('cannot judge: unreadable directory PATH'). An aside with nothing to date is "
+            "removed; one holding a file dated over 1 h ahead is treated as live (renamed back like any live aside).",
             "or 128 deep, mount-point, an unreadable directory, no-evidence) is reported as",
             "Every root or aside kept without a verdict",
             "is reported as 'sweep kept PATH without judging it'",

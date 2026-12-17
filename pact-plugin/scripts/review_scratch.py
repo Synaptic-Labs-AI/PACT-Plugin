@@ -56,7 +56,7 @@ UNJUDGED_PREFIX = "review-scratch: warning: sweep kept "
 UNJUDGED_MARK = " without judging it: "
 NO_MARKER_REASON = "no-marker"  # no marker and no rNN directory: maybe not the helper's
 NO_EVIDENCE_REASON = "no-evidence"  # no counted file at all: no age to judge
-FUTURE_DETAIL = "contents dated in the future"  # a no-evidence root whose skipped entries were dated over 1 h ahead
+FUTURE_DETAIL = "contents dated in the future"  # a root kept for holding an entry dated over 1 h ahead
 CANNOT_DELETE_REASON = "cannot delete"  # a stale aside whose delete failed
 # The PID is bounded to ten digits; one too large for a pid_t reads as alive
 # (_pid_alive). The random suffix keeps two sweepers from ever targeting one name.
@@ -232,14 +232,16 @@ TMPDIR resolves to different directories never sweep each other.
 A root is idle when no single-link file and no directory below it changed
 within the orphan age; a file with more than one hard link never counts, so
 writes only to hard-linked files (such as git objects a clone shares with
-another checkout) do not keep a root alive; times over 1 h ahead and the root's
-own time never count, so a root of only old directories is idle. A root with
-nothing to date is kept (no-evidence); when it holds entries dated over 1 h
-ahead the warning says 'contents dated in the future', and it is kept while
-they are dated ahead: a later sweep removes it once those dates plus the orphan
-age pass, or remove it by hand once its session is dead. A directory below a
-root that the walk cannot read keeps the root without judging it ('cannot
-judge: unreadable directory PATH'). An aside with nothing to date is removed.
+another checkout) do not keep a root alive; the root's own time never counts,
+so a root of only old directories is idle. A root with nothing to date is kept
+(no-evidence). A root holding any entry dated over 1 h ahead is kept however
+old its other entries are, with the warning 'contents dated in the future',
+while those entries are dated ahead: a later sweep removes it once those dates
+plus the orphan age pass, or remove it by hand once its session is dead. A
+directory below a root that the walk cannot read keeps the root without
+judging it ('cannot judge: unreadable directory PATH'). An aside with nothing
+to date is removed; one holding a file dated over 1 h ahead is treated as live
+(renamed back like any live aside).
 In an earlier sweeper's aside only files count; a subdirectory the walk cannot
 read keeps the aside when its own time is within the orphan age, and otherwise
 does not count. So a root of only directories that a sweeper moved aside and
@@ -1566,8 +1568,9 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_d
     Each directory's entries are judged before its subdirectories, and the walk
     returns at the first fresh one. A subdirectory that cannot be read gives
     "unreadable" with count_dirs (a session root) and is otherwise judged by its
-    own mtime; a vanished entry is skipped. A no-evidence verdict whose
-    walk skipped an entry dated over 1 h ahead carries FUTURE_DETAIL. With a
+    own mtime; a vanished entry is skipped. A walk that found no fresh entry
+    but skipped one dated over 1 h ahead gives no-evidence with FUTURE_DETAIL,
+    however old its other entries are. With a
     deadline (a _monotonic() value) a walk still running stops with "budget". Makes no
     mutation; any other OSError returns error, which keeps the root.
     """
@@ -1669,8 +1672,9 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None, count_d
         for fd, _, owned in stack:
             if owned:
                 os.close(fd)
-    if counted:
+    if counted and not future:
         return ("stale", "")
+    # An entry dated over 1 h ahead may be live: it keeps the root whatever else is old.
     return ("no-evidence", FUTURE_DETAIL if future else "")
 
 
@@ -1841,17 +1845,13 @@ def _open_own_root(parent_fd, own_session, parent_dev):
     return fd
 
 
-def _read_sweep_cache(own_fd):
-    """The roots an earlier sweep kept unjudged: {name: record}; {} on any doubt.
-
-    The record lives in the sweeper's OWN root, never in the judged root, whose
-    times it would refresh. A missing, foreign, oversized or malformed file
-    reads as empty, so the sweep walks as if there were no cache.
-    """
+def _read_sweep_cache_bytes(own_fd):
+    """The cache file's raw bytes, or None when it is missing, unreadable, not a
+    regular file, another user's or oversized."""
     try:
         fd = os.open(SWEEP_CACHE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=own_fd)
     except OSError:
-        return {}
+        return None
     try:
         st = os.fstat(fd)
         if (
@@ -1859,12 +1859,28 @@ def _read_sweep_cache(own_fd):
             or st.st_uid != os.geteuid()
             or st.st_size > SWEEP_CACHE_MAX_BYTES
         ):
-            return {}
-        data = json.loads(os.read(fd, SWEEP_CACHE_MAX_BYTES + 1).decode("utf-8"))
-    except (OSError, ValueError, RecursionError):  # too deeply nested reads as malformed
-        return {}
+            return None
+        return os.read(fd, SWEEP_CACHE_MAX_BYTES + 1)
+    except OSError:
+        return None
     finally:
         os.close(fd)
+
+
+def _read_sweep_cache(own_fd):
+    """The roots an earlier sweep kept unjudged: {name: record}; {} on any doubt.
+
+    The record lives in the sweeper's OWN root, never in the judged root, whose
+    times it would refresh. A missing, foreign, oversized or malformed file
+    reads as empty, so the sweep walks as if there were no cache.
+    """
+    raw = _read_sweep_cache_bytes(own_fd)
+    if raw is None:
+        return {}
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):  # too deeply nested reads as malformed
+        return {}
     if not isinstance(data, dict):
         return {}
     ints = ("dev", "ino", "mtime_ns", "ctime_ns")
@@ -2008,10 +2024,11 @@ def _write_sweep_cache(own_fd, records, previous, seen):
     if not records:
         _unlink_at(own_fd, SWEEP_CACHE)
         return
-    if records == previous:
-        return
     # Encoded before the tmp exists, so only an OSError can follow its open.
-    data = memoryview(json.dumps(records, sort_keys=True).encode("utf-8"))
+    encoded = json.dumps(records, sort_keys=True).encode("utf-8")
+    if records == previous and _read_sweep_cache_bytes(own_fd) == encoded:
+        return  # a file holding entries the read dropped is rewritten
+    data = memoryview(encoded)
     tmp = f"{SWEEP_CACHE}.{os.getpid()}.tmp"
     _unlink_at(own_fd, tmp)
     try:
@@ -2268,8 +2285,9 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             left.append(display)
             return skip("sweep time budget spent")
         if verdict == "no-evidence" and kind == "leftover":
-            # It passed the PID/activity gate: a half-deleted aside with no files is dead.
-            verdict = "stale"
+            # It passed the PID/activity gate: a half-deleted aside with no files is
+            # dead; one holding a file dated ahead may be live, so it counts as found live.
+            verdict = "fresh" if detail == FUTURE_DETAIL else "stale"
         if verdict == "fresh":
             if kind == "leftover" and found == tag and not dry_run:
                 restored = restore_root()
@@ -2353,7 +2371,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         # No deadline: a first walk that finished in time bounds this one's cost.
         verdict, detail = judge(fd, new_display, None)
         if verdict == "no-evidence" and kind == "leftover":
-            verdict = "stale"
+            verdict = "fresh" if detail == FUTURE_DETAIL else "stale"
         if verdict != "stale":
             if not rename_back("live after rename"):
                 return None
