@@ -204,7 +204,8 @@ class TestStep3ReviewScratchSweep:
         )
         assert (
             "The sweep does not wait for this: it never deletes a round in this "
-            "session's own root, where its live rounds are. Report a non-zero exit"
+            "session's root at its own path, where its live rounds are; an aside "
+            "carrying this session's tag is judged like any other. Report a non-zero exit"
         ) in step3, (
             "step 3 no longer says the sweep runs whatever the state of this "
             "session's own rounds"
@@ -220,14 +221,15 @@ class TestStep3ReviewScratchSweep:
             "step 3 lost the sweep's 10-minute shell timeout"
         )
         assert (
-            "Wait for the sweep to finish; if it is still running when its shell timeout "
-            "ends, stop it with `TaskStop`, then run the same sweep once more; if that one "
-            "is still running when its shell timeout ends too, stop it with `TaskStop` and "
-            "continue. Never start the prune while a sweep is running. Then run the same "
-            "script's `prune"
+            "Never stop the sweep: if it is moved to the background at its shell timeout, "
+            "wait for that background task to finish. If it ended without finishing "
+            "(stopped at its shell timeout), run the same sweep once more, and if that one "
+            "also ends without finishing, continue. Never start the prune while a sweep is "
+            "running. Then run the same script's `prune"
         ) in step3, (
-            "step 3 lost the rule to stop a still-running sweep with TaskStop before its "
-            "re-run and to never start the prune while a sweep is running"
+            "step 3 lost the rule to never stop the sweep, to wait for a backgrounded one, "
+            "to re-run only one that ended without finishing, and to never start the "
+            "prune while a sweep is running"
         )
         for old in ("Run this only after every review round",
                     "if a round is still live, prune with",
@@ -235,7 +237,10 @@ class TestStep3ReviewScratchSweep:
                     "is cut off",
                     "wait for it to finish before running the prune below",
                     "also when it is moved to the background",
-                    "if it does not finish"):
+                    "if it does not finish",
+                    "TaskStop",
+                    "still running when its shell timeout ends",
+                    "this session's own root"):
             assert old not in step3, f"step 3 still carries the replaced wording {old!r}"
         assert (
             'run `python3 "{plugin_root}/scripts/review_scratch.py" sweep --session 3f2a9c1e '

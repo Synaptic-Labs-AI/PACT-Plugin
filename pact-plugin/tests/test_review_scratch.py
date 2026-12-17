@@ -7944,6 +7944,42 @@ def test_the_re_check_after_rename_caches_only_lasting_reasons(
     assert (own / review_scratch.SWEEP_CACHE).exists() is cached
 
 
+def test_a_lasting_keep_whose_record_cannot_be_written_still_advises_removal_by_hand(
+    tmp_path, capsys, clock, monkeypatch
+):
+    """A lasting walk verdict (a mount point) whose record cannot be written because
+    fstat fails keeps the root unrecorded, but its warning still says to remove it by
+    hand: the keep is lasting, so a later sweep would keep it again."""
+    parent = sweep_parent_dir(tmp_path)
+    own = make_session_root(parent, OWN)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    walked = []
+    real_fstat = os.fstat
+
+    def judge_mount_point(*args, **kwargs):
+        walked.append(True)
+        return ("mount-point", "mount point at X")
+
+    def fstat_fails_after_the_walk(fd):
+        if walked:
+            walked.clear()  # only the record's fstat, right after the walk
+            raise OSError(errno.EIO, "Input/output error")
+        return real_fstat(fd)
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge_mount_point)
+    monkeypatch.setattr(review_scratch.os, "fstat", fstat_fails_after_the_walk)
+    rc, payload, err = _sweep(capsys, parent)
+    monkeypatch.setattr(review_scratch.os, "fstat", real_fstat)
+    assert rc == 0, err
+    reason = "cannot judge: mount point at X"
+    assert _reasons(payload)[root.name] == reason, payload
+    assert [line for line in err.splitlines() if str(root) in line and "warning" in line] == [
+        _kept_line(root, reason).rstrip("\n")
+    ], err
+    assert not (own / review_scratch.SWEEP_CACHE).exists(), "a record was written despite the fstat error"
+    assert root.is_dir() and _asides(parent) == []
+
+
 def test_a_walk_error_before_the_move_says_a_later_sweep_judges_it_again(tmp_path, capsys, clock, monkeypatch):
     """A one-off error in the walk before the move aside keeps the root unrecorded,
     and its warning says a later sweep judges it again, not to remove it by hand."""
@@ -10881,12 +10917,12 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "still does, since it changes that directory's time. A round an older plugin version has just created, which holds only directories, is therefore "
         "kept, unless a sweeper crashes after moving its root aside and before re-checking it: a later sweep judges "
         "that aside by its files only and deletes it.",
-        "only the prune waits for live rounds, since the sweep never deletes a round in this session's own root; "
-        "a leftover "
-        "aside of this session's tag is judged like any other. Wrap-up runs the sweep with a shell timeout of at "
-        "least 10 minutes and waits for it to finish; a sweep still running when its timeout ends is stopped with "
-        "`TaskStop` and run once more, and if that one is still running too it is stopped and wrap-up continues. "
-        "The prune never starts while a sweep is running, so it cannot race the sweep's record file.",
+        "only the prune waits for live rounds, since the sweep never deletes a round in this session's root at its "
+        "own path; a leftover aside of this session's tag is judged like any other. Wrap-up runs the sweep with a "
+        "shell timeout of at least 10 minutes and never stops it: a sweep moved to the background at its timeout is "
+        "waited for until it finishes, one that ended without finishing (stopped at its timeout) is run once more, "
+        "and wrap-up continues if that one also ends without finishing. The prune never starts while a sweep is "
+        "running, so it cannot race the sweep's record file.",
         "Set the age with `--orphan-hours` (a usage error with `--lane`) or `PACT_REVIEW_ORPHAN_HOURS`. 0 disables the "
         f"sweep, and any other value below {review_scratch.MIN_ORPHAN_HOURS:g} is refused. A disabled `sweep` command still checks the `--parent` "
         "argument, so a relative or `..` parent exits 1, but it never opens the parent, so a missing or unsafe "
@@ -10920,9 +10956,9 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "they end without wrap-up, once it judges them idle for longer than the orphan age (96 hours by default); a "
         "root it cannot judge is kept with a warning, as listed below. ### What landed",
         "Whenever a round-start `begin`'s sweep stops at its time budget, skips a root as a recorded overrun or keeps "
-        "a root without judging it at its entry limit, the cold-lane instructions run the `sweep` command to reclaim it, and wait for that sweep or stop it with "
-        "`TaskStop` when it is cut off or keeps running in the background, since it never deletes a round in this "
-        "session's own root.",
+        "a root without judging it at its entry limit, the cold-lane instructions run the `sweep` command to reclaim it, and never stop that sweep: they wait "
+        "for one moved to the background to finish, and run it once more only if it ended without finishing, since it "
+        "never deletes a round in this session's root at its own path.",
         "A sweep without `--dry-run` that finishes replaces a record file in its own root that it could not use "
         "(malformed or too deeply nested JSON, an oversized file, a file another user owns, or a symlink or other "
         "non-directory entry at that name) with its own records, or unlinks that name when it has none, so later "
@@ -10958,8 +10994,10 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "when another session's sweep moved or removed its root after it saw the root and before it opened it",
         "The peer-review instructions list a moved root among the exit-2 refusals and re-run `begin` on it rather "
         "than stopping the round's reviewers, then re-run `begin` with the same label and `--lane` for each warm "
-        "reviewer already dispatched and tell each reviewer already dispatched, warm or cold, to check its scratch "
-        "and rebuild whatever is missing.",
+        "reviewer already dispatched and send each reviewer already dispatched a message to check its scratch and "
+        "rebuild whatever is missing: each warm reviewer by `SendMessage`, and the cold reviewer by resume while it "
+        "is still running, or, when it has already returned, at the start of its same-round re-check message if it "
+        "gets one. The cold-lane prompt tells the cold reviewer to act on that message and continue.",
         "`sweep --help` states this too: a sweeper in another PID namespace can be taken for dead and its aside "
         "taken over.",
         "The `sweep` command stopped by an error also prints each entry it had failed on as `sweep failed PATH: "

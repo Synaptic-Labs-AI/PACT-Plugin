@@ -318,7 +318,7 @@ ONCE_RULES = (
     ("run one fresh cold dispatch", "the no-report rule"),
     ("Each round gets that one fresh dispatch at most", "the per-round dispatch bound"),
     ("The status row carries no severity", "the did-not-run row's routing"),
-    ("Send it no message other than a HALT or the re-check message", "the lead's message bar"),
+    ("Send it no message other than a HALT, the re-check message, or the rebuild message", "the lead's message bar"),
     ("whichever report raised it", "the re-check list's scope"),
     ("ends in exactly one disposition", "the disposition rule"),
     ("verified invalid, when you find", "the verified-invalid disposition"),
@@ -701,10 +701,12 @@ class TestReviewScratchLifecycle:
         ("and fills `{scratch_dir}` with the `scratch_dir` value it prints; run it with a shell timeout of at "
          "least 10 minutes", (
          "the round-start begin's shell timeout")),
-        ("to reclaim that root, and report its exit and warning lines to the user. If that `sweep` is cut off or "
-         "keeps running in the background, wait for it to finish or stop it with `TaskStop`, and continue: it never "
-         "deletes a round in this session's own root. The cold call omits `--lane`.", (
-         "what to do with a reclaiming sweep that is cut off or backgrounded")),
+        ("to reclaim that root, and report its exit and warning lines to the user. Never stop that sweep: if it is "
+         "moved to the background at its shell timeout, wait for that background task to finish. If it ended without "
+         "finishing (stopped at its shell timeout), run the same sweep once more, and if that one also ends without "
+         "finishing, continue: it never deletes a round in this session's root at its own path, where its live "
+         "rounds are; an aside carrying this session's tag is judged like any other. The cold call omits `--lane`.", (
+         "what to do with a reclaiming sweep that is backgrounded or stopped at its timeout, and what is protected")),
         ("If `begin` is killed before it prints its JSON, or keeps running in the background past the timeout, "
          "re-run the same `begin` with the same label and use the round it prints; if the first `begin` still "
          "runs in the background, stop it with `TaskStop` or wait for it to finish before running `end` for that "
@@ -894,10 +896,14 @@ class TestReviewScratchLifecycle:
              "that `begin` as for any other exit 2.", (
              "the moved-root refusal re-runs begin instead of stopping the reviewers")),
             ("so re-run that `begin` as for any other exit 2. After that re-run succeeds, re-run `begin` with the "
-             "same label and `--lane` for every warm reviewer of the round already dispatched, then tell every "
-             "reviewer already dispatched, warm or cold, with `SendMessage`, to check its scratch path and rebuild "
-             "whatever is missing under it before it continues. Exit 3 is not this case", (
-             "after a moved-root re-run the lead re-runs each warm lane and tells every reviewer to rebuild")),
+             "same label and `--lane` for every warm reviewer of the round already dispatched, then send every "
+             "reviewer already dispatched the rebuild message `Check your scratch path and rebuild whatever is "
+             "missing under it before you continue.`: each warm reviewer with `SendMessage`, and the cold reviewer "
+             "by resume while it is still running. A cold reviewer that has already returned gets no message; if it is "
+             "resumed for the same-round re-check, that re-check message starts with the rebuild message. Exit 3 is "
+             "not this case", (
+             "after a moved-root re-run the lead re-runs each warm lane and sends each reviewer the rebuild message "
+             "on its own channel")),
             ("Exit 3 is not this case: its free-space message names the root, "
              "but it keeps the exit-3 disposition above, so the reviewers "
              "already dispatched run to their own end state", (
@@ -1106,6 +1112,8 @@ class TestChannelsClause:
         ("Do not query pact-memory", "the bar on pact-memory queries"),
         ("If the lead sends you HALT, stop at once and return your report so far, with its coverage boundary", (
          "the HALT instruction the lead's HALT route relies on")),
+        ("If the lead tells you to check your scratch path and rebuild whatever is missing under it, do that and "
+         "continue.", "the rebuild instruction the lead's moved-root message relies on"),
     ])
     def test_channels_token_present(self, token, lost):
         assert token in _clause("CHANNELS"), (
@@ -1793,7 +1801,7 @@ class TestLeadFacingRules:
          "the open-question rows")),
         ("Remediation", "Never use the cold reviewer as a fixer and never reassign it", "the never-a-fixer rule"),
         ("Remediation", "route its findings to warm fixers", "where its findings go"),
-        ("Remediation", "Send it no message other than a HALT or the re-check message", (
+        ("Remediation", "Send it no message other than a HALT, the re-check message, or the rebuild message", (
          "the bar on any other message")),
         ("Re-check", "In each verify-only re-review, dispatch the cold prompt as a first-round review, with each placeholder value that a lead line of corrections in the record changed taken from the most recent line that changed that placeholder, except {base} and {head}, which follow their definitions", (
          "the unconditional first-round dispatch, filled from the latest corrections, with base and head always fresh")),
@@ -1806,6 +1814,8 @@ class TestLeadFacingRules:
         ("Re-check", "copied verbatim from the record, never from synthesized rows", (
          "the findings' source")),
         ("Re-check", "Do not describe the fixes", "the bar on narrating the fixes"),
+        ("Re-check", "calls for the rebuild message, the re-check message starts with it", (
+         "a same-round re-check after a moved root leads with the rebuild message")),
         ("Failed cycle", "Cold findings count under the **Failed cycle** test exactly like any reviewer's", (
          "the link to the cycle test")),
     ])
@@ -2504,3 +2514,14 @@ class TestDuplicateColdFindingsMerge:
             assert "merge line" not in text, (
                 f"the {name} names the lead's merge line; the cold reviewer must not see the synthesis rule"
             )
+
+
+@pytest.mark.parametrize("old, lost", [
+    ("warm or cold, with `SendMessage`", "the cold reviewer is reached by resume, never by SendMessage"),
+    ("this session's own root", "only this session's root at its own path is protected, not an aside with its tag"),
+    ("wait for it to finish or stop it with `TaskStop`", "a reclaiming sweep is never stopped"),
+])
+def test_review_scratch_drops_the_replaced_wording(old, lost):
+    """The moved-root rebuild message and the reclaiming sweep no longer use the
+    wording they replaced."""
+    assert old not in _peer_review_text(), f"peer-review.md still carries {old!r}: {lost}"
