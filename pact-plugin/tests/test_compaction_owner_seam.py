@@ -16,8 +16,8 @@ compact-summary.txt directly instead of staging, likewise (6 failed); with the
 Grep branch of the settle seam returning early, only the Grep cases fail (2
 failed); with the clause removed from the compact directive, the teammate arm
 fails for every tool and the lead arm passes (3 failed). With
-build_context_cache recording now on a compaction, the teammate arm fails and
-the lead arm passes.
+build_context_cache recording now on a compaction, the teammate arm fails for
+every tool and the lead arm passes (3 failed).
 """
 
 import json
