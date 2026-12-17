@@ -10343,7 +10343,10 @@ def test_every_help_text_is_wrapped_to_the_terminal_width():
             "sweep kept roots without judging them, it gives the sweep command that re-checks them instead.",
             "A begin without --lane prunes this session's surplus rounds and clears the retained rounds' tmp "
             "directories, then sweeps the root's parent (see sweep --help).",
+            "An invalid PACT_REVIEW_ORPHAN_HOURS, or a --session that is well-formed but not 8 lowercase hex "
+            "characters, skips the sweep with a warning;",
         ], [
+            "PACT_REVIEW_ORPHAN_HOURS or --session skips",
             "covers only the liveness walks", "deletes every dead root it judged within the budget",
             "so a begin can take the budget plus at most one root's delete",
             "A root whose walk stopped is recorded",

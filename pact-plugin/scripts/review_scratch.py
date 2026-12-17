@@ -205,9 +205,10 @@ what to fix instead; when neither happened but the sweep kept roots without
 judging them, it gives the sweep command that re-checks them instead. That
 command repeats --orphan-hours only when this begin was given it; otherwise the
 age comes from PACT_REVIEW_ORPHAN_HOURS, as for sweep and wrap-up. An invalid
-PACT_REVIEW_ORPHAN_HOURS or --session skips the sweep with a warning; any error
-inside the sweep stops it with a warning, and begin goes on to create the round
-and keeps its own exit.
+PACT_REVIEW_ORPHAN_HOURS, or a --session that is well-formed but not 8
+lowercase hex characters, skips the sweep with a warning; any error inside the
+sweep stops it with a warning, and begin goes on to create the round and keeps
+its own exit.
 
 Output: one JSON object on stdout when the round is created (also on exit 4),
 none on exit 1, 2 or 3. Keys: root, round_dir, scratch_dir, tmp, tmpdir_len,
