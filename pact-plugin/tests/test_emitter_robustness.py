@@ -109,6 +109,35 @@ class TestMalformedStdin:
         # No systemMessage on stdout — stderr is the only sink.
         assert "systemMessage" not in captured.out
 
+    def test_integer_zero_task_id_is_reported_present(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """An integer task_id 0 is falsy but present: only None or "" is
+        missing. The missing subject makes the fallback warning print, and
+        it must name task_id as present, matching the journaled "0"."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        calls: list[dict] = []
+        _run_main(
+            stdin_payload={
+                "task_id": 0,
+                "teammate_name": "probe-agent",
+                "team_name": "pact-test",
+            },
+            task_data={
+                "status": "completed",
+                "owner": "probe-agent",
+                "metadata": {"handoff": VALID_HANDOFF},
+            },
+            append_calls=calls,
+        )
+        captured = capsys.readouterr()
+        assert "task_id=present" in captured.err, (
+            "an integer task_id 0 must be reported as present"
+        )
+        assert "task_subject=MISSING" in captured.err
+        assert len(calls) == 1
+        assert calls[0]["task_id"] == "0"
+
 class TestNullMetadata:
     """Pin two invariants for the `metadata: null` task.json shape:
 

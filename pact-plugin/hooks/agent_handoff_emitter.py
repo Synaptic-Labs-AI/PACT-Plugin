@@ -114,7 +114,8 @@ task_lifecycle_gate.py's #869 lead-side emit).
 # no-context deferral); exit 0, not shown to the agent.
 
 Input: JSON from stdin with task_id, task_subject, task_description,
-       teammate_name, team_name (TaskCompleted schema).
+       teammate_name, team_name, agent_type, session_id (TaskCompleted
+       schema).
 Output: {"suppressOutput": true} on every path; exit 0.
 """
 
@@ -192,9 +193,9 @@ def main() -> None:
         # teammate self-completion has no other report. A frame classified
         # unknown is not identified by stdin as a PACT session (a non-PACT
         # Agent-tool subagent such as Explore, or a lead started without
-        # --agent before its team config exists) and stays silent. No failure-log entry here: the task is unreadable, so
-        # eligibility is unknown; the lead-side emit, which checks it first,
-        # writes the entry.
+        # --agent before its team config exists) and stays silent. No
+        # failure-log entry here: the task is unreadable, so eligibility is
+        # unknown; the lead-side emit, which checks it first, writes the entry.
         # This is also the #917 marker-claim precondition: it runs before
         # handoff_already_emitted, so a fire with no journal never claims the
         # O_EXCL marker. A journal that resolves but fails to write is handled by
@@ -489,6 +490,9 @@ def main() -> None:
         # resolve, when agent_type is absent (a lead launched without --agent),
         # and for an unowned task (this emit's teammate_name fallback), which
         # the lead-side emit never writes. The snapshot above still fires.
+        # This skip relies on that lead-side emit: the row is written only if
+        # the completing TaskUpdate(status=completed) reaches PostToolUse in a
+        # canonical journal frame.
         frame_agent_type = input_data.get("agent_type")
         if (
             isinstance(owner_value, str)

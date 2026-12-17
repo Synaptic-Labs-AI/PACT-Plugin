@@ -623,6 +623,27 @@ def test_note_deferral_keeps_one_entry_per_source(tmp_path):
     ]
 
 
+def test_note_deferral_keeps_distinct_unjournalable_ids_apart(tmp_path):
+    """'..' and '/' have no journal form (both sanitise to ''), yet they are
+    different tasks: each logs its own entry, and a repeat adds none."""
+    home = tmp_path / "home"
+    home.mkdir()
+    script = (
+        "from shared.frame_role import note_deferral\n"
+        "for tid in ('..', '/', '..'):\n"
+        "    note_deferral('task_lifecycle_gate', 'lead', tid, None, "
+        + repr(SID) + ")\n"
+    )
+    result = subprocess.run(
+        [CHILD_PYTHON, "-c", script], capture_output=True, text=True,
+        timeout=30, cwd=str(home), env={**_env(home), "PYTHONPATH": str(HOOKS_DIR)},
+    )
+    assert result.returncode == 0, result.stderr
+    entries = _failures(home)
+    assert len(entries) == 2
+    assert len({e["dedupe_key"] for e in entries}) == 2
+
+
 @pytest.mark.parametrize("session_id", [None, "", "   "])
 def test_note_deferral_without_a_session_id_appends_every_call(tmp_path, session_id):
     """With no non-blank session id there is no dedupe key, so each call

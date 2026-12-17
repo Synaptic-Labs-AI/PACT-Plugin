@@ -134,7 +134,9 @@ def note_deferral(
     nothing here either. Never raises. At most one entry per session, source
     and task_id while that entry is in the log: the dedupe key is the
     session_id, source and journal_task_id(task_id), untruncated, so repeated
-    writes or completions of one task in one session log once. With no
+    writes or completions of one task in one session log once. A raw id with
+    no journal form (such as '..' or '/') is keyed by the raw id instead, so
+    two such ids log two entries. With no
     non-blank string session_id every call appends. Its one caller is the
     lead-side emit, after the eligibility checks.
 
@@ -145,9 +147,10 @@ def note_deferral(
     try:
         dedupe_key = None
         if isinstance(session_id, str) and session_id.strip():
-            dedupe_key = "\x00".join(
-                (session_id, source, journal_task_id(task_id))
-            )
+            # A control-character tag: journal_task_id strips those, so a
+            # tagged raw id can never equal another id's journal form.
+            key_id = journal_task_id(task_id) or "\x01" + str(task_id)
+            dedupe_key = "\x00".join((session_id, source, key_id))
         append_failure(
             classification=DEFERRAL_CLASSIFICATION,
             error=deferral_line(source, frame, task_id),
