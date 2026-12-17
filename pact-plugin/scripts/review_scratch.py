@@ -55,6 +55,8 @@ SWEEP_ROOT_RE = re.compile(r"pact-review-([0-9a-f]{8})")
 UNJUDGED_PREFIX = "review-scratch: warning: sweep kept "
 UNJUDGED_MARK = " without judging it: "
 NO_MARKER_REASON = "no-marker"  # no marker and no rNN directory: maybe not the helper's
+NEW_ROOT_SECONDS = 3600  # a no-marker root changed within this may be one a begin is still making
+NEW_ROOT_REASON = f"{NO_MARKER_REASON}, changed within the last {NEW_ROOT_SECONDS / 3600:g} h"
 MARKER_MISMATCH_REASON = "marker mismatch"  # the marker names another session
 MARKER_REFUSED_PREFIX = "marker: "  # the marker is not a regular file of yours
 NO_EVIDENCE_REASON = "no-evidence"  # no counted file at all: no age to judge
@@ -190,42 +192,43 @@ retained rounds' tmp directories, then sweeps the root's parent (see sweep
 starts and no root is moved aside, a running walk stops, keeping its root, and
 a running re-check of a root already moved aside stops and moves it back; each
 such root is left for a later sweep. A delete that has started always finishes,
-so the sweep can take the budget plus at most one root's delete, plus, for
-each root it does not walk, a few fixed-size metadata reads, a marker read and,
-when there is no marker, one top-level listing (for an aside an earlier delete
-could not finish, also a lookup of the entry that stopped it); the prune of
-this session's own rounds and the clearing of their tmp directories before it
-are not bounded by the budget. A root whose walk needs more than the budget,
-or visits more than {WALK_LIMIT} entries, is never finished by begin, only by the
-sweep command; one that command finds live past {WALK_LIMIT} entries, or after a
-begin's time budget left it and recorded it, or after an earlier such record,
-is recorded instead (again on each such run), dated by the newest counted entry
-that command reaches, walking on to the end unless an unreadable directory,
-a mount point, a walk deeper than {WALK_DEPTH_LIMIT} directories or an error stops it (or by
-the time of the sweep when that entry is dated ahead), and begin then skips it
-without a walk or a warning while it is the same directory (device and inode),
-whatever its own times, and that date is within the orphan age. A root that
-turns stale sooner (its evidence hard-linked, removed or back-dated) is left
-by begin until the record lapses, at most one orphan age after that entry;
-the sweep command removes it at once. A root the budget leaves after walking
-it (its walk stopped, it was judged stale after the budget was spent, or its
-re-check stopped and it was moved back) is recorded in this session's own
-root: while the root's own times are unchanged and the record is within the
-orphan age, this session's next begin skips it without a walk, and after that
-visits it last; a sweep command without --dry-run that finishes judges it and
-drops the record (--dry-run, or a sweep stopped by an error, writes no cache,
-so the record stays until a sweep that finishes drops it or it lapses at the
-orphan age). One warning lists the roots the budget left and another the roots
-skipped as recorded overruns, and an exit-3 refusal gives the sweep command
-that finishes them, as it does when the sweep stopped on an error other than
-a refused parent, for which it says what to fix instead; when neither happened
-but the sweep kept roots without judging them, it gives the sweep command that
-re-checks them instead. That command repeats --orphan-hours only when this
-begin was given it; otherwise the age comes from PACT_REVIEW_ORPHAN_HOURS,
-as for sweep and wrap-up. An invalid PACT_REVIEW_ORPHAN_HOURS, or a --session
-that is well-formed but not 8 lowercase hex characters, skips the sweep with a
-warning; any error inside the sweep stops it with a warning, and begin goes on
-to create the round and keeps its own exit.
+so the sweep can take the budget plus at most one root's delete, plus, for each
+root it does not walk, a few fixed-size metadata reads, a marker read and, when
+there is no marker, one top-level listing (for an aside an earlier delete could
+not finish, also a lookup of the entry that stopped it); the prune of this
+session's own rounds and the clearing of their tmp directories before it are
+not bounded by the budget. A root whose walk needs more than the budget, or
+visits more than {WALK_LIMIT} entries, is never finished by begin, only by the sweep
+command; one that command finds live past {WALK_LIMIT} entries, or after a begin's
+time budget left it and recorded it, or after an earlier such record, is
+recorded instead (again on each such run), dated by the newest counted entry
+that command reaches, walking on to the end unless a directory it cannot read
+that someone may search, a mount point, a walk deeper than {WALK_DEPTH_LIMIT} directories or
+an error stops it (or by the time of the sweep when that entry is dated ahead),
+and begin then skips it without a walk or a warning while it is the same
+directory (device and inode), whatever its own times, and that date is within
+the orphan age. A root that turns stale sooner (its evidence hard-linked,
+removed or back-dated) is left by begin until the record lapses, at most one
+orphan age after that entry; the sweep command removes it at once. A root the
+budget leaves after walking it (its walk stopped, it was judged stale after the
+budget was spent, or its re-check stopped and it was moved back) is recorded in
+this session's own root: while the root's own times are unchanged and the
+record is within the orphan age, this session's next begin skips it without a
+walk, and after that visits it last; a sweep command without --dry-run that
+finishes judges it and drops the record (--dry-run, or a sweep stopped by an
+error, writes no cache, so the record stays until a sweep that finishes drops
+it or it lapses at the orphan age). One warning lists the roots the budget left
+and another the roots skipped as recorded overruns, and an exit-3 refusal gives
+the sweep command that finishes them, as it does when the sweep stopped on an
+error other than a refused parent, for which it says what to fix instead; when
+neither happened but the sweep kept roots without judging them, it gives the
+sweep command that re-checks them instead. That command repeats --orphan-hours
+only when this begin was given it; otherwise the age comes from
+PACT_REVIEW_ORPHAN_HOURS, as for sweep and wrap-up. An invalid
+PACT_REVIEW_ORPHAN_HOURS, or a --session that is well-formed but not 8
+lowercase hex characters, skips the sweep with a warning; any error inside the
+sweep stops it with a warning, and begin goes on to create the round and keeps
+its own exit.
 
 Output: one JSON object on stdout when the round is created (also on exit 4),
 none on exit 1, 2 or 3. Keys: root, round_dir, scratch_dir, tmp, tmpdir_len,
@@ -253,33 +256,35 @@ sweep cache or its temporary file) on its own line after the summary line, as
 """
 
 HELP_SWEEP = f"""\
-Remove other sessions' review roots under --parent idle past the orphan age (96
-h; set by --orphan-hours or PACT_REVIEW_ORPHAN_HOURS, 0 disables, other values
-below {MIN_ORPHAN_HOURS:g} exit 1). A disabled sweep checks the --parent argument (a relative or
-'..' path exits 1) but never opens the parent, so a missing or unsafe parent is
-not refused. A candidate is a same-device pact-review-<8 hex> directory you
-own, not group- or other-writable, whose marker names its tag or which holds an
-rNN directory. A moved-aside leftover that an interrupted sweep left behind
-(.pact-review-sweeping-*) is also a candidate: it is judged and, when idle,
-deleted. It reaches only entries directly under --parent, so sessions whose
-TMPDIR resolves to different directories never sweep each other. --session
-must be exactly 8 lowercase hex characters; anything else exits 1.
+Remove other sessions' review roots under --parent idle past the orphan age
+({DEFAULT_ORPHAN_HOURS:g} h; set by --orphan-hours or PACT_REVIEW_ORPHAN_HOURS, 0 disables, other
+values below {MIN_ORPHAN_HOURS:g} exit 1). A disabled sweep checks the --parent argument (a
+relative or '..' path exits 1) but never opens the parent, so a missing or
+unsafe parent is not refused. A candidate is a same-device pact-review-<8 hex>
+directory you own, not group- or other-writable, whose marker names its tag or
+which holds an rNN directory. A moved-aside leftover that an interrupted sweep
+left behind (.pact-review-sweeping-*) is also a candidate: it is judged and,
+when idle, deleted. It reaches only entries directly under --parent, so
+sessions whose TMPDIR resolves to different directories never sweep each other.
+--session must be exactly 8 lowercase hex characters; anything else exits 1.
 
 A root is idle when no single-link file and no directory below it changed
 within the orphan age; a file with more than one hard link never counts, so
 writes only to hard-linked files (such as git objects a clone shares with
 another checkout) do not keep a root alive; the root's own time never counts,
 so a root of only old directories is idle. A root with nothing to date is kept
-(no-evidence). A root holding any entry dated over 1 h ahead is kept however
+(no-evidence). A root holding any entry dated over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is kept however
 old its other entries are, with the warning 'contents dated in the future',
 while those entries are dated ahead: a later sweep removes it once those dates
 plus the orphan age pass, or remove it by hand once its session is dead. A
 directory below a root that the walk cannot read keeps the root without
-judging it ('cannot judge: unreadable directory PATH'). An aside with nothing
-to date is removed; one holding a file or directory dated over 1 h ahead is
+judging it ('cannot judge: unreadable directory PATH'), unless it has no search
+(x) permission for anyone: then it counts as an entry dated by the later of its
+own modification and change times. An aside with nothing
+to date is removed; one holding a file or directory dated over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is
 treated as live (renamed back like any live aside).
 In an earlier sweeper's aside only files count toward its age (a directory
-dated over 1 h ahead still keeps it, as above); a subdirectory the walk cannot
+dated over {FUTURE_SLACK_SECONDS / 3600:g} h ahead still keeps it, as above); a subdirectory the walk cannot
 read keeps the aside when its own time is within the orphan age, and otherwise
 does not count. So a root of only directories that a sweeper moved aside and
 then crashed before re-checking is deleted by a later sweep however recently
@@ -288,9 +293,12 @@ its directories changed.
 Every root or aside kept without a verdict (for example group-writable, a
 foreign marker, no marker and no rNN directory, entry-limit over {WALK_LIMIT}
 entries in a round-start begin's walk, walk-limit over {WALK_DEPTH_LIMIT} directories deep,
-mount-point, an unreadable directory, no-evidence) is reported as 'sweep kept
-PATH without judging it'; one replaced by another directory between the sweep's
-stat and open is skipped without a warning ('changed during check'). The
+mount-point, a directory it cannot read that someone may search, no-evidence)
+is reported as 'sweep kept PATH without judging it'; one replaced by another
+directory between the sweep's stat and open is skipped without a warning
+('changed during check'). A root with no marker and no rNN directory that
+changed within the last {NEW_ROOT_SECONDS / 3600:g} h is reported as one another session's begin may
+still be making, is not recorded, and is judged again by the next sweep. The
 no-marker, marker-mismatch, unusable-marker ('marker: ...', a marker that is
 not a regular file of yours), group/other-writable, other-device, entry-limit,
 walk-limit, mount-point, unreadable-directory and no-evidence keeps are also
@@ -308,20 +316,21 @@ that finishes drops it or it lapses at the orphan age. A root the sweep command
 finds live past {WALK_LIMIT} entries, or that holds a budget record or an earlier
 such record, is recorded (again on each such run) as 'found live by the sweep
 command' instead, dated by the newest counted entry the sweep command reaches,
-walking on to the end unless an unreadable directory, a mount point, a walk
-deeper than {WALK_DEPTH_LIMIT} directories or an error stops it (or by the time of the sweep
-when that entry is dated ahead): a round-start begin skips it without a walk
-or a warning while it is the same directory (device and inode), whatever its
-own times, and that date is within the orphan age, and the sweep command never
-reuses it. A root that turns stale sooner (its evidence hard-linked, removed
-or back-dated) is left by a round-start begin until the record lapses, at most
-one orphan age after that entry; the sweep command removes it at once. Any
-other record only keeps a root or aside; a missing or malformed one reads as
-no record, and a sweep without --dry-run that finishes first removes an empty
-directory at that name (a non-empty one stays), then replaces the file with
-its own records, or unlinks the file's name when it has none; it writes nothing
-when another sweep of this session changed the file after this one read it;
-a change between that check and the write is not covered.
+walking on to the end unless a directory it cannot read that someone may
+search, a mount point, a walk deeper than {WALK_DEPTH_LIMIT} directories or an error stops it
+(or by the time of the sweep when that entry is dated ahead): a round-start
+begin skips it without a walk or a warning while it is the same directory
+(device and inode), whatever its own times, and that date is within the orphan
+age, and the sweep command never reuses it. A root that turns stale sooner (its
+evidence hard-linked, removed or back-dated) is left by a round-start begin
+until the record lapses, at most one orphan age after that entry; the sweep
+command removes it at once. Any other record only keeps a root or aside; a
+missing or malformed one reads as no record, and a sweep without --dry-run that
+finishes first removes an empty directory at that name (a non-empty one stays),
+then replaces the file with its own records, or unlinks the file's name when it
+has none; it writes nothing when another sweep of this session changed the file
+after this one read it; a change between that check and the write is not
+covered.
 
 An idle root is renamed aside to .pact-review-sweeping-TAG-PID-HEX, re-checked
 and deleted; a heartbeat that reaches the moved root itself before the re-check
@@ -332,7 +341,7 @@ a warning that the old root's rounds are lost when a directory is at the name
 just before or just after the delete (the warning names a non-directory there
 as one instead); and when its name was taken meanwhile it stays aside with a
 warning. A leftover aside is skipped while its PID lives and it changed within
-1 h; one found live is renamed back to pact-review-TAG when its own marker
+{LEFTOVER_ACTIVE_SECONDS / 3600:g} h; one found live is renamed back to pact-review-TAG when its own marker
 names TAG, the run is not --dry-run and that name is free. Whether a sweeper
 still runs is read from that PID alone, so sessions sharing a temp directory
 must see each other's process IDs: a sweeper in another PID namespace can be
@@ -497,42 +506,8 @@ def is_present(path):
     return True
 
 
-def marker_path(root):
-    return os.path.join(root, SESSION_MARKER)
-
-
-def read_session_marker(root):
-    """Return the marker tag, or None when absent or empty.
-
-    A regular-file check comes before any read: a directory marker would raise
-    IsADirectoryError and a FIFO would block os.open without O_NONBLOCK.
-    """
-    path = marker_path(root)
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        raise Refusal(f"cannot read session marker {path}: {exc}")
-    try:
-        try:
-            st = os.fstat(fd)
-        except OSError as exc:
-            raise Refusal(f"cannot inspect session marker {path}: {exc}")
-        if not stat.S_ISREG(st.st_mode):
-            raise Refusal(f"session marker must be a regular file: {path}")
-        try:
-            data = os.read(fd, 4096)
-        except OSError as exc:
-            raise Refusal(f"cannot read session marker {path}: {exc}")
-    finally:
-        os.close(fd)
-    text = data.decode("utf-8", "replace").strip()
-    return text or None
-
-
 def read_session_marker_at(root_fd, root_display, owned=False):
-    """read_session_marker through an open root descriptor.
+    """Read the marker tag (None when absent or empty) through an open root descriptor.
 
     The descriptor pins the root: a later retarget of a symlinked --root
     component cannot change which marker is read or which tree it guards.
@@ -568,71 +543,62 @@ def read_session_marker_at(root_fd, root_display, owned=False):
     return text or None
 
 
-def discard_marker(path):
-    try:
-        os.unlink(path)
-    except FileNotFoundError:
-        pass
-    except OSError:
-        pass
-
-
-def write_session_marker(root, session):
-    """Create the marker and verify the write; never leave an empty marker behind.
+def write_session_marker(root_fd, root_display, session):
+    """Create the marker through the open root descriptor and verify the write.
 
     An empty marker is the artifact of a failed write, so it is removed and the
     create is retried once rather than locking the root out forever.
     """
-    path = marker_path(root)
+    display = os.path.join(root_display, SESSION_MARKER)
     payload = (session + "\n").encode("utf-8")
     for _ in range(2):
         try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            fd = os.open(
+                SESSION_MARKER,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=root_fd,
+            )
         except FileExistsError:
-            existing = read_session_marker(root)
+            existing = read_session_marker_at(root_fd, root_display)
             if existing is None:
                 try:
-                    os.unlink(path)
+                    os.unlink(SESSION_MARKER, dir_fd=root_fd)
                 except FileNotFoundError:
                     pass
                 except OSError as exc:
-                    raise Refusal(f"cannot replace empty session marker {path}: {exc}")
+                    raise Refusal(f"cannot replace empty session marker {display}: {exc}")
                 continue
             if existing != session:
                 raise Refusal(
-                    f"session marker {existing!r} does not match --session {session!r}: {root}"
+                    f"session marker {existing!r} does not match --session {session!r}: {root_display}"
                 )
             return
         except OSError as exc:
-            raise Refusal(f"cannot write session marker {path}: {exc}")
+            raise Refusal(f"cannot write session marker {display}: {exc}")
         try:
             written = os.write(fd, payload)
         except OSError as exc:
             os.close(fd)
-            discard_marker(path)
-            raise Refusal(f"cannot write session marker {path}: {exc}")
+            _unlink_at(root_fd, SESSION_MARKER)
+            raise Refusal(f"cannot write session marker {display}: {exc}")
         os.close(fd)
         if written != len(payload):
-            discard_marker(path)
-            raise Refusal(f"short write to session marker {path}")
+            _unlink_at(root_fd, SESSION_MARKER)
+            raise Refusal(f"short write to session marker {display}")
         return
-    raise Refusal(f"cannot replace the empty session marker {path}")
+    raise Refusal(f"cannot replace the empty session marker {display}")
 
 
-def check_session(root, session, warnings, adopt):
-    """Enforce the marker/tag identity; adopt writes a missing marker."""
-    marker = read_session_marker(root)
+def check_session(root_fd, root_display, session):
+    """Enforce the marker/tag identity through the open root; adopt an unmarked root."""
+    marker = read_session_marker_at(root_fd, root_display)
     if marker is None:
-        if adopt:
-            write_session_marker(root, session)
-        else:
-            warnings.append(
-                f"review-scratch: warning: root has no session marker; proceeding: {root}"
-            )
+        write_session_marker(root_fd, root_display, session)
         return
     if marker != session:
         raise Refusal(
-            f"session marker {marker!r} does not match --session {session!r}: {root}"
+            f"session marker {marker!r} does not match --session {session!r}: {root_display}"
         )
 
 
@@ -960,7 +926,7 @@ def _ensure_private_dir(path, seen=None):
             pass
         raise RootVanished(errno.ENOENT, os.strerror(errno.ENOENT), path)
     try:
-        os.close(_fchmod_private_dir(path, expect=seen))
+        return _fchmod_private_dir(path, expect=seen)
     except RootVanished:
         raise
     except FileNotFoundError as exc:
@@ -970,12 +936,13 @@ def _ensure_private_dir(path, seen=None):
 
 
 def ensure_private_root(path, seen=None):
-    """Create the root 0o700; a non-readable root stays the documented exit 1.
+    """Create the root 0o700 and return its open descriptor; the caller closes it.
 
-    seen: the (st_dev, st_ino) begin found at the root before this call, so a
-    root gone or replaced now was moved.
+    A non-readable root stays the documented exit 1. seen: the (st_dev, st_ino)
+    begin found at the root before this call, so a root gone or replaced now was
+    moved.
     """
-    _ensure_private_dir(path, seen)
+    return _ensure_private_dir(path, seen)
 
 
 def ensure_private_child(parent_fd, name, display_path):
@@ -1819,8 +1786,26 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, count_dirs, entry_
                     stack[-1] = (child_fd, iter(child_subdirs), True)
                     continue
             if count_dirs:
-                # A session root's unreadable directory gives no age to trust: keep the root.
-                return ("unreadable", f"unreadable directory {child}")
+                if dir_st.st_mode & 0o111:
+                    # A session root's unreadable directory gives no age to trust: keep the root.
+                    return ("unreadable", f"unreadable directory {child}")
+                # No one may search it, so nothing below it can be created or changed
+                # through a path, and making it searchable again is a chmod that sets its
+                # ctime: the later of its mtime and ctime bounds every such write. Not
+                # covered: a process holding a descriptor or cwd below it can still write
+                # there without changing either time. Accepted because a live session would
+                # have to do nothing else for the whole orphan age, with no marker heartbeat.
+                dated = max(dir_st.st_mtime, dir_st.st_ctime)
+                if dated > now + FUTURE_SLACK_SECONDS:
+                    future = True
+                    continue
+                counted_at(dated)
+                if dated >= now - threshold_s:
+                    verdict = fresh(child)
+                    if verdict:
+                        return verdict
+                counted = True
+                continue
             if _unreadable_dir_fresh(dir_st, now, threshold_s):
                 verdict = fresh(child)
                 if verdict:
@@ -2441,6 +2426,9 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                 keep_record(fst)
                 return unjudged(f"cannot judge: {display}: {exc}")
             if not helper_made:
+                if _now() - fst.st_ctime < NEW_ROOT_SECONDS:
+                    # Possibly a root another session's begin has made and not yet marked.
+                    return unjudged(NEW_ROOT_REASON)
                 return kept_unvouched(NO_MARKER_REASON)
         cached = _cached_record(cache_in, name, kind, fst)
         if (
@@ -2614,11 +2602,12 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         if verdict == "no-evidence" and kind == "leftover":
             verdict = "fresh" if detail == FUTURE_DETAIL else "stale"
         if verdict == "no-evidence" and not detail and _is_empty_dir(fd):
-            # An empty root is judged no-evidence and never moved aside, so one found
-            # empty here was emptied after the move, by its own session (prune --keep 0
-            # or end), which wants it gone. A begin of that session that still writes
-            # into it through a descriptor opened before the move refuses at its own
-            # root-moved check before it creates a round, so the delete takes no round.
+            # This root was judged idle past the orphan age before the move, and an
+            # empty directory holds nothing to lose: whatever emptied it since (its own
+            # session's prune --keep 0 or end, or anything else) left no entry whose age
+            # could keep it. A begin that still writes into it through a descriptor
+            # opened before the move refuses at its own root-moved check before it
+            # creates a round, so the delete takes no round.
             verdict = "stale"
         if verdict != "stale":
             why = "sweep time budget spent at the re-check" if verdict == "budget" else "live after rename"
@@ -2792,6 +2781,11 @@ def unjudged_warning(path, reason):
         return (
             f"{UNJUDGED_PREFIX}{path}{UNJUDGED_MARK}{reason}; "
             f"run the sweep command, which has no entry limit, to judge it"
+        )
+    if reason == NEW_ROOT_REASON:
+        return (
+            f"{UNJUDGED_PREFIX}{path}{UNJUDGED_MARK}{reason}; another session's begin "
+            f"may still be making it, so a later sweep judges it again"
         )
     later = (
         ", or a later sweep removes it once those dates plus the orphan age pass"
@@ -3057,11 +3051,12 @@ def _is_non_dir_at(parent_fd, name):
     return not stat.S_ISDIR(st.st_mode)
 
 
+SWEEP_CACHE_TMP_RE = re.compile(re.escape(SWEEP_CACHE) + r"\.[0-9]+\.tmp")  # SWEEP_CACHE.<pid>.tmp
+
+
 def _is_marker_or_cache(name):
     """The session marker, the sweep cache, or a sweep's temporary cache file."""
-    return name in (SESSION_MARKER, SWEEP_CACHE) or (
-        name.startswith(SWEEP_CACHE + ".") and name.endswith(".tmp")
-    )
+    return name in (SESSION_MARKER, SWEEP_CACHE) or SWEEP_CACHE_TMP_RE.fullmatch(name) is not None
 
 
 def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, warnings,
@@ -3160,7 +3155,7 @@ def cmd_begin(args):
     # while it was open are judged by their own mode, not trusted.
     private = root_state is None or (root_state.st_mode & 0o077) == 0
     try:
-        ensure_private_root(
+        root_fd = ensure_private_root(
             root_real,
             seen=None if root_state is None else (root_state.st_dev, root_state.st_ino),
         )
@@ -3168,77 +3163,76 @@ def cmd_begin(args):
         raise Refusal(root_moved_refusal(root_real))
     except OSError as exc:
         raise UsageError(f"cannot create root {root_real}: {exc}")
-    warnings = []
-    # A root another session's sweep moves or removes from here until the open
-    # below is refused with the same advice as one moved after the open.
     try:
-        check_session(root_real, args.session, warnings, adopt=True)
+        warnings = []
+        # root_fd is the directory ensure_private_root checked, and the marker check
+        # goes through it; ensure_root_at_path refuses below, before any prune, when
+        # the path no longer names it. A scan of a root gone from its path refuses alike.
         try:
-            candidates, scan_warnings, _ = scan_rounds(root_real, root_real)
-        except OSError as exc:
-            raise Refusal(f"cannot read root {root_real}: {exc}")
-    except Refusal:
-        if not os.path.lexists(root_real):
-            raise Refusal(root_moved_refusal(root_real))
+            check_session(root_fd, root_real, args.session)
+            try:
+                candidates, scan_warnings, _ = scan_rounds(root_real, root_real)
+            except OSError as exc:
+                raise Refusal(f"cannot read root {root_real}: {exc}")
+        except Refusal:
+            if not os.path.lexists(root_real):
+                raise Refusal(root_moved_refusal(root_real))
+            raise
+        warnings.extend(scan_warnings)
+
+        round_dir = os.path.join(root_real, args.label)
+        tmp_dir = os.path.join(round_dir, "tmp")
+        lane_dir = os.path.join(round_dir, args.lane) if args.lane is not None else None
+        lane_tmp = os.path.join(lane_dir, "tmp") if lane_dir is not None else None
+
+        target_state = path_state(round_dir)
+        if target_state is not None:
+            if not stat.S_ISDIR(target_state.st_mode) or not in_root(round_dir, root_real):
+                raise Refusal(f"target round is not a plain directory inside the root: {round_dir}")
+            check_dir_safety(round_dir, "round", private_root=private)
+            # Refuse a bad lane marker BEFORE any pruning: a refused begin must
+            # destroy nothing, and write_lane_marker runs only after the prune.
+            if args.lane is not None:
+                marker_path, marker_st = lane_marker_state(round_dir, args.lane)
+                check_lane_marker(marker_path, marker_st)
+
+        # Refuse any non-directory tmp or lane BEFORE any pruning or clearing: a
+        # refused begin must destroy nothing, and a plain file named tmp under the
+        # target round is as unusable as a symlink.
+        for checked in (tmp_dir, lane_dir, lane_tmp):
+            if checked is None:
+                continue
+            checked_state = path_state(checked)
+            if checked_state is not None and not stat.S_ISDIR(checked_state.st_mode):
+                raise Refusal(f"scratch path must be a directory: {checked}")
+
+        pruned = []
+        failures = []
+        others = [item for item in candidates if item[0] != round_dir]
+        # Unsafe candidates are skipped and reported; excluding them from the slot
+        # accounting keeps a tampered round from displacing a safe one.
+        safe_others = []
+        for item in others:
+            reason = dir_unsafe_reason(item[0], private_root=private)
+            if reason is None:
+                safe_others.append(item)
+            else:
+                report_unsafe(item[0], reason, warnings)
+        survivor_count = max(args.keep - 1, 0)
+        survivors = safe_others[:survivor_count]
+        doomed = safe_others[survivor_count:]
+        created_round = target_state is None
+        created_tmp = not os.path.lexists(tmp_dir)
+        created_lane = lane_dir is not None and not os.path.lexists(lane_dir)
+        created_lane_tmp = lane_tmp is not None and not os.path.lexists(lane_tmp)
+        round_fd = tmp_fd = lane_fd = lane_tmp_fd = None
+    except BaseException:
+        os.close(root_fd)
         raise
-    warnings.extend(scan_warnings)
-
-    round_dir = os.path.join(root_real, args.label)
-    tmp_dir = os.path.join(round_dir, "tmp")
-    lane_dir = os.path.join(round_dir, args.lane) if args.lane is not None else None
-    lane_tmp = os.path.join(lane_dir, "tmp") if lane_dir is not None else None
-
-    target_state = path_state(round_dir)
-    if target_state is not None:
-        if not stat.S_ISDIR(target_state.st_mode) or not in_root(round_dir, root_real):
-            raise Refusal(f"target round is not a plain directory inside the root: {round_dir}")
-        check_dir_safety(round_dir, "round", private_root=private)
-        # Refuse a bad lane marker BEFORE any pruning: a refused begin must
-        # destroy nothing, and write_lane_marker runs only after the prune.
-        if args.lane is not None:
-            marker_path, marker_st = lane_marker_state(round_dir, args.lane)
-            check_lane_marker(marker_path, marker_st)
-
-    # Refuse any non-directory tmp or lane BEFORE any pruning or clearing: a
-    # refused begin must destroy nothing, and a plain file named tmp under the
-    # target round is as unusable as a symlink.
-    for checked in (tmp_dir, lane_dir, lane_tmp):
-        if checked is None:
-            continue
-        checked_state = path_state(checked)
-        if checked_state is not None and not stat.S_ISDIR(checked_state.st_mode):
-            raise Refusal(f"scratch path must be a directory: {checked}")
-
-    pruned = []
-    failures = []
-    others = [item for item in candidates if item[0] != round_dir]
-    # Unsafe candidates are skipped and reported; excluding them from the slot
-    # accounting keeps a tampered round from displacing a safe one.
-    safe_others = []
-    for item in others:
-        reason = dir_unsafe_reason(item[0], private_root=private)
-        if reason is None:
-            safe_others.append(item)
-        else:
-            report_unsafe(item[0], reason, warnings)
-    survivor_count = max(args.keep - 1, 0)
-    survivors = safe_others[:survivor_count]
-    doomed = safe_others[survivor_count:]
-    created_round = target_state is None
-    created_tmp = not os.path.lexists(tmp_dir)
-    created_lane = lane_dir is not None and not os.path.lexists(lane_dir)
-    created_lane_tmp = lane_tmp is not None and not os.path.lexists(lane_tmp)
-    round_fd = tmp_fd = lane_fd = lane_tmp_fd = None
-    # Every removal and every retained-tmp clear goes through one descriptor
+    # Every removal and every retained-tmp clear goes through this one descriptor
     # for the pinned root, held across the low-free-space extra prune and the
     # creation block, so a retarget of the --root path cannot redirect it and
-    # no post-prune step re-opens the root.
-    try:
-        root_fd = os.open(root_real, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        raise Refusal(root_moved_refusal(root_real))
-    except OSError as exc:
-        raise Refusal(f"cannot open root {root_real}: {exc}")
+    # no step re-opens the root.
     try:
         check_dir_safety_fd(root_fd, "root", root_real)
         refresh_session_marker_at(root_fd, root_real, args.session, warnings)

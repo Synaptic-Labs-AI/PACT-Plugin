@@ -893,11 +893,11 @@ class TestReviewScratchLifecycle:
             ("A `root moved` refusal is not this case: another session's sweep moved the root, so re-run "
              "that `begin` as for any other exit 2.", (
              "the moved-root refusal re-runs begin instead of stopping the reviewers")),
-            ("so re-run that `begin` as for any other exit 2. That re-run gives a new root with empty rounds and "
-             "lanes at the same paths: tell every reviewer of the round already dispatched, warm or cold, with "
-             "`SendMessage`, that its scratch is gone and that it must rebuild its probe copies and clones under its "
-             "scratch path before it continues. Exit 3 is not this case", (
-             "after a moved-root re-run the lead tells each dispatched reviewer its scratch is gone")),
+            ("so re-run that `begin` as for any other exit 2. After that re-run succeeds, re-run `begin` with the "
+             "same label and `--lane` for every warm reviewer of the round already dispatched, then tell every "
+             "reviewer already dispatched, warm or cold, with `SendMessage`, to check its scratch path and rebuild "
+             "whatever is missing under it before it continues. Exit 3 is not this case", (
+             "after a moved-root re-run the lead re-runs each warm lane and tells every reviewer to rebuild")),
             ("Exit 3 is not this case: its free-space message names the root, "
              "but it keeps the exit-3 disposition above, so the reviewers "
              "already dispatched run to their own end state", (
@@ -945,6 +945,16 @@ class TestReviewScratchLifecycle:
              "every lane with the round.", "the lane's whole-round removal timing"),
         ):
             assert token in region, f"the warm **Review scratch.** paragraph lost {lost}"
+
+    def test_moved_root_rerun_drops_the_empty_lanes_claim(self):
+        region = _region(
+            _peer_review_text(), "**Review scratch.**", "peer-review.md",
+        )
+        flat = " ".join(region.split())
+        for old in ("with empty rounds and lanes at the same paths", "its scratch is gone"):
+            assert old not in flat, (
+                f"the moved-root re-run still claims {old!r}; begin re-creates only the lane it is run for"
+            )
 
 
 class TestReviewScratchCrossFile:
