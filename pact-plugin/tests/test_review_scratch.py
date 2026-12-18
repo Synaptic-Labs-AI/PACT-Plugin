@@ -11367,19 +11367,26 @@ def test_an_exit3_begin_whose_sweep_parent_was_refused_says_what_to_fix(tmp_path
     assert "before it finished" not in err and " sweep --session " not in err and "--orphan-hours" not in err, err
 
 
-@pytest.mark.parametrize("also_kept", [False, True], ids=["stopped-only", "stopped-and-kept"])
+@pytest.mark.parametrize(
+    "also_kept", [None, "no-marker", "entry-limit"], ids=["stopped-only", "stopped-and-kept", "stopped-and-entry-limit"]
+)
 @pytest.mark.parametrize("error", _SWEEP_FAILURES, ids=["OSError", "Refusal", "UsageError"])
 def test_an_exit3_begin_whose_sweep_stopped_on_an_error_says_how_to_finish_it(
     tmp_path, capsys, monkeypatch, error, also_kept
 ):
     """A free-space refusal after the sweep stopped on an error gives the
     command that finishes the sweep, with the orphan age in use, and only that
-    one command even when the sweep also kept a root without judging it."""
+    one command even when the sweep also kept a root without judging it, an
+    entry-limit keep included, which alone would add the re-check command."""
     monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
     parent = sweep_parent_dir(tmp_path)
-    if also_kept:
+    if also_kept == "no-marker":
         make_session_root(parent, "0a0a0a0a", marker=False, files=())  # kept as no-marker, before the error
+    elif also_kept == "entry-limit":
+        # Walked first and kept past the entry limit; the smaller stale roots stay under it.
+        monkeypatch.setattr(review_scratch, "WALK_LIMIT", 6)
+        make_session_root(parent, "0a0a0a0a", age_hours=200, files=tuple(f"f{n}.txt" for n in range(8)))
     first, second = _raise_on_second_root(monkeypatch, parent, error)
     rc, out, err = run(
         capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--session", OWN,
@@ -11395,6 +11402,9 @@ def test_an_exit3_begin_whose_sweep_stopped_on_an_error_says_how_to_finish_it(
     ) in err, err
     assert "--orphan-hours" not in err, err  # not given to begin, so not repeated
     assert "to re-check them run" not in err, err
+    assert err.count(f"{finish}") == 1, err
+    if also_kept == "entry-limit":
+        assert f"{review_scratch.UNJUDGED_MARK}entry-limit; {review_scratch.ENTRY_LIMIT_TAIL}" in err, err
     assert not first.exists() and second.is_dir()
 
 
@@ -12868,7 +12878,11 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "lasting ones and says a later sweep judges them again, without advising removal by hand. When the sweep stopped because its parent was refused (unopenable, unsafe or "
         "unreadable), the refusal says so and what that directory needs instead of naming a command. When the sweep was skipped the refusal says the sweep did not run, with an orphan "
         "age of 0 it names the flag or variable that disabled the sweep, and a `begin --lane`, which does not "
-        "sweep, adds nothing about it.",
+        "sweep, adds nothing about it. When that refusal names the `sweep` command, the peer-review instructions run "
+        "the sweep, building the command from the session tag and the root's directory rather than copying it from "
+        "the message, run it once more if it ended without finishing, and then retry the same `begin` with the same "
+        "label; only when the refusal names no command, or that retry also exits 3, do they choose the free-space "
+        "override or stop the round.",
         f"Its {review_scratch.SWEEP_BUDGET_SECONDS:g} s time budget bounds the whole sweep: after it no root's walk "
         "starts and no root is moved aside, a walk still running stops and leaves its root where it was, and a "
         "re-check still running after a root was moved aside stops and moves the root back; each such root is left "

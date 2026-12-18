@@ -243,6 +243,65 @@ def _paragraph(marker: str) -> str:
     return _region(_lead_prose(), marker, "the cold lane's lead-facing prose")
 
 
+DISPATCH_SUBSTEPS = (
+    "Dispatch: `begin` killed or in the background",
+    "Dispatch: `begin` created its round",
+    "Dispatch: running the sweep",
+    "Dispatch: `begin` refused",
+    "Dispatch: root moved",
+    "Dispatch: aside still there",
+    "Dispatch: exit 3",
+    "Dispatch: round end",
+)
+REVIEW_SCRATCH_SUBSTEPS = (
+    "Review scratch: refusals",
+    "Review scratch: root moved",
+    "Review scratch: aside still there",
+    "Review scratch: lane paths",
+)
+BLOCK_LABEL_LINE = re.compile(r"^\*\*([^*\n]+)\.\*\* ", re.MULTILINE)
+
+
+def _labelled_block(text: str, first: str, substeps: tuple[str, ...], end_marker: str, what: str) -> str:
+    """A step and its labelled sub-step paragraphs: from the step's label to
+    `end_marker`. The labels found must be exactly the step and its sub-steps,
+    in order, so a lost, renamed or reordered sub-step fails here rather than
+    letting a token search run over a narrowed block."""
+    start = text.find(f"**{first}.** ")
+    assert start != -1, f"{what} lost its **{first}.** label"
+    assert text.find(f"**{first}.** ", start + 1) == -1, f"{what}: the **{first}.** label occurs twice"
+    end = text.find(end_marker, start)
+    assert end != -1, f"{what} is no longer followed by {end_marker!r}"
+    block = text[start:end]
+    labels = tuple(BLOCK_LABEL_LINE.findall(block))
+    assert labels == (first, *substeps), f"{what}: expected labels {(first, *substeps)!r}, found {labels!r}"
+    return block
+
+
+def _dispatch_block() -> str:
+    """The cold lane's **Dispatch.** step with its sub-step paragraphs."""
+    return _labelled_block(
+        _lead_prose(), "Dispatch", DISPATCH_SUBSTEPS, "Send the cold prompt below verbatim",
+        "the cold lane's Dispatch step",
+    )
+
+
+def _review_scratch_block() -> str:
+    """The warm **Review scratch.** step with its sub-step paragraphs."""
+    return _labelled_block(
+        _peer_review_text(), "Review scratch", REVIEW_SCRATCH_SUBSTEPS, "<!-- ANCHOR-STABLE: REVIEWER-FRESHNESS -->",
+        "the warm Review scratch step",
+    )
+
+
+def _substep(block: str, label: str) -> str:
+    """One labelled paragraph of a block, up to the next label line."""
+    start = block.find(f"**{label}.** ")
+    assert start != -1, f"the block lost its **{label}.** paragraph"
+    nxt = BLOCK_LABEL_LINE.search(block, start + 1)
+    return block[start:nxt.start() if nxt else None]
+
+
 def _placeholder_list() -> str:
     """The placeholder definitions: the bullet list just before the fence."""
     before = _split_section()[0]
@@ -293,6 +352,7 @@ def _table_row(text: str, first_cell: str, what: str) -> str:
 STEP_LABEL_LINE = re.compile(r"^\*\*([A-Z][^*\n]*)\.\*\* ", re.MULTILINE)
 LIFECYCLE_STEPS = (
     "Dispatch",
+    *DISPATCH_SUBSTEPS,
     "Spawn result",
     "While it runs",
     "Return",
@@ -663,29 +723,11 @@ class TestReviewScratchLifecycle:
         ("On exit 1 or 2, fix the flag, root, round, session, label or environment "
          "setting the message names and re-run", (
          "the exit-1/2 fix-and-rerun route")),
-        ("when a `root moved` refusal names an aside path, wait until that path is gone, up to 10 minutes, "
-         "before the re-run, and if it is still there after 10 minutes, the re-run cannot proceed: tell the user the "
-         "aside path, that `begin` proceeds once the aside has been unchanged for 1 hour and that its sweep can then "
-         "discard the rounds in the aside once it judges the aside idle, and that if no sweep is running, renaming "
-         "the aside back to the root's name keeps them;", (
-         "the cold moved-root aside wait before the re-run")),
-        ('if the re-run cannot proceed, record the round as not started as the '
-         '"Cold lane did not run" line with the refusal named', (
-         "the exit-1/2 round-not-started fallback")),
         ("Exit 3 is the free-space stop. A refusal can come after `begin` has "
          "pruned retained rounds to make room, and the exit-3 message names "
          "every round it removed as `pruned=<labels>` and every leftover path "
          "as `failed=<path>: <error>`", (
          "the exit-3 prune disclosure and its reporting")),
-        ("When the exit-3 message names a `sweep` command (after `to finish it run:` or `to re-check them run:`), "
-         "run that command first, with a shell timeout of at least 10 minutes, and never stop it: if it is moved to "
-         "the background at its shell timeout, wait for that background task to finish. Report its exit and warning "
-         "lines to the user, then retry the same `begin` with the same label.", (
-         "the exit-3 sweep-then-retry step")),
-        ("When the message names no `sweep` command, or that retry also exits 3, either retry the same `begin` "
-         "with an explicit `--min-free-gb` override, recording why the override is justified, or record the "
-         '"Cold lane did not run" line and stop the round', (
-         "the exit-3 retry-or-record alternatives, only after the sweep retry")),
         ("never improvise a scratch path outside the root", (
          "the no-improvised-scratch bar")),
         ("`begin` exits 4 only when a deletion failed while beginning the round: "
@@ -716,34 +758,10 @@ class TestReviewScratchLifecycle:
         ("and fills `{scratch_dir}` with the `scratch_dir` value it prints; run it with a shell timeout of at "
          "least 10 minutes", (
          "the round-start begin's shell timeout")),
-        ("to reclaim that root, and report its exit and warning lines to the user. Never stop that sweep: if it is "
-         "moved to the background at its shell timeout, wait for that background task to finish. If it ended without "
-         "finishing (stopped at its shell timeout), run the same sweep once more, and if that one also ends without "
-         "finishing, continue: it never deletes a round in this session's root at its own path. Treat a repeat of "
-         "these warnings in a new session's first round, and a cannot-delete failure once per session, as expected: "
-         "the sweep's records end with the session that wrote them, since wrap-up removes them with its root. The "
-         "cold call omits `--lane`.", (
-         "what to do with a reclaiming sweep that is backgrounded or stopped at its timeout, what is protected, and "
-         "to treat the one-session records' repeats as expected")),
-        ("If `begin` is killed before it prints its JSON, or keeps running in the background past the timeout, "
-         "re-run the same `begin` with the same label and use the round it prints; if the first `begin` still "
-         "runs in the background, never stop it, as with the sweep below: wait for that background task to finish "
-         "before running `end` for that round, since it can recreate a round that `end` removed.", (
-         "the killed- and background-begin re-run rule and its wait-before-end condition")),
         ("never while a warm reviewer of that round still runs probes in its lane. Until then, a round with nothing "
          "written or changed under its root for the orphan age can be removed by another session's sweep: when you leave a "
          "review open across a long break, tell the user.", (
          "the open-round warning, placed where the round's end state is defined")),
-        (f"Whenever a round-start `begin` that created its round (exit 0 or 4) warns that its sweep stopped at its "
-         f"{BUDGET} time budget, skipped a root "
-         "whose walk overran an earlier budget, or kept a root without judging it at its entry limit "
-         "(`run the sweep command, which has no entry limit`), first dispatch the round's cold and warm reviewers, "
-         "each warm one after its `--lane` `begin`, then run the same script's `sweep` with the same `--session` tag and "
-         "`--parent` set to the directory that holds the root", (
-         "when any round-start begin's sweep leaves a root for the sweep command")),
-        ("with a shell timeout of at least 10 minutes, to reclaim that root, and report its exit and warning lines "
-         "to the user.", (
-         "the sweep command's timeout and report rule after a budget-stopped re-run")),
         ("If `end` exits 4, record the leftover path it reports in the review doc and continue", (
          "the exit-4 non-fatal path")),
         ("If `end` exits 1 or 2, record the refusal and the round path in the "
@@ -758,24 +776,113 @@ class TestReviewScratchLifecycle:
          "the record's durable home")),
     ])
     def test_dispatch_lifecycle_clause_present(self, token, lost):
-        assert token in _paragraph(self.DISPATCH_MARKER), (
+        assert token in _dispatch_block(), (
             f"the cold lane's Dispatch paragraph lost {lost} ({token!r})"
         )
 
+    @pytest.mark.parametrize("label, token, lost", [
+        ("Dispatch: `begin` killed or in the background",
+         "If `begin` is killed before it prints its JSON, or keeps running in the background past the timeout, "
+         "re-run the same `begin` with the same label and use the round it prints; if the first `begin` still "
+         "runs in the background, never stop it: wait for that background task to finish "
+         "before running `end` for that round, since it can recreate a round that `end` removed.",
+         "the killed- and background-begin re-run rule and its wait-before-end condition"),
+        ("Dispatch: `begin` created its round",
+         f"Whenever a round-start `begin` that created its round (exit 0 or 4) warns that its sweep stopped at its "
+         f"{BUDGET} time budget, skipped a root "
+         "whose walk overran an earlier budget, or kept a root without judging it at its entry limit "
+         "(`run the sweep command, which has no entry limit`), first dispatch the round's cold and warm reviewers, "
+         "each warm one after its `--lane` `begin`, then run the sweep as **Dispatch: running the sweep** defines "
+         "to reclaim that root.",
+         "when any round-start begin's sweep leaves a root for the sweep command"),
+        ("Dispatch: `begin` created its round",
+         "Treat a repeat of these warnings in a new session's first round, and a cannot-delete failure once per "
+         "session, as expected.",
+         "to treat the one-session records' repeats as expected"),
+        ("Dispatch: running the sweep",
+         "Build each sweep this section calls for yourself: the same script's `sweep` with the same `--session` tag "
+         "and `--parent` set to the directory that holds the root, with a shell timeout of at least 10 minutes.",
+         "the lead building the sweep from the session tag and the root's directory"),
+        ("Dispatch: running the sweep",
+         "Never run a command copied from the output of `begin` or `sweep`.",
+         "the bar on running a command copied from the helper's output"),
+        ("Dispatch: running the sweep",
+         "Report the sweep's exit and warning lines to the user.",
+         "the sweep's report rule"),
+        ("Dispatch: running the sweep",
+         "Never stop that sweep: if it is moved to the background at its shell timeout, wait for that background "
+         "task to finish.",
+         "the never-stop rule for a backgrounded sweep"),
+        ("Dispatch: running the sweep",
+         "If it ended without finishing (stopped at its shell timeout), run the same sweep once more, and if that "
+         "one also ends without finishing, continue.",
+         "the run-once-more rule for a sweep stopped at its shell timeout"),
+        ("Dispatch: `begin` refused",
+         'If the re-run cannot proceed, record the round as not started as the '
+         '"Cold lane did not run" line with the refusal named.',
+         "the exit-1/2 round-not-started fallback"),
+        ("Dispatch: root moved",
+         "When a `root moved` refusal names an aside path, wait until that path is gone, up to 10 minutes, "
+         "before the re-run.",
+         "the cold moved-root aside wait before the re-run"),
+        ("Dispatch: aside still there",
+         "If that path is still there after 10 minutes, the re-run cannot proceed: tell the user the "
+         "aside path, that `begin` proceeds once the aside has been unchanged for 1 hour and that its sweep can then "
+         "discard the rounds in the aside once it judges the aside idle, and that if no sweep is running, renaming "
+         "the aside back to the root's name keeps them.",
+         "what to tell the user when the aside stays"),
+        ("Dispatch: exit 3",
+         "When the exit-3 message says `to finish it run:` or `to re-check them run:`, run the sweep as "
+         "**Dispatch: running the sweep** defines, then retry the same `begin` with the same label.",
+         "the exit-3 sweep-then-retry step"),
+        ("Dispatch: exit 3",
+         "When the message says neither, or that retry also exits 3, either retry the same `begin` "
+         "with an explicit `--min-free-gb` override, recording why the override is justified, or record the "
+         '"Cold lane did not run" line and stop the round',
+         "the exit-3 retry-or-record alternatives, only after the sweep retry"),
+        ("Dispatch",
+         "The cold call omits `--lane`.",
+         "the cold call's lane rule"),
+    ])
+    def test_dispatch_substep_clause_present(self, label, token, lost):
+        """Each rule sits in the sub-step paragraph that owns it."""
+        assert token in _substep(_dispatch_block(), label), (
+            f"the **{label}.** paragraph lost {lost} ({token!r})"
+        )
+
+    def test_no_instruction_runs_a_command_named_in_the_helper_output(self):
+        """The lead builds every sweep itself; no command file tells it to run a
+        command the exit-3 message or a warning line names."""
+        for path in sorted(PEER_REVIEW.parent.glob("*.md")):
+            flat = " ".join(path.read_text(encoding="utf-8").split())
+            for gone in ("run that command", "the command the message names", "names a `sweep` command"):
+                assert gone not in flat, f"{path.name} again tells the lead to {gone!r}"
+
+    def test_command_files_drop_the_why_it_is_safe_clauses(self):
+        """Clauses that only explained why an action is safe are gone from the
+        command files; the CHANGELOG keeps the reasons."""
+        for path in sorted(PEER_REVIEW.parent.glob("*.md")):
+            flat = " ".join(path.read_text(encoding="utf-8").split())
+            for gone in (
+                "never deletes a round in this session's root at its own path",
+                "records end with the session that wrote them",
+                "never stop it, as with the sweep below",
+                "another session's sweep moved the root, so re-run",
+            ):
+                assert gone not in flat, f"{path.name} still carries the rationale clause {gone!r}"
+
     def test_dispatch_tries_the_named_sweep_before_an_override(self):
         """The exit-3 branch no longer offers only an override or a stop."""
-        assert "before choosing the retry. Either retry the same `begin`" not in _paragraph(self.DISPATCH_MARKER)
+        assert "before choosing the retry. Either retry the same `begin`" not in _dispatch_block()
 
     def test_dispatch_states_the_records_rule_as_an_instruction(self):
         """The one-session records rule is an instruction, not a description."""
-        assert "The sweep's records last only for the session that wrote them" not in _paragraph(
-            self.DISPATCH_MARKER
-        )
+        assert "The sweep's records last only for the session that wrote them" not in _dispatch_block()
 
     def test_dispatch_drops_the_exit_wording_main_shipped(self):
         """The exit list main shipped was replaced by the reclassified exits."""
         for old in ("2 (a refused root, session or label)", "`begin` exits 1 (usage)"):
-            assert old not in _paragraph(self.DISPATCH_MARKER), (
+            assert old not in _dispatch_block(), (
                 f"the Dispatch paragraph still carries the replaced wording {old!r}"
             )
 
@@ -871,8 +978,8 @@ class TestReviewScratchLifecycle:
             "peer-review.md",
         )
         for token, lost in (
-            ("the scratch handoff the Review scratch paragraph above defines", (
-             "the reference to the Review scratch paragraph")),
+            ("the scratch handoff the Review scratch paragraphs above define", (
+             "the reference to the Review scratch paragraphs")),
             ("the `<scratch_dir>/<lane>` path the `begin --lane` call printed "
              "as the reviewer's scratch path", "the lane path handoff"),
             ("the rule to write probe copies there and never at the scratchpad root", (
@@ -912,14 +1019,12 @@ class TestReviewScratchLifecycle:
     def test_the_sweep_command_runs_after_the_reviewers_are_dispatched(self):
         """The sweep command that reclaims a root a round-start begin left comes after
         the round's reviewers are dispatched, in the Dispatch paragraph's order."""
-        dispatch = " ".join(_paragraph(self.DISPATCH_MARKER).split())
-        sweep = dispatch.index("then run the same script's `sweep`")
+        dispatch = " ".join(_dispatch_block().split())
+        sweep = dispatch.index("then run the sweep as **Dispatch: running the sweep** defines")
         assert dispatch.index("first dispatch the round's cold and warm reviewers") < sweep
 
     def test_warm_review_scratch_paragraph_present(self):
-        region = _region(
-            _peer_review_text(), "**Review scratch.**", "peer-review.md",
-        )
+        region = _review_scratch_block()
         for token, lost in (
             ("--lane", "the per-reviewer lane argument"),
             ("lowercased with underscores replaced by dashes", (
@@ -947,27 +1052,9 @@ class TestReviewScratchLifecycle:
              "the exit-2 qualifier on the round-path refusal")),
             ("stop the reviewers already running with `TaskStop` first and end "
              "the round at that end state", "the round-path refusal recovery"),
-            ("A `root moved` refusal is not this case: another session's sweep moved the root, so re-run "
+            ("A `root moved` refusal is not the round's-own-path case above: re-run "
              "that `begin` as for any other exit 2;", (
              "the moved-root refusal re-runs begin instead of stopping the reviewers")),
-            ("when the refusal names an aside path (`root moved aside by a sweep`), wait until "
-             "that path is gone, up to 10 minutes, then re-run it once, and if the path is still there after 10 "
-             "minutes, treat it as a re-run that still fails and tell the user the aside path, that `begin` proceeds "
-             "once the aside has been unchanged for 1 hour, that a `begin` with `--lane` does not sweep but a later "
-             "sweep can discard the rounds in the aside once it judges the aside idle, and that if no sweep is "
-             "running, renaming the aside back to the root's name keeps them.", (
-             "the warm moved-root aside wait before the single re-run")),
-            ("keeps them. After that re-run succeeds, re-run `begin` with the "
-             "same label and `--lane` for every warm reviewer of the round already dispatched, then send every "
-             "reviewer already dispatched the rebuild message `Check <path> and rebuild whatever is missing under it "
-             "before you continue.`, with `<path>` the scratch path that reviewer was given (`{scratch_dir}` for "
-             "the cold reviewer, its lane path for a warm one): each warm reviewer with `SendMessage`, and the cold "
-             "reviewer, while it is still running, with `SendMessage` to its recorded agentId, as for a HALT. A cold "
-             "reviewer that has already returned gets no message; if it is "
-             "resumed for the same-round re-check, that re-check message starts with the rebuild message. Exit 3 is "
-             "not this case", (
-             "after a moved-root re-run the lead re-runs each warm lane and sends each reviewer the rebuild message "
-             "on its own channel")),
             ("Exit 3 is not this case: its free-space message names the root, "
              "but it keeps the exit-3 disposition above, so the reviewers "
              "already dispatched run to their own end state", (
@@ -1016,10 +1103,42 @@ class TestReviewScratchLifecycle:
         ):
             assert token in region, f"the warm **Review scratch.** paragraph lost {lost}"
 
-    def test_moved_root_rerun_drops_the_empty_lanes_claim(self):
-        region = _region(
-            _peer_review_text(), "**Review scratch.**", "peer-review.md",
+    @pytest.mark.parametrize("label, token, lost", [
+        ("Review scratch: refusals", "Exit 3 is not this case",
+         "the exit-3 carve-out from the round's-own-path stop"),
+        ("Review scratch: root moved",
+         "A `root moved` refusal is not the round's-own-path case above: re-run that `begin` as for any other "
+         "exit 2;",
+         "the moved-root refusal re-runs begin instead of stopping the reviewers"),
+        ("Review scratch: root moved",
+         "when the refusal names an aside path (`root moved aside by a sweep`), wait until that path is gone, up to "
+         "10 minutes, then re-run it once.",
+         "the warm moved-root aside wait before the single re-run"),
+        ("Review scratch: root moved",
+         "After that re-run succeeds, re-run `begin` with the "
+         "same label and `--lane` for every warm reviewer of the round already dispatched, then send every "
+         "reviewer already dispatched the rebuild message `Check <path> and rebuild whatever is missing under it "
+         "before you continue.`, with `<path>` the scratch path that reviewer was given (`{scratch_dir}` for "
+         "the cold reviewer, its lane path for a warm one): each warm reviewer with `SendMessage`, and the cold "
+         "reviewer, while it is still running, with `SendMessage` to its recorded agentId, as for a HALT. A cold "
+         "reviewer that has already returned gets no message; if it is "
+         "resumed for the same-round re-check, that re-check message starts with the rebuild message.",
+         "the rebuild message after a moved-root re-run"),
+        ("Review scratch: aside still there",
+         "If the path is still there after 10 minutes, treat it as a re-run that still fails and tell the user the "
+         "aside path, that `begin` proceeds once the aside has been unchanged for 1 hour, that a `begin` with "
+         "`--lane` does not sweep but a later sweep can discard the rounds in the aside once it judges the aside "
+         "idle, and that if no sweep is running, renaming the aside back to the root's name keeps them.",
+         "what to tell the user when the aside stays"),
+    ])
+    def test_review_scratch_substep_clause_present(self, label, token, lost):
+        """Each warm-lane rule sits in the sub-step paragraph that owns it."""
+        assert token in _substep(_review_scratch_block(), label), (
+            f"the **{label}.** paragraph lost {lost} ({token!r})"
         )
+
+    def test_moved_root_rerun_drops_the_empty_lanes_claim(self):
+        region = _review_scratch_block()
         flat = " ".join(region.split())
         for old in ("with empty rounds and lanes at the same paths", "its scratch is gone"):
             assert old not in flat, (

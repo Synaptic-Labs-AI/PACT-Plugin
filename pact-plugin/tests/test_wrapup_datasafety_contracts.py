@@ -202,12 +202,12 @@ class TestStep3ReviewScratchSweep:
         ) in step3, (
             "step 3 lost the live-round keep-1 fallback"
         )
-        assert (
-            "The sweep does not wait for this: it never deletes a round in this "
-            "session's root at its own path. Report a non-zero exit"
-        ) in step3, (
+        assert "The sweep does not wait for this. Report a non-zero exit" in step3, (
             "step 3 no longer says the sweep runs whatever the state of this "
             "session's own rounds"
+        )
+        assert "never deletes a round in this session's root" not in step3, (
+            "step 3 again explains why the sweep need not wait; the CHANGELOG keeps that reason"
         )
         assert "moved-aside leftover" not in step3, (
             "step 3 still carries the leftover disclosure, which the sweep's help and "
