@@ -6805,6 +6805,44 @@ def test_a_lane_begin_does_not_sweep(tmp_path, capsys, monkeypatch):
     assert rc == 0, err
     assert json.loads(out)["swept"] == [str(stale)]
 
+RECREATED_ROUND_TAIL = (
+    "send the rebuild message to the round's reviewers already dispatched"
+)
+
+
+@pytest.mark.parametrize("case, warns", [
+    ("lane-no-root", True),
+    ("lane-root-swept", True),
+    ("lane-round-removed", True),
+    ("lane-existing-round", False),
+    ("round-start-no-root", False),
+    ("round-start-after-sweep", False),
+])
+def test_a_lane_begin_that_recreates_its_round_warns(tmp_path, capsys, case, warns):
+    """A --lane begin that has to create its round warns that the round vanished;
+    one into an existing round, and any round-start begin, do not."""
+    parent = sweep_parent_dir(tmp_path)
+    root = parent / f"pact-review-{OWN}"
+    base = ["begin", "--root", str(root), "--session", OWN, "--label", "r01", "--min-free-gb", "0"]
+    lane = ["--lane", "warm"]
+    if case != "lane-no-root" and case != "round-start-no-root":
+        rc, _, err = run(capsys, *base)
+        assert rc == 0, err
+        if case in ("lane-root-swept", "round-start-after-sweep"):
+            shutil.rmtree(root)
+        elif case == "lane-round-removed":
+            shutil.rmtree(root / "r01")
+    rc, out, err = run(capsys, *base, *(lane if case.startswith("lane") else []))
+    assert rc == 0, err
+    round_dir = json.loads(out)["round_dir"]
+    line = (
+        f"review-scratch: warning: round r01 was missing and this --lane begin recreated it empty: "
+        f"{round_dir}; {RECREATED_ROUND_TAIL}"
+    )
+    assert (line in err) is warns, err
+    if not warns:
+        assert "recreated it empty" not in err, err
+
 
 @needs_non_root
 def test_an_unreadable_subdirectory_keeps_a_root_unjudged_and_cached(tmp_path, capsys, clock):
@@ -13174,6 +13212,11 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "those rounds, of sessions that never reached wrap-up. The sweep removes only roots named "
         "`pact-review-<session tag>` and the asides a sweep left behind, never a directory with any other name, such "
         "as one a reviewer made beside the roots.",
+        "A `begin --lane` that finds its round missing still creates it and exits as before, and now warns `round "
+        "LABEL was missing and this --lane begin recreated it empty: ROUND; send the rebuild message to the round's "
+        "reviewers already dispatched`; a `begin` without `--lane` never warns this. The review instructions tell "
+        "the lead, on that warning, to re-run `--lane` `begin` for the round's other warm reviewers already "
+        "dispatched and send every reviewer already dispatched the rebuild message, then dispatch the reviewer.",
     ],
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
@@ -13193,6 +13236,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "held-record-inside-live-record", "clock-step-not-closed", "records-last-one-session", "nested-held-found-after-rename",
         "sweep-command-failed-lines", "marker-deleted-last", "own-failed-delete-label", "matching-record-preferred",
         "warning-paths-json-quoted", "from-root-mark", "nested-held-aside-walked-first", "why-sweep-names-only",
+        "lane-begin-recreated-round",
     ],
 )
 def test_the_changelog_states_each_rule(phrase):
@@ -13801,6 +13845,9 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "or an invalid flag or PACT_REVIEW_* value, except that"]),
         (["begin"], [
             f"(or PACT_REVIEW_MIN_FREE_GB; default {review_scratch.DEFAULT_MIN_FREE_GB:g})",
+            "A begin with --lane that finds its round missing creates it empty and warns ('recreated it empty'): the "
+            "round vanished since the round-start begin, so send the rebuild message to the round's reviewers already "
+            "dispatched.",
             "Missing parent components of the root are created 0o700",
             "never a reviewer's clone that happens to contain a tmp/ directory",
             "begin refuses (exit 2, 'root moved while begin was opening it ... re-run begin') and creates no round "

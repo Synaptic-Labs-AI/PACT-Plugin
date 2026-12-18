@@ -257,6 +257,7 @@ REVIEW_SCRATCH_SUBSTEPS = (
     "Review scratch: refusals",
     "Review scratch: root moved",
     "Review scratch: aside still there",
+    "Review scratch: round recreated",
     "Review scratch: lane paths",
 )
 BLOCK_LABEL_LINE = re.compile(r"^\*\*([^*\n]+)\.\*\* ", re.MULTILINE)
@@ -1144,6 +1145,16 @@ class TestReviewScratchLifecycle:
          "`--lane` does not sweep but a later sweep can discard the rounds in the aside once it judges the aside "
          "idle, and that if no sweep is running, renaming the aside back to the root's name keeps them.",
          "what to tell the user when the aside stays"),
+        ("Review scratch: round recreated", "When a warm-lane `begin` warns that it `recreated it empty`", (
+         "the trigger for the recreated-round recovery")),
+        ("Review scratch: round recreated",
+         "re-run `begin` with the same label and `--lane` for every other warm reviewer of the round already "
+         "dispatched", "the lane re-run for the other dispatched warm reviewers"),
+        ("Review scratch: round recreated",
+         "send every reviewer already dispatched the rebuild message, each as **Review scratch: root moved** defines",
+         "the rebuild message to every dispatched reviewer"),
+        ("Review scratch: round recreated", "then dispatch this reviewer.", (
+         "dispatching the reviewer whose begin recreated the round")),
     ])
     def test_review_scratch_substep_clause_present(self, label, token, lost):
         """Each warm-lane rule sits in the sub-step paragraph that owns it."""
