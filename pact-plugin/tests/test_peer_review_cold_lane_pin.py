@@ -665,9 +665,9 @@ class TestReviewScratchLifecycle:
          "the exit-1/2 fix-and-rerun route")),
         ("when a `root moved` refusal names an aside path, wait until that path is gone, up to 10 minutes, "
          "before the re-run, and if it is still there after 10 minutes, the re-run cannot proceed: tell the user the "
-         "aside path, that `begin` proceeds once the aside has been unchanged for 1 hour and that this `begin` "
-         "discards the rounds in the aside, and that if no sweep is running, renaming the aside back to the root's "
-         "name keeps them;", (
+         "aside path, that `begin` proceeds once the aside has been unchanged for 1 hour and that its sweep can then "
+         "discard the rounds in the aside once it judges the aside idle, and that if no sweep is running, renaming "
+         "the aside back to the root's name keeps them;", (
          "the cold moved-root aside wait before the re-run")),
         ('if the re-run cannot proceed, record the round as not started as the '
          '"Cold lane did not run" line with the refusal named', (
@@ -714,9 +714,12 @@ class TestReviewScratchLifecycle:
         ("to reclaim that root, and report its exit and warning lines to the user. Never stop that sweep: if it is "
          "moved to the background at its shell timeout, wait for that background task to finish. If it ended without "
          "finishing (stopped at its shell timeout), run the same sweep once more, and if that one also ends without "
-         "finishing, continue: it never deletes a round in this session's root at its own path. The cold call omits "
-         "`--lane`.", (
-         "what to do with a reclaiming sweep that is backgrounded or stopped at its timeout, and what is protected")),
+         "finishing, continue: it never deletes a round in this session's root at its own path. The sweep's records "
+         "last only for the session that wrote them, since wrap-up removes them with the root, so a new session's "
+         "first round can repeat these warnings and a root the sweep cannot delete fails once per session. The cold "
+         "call omits `--lane`.", (
+         "what to do with a reclaiming sweep that is backgrounded or stopped at its timeout, what is protected, and "
+         "that the sweep's records last one session")),
         ("If `begin` is killed before it prints its JSON, or keeps running in the background past the timeout, "
          "re-run the same `begin` with the same label and use the round it prints; if the first `begin` still "
          "runs in the background, never stop it, as with the sweep below: wait for that background task to finish "
@@ -728,7 +731,8 @@ class TestReviewScratchLifecycle:
          "the open-round warning, placed where the round's end state is defined")),
         (f"Whenever a round-start `begin` warns that its sweep stopped at its {BUDGET} time budget, skipped a root "
          "whose walk overran an earlier budget, or kept a root without judging it at its entry limit "
-         "(`run the sweep command, which has no entry limit`), run the same script's `sweep` with the same `--session` tag and "
+         "(`run the sweep command, which has no entry limit`), first dispatch the round's cold and warm reviewers, "
+         "each warm one after its `--lane` `begin`, then run the same script's `sweep` with the same `--session` tag and "
          "`--parent` set to the directory that holds the root", (
          "when any round-start begin's sweep leaves a root for the sweep command")),
         ("with a shell timeout of at least 10 minutes, to reclaim that root, and report its exit and warning lines "
@@ -876,12 +880,25 @@ class TestReviewScratchLifecycle:
         )
 
     def test_the_moved_root_advice_names_what_each_route_does_to_the_rounds(self):
-        """Both moved-root aside instructions say that a begin after the hour discards
-        the aside's rounds and that the rename-back keeps them; the wording that
-        offered the two as equal routes is gone."""
+        """Both moved-root aside instructions say that a sweep can discard the aside's
+        rounds once it judges the aside idle and that the rename-back keeps them; the
+        wording that offered the two as equal routes, and the one that said the
+        begin itself discards them, are gone."""
         text = " ".join(_peer_review_text().split())
-        assert text.count("that this `begin` discards the rounds in the aside") == 2
-        assert "renaming the aside back to the root's name restores the session's rounds" not in text
+        assert text.count("discard the rounds in the aside once it judges the aside idle") == 2
+        assert text.count("renaming the aside back to the root's name keeps them") == 2
+        for old in (
+            "renaming the aside back to the root's name restores the session's rounds",
+            "this `begin` discards the rounds in the aside",
+        ):
+            assert old not in text, old
+
+    def test_the_sweep_command_runs_after_the_reviewers_are_dispatched(self):
+        """The sweep command that reclaims a root a round-start begin left comes after
+        the round's reviewers are dispatched, in the Dispatch paragraph's order."""
+        dispatch = " ".join(_paragraph(self.DISPATCH_MARKER).split())
+        sweep = dispatch.index("then run the same script's `sweep`")
+        assert dispatch.index("first dispatch the round's cold and warm reviewers") < sweep
 
     def test_warm_review_scratch_paragraph_present(self):
         region = _region(
@@ -920,8 +937,9 @@ class TestReviewScratchLifecycle:
             ("when the refusal names an aside path (`root moved aside by a sweep`), wait until "
              "that path is gone, up to 10 minutes, then re-run it once, and if the path is still there after 10 "
              "minutes, treat it as a re-run that still fails and tell the user the aside path, that `begin` proceeds "
-             "once the aside has been unchanged for 1 hour and that this `begin` discards the rounds in the aside, "
-             "and that if no sweep is running, renaming the aside back to the root's name keeps them.", (
+             "once the aside has been unchanged for 1 hour, that a `begin` with `--lane` does not sweep but a later "
+             "sweep can discard the rounds in the aside once it judges the aside idle, and that if no sweep is "
+             "running, renaming the aside back to the root's name keeps them.", (
              "the warm moved-root aside wait before the single re-run")),
             ("keeps them. After that re-run succeeds, re-run `begin` with the "
              "same label and `--lane` for every warm reviewer of the round already dispatched, then send every "

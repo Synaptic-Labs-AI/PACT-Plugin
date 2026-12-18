@@ -3927,8 +3927,8 @@ def test_a_prune_whose_root_is_absent_names_this_sessions_moved_aside(tmp_path, 
         lines.append(
             f"review-scratch: warning: root moved aside by a sweep: {root} is at {aside}; the sweep may still be "
             "running, or may have died or failed; once no sweep is running, rename it back to "
-            f"{root} to keep this session's rounds; a begin run once the aside has been unchanged for "
-            f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h discards them"
+            f"{root} to keep this session's rounds; once a begin runs after the aside has been unchanged for "
+            f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard them when it judges the aside idle"
         )
     assert err.splitlines() == lines, err
 
@@ -3940,6 +3940,7 @@ def test_a_prune_whose_root_is_absent_names_this_sessions_moved_aside(tmp_path, 
         "own-tag", "no-aside", "other-tag", "own-tag-stale", "own-tag-unsafe", "parent-unlistable",
         "own-tag-other-device", "own-tag-lstat-fails", "own-tag-suffixed", "own-tag-symlink",
         "own-tag-future-within-slack", "own-tag-future-beyond-slack", "own-tag-future-at-slack",
+        "own-tag-just-under-the-hour", "own-tag-just-over-the-hour",
     ],
 )
 def test_a_begin_whose_root_sits_aside_refuses_as_root_moved(tmp_path, capsys, monkeypatch, lane, case):
@@ -3990,6 +3991,12 @@ def test_a_begin_whose_root_sits_aside_refuses_as_root_moved(tmp_path, capsys, m
     elif case == "own-tag-stale":
         later = time.time() + review_scratch.LEFTOVER_ACTIVE_SECONDS + HOUR
         monkeypatch.setattr(review_scratch, "_now", lambda: later)
+    elif case in ("own-tag-just-under-the-hour", "own-tag-just-over-the-hour"):
+        # A minute either side of the hour since the aside last changed.
+        ast = os.lstat(aside)
+        edge = max(ast.st_mtime, ast.st_ctime) + review_scratch.LEFTOVER_ACTIVE_SECONDS
+        edge += -60 if case == "own-tag-just-under-the-hour" else 60
+        monkeypatch.setattr(review_scratch, "_now", lambda: edge)
     elif case == "own-tag-unsafe":
         os.chmod(aside, 0o770)
     elif case == "parent-unlistable":
@@ -4023,14 +4030,14 @@ def test_a_begin_whose_root_sits_aside_refuses_as_root_moved(tmp_path, capsys, m
     rc, _out, err = run(
         capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01", *extra, "--min-free-gb", "0"
     )
-    if case in ("own-tag", "own-tag-future-within-slack", "own-tag-future-at-slack"):
+    if case in ("own-tag", "own-tag-future-within-slack", "own-tag-future-at-slack", "own-tag-just-under-the-hour"):
         assert rc == review_scratch.REFUSED, err
         hours = f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g}"
         assert (
             f"root moved aside by a sweep: {root} is at {aside}; the sweep may still be running, or may have died "
-            f"or failed; re-run begin once that path is gone or has been unchanged for {hours} h, though a begin "
-            f"re-run after that hour discards the rounds in the aside, or, if no sweep is running, rename it back to "
-            f"{root} to keep this session's rounds"
+            f"or failed; re-run begin once that path is gone or has been unchanged for {hours} h, though once begin "
+            f"runs after that hour a sweep can discard the rounds in the aside when it judges it idle, or, if no sweep "
+            f"is running, rename it back to {root} to keep this session's rounds"
         ) in err, err
         assert not root.exists()
     else:
@@ -9577,23 +9584,101 @@ def test_a_walk_past_the_entry_limit_keeps_a_held_record(tmp_path, capsys, monke
     assert attempts == []
 
 
-def test_a_round_start_begin_stopped_by_its_entry_limit_keeps_a_held_root_quietly(tmp_path, capsys, monkeypatch):
-    """A round-start begin whose walk of a held root stops at its entry limit keeps
-    the root from the held record, with the remove-by-hand line, without re-dating
-    the record and without asking for the sweep command."""
+@pytest.mark.parametrize("live", [False, True], ids=["dead", "owner-wrote-deep"])
+@pytest.mark.parametrize("stop", ["entry-limit", "budget"])
+def test_a_round_start_begin_stopped_short_keeps_a_held_root_silently(tmp_path, capsys, monkeypatch, stop, live):
+    """A round-start begin whose walk of a held root stops at its entry limit or its
+    time budget has not judged the root, so it keeps it silently: no line names the
+    root (no remove-by-hand line, no sweep-command or budget line), the record is
+    left byte for byte, and nothing is deleted. That holds when the root's owner
+    wrote deep inside it since, with its marker left as it was."""
     parent, root, offset, attempts = _held_root_in_real_time(tmp_path, monkeypatch, capsys)
     rc, _payload, err = _sweep_at(capsys, parent, offset, 25)
     assert rc == 0 and _held_line(root) in err.splitlines(), err
-    held = _own_cache(parent)[root.name]
-    monkeypatch.setattr(review_scratch, "WALK_LIMIT", 0)
+    own = parent / f"pact-review-{OWN}"
+    before = (own / review_scratch.SWEEP_CACHE).read_bytes()
     offset[0] = (HELD_START_HOURS + 26) * HOUR
+    if live:
+        deep = root / "r02" / "work"
+        deep.mkdir(parents=True)
+        (deep / "new.txt").write_text("x", encoding="utf-8")
+        now = review_scratch._now()
+        os.utime(deep / "new.txt", (now, now))  # written at the clock's now, not back-dated
+    if stop == "entry-limit":
+        monkeypatch.setattr(review_scratch, "WALK_LIMIT", 0)
+    else:
+        real_judge = review_scratch.judge_liveness_fd
+
+        def budget_spent(fd, where, *args, **kwargs):
+            if where == str(root):
+                return "budget", f"{where}: probe"
+            return real_judge(fd, where, *args, **kwargs)
+
+        monkeypatch.setattr(review_scratch, "judge_liveness_fd", budget_spent)
+    results = []
+    real_sweep_parent = review_scratch.sweep_parent
+
+    def recorded(*args, **kwargs):
+        results.append(real_sweep_parent(*args, **kwargs))
+        return results[-1]
+
+    monkeypatch.setattr(review_scratch, "sweep_parent", recorded)
     rc, _out, err = run(
-        capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--session", OWN, "--label", "r01",
+        capsys, "begin", "--root", str(own), "--session", OWN, "--label", "r01",
         "--min-free-gb", "0", "--orphan-hours", "24",
     )
-    assert rc == 0, err
-    assert _held_line(root) in err.splitlines() and "sweep command" not in err, err
-    assert _own_cache(parent)[root.name] == held and attempts == []
+    assert rc == 0 and str(root) not in err, err
+    limit = "entry limit" if stop == "entry-limit" else "time budget"
+    assert _reasons(results[-1])[root.name] == (
+        f"not judged: walk stopped at the {limit}; an earlier sweep could not delete it"
+    ), results
+    assert (own / review_scratch.SWEEP_CACHE).read_bytes() == before
+    assert attempts == [] and (root / "r01" / "work.txt").is_file()
+
+
+def test_a_held_root_renamed_aside_by_another_sweeper_keeps_its_nested_record(tmp_path, capsys, monkeypatch):
+    """A cannot-delete record kept inside a 'found live by the sweep command' record
+    still holds once another sweeper renames the root aside and dies: this session's
+    sweep finds it by device and inode under the leftover name and keeps the stuck
+    entry with the remove-by-hand line, without trying the delete again. The owner's
+    evidence is written at the clock's now and later removed, never back-dated."""
+    parent, root, offset, attempts = _held_root_in_real_time(tmp_path, monkeypatch, capsys)
+    rc, _payload, err = _sweep_at(capsys, parent, offset, 25)
+    assert rc == 0 and _held_line(root) in err.splitlines(), err
+    offset[0] = (HELD_START_HOURS + 26) * HOUR
+    fresh = root / "r02"
+    fresh.mkdir()
+    (fresh / "w.txt").write_text("x", encoding="utf-8")
+    now = review_scratch._now()
+    os.utime(fresh / "w.txt", (now, now))  # written at the clock's now
+    monkeypatch.setattr(review_scratch, "WALK_LIMIT", 0)
+    rc, payload, err = _sweep_at(capsys, parent, offset, 27)
+    assert rc == 0 and _reasons(payload)[root.name].startswith("live: "), err
+    assert _own_cache(parent)[root.name]["reason"] == review_scratch.LIVE_REASON
+    assert _own_cache(parent)[root.name]["held"]["reason"].startswith(review_scratch.CANNOT_DELETE_REASON)
+    os.unlink(fresh / "w.txt")
+    os.rmdir(fresh)  # the owner's evidence is gone, so only r01's older date counts
+    monkeypatch.undo()  # WALK_LIMIT and the rest back; the clock and delete are patched again below
+    monkeypatch.setattr(review_scratch, "_now", lambda: time.time() + offset[0])
+    attempts.clear()
+
+    def no_delete(parent_fd, name, fd, display, warnings, touch=None):
+        attempts.append(display)
+        os.close(fd)
+        return [(display, PROBE_ERROR)]
+
+    monkeypatch.setattr(review_scratch, "remove_pinned_tree", no_delete)
+    leftover = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-999-cafebabe"
+    os.rename(root, leftover)
+    rc, payload, err = _sweep_at(capsys, parent, offset, 28)
+    assert rc == 0 and payload["failed"] == [] and attempts == [], err
+    assert _reasons(payload)[leftover.name] == f"cannot delete: {PROBE_ERROR} (cached)", payload
+    assert (
+        f"review-scratch: warning: sweep kept {leftover} (the session root it came from: {root}) although it is "
+        f"stale: cannot delete: {PROBE_ERROR} (cached); an earlier sweep could not delete it, so remove {leftover} "
+        "by hand"
+    ) in err.splitlines(), err
+    assert (leftover / "r01" / "work.txt").is_file()
 
 
 def test_an_aside_keeps_its_record_without_a_walk(tmp_path, capsys, monkeypatch):
@@ -11503,6 +11588,27 @@ def test_a_failed_entry_named_like_a_parent_path_is_remapped_and_recorded(tmp_pa
     assert _own_cache(parent)[root.name]["entry"]["path"] == name
 
 
+def test_a_failed_path_at_the_asides_parent_is_left_as_it_is(tmp_path, capsys, clock, monkeypatch):
+    """A failed path that is exactly the aside's parent directory is outside the
+    aside: the rename back leaves it named as it is, not under the restored root,
+    and records no stuck entry for it."""
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+
+    def fails(parent_fd, entry_name, fd, display, warnings, touch=None):
+        if touch is not None:
+            touch()
+        os.close(fd)
+        return [(os.path.dirname(display), PROBE_ERROR)]
+
+    monkeypatch.setattr(review_scratch, "remove_pinned_tree", fails)
+    rc, payload, err = _sweep(capsys, parent, "--orphan-hours", "24")
+    assert rc == review_scratch.DELETE_FAILED and f"renamed it back to {root}" in err, err
+    assert payload["failed"] == [{"path": str(parent), "error": PROBE_ERROR}], payload
+    assert "entry" not in _own_cache(parent)[root.name]
+
+
 def test_the_low_space_refusal_names_what_the_prune_before_it_did(tmp_path, capsys, monkeypatch):
     """A root moved before the low-space extra prune refuses with the labels the
     regular prune already removed, the entry it could not remove and the sweep's
@@ -12171,7 +12277,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "they end without wrap-up, once it judges them idle for longer than the orphan age (96 hours by default); a "
         "root it cannot judge is kept with a warning, as listed below. ### What landed",
         "Whenever a round-start `begin`'s sweep stops at its time budget, skips a root as a recorded overrun or keeps "
-        "a root without judging it at its entry limit, the cold-lane instructions run the `sweep` command to reclaim it, and never stop that sweep: they wait "
+        "a root without judging it at its entry limit, the cold-lane instructions run the `sweep` command to reclaim it, after dispatching the round's cold and "
+        "warm reviewers, and never stop that sweep: they wait "
         "for one moved to the background to finish, and run it once more only if it ended without finishing, since it "
         "never deletes a round in this session's root at its own path.",
         "A sweep without `--dry-run` that finishes replaces a record file in its own root that it could not use "
@@ -12209,8 +12316,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "when another session's sweep moved or removed its root after it saw the root and before it opened it",
         "The peer-review instructions list a moved root among the exit-2 refusals and re-run `begin` on it rather "
         "than stopping the round's reviewers, after waiting up to 10 minutes for a named aside to go and otherwise "
-        "telling the user that path, the hour after which `begin` proceeds and that this `begin` discards the aside's "
-        "rounds, and the rename-back, which keeps them, then re-run `begin` with the same label and `--lane` for each warm "
+        "telling the user that path, the hour after which `begin` proceeds and that a sweep can then discard the aside's "
+        "rounds once it judges the aside idle, and the rename-back, which keeps them, then re-run `begin` with the same label and `--lane` for each warm "
         "reviewer already dispatched and send each reviewer already dispatched a message to check the scratch path "
         "it was given (`{scratch_dir}` for the cold reviewer) and rebuild whatever is missing: each warm reviewer "
         "by `SendMessage`, and the cold reviewer by `SendMessage` to its recorded agentId while it is still "
@@ -12276,7 +12383,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "`root moved aside by a sweep`), naming the aside, and creates nothing, instead of making a fresh root at "
         "the name the sweep would rename the root back to. The sweep that made the aside may still be running or "
         "may have died or failed, so the refusal says to re-run `begin` once that path is gone or has been "
-        "unchanged for an hour, though a `begin` re-run after that hour discards the rounds in the aside, or, if no "
+        "unchanged for an hour, though once `begin` runs after that hour a sweep can discard the rounds in the aside "
+        "when it judges it idle, or, if no "
         "sweep is running, to rename the aside back to the root's name, which keeps the session's rounds; an aside "
         "changed longer ago or dated further ahead, or a parent or aside "
         "it cannot read, does not stop it.",
@@ -12285,7 +12393,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "ROOT, since its own marker names that session`, so it blocks no `begin` of its session; later sweeps walk "
         "that root first and keep it with the line above only when they judge it stale, so a session that resumes "
         "into it keeps it as live; a round-start `begin` whose walk of it stops at its entry limit or time budget "
-        "keeps it the same way, without renewing the record or asking for the `sweep` command.",
+        "keeps it with no line at all, since the root may be live, without renewing the record or asking for the "
+        "`sweep` command.",
         "The `sweep` summary line on stderr JSON-quotes each name, skip reason and error, so a `;`, `,` or newline "
         "inside one no longer reads as the start of the next item or line.",
         "The failed delete re-dates the directories it emptied, so the root turns stale about one orphan age later; "
@@ -12308,8 +12417,13 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "A `prune` that finds its root absent still reports `kept=- pruned=- skipped=-` and exits 0, and when a "
         "sweep moved the root aside and the aside's own marker names this session it adds `root moved aside by a "
         "sweep: ROOT is at ASIDE; the sweep may still be running, or may have died or failed; once no sweep is "
-        "running, rename it back to ROOT to keep this session's rounds; a begin run once the aside has been unchanged "
-        "for 1 h discards them`.",
+        "running, rename it back to ROOT to keep this session's rounds; once a begin runs after the aside has been "
+        "unchanged for 1 h, a sweep can discard them when it judges the aside idle`.",
+        "All of the sweep's records last only for the session that wrote them, since wrap-up removes them with that "
+        "root: a new session's first round can warn about the entry limit again, and a root that cannot be deleted is "
+        "tried again once per session. `sweep --help` and the peer-review instructions say so.",
+        "That cannot-delete record, also one kept inside a `found live by the sweep command` record, holds after "
+        "another sweeper renames the moved-aside root,",
     ],
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
@@ -12326,7 +12440,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "label-reuse-and-open-round", "record-file-capped", "root-moved-aside-refusal",
         "failed-delete-renamed-back", "summary-line-json-quoted", "held-record-two-orphan-ages",
         "failed-path-under-restored-root", "future-dated-aside-judged", "prune-absent-names-aside",
-        "held-record-inside-live-record", "clock-step-not-closed",
+        "held-record-inside-live-record", "clock-step-not-closed", "records-last-one-session", "nested-held-found-after-rename",
     ],
 )
 def test_the_changelog_states_each_rule(phrase):
@@ -12338,6 +12452,9 @@ def test_the_changelog_states_each_rule(phrase):
     "is fixed or gone", "or it stays live past those two orphan ages",
     "A walk that finds the root live past its limits does not replace the record either",
     "to restore this session's rounds", "which restores the session's rounds",
+    "this `begin` discards the aside's rounds", "a begin run once the aside has been unchanged for 1 h discards them",
+    "a `begin` re-run after that hour discards the rounds in the aside",
+    "keeps it the same way, without renewing the record",
 ])
 def test_the_changelog_drops_the_replaced_release_wording(phrase):
     """A release rule that was reworded is not stated beside its replacement."""
@@ -12939,11 +13056,12 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             f"{review_scratch.FUTURE_SLACK_SECONDS / 3600:g} h ahead refuses too, with 'root moved aside by a sweep', "
             "naming the aside, and creates nothing. The sweep that made it may still be running, or may have died or "
             "failed, so re-run begin once that path is gone or has been unchanged for "
-            f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h, though a begin re-run after that hour discards the "
-            "rounds in the aside; if no sweep is running, renaming the aside back to the root's name keeps this "
+            f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h, though once begin runs after that hour a sweep can discard "
+            "the rounds in the aside when it judges it idle; if no sweep is running, renaming the aside back to the root's name keeps this "
             "session's rounds. An aside changed longer ago or dated further ahead, one "
             "not yours, group- or other-writable or on another device, or a parent or aside begin cannot read does "
-            "not stop it.",
+            "not stop it. A root that was not there when begin started and vanishes right after begin made it is a "
+            "creation failure instead (exit 1, 'cannot create root').",
             f"Its {review_scratch.SWEEP_BUDGET_SECONDS:g} s time budget bounds the whole sweep: once it is spent no walk starts and no root is "
             "moved aside, a running walk stops, keeping its root, and a running re-check of a root already moved aside "
             "stops and moves it back; each such root is left for a later sweep.",
@@ -13011,7 +13129,7 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "an exit-3 refusal gives the sweep command that finishes them; when none was left",
             "an OS error or refusal inside the sweep stops it with a warning",
             "a sweep holding the root aside", "root moved aside by another session's sweep",
-            "name restores this session's rounds",
+            "name restores this session's rounds", "though a begin re-run after that hour discards",
         ]),
         (["end"], ["a part it could not remove is reported (exit 4)"], []),
         (["prune"], [
@@ -13027,9 +13145,12 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "A root that is absent reports kept=- pruned=- skipped=- and exits 0; when a sweep moved it aside and the "
             "aside's own marker names this session, a warning names the aside: the sweep may still be running, or may "
             "have died or failed, and once no sweep is running, renaming it back to the root keeps this session's "
-            f"rounds, while a begin run once the aside has been unchanged for "
-            f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h discards them.",
-        ], ["(not a round, the session marker or the sweep cache)", "the root restores this session's rounds"]),
+            f"rounds, while once a begin runs after the aside has been unchanged for "
+            f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard them when it judges the aside idle.",
+        ], [
+            "(not a round, the session marker or the sweep cache)", "the root restores this session's rounds",
+            "while a begin run once the aside has been unchanged for 1 h discards them",
+        ]),
         (["sweep"], [
             "renamed back to pact-review-TAG when its own marker names TAG, the run is not --dry-run and that name is free",
             "when its name was taken meanwhile it stays aside with a warning",
@@ -13089,7 +13210,11 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "without one every sweep exits 4 on it again, and an aside's record lapses at the orphan age.",
             "A root renamed back is walked first and kept so only when it is judged stale, so a session that "
             "resumes into it keeps it as live; a round-start begin whose walk stops at its entry limit or time budget "
-            "keeps it the same way, without renewing the record or asking for the sweep command.",
+            "keeps it with no line at all, since it may be live, without renewing the record or asking for the sweep "
+            "command.",
+            "All of the sweep's records live in that root, so they last only for the session that wrote them: wrap-up "
+            "removes them with the root, so a new session's first round can warn about the entry limit again, and a "
+            "root that cannot be deleted is tried again once per session.",
             "The failed delete re-dates what it emptied, so its record holds for two orphan ages, and each sweep "
             "that judges it stale renews it: a dead root stays kept, with the remove-by-hand line at each sweep, "
             "until the entry it could not remove is removed or replaced (one fixed in place stays held until it is "
@@ -13169,3 +13294,61 @@ def test_each_help_states_the_rules_the_cut_docstring_moved_there(capsys, argv, 
     missing = [phrase for phrase in phrases if phrase not in text]
     assert missing == [], text
     assert [phrase for phrase in gone if phrase in text] == [], text
+
+
+def _read_cache_records(parent, records):
+    """What _read_sweep_cache makes of a cache file holding these records."""
+    _write_own_cache(parent, records)
+    own_fd = os.open(parent / f"pact-review-{OWN}", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        return review_scratch._read_sweep_cache(own_fd)
+    finally:
+        os.close(own_fd)
+
+
+def _stamps(path, reason, when):
+    st = os.stat(path)
+    return {
+        "dev": st.st_dev, "ino": st.st_ino, "mtime_ns": st.st_mtime_ns, "ctime_ns": st.st_ctime_ns,
+        "reason": reason, "when": when,
+    }
+
+
+@pytest.mark.parametrize("case", ["missing-dev", "missing-ino", "under-a-budget-record", "not-cannot-delete", "valid"])
+def test_the_cache_reader_keeps_a_held_record_only_when_it_is_valid(tmp_path, case):
+    """The reader keeps a held record only inside a live record, only when it is a
+    whole record and only when its reason is a cannot-delete one; any other held
+    record is dropped and the outer record kept without it."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    now = time.time()
+    held = _stamps(root, f"{review_scratch.CANNOT_DELETE_REASON}: {PROBE_ERROR}", now)
+    outer_reason = review_scratch.LIVE_REASON
+    if case in ("missing-dev", "missing-ino"):
+        del held[case.removeprefix("missing-")]
+    elif case == "under-a-budget-record":
+        outer_reason = review_scratch.BUDGET_REASON
+    elif case == "not-cannot-delete":
+        held["reason"] = review_scratch.LIVE_REASON
+    outer = {**_stamps(root, outer_reason, now), "held": held}
+    record = _read_cache_records(parent, {root.name: outer})[root.name]
+    if case == "valid":
+        assert record["held"] == held, record
+    else:
+        assert "held" not in record and record["reason"] == outer_reason, record
+
+
+@pytest.mark.parametrize("missing", ["dev", "ino"])
+def test_a_sweep_reading_a_malformed_held_record_runs_on(tmp_path, capsys, clock, missing):
+    """A live record whose held record lacks a field another process could have
+    left out does not stop the sweep: the root is judged as with no held record
+    and the sweep exits 0."""
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    held = _stamps(root, f"{review_scratch.CANNOT_DELETE_REASON}: {PROBE_ERROR}", NOW)
+    del held[missing]
+    _write_own_cache(parent, {root.name: {**_stamps(root, review_scratch.LIVE_REASON, NOW), "held": held}})
+    rc, payload, err = _sweep(capsys, parent, "--orphan-hours", "24")
+    assert rc == 0 and payload["failed"] == [], err
+    assert "sweep stopped" not in err and "(cached)" not in err, err

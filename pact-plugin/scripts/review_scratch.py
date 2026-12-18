@@ -192,18 +192,19 @@ before begin opened it, or another directory took its name, begin refuses
 no round and no new root. It checks this again before pruning extra rounds for
 free space and just before creating the round (after the sweep, when begin runs
 one) and refuses the same way, with 'root moved before begin could create the
-round'. A begin that finds no root while
-the parent holds an aside of this session's tag that changed within the last
-{LEFTOVER_ACTIVE_SECONDS / 3600:g} h and is dated at most {FUTURE_SLACK_SECONDS / 3600:g} h ahead refuses too, with 'root moved aside by a
-sweep', naming the aside, and creates nothing. The sweep that made it may still
-be running, or may have died or failed, so re-run begin once that path is gone
-or has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, though a begin re-run after that hour discards
-the rounds in the aside; if no sweep is running, renaming the aside back to
-the root's name keeps this session's rounds. An aside changed
-longer ago or dated further ahead, one not yours, group- or other-writable or
-on another device, or a parent or aside begin cannot read does not stop it. A
-root that was not there when begin started and vanishes right after begin made
-it is a creation failure instead (exit 1, 'cannot create root').
+round'. A begin that finds no root while the parent holds an aside of this
+session's tag that changed within the last {LEFTOVER_ACTIVE_SECONDS / 3600:g} h and is dated at most {FUTURE_SLACK_SECONDS / 3600:g} h
+ahead refuses too, with 'root moved aside by a sweep', naming the aside, and
+creates nothing. The sweep that made it may still be running, or may have died
+or failed, so re-run begin once that path is gone or has been unchanged
+for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, though once begin runs after that hour a sweep can discard the
+rounds in the aside when it judges it idle; if no sweep is running, renaming
+the aside back to the root's name keeps this session's rounds. An aside
+changed longer ago or dated further ahead, one not yours, group- or
+other-writable or on another device, or a parent or aside begin cannot read
+does not stop it. A root that was not there when begin started and vanishes
+right after begin made it is a creation failure instead (exit 1, 'cannot
+create root').
 
 A begin without --lane prunes this session's surplus rounds and clears the
 retained rounds' tmp directories, then sweeps the root's parent (see sweep
@@ -275,9 +276,9 @@ sweep cache or its temporary file) on its own line after the summary line, as
 reports kept=- pruned=- skipped=- and exits 0; when a sweep moved it aside and
 the aside's own marker names this session, a warning names the aside: the sweep
 may still be running, or may have died or failed, and once no sweep is running,
-renaming it back to the root keeps this session's rounds, while a begin run
-once the aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h discards them. Prints no
-JSON.
+renaming it back to the root keeps this session's rounds, while once a begin
+runs after the aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard them
+when it judges the aside idle. Prints no JSON.
 """
 
 HELP_SWEEP = f"""\
@@ -380,8 +381,9 @@ while the entry it could not remove remains or, when the aside itself could not
 be removed, while its device, inode and times are unchanged. A root renamed
 back is walked first and kept so only when it is judged stale, so a session
 that resumes into it keeps it as live; a round-start begin whose walk stops at
-its entry limit or time budget keeps it the same way, without renewing the
-record or asking for the sweep command. The failed delete re-dates what it
+its entry limit or time budget keeps it with no line at all, since it may be
+live, without renewing the record or asking for the sweep command. The failed
+delete re-dates what it
 emptied, so its record holds for two orphan ages, and each sweep that judges
 it stale renews it: a dead root stays kept, with the remove-by-hand line at
 each sweep, until the entry it could not remove is removed or replaced (one
@@ -390,7 +392,11 @@ aside itself could not be removed), or no sweep judges it stale within two
 orphan ages of the record's date (a sweep gap that long, or a session that
 resumed into it). That record is written only when you have your own root
 (pact-review-SESSION under --parent), so without one every sweep exits 4 on it
-again, and an aside's record lapses at the orphan age.
+again, and an aside's record lapses at the orphan age. All of the sweep's
+records live in that root, so they last only for the session that wrote them:
+wrap-up removes them with the root, so a new session's first round can warn
+about the entry limit again, and a root that cannot be deleted is tried again
+once per session.
 
 Not closed: a file a process inside the tree writes after the re-check is
 deleted; without no-replace renames an empty directory made at the aside name
@@ -2221,9 +2227,11 @@ def _cached_record(cache_in, name, kind, fst):
     """The record for this entry: by name, or for an aside renamed since, by dev/ino."""
     record = cache_in.get(name)
     if record is None and kind == "leftover":
+        # A cannot-delete record may also sit inside a live record, as "held".
         record = next(
-            (item for item in cache_in.values()
-             if item["reason"].startswith(CANNOT_DELETE_REASON)
+            (item for top in cache_in.values() for item in (top, top.get("held"))
+             if item is not None
+             and item["reason"].startswith(CANNOT_DELETE_REASON)
              and (item["dev"], item["ino"]) == (fst.st_dev, fst.st_ino)),
             None,
         )
@@ -2435,12 +2443,6 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         )
         return restored
 
-    def held_keep(held):
-        """Keep a root under its held cannot-delete record, with the remove-by-hand line."""
-        reason = f"{held['reason']} (cached)"
-        warnings.append(undeletable_warning(display, reason, held.get("root")))
-        return skip(reason)
-
     def unjudged_walk(reason, fd, permanent=True):
         """unjudged() for a walk verdict; a permanent one is recorded so the next
         sweep skips the walk. A transient error (a vanished path, EMFILE) is not."""
@@ -2636,8 +2638,11 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         verdict, detail = judge(fd, display, deadline, facts=facts)
         if undeletable is not None and verdict in ("budget", "entry-limit"):
             # A round-start begin stopped short of a verdict: the held record keeps the
-            # root as the sweep command's stale verdict does, without re-dating it.
-            return held_keep(undeletable)
+            # root silently and unchanged; the root may be live, so no stale line.
+            limit = "entry limit" if verdict == "entry-limit" else "time budget"
+            return skip(
+                f"not judged: walk stopped at the {limit}; an earlier sweep could not delete it"
+            )
         if verdict == "budget":
             # The walk itself ran out: the next round-start begin skips it while the record holds.
             cache_out[name] = budget_record(fst)
@@ -2681,7 +2686,9 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             return unjudged_walk(f"cannot judge: {detail}", fd, permanent=False)
         if undeletable is not None:
             cache_out[name] = {**undeletable, "when": _now()}
-            return held_keep(undeletable)
+            reason = f"{undeletable['reason']} (cached)"
+            warnings.append(undeletable_warning(display, reason, undeletable.get("root")))
+            return skip(reason)
         if dry_run:
             result["swept"].append(display)
             return None
@@ -3037,9 +3044,9 @@ def prune_absent_root(root_real, session, keep):
         sys.stderr.write(
             f"review-scratch: warning: root moved aside by a sweep: {root_real} is at {aside}; "
             f"the sweep may still be running, or may have died or failed; once no sweep is "
-            f"running, rename it back to {root_real} to keep this session's rounds; a begin "
-            f"run once the aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h "
-            f"discards them\n"
+            f"running, rename it back to {root_real} to keep this session's rounds; once a "
+            f"begin runs after the aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep "
+            f"can discard them when it judges the aside idle\n"
         )
     return OK
 
@@ -3049,9 +3056,9 @@ def root_moved_aside_refusal(root, aside):
     return (
         f"root moved aside by a sweep: {root} is at {aside}; the sweep may still be "
         f"running, or may have died or failed; re-run begin once that path is gone or "
-        f"has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, though a begin re-run after that hour "
-        f"discards the rounds in the aside, or, if no sweep is running, rename it back "
-        f"to {root} to keep this session's rounds"
+        f"has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, though once begin runs after that hour "
+        f"a sweep can discard the rounds in the aside when it judges it idle, or, if no "
+        f"sweep is running, rename it back to {root} to keep this session's rounds"
     )
 
 
