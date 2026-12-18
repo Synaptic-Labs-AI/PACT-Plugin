@@ -662,9 +662,12 @@ class TestArmAShellShapeLint:
 
     @pytest.mark.parametrize("word", ["sudo -x ", "grep -q ", "cat "], ids=["sudo-x", "grep-q", "cat"])
     def test_scan_cpu_time_grows_well_below_quadratically(self, word):
-        # The shorter input is 30,000 characters and the longer has eight times its words;
-        # the limit is one and a half times that ratio. Each size is timed as the best of
-        # three alternating runs of process CPU time.
+        # The shorter input is 30,000 characters and the longer has eight times its words,
+        # so a linear scan costs about 8x and a quadratic one far more. Each size is timed
+        # as the best of five alternating runs of process CPU time. The limit, 24x, is three
+        # times the linear ratio: a CI runner's noise reached 13.3x, 1.8 times below it, and
+        # a scan that slices the rest of the stage at every word measured 44x, 1.8 times
+        # above it.
         def cpu(unit):
             start = time.process_time()
             assert not unit_is_bare_probe(unit)
@@ -672,9 +675,9 @@ class TestArmAShellShapeLint:
 
         short_unit = word * (30_000 // len(word))
         long_unit = short_unit * 8
-        pairs = [(cpu(short_unit), cpu(long_unit)) for _ in range(3)]
+        pairs = [(cpu(short_unit), cpu(long_unit)) for _ in range(5)]
         short, long = min(s for s, _ in pairs), min(lg for _, lg in pairs)
-        assert long / short < 12, f"{long / short:.1f}x the CPU time for 8x the words ({short:.4f} s, {long:.4f} s)"
+        assert long / short < 24, f"{long / short:.1f}x the CPU time for 8x the words ({short:.4f} s, {long:.4f} s)"
 
     def test_a_dash_a_is_and_not_a_file_test(self):
         # -a is the AND of COMPOUND_TEST, so it must not also name a tested path.

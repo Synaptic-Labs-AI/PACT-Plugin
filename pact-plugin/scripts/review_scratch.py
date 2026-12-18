@@ -189,9 +189,10 @@ clone that happens to contain a tmp/ directory.
 If another session's sweep moved or removed the root after begin saw it and
 before begin opened it, or another directory took its name, begin refuses
 (exit 2, 'root moved while begin was opening it ... re-run begin') and creates
-no round and no new root. It checks this again just before creating the round
-(after the sweep, when begin runs one) and refuses the same way, with 'root
-moved before begin could create the round'. A begin that finds no root while
+no round and no new root. It checks this again before pruning extra rounds for
+free space and just before creating the round (after the sweep, when begin runs
+one) and refuses the same way, with 'root moved before begin could create the
+round'. A begin that finds no root while
 the parent holds an aside of this session's tag that changed within the last
 {LEFTOVER_ACTIVE_SECONDS / 3600:g} h and is dated at most {FUTURE_SLACK_SECONDS / 3600:g} h ahead refuses too, with 'root moved aside by a
 sweep', naming the aside, and creates nothing. The sweep that made it may still
@@ -366,10 +367,11 @@ aside whose delete fails exits 4; when its own marker still names TAG and
 pact-review-TAG is free it is renamed back to that name, with a warning, so it
 blocks no begin of its session; otherwise it stays aside. Either way it is kept
 while the entry it could not remove remains or, when the aside itself could not
-be removed, while its device, inode and times are unchanged. That record is
-written only when you have your own root (pact-review-SESSION under --parent),
-so without one every sweep exits 4 on it again, and it lapses at the orphan
-age.
+be removed, while its device, inode and times are unchanged. A root renamed
+back is walked first and kept so only while it is still stale, so a session
+that resumes into it keeps it as live. That record is written only when you
+have your own root (pact-review-SESSION under --parent), so without one every
+sweep exits 4 on it again, and it lapses at the orphan age.
 
 Not closed: a file a process inside the tree writes after the re-check is
 deleted; without no-replace renames an empty directory made at the aside name
@@ -379,8 +381,8 @@ that half-deleted root back to its name while the first keeps emptying it,
 which loses nothing that was there when the sweep judged it idle, though a
 round its session writes into the restored root before the first sweeper
 finishes can be deleted with it. Output: one JSON line {{swept, skipped,
-failed, dry_run}}; the stderr summary line JSON-quotes each skip reason and
-error.
+failed, dry_run}}; the stderr summary line JSON-quotes each name, skip reason
+and error.
 
 The sweep command has no time budget and no entry limit: it walks a root of
 any size to a verdict (the {WALK_DEPTH_LIMIT}-deep limit still applies) and judges again a
@@ -2509,6 +2511,18 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             # neither walks it nor warns until the record lapses at the orphan age.
             cache_out[name] = cached
             return skip(f"{LIVE_REASON} (cached)")
+        # A cannot-delete record under a root's name (an aside renamed back) keeps
+        # the root only once the walk below judges it stale: its session may resume.
+        undeletable = None
+        if (
+            kind == "root"
+            and cached is not None
+            and cached["reason"].startswith(CANNOT_DELETE_REASON)
+            and _sweep_cache_hit(cached, fst, _now(), threshold_s)
+            and _stuck_entry_matches(cached, fd)
+        ):
+            undeletable, cached = cached, None
+            cache_out[name] = undeletable  # keeps its first time, so it expires at the orphan age
         if (
             cached is not None
             and cached["reason"] != LIVE_REASON
@@ -2591,6 +2605,10 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             return unjudged_walk(f"cannot judge: {detail}", fd)
         if verdict != "stale":
             return unjudged_walk(f"cannot judge: {detail}", fd, permanent=False)
+        if undeletable is not None:
+            reason = f"{undeletable['reason']} (cached)"
+            warnings.append(undeletable_warning(display, reason, undeletable.get("root")))
+            return skip(reason)
         if dry_run:
             result["swept"].append(display)
             return None
@@ -2749,9 +2767,10 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                 if restored is None:
                     cache_out[new] = record
                 else:
-                    # The owner's begin then finds its root, not an aside; the record moves
-                    # with it (same device and inode, its stamps after the rename), so later
-                    # sweeps keep it with the cannot-delete line instead of failing again.
+                    # The record moves with it (same device and inode). Later sweeps judge
+                    # the root first and honour the record only when it is stale, so a
+                    # session that resumes into it keeps it. The stamps after the rename
+                    # matter only to a record with no stuck entry, which needs all four.
                     root_name = ROOT_PREFIX + tag
                     record["root"] = os.path.join(pdisp, root_name)
                     try:
@@ -2993,15 +3012,19 @@ def sweep_summary_line(pdisp, hours, dry_run, result):
     )
     if hours == 0:
         return base + "swept=- skipped=- failed=- (disabled)"
-    swept = ",".join(os.path.basename(path) for path in result["swept"]) or "-"
-    # Reasons and errors carry paths and exception text, which can hold any
-    # character, so each is JSON-quoted: a ';' outside the quotes ends an item.
+    # Names (any entry in a shared parent, or a path inside a root), reasons and
+    # errors can hold any character, so each is JSON-quoted: a ';' or ',' outside
+    # the quotes ends an item, and a newline cannot split the line.
+    def quoted(text):
+        return json.dumps(text, ensure_ascii=False)
+
+    swept = ",".join(quoted(os.path.basename(path)) for path in result["swept"]) or "-"
     skipped = ";".join(
-        f"{os.path.basename(item['path'])}({json.dumps(item['reason'], ensure_ascii=False)})"
+        f"{quoted(os.path.basename(item['path']))}({quoted(item['reason'])})"
         for item in result["skipped"]
     ) or "-"
     failed = ";".join(
-        f"{os.path.basename(item['path'])}: {json.dumps(item['error'], ensure_ascii=False)}"
+        f"{quoted(os.path.basename(item['path']))}: {quoted(item['error'])}"
         for item in result["failed"]
     ) or "-"
     return base + f"swept={swept} skipped={skipped} failed={failed}"
@@ -3411,8 +3434,9 @@ def cmd_begin(args):
         # The heartbeat above reaches the moved root through root_fd, so a sweep
         # whose re-check comes after it moves the root back; one whose re-check
         # came first deletes it. So the prune and clear below run only if the
-        # root is still at its path, and the check is repeated just before the
-        # round is created (after the sweep, when this begin runs one). A sweep
+        # root is still at its path, and the check is repeated before the
+        # low-free-space extra prune and just before the round is created (after
+        # the sweep, when this begin runs one). A sweep
         # that moves the root between that last check and the round's creation
         # moves it back when its re-check sees the heartbeat; when the heartbeat
         # failed, only when the round was created before that re-check.
@@ -3516,6 +3540,17 @@ def cmd_begin(args):
             )
             return BELOW_THRESHOLD
         if free < threshold_gb * GIB:
+            if extra_prunable:
+                # The prune below goes through root_fd: a root a sweep moved aside since
+                # the check above must not lose its retained rounds while that sweep may
+                # still rename it back, so refuse as just before the round is created.
+                try:
+                    ensure_root_at_path(root_fd, root_real, before_round=True)
+                except Refusal as exc:
+                    raise Refusal(
+                        f"{exc}; pruned={label_list(pruned)}{format_failures(failures)}"
+                        + "".join("\n" + line for line in exit3_sweep_lines)
+                    ) from exc
             for path, _, _ in extra_prunable:
                 removed = safe_remove_at(
                     root_fd, os.path.basename(path), path, warnings
