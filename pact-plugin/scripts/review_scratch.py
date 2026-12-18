@@ -366,8 +366,10 @@ deleted; without no-replace renames an empty directory made at the aside name
 can be replaced; a sweeper stuck over {LEFTOVER_ACTIVE_SECONDS / 3600:g} h inside one system call (a
 hung filesystem) stops re-stamping its aside, so a second sweeper can rename
 that half-deleted root back to its name while the first keeps emptying it,
-which loses nothing, since the root was already judged idle. Output: one JSON
-line {{swept, skipped, failed, dry_run}}.
+which loses nothing that was there when the sweep judged it idle, though a
+round its session writes into the restored root before the first sweeper
+finishes can be deleted with it. Output: one JSON line {{swept, skipped,
+failed, dry_run}}.
 sweep has no time budget and no entry limit: it walks a root of any size to a
 verdict (the {WALK_DEPTH_LIMIT}-deep limit still applies) and judges again a root a
 round-start begin kept for the entry limit.

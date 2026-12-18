@@ -3843,6 +3843,34 @@ def test_only_the_commands_that_sweep_read_the_orphan_hours_variable(
     else:
         assert "PACT_REVIEW_ORPHAN_HOURS" in err, err
 
+@pytest.mark.parametrize(
+    ("command", "rc_expected"),
+    [("begin", review_scratch.USAGE), ("begin-lane", review_scratch.USAGE), ("end", 0), ("prune", 0), ("sweep", 0)],
+)
+def test_only_begin_reads_the_min_free_gb_variable(tmp_path, capsys, monkeypatch, command, rc_expected):
+    """A bogus PACT_REVIEW_MIN_FREE_GB is a usage error (exit 1) for begin, with
+    or without --lane, when --min-free-gb is not given; end, prune and sweep
+    never read it."""
+    root = make_root(tmp_path, f"pact-review-{OWN}")
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 0, err
+    monkeypatch.setenv("PACT_REVIEW_MIN_FREE_GB", "bogus")
+    if command == "begin":
+        args = ["begin", "--root", str(root), "--session", OWN, "--label", "r02"]
+    elif command == "begin-lane":
+        args = ["begin", "--root", str(root), "--session", OWN, "--label", "r01", "--lane", "warm"]
+    elif command == "end":
+        args = ["end", "--root", str(root), "--session", OWN, "--label", "r01"]
+    elif command == "prune":
+        args = ["prune", "--root", str(root), "--session", OWN, "--keep", "1"]
+    else:
+        args = ["sweep", "--session", OWN, "--parent", str(tmp_path)]
+    rc, _out, err = run(capsys, *args)
+    assert rc == rc_expected, err
+    assert ("PACT_REVIEW_MIN_FREE_GB" in err) is (rc_expected != 0), err
+
 def test_begin_sweeps_a_stale_sibling_and_reports_it(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
     parent = sweep_parent_dir(tmp_path)
@@ -11408,7 +11436,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "label-reuse-and-open-round", "record-file-capped",
     ],
 )
-def test_the_changelog_states_each_rule_the_code_holds(phrase):
+def test_the_changelog_states_each_rule(phrase):
     """Each rule of this release's notes with no other pin is bound by its load-bearing phrase."""
     assert phrase in _changelog_entry()
 
@@ -11776,6 +11804,30 @@ def test_the_cache_writer_keeps_the_newest_records_within_the_read_limit(tmp_pat
     ], warnings
 
 
+def test_the_cache_writer_keeps_every_record_that_fits_exactly(tmp_path, monkeypatch):
+    """The newest records whose encoding is exactly SWEEP_CACHE_MAX_BYTES all
+    stay: only the one older record that does not fit is dropped."""
+    records = {f"pact-review-{i:08x}": _numbered_record(i) for i in range(6)}
+    newest = sorted(records, key=lambda name: records[name]["when"], reverse=True)[:5]
+    limit = len(json.dumps({name: records[name] for name in newest}, sort_keys=True).encode("utf-8"))
+    monkeypatch.setattr(review_scratch, "SWEEP_CACHE_MAX_BYTES", limit)
+    own = tmp_path / f"pact-review-{OWN}"
+    own.mkdir(mode=0o700)
+    warnings = []
+    own_fd = os.open(own, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        seen = review_scratch._sweep_cache_identity(own_fd)
+        review_scratch._write_sweep_cache(own_fd, dict(records), {}, seen, warnings)
+        read = review_scratch._read_sweep_cache(own_fd)
+    finally:
+        os.close(own_fd)
+    assert (own / review_scratch.SWEEP_CACHE).stat().st_size == limit
+    assert set(read) == set(newest), sorted(read)
+    assert warnings == [
+        f"review-scratch: warning: sweep record file would pass {limit} bytes: "
+        "dropped the 1 oldest record(s); a later sweep judges those roots again"
+    ], warnings
+
 def test_a_sweep_past_the_record_limit_warns_once_and_deletes_nothing_its_records_kept(
     tmp_path, capsys, clock, monkeypatch
 ):
@@ -12071,7 +12123,9 @@ def test_every_help_text_is_wrapped_to_the_terminal_width():
             "such remains, not only a live session's root.",
             f"a sweeper stuck over {review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h inside one system call (a hung "
             "filesystem) stops re-stamping its aside, so a second sweeper can rename that half-deleted root back to "
-            "its name while the first keeps emptying it, which loses nothing, since the root was already judged idle.",
+            "its name while the first keeps emptying it, which loses nothing that was there when the sweep judged it "
+            "idle, though a round its session writes into the restored root before the first sweeper finishes can be "
+            "deleted with it.",
             "A root a round-start begin's budget leaves after walking it is recorded too: it makes a later "
             "round-start begin skip that root "
             "while the record holds and visit it last once it lapses, and sweep itself walks it once the safety checks "
@@ -12146,7 +12200,7 @@ def test_every_help_text_is_wrapped_to_the_terminal_width():
             "or that holds a budget record, is recorded as", "dated by the entry that showed it live",
             "which the sweep command then walks to the end for", "unless something would keep the root",
             "only files count toward its age", "however recently its directories changed", "by its files only",
-            "keeps the aside when its own time is within the orphan age"]),
+            "keeps the aside when its own time is within the orphan age", "loses nothing, since"]),
     ],
     ids=["main", "begin", "end", "prune", "sweep"],
 )
