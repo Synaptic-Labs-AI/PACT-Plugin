@@ -191,9 +191,15 @@ before begin opened it, or another directory took its name, begin refuses
 (exit 2, 'root moved while begin was opening it ... re-run begin') and creates
 no round and no new root. It checks this again just before creating the round
 (after the sweep, when begin runs one) and refuses the same way, with 'root
-moved before begin could create the round'. A root that was not there when
-begin started and vanishes right after begin made it is a creation failure
-instead (exit 1, 'cannot create root').
+moved before begin could create the round'. A begin that finds no root while
+the parent holds an aside of this session's tag that changed within {LEFTOVER_ACTIVE_SECONDS / 3600:g} h (a
+sweep holding the root aside) refuses too, with 'root moved aside by another
+session's sweep: ... re-run begin once that path is gone', naming the aside,
+and creates nothing. An aside changed longer ago, one not yours, group- or
+other-writable or on another device, or a parent or aside begin cannot read
+does not stop it. A root that was not there when begin started and vanishes
+right after begin made it is a creation failure instead (exit 1, 'cannot
+create root').
 
 A begin without --lane prunes this session's surplus rounds and clears the
 retained rounds' tmp directories, then sweeps the root's parent (see sweep
@@ -2808,6 +2814,46 @@ def root_moved_refusal(root, before_round=False):
     )
 
 
+def _active_own_aside(root_real, session):
+    """The path of an aside a running sweep made of this session's root, or None.
+
+    A sweep renames a root it judged idle to SWEEPING_PREFIX + TAG + '-PID-HEX'
+    and re-stamps it while it re-checks and deletes it, so only an aside of this
+    session's tag that a candidate check accepts and that changed within
+    LEFTOVER_ACTIVE_SECONDS counts; a crashed sweeper's older aside does not, or
+    every begin of this session would refuse until another session swept it. A
+    parent or an entry that cannot be read counts as holding none: a sweep never
+    moves a root aside in a parent it cannot list.
+    """
+    parent = os.path.dirname(root_real)
+    try:
+        parent_dev = os.stat(parent).st_dev
+        with os.scandir(parent) as entries:
+            names = sorted(entry.name for entry in entries if entry.name.startswith(SWEEPING_PREFIX))
+    except OSError:
+        return None
+    for name in names:
+        match = SWEEP_LEFTOVER_RE.fullmatch(name)
+        if match is None or match.group(1) != session:
+            continue
+        aside = os.path.join(parent, name)
+        try:
+            st = os.lstat(aside)
+        except OSError:
+            continue
+        if _candidate_unsafe(st, parent_dev) is None and _leftover_active(st):
+            return aside
+    return None
+
+
+def root_moved_aside_refusal(root, aside):
+    """begin's refusal when its root is absent because a running sweep holds it aside."""
+    return (
+        f"root moved aside by another session's sweep: {root} is at {aside}; "
+        f"re-run begin once that path is gone"
+    )
+
+
 def _no_evidence_reason(detail, suffix=""):
     """The keep reason for a no-evidence verdict; detail names future-dated contents."""
     reason = NO_EVIDENCE_REASON + suffix
@@ -3195,6 +3241,11 @@ def cmd_begin(args):
         if not stat.S_ISDIR(root_state.st_mode):
             raise Refusal(f"root exists and is not a directory: {root_real}")
         check_dir_safety(root_real, "root")
+    else:
+        # A fresh root made here would take the name the sweeper renames the root back to.
+        aside = _active_own_aside(root_real, args.session)
+        if aside is not None:
+            raise Refusal(root_moved_aside_refusal(root_real, aside))
     # Same relaxation as end/prune, judged on the root as found (ensure_private_root
     # then tightens it): inside a private root only a child's owner counts. A root
     # found open to group or other is not private on this run, so children made

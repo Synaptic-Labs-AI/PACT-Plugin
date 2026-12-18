@@ -663,6 +663,9 @@ class TestReviewScratchLifecycle:
         ("On exit 1 or 2, fix the flag, root, round, session, label or environment "
          "setting the message names and re-run", (
          "the exit-1/2 fix-and-rerun route")),
+        ("when a `root moved` refusal names an aside path, wait until that path is gone, up to 10 minutes, "
+         "before the re-run, and if it is still there after 10 minutes, the re-run cannot proceed;", (
+         "the cold moved-root aside wait before the re-run")),
         ('if the re-run cannot proceed, record the round as not started as the '
          '"Cold lane did not run" line with the refusal named', (
          "the exit-1/2 round-not-started fallback")),
@@ -901,9 +904,13 @@ class TestReviewScratchLifecycle:
             ("stop the reviewers already running with `TaskStop` first and end "
              "the round at that end state", "the round-path refusal recovery"),
             ("A `root moved` refusal is not this case: another session's sweep moved the root, so re-run "
-             "that `begin` as for any other exit 2.", (
+             "that `begin` as for any other exit 2;", (
              "the moved-root refusal re-runs begin instead of stopping the reviewers")),
-            ("so re-run that `begin` as for any other exit 2. After that re-run succeeds, re-run `begin` with the "
+            ("when the refusal names an aside path (`root moved aside by another session's sweep`), wait until "
+             "that path is gone, up to 10 minutes, then re-run it once, and if the path is still there after 10 "
+             "minutes, treat it as a re-run that still fails.", (
+             "the warm moved-root aside wait before the single re-run")),
+            ("treat it as a re-run that still fails. After that re-run succeeds, re-run `begin` with the "
              "same label and `--lane` for every warm reviewer of the round already dispatched, then send every "
              "reviewer already dispatched the rebuild message `Check <path> and rebuild whatever is missing under it "
              "before you continue.`, with `<path>` the scratch path that reviewer was given (`{scratch_dir}` for "

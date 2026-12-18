@@ -3871,6 +3871,90 @@ def test_only_begin_reads_the_min_free_gb_variable(tmp_path, capsys, monkeypatch
     assert rc == rc_expected, err
     assert ("PACT_REVIEW_MIN_FREE_GB" in err) is (rc_expected != 0), err
 
+
+@pytest.mark.parametrize("lane", [True, False], ids=["lane", "round-start"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "own-tag", "no-aside", "other-tag", "own-tag-stale", "own-tag-unsafe", "parent-unlistable",
+        "own-tag-other-device", "own-tag-lstat-fails",
+    ],
+)
+def test_a_begin_whose_root_sits_aside_refuses_as_root_moved(tmp_path, capsys, monkeypatch, lane, case):
+    """A begin that finds its root gone while a sweep aside of its own tag,
+    changed within the last hour and safe to judge, sits in the parent refuses
+    with 'root moved aside' (exit 2), names the aside and creates nothing. With
+    no aside, an aside of another tag, one changed longer ago, one that is
+    group-writable, on another device or that it cannot lstat, or a parent it
+    cannot list, it creates the root as before."""
+    # The other tag shares all but its last character with this session's.
+    aside_tag = None if case == "no-aside" else OWN[:-1] + "0" if case == "other-tag" else OWN
+    monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "0")
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700)
+    root = parent / f"pact-review-{OWN}"
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 0, err
+    (root / "r01" / "work.txt").write_text("x", encoding="utf-8")
+    aside = None
+    if aside_tag is None:
+        shutil.rmtree(root)
+    else:
+        aside = parent / f"{review_scratch.SWEEPING_PREFIX}{aside_tag}-424242-{LEFTOVER_SUFFIX}"
+        os.rename(root, aside)
+    if case == "own-tag-stale":
+        later = time.time() + review_scratch.LEFTOVER_ACTIVE_SECONDS + HOUR
+        monkeypatch.setattr(review_scratch, "_now", lambda: later)
+    elif case == "own-tag-unsafe":
+        os.chmod(aside, 0o770)
+    elif case == "parent-unlistable":
+        real_scandir = os.scandir
+
+        def unlistable(path=".", *args, **kwargs):
+            if isinstance(path, (str, bytes, os.PathLike)) and os.fspath(path) == str(parent):
+                raise PermissionError(errno.EACCES, "Permission denied", str(parent))
+            return real_scandir(path, *args, **kwargs)
+
+        monkeypatch.setattr(review_scratch.os, "scandir", unlistable)
+    elif case in ("own-tag-other-device", "own-tag-lstat-fails"):
+        real_lstat = os.lstat
+
+        class OtherDevice:
+            def __init__(self, st):
+                self._st = st
+
+            def __getattr__(self, name):
+                return self._st.st_dev + 1 if name == "st_dev" else getattr(self._st, name)
+
+        def aside_lstat(path, *args, **kwargs):
+            if isinstance(path, (str, bytes, os.PathLike)) and os.fspath(path) == str(aside):
+                if case == "own-tag-lstat-fails":
+                    raise PermissionError(errno.EACCES, "Permission denied", str(aside))
+                return OtherDevice(real_lstat(path, *args, **kwargs))
+            return real_lstat(path, *args, **kwargs)
+
+        monkeypatch.setattr(review_scratch.os, "lstat", aside_lstat)
+    extra = ["--lane", "warm"] if lane else []
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01", *extra, "--min-free-gb", "0"
+    )
+    if case == "own-tag":
+        assert rc == review_scratch.REFUSED, err
+        assert (
+            f"root moved aside by another session's sweep: {root} is at {aside}; "
+            "re-run begin once that path is gone"
+        ) in err, err
+        assert not root.exists()
+    else:
+        assert rc == 0, err
+        assert (root / "r01").is_dir()
+        assert "root moved" not in err, err
+    if aside is not None:
+        assert (aside / "r01" / "work.txt").is_file()
+
+
 def test_begin_sweeps_a_stale_sibling_and_reports_it(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
     parent = sweep_parent_dir(tmp_path)
@@ -11359,7 +11443,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "(`cannot create root`).",
         "when another session's sweep moved or removed its root after it saw the root and before it opened it",
         "The peer-review instructions list a moved root among the exit-2 refusals and re-run `begin` on it rather "
-        "than stopping the round's reviewers, then re-run `begin` with the same label and `--lane` for each warm "
+        "than stopping the round's reviewers, after waiting up to 10 minutes for a named aside to go, then re-run `begin` with the same label and `--lane` for each warm "
         "reviewer already dispatched and send each reviewer already dispatched a message to check the scratch path "
         "it was given (`{scratch_dir}` for the cold reviewer) and rebuild whatever is missing: each warm reviewer "
         "by `SendMessage`, and the cold reviewer by `SendMessage` to its recorded agentId while it is still "
@@ -11420,6 +11504,11 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "the oldest first and warns once, `sweep record file would pass 1048576 bytes: dropped the N oldest "
         "record(s); a later sweep judges those roots again`, so a large population keeps its newest records instead "
         "of losing them all. A dropped record only costs that root a fresh judgement.",
+        "A `begin`, with or without `--lane`, that finds no root while the parent holds an aside of its own "
+        "session's tag that changed within the last hour, as a sweep moving that root aside keeps it, refuses too "
+        "(exit 2, `root moved aside by another session's sweep`), naming the aside, and creates nothing, instead "
+        "of making a fresh root at the name the sweep would rename the root back to; an aside changed longer ago, "
+        "or a parent or aside it cannot read, does not stop it.",
     ],
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
@@ -11433,7 +11522,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "well-formed-session-skip", "found-live-record", "found-live-stale-sooner", "prune-names-removed",
         "prune-root-gone", "sweep-deletes-empty-aside", "moved-root-name-taken", "unsearchable-dir-dated", "new-no-marker-root",
         "no-marker-clock-set-back", "re-check-empty-error", "re-check-names-its-verdict", "one-off-error-judged-again",
-        "label-reuse-and-open-round", "record-file-capped",
+        "label-reuse-and-open-round", "record-file-capped", "root-moved-aside-refusal",
     ],
 )
 def test_the_changelog_states_each_rule(phrase):
@@ -12020,6 +12109,11 @@ def test_every_help_text_is_wrapped_to_the_terminal_width():
             "begin refuses (exit 2, 'root moved while begin was opening it ... re-run begin') and creates no round "
             "and no new root. It checks this again just before creating the round (after the sweep, when begin runs one) and refuses "
             "the same way, with 'root moved before begin could create the round'.",
+            "A begin that finds no root while the parent holds an aside of this session's tag that changed within "
+            f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h (a sweep holding the root aside) refuses too, with "
+            "'root moved aside by another session's sweep: ... re-run begin once that path is gone', naming the aside, "
+            "and creates nothing. An aside changed longer ago, one not yours, group- or other-writable or on another "
+            "device, or a parent or aside begin cannot read does not stop it.",
             f"Its {review_scratch.SWEEP_BUDGET_SECONDS:g} s time budget bounds the whole sweep: once it is spent no walk starts and no root is "
             "moved aside, a running walk stops, keeping its root, and a running re-check of a root already moved aside "
             "stops and moves it back; each such root is left for a later sweep.",
