@@ -5432,13 +5432,22 @@ def _cannot_delete_record(aside):
     )
 
 
-@pytest.mark.parametrize("case", ["recorded", "no-record", "lapsed", "other-reason"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "recorded", "no-record", "lapsed", "other-reason", "from-root-past-one-age", "past-one-age", "from-root-lapsed",
+        "held-past-one-age", "held-lapsed",
+    ],
+)
 def test_a_cannot_delete_record_survives_a_sweeper_running_skip(tmp_path, capsys, clock, case):
     """An aside changed within the active window gets no new verdict, so its record is
     carried forward and the next sweep does not retry a delete that already failed.
     One this session's own cannot-delete record matches is labelled by that record,
     not as a running sweeper; with no record, a lapsed one or one of another reason,
-    it reads 'sweeper running'."""
+    it reads 'sweeper running'. A record that came from the root (from_root) holds
+    for two orphan ages, the window that found it, so one aged between one and two
+    ages still labels the aside; a plain record of that age, or a from_root one past
+    two ages, does not."""
     parent = sweep_parent_dir(tmp_path)
     aside = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-{os.getpid()}-{LEFTOVER_SUFFIX}"
     (aside / "r01").mkdir(mode=0o700, parents=True)
@@ -5448,12 +5457,28 @@ def test_a_cannot_delete_record_survives_a_sweeper_running_skip(tmp_path, capsys
         record["when"] = NOW - 97 * HOUR  # past the 96 h orphan age
     elif case == "other-reason":
         record["reason"] = review_scratch.NO_MARKER_REASON
-    _write_own_cache(parent, {} if case == "no-record" else {aside.name: record})
+    elif case in ("from-root-past-one-age", "past-one-age"):
+        record["when"] = NOW - 150 * HOUR  # between one and two 96 h orphan ages
+        if case == "from-root-past-one-age":
+            record["from_root"] = True
+    elif case == "from-root-lapsed":
+        record["when"] = NOW - 193 * HOUR  # past two orphan ages
+        record["from_root"] = True
+    if case.startswith("held-"):
+        # Held inside a live record under another root's name: found by device and
+        # inode, and from_root because it came from a root.
+        record["when"] = NOW - (150 if case == "held-past-one-age" else 193) * HOUR
+        (parent / f"pact-review-{OWN}").mkdir(mode=0o700, exist_ok=True)
+        outer = _stamps(parent / f"pact-review-{OWN}", review_scratch.LIVE_REASON, NOW - HOUR)
+        _write_own_cache(parent, {"pact-review-0a1b2c3e": {**outer, "held": record}})
+    else:
+        _write_own_cache(parent, {} if case == "no-record" else {aside.name: record})
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
-    expected = f"{record['reason']} (cached)" if case == "recorded" else "sweeper running"
+    cached = case in ("recorded", "from-root-past-one-age", "held-past-one-age")
+    expected = f"{record['reason']} (cached)" if cached else "sweeper running"
     assert _reasons(payload)[aside.name] == expected, payload
-    if case == "recorded":
+    if cached and not case.startswith("held-"):
         assert _own_cache(parent)[aside.name] == record
 
 
@@ -13130,7 +13155,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "below needs.",
         "For up to an hour after this session's own failed delete, while the aside it left still reads as a running "
         "sweeper's, the sweep labels it with this session's cached `cannot delete` reason instead of `sweeper "
-        "running`.",
+        "running`, for as long as that record holds: one orphan age, or two for a record that came from a session root.",
         "When several cannot-delete records match a moved-aside root by device and inode, the sweep keeps only those "
         "still valid (within their window, and with their stuck entry still in it or, for one without a stuck entry, "
         "its times unchanged), prefers one with a stuck entry over one without, then takes the newest, so a newer "
@@ -13145,6 +13170,10 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "walks the aside first, renames it back when it finds it live (the record follows it to the root's name), and "
         "keeps it with the remove-by-hand line only when it judges it stale, within two orphan ages of the record's "
         "date.",
+        "On one host, the roots of three ended sessions held 9.3 GB: the rounds, and the clones reviewers made inside "
+        "those rounds, of sessions that never reached wrap-up. The sweep removes only roots named "
+        "`pact-review-<session tag>` and the asides a sweep left behind, never a directory with any other name, such "
+        "as one a reviewer made beside the roots.",
     ],
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
@@ -13163,7 +13192,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "failed-path-under-restored-root", "future-dated-aside-judged", "prune-absent-names-aside",
         "held-record-inside-live-record", "clock-step-not-closed", "records-last-one-session", "nested-held-found-after-rename",
         "sweep-command-failed-lines", "marker-deleted-last", "own-failed-delete-label", "matching-record-preferred",
-        "warning-paths-json-quoted", "from-root-mark", "nested-held-aside-walked-first",
+        "warning-paths-json-quoted", "from-root-mark", "nested-held-aside-walked-first", "why-sweep-names-only",
     ],
 )
 def test_the_changelog_states_each_rule(phrase):
@@ -13181,6 +13210,7 @@ def test_the_changelog_states_each_rule(phrase):
     "a `begin` re-run after that hour discards the rounds in the aside",
     "keeps it the same way, without renewing the record",
     "The `sweep` command stopped by an error also prints each entry it had failed on",
+    "from rounds and clones that reviewers created themselves",
 ])
 def test_the_changelog_drops_the_replaced_release_wording(phrase):
     """A release rule that was reworded is not stated beside its replacement."""

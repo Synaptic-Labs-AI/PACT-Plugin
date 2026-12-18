@@ -2242,6 +2242,11 @@ def _lstat_beneath(dir_fd, rel):
             os.close(fd)
 
 
+def _record_window(record, threshold_s):
+    """How long a cache record holds: two orphan ages for one that came from a root."""
+    return 2 * threshold_s if record.get("from_root") is True else threshold_s
+
+
 def _cached_record(cache_in, name, kind, fst, threshold_s, fd=None):
     """The record for this entry: by name, or for an aside renamed since, by dev/ino.
 
@@ -2265,8 +2270,7 @@ def _cached_record(cache_in, name, kind, fst, threshold_s, fd=None):
                     continue
                 if nested:
                     item = {**item, "from_root": True}
-                window = 2 * threshold_s if item.get("from_root") is True else threshold_s
-                if not _sweep_cache_hit(item, fst, now, window):
+                if not _sweep_cache_hit(item, fst, now, _record_window(item, threshold_s)):
                     continue
                 if fd is not None and not _stuck_entry_matches(item, fd):
                     continue
@@ -2530,7 +2534,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         if (
             cached is not None
             and cached["reason"].startswith(CANNOT_DELETE_REASON)
-            and _sweep_cache_hit(cached, st, _now(), threshold_s)
+            and _sweep_cache_hit(cached, st, _now(), _record_window(cached, threshold_s))
         ):
             # This session's own failed delete left it, not a running sweeper.
             return skip(f"{cached['reason']} (cached)")

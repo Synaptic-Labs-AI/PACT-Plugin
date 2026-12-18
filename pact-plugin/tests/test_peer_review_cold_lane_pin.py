@@ -818,6 +818,10 @@ class TestReviewScratchLifecycle:
          "one also ends without finishing, continue.",
          "the run-once-more rule for a sweep stopped at its shell timeout"),
         ("Dispatch: `begin` refused",
+         "On exit 1 or 2, fix the flag, root, round, session, label or environment setting the message names and "
+         "re-run, except that a `root moved` refusal follows **Dispatch: root moved**, which waits for the aside first.",
+         "the root-moved exception to the exit-1/2 fix-and-rerun route"),
+        ("Dispatch: `begin` refused",
          'If the re-run cannot proceed, record the round as not started as the '
          '"Cold lane did not run" line with the refusal named.',
          "the exit-1/2 round-not-started fallback"),
@@ -831,6 +835,10 @@ class TestReviewScratchLifecycle:
          "discard the rounds in the aside once it judges the aside idle, and that if no sweep is running, renaming "
          "the aside back to the root's name keeps them.",
          "what to tell the user when the aside stays"),
+        ("Dispatch: aside still there",
+         "Then record the round as not started as **Dispatch: `begin` refused** says: the \"Cold lane did not run\" "
+         "line with the refusal named.",
+         "the record step when the aside stays"),
         ("Dispatch: exit 3",
          "When the exit-3 message says `to finish it run:` or `to re-check them run:`, run the sweep as "
          "**Dispatch: running the sweep** defines, then retry the same `begin` with the same label.",
@@ -1047,9 +1055,6 @@ class TestReviewScratchLifecycle:
              "the live-lane disposition")),
             ("the round's scratch end state then covers every warm reviewer "
              "actually dispatched", "the mid-round end-state definition"),
-            ("When an exit-2 refusal names the round's own path — the root, the "
-             "session marker or the round directory — rather than the lane's", (
-             "the exit-2 qualifier on the round-path refusal")),
             ("stop the reviewers already running with `TaskStop` first and end "
              "the round at that end state", "the round-path refusal recovery"),
             ("A `root moved` refusal is not the round's-own-path case above: re-run "
@@ -1104,6 +1109,14 @@ class TestReviewScratchLifecycle:
             assert token in region, f"the warm **Review scratch.** paragraph lost {lost}"
 
     @pytest.mark.parametrize("label, token, lost", [
+        ("Review scratch: refusals",
+         "On exit 1 or 2, fix the lane flag or path and re-run that `begin` once, except that a `root moved` refusal "
+         "follows **Review scratch: root moved**;",
+         "the root-moved exception to the warm re-run-once route"),
+        ("Review scratch: refusals",
+         "When an exit-2 refusal other than `root moved` names the round's own path — the root, the session marker "
+         "or the round directory — rather than the lane's",
+         "the exit-2 round-path qualifier, with root moved excluded"),
         ("Review scratch: refusals", "Exit 3 is not this case",
          "the exit-3 carve-out from the round's-own-path stop"),
         ("Review scratch: root moved",
