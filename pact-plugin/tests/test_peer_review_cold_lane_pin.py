@@ -714,12 +714,12 @@ class TestReviewScratchLifecycle:
         ("to reclaim that root, and report its exit and warning lines to the user. Never stop that sweep: if it is "
          "moved to the background at its shell timeout, wait for that background task to finish. If it ended without "
          "finishing (stopped at its shell timeout), run the same sweep once more, and if that one also ends without "
-         "finishing, continue: it never deletes a round in this session's root at its own path. The sweep's records "
-         "last only for the session that wrote them, since wrap-up removes them with the root, so a new session's "
-         "first round can repeat these warnings and a root the sweep cannot delete fails once per session. The cold "
-         "call omits `--lane`.", (
+         "finishing, continue: it never deletes a round in this session's root at its own path. Treat a repeat of "
+         "these warnings in a new session's first round, and a cannot-delete failure once per session, as expected: "
+         "the sweep's records end with the session that wrote them, since wrap-up removes them with its root. The "
+         "cold call omits `--lane`.", (
          "what to do with a reclaiming sweep that is backgrounded or stopped at its timeout, what is protected, and "
-         "that the sweep's records last one session")),
+         "to treat the one-session records' repeats as expected")),
         ("If `begin` is killed before it prints its JSON, or keeps running in the background past the timeout, "
          "re-run the same `begin` with the same label and use the round it prints; if the first `begin` still "
          "runs in the background, never stop it, as with the sweep below: wait for that background task to finish "
@@ -754,6 +754,12 @@ class TestReviewScratchLifecycle:
     def test_dispatch_lifecycle_clause_present(self, token, lost):
         assert token in _paragraph(self.DISPATCH_MARKER), (
             f"the cold lane's Dispatch paragraph lost {lost} ({token!r})"
+        )
+
+    def test_dispatch_states_the_records_rule_as_an_instruction(self):
+        """The one-session records rule is an instruction, not a description."""
+        assert "The sweep's records last only for the session that wrote them" not in _paragraph(
+            self.DISPATCH_MARKER
         )
 
     def test_dispatch_drops_the_exit_wording_main_shipped(self):

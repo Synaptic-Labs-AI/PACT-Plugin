@@ -678,7 +678,7 @@ class TestArmAShellShapeLint:
     @pytest.mark.parametrize("word", ["sudo -x ", "grep -q ", "cat "], ids=["sudo-x", "grep-q", "cat"])
     def test_scan_cpu_time_grows_well_below_quadratically(self, word):
         # The shorter input is 30,000 characters and the longer has eight times its words;
-        # the limit is one and a half times that ratio (a quadratic scan gives about 45 to 60 times).
+        # the limit is one and a half times that ratio (a quadratic scan gives about 64x).
         # Each size is timed as the best of its alternating runs of process CPU time, with
         # the garbage collector off. A noisy runner can inflate one run, so after three
         # pairs the check takes up to four more until the best times pass; a quadratic

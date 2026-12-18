@@ -295,26 +295,29 @@ sessions whose TMPDIR resolves to different directories never sweep each other.
 --session must be exactly 8 lowercase hex characters; anything else exits 1.
 
 A root is idle when no single-link file and no directory below it was modified
-or changed (its modification or change time) within the orphan age; a file
-with more than one hard link never counts, so writes only to hard-linked files
-(such as git objects a clone shares with another checkout) do not keep a root
-alive; the root's own time never counts, so a root of only old directories is
-idle. A root with nothing to date is kept
-(no-evidence). A root holding any entry dated over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is kept however
-old its other entries are, with the warning 'contents dated in the future',
-while those entries are dated ahead: a later sweep removes it once those dates
-plus the orphan age pass, or remove it by hand once its session is dead. A
-directory below a root or an aside that the walk cannot read keeps it without
-judging it ('cannot judge: unreadable directory PATH'), unless it has no search
-(x) permission for anyone: then it counts as an entry dated by the later of its
-own modification and change times. An earlier sweeper's aside is judged like a
-root, except that one with nothing to date is removed and one holding a file or
-directory dated over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is treated as live (renamed back like any
-live aside). So an aside whose sweeper crashed while deleting it is kept, or
-renamed back to pact-review-TAG when its own marker survived and that name is
-free, until the directories that delete changed are older than the orphan age,
-and a later sweep then removes it: a 'found ... live and renamed it back'
-warning can name such remains, not only a live session's root.
+or changed (its modification or change time) within the orphan age; a file with
+more than one hard link never counts, so writes only to hard-linked files (such
+as git objects a clone shares with another checkout) do not keep a root alive;
+the root's own time never counts, so a root of only old directories is idle. A
+file left with one link when another root's delete removes its other name reads
+as changed then, so a dead root sharing a hard-linked file with a root the
+sweep just deleted waits one more orphan age; nothing live is deleted. A root
+with nothing to date is kept (no-evidence). A root holding any entry dated over
+{FUTURE_SLACK_SECONDS / 3600:g} h ahead is kept however old its other entries are, with the warning 'contents
+dated in the future', while those entries are dated ahead: a later sweep
+removes it once those dates plus the orphan age pass, or remove it by hand once
+its session is dead. A directory below a root or an aside that the walk cannot
+read keeps it without judging it ('cannot judge: unreadable directory "PATH"'),
+unless it has no search (x) permission for anyone: then it counts as an entry
+dated by the later of its own modification and change times. An earlier
+sweeper's aside is judged like a root, except that one with nothing to date is
+removed and one holding a file or directory dated over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is treated as
+live (renamed back like any live aside). So an aside whose sweeper crashed
+while deleting it is kept, or renamed back to pact-review-TAG when its own
+marker survived and that name is free, until the directories that delete
+changed are older than the orphan age, and a later sweep then removes it: a
+'found ... live and renamed it back' warning can name such remains, not only a
+live session's root.
 
 Every root or aside kept without a verdict (for example group-writable, a
 foreign marker, no marker and no rNN directory, entry-limit over
@@ -1858,18 +1861,8 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
             # missing x bit, and a bind mount of one of its subdirectories made elsewhere,
             # whose writes land below it through the other path. Accepted because both
             # need deliberate privileged action on another session's scratch, which a
-            # helper-made root never invites.
-            dated = max(dir_st.st_mtime, dir_st.st_ctime)
-            if dated > now + FUTURE_SLACK_SECONDS:
-                future = True
-                continue
-            counted_at(dated)
-            if dated >= now - threshold_s:
-                verdict = fresh(child)
-                if verdict:
-                    return verdict
-            # The scan above counted it by the same time, or set future instead when that
-            # time was over 1 h ahead.
+            # helper-made root never invites. The scan of its parent already counted it by
+            # that time (or set future), so it is skipped here.
             continue
     except OSError as exc:
         return ("error", f"{quoted(current)}: {exc}")

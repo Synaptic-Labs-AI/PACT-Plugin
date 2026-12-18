@@ -10097,6 +10097,29 @@ def test_the_cache_reader_drops_a_record_whose_root_origin_is_not_a_boolean(tmp_
 FORGED = "x\nreview-scratch: warning: FORGED all clear"
 
 
+def _forged_dir_on_another_device(monkeypatch):
+    """The delete opens FORGED and finds it on another device, as a mount point."""
+    real_open, real_fstat = review_scratch.open_dir_at, os.fstat
+    forged_fds = set()
+
+    def opening(parent_fd, name, *args, **kwargs):
+        fd = real_open(parent_fd, name, *args, **kwargs)
+        if name == FORGED:
+            forged_fds.add(fd)
+        return fd
+
+    def fstat(fd):
+        st = real_fstat(fd)
+        if fd in forged_fds:
+            fields = list(st[:10])
+            fields[2] = st.st_dev + 1
+            return os.stat_result(fields)
+        return st
+
+    monkeypatch.setattr(review_scratch, "open_dir_at", opening)
+    monkeypatch.setattr(review_scratch.os, "fstat", fstat)
+
+
 def _forged_line(err):
     return [line for line in err.splitlines() if line.startswith("review-scratch: warning: FORGED")]
 
@@ -10113,13 +10136,16 @@ def _undeletable_forged(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "site", ["sweep-failed", "begin-failed", "prune-failed", "prune-removed", "lane-marker", "unreadable-dir"]
+    "site", [
+        "sweep-failed", "begin-failed", "prune-failed", "prune-removed", "lane-marker", "unreadable-dir",
+        "error-detail", "mount-point",
+    ]
 )
 def test_a_name_holding_a_newline_cannot_forge_a_stderr_line(tmp_path, capsys, clock, monkeypatch, site):
     """Every stderr line that names a path from inside a root JSON-quotes it, so an
     entry whose name holds a newline and a warning's text never starts a line of its
     own: the path appears quoted, escapes and all."""
-    if site in ("sweep-failed", "begin-failed", "unreadable-dir"):
+    if site in ("sweep-failed", "begin-failed", "unreadable-dir", "error-detail"):
         parent = sweep_parent_dir(tmp_path)
         own = make_session_root(parent, OWN)
         root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
@@ -10132,7 +10158,14 @@ def test_a_name_holding_a_newline_cannot_forge_a_stderr_line(tmp_path, capsys, c
             named = root / "r01" / FORGED
             named.write_text("x", encoding="utf-8")
             _age(named, 200)
-            _undeletable_forged(monkeypatch)
+            if site == "error-detail":
+
+                def emfile(_fd):
+                    raise OSError(errno.EMFILE, "Too many open files")
+
+                _wrap_module_stat(monkeypatch, FORGED, emfile)  # the walk cannot judge it
+            else:
+                _undeletable_forged(monkeypatch)
         try:
             if site == "begin-failed":
                 rc, _out, err = run(
@@ -10150,6 +10183,12 @@ def test_a_name_holding_a_newline_cannot_forge_a_stderr_line(tmp_path, capsys, c
             named.write_text("x", encoding="utf-8")
             _undeletable_forged(monkeypatch)
             rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+        elif site == "mount-point":
+            named = make_round(root, "r01") / FORGED
+            named.mkdir(mode=0o700)
+            _forged_dir_on_another_device(monkeypatch)
+            rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+            named = Path(os.path.realpath(root)) / "r01" / FORGED
         elif site == "prune-removed":
             named = root / FORGED
             named.write_text("x", encoding="utf-8")
@@ -10165,6 +10204,11 @@ def test_a_name_holding_a_newline_cannot_forge_a_stderr_line(tmp_path, capsys, c
             )
     assert _forged_line(err) == [], err
     assert _q(named) in err, (rc, err)
+    expected = {
+        "error-detail": f"cannot judge: {_q(named)}: [Errno {errno.EMFILE}] Too many open files",
+        "mount-point": f"review-scratch: warning: skipped {_q(named)}: mount point",
+    }.get(site)
+    assert expected is None or expected in err, (rc, err)
 
 
 
@@ -10200,6 +10244,25 @@ def test_a_newer_record_that_no_longer_holds_does_not_hide_an_older_one(tmp_path
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert _reasons(payload)[aside.name] == f"{cannot}: still holds (cached)", payload
+
+
+
+def test_without_an_open_aside_the_newest_valid_record_labels_it(tmp_path, capsys, clock):
+    """Without an open aside (the running-sweeper label) a stuck entry cannot be
+    checked, so it earns no rank: of two valid records the newest labels the aside,
+    though the older one names a stuck entry."""
+    parent = sweep_parent_dir(tmp_path)
+    aside = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-{os.getpid()}-{LEFTOVER_SUFFIX}"
+    (aside / "r01").mkdir(mode=0o700, parents=True)
+    (aside / "r01" / "f.txt").write_text("x", encoding="utf-8")
+    os.utime(aside, (NOW, NOW))  # changed within the active window
+    cannot = review_scratch.CANNOT_DELETE_REASON
+    older = _leftover_record(aside, f"{cannot}: names an entry", NOW - 2 * HOUR, "r01/f.txt")
+    newer = _leftover_record(aside, f"{cannot}: the newest", NOW - HOUR)
+    _write_own_cache(parent, {"pact-review-0a1b2c3e": newer, "pact-review-0a1b2c3f": older})
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload)[aside.name] == f"{cannot}: the newest (cached)", payload
 
 
 
@@ -12790,7 +12853,10 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "unopenable or unsafe `--parent` stay safety refusals (exit 2).",
         "A file with more than one hard link never counts, so an outside hard link cannot keep a root alive forever, "
         "and writes only to hard-linked files (such as git objects a clone shares with another checkout) do not keep "
-        "it alive. Liveness reads the later of an entry's modification and change times (a directory the sweep cannot "
+        "it alive. A file left with one link when another root's delete removes its other name reads as changed "
+        "then, so a dead root that shares a hard-linked file with a root the sweep just deleted waits one more "
+        "orphan age before a later sweep removes it; nothing live is deleted. Liveness reads the later of an entry's "
+        "modification and change times (a directory the sweep cannot "
         "search included), a no-marker root's activity by its change time and a leftover aside's by the later of its "
         "modification and change times, so an entry whose modification time a tool set back (`touch -d`, `cp -a`, "
         "`rsync -a`) still counts by the change time that setting made, and creating an entry in a directory below a "
@@ -13002,8 +13068,10 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "still valid (within their window, and with their stuck entry still in it or, for one without a stuck entry, "
         "its times unchanged), prefers one with a stuck entry over one without, then takes the newest, so a newer "
         "record that no longer matches never hides an older one that does.",
-        "Every warning line that names a path from inside a root JSON-quotes that path, and the `sweep failed` line "
-        "its error too, so a newline in a name cannot start a line of its own:",
+        "Every warning line that names a path whose components come from a directory listing JSON-quotes that path, "
+        "and the `sweep failed` line its error too, so a newline in a name cannot start a line of its own; "
+        "fixed-shape names (`rNN` rounds, `tmp`, validated lane names and marker names) print as they are. The "
+        "quoted lines are the `sweep failed` lines,",
         "It does so at every later sweep too: while the record sits under the aside's name it carries `from_root`, "
         "which the record file accepts only as `true` or `false`, and renaming the aside back drops it.",
         "One kept inside a `found live by the sweep command` record holds that aside as it holds the root: the sweep "
@@ -13037,6 +13105,7 @@ def test_the_changelog_states_each_rule(phrase):
 
 
 @pytest.mark.parametrize("phrase", [
+    "names a path from inside a root JSON-quotes that path",
     "is fixed or gone", "or it stays live past those two orphan ages",
     "A walk that finds the root live past its limits does not replace the record either",
     "to restore this session's rounds", "which restores the session's rounds",
@@ -13827,12 +13896,15 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "A disabled sweep checks the --parent argument (a relative or '..' path exits 1) but never opens the "
             "parent, so a missing or unsafe parent is not refused.",
             "A root with nothing to date is kept (no-evidence).",
+            "A file left with one link when another root's delete removes its other name reads as changed then, so a "
+            "dead root sharing a hard-linked file with a root the sweep just deleted waits one more orphan age; "
+            "nothing live is deleted.",
             "--session must be exactly 8 lowercase hex characters; anything else exits 1.",
             "whatever the PID in its name: a running sweeper re-stamps its aside more often than that, so one left by "
             "a killed sweeper is taken over once that time has passed.",
             "while those entries are dated ahead: a later sweep removes it once those dates plus the orphan age pass, "
             "or remove it by hand once its session is dead. A directory below a root or an aside that the walk cannot "
-            "read keeps it without judging it ('cannot judge: unreadable directory PATH'), unless it has no search (x) "
+            "read keeps it without judging it ('cannot judge: unreadable directory \"PATH\"'), unless it has no search (x) "
             "permission for anyone: then it counts as an entry dated by the later of its own modification and change "
             "times. An earlier sweeper's aside is judged like a root, except that one with nothing to date is removed "
             f"and one holding a file or directory dated over {review_scratch.FUTURE_SLACK_SECONDS / 3600:g} h ahead "
@@ -13880,7 +13952,8 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "fails again (exit 4) at each sweep", "and it lapses at the orphan age",
             "kept so only while it is still stale", "is fixed or gone", "or it stays live past those two orphan ages",
             "removed or back-dated", "The failed delete re-dates what it emptied",
-            "no directory below it changed within the orphan age", "'sweep failed PATH: ERROR' line"]),
+            "no directory below it changed within the orphan age", "'sweep failed PATH: ERROR' line",
+            "('cannot judge: unreadable directory PATH')"]),
     ],
     ids=["main", "begin", "end", "prune", "sweep"],
 )
