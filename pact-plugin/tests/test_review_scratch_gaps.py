@@ -185,9 +185,9 @@ def test_sweep_never_removes_a_directory_swapped_in_before_the_rmdir(
     real_clear = review_scratch.clear_dir_fd
     swapped = []
 
-    def clear_then_swap(fd, display_path, failures, warnings, touch=None):
-        real_clear(fd, display_path, failures, warnings, touch)
-        if not swapped:
+    def clear_then_swap(fd, display_path, failures, warnings, touch=None, keep=None):
+        real_clear(fd, display_path, failures, warnings, touch, keep=keep)
+        if keep is None and not swapped:  # after the last pass, which removes the marker
             os.rename(display_path, display_path + "-pinned")
             os.mkdir(display_path, 0o700)
             (parent / os.path.basename(display_path) / "keep.txt").write_text("k", encoding="utf-8")

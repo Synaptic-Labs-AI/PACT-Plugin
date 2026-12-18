@@ -349,10 +349,12 @@ begin skips it without a walk or a warning while it is the same directory
 (device and inode), whatever its own times, and that date is within the orphan
 age, and the sweep command never reuses it. A cannot-delete record the root
 holds is kept inside it, undated, and keeps the root again when a later sweep
-judges it stale. A root that turns stale sooner (its
-evidence hard-linked, removed or back-dated) is left by a round-start begin
-until the record lapses, at most one orphan age after that entry; the sweep
-command removes it at once. Any other record only keeps a root or aside; a
+judges it stale. A root that turns stale sooner (its evidence hard-linked,
+removed or back-dated) is left by a round-start begin until the record lapses,
+at most one orphan age after that entry; the sweep command removes it at once.
+Once another sweeper has moved that root aside, the record held inside holds
+the aside the same way, and an aside found live is renamed back with it. Any
+other record only keeps a root or aside; a
 missing or malformed one reads as no record, and a sweep without --dry-run that
 finishes first removes an empty directory at that name (a non-empty one stays),
 then replaces the file with its own records, or unlinks the file's name when it
@@ -368,15 +370,19 @@ makes a fresh root at the name instead, so the aside is still deleted, with
 a warning that the old root's rounds are lost when a directory is at the name
 just before or just after the delete (the warning names a non-directory there
 as one instead); and when its name was taken meanwhile it stays aside with a
-warning. A leftover aside is skipped while it changed within
-{LEFTOVER_ACTIVE_SECONDS / 3600:g} h, whatever the PID in its name: a running sweeper re-stamps its
-aside more often than that, so one left by a killed sweeper is taken over once
-that time has passed. One dated more than {FUTURE_SLACK_SECONDS / 3600:g} h ahead is judged instead,
-with a warning naming it. One found live is renamed back to pact-review-TAG
-when its own marker names TAG, the run is not --dry-run and that name is free.
-An aside whose delete fails exits 4; when its own marker still names TAG and
-pact-review-TAG is free it is renamed back to that name, with a warning, so it
-blocks no begin of its session; otherwise it stays aside. Either way it is kept
+warning. A leftover aside is skipped ('sweeper running') while it changed
+within {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, whatever the PID in its name: a running sweeper re-stamps
+its aside more often than that, so one left by a killed sweeper is taken over
+once that time has passed. One that this session's own cannot-delete record
+matches is skipped under that record's reason ('cannot delete: ... (cached)')
+instead. One dated more than {FUTURE_SLACK_SECONDS / 3600:g} h ahead is judged instead, with a
+warning naming it. One found live is renamed back to pact-review-TAG when its
+own marker names TAG, the run is not --dry-run and that name is free. The
+delete removes the aside's marker last, once everything else is gone, so an
+aside whose delete fails keeps it. Such an aside exits 4; when its own marker
+still names TAG and pact-review-TAG is free it is renamed back to that name,
+with a warning, so it blocks no begin of its session; otherwise it stays aside.
+Either way it is kept
 while the entry it could not remove remains or, when the aside itself could not
 be removed, while its device, inode and times are unchanged. A root renamed
 back is walked first and kept so only when it is judged stale, so a session
@@ -409,7 +415,8 @@ loses nothing that was there when the sweep judged it idle, though a round
 its session writes into the restored root before the first sweeper finishes
 can be deleted with it. Output: one JSON line {{swept, skipped,
 failed, dry_run}}; the stderr summary line JSON-quotes each name, skip reason
-and error.
+and error, and after the warnings a 'sweep failed PATH: ERROR' line names the
+full path of each entry it failed on.
 
 The sweep command has no time budget and no entry limit: it walks a root of
 any size to a verdict (the {WALK_DEPTH_LIMIT}-deep limit still applies) and judges again a
@@ -1155,8 +1162,10 @@ def open_dir_at(parent_fd, name):
         return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
 
 
-def clear_dir_fd(fd, display_path, failures, warnings, touch=None):
+def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None):
     """Remove every entry of an open directory, never following a symlink.
+
+    keep, when given, names a top-level entry the walk leaves in place.
 
     touch, when given, is called each time the walk enters a subdirectory and
     after every TOUCH_EVERY_ENTRIES entries; the sweep uses it to keep its
@@ -1202,6 +1211,8 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None):
             stack.pop()
             if frame["parent_fd"] is not None:
                 os.close(frame["fd"])
+            continue
+        if frame["parent_fd"] is None and entry.name == keep:
             continue
         entry_path = os.path.join(frame["path"], entry.name)
         seen += 1
@@ -1870,6 +1881,9 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
     Owns fd and closes it before the rmdir (Darwin fails EBUSY on an open
     directory); the caller never closes it again. touch is passed to
     clear_dir_fd.
+
+    The session marker goes last, and only once everything else is gone: a
+    failed delete keeps it, so the sweep can rename the remainder back.
     """
     failures = []
     try:
@@ -1877,7 +1891,9 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
             failures = []
             try:
                 os.fchmod(fd, 0o700)
-                clear_dir_fd(fd, display, failures, warnings, touch)
+                clear_dir_fd(fd, display, failures, warnings, touch, keep=SESSION_MARKER)
+                if not failures:
+                    clear_dir_fd(fd, display, failures, warnings, touch)
             except OSError as exc:
                 failures.append((display, f"{type(exc).__name__}: {exc}"))
             if not failures:
@@ -2223,18 +2239,28 @@ def _lstat_beneath(dir_fd, rel):
             os.close(fd)
 
 
-def _cached_record(cache_in, name, kind, fst):
-    """The record for this entry: by name, or for an aside renamed since, by dev/ino."""
+def _cached_record(cache_in, name, kind, fst, fd=None):
+    """The record for this entry: by name, or for an aside renamed since, by dev/ino.
+
+    Of several dev/ino matches, the one whose stuck entry is still in the aside
+    open at fd wins (any, without fd), then the newest.
+    """
     record = cache_in.get(name)
     if record is None and kind == "leftover":
         # A cannot-delete record may also sit inside a live record, as "held".
-        record = next(
-            (item for top in cache_in.values() for item in (top, top.get("held"))
-             if item is not None
-             and item["reason"].startswith(CANNOT_DELETE_REASON)
-             and (item["dev"], item["ino"]) == (fst.st_dev, fst.st_ino)),
-            None,
-        )
+        matches = [
+            item for top in cache_in.values() for item in (top, top.get("held"))
+            if item is not None
+            and item["reason"].startswith(CANNOT_DELETE_REASON)
+            and (item["dev"], item["ino"]) == (fst.st_dev, fst.st_ino)
+        ]
+        if len(matches) > 1:
+            record = max(
+                matches,
+                key=lambda item: (fd is None or _stuck_entry_matches(item, fd), item["when"]),
+            )
+        elif matches:
+            record = matches[0]
     return record
 
 
@@ -2482,6 +2508,14 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         return kept_unsafe(reason, st)
     if leftover_match and _leftover_active(st):
         keep_record(st)
+        cached = _cached_record(cache_in, name, kind, st)
+        if (
+            cached is not None
+            and cached["reason"].startswith(CANNOT_DELETE_REASON)
+            and _sweep_cache_hit(cached, st, _now(), threshold_s)
+        ):
+            # This session's own failed delete left it, not a running sweeper.
+            return skip(f"{cached['reason']} (cached)")
         return skip("sweeper running")
     if leftover_match and max(st.st_mtime, st.st_ctime) > _now() + FUTURE_SLACK_SECONDS:
         # A clock set back: its date says nothing about a running sweeper.
@@ -2561,7 +2595,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                     # Possibly a root another session's begin has made and not yet marked.
                     return unjudged(NEW_ROOT_REASON)
                 return kept_unvouched(NO_MARKER_REASON)
-        cached = _cached_record(cache_in, name, kind, fst)
+        cached = _cached_record(cache_in, name, kind, fst, fd)
         if (
             deadline is not None
             and cached is not None
@@ -2581,8 +2615,13 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         held = cached
         if cached is not None and cached["reason"] == LIVE_REASON:
             held = cached.get("held")
+        # One nested in a live record and found by dev/ino under an aside's name (a
+        # sweeper moved the root) holds the aside as it would the root, never unwalked.
+        nested = kind == "leftover" and cached is not None and any(
+            top.get("held") is cached for top in cache_in.values()
+        )
         if (
-            kind == "root"
+            (kind == "root" or nested)
             and held is not None
             and held["reason"].startswith(CANNOT_DELETE_REASON)
             and _sweep_cache_hit(held, fst, _now(), 2 * threshold_s)
@@ -2656,6 +2695,9 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             if kind == "leftover" and found == tag and not dry_run:
                 restored = restore_root()
                 if restored is not None:
+                    if undeletable is not None:
+                        # The held record follows the root back to its name.
+                        cache_out[ROOT_PREFIX + tag] = cache_out.pop(name)
                     return skip(f"live: {detail}; restored to {restored}")
             if "first" in facts:
                 # Record the live verdict, dated by the newest counted entry the walk
@@ -3154,6 +3196,14 @@ def sweep_summary_line(pdisp, hours, dry_run, result):
     return base + f"swept={swept} skipped={skipped} failed={failed}"
 
 
+def sweep_failed_lines(result):
+    """One full-path line per entry the sweep failed to delete."""
+    return [
+        f"review-scratch: warning: sweep failed {item['path']}: {item['error']}"
+        for item in result["failed"]
+    ]
+
+
 def cmd_sweep(args):
     if not SWEEP_TAG_RE.fullmatch(args.session):
         raise UsageError(f"sweep --session must be exactly 8 lowercase hex characters: {args.session!r}")
@@ -3169,8 +3219,8 @@ def cmd_sweep(args):
     except Exception as exc:
         for warning in warnings:
             sys.stderr.write(warning + "\n")
-        for item in result["failed"]:
-            sys.stderr.write(f"review-scratch: warning: sweep failed {item['path']}: {item['error']}\n")
+        for line in sweep_failed_lines(result):
+            sys.stderr.write(line + "\n")
         if result["swept"] or result["failed"]:
             sys.stderr.write(sweep_stopped_warning(exc, result, args.dry_run) + "\n")
         raise
@@ -3178,8 +3228,8 @@ def cmd_sweep(args):
     sys.stderr.write(
         sweep_summary_line(os.path.normpath(args.parent), hours, args.dry_run, result) + "\n"
     )
-    for warning in warnings:
-        sys.stderr.write(warning + "\n")
+    for line in [*warnings, *sweep_failed_lines(result)]:
+        sys.stderr.write(line + "\n")
     return DELETE_FAILED if result["failed"] else OK
 
 
@@ -3633,10 +3683,7 @@ def cmd_begin(args):
             if sweeps and sweep_skip is None else ""
         )
         sweep_detail = list(sweep_warnings)
-        sweep_detail.extend(
-            f"review-scratch: warning: sweep failed {item['path']}: {item['error']}"
-            for item in sweep_result["failed"]
-        )
+        sweep_detail.extend(sweep_failed_lines(sweep_result))
         if sweep_stop_line is not None:
             sweep_detail.append(sweep_stop_line)
         sweep_lines = list(sweep_detail)
