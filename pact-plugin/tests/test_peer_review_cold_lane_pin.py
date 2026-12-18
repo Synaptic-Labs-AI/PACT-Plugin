@@ -692,11 +692,6 @@ class TestReviewScratchLifecycle:
         ("or, when the team name carries no `session-` prefix, the first 8 "
          "characters of the session id", "the session-tag fallback"),
         ("a label that rises by one each review round", "the never-reused label rule"),
-        ("never reuse a label", "the explicit label-reuse prohibition"),
-        ("never reuse a label, except for the same-label re-runs below: a retry after exit 1, 2 or 3, a `begin` that "
-         "was killed or keeps running in the background, a warm lane's one re-run after exit 1 or 2, and the "
-         "`--lane` re-run after `root moved`)", (
-         "the label rule's same-label exceptions, every one named where the rule is")),
         ("fills `{scratch_dir}` with the `scratch_dir` value it prints", (
          "the placeholder fill, from the helper's printed value")),
         ("The cold call omits `--lane`", "the no-lane cold call"),
@@ -748,14 +743,6 @@ class TestReviewScratchLifecycle:
          "the bar on ending while a warm lane is live")),
         ("the same script's `end` with the same session tag, root and label", (
          "the paired end call, with the session tag")),
-        ("`end` reports `absent=` (exit 0) whenever the round is missing under the root it was given: a wrong "
-         "label, a wrong `--root` (for example a different `TMPDIR`), or a root another session's sweep moved "
-         "aside, which may move back", (
-         "the three causes of absent=")),
-        ("If `end` reports `absent=` for a round you began and did not end, check the label and the root, record "
-         "it in the review doc and tell the user: the round is most likely gone to another session's sweep after "
-         "it sat idle past the orphan age, but it may reappear if that sweep moves the root back", (
-         "the absent-round disclosure")),
         ("and fills `{scratch_dir}` with the `scratch_dir` value it prints; run it with a shell timeout of at "
          "least 10 minutes", (
          "the round-start begin's shell timeout")),
@@ -853,11 +840,37 @@ class TestReviewScratchLifecycle:
         ("Dispatch",
          "The cold call omits `--lane`.",
          "the cold call's lane rule"),
+        ("Dispatch", "a new round never reuses an earlier round's label", "the cross-round label rule"),
+        ("Dispatch", "and every `begin` of one round, including every re-run, uses that round's label", (
+         "one label for every begin of a round, re-runs included")),
+        ("Dispatch: round end",
+         "`end` reports `absent=` (exit 0) whenever the round is missing under the root it was given: a wrong "
+         "label, a wrong `--root` (for example a different `TMPDIR`), or a root another session's sweep moved "
+         "aside.", "the three causes of absent="),
+        ("Dispatch: round end",
+         "If `end` reports `absent=` with a `root moved aside by a sweep` warning, record the aside path it names "
+         "in the review doc and tell the user that the aside holds the round and that, once no sweep is running, "
+         "renaming the aside back to the root's name keeps it.", "the absent round held in a named aside"),
+        ("Dispatch: round end",
+         "If `end` reports `absent=` without that warning for a round you began and did not end, check the label "
+         "and the root, record it in the review doc and tell the user the round is most likely gone to another "
+         "session's sweep after it sat idle past the orphan age.", "the absent-round disclosure without an aside"),
     ])
     def test_dispatch_substep_clause_present(self, label, token, lost):
         """Each rule sits in the sub-step paragraph that owns it."""
         assert token in _substep(_dispatch_block(), label), (
             f"the **{label}.** paragraph lost {lost} ({token!r})"
+        )
+
+    @pytest.mark.parametrize("label, gone", [
+        ("Dispatch", "except for the same-label re-runs"),
+        ("Dispatch: round end", "which may move back"),
+        ("Dispatch: round end", "but it may reappear"),
+    ])
+    def test_dispatch_substep_drops_a_replaced_clause(self, label, gone):
+        """A restated rule leaves no copy of the clause it replaced."""
+        assert gone not in _substep(_dispatch_block(), label), (
+            f"the **{label}.** paragraph still has a replaced clause ({gone!r})"
         )
 
     def test_no_instruction_runs_a_command_named_in_the_helper_output(self):

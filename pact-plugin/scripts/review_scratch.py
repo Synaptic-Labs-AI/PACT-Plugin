@@ -262,9 +262,14 @@ pruned, swept (empty on a lane begin), lane and lane_tmp (null without --lane)
 and, only with --lane, lane_tmp_len. Exit 3 takes precedence over exit 4.
 """
 
-HELP_END = """\
+HELP_END = f"""\
 Remove round --label under --root. Prints no JSON; a part it could not remove
-is reported (exit 4).
+is reported (exit 4). A round missing under --root reports absent= (exit 0);
+when the root itself is absent and a sweep moved it aside, and the aside's own
+marker names this session, a warning names the aside, as for prune: the aside
+holds this session's rounds, and once no sweep is running, renaming it back to
+the root keeps them, while once a begin runs after the aside has been unchanged
+for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard them when it judges the aside idle.
 """
 
 HELP_PRUNE = f"""\
@@ -2000,9 +2005,12 @@ def _entry_at(dir_fd, name):
 
 def fresh_root_warning(deleted, path, kind, present=True):
     """The sweep's warning for an aside it deleted while its original name was
-    taken again: by a fresh root (kind "directory") or by anything else. present
-    is False when only the check before the delete saw the entry."""
-    head = f"review-scratch: warning: sweep deleted {deleted}, judged idle past the orphan age"
+    taken again: by a fresh root (kind "directory") or by anything else. deleted
+    is the name the sweep found it under (path itself for a root it moved aside).
+    present is False when only the check before the delete saw the entry."""
+    # A root moved aside by this sweep is named by its own path, which the new entry now holds.
+    what = f"the earlier root at {deleted}" if deleted == path else deleted
+    head = f"review-scratch: warning: sweep deleted {what}, judged idle past the orphan age"
     if kind == "directory":
         made = "has made" if present else "had made"
         return (
@@ -2957,7 +2965,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             taken = taken_after or taken_before
             if taken is not None:
                 warnings.append(fresh_root_warning(
-                    new_display, os.path.join(pdisp, fresh_root), taken,
+                    display, os.path.join(pdisp, fresh_root), taken,
                     present=taken_after is not None,
                 ))
         return None
@@ -3115,20 +3123,27 @@ def _aside_marker(aside):
         os.close(fd)
 
 
+def own_aside_warning(root_real, session):
+    """The warning naming this session's aside of an absent root, when a sweep left one, or None."""
+    aside = _active_own_aside(root_real, session, any_age=True)
+    if aside is None:
+        return None
+    return (
+        f"review-scratch: warning: root moved aside by a sweep: {root_real} is at {aside}; "
+        f"the sweep may still be running, or may have died or failed; once no sweep is "
+        f"running, rename it back to {root_real} to keep this session's rounds; once a "
+        f"begin runs after the aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep "
+        f"can discard them when it judges the aside idle"
+    )
+
+
 def prune_absent_root(root_real, session, keep):
     """prune's report for an absent root, naming this session's aside when a sweep left one."""
     sys.stderr.write(f"review-scratch: prune keep={keep} kept=- pruned=- skipped=-\n")
-    aside = _active_own_aside(root_real, session, any_age=True)
-    if aside is not None:
-        sys.stderr.write(
-            f"review-scratch: warning: root moved aside by a sweep: {root_real} is at {aside}; "
-            f"the sweep may still be running, or may have died or failed; once no sweep is "
-            f"running, rename it back to {root_real} to keep this session's rounds; once a "
-            f"begin runs after the aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep "
-            f"can discard them when it judges the aside idle\n"
-        )
+    warning = own_aside_warning(root_real, session)
+    if warning is not None:
+        sys.stderr.write(warning + "\n")
     return OK
-
 
 def root_moved_aside_refusal(root, aside):
     """begin's refusal when its root is absent and a sweep's recent aside of it remains."""
@@ -3280,6 +3295,9 @@ def cmd_end(args):
     root_state = path_state(root_real)
     if root_state is None:
         status = f"absent={round_dir}"
+        aside_warning = own_aside_warning(root_real, args.session)
+        if aside_warning is not None:
+            warnings.append(aside_warning)
     else:
         if not stat.S_ISDIR(root_state.st_mode):
             raise Refusal(f"root exists and is not a directory: {root_real}")
@@ -3292,6 +3310,9 @@ def cmd_end(args):
             raise Refusal(f"cannot open root {root_real}: {exc}")
         if root_fd is None:
             status = f"absent={round_dir}"
+            aside_warning = own_aside_warning(root_real, args.session)
+            if aside_warning is not None:
+                warnings.append(aside_warning)
         else:
             try:
                 check_dir_safety_fd(root_fd, "root", root_real)

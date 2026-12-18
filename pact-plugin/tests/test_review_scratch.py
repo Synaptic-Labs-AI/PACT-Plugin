@@ -3938,6 +3938,56 @@ def test_a_prune_whose_root_is_absent_names_this_sessions_moved_aside(tmp_path, 
     assert err.splitlines() == lines, err
 
 
+@pytest.mark.parametrize("case", ["own-aside", "vanished-after-check", "no-aside", "round-missing", "other-marker"])
+def test_an_end_whose_root_is_absent_names_this_sessions_moved_aside(tmp_path, capsys, monkeypatch, case):
+    """An end that finds its root absent reports absent= and exits 0; when a sweep
+    moved the root aside (absent at the start, or gone between the safety check and
+    the open) and the aside's own marker names this session, the warning prune gives
+    names the aside whatever its age. No aside, an aside of another session, or a
+    present root with the round missing gives no such warning."""
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700)
+    root = parent / f"pact-review-{OWN}"
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 0, err
+    aside = parent / f"{review_scratch.SWEEPING_PREFIX}{OWN}-424242-{LEFTOVER_SUFFIX}"
+    if case == "no-aside":
+        shutil.rmtree(root)
+    elif case == "round-missing":
+        shutil.rmtree(root / "r01")
+    elif case == "vanished-after-check":
+        real_check = review_scratch.check_dir_safety
+
+        def moved_after_check(path, *args, **kwargs):
+            result = real_check(path, *args, **kwargs)
+            if path == str(root) and root.exists():
+                os.rename(root, aside)  # a sweep moves it between the check and the open
+            return result
+
+        monkeypatch.setattr(review_scratch, "check_dir_safety", moved_after_check)
+    else:
+        os.rename(root, aside)
+        if case == "other-marker":
+            (aside / review_scratch.SESSION_MARKER).write_text("0a1b2c3d\n", encoding="utf-8")
+    # Older than the hour a begin's refusal looks back: end names it at any age.
+    later = time.time() + review_scratch.LEFTOVER_ACTIVE_SECONDS + HOUR
+    monkeypatch.setattr(review_scratch, "_now", lambda: later)
+    rc, out, err = run(capsys, "end", "--root", str(root), "--session", OWN, "--label", "r01")
+    assert rc == 0 and out == "", err
+    assert f"absent={root / 'r01'}" in err, err
+    expected = []
+    if case in ("own-aside", "vanished-after-check"):
+        expected.append(
+            f"review-scratch: warning: root moved aside by a sweep: {root} is at {aside}; the sweep may still be "
+            "running, or may have died or failed; once no sweep is running, rename it back to "
+            f"{root} to keep this session's rounds; once a begin runs after the aside has been unchanged for "
+            f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard them when it judges the aside idle"
+        )
+    assert [line for line in err.splitlines() if "root moved aside" in line] == expected, err
+
+
 @pytest.mark.parametrize("lane", [True, False], ids=["lane", "round-start"])
 @pytest.mark.parametrize(
     "case",
@@ -12494,14 +12544,21 @@ def test_a_lane_begin_refuses_a_root_moved_before_the_round(tmp_path, capsys, mo
     assert not (aside / "r01").exists(), "begin --lane wrote a round into the moved root"
 
 
-def _fresh_root_warning(parent, tag):
+def _deleted_as_named(deleted, fresh):
+    """How the fresh-root warning names what the sweep deleted: the name the sweep found
+    it under (as in swept=), or 'the earlier root at ROOT' for a root it moved aside
+    itself, never the temporary aside name it gave the entry before the delete."""
+    return f"the earlier root at {deleted}" if deleted == fresh else deleted
+
+
+def _fresh_root_warning(parent, tag, deleted):
     """The warning a sweep gives when it deletes a moved-aside root whose session
-    has since made a fresh root under the same name, as a pattern (the aside's
-    suffix is random)."""
-    aside = re.escape(f"{parent}/{review_scratch.SWEEPING_PREFIX}{tag}-{os.getpid()}-")
-    fresh = re.escape(f"{parent}/pact-review-{tag}")
+    has since made a fresh root under the same name, as an exact pattern."""
+    fresh_path = f"{parent}/pact-review-{tag}"
+    aside = re.escape(_deleted_as_named(str(deleted), fresh_path))
+    fresh = re.escape(fresh_path)
     return re.compile(
-        rf"^review-scratch: warning: sweep deleted {aside}[0-9a-f]{{8}}, judged idle past the "
+        rf"^review-scratch: warning: sweep deleted {aside}, judged idle past the "
         rf"orphan age, while its session has made a fresh root at {fresh}; that session's "
         rf"earlier rounds are lost$",
         re.MULTILINE,
@@ -12542,7 +12599,7 @@ def test_a_root_remade_after_the_move_is_kept_and_the_lost_rounds_are_warned(
         )
     rc, payload, err = _sweep(capsys, parent)
     assert len(calls) == 2, calls
-    warned = _fresh_root_warning(parent, tag).findall(err)
+    warned = _fresh_root_warning(parent, tag, moved).findall(err)
     if case == "delete-failed":
         assert rc == review_scratch.DELETE_FAILED, err
         assert warned == [], err
@@ -12602,7 +12659,7 @@ def test_the_name_is_checked_before_and_after_the_delete(tmp_path, capsys, clock
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert payload["swept"] == [str(moved)], payload
-    aside = re.escape(f"{parent}/{review_scratch.SWEEPING_PREFIX}{tag}-{os.getpid()}-") + "[0-9a-f]{8}"
+    aside = re.escape(_deleted_as_named(str(moved), str(at_name)))
     head = rf"^review-scratch: warning: sweep deleted {aside}, judged idle past the orphan age, "
     named = re.escape(str(at_name))
     gone = when == "before-delete-then-gone"  # only the check before the delete saw it: past tense
@@ -13154,9 +13211,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "found live.",
         "A root kept for a one-off error, before or after the move, is not recorded, and its warning says a later "
         "sweep judges it again instead of advising to remove it by hand.",
-        "The review instructions reuse a round's label only for a re-run of the same `begin`: a retry after exit "
-        "1, 2 or 3, a `begin` that was killed or keeps running in the background, a warm lane's one re-run after "
-        "exit 1 or 2, and the `--lane` re-run after `root moved`. They also tell the lead to warn the user when a "
+        "The review instructions give each round a label no earlier round used, and every `begin` of one round, "
+        "including every re-run, uses that round's label. They also tell the lead to warn the user when a "
         "review is left open across a long break, since a round with nothing written or changed under its root for the orphan "
         "age can be removed by another session's sweep.",
         "The record file stays within the 1 MiB its read accepts: when a sweep's records would pass that, it drops "
@@ -13236,6 +13292,13 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "those rounds, of sessions that never reached wrap-up. The sweep removes only roots named "
         "`pact-review-<session tag>` and the asides a sweep left behind, never a directory with any other name, such "
         "as one a reviewer made beside the roots.",
+        "An `end` that finds its root absent still reports `absent=` and exits 0, and when a sweep moved the root "
+        "aside and the aside's own marker names this session it adds the warning `prune` gives, naming the aside; "
+        "the review instructions tell the lead to record that aside path and tell the user the aside holds the round "
+        "and that, once no sweep is running, renaming it back to the root's name keeps it. The sweep's warning that "
+        "a fresh root took the name of an aside it deleted names the aside as the sweep found it, as `swept=` does, "
+        "or says `the earlier root at ROOT` for a root the sweep itself moved aside, never the temporary name the "
+        "sweep gave it before the delete.",
         "A `begin --lane` that finds its round missing still creates it and exits as before, and now warns `round "
         "LABEL was missing and this --lane begin recreated it empty: ROUND; send the rebuild message to the round's "
         "reviewers already dispatched`; a `begin` without `--lane` never warns this. The review instructions tell "
@@ -13262,7 +13325,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "held-record-inside-live-record", "clock-step-not-closed", "records-last-one-session", "nested-held-found-after-rename",
         "sweep-command-failed-lines", "marker-deleted-last", "own-failed-delete-label", "matching-record-preferred",
         "warning-paths-json-quoted", "from-root-mark", "nested-held-aside-walked-first", "why-sweep-names-only",
-        "lane-begin-recreated-round",
+        "end-names-aside-and-fresh-root-names-swept", "lane-begin-recreated-round",
     ],
 )
 def test_the_changelog_states_each_rule(phrase):
@@ -13961,7 +14024,15 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "name restores this session's rounds", "though a begin re-run after that hour discards",
             "the round vanished since the round-start begin",
         ]),
-        (["end"], ["a part it could not remove is reported (exit 4)"], []),
+        (["end"], [
+            "a part it could not remove is reported (exit 4)",
+            "A round missing under --root reports absent= (exit 0); when the root itself is absent and a sweep moved "
+            "it aside, and the aside's own marker names this session, a warning names the aside, as for prune: the "
+            "aside holds this session's rounds, and once no sweep is running, renaming it back to the root keeps "
+            f"them, while once a begin runs after the aside has been unchanged for "
+            f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard them when it judges the aside "
+            "idle.",
+        ], []),
         (["prune"], [
             "With --keep 0 it removes every child it may remove",
             "then the root itself",
