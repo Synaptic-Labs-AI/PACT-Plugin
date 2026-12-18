@@ -665,8 +665,9 @@ class TestReviewScratchLifecycle:
          "the exit-1/2 fix-and-rerun route")),
         ("when a `root moved` refusal names an aside path, wait until that path is gone, up to 10 minutes, "
          "before the re-run, and if it is still there after 10 minutes, the re-run cannot proceed: tell the user the "
-         "aside path, that `begin` proceeds once the aside has been unchanged for 1 hour, and that if no sweep is "
-         "running, renaming the aside back to the root's name restores the session's rounds;", (
+         "aside path, that `begin` proceeds once the aside has been unchanged for 1 hour and that this `begin` "
+         "discards the rounds in the aside, and that if no sweep is running, renaming the aside back to the root's "
+         "name keeps them;", (
          "the cold moved-root aside wait before the re-run")),
         ('if the re-run cannot proceed, record the round as not started as the '
          '"Cold lane did not run" line with the refusal named', (
@@ -874,6 +875,14 @@ class TestReviewScratchLifecycle:
             f"the cold prompt's OPERATIONAL FACTS clause lost {lost} ({token!r})"
         )
 
+    def test_the_moved_root_advice_names_what_each_route_does_to_the_rounds(self):
+        """Both moved-root aside instructions say that a begin after the hour discards
+        the aside's rounds and that the rename-back keeps them; the wording that
+        offered the two as equal routes is gone."""
+        text = " ".join(_peer_review_text().split())
+        assert text.count("that this `begin` discards the rounds in the aside") == 2
+        assert "renaming the aside back to the root's name restores the session's rounds" not in text
+
     def test_warm_review_scratch_paragraph_present(self):
         region = _region(
             _peer_review_text(), "**Review scratch.**", "peer-review.md",
@@ -911,10 +920,10 @@ class TestReviewScratchLifecycle:
             ("when the refusal names an aside path (`root moved aside by a sweep`), wait until "
              "that path is gone, up to 10 minutes, then re-run it once, and if the path is still there after 10 "
              "minutes, treat it as a re-run that still fails and tell the user the aside path, that `begin` proceeds "
-             "once the aside has been unchanged for 1 hour, and that if no sweep is running, renaming the aside back "
-             "to the root's name restores the session's rounds.", (
+             "once the aside has been unchanged for 1 hour and that this `begin` discards the rounds in the aside, "
+             "and that if no sweep is running, renaming the aside back to the root's name keeps them.", (
              "the warm moved-root aside wait before the single re-run")),
-            ("restores the session's rounds. After that re-run succeeds, re-run `begin` with the "
+            ("keeps them. After that re-run succeeds, re-run `begin` with the "
              "same label and `--lane` for every warm reviewer of the round already dispatched, then send every "
              "reviewer already dispatched the rebuild message `Check <path> and rebuild whatever is missing under it "
              "before you continue.`, with `<path>` the scratch path that reviewer was given (`{scratch_dir}` for "
