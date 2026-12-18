@@ -6810,34 +6810,58 @@ RECREATED_ROUND_TAIL = (
 )
 
 
-@pytest.mark.parametrize("case, warns", [
-    ("lane-no-root", True),
-    ("lane-root-swept", True),
-    ("lane-round-removed", True),
-    ("lane-existing-round", False),
-    ("round-start-no-root", False),
-    ("round-start-after-sweep", False),
+BEGIN_JSON_KEYS = {"root", "round_dir", "scratch_dir", "tmp", "tmpdir_len", "pruned", "swept", "lane", "lane_tmp"}
+
+
+@pytest.mark.parametrize("case, expected_rc, warns", [
+    ("lane-no-root", review_scratch.OK, True),
+    ("lane-root-swept", review_scratch.OK, True),
+    ("lane-round-removed", review_scratch.OK, True),
+    ("lane-existing-round", review_scratch.OK, False),
+    ("round-start-no-root", review_scratch.OK, False),
+    ("round-start-after-sweep", review_scratch.OK, False),
+    ("lane-below-threshold", review_scratch.BELOW_THRESHOLD, False),
+    ("lane-root-moved-before-round", review_scratch.REFUSED, False),
 ])
-def test_a_lane_begin_that_recreates_its_round_warns(tmp_path, capsys, case, warns):
-    """A --lane begin that has to create its round warns that the round vanished;
-    one into an existing round, and any round-start begin, do not."""
+def test_a_lane_begin_that_recreates_its_round_warns(tmp_path, capsys, monkeypatch, case, expected_rc, warns):
+    """A --lane begin that has to create its round warns that the round was missing;
+    one into an existing round, any round-start begin, and a lane begin that exits
+    3 or is refused after deciding to create the round do not. A begin that creates
+    its round prints exactly the JSON keys begin --help documents."""
     parent = sweep_parent_dir(tmp_path)
     root = parent / f"pact-review-{OWN}"
     base = ["begin", "--root", str(root), "--session", OWN, "--label", "r01", "--min-free-gb", "0"]
     lane = ["--lane", "warm"]
-    if case != "lane-no-root" and case != "round-start-no-root":
+    if case not in ("lane-no-root", "round-start-no-root"):
         rc, _, err = run(capsys, *base)
         assert rc == 0, err
         if case in ("lane-root-swept", "round-start-after-sweep"):
             shutil.rmtree(root)
-        elif case == "lane-round-removed":
+        elif case in ("lane-round-removed", "lane-below-threshold", "lane-root-moved-before-round"):
             shutil.rmtree(root / "r01")
-    rc, out, err = run(capsys, *base, *(lane if case.startswith("lane") else []))
-    assert rc == 0, err
-    round_dir = json.loads(out)["round_dir"]
+    args = [*base, *(lane if case.startswith("lane") else [])]
+    if case == "lane-below-threshold":
+        args[args.index("--min-free-gb") + 1] = "1000000"
+    elif case == "lane-root-moved-before-round":
+        aside = parent / f"{review_scratch.SWEEPING_PREFIX}{OWN}-{os.getpid()}-0badc0de"
+        real_measure = review_scratch.measure_free
+
+        def moved_by_a_sweeper(path):
+            os.rename(root, aside)
+            return real_measure(path)
+
+        monkeypatch.setattr(review_scratch, "measure_free", moved_by_a_sweeper)
+    rc, out, err = run(capsys, *args)
+    assert rc == expected_rc, err
+    if expected_rc != review_scratch.OK:
+        assert out == "", out
+        assert "recreated it empty" not in err, err
+        return
+    payload = json.loads(out)
+    assert set(payload) == BEGIN_JSON_KEYS | ({"lane_tmp_len"} if case.startswith("lane") else set()), payload
     line = (
         f"review-scratch: warning: round r01 was missing and this --lane begin recreated it empty: "
-        f"{round_dir}; {RECREATED_ROUND_TAIL}"
+        f"{payload['round_dir']}; {RECREATED_ROUND_TAIL}"
     )
     assert (line in err) is warns, err
     if not warns:
@@ -13216,7 +13240,9 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "LABEL was missing and this --lane begin recreated it empty: ROUND; send the rebuild message to the round's "
         "reviewers already dispatched`; a `begin` without `--lane` never warns this. The review instructions tell "
         "the lead, on that warning, to re-run `--lane` `begin` for the round's other warm reviewers already "
-        "dispatched and send every reviewer already dispatched the rebuild message, then dispatch the reviewer.",
+        "dispatched and send every reviewer already dispatched the rebuild message, then dispatch the reviewer; a warning "
+        "on the re-run after a `root moved` refusal instead follows the `root moved` steps, which now end by "
+        "dispatching the warm reviewer whose `--lane` `begin` was refused.",
     ],
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
@@ -13846,8 +13872,8 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
         (["begin"], [
             f"(or PACT_REVIEW_MIN_FREE_GB; default {review_scratch.DEFAULT_MIN_FREE_GB:g})",
             "A begin with --lane that finds its round missing creates it empty and warns ('recreated it empty'): the "
-            "round vanished since the round-start begin, so send the rebuild message to the round's reviewers already "
-            "dispatched.",
+            "round was missing, as when it was removed after the round-start begin, so send the rebuild message to the "
+            "round's reviewers already dispatched.",
             "Missing parent components of the root are created 0o700",
             "never a reviewer's clone that happens to contain a tmp/ directory",
             "begin refuses (exit 2, 'root moved while begin was opening it ... re-run begin') and creates no round "
@@ -13933,6 +13959,7 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "an OS error or refusal inside the sweep stops it with a warning",
             "a sweep holding the root aside", "root moved aside by another session's sweep",
             "name restores this session's rounds", "though a begin re-run after that hour discards",
+            "the round vanished since the round-start begin",
         ]),
         (["end"], ["a part it could not remove is reported (exit 4)"], []),
         (["prune"], [

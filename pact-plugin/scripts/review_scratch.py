@@ -208,8 +208,9 @@ right after begin made it is a creation failure instead (exit 1, 'cannot
 create root').
 
 A begin with --lane that finds its round missing creates it empty and warns
-('recreated it empty'): the round vanished since the round-start begin, so send
-the rebuild message to the round's reviewers already dispatched.
+('recreated it empty'): the round was missing, as when it was removed after the
+round-start begin, so send the rebuild message to the round's reviewers already
+dispatched.
 
 A begin without --lane prunes this session's surplus rounds and clears the
 retained rounds' tmp directories, then sweeps the root's parent (see sweep
@@ -4001,8 +4002,8 @@ def cmd_begin(args):
     for warning in warnings:
         sys.stderr.write(warning + "\n")
     if args.lane is not None and created_round:
-        # The round-start begin creates the round first, so a lane begin that had to
-        # create it means the round vanished since then.
+        # In the prescribed order the round-start begin creates the round first, so a
+        # lane begin that had to create it found it removed (or never made).
         sys.stderr.write(
             f"review-scratch: warning: round {args.label} was missing and this --lane "
             f"begin recreated it empty: {round_dir}; send the rebuild message to the "

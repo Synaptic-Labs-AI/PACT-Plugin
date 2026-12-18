@@ -1139,6 +1139,10 @@ class TestReviewScratchLifecycle:
          "reviewer that has already returned gets no message; if it is "
          "resumed for the same-round re-check, that re-check message starts with the rebuild message.",
          "the rebuild message after a moved-root re-run"),
+        ("Review scratch: root moved", "Then dispatch the warm reviewer whose `--lane` `begin` was refused;", (
+         "dispatching the refused reviewer after the root-moved recovery")),
+        ("Review scratch: root moved", "a `recreated it empty` warning on that re-run is covered by this step.", (
+         "the recreated warning on the re-run covered by root moved")),
         ("Review scratch: aside still there",
          "If the path is still there after 10 minutes, treat it as a re-run that still fails and tell the user the "
          "aside path, that `begin` proceeds once the aside has been unchanged for 1 hour, that a `begin` with "
@@ -1155,6 +1159,9 @@ class TestReviewScratchLifecycle:
          "the rebuild message to every dispatched reviewer"),
         ("Review scratch: round recreated", "then dispatch this reviewer.", (
          "dispatching the reviewer whose begin recreated the round")),
+        ("Review scratch: round recreated",
+         "A warning on the re-run after a `root moved` refusal follows **Review scratch: root moved** instead.",
+         "the post-refusal warning routed to root moved"),
     ])
     def test_review_scratch_substep_clause_present(self, label, token, lost):
         """Each warm-lane rule sits in the sub-step paragraph that owns it."""
