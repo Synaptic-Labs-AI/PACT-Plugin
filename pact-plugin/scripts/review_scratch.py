@@ -372,11 +372,12 @@ and deleted; a heartbeat that reaches the moved root itself before the re-check
 (its session already held it open) renames it back; an aside that is empty at
 the re-check is deleted, not renamed back; when a fresh root is at the name
 (made by an older plugin's begin, by a begin after the aside sat unchanged for
-an hour, or by hand), the aside is still deleted, with a warning that the old
-root's rounds are lost when a directory is at the name just before or just
-after the delete (the warning names a non-directory there as one instead); and
-when its name was taken meanwhile it stays aside with a warning. A leftover
-aside is skipped ('sweeper running') while it changed
+an hour or while it is dated more than an hour ahead, by a begin that cannot
+list the parent directory, or by hand), the aside is still deleted, with a
+warning that the old root's rounds are lost when a directory is at the name
+just before or just after the delete (the warning names a non-directory there
+as one instead); and when its name was taken meanwhile it stays aside with a
+warning. A leftover aside is skipped ('sweeper running') while it changed
 within {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, whatever the PID in its name: a running sweeper re-stamps
 its aside more often than that, so one left by a killed sweeper is taken over
 once that time has passed. One that this session's own cannot-delete record
@@ -2880,8 +2881,9 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             return skip(f"live after rename: {detail}")
 
         # A fresh root at the session's name (an older plugin's begin, a begin
-        # after the aside sat unchanged for an hour, or a mkdir by hand) takes
-        # its session's heartbeat, not this aside: this aside is still
+        # after the aside sat unchanged for an hour or while it is dated more
+        # than an hour ahead, a begin that cannot list the parent, or a mkdir by
+        # hand) takes its session's heartbeat, not this aside: this aside is still
         # judged dead and deleted, but the loss of its rounds is reported. The
         # name is checked before and after the delete, since a long delete gives
         # the session time to return.

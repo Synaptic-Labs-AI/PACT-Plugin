@@ -13918,8 +13918,9 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "keeps it.",
             "a heartbeat that reaches the moved root itself before the re-check (its session already held it open) "
             "renames it back; an aside that is empty at the re-check is deleted, not renamed back; when a fresh root "
-            "is at the name (made by an older plugin's begin, by a begin after the aside sat unchanged for an hour, or "
-            "by hand), the aside is still deleted, with a warning that the old root's rounds are lost when a directory is at the name just "
+            "is at the name (made by an older plugin's begin, by a begin after the aside sat unchanged for an hour or "
+            "while it is dated more than an hour ahead, by a begin that cannot list the parent directory, or by hand), "
+            "the aside is still deleted, with a warning that the old root's rounds are lost when a directory is at the name just "
             "before or just after the delete (the warning names a non-directory there as one instead)",
             "when the aside itself could not be removed, while its device, inode and times are unchanged",
             "A root is idle when no single-link file and no directory below it was modified or changed (its "

@@ -2000,6 +2000,8 @@ class TestLeadFacingRules:
         ("Remediation", "route its findings to warm fixers", "where its findings go"),
         ("Remediation", "Send it no message other than a HALT, the re-check message, or the rebuild message", (
          "the bar on any other message")),
+        ("Remediation", "or the rebuild message **Review scratch: root moved** defines.", (
+         "the sub-step that defines the rebuild message")),
         ("Re-check", "In each verify-only re-review, dispatch the cold prompt as a first-round review, with each placeholder value that a lead line of corrections in the record changed taken from the most recent line that changed that placeholder, except {base} and {head}, which follow their definitions", (
          "the unconditional first-round dispatch, filled from the latest corrections, with base and head always fresh")),
         ("Re-check", "when that review is valid and the record holds earlier findings with no disposition, resume its subagent once in the same round with the re-check message listing every one of them, whichever report raised it, and that re-check's report is the round's end state", (
@@ -2013,11 +2015,21 @@ class TestLeadFacingRules:
         ("Re-check", "Do not describe the fixes", "the bar on narrating the fixes"),
         ("Re-check", "calls for the rebuild message, the re-check message starts with it", (
          "a same-round re-check after a moved root leads with the rebuild message")),
+        ("Re-check", "When **Review scratch: root moved** calls for the rebuild message", (
+         "the sub-step that calls for the rebuild message")),
         ("Failed cycle", "Cold findings count under the **Failed cycle** test exactly like any reviewer's", (
          "the link to the cycle test")),
     ])
     def test_step_clause_present(self, step, token, lost):
         assert token in _step(step), f"the {step!r} step lost {lost} ({token!r})"
+
+    @pytest.mark.parametrize("step, gone", [
+        ("Remediation", "**Review scratch** defines"),
+        ("Re-check", "When **Review scratch** calls"),
+    ])
+    def test_step_names_the_rebuild_message_sub_step(self, step, gone):
+        """The rebuild message is defined in **Review scratch: root moved**, not the bare step."""
+        assert gone not in _step(step), f"the {step!r} step points at the bare label ({gone!r})"
 
     @pytest.mark.parametrize("token, lost", [
         ("SendMessage to the agentId of the cold subagent that returned the most recent valid report", (
