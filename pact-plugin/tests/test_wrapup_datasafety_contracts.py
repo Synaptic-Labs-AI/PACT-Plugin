@@ -279,7 +279,8 @@ class TestStep3ReviewScratchSweep:
         assert len(prune) == 1, "refresh.md no longer has exactly one keep-1 prune line"
         assert (
             "Tell the user that a session idle longer than the orphan age of the session that sweeps that temp directory (its "
-            f"`--orphan-hours` or `PACT_REVIEW_ORPHAN_HOURS`, {ORPHAN_AGE} by default and never under {MIN_ORPHAN_AGE}) "
+            f"`--orphan-hours` or `PACT_REVIEW_ORPHAN_HOURS`, {ORPHAN_AGE} by default, and never under {MIN_ORPHAN_AGE} "
+            "unless it is 0, which turns the sweep off) "
             "can lose that whole review root, its kept round and everything else in it, to another session's sweep, and that writes "
             "only to hard-linked files in it (such as git objects a "
             "clone shares with another checkout) do not keep it alive."
@@ -289,6 +290,7 @@ class TestStep3ReviewScratchSweep:
             "the sweeping session's orphan age"
         )
         assert "`PACT_REVIEW_ORPHAN_HOURS` when it is set" not in prune[0], "refresh.md still quotes the lead's own orphan age"
+        assert "by default and never under" not in prune[0], "refresh.md still omits that 0 turns the sweep off"
 
     def test_pause_says_a_long_pause_can_lose_the_kept_round(self):
         # DESIGN-INTENT: pause keeps one round the same way refresh does; both
@@ -298,7 +300,8 @@ class TestStep3ReviewScratchSweep:
         assert len(prune) == 1, "pause.md no longer has exactly one keep-1 prune line"
         assert (
             "Tell the user that a session paused longer than the orphan age of the session that sweeps that temp directory (its "
-            f"`--orphan-hours` or `PACT_REVIEW_ORPHAN_HOURS`, {ORPHAN_AGE} by default and never under {MIN_ORPHAN_AGE}) "
+            f"`--orphan-hours` or `PACT_REVIEW_ORPHAN_HOURS`, {ORPHAN_AGE} by default, and never under {MIN_ORPHAN_AGE} "
+            "unless it is 0, which turns the sweep off) "
             "can lose that whole review root, its kept round and everything else in it, to another session's sweep, and that writes "
             "only to hard-linked files in it (such as git objects a "
             "clone shares with another checkout) do not keep it alive."
@@ -308,6 +311,7 @@ class TestStep3ReviewScratchSweep:
             "the sweeping session's orphan age"
         )
         assert "`PACT_REVIEW_ORPHAN_HOURS` when it is set" not in prune[0], "pause.md still quotes the lead's own orphan age"
+        assert "by default and never under" not in prune[0], "pause.md still omits that 0 turns the sweep off"
 
     def test_step3_precedes_step4(self, wrapup_content):
         # DESIGN-INTENT: the sweep stays in workspace cleanup; moving it past

@@ -677,10 +677,15 @@ class TestReviewScratchLifecycle:
          "every round it removed as `pruned=<labels>` and every leftover path "
          "as `failed=<path>: <error>`", (
          "the exit-3 prune disclosure and its reporting")),
-        ("Either retry the same `begin` with an explicit `--min-free-gb` "
-         "override, recording why the override is justified, or record the "
+        ("When the exit-3 message names a `sweep` command (after `to finish it run:` or `to re-check them run:`), "
+         "run that command first, with a shell timeout of at least 10 minutes, and never stop it: if it is moved to "
+         "the background at its shell timeout, wait for that background task to finish. Report its exit and warning "
+         "lines to the user, then retry the same `begin` with the same label.", (
+         "the exit-3 sweep-then-retry step")),
+        ("When the message names no `sweep` command, or that retry also exits 3, either retry the same `begin` "
+         "with an explicit `--min-free-gb` override, recording why the override is justified, or record the "
          '"Cold lane did not run" line and stop the round', (
-         "the exit-3 retry-or-record alternatives")),
+         "the exit-3 retry-or-record alternatives, only after the sweep retry")),
         ("never improvise a scratch path outside the root", (
          "the no-improvised-scratch bar")),
         ("`begin` exits 4 only when a deletion failed while beginning the round: "
@@ -729,7 +734,8 @@ class TestReviewScratchLifecycle:
          "written or changed under its root for the orphan age can be removed by another session's sweep: when you leave a "
          "review open across a long break, tell the user.", (
          "the open-round warning, placed where the round's end state is defined")),
-        (f"Whenever a round-start `begin` warns that its sweep stopped at its {BUDGET} time budget, skipped a root "
+        (f"Whenever a round-start `begin` that created its round (exit 0 or 4) warns that its sweep stopped at its "
+         f"{BUDGET} time budget, skipped a root "
          "whose walk overran an earlier budget, or kept a root without judging it at its entry limit "
          "(`run the sweep command, which has no entry limit`), first dispatch the round's cold and warm reviewers, "
          "each warm one after its `--lane` `begin`, then run the same script's `sweep` with the same `--session` tag and "
@@ -755,6 +761,10 @@ class TestReviewScratchLifecycle:
         assert token in _paragraph(self.DISPATCH_MARKER), (
             f"the cold lane's Dispatch paragraph lost {lost} ({token!r})"
         )
+
+    def test_dispatch_tries_the_named_sweep_before_an_override(self):
+        """The exit-3 branch no longer offers only an override or a stop."""
+        assert "before choosing the retry. Either retry the same `begin`" not in _paragraph(self.DISPATCH_MARKER)
 
     def test_dispatch_states_the_records_rule_as_an_instruction(self):
         """The one-session records rule is an instruction, not a description."""

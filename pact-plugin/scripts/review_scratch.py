@@ -55,6 +55,7 @@ SWEEP_ROOT_RE = re.compile(r"pact-review-([0-9a-f]{8})")
 UNJUDGED_PREFIX = "review-scratch: warning: sweep kept "
 UNJUDGED_MARK = " without judging it: "
 JUDGED_AGAIN_TAIL = "a later sweep judges it again"  # ends every keep a later sweep re-judges
+ENTRY_LIMIT_TAIL = "run the sweep command, which has no entry limit, to judge it"
 # Errors a later sweep would likely not hit again: a keep for one is not lasting.
 TRANSIENT_ERRNOS = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EINTR, errno.EAGAIN})
 NO_MARKER_REASON = "no-marker"  # no marker and no rNN directory: maybe not the helper's
@@ -3145,7 +3146,7 @@ def unjudged_warning(path, reason, again=False):
         # Only a round-start begin caps a walk's entries; the sweep command judges it.
         return (
             f"{UNJUDGED_PREFIX}{path}{UNJUDGED_MARK}{reason}; "
-            f"run the sweep command, which has no entry limit, to judge it"
+            + ENTRY_LIMIT_TAIL
         )
     if reason == NEW_ROOT_REASON:
         return (
@@ -3824,7 +3825,9 @@ def cmd_begin(args):
                             "contents plus the orphan age pass, or the entry limit, which the "
                             "sweep command judges again"
                         )
-                        if not parts:
+                        # Only an entry-limit keep can change on a re-check now; the
+                        # others wait for a person or for their future dates to pass.
+                        if not parts and any(line.endswith(ENTRY_LIMIT_TAIL) for line in kept):
                             sweep_hint += (
                                 f"; to re-check them run: {sweep_command}{same_age}"
                             )
