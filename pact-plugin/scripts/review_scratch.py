@@ -192,14 +192,16 @@ before begin opened it, or another directory took its name, begin refuses
 no round and no new root. It checks this again just before creating the round
 (after the sweep, when begin runs one) and refuses the same way, with 'root
 moved before begin could create the round'. A begin that finds no root while
-the parent holds an aside of this session's tag that changed within {LEFTOVER_ACTIVE_SECONDS / 3600:g} h (a
-sweep holding the root aside) refuses too, with 'root moved aside by another
-session's sweep: ... re-run begin once that path is gone', naming the aside,
-and creates nothing. An aside changed longer ago, one not yours, group- or
-other-writable or on another device, or a parent or aside begin cannot read
-does not stop it. A root that was not there when begin started and vanishes
-right after begin made it is a creation failure instead (exit 1, 'cannot
-create root').
+the parent holds an aside of this session's tag that changed within the last
+{LEFTOVER_ACTIVE_SECONDS / 3600:g} h and is dated at most {FUTURE_SLACK_SECONDS / 3600:g} h ahead refuses too, with 'root moved aside by a
+sweep', naming the aside, and creates nothing. The sweep that made it may still
+be running, or may have died or failed, so re-run begin once that path is gone
+or has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h; if no sweep is running, renaming the aside
+back to the root's name restores this session's rounds. An aside changed
+longer ago or dated further ahead, one not yours, group- or other-writable or
+on another device, or a parent or aside begin cannot read does not stop it. A
+root that was not there when begin started and vanishes right after begin made
+it is a creation failure instead (exit 1, 'cannot create root').
 
 A begin without --lane prunes this session's surplus rounds and clears the
 retained rounds' tmp directories, then sweeps the root's parent (see sweep
@@ -360,12 +362,14 @@ warning. A leftover aside is skipped while it changed within
 aside more often than that, so one left by a killed sweeper is taken over once
 that time has passed. One found live is renamed back to pact-review-TAG when
 its own marker names TAG, the run is not --dry-run and that name is free. An
-aside whose delete fails exits
-4 and is kept while the entry it could not remove remains or, when the aside
-itself could not be removed, while its device, inode and times are unchanged.
-That record is written only when you have your own root (pact-review-SESSION
-under --parent), so without one every sweep exits 4 on that aside again, and it
-lapses at the orphan age.
+aside whose delete fails exits 4; when its own marker still names TAG and
+pact-review-TAG is free it is renamed back to that name, with a warning, so it
+blocks no begin of its session; otherwise it stays aside. Either way it is kept
+while the entry it could not remove remains or, when the aside itself could not
+be removed, while its device, inode and times are unchanged. That record is
+written only when you have your own root (pact-review-SESSION under --parent),
+so without one every sweep exits 4 on it again, and it lapses at the orphan
+age.
 
 Not closed: a file a process inside the tree writes after the re-check is
 deleted; without no-replace renames an empty directory made at the aside name
@@ -375,10 +379,12 @@ that half-deleted root back to its name while the first keeps emptying it,
 which loses nothing that was there when the sweep judged it idle, though a
 round its session writes into the restored root before the first sweeper
 finishes can be deleted with it. Output: one JSON line {{swept, skipped,
-failed, dry_run}}.
-sweep has no time budget and no entry limit: it walks a root of any size to a
-verdict (the {WALK_DEPTH_LIMIT}-deep limit still applies) and judges again a root a
-round-start begin kept for the entry limit.
+failed, dry_run}}; the stderr summary line JSON-quotes each skip reason and
+error.
+
+The sweep command has no time budget and no entry limit: it walks a root of
+any size to a verdict (the {WALK_DEPTH_LIMIT}-deep limit still applies) and judges again a
+root a round-start begin kept for the entry limit.
 """
 
 
@@ -1960,6 +1966,39 @@ def _name_taken_at(dir_fd, name):
     return True
 
 
+def _restore_undeleted_aside(parent_fd, aside, aside_display, tag, fst):
+    """Rename an aside whose delete failed back to pact-review-TAG, never replacing
+    anything; the restored path, or None when it stays aside.
+
+    Only when its own marker still names TAG (the rule a live leftover's rename
+    back follows): a remainder without one would no longer be a sweep candidate
+    at the root's name, so it stays aside, where a later sweep can finish it.
+    """
+    target = ROOT_PREFIX + tag
+    try:
+        fd = os.open(aside, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if (st.st_dev, st.st_ino) != (fst.st_dev, fst.st_ino):
+            return None
+        if read_session_marker_at(fd, aside_display, owned=True) != tag:
+            return None
+    except (OSError, Refusal):
+        return None
+    finally:
+        os.close(fd)
+    try:
+        if not _rename_noreplace_at(aside, target, parent_fd):
+            if _name_taken_at(parent_fd, target):
+                return None
+            os.rename(aside, target, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+    except OSError:
+        return None
+    return os.path.join(os.path.dirname(aside_display), target)
+
+
 def _candidate_unsafe(st, parent_dev):
     if stat.S_ISLNK(st.st_mode):
         return "symlink"
@@ -2706,7 +2745,26 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                         est = None
                     if est is not None:
                         record["entry"] = {"path": rel, "dev": est.st_dev, "ino": est.st_ino}
-                cache_out[new] = record
+                restored = _restore_undeleted_aside(parent_fd, new, new_display, tag, fst)
+                if restored is None:
+                    cache_out[new] = record
+                else:
+                    # The owner's begin then finds its root, not an aside; the record moves
+                    # with it (same device and inode, its stamps after the rename), so later
+                    # sweeps keep it with the cannot-delete line instead of failing again.
+                    root_name = ROOT_PREFIX + tag
+                    record["root"] = os.path.join(pdisp, root_name)
+                    try:
+                        rst = os.stat(root_name, dir_fd=parent_fd, follow_symlinks=False)
+                    except OSError:
+                        rst = None
+                    if rst is not None and (rst.st_dev, rst.st_ino) == (fst.st_dev, fst.st_ino):
+                        record["mtime_ns"], record["ctime_ns"] = rst.st_mtime_ns, rst.st_ctime_ns
+                        cache_out[root_name] = record
+                    warnings.append(
+                        f"review-scratch: warning: sweep could not delete {new_display} and "
+                        f"renamed it back to {restored}, since its own marker names that session"
+                    )
         else:
             result["swept"].append(display)
             taken_after = _entry_at(parent_fd, fresh_root)
@@ -2815,15 +2873,17 @@ def root_moved_refusal(root, before_round=False):
 
 
 def _active_own_aside(root_real, session):
-    """The path of an aside a running sweep made of this session's root, or None.
+    """The path of an aside a sweep made of this session's root and changed lately, or None.
 
     A sweep renames a root it judged idle to SWEEPING_PREFIX + TAG + '-PID-HEX'
     and re-stamps it while it re-checks and deletes it, so only an aside of this
-    session's tag that a candidate check accepts and that changed within
-    LEFTOVER_ACTIVE_SECONDS counts; a crashed sweeper's older aside does not, or
-    every begin of this session would refuse until another session swept it. A
-    parent or an entry that cannot be read counts as holding none: a sweep never
-    moves a root aside in a parent it cannot list.
+    session's tag that a candidate check accepts counts, and only while its later
+    of mtime and ctime is under LEFTOVER_ACTIVE_SECONDS old and at most
+    FUTURE_SLACK_SECONDS ahead. An older aside (a sweeper that died) or one dated
+    further ahead (a clock set back) does not count, or every begin of this
+    session would refuse until another session swept it. A parent or an entry
+    that cannot be read counts as holding none: a sweep never moves a root aside
+    in a parent it cannot list.
     """
     parent = os.path.dirname(root_real)
     try:
@@ -2841,16 +2901,21 @@ def _active_own_aside(root_real, session):
             st = os.lstat(aside)
         except OSError:
             continue
-        if _candidate_unsafe(st, parent_dev) is None and _leftover_active(st):
+        changed = max(st.st_mtime, st.st_ctime)
+        now = _now()
+        recent = now - changed < LEFTOVER_ACTIVE_SECONDS and changed <= now + FUTURE_SLACK_SECONDS
+        if _candidate_unsafe(st, parent_dev) is None and recent:
             return aside
     return None
 
 
 def root_moved_aside_refusal(root, aside):
-    """begin's refusal when its root is absent because a running sweep holds it aside."""
+    """begin's refusal when its root is absent and a sweep's recent aside of it remains."""
     return (
-        f"root moved aside by another session's sweep: {root} is at {aside}; "
-        f"re-run begin once that path is gone"
+        f"root moved aside by a sweep: {root} is at {aside}; the sweep may still be "
+        f"running, or may have died or failed; re-run begin once that path is gone or "
+        f"has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, or, if no sweep is running, rename it back "
+        f"to {root} to restore this session's rounds"
     )
 
 
@@ -2929,11 +2994,15 @@ def sweep_summary_line(pdisp, hours, dry_run, result):
     if hours == 0:
         return base + "swept=- skipped=- failed=- (disabled)"
     swept = ",".join(os.path.basename(path) for path in result["swept"]) or "-"
+    # Reasons and errors carry paths and exception text, which can hold any
+    # character, so each is JSON-quoted: a ';' outside the quotes ends an item.
     skipped = ";".join(
-        f"{os.path.basename(item['path'])}({item['reason']})" for item in result["skipped"]
+        f"{os.path.basename(item['path'])}({json.dumps(item['reason'], ensure_ascii=False)})"
+        for item in result["skipped"]
     ) or "-"
     failed = ";".join(
-        f"{os.path.basename(item['path'])}: {item['error']}" for item in result["failed"]
+        f"{os.path.basename(item['path'])}: {json.dumps(item['error'], ensure_ascii=False)}"
+        for item in result["failed"]
     ) or "-"
     return base + f"swept={swept} skipped={skipped} failed={failed}"
 
