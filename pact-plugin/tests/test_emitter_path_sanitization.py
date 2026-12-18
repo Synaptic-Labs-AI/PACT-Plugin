@@ -734,7 +734,7 @@ class TestPostRebindMarkerKeyInvariants:
        team_name is path-safe (the containment-by-construction property).
     2. ``test_empty_context_defers_before_marker_claim`` — an unresolvable
        (empty) context on a teammate frame short-circuits at the #917
-       writability gate BEFORE the O_EXCL marker claim, so it defers to b2/b3
+       no-context deferral BEFORE the O_EXCL marker claim, so it defers to b2/b3
        and never claims a poisoned/empty-team marker.
     3. ``test_marker_team_name_source_is_path_safe`` — the SSOT producer
        ``generate_team_name`` constrains the context team_name to a path-safe
@@ -852,7 +852,7 @@ class TestPostRebindMarkerKeyInvariants:
     ):
         """#917 × AC-5 (architect §3.6): an UNRESOLVABLE teammate frame —
         ``get_pact_context()`` returns the empty context — must SHORT-CIRCUIT
-        at the canonical-journal writability gate (``if not get_journal_path()``)
+        at the #917 no-context deferral (``if not get_journal_path()``)
         BEFORE the O_EXCL marker claim (``already_emitted``). It defers to the
         lead's b2 and does NOT claim a poisoned/empty-team marker.
 
@@ -935,9 +935,9 @@ class TestPostRebindMarkerKeyInvariants:
         assert exc_info.value.code == 0, "defer path must exit 0 (suppress)."
         assert reached_marker_claim["value"] is False, (
             "the emitter reached already_emitted (the O_EXCL marker claim) on "
-            "an empty-context teammate frame — the #917 writability gate at "
-            ":253 must short-circuit BEFORE the marker claim at :269. An empty "
-            "context could otherwise poison a marker keyed on an empty team_name."
+            "an empty-context teammate frame — the #917 no-context deferral must "
+            "short-circuit BEFORE the marker claim. An empty context could "
+            "otherwise poison a marker keyed on an empty team_name."
         )
         assert calls == [], "an unresolvable teammate frame must write no event."
         # No marker dir of any kind was created (the claim was never reached).

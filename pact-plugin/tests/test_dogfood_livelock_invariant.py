@@ -144,11 +144,13 @@ def _scan_ast_for_emission_sinks(source: str) -> list[str]:
       - Any print() call whose argument carries a "decision" key and a
         "block" value — a refusal that makes the agent take another turn,
         which is exactly what a livelock repeats
+      - print(..., file=sys.stderr) — a diagnostic line to stderr
       - sys.exit(2) — blocking exit codes
 
     Empty list ⇒ no sinks (pure journal-writer / pure validator).
     """
     tree = ast.parse(source)
+    names = _stderr_names(tree)
     sinks: list[str] = []
 
     for node in ast.walk(tree):
@@ -165,9 +167,13 @@ def _scan_ast_for_emission_sinks(source: str) -> list[str]:
                     sinks.append(
                         f"sys.{attr.value.attr}.write at line {node.lineno}"
                     )
+                elif attr.attr == "write" and _is_stderr(attr.value, names):
+                    sinks.append(f"sys.stderr.write at line {node.lineno}")
 
             # print(...) with systemMessage-shaped argument
             if isinstance(node.func, ast.Name) and node.func.id == "print":
+                if _is_print_to_stderr(node, names):
+                    sinks.append(f"print(file=sys.stderr) at line {node.lineno}")
                 for arg in node.args:
                     dump = ast.dump(arg)
                     if "systemMessage" in dump:
@@ -186,7 +192,7 @@ def _scan_ast_for_emission_sinks(source: str) -> list[str]:
                 isinstance(node.func, ast.Attribute)
                 and node.func.attr == "exit"
                 and isinstance(node.func.value, ast.Name)
-                and node.func.value.id == "sys"
+                and node.func.value.id in names[0]
                 and len(node.args) == 1
                 and isinstance(node.args[0], ast.Constant)
                 and node.args[0].value == 2
@@ -194,6 +200,133 @@ def _scan_ast_for_emission_sinks(source: str) -> list[str]:
                 sinks.append(f"sys.exit(2) at line {node.lineno}")
 
     return sinks
+
+
+def _stderr_names(tree: ast.AST) -> tuple[set[str], set[str]]:
+    """The names a module binds to sys and to sys.stderr, from its imports
+    anywhere in the file: (`sys` and each `import sys as X`), and (each
+    `from sys import stderr [as Y]`, plus `stderr` for `from sys import *`).
+    Blind spots: stderr held in a local variable or an attribute (self.err),
+    getattr(sys, "stderr"), sys.__stderr__, os.write(2, ...),
+    contextlib.redirect_stdout(sys.stderr), logging handlers, a helper defined
+    in another module, and `from sys import exit` for the blocking-exit sink."""
+    sys_names, stderr_names = {"sys"}, set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            sys_names.update(a.asname for a in node.names if a.name == "sys" and a.asname)
+        elif isinstance(node, ast.ImportFrom) and node.module == "sys" and not node.level:
+            for a in node.names:
+                if a.name == "stderr":
+                    stderr_names.add(a.asname or "stderr")
+                elif a.name == "*":
+                    stderr_names.add("stderr")
+    return sys_names, stderr_names
+
+
+def _is_stderr(expr: ast.AST, names: tuple[set[str], set[str]]) -> bool:
+    """True iff `expr` is sys.stderr under one of the module's bindings."""
+    sys_names, stderr_names = names
+    if isinstance(expr, ast.Name):
+        return expr.id in stderr_names
+    return (
+        isinstance(expr, ast.Attribute)
+        and expr.attr == "stderr"
+        and isinstance(expr.value, ast.Name)
+        and expr.value.id in sys_names
+    )
+
+
+def _is_print_to_stderr(node: ast.Call, names: tuple[set[str], set[str]]) -> bool:
+    """True iff `node` is a print call whose file= keyword is sys.stderr."""
+    return any(kw.arg == "file" and _is_stderr(kw.value, names) for kw in node.keywords)
+
+
+# Each livelock-class hook's stderr lines, pinned by IDENTITY, mapped to the
+# number of prints that carry it. A `literal:` entry matches a print whose
+# first argument starts with that text (the f-string remainder may vary); a
+# `call:` entry matches a print whose first argument is a call to that
+# function. An empty allowlist means the hook prints nothing to stderr.
+_EMITTER_STDERR_ALLOWLIST = {
+    "literal:agent_handoff_emitter: missing required field(s)": 1,
+    "literal:agent_handoff_emitter: resolved store": 1,
+    "call:deferral_line": 1,
+}
+_STDERR_ALLOWLISTS = {
+    "agent_handoff_emitter.py": _EMITTER_STDERR_ALLOWLIST,
+    # A held-wait error, after which the hook carries on, and the outer
+    # exception handler, which ends the fire; one fire can print both.
+    "teammate_idle.py": {"literal:Hook warning (teammate_idle)": 2},
+    "stop_background_gate.py": {},
+}
+
+
+def _stderr_print_identities(source: str) -> list[str]:
+    """One identity per print(..., file=sys.stderr): 'literal:<leading text>'
+    when the first argument is a str or f-string whose FIRST part is a
+    literal, 'call:<func name>' when it is a call, else 'other:<line>'."""
+    identities: list[str] = []
+    tree = ast.parse(source)
+    names = _stderr_names(tree)
+    for node in ast.walk(tree):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "print"
+            and _is_print_to_stderr(node, names)
+        ):
+            continue
+        first = node.args[0] if node.args else None
+        if isinstance(first, ast.JoinedStr) and first.values:
+            first = first.values[0]
+        if isinstance(first, ast.Constant) and isinstance(first.value, str):
+            identities.append(f"literal:{first.value}")
+        elif isinstance(first, ast.Call) and isinstance(first.func, ast.Name):
+            identities.append(f"call:{first.func.id}")
+        elif isinstance(first, ast.Call) and isinstance(first.func, ast.Attribute):
+            identities.append(f"call:{first.func.attr}")
+        else:
+            identities.append(f"other:{node.lineno}")
+    return identities
+
+
+def _allowlist_entry_for(identity: str, allowlist: dict[str, int]) -> str | None:
+    """The allowlist entry `identity` matches, or None."""
+    for entry in allowlist:
+        if entry.startswith("literal:"):
+            if identity.startswith("literal:") and identity[len("literal:"):].startswith(
+                entry[len("literal:"):]
+            ):
+                return entry
+        elif identity == entry:
+            return entry
+    return None
+
+
+def _stderr_allowlist_failures(
+    source: str, allowlist: dict[str, int] = _EMITTER_STDERR_ALLOWLIST
+) -> list[str]:
+    """Every way `source`'s stderr output breaks the allowlist: a stderr write
+    that is not a print, an identity no entry matches, or an entry matched
+    other than its expected count. The livelock-safe marker exempts none."""
+    failures: list[str] = [
+        f"non-print stderr sink {sink}"
+        for sink in _scan_ast_for_emission_sinks(source)
+        if sink.startswith("sys.stderr.write")
+    ]
+    counts = {entry: 0 for entry in allowlist}
+    for identity in _stderr_print_identities(source):
+        entry = _allowlist_entry_for(identity, allowlist)
+        if entry is None:
+            failures.append(f"unlisted stderr print {identity}")
+        else:
+            counts[entry] += 1
+    for entry, count in sorted(counts.items()):
+        if count != allowlist[entry]:
+            failures.append(
+                f"allowlisted sink {entry} appears {count} times, "
+                f"expected {allowlist[entry]}"
+            )
+    return failures
 
 
 def _has_livelock_safe_marker(source: str) -> bool:
@@ -246,31 +379,34 @@ class TestLayer1a_ASTSinkScan:
             + "\n".join(f"  - {f}" for f in failures)
         )
 
-    def test_agent_handoff_emitter_has_zero_sinks_except_fallback(self):
-        """The emitter architecturally MUST be a pure journal-writer
-        (architect §2.7). Only permitted sink: the single fallback-field
-        `sys.stderr.write` for missing task_id/task_subject, which is
-        per-architect §2.7 carve-out (fires at most once, does not block).
-
-        This test pins the carve-out count exactly — any additional sink
-        is a regression.
+    def test_agent_handoff_emitter_stderr_sinks_are_allowlisted(self):
+        """The emitter is a journal-writer whose only sinks are stderr
+        diagnostic lines, pinned by IDENTITY. Each fires at most once per
+        fire, on a terminal path, at exit 0, and is not shown to the agent.
+        An unlisted stderr print, a duplicated one, or any systemMessage,
+        blocking-decision, stream-write or exit(2) sink is a regression.
         """
         source = (_HOOKS_DIR / "agent_handoff_emitter.py").read_text(encoding="utf-8")
-        sinks = _scan_ast_for_emission_sinks(source)
-        # The one documented carve-out: one `print(..., file=sys.stderr)`
-        # for fallback-field reporting. ast detects it as a sys.stderr
-        # reference via the `file=` keyword. Count by line numbers.
-        allowed = [s for s in sinks if "stderr" in s]
-        # Architect §2.7 allows 0 or 1 stderr sinks (the fallback path).
-        assert len(allowed) <= 1, (
-            f"emitter gained a new stderr sink beyond the architect §2.7 "
-            f"fallback-field carve-out: {sinks}"
+        failures = _stderr_allowlist_failures(source)
+        assert not failures, (
+            f"emitter stderr sinks drifted from the identity allowlist: {failures}"
         )
-        assert not any(
-            "systemMessage" in s or "exit(2)" in s for s in sinks
-        ), (
-            f"emitter gained a systemMessage or blocking-exit sink; "
-            f"violates architect §2.7 zero-emission invariant: {sinks}"
+        other_sinks = [
+            s for s in _scan_ast_for_emission_sinks(source)
+            if not s.startswith("print(file=sys.stderr)")
+        ]
+        assert not other_sinks, (
+            f"emitter gained a non-allowlisted emission sink: {other_sinks}"
+        )
+
+    @pytest.mark.parametrize("hook", sorted(_STDERR_ALLOWLISTS))
+    def test_stderr_prints_match_the_identity_allowlist(self, hook):
+        """Every livelock-class hook's stderr prints, by identity and count.
+        The `# livelock-safe:` marker does not cover a new stderr line."""
+        source = (_HOOKS_DIR / hook).read_text(encoding="utf-8")
+        failures = _stderr_allowlist_failures(source, _STDERR_ALLOWLISTS[hook])
+        assert not failures, (
+            f"{hook} stderr sinks drifted from the identity allowlist: {failures}"
         )
 
     def test_teammate_idle_opts_out_via_docstring_marker(self):
@@ -806,6 +942,165 @@ class TestLayer4_CounterTestByRevert:
             "counter-test setup failed — phantom source must not carry the "
             "livelock-safe marker"
         )
+
+    def test_scan_sees_print_to_stderr(self):
+        """Target: _scan_ast_for_emission_sinks. A print to stderr is a sink;
+        before this detection existed the scan returned nothing for it."""
+        sinks = _scan_ast_for_emission_sinks('import sys\nprint("x", file=sys.stderr)\n')
+        assert sinks == ["print(file=sys.stderr) at line 2"], sinks
+
+    def test_emitter_allowlist_rejects_an_unlisted_stderr_print(self):
+        """Target: TestLayer1a_ASTSinkScan::test_agent_handoff_emitter_stderr_sinks_are_allowlisted.
+
+        Revert shape: the real emitter source plus one rogue stderr print.
+        CONTROL: the unmutated source passes, so the failure is the rogue."""
+        source = (_HOOKS_DIR / "agent_handoff_emitter.py").read_text(encoding="utf-8")
+        assert _stderr_allowlist_failures(source) == []
+        failures = _stderr_allowlist_failures(
+            source + '\nprint("rogue", file=sys.stderr)\n'
+        )
+        assert failures == ["unlisted stderr print literal:rogue"], failures
+
+    def test_emitter_allowlist_rejects_a_duplicated_sink(self):
+        """Target: TestLayer1a_ASTSinkScan::test_agent_handoff_emitter_stderr_sinks_are_allowlisted.
+
+        Revert shape: one allowlisted sink printed twice."""
+        source = (_HOOKS_DIR / "agent_handoff_emitter.py").read_text(encoding="utf-8")
+        failures = _stderr_allowlist_failures(
+            source
+            + '\nprint(f"agent_handoff_emitter: resolved store {x}", file=sys.stderr)\n'
+        )
+        assert failures == [
+            "allowlisted sink literal:agent_handoff_emitter: resolved store "
+            "appears 2 times, expected 1"
+        ], failures
+
+    def test_teammate_idle_allowlist_rejects_a_third_warning(self):
+        """Target: TestLayer1a_ASTSinkScan::test_stderr_prints_match_the_identity_allowlist[teammate_idle.py].
+
+        Revert shape: the real hook source plus one more Hook warning print,
+        then one unlisted print. CONTROL: the unmutated source passes."""
+        allowlist = _STDERR_ALLOWLISTS["teammate_idle.py"]
+        source = (_HOOKS_DIR / "teammate_idle.py").read_text(encoding="utf-8")
+        assert _stderr_allowlist_failures(source, allowlist) == []
+        assert _stderr_allowlist_failures(
+            source + '\nprint(f"Hook warning (teammate_idle): {x}", file=sys.stderr)\n',
+            allowlist,
+        ) == [
+            "allowlisted sink literal:Hook warning (teammate_idle) "
+            "appears 3 times, expected 2"
+        ]
+        assert _stderr_allowlist_failures(
+            source + '\nprint("rogue", file=sys.stderr)\n', allowlist
+        ) == ["unlisted stderr print literal:rogue"]
+
+    @pytest.mark.parametrize("hook", sorted(_STDERR_ALLOWLISTS))
+    def test_allowlist_rejects_a_stderr_write(self, hook):
+        """Target: TestLayer1a_ASTSinkScan::test_stderr_prints_match_the_identity_allowlist.
+
+        Revert shape: the real hook source plus one sys.stderr.write, which
+        the print allowlist cannot see and the marker would otherwise excuse.
+        CONTROL: the unmutated source passes."""
+        allowlist = _STDERR_ALLOWLISTS[hook]
+        source = (_HOOKS_DIR / hook).read_text(encoding="utf-8")
+        assert _stderr_allowlist_failures(source, allowlist) == []
+        mutated = source + '\nsys.stderr.write("rogue")\n'
+        line = mutated.count("\n")
+        assert _stderr_allowlist_failures(mutated, allowlist) == [
+            f"non-print stderr sink sys.stderr.write at line {line}"
+        ]
+
+    @pytest.mark.parametrize(
+        "rogue",
+        [
+            'import sys as _s\nprint("rogue", file=_s.stderr)\n',
+            'from sys import stderr\nprint("rogue", file=stderr)\n',
+            'from sys import stderr as err\nprint("rogue", file=err)\n',
+            'from sys import *\nprint("rogue", file=stderr)\n',
+        ],
+    )
+    def test_allowlist_rejects_a_stderr_print_through_an_import_alias(self, rogue):
+        """Target: TestLayer1a_ASTSinkScan::test_agent_handoff_emitter_stderr_sinks_are_allowlisted.
+
+        Revert shape: the real emitter source plus one rogue print to stderr
+        bound by an import other than `import sys`. CONTROL: the unmutated
+        source passes."""
+        source = (_HOOKS_DIR / "agent_handoff_emitter.py").read_text(encoding="utf-8")
+        assert _stderr_allowlist_failures(source) == []
+        assert _stderr_allowlist_failures(source + "\n" + rogue) == [
+            "unlisted stderr print literal:rogue"
+        ]
+
+    @pytest.mark.parametrize(
+        "rogue",
+        [
+            'import sys as _s\n_s.stderr.write("rogue")\n',
+            'from sys import stderr\nstderr.write("rogue")\n',
+            'from sys import stderr as err\nerr.write("rogue")\n',
+            'from sys import *\nstderr.write("rogue")\n',
+        ],
+    )
+    def test_allowlist_rejects_a_stderr_write_through_an_import_alias(self, rogue):
+        """Target: TestLayer1a_ASTSinkScan::test_stderr_prints_match_the_identity_allowlist.
+
+        Revert shape: a .write on stderr bound by an import other than
+        `import sys`."""
+        source = (_HOOKS_DIR / "agent_handoff_emitter.py").read_text(encoding="utf-8")
+        mutated = source + "\n" + rogue
+        line = mutated.count("\n")
+        assert _stderr_allowlist_failures(mutated) == [
+            f"non-print stderr sink sys.stderr.write at line {line}"
+        ]
+
+    @pytest.mark.parametrize("exit_call", ["import sys\nsys.exit(2)\n", "import sys as _s\n_s.exit(2)\n"])
+    def test_a_blocking_exit_is_a_sink(self, exit_call):
+        """Revert shape: sys.exit(2), plain and under `import sys as _s`."""
+        assert _scan_ast_for_emission_sinks(exit_call) == ["sys.exit(2) at line 2"]
+
+    @pytest.mark.parametrize(
+        "unseen",
+        [
+            "import sys\ndef _z():\n    err = sys.stderr\n    print('x', file=err)\n",
+            "import sys\nclass _C:\n    err = sys.stderr\n\n    def z(self):\n        print('x', file=self.err)\n",
+            "import sys\ndef _z():\n    getattr(sys, 'stderr').write('x')\n",
+            "import sys\ndef _z():\n    sys.__stderr__.write('x')\n",
+            "import os\ndef _z():\n    os.write(2, b'x')\n",
+            "import logging, sys\ndef _z():\n    logging.basicConfig(stream=sys.stderr)\n    logging.warning('x')\n",
+            "from shared.failure_log import append_failure\ndef _z():\n    append_failure('x')\n",
+            "import contextlib, sys\ndef _z():\n    with contextlib.redirect_stdout(sys.stderr):\n        print('x')\n",
+            "from sys import exit\ndef _z():\n    exit(2)\n",
+        ],
+    )
+    def test_known_blind_spots_are_not_seen(self, unseen):
+        """The guard's documented blind spots: stderr through a local variable
+        or an attribute, getattr(sys, 'stderr'), sys.__stderr__, os.write(2),
+        a logging handler, a helper in another module, redirect_stdout, and
+        exit(2) after `from sys import exit`. Each adds no failure and no
+        sink, so a change that starts catching one must update this list and
+        the CHANGELOG that names it."""
+        source = (_HOOKS_DIR / "agent_handoff_emitter.py").read_text(encoding="utf-8")
+        assert _stderr_allowlist_failures(source + "\n" + unseen) == []
+        assert _scan_ast_for_emission_sinks(unseen) == []
+
+    def test_a_file_name_not_bound_to_stderr_is_not_a_stderr_sink(self):
+        """CONTROL for the alias arms: a print to a name no sys import binds
+        is not counted, so the arms above red on the import, not the name."""
+        assert _scan_ast_for_emission_sinks('print("x", file=stderr)\n') == []
+        assert _scan_ast_for_emission_sinks(
+            'from os import stderr\nprint("x", file=stderr)\n'
+        ) == []
+
+    def test_stop_background_gate_allowlist_rejects_any_stderr_print(self):
+        """Target: TestLayer1a_ASTSinkScan::test_stderr_prints_match_the_identity_allowlist[stop_background_gate.py].
+
+        Revert shape: the real hook source plus one stderr print.
+        CONTROL: the unmutated source passes."""
+        allowlist = _STDERR_ALLOWLISTS["stop_background_gate.py"]
+        source = (_HOOKS_DIR / "stop_background_gate.py").read_text(encoding="utf-8")
+        assert _stderr_allowlist_failures(source, allowlist) == []
+        assert _stderr_allowlist_failures(
+            source + '\nprint(f"stop: {x}", file=sys.stderr)\n', allowlist
+        ) == ["unlisted stderr print literal:stop: "]
 
     def test_an_unattested_blocking_stop_hook_turns_layer1a_red(
         self, tmp_path, monkeypatch
