@@ -368,10 +368,15 @@ pact-review-TAG is free it is renamed back to that name, with a warning, so it
 blocks no begin of its session; otherwise it stays aside. Either way it is kept
 while the entry it could not remove remains or, when the aside itself could not
 be removed, while its device, inode and times are unchanged. A root renamed
-back is walked first and kept so only while it is still stale, so a session
-that resumes into it keeps it as live. That record is written only when you
-have your own root (pact-review-SESSION under --parent), so without one every
-sweep exits 4 on it again, and it lapses at the orphan age.
+back is walked first and kept so only when it is judged stale, so a session
+that resumes into it keeps it as live. The failed delete re-dates what it
+emptied, so its record holds for two orphan ages, and each sweep that judges
+it stale renews it: a dead root stays kept, with the remove-by-hand line at
+each sweep, until the entry it could not remove is fixed or gone, its times
+change (when the aside itself could not be removed) or it stays live past
+those two orphan ages. That record is written only when you have your own root
+(pact-review-SESSION under --parent), so without one every sweep exits 4 on it
+again, and an aside's record lapses at the orphan age.
 
 Not closed: a file a process inside the tree writes after the re-check is
 deleted; without no-replace renames an empty directory made at the aside name
@@ -2358,6 +2363,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         return skip(reason)
 
     stamp_failed = []
+    undeletable = None  # a held cannot-delete record of a root renamed back, set below
 
     def stamp(fd):
         """Refresh an aside's time so a concurrent sweeper reads it as active."""
@@ -2399,10 +2405,11 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             cst = os.fstat(fd)
         except OSError:
             return unjudged(reason)
-        cache_out[name] = {
-            "dev": cst.st_dev, "ino": cst.st_ino, "mtime_ns": cst.st_mtime_ns,
-            "ctime_ns": cst.st_ctime_ns, "reason": reason, "when": _now(),
-        }
+        if undeletable is None:  # a held cannot-delete record outlasts a non-verdict
+            cache_out[name] = {
+                "dev": cst.st_dev, "ino": cst.st_ino, "mtime_ns": cst.st_mtime_ns,
+                "ctime_ns": cst.st_ctime_ns, "reason": reason, "when": _now(),
+            }
         return unjudged(reason)
 
     root_match = SWEEP_ROOT_RE.fullmatch(name)
@@ -2513,16 +2520,18 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             return skip(f"{LIVE_REASON} (cached)")
         # A cannot-delete record under a root's name (an aside renamed back) keeps
         # the root only once the walk below judges it stale: its session may resume.
-        undeletable = None
+        # The failed delete re-dated what it emptied, so the root turns stale about
+        # one orphan age after the record; the record holds for two, and each stale
+        # judgement re-dates it.
         if (
             kind == "root"
             and cached is not None
             and cached["reason"].startswith(CANNOT_DELETE_REASON)
-            and _sweep_cache_hit(cached, fst, _now(), threshold_s)
+            and _sweep_cache_hit(cached, fst, _now(), 2 * threshold_s)
             and _stuck_entry_matches(cached, fd)
         ):
             undeletable, cached = cached, None
-            cache_out[name] = undeletable  # keeps its first time, so it expires at the orphan age
+            cache_out[name] = undeletable
         if (
             cached is not None
             and cached["reason"] != LIVE_REASON
@@ -2568,8 +2577,10 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
             facts["walk_on"] = lambda seen: seen > WALK_LIMIT or cached_live
         verdict, detail = judge(fd, display, deadline, facts=facts)
         if verdict == "budget":
-            # The walk itself ran out: the next round-start begin skips it while the record holds.
-            cache_out[name] = budget_record(fst)
+            # The walk itself ran out: the next round-start begin skips it while the record
+            # holds; a held cannot-delete record stays instead.
+            if undeletable is None:
+                cache_out[name] = budget_record(fst)
             left.append(display)
             return skip("sweep time budget spent")
         if verdict == "no-evidence" and kind == "leftover":
@@ -2606,6 +2617,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         if verdict != "stale":
             return unjudged_walk(f"cannot judge: {detail}", fd, permanent=False)
         if undeletable is not None:
+            cache_out[name] = {**undeletable, "when": _now()}
             reason = f"{undeletable['reason']} (cached)"
             warnings.append(undeletable_warning(display, reason, undeletable.get("root")))
             return skip(reason)
@@ -2780,6 +2792,13 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                     if rst is not None and (rst.st_dev, rst.st_ino) == (fst.st_dev, fst.st_ino):
                         record["mtime_ns"], record["ctime_ns"] = rst.st_mtime_ns, rst.st_ctime_ns
                         cache_out[root_name] = record
+                    # The failed entries now live under the restored root.
+                    for item in result["failed"][-len(failures):]:
+                        rel = os.path.relpath(item["path"], new_display)
+                        if rel == os.curdir:
+                            item["path"] = restored
+                        elif not rel.startswith(os.pardir):
+                            item["path"] = os.path.join(restored, rel)
                     warnings.append(
                         f"review-scratch: warning: sweep could not delete {new_display} and "
                         f"renamed it back to {restored}, since its own marker names that session"
