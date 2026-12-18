@@ -270,7 +270,11 @@ the emptied directory for that sweep to remove; another directory at the name
 is left alone (root=left, exit 4, 'root changed before removal'). With --keep 0
 it also names each other child it removes (not a round, the session marker, the
 sweep cache or its temporary file) on its own line after the summary line, as
-'review-scratch: prune removed PATH (not a round)'. Prints no JSON.
+'review-scratch: prune removed PATH (not a round)'. A root that is absent
+reports kept=- pruned=- skipped=- and exits 0; when a sweep moved it aside and
+the aside's own marker names this session, a warning names the aside: the sweep
+may still be running, or may have died or failed, and once no sweep is running,
+renaming it back to the root restores this session's rounds. Prints no JSON.
 """
 
 HELP_SWEEP = f"""\
@@ -361,9 +365,10 @@ as one instead); and when its name was taken meanwhile it stays aside with a
 warning. A leftover aside is skipped while it changed within
 {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, whatever the PID in its name: a running sweeper re-stamps its
 aside more often than that, so one left by a killed sweeper is taken over once
-that time has passed. One found live is renamed back to pact-review-TAG when
-its own marker names TAG, the run is not --dry-run and that name is free. An
-aside whose delete fails exits 4; when its own marker still names TAG and
+that time has passed. One dated more than {FUTURE_SLACK_SECONDS / 3600:g} h ahead is judged instead,
+with a warning naming it. One found live is renamed back to pact-review-TAG
+when its own marker names TAG, the run is not --dry-run and that name is free.
+An aside whose delete fails exits 4; when its own marker still names TAG and
 pact-review-TAG is free it is renamed back to that name, with a warning, so it
 blocks no begin of its session; otherwise it stays aside. Either way it is kept
 while the entry it could not remove remains or, when the aside itself could not
@@ -372,9 +377,11 @@ back is walked first and kept so only when it is judged stale, so a session
 that resumes into it keeps it as live. The failed delete re-dates what it
 emptied, so its record holds for two orphan ages, and each sweep that judges
 it stale renews it: a dead root stays kept, with the remove-by-hand line at
-each sweep, until the entry it could not remove is fixed or gone, its times
-change (when the aside itself could not be removed) or it stays live past
-those two orphan ages. That record is written only when you have your own root
+each sweep, until the entry it could not remove is removed or replaced (one
+fixed in place stays held until it is removed), its times change (when the
+aside itself could not be removed), or no sweep judges it stale within two
+orphan ages of the record's date (a sweep gap that long, or a session that
+resumed into it). That record is written only when you have your own root
 (pact-review-SESSION under --parent), so without one every sweep exits 4 on it
 again, and an aside's record lapses at the orphan age.
 
@@ -1585,10 +1592,12 @@ def rmdir_root(root_real, root_st):
 
 def _leftover_active(st):
     """A leftover belongs to a running sweeper while it changed (mtime or ctime)
-    within LEFTOVER_ACTIVE_SECONDS, which a running sweeper's stamps keep it under.
+    within LEFTOVER_ACTIVE_SECONDS, which a running sweeper's stamps keep it under,
+    and is dated at most FUTURE_SLACK_SECONDS ahead (a clock set back says nothing).
     Its PID is not read: a sweeper in another PID namespace would look dead."""
     changed = max(st.st_mtime, st.st_ctime)
-    return _now() - changed < LEFTOVER_ACTIVE_SECONDS
+    now = _now()
+    return now - changed < LEFTOVER_ACTIVE_SECONDS and changed <= now + FUTURE_SLACK_SECONDS
 
 
 def _has_round_dir(fd):
@@ -2436,6 +2445,13 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
     if leftover_match and _leftover_active(st):
         keep_record(st)
         return skip("sweeper running")
+    if leftover_match and max(st.st_mtime, st.st_ctime) > _now() + FUTURE_SLACK_SECONDS:
+        # A clock set back: its date says nothing about a running sweeper.
+        warnings.append(
+            f"review-scratch: warning: sweep found {display} dated more than "
+            f"{FUTURE_SLACK_SECONDS / 3600:g} h ahead, so it is judged instead of being "
+            f"taken for a running sweeper's"
+        )
 
     try:
         fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
@@ -2602,11 +2618,12 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                 except OSError:
                     pass
                 else:
-                    cache_out[name] = {
-                        "dev": cst.st_dev, "ino": cst.st_ino, "mtime_ns": cst.st_mtime_ns,
-                        "ctime_ns": cst.st_ctime_ns, "reason": LIVE_REASON,
-                        "when": min(facts["newest_mtime"], _now()),
-                    }
+                    if undeletable is None:  # a held cannot-delete record is not replaced
+                        cache_out[name] = {
+                            "dev": cst.st_dev, "ino": cst.st_ino, "mtime_ns": cst.st_mtime_ns,
+                            "ctime_ns": cst.st_ctime_ns, "reason": LIVE_REASON,
+                            "when": min(facts["newest_mtime"], _now()),
+                        }
             return skip(f"live: {detail}")
         if verdict == "no-evidence":
             return unjudged_walk(_no_evidence_reason(detail), fd)
@@ -2792,8 +2809,9 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                     if rst is not None and (rst.st_dev, rst.st_ino) == (fst.st_dev, fst.st_ino):
                         record["mtime_ns"], record["ctime_ns"] = rst.st_mtime_ns, rst.st_ctime_ns
                         cache_out[root_name] = record
-                    # The failed entries now live under the restored root.
-                    for item in result["failed"][-len(failures):]:
+                    # The failed entries now live under the restored root; an item
+                    # outside the aside (another entry's) is left as it is.
+                    for item in result["failed"]:
                         rel = os.path.relpath(item["path"], new_display)
                         if rel == os.curdir:
                             item["path"] = restored
@@ -2910,7 +2928,7 @@ def root_moved_refusal(root, before_round=False):
     )
 
 
-def _active_own_aside(root_real, session):
+def _active_own_aside(root_real, session, any_age=False):
     """The path of an aside a sweep made of this session's root and changed lately, or None.
 
     A sweep renames a root it judged idle to SWEEPING_PREFIX + TAG + '-PID-HEX'
@@ -2921,7 +2939,8 @@ def _active_own_aside(root_real, session):
     further ahead (a clock set back) does not count, or every begin of this
     session would refuse until another session swept it. A parent or an entry
     that cannot be read counts as holding none: a sweep never moves a root aside
-    in a parent it cannot list.
+    in a parent it cannot list. With any_age, the age and date bounds are not
+    applied and the aside's own marker must name session instead.
     """
     parent = os.path.dirname(root_real)
     try:
@@ -2942,9 +2961,40 @@ def _active_own_aside(root_real, session):
         changed = max(st.st_mtime, st.st_ctime)
         now = _now()
         recent = now - changed < LEFTOVER_ACTIVE_SECONDS and changed <= now + FUTURE_SLACK_SECONDS
-        if _candidate_unsafe(st, parent_dev) is None and recent:
+        if _candidate_unsafe(st, parent_dev) is not None:
+            continue
+        if any_age and _aside_marker(aside) == session:
+            return aside
+        if not any_age and recent:
             return aside
     return None
+
+
+def _aside_marker(aside):
+    """The session an aside's own marker names, or None when it cannot be read."""
+    try:
+        fd = os.open(aside, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        return read_session_marker_at(fd, aside, owned=True)
+    except (OSError, Refusal):
+        return None
+    finally:
+        os.close(fd)
+
+
+def prune_absent_root(root_real, session, keep):
+    """prune's report for an absent root, naming this session's aside when a sweep left one."""
+    sys.stderr.write(f"review-scratch: prune keep={keep} kept=- pruned=- skipped=-\n")
+    aside = _active_own_aside(root_real, session, any_age=True)
+    if aside is not None:
+        sys.stderr.write(
+            f"review-scratch: warning: root moved aside by a sweep: {root_real} is at {aside}; "
+            f"the sweep may still be running, or may have died or failed; once no sweep is "
+            f"running, rename it back to {root_real} to restore this session's rounds\n"
+        )
+    return OK
 
 
 def root_moved_aside_refusal(root, aside):
@@ -3138,10 +3188,7 @@ def cmd_prune(args):
     root_real = os.path.realpath(root)
     root_state = path_state(root_real)
     if root_state is None:
-        sys.stderr.write(
-            f"review-scratch: prune keep={args.keep} kept=- pruned=- skipped=-\n"
-        )
-        return OK
+        return prune_absent_root(root_real, args.session, args.keep)
     if not stat.S_ISDIR(root_state.st_mode):
         raise Refusal(f"root exists and is not a directory: {root_real}")
     check_dir_safety(root_real, "root")
@@ -3149,10 +3196,7 @@ def cmd_prune(args):
     try:
         root_fd = os.open(root_real, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except FileNotFoundError:
-        sys.stderr.write(
-            f"review-scratch: prune keep={args.keep} kept=- pruned=- skipped=-\n"
-        )
-        return OK
+        return prune_absent_root(root_real, args.session, args.keep)
     except OSError as exc:
         raise Refusal(f"cannot open root {root_real}: {exc}")
     try:
