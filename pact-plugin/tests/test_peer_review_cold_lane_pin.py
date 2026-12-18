@@ -819,16 +819,17 @@ class TestReviewScratchLifecycle:
          "the run-once-more rule for a sweep stopped at its shell timeout"),
         ("Dispatch: `begin` refused",
          "On exit 1 or 2, fix the flag, root, round, session, label or environment setting the message names and "
-         "re-run, except that a `root moved` refusal follows **Dispatch: root moved**, which waits for the aside first.",
+         "re-run, except that a `root moved` refusal follows **Dispatch: root moved**.",
          "the root-moved exception to the exit-1/2 fix-and-rerun route"),
         ("Dispatch: `begin` refused",
          'If the re-run cannot proceed, record the round as not started as the '
          '"Cold lane did not run" line with the refusal named.',
          "the exit-1/2 round-not-started fallback"),
+        ("Dispatch: root moved", "Re-run the same `begin` with the same label;",
+         "the cold root-moved re-run, with or without an aside path"),
         ("Dispatch: root moved",
-         "When a `root moved` refusal names an aside path, wait until that path is gone, up to 10 minutes, "
-         "before the re-run.",
-         "the cold moved-root aside wait before the re-run"),
+         "when the refusal names an aside path, first wait until that path is gone, up to 10 minutes.",
+         "the cold wait for a named aside before that re-run"),
         ("Dispatch: aside still there",
          "If that path is still there after 10 minutes, the re-run cannot proceed: tell the user the "
          "aside path, that `begin` proceeds once the aside has been unchanged for 1 hour and that its sweep can then "
