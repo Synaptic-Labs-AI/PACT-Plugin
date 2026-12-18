@@ -7,6 +7,7 @@ load-bearing: without them "nothing was deleted" and "the guard passed" are
 indistinguishable.
 """
 
+import ast
 import errno
 import json
 import os
@@ -2076,9 +2077,43 @@ def test_symlinked_lane_marker_is_skipped_and_reported(tmp_path, capsys):
         "0",
     )
     assert rc == 0
-    assert f"skipped lane marker {marker}: not a regular file" in err
+    assert f"skipped lane marker {_q(marker)}: not a regular file" in err
     assert (lane_tmp / "keep.txt").is_file()
     assert marker.is_symlink()
+
+
+def test_a_round_that_vanishes_before_its_stat_is_skipped_and_quoted(tmp_path, capsys, monkeypatch):
+    """A round listed under the root whose stat then fails is skipped with a
+    warning that quotes its path."""
+    root = make_root(tmp_path)
+    make_round(root, "r0", mtime=3_000)
+    gone = make_round(root, "r1", mtime=2_000)
+    real_scandir = os.scandir
+
+    def vanishing_scandir(path=".", *args):
+        it = real_scandir(path, *args)
+        if path != str(root):
+            return it
+
+        class Listing:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                it.close()
+
+            def __iter__(self):
+                for entry in it:
+                    if entry.name == "r1":
+                        os.rmdir(entry.path)  # gone after the listing, before its stat
+                    yield entry
+
+        return Listing()
+
+    monkeypatch.setattr(review_scratch.os, "scandir", vanishing_scandir)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "5")
+    assert rc == 0, err
+    assert f"review-scratch: warning: skipped {_q(gone)}: " in err, err
 
 
 def test_prune_safe_candidate_fills_the_slot_an_unsafe_one_cannot(tmp_path, capsys):
@@ -3938,13 +3973,17 @@ def test_a_prune_whose_root_is_absent_names_this_sessions_moved_aside(tmp_path, 
     assert err.splitlines() == lines, err
 
 
-@pytest.mark.parametrize("case", ["own-aside", "vanished-after-check", "no-aside", "round-missing", "other-marker"])
+@pytest.mark.parametrize("case", [
+    "own-aside", "vanished-after-check", "no-aside", "round-missing", "other-marker",
+    "fresh-root-own-aside", "fresh-root-other-marker", "fresh-root-round-present",
+])
 def test_an_end_whose_root_is_absent_names_this_sessions_moved_aside(tmp_path, capsys, monkeypatch, case):
-    """An end that finds its root absent reports absent= and exits 0; when a sweep
-    moved the root aside (absent at the start, or gone between the safety check and
-    the open) and the aside's own marker names this session, the warning prune gives
-    names the aside whatever its age. No aside, an aside of another session, or a
-    present root with the round missing gives no such warning."""
+    """An end that finds its round absent reports absent= and exits 0; when a sweep
+    moved the root aside (absent at the start, gone between the safety check and
+    the open, or with a fresh root at its name) and the aside's own marker names
+    this session, the warning prune gives names the aside whatever its age. No
+    aside, an aside of another session, or a present root with the round missing
+    and no aside gives no such warning, nor does an end that removes its round."""
     parent = tmp_path / "parent"
     parent.mkdir(mode=0o700)
     root = parent / f"pact-review-{OWN}"
@@ -3969,15 +4008,28 @@ def test_an_end_whose_root_is_absent_names_this_sessions_moved_aside(tmp_path, c
         monkeypatch.setattr(review_scratch, "check_dir_safety", moved_after_check)
     else:
         os.rename(root, aside)
-        if case == "other-marker":
+        if case in ("other-marker", "fresh-root-other-marker"):
             (aside / review_scratch.SESSION_MARKER).write_text("0a1b2c3d\n", encoding="utf-8")
+        if case.startswith("fresh-root"):
+            root.mkdir(mode=0o700)  # a later begin, or the user, made a fresh root at the name
+            if case == "fresh-root-round-present":
+                (root / "r01").mkdir(mode=0o700)
     # Older than the hour a begin's refusal looks back: end names it at any age.
     later = time.time() + review_scratch.LEFTOVER_ACTIVE_SECONDS + HOUR
     monkeypatch.setattr(review_scratch, "_now", lambda: later)
     rc, out, err = run(capsys, "end", "--root", str(root), "--session", OWN, "--label", "r01")
     assert rc == 0 and out == "", err
-    assert f"absent={root / 'r01'}" in err, err
+    status = "removed" if case == "fresh-root-round-present" else "absent"
+    assert f"end r01 {status}={root / 'r01'}" in err, err
     expected = []
+    if case == "fresh-root-own-aside":
+        expected.append(
+            f"review-scratch: warning: root moved aside by a sweep: an earlier root of this session is at {aside} "
+            f"while {root} holds a newer root; the sweep may still be running, or may have died or failed; once no "
+            f"sweep is running, copy what you need out of {aside} and never rename it over {root}, which would "
+            "replace the newer root; once a begin runs after the aside has been unchanged for "
+            f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard it when it judges the aside idle"
+        )
     if case in ("own-aside", "vanished-after-check"):
         expected.append(
             f"review-scratch: warning: root moved aside by a sweep: {root} is at {aside}; the sweep may still be "
@@ -7500,10 +7552,15 @@ def test_an_unsearchable_directory_changed_within_the_orphan_age_keeps_the_root(
         root = make_session_root(parent, "0a1b2c3d", files=("r01/old.txt", "r01/sub/f.txt"))
         time.sleep(1.5)
         sub = root / "r01" / "sub"
+        older = [p for p in root.rglob("*")] + [root]
         os.chmod(sub, 0o000)  # its change time is now the newest in the root
+        # Judge from the chmod's own change time, so a stall before the judge cannot age it out.
+        now = os.stat(sub).st_ctime + 0.5
+        newest_other = max(max(p.stat().st_mtime, p.stat().st_ctime) for p in older if p != sub and sub not in p.parents)
+        assert newest_other < now - 1.0, (newest_other, now)
         fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            verdict = review_scratch.judge_liveness_fd(fd, str(root), time.time(), 1.0)
+            verdict = review_scratch.judge_liveness_fd(fd, str(root), now, 1.0)
         finally:
             os.close(fd)
             os.chmod(sub, 0o700)
@@ -13292,10 +13349,13 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "those rounds, of sessions that never reached wrap-up. The sweep removes only roots named "
         "`pact-review-<session tag>` and the asides a sweep left behind, never a directory with any other name, such "
         "as one a reviewer made beside the roots.",
-        "An `end` that finds its root absent still reports `absent=` and exits 0, and when a sweep moved the root "
-        "aside and the aside's own marker names this session it adds the warning `prune` gives, naming the aside; "
-        "the review instructions tell the lead to record that aside path and tell the user the aside holds the round "
-        "and that, once no sweep is running, renaming it back to the root's name keeps it. The sweep's warning that "
+        "An `end` that finds its round absent still reports `absent=` and exits 0, and when a sweep moved this "
+        "session's root aside and the aside's own marker names this session, it adds a warning naming the aside: "
+        "with the root absent, the one `prune` gives, which says to rename it back once no sweep is running; with a "
+        "newer root at the root's name, one saying the earlier root is at the aside while the root's path `holds a "
+        "newer root`, to copy what is needed out of it once no sweep is running and never to rename it over the "
+        "root. The review instructions tell the lead to record that aside path and tell the user the aside may still "
+        "hold the round and a sweep may still be deleting it, with the advice that matches the warning. The sweep's warning that "
         "a fresh root took the name of an aside it deleted names the aside as the sweep found it, as `swept=` does, "
         "or says `the earlier root at ROOT` for a root the sweep itself moved aside, never the temporary name the "
         "sweep gave it before the delete.",
@@ -13306,6 +13366,9 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "dispatched and send every reviewer already dispatched the rebuild message, then dispatch the reviewer; a warning "
         "on the re-run after a `root moved` refusal instead follows the `root moved` steps, which now end by "
         "dispatching the warm reviewer whose `--lane` `begin` was refused.",
+        "A root is a candidate when its session marker names its tag or, with no marker (as in a root an older plugin "
+        "version made), when it holds an `rNN` round directory; one with no marker and no `rNN` directory is kept.",
+        "a skipped lane marker (an invalid name or not a regular file),",
     ],
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
@@ -13325,7 +13388,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "held-record-inside-live-record", "clock-step-not-closed", "records-last-one-session", "nested-held-found-after-rename",
         "sweep-command-failed-lines", "marker-deleted-last", "own-failed-delete-label", "matching-record-preferred",
         "warning-paths-json-quoted", "from-root-mark", "nested-held-aside-walked-first", "why-sweep-names-only",
-        "end-names-aside-and-fresh-root-names-swept", "lane-begin-recreated-round",
+        "end-names-aside-and-fresh-root-names-swept", "lane-begin-recreated-round", "no-marker-candidate",
+        "quoted-lane-marker-kinds",
     ],
 )
 def test_the_changelog_states_each_rule(phrase):
@@ -13887,6 +13951,22 @@ def test_an_entry_the_gate_skips_for_good_is_neither_reported_nor_recorded(tmp_p
         assert root.is_dir()
 
 
+def test_every_top_level_definition_follows_two_blank_lines():
+    """Each top-level def or class after the first statement, with its decorators
+    and leading comments, follows two blank lines (pycodestyle E302)."""
+    lines = SCRIPT.read_text(encoding="utf-8").split("\n")
+    crowded = []
+    for node in ast.parse("\n".join(lines)).body[1:]:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        start = min([node.lineno] + [d.lineno for d in node.decorator_list]) - 1
+        while start > 0 and lines[start - 1].lstrip().startswith("#"):
+            start -= 1
+        if lines[start - 1].strip() or lines[start - 2].strip():
+            crowded.append(node.lineno)
+    assert crowded == [], f"top-level definitions without two blank lines before them: {crowded}"
+
+
 def test_every_help_text_is_wrapped_to_the_terminal_width():
     """--help prints each text as written, so no line runs past 79 columns
     and leaves the next one ragged."""
@@ -14026,13 +14106,16 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
         ]),
         (["end"], [
             "a part it could not remove is reported (exit 4)",
-            "A round missing under --root reports absent= (exit 0); when the root itself is absent and a sweep moved "
-            "it aside, and the aside's own marker names this session, a warning names the aside, as for prune: the "
-            "aside holds this session's rounds, and once no sweep is running, renaming it back to the root keeps "
-            f"them, while once a begin runs after the aside has been unchanged for "
-            f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard them when it judges the aside "
-            "idle.",
-        ], []),
+            "A round missing under --root reports absent= (exit 0); when a sweep moved this session's root aside and "
+            "the aside's own marker names this session, a warning names the aside: the aside may still hold the round "
+            "and a sweep may still be deleting it.",
+            "When the root is absent, renaming the aside back to the root once no sweep is running keeps what remains, "
+            "as for prune;",
+            "when a newer root holds the root's name, copy what is needed out of the aside once no sweep is running and "
+            "never rename it over the root, which would replace the newer root.",
+            f"Once a begin runs after the aside has been unchanged for {review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can "
+            "discard it when it judges the aside idle.",
+        ], ["holds this session's rounds", "when the root itself is absent and a sweep"]),
         (["prune"], [
             "With --keep 0 it removes every child it may remove",
             "then the root itself",
@@ -14053,6 +14136,8 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "while a begin run once the aside has been unchanged for 1 h discards them",
         ]),
         (["sweep"], [
+            "whose marker names its tag or, with no marker (as in a root an older plugin version made), which holds an "
+            "rNN directory; one with no marker and no rNN directory is kept.",
             "renamed back to pact-review-TAG when its own marker names TAG, the run is not --dry-run and that name is free",
             "when its name was taken meanwhile it stays aside with a warning",
             "A leftover aside is skipped ('sweeper running') while it changed within "
@@ -14176,6 +14261,7 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "A moved-aside leftover that an interrupted sweep left behind (.pact-review-sweeping-*) is also a candidate: it is judged and, when idle, deleted.",
         ], [
             "skipped silently", "different TMPDIR values", "a heartbeat before the re-check renames it back",
+            "names its tag or which holds an rNN directory",
             "budget overrun is recorded too",
             "only files, and subdirectories the walk cannot read, count",
             "mount-point and no-evidence keeps are reported","a directory's time counts only for a subdirectory the walk is not permitted to read",

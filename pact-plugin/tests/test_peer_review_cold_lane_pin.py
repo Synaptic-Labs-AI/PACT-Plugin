@@ -849,8 +849,15 @@ class TestReviewScratchLifecycle:
          "aside.", "the three causes of absent="),
         ("Dispatch: round end",
          "If `end` reports `absent=` with a `root moved aside by a sweep` warning, record the aside path it names "
-         "in the review doc and tell the user that the aside holds the round and that, once no sweep is running, "
-         "renaming the aside back to the root's name keeps it.", "the absent round held in a named aside"),
+         "in the review doc and tell the user that the aside may still hold the round and that a sweep may still be "
+         "deleting it;", "the absent round in a named aside"),
+        ("Dispatch: round end",
+         "when the warning says the root's path `holds a newer root`, also tell the user to copy what is needed out "
+         "of the aside once no sweep is running and never to rename it over the root, which would replace the newer "
+         "root;", "the copy-out advice when a newer root holds the name"),
+        ("Dispatch: round end",
+         "otherwise tell the user that renaming the aside back to the root's name once no sweep is running keeps what "
+         "remains.", "the rename-back advice when the root is absent"),
         ("Dispatch: round end",
          "If `end` reports `absent=` without that warning for a round you began and did not end, check the label "
          "and the root, record it in the review doc and tell the user the round is most likely gone to another "
@@ -866,6 +873,7 @@ class TestReviewScratchLifecycle:
         ("Dispatch", "except for the same-label re-runs"),
         ("Dispatch: round end", "which may move back"),
         ("Dispatch: round end", "but it may reappear"),
+        ("Dispatch: round end", "the aside holds the round"),
     ])
     def test_dispatch_substep_drops_a_replaced_clause(self, label, gone):
         """A restated rule leaves no copy of the clause it replaced."""

@@ -265,11 +265,14 @@ and, only with --lane, lane_tmp_len. Exit 3 takes precedence over exit 4.
 HELP_END = f"""\
 Remove round --label under --root. Prints no JSON; a part it could not remove
 is reported (exit 4). A round missing under --root reports absent= (exit 0);
-when the root itself is absent and a sweep moved it aside, and the aside's own
-marker names this session, a warning names the aside, as for prune: the aside
-holds this session's rounds, and once no sweep is running, renaming it back to
-the root keeps them, while once a begin runs after the aside has been unchanged
-for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard them when it judges the aside idle.
+when a sweep moved this session's root aside and the aside's own marker names
+this session, a warning names the aside: the aside may still hold the round
+and a sweep may still be deleting it. When the root is absent, renaming the
+aside back to the root once no sweep is running keeps what remains, as for
+prune; when a newer root holds the root's name, copy what is needed out of the
+aside once no sweep is running and never rename it over the root, which would
+replace the newer root. Once a begin runs after the aside has been unchanged
+for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard it when it judges the aside idle.
 """
 
 HELP_PRUNE = f"""\
@@ -298,11 +301,13 @@ Remove other sessions' review roots under --parent idle past the orphan age
 values below {MIN_ORPHAN_HOURS:g} exit 1). A disabled sweep checks the --parent argument (a
 relative or '..' path exits 1) but never opens the parent, so a missing or
 unsafe parent is not refused. A candidate is a same-device pact-review-<8 hex>
-directory you own, not group- or other-writable, whose marker names its tag or
-which holds an rNN directory. A moved-aside leftover that an interrupted sweep
-left behind (.pact-review-sweeping-*) is also a candidate: it is judged and,
-when idle, deleted. It reaches only entries directly under --parent, so
-sessions whose TMPDIR resolves to different directories never sweep each other.
+directory you own, not group- or other-writable, whose marker names its tag or,
+with no marker (as in a root an older plugin version made), which holds an rNN
+directory; one with no marker and no rNN directory is kept. A moved-aside
+leftover that an interrupted sweep left behind (.pact-review-sweeping-*) is
+also a candidate: it is judged and, when idle, deleted. It reaches only entries
+directly under --parent, so sessions whose TMPDIR resolves to different
+directories never sweep each other.
 --session must be exactly 8 lowercase hex characters; anything else exits 1.
 
 A root is idle when no single-link file and no directory below it was modified
@@ -1148,7 +1153,7 @@ def scan_rounds(root, root_real):
             try:
                 mtime = entry.stat(follow_symlinks=False).st_mtime
             except OSError as exc:
-                warnings.append(f"review-scratch: warning: skipped {entry.path}: {exc}")
+                warnings.append(f"review-scratch: warning: skipped {quoted(entry.path)}: {exc}")
                 skipped.append(entry.name)
                 continue
             if not in_root(entry.path, root_real):
@@ -1452,7 +1457,7 @@ def registered_lanes(round_fd, round_path, warnings):
                 continue
             if not stat.S_ISREG(st.st_mode):
                 warnings.append(
-                    f"review-scratch: warning: skipped lane marker {marker}: "
+                    f"review-scratch: warning: skipped lane marker {quoted(marker)}: "
                     "not a regular file"
                 )
                 continue
@@ -3123,11 +3128,24 @@ def _aside_marker(aside):
         os.close(fd)
 
 
-def own_aside_warning(root_real, session):
-    """The warning naming this session's aside of an absent root, when a sweep left one, or None."""
+def own_aside_warning(root_real, session, root_present=False):
+    """The warning naming this session's aside of its root, when a sweep left one, or None.
+
+    root_present: a newer root holds the root's name, so the aside must not be
+    renamed back over it; what is needed is copied out instead.
+    """
     aside = _active_own_aside(root_real, session, any_age=True)
     if aside is None:
         return None
+    if root_present:
+        return (
+            f"review-scratch: warning: root moved aside by a sweep: an earlier root of this "
+            f"session is at {aside} while {root_real} holds a newer root; the sweep may still "
+            f"be running, or may have died or failed; once no sweep is running, copy what you "
+            f"need out of {aside} and never rename it over {root_real}, which would replace the "
+            f"newer root; once a begin runs after the aside has been unchanged for "
+            f"{LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard it when it judges the aside idle"
+        )
     return (
         f"review-scratch: warning: root moved aside by a sweep: {root_real} is at {aside}; "
         f"the sweep may still be running, or may have died or failed; once no sweep is "
@@ -3144,6 +3162,7 @@ def prune_absent_root(root_real, session, keep):
     if warning is not None:
         sys.stderr.write(warning + "\n")
     return OK
+
 
 def root_moved_aside_refusal(root, aside):
     """begin's refusal when its root is absent and a sweep's recent aside of it remains."""
@@ -3322,6 +3341,10 @@ def cmd_end(args):
                 round_state = path_state_at(root_fd, args.label, round_dir)
                 if round_state is None:
                     status = f"absent={round_dir}"
+                    # A fresh root may have taken the name of one a sweep moved aside.
+                    aside_warning = own_aside_warning(root_real, args.session, root_present=True)
+                    if aside_warning is not None:
+                        warnings.append(aside_warning)
                 else:
                     if not stat.S_ISDIR(round_state.st_mode):
                         raise Refusal(
