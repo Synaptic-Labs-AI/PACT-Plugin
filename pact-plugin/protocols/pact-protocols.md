@@ -2541,7 +2541,7 @@ Events are JSONL entries with common fields `v` (schema version), `type`, and `t
 | `phase_transition` | orchestrate, comPACT | `phase`, `status` (`started`/`completed`) | Determine current phase |
 | `checkpoint` | orchestrate command | `phase` (+ workflow-specific snapshot) | Fast recovery point |
 | `agent_dispatch` | orchestrate, comPACT | `agent`, `task_id`, `phase` | Track active agents |
-| `agent_handoff` | agent_handoff_emitter hook | `agent`, `task_id`, `task_subject`, `handoff` (dict) | Completed work (GC-proof HANDOFF store) |
+| `agent_handoff` | agent_handoff_emitter hook; task_lifecycle_gate hook (lead-side emit) | `agent`, `task_id`, `task_subject`, `handoff` (dict) | Completed work (GC-proof HANDOFF store) |
 | `commit` | orchestrate, comPACT | `sha`, `message`, `phase` | Track committed work |
 | `s2_state_seeded` | orchestrate command | `worktree`, `agents`, `boundaries` | Restore S2 coordination state |
 | `review_dispatch` | peer-review command | `pr_number`, `pr_url`, `reviewers` | Track review phase |
@@ -2612,9 +2612,17 @@ The wrap-up command harvests journal events to pact-memory before session close.
 
 After a compaction, if a PACT workflow you started is still in progress in `TaskList`, and its re-attached copy is cut short or missing, read `{plugin_root}/commands/<name>.md` in full with `Read` before you continue it, where `PACT:<name>` is that workflow. If `Read` reports a partial view, read the remaining pages. Do not invoke the workflow again: that starts it over. If the file shows `$ARGUMENTS` where the task it was started for belongs, take that task from its re-attached copy or from your compact summary.
 
-### Malformed-Stdin Failure Log
+### Hook Failure Log
 
-When `session_init.py` receives malformed or incomplete stdin (invalid JSON, missing `session_id`, non-string `session_id`, empty/whitespace `session_id`, or an `unknown-*` sentinel), the stdin-validation gate drops the per-session journal anchor to avoid creating an unreapable `unknown-{hex}/` directory. The failure is instead recorded in a global bounded ring buffer at `{config_dir}/pact-sessions/_session_init_failures.log` (100-entry cap, JSONL, fail-open). When debugging session start failures that produce no per-session directory — especially failures in teammate sessions whose first-message context is never seen by the user — check for this log with the `Glob` tool (`path` `{config_dir}/pact-sessions`, `pattern` `./_session_init_failures.log`) and `Read` it only if `Glob` returns it; the newest entries are at its end. Each entry records a UTC timestamp, classification (`malformed_json` / `missing_session_id` / `non_string_session_id` / `empty_session_id` / `sentinel_session_id` / `other`), truncated error text (≤200 chars), cwd, and source.
+`{config_dir}/pact-sessions/_session_init_failures.log` is a global bounded ring buffer (100-entry cap, JSONL, fail-open) of hook failures that have no per-session journal. Its entry classifications:
+
+- `session_init.py`, on malformed or incomplete stdin: `malformed_json`, `missing_session_id`, `non_string_session_id`, `empty_session_id`, `sentinel_session_id`, `other`
+- `pin_caps_gate.py`: `pin_caps_gate_baseline_read`, `pin_caps_gate_decision`, `pin_caps_gate_unexpected`
+- `task_lifecycle_gate.py`, by a lead started with `--agent` with no usable session context (no context file, or one without `project_dir` or `session_id`), on an eligible task completion (the task has an owner, is not a teachback or signal task, and carries a HANDOFF), or on a later HANDOFF write on that completed task: `handoff_emit_deferred`
+
+When debugging session start failures that produce no per-session directory, or a HANDOFF missing from the journal, check for this log with the `Glob` tool (`path` `{config_dir}/pact-sessions`, `pattern` `./_session_init_failures.log`) and `Read` it only if `Glob` returns it; the newest entries are at its end. Each entry records a UTC timestamp, classification, truncated error text (≤200 chars), cwd, and source; a `handoff_emit_deferred` entry has no source and carries a `dedupe_key`. Group `handoff_emit_deferred` entries by their `dedupe_key`, not by task id alone: each session gets its own entry for a task id, so two entries with one task id and different `dedupe_key` values are two events.
+
+No `handoff_emit_deferred` entry does not mean no `agent_handoff` row was lost: a teammate that completes its own task before the session context exists, and a completion in a lead started without `--agent`, leave no entry. For a completed task with no `agent_handoff` row, re-write its `metadata.handoff` from the lead once the session context exists.
 
 ---
 

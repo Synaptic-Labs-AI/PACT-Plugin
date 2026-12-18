@@ -1,11 +1,15 @@
 """
 Location: pact-plugin/hooks/shared/failure_log.py
-Summary: Bounded ring buffer log for session_init failures that cannot use
-         the normal per-session journal path.
+Summary: Bounded ring buffer log for hook failures that cannot use the
+         normal per-session journal path.
 Used by: session_init.py (R3 malformed-stdin gate) to record failures that
          leave no per-session directory, giving post-hoc observability across
          ALL affected sessions (team-lead and teammates) without risking an
-         unreapable `unknown-{hex}/` directory leak.
+         unreapable `unknown-{hex}/` directory leak; pin_caps_gate.py
+         (_FAIL_BASELINE_READ, _FAIL_DECISION, _FAIL_UNEXPECTED); and
+         task_lifecycle_gate.py, through shared/frame_role.note_deferral, for
+         a lead-side handoff emit deferred because the session context is not
+         yet persisted (agent_handoff_emitter.py writes no entry).
 
 The normal session_journal.py writes into a per-session directory keyed by
 session_id. When session_init.py hits a malformed-stdin path it has no
@@ -44,6 +48,7 @@ Permissions: 0o600 (owner read/write only); parent directory 0o700.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -72,26 +77,49 @@ MAX_ENTRIES = 100
 _ERROR_MAX_CHARS = 200
 
 
+def _same_entry(line: str, record: dict[str, Any]) -> bool:
+    """True when the stored JSONL line has the record's classification and
+    dedupe_key."""
+    try:
+        entry = json.loads(line)
+    except (json.JSONDecodeError, ValueError, RecursionError):
+        return False
+    return (
+        isinstance(entry, dict)
+        and entry.get("classification") == record["classification"]
+        and entry.get("dedupe_key") == record["dedupe_key"]
+    )
+
+
 def append_failure(
     classification: str,
     error: str | None,
     cwd: str | None = None,
     source: str | None = None,
+    dedupe_key: str | None = None,
 ) -> None:
     """
-    Append a session_init failure record to the ring buffer log.
+    Append a hook failure record to the ring buffer log.
 
     Record fields:
         ts             — ISO 8601 UTC timestamp (matches session_journal)
         classification — enum string identifying the failure kind
                          (e.g. "malformed_json", "missing_session_id",
                          "non_string_session_id", "empty_session_id",
-                         "sentinel_session_id", "other")
+                         "sentinel_session_id", "other" from session_init;
+                         "pin_caps_gate_baseline_read",
+                         "pin_caps_gate_decision",
+                         "pin_caps_gate_unexpected" from pin_caps_gate;
+                         "handoff_emit_deferred" from task_lifecycle_gate,
+                         through frame_role.note_deferral)
         error          — free-form error detail, truncated to 200 chars;
                          None is tolerated and normalized to an empty string
         cwd            — current working directory (optional)
-        source         — session source hint (optional, e.g. "startup",
-                         "resume", "compact")
+        source         — caller-chosen hint (optional): the session source
+                         ("startup", "resume", "compact") from session_init,
+                         the tool name from pin_caps_gate
+        dedupe_key     — sha256 hex of the caller's dedupe key; present only
+                         when one was given
 
     Rotation: reads the existing log, keeps the most recent
     (MAX_ENTRIES - 1) entries, appends the new record, and writes the full
@@ -100,7 +128,7 @@ def append_failure(
     Fail-open contract: returns None on success AND on any failure. Never
     raises. Lock timeouts, missing directories, disk errors, JSON encode
     failures, and malformed existing content are all swallowed silently.
-    The log exists to observe session_init failures, not create new ones.
+    The log exists to observe hook failures, not create new ones.
 
     Args:
         classification: Short enum string identifying the failure kind.
@@ -109,7 +137,16 @@ def append_failure(
                sites may occasionally pass None unintentionally, and the
                ring buffer handles it gracefully rather than raising.
         cwd: Current working directory at the time of failure (optional).
-        source: Session source string from stdin input (optional).
+        source: Caller-chosen hint (optional): session_init passes the
+                session source, pin_caps_gate the tool name; note_deferral
+                leaves it unset and puts the hook name in error.
+        dedupe_key: When given, the record stores its sha256 hex as
+                "dedupe_key", and nothing is appended if an entry that this
+                append's rotation keeps already has this classification and
+                that dedupe_key. The full key is
+                hashed, never a truncated copy. The check runs under the same
+                lock as the append, so concurrent callers log once. None
+                appends every call.
     """
     try:
         # Construct the record up front so any formatting failure (unlikely
@@ -128,6 +165,10 @@ def append_failure(
             "cwd": cwd[:_ERROR_MAX_CHARS] if cwd is not None else None,
             "source": source[:_ERROR_MAX_CHARS] if source is not None else None,
         }
+        if dedupe_key is not None:
+            record["dedupe_key"] = hashlib.sha256(
+                dedupe_key.encode("utf-8", "surrogatepass")
+            ).hexdigest()
 
         log_path = get_failure_log_path()
         # Ensure parent dir exists. 0o700 matches the rest of PACT's
@@ -176,6 +217,13 @@ def append_failure(
             # new record lands within the cap.
             if len(kept) > MAX_ENTRIES - 1:
                 kept = kept[-(MAX_ENTRIES - 1):]
+
+            # After the trim: an entry this append would drop must not
+            # suppress it.
+            if "dedupe_key" in record and any(
+                _same_entry(line, record) for line in kept
+            ):
+                return
 
             new_line = json.dumps(record, separators=(",", ":"))
             kept.append(new_line)

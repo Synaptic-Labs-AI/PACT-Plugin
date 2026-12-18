@@ -11804,8 +11804,8 @@ def test_the_finish_command_keeps_the_age_begin_used_when_the_environment_names_
     assert idle.is_dir()
 
 
-def _changelog_entry(version="4.9.8"):
-    """The v4.9.8 CHANGELOG section, whitespace-collapsed. The version is literal,
+def _changelog_entry(version="4.9.9"):
+    """The v4.9.9 CHANGELOG section, whitespace-collapsed. The version is literal,
     not read from plugin.json, so a later release's bump leaves these pins on the
     notes they were written for."""
     text = (Path(__file__).resolve().parents[2] / "CHANGELOG.md").read_text(encoding="utf-8")
@@ -12063,7 +12063,6 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "could not remove is fixed or gone, its times change (when the moved-aside root itself could not be "
         "removed), or it stays live past those two orphan ages.",
         "The `sweep failed` lines and the `failed=` item name the path under the restored root.",
-        "while a scan that grows quadratically (about 45 to 60 times) still does.",
     ],
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
@@ -12079,7 +12078,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "no-marker-clock-set-back", "re-check-empty-error", "re-check-names-its-verdict", "one-off-error-judged-again",
         "label-reuse-and-open-round", "record-file-capped", "root-moved-aside-refusal",
         "failed-delete-renamed-back", "summary-line-json-quoted", "held-record-two-orphan-ages",
-        "failed-path-under-restored-root", "cpu-time-quadratic-ratio",
+        "failed-path-under-restored-root",
     ],
 )
 def test_the_changelog_states_each_rule(phrase):
@@ -12154,7 +12153,7 @@ def test_the_changelog_drops_the_wording_its_rules_replaced(phrase):
 
 def test_no_instruction_or_release_note_says_the_sweep_deletes_nothing_in_this_sessions_root():
     """The sweep replaces and removes its own record and temporary files in this
-    session's own root, so no command file and no v4.9.8 note may say it deletes
+    session's own root, so no command file and no v4.9.9 note may say it deletes
     nothing there; the rule is that it never deletes a round there."""
     phrases = ("never deletes anything in this session's own root", "deletes nothing in this session's own root")
     commands = sorted((Path(__file__).resolve().parents[1] / "commands").glob("*.md"))

@@ -282,6 +282,13 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
         "pact_context", "paths",
         "session_journal", "session_registry", "session_state", "state_file",
         "task_metadata_snapshot", "task_utils",
+        "frame_role", "failure_log",  # the no-context deferral report
+        # failure_log's file_lock edge (claude_md_manager) and what that
+        # module imports at module level and inside functions:
+        "actor_identity", "background_launch", "background_work",
+        "claude_md_manager", "claude_md_markers", "cloud_roster",
+        "failure_cause", "intentional_wait", "pin_caps", "project_scope",
+        "staleness", "subagent_meta",
     }),  # task_metadata_snapshot reached via the teammate-frame snapshot
          # seam (emit_task_metadata_snapshot); its own transitive edges
          # (agent_handoff_marker, session_journal) were already here.
@@ -378,6 +385,11 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
         "actor_identity", "subagent_meta",
         "cloud_roster",  # actor_identity's roster read (#1670)
         "wait_target",  # the arm-command builder
+        "frame_role", "failure_log",  # the no-context deferral report
+        # failure_log's file_lock edge (claude_md_manager) and what that
+        # module imports at module level and inside functions:
+        "claude_md_manager", "claude_md_markers", "failure_cause",
+        "pin_caps", "project_scope", "staleness",
     }),  # actor_identity reached via the self-completion rule's actor
          # resolution (#1666 item 4); subagent_meta is its module-level
          # edge (the registry-free frame and meta.json readers). Its own

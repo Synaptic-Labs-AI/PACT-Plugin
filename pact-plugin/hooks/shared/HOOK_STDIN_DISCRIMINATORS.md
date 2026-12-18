@@ -93,6 +93,25 @@ should re-measure rather than cite it.
   `agent_id`. The member check reads only the exact shape of `agent_id`, to
   tell an in-process teammate from an Agent-tool subagent, and falls back to
   `agent_type` when the id is absent; lead versus teammate never keys on it.
+  On TaskCompleted, an in-process teammate frame carries the teammate's own
+  `agent_type` (a non-lead value) and passes `is_canonical_journal_frame`.
+  Such a frame also fires at the teammate's TURN END while it holds an
+  in-progress task, so it is not a completion signal. Measured live with the
+  4.9.5 plugin: a teammate's turn-end TaskCompleted fire wrote an
+  `agent_handoff` row for a task that still read `in_progress` after the fire,
+  so the fire does not complete the task. Two live probes recorded each hook's
+  stdin, one across three completion paths and one where a teammate ended its
+  turn twice on an in-progress task; every in-process teammate TaskCompleted
+  fire they recorded (8) carried the teammate's own `agent_type`.
+  `agent_handoff_emitter` skips its handoff emit on an owned task in a
+  resolved task store for every frame with a non-blank, non-lead `agent_type`
+  that passes `is_canonical_journal_frame`: in-process teammates and
+  Agent-tool subagents. That is harmless for both, because the lead-side emit
+  writes the row at the `TaskUpdate(status=completed)` that completes the
+  task. An unowned task, a lead frame, a frame with no `agent_type`, a frame
+  with no team config and a task read with no resolved task store keep the
+  emit. A teachback task gets no row from such a frame, because the lead-side
+  emit never writes a teachback task.
 - **`team_name`** — absent on most events; present on stdin only for a
   **teammate `TaskCompleted`** frame (see the table). It identifies the team,
   not the role, and it is NOT a "this is a teammate" flag you can rely on for
@@ -122,9 +141,9 @@ empty.
 |---|---|---|---|---|---|---|
 | SessionStart | `agent_type` (an in-process teammate's `source: compact` frame carries the lead's value, so no field marks it as a teammate; absent for a lead resumed or forked without `--agent`) | lead spelling; absent for a lead resumed or forked without `--agent` | `pact-<specialist>`; an in-process teammate's `source: compact` frame carries the lead spelling | absent | no | lead: yes (persists context) · in-process: yes (the lead's journal) · separate-process: no |
 | UserPromptSubmit | `agent_type` | lead spelling | *(no teammate fire path — see note)* | absent | no | lead: yes |
-| PreToolUse | `agent_type` | lead spelling | separate-process: `pact-<specialist>` · in-process: the member's name, with an `agent_id` | — | **no** | lead: yes · teammate: no |
-| PostToolUse (incl. `TaskCreate` / `TaskUpdate`) | `agent_type` | lead spelling | separate-process: `pact-<specialist>` · in-process: the member's name | — | **no** | lead: yes · teammate: no |
-| TaskCompleted | `agent_type` | lead spelling | `pact-<specialist>` | — | lead: **no** · teammate: **yes** (also `teammate_name`) | lead: yes · teammate: no |
+| PreToolUse | `agent_type` | lead spelling | separate-process: `pact-<specialist>` · in-process: the member's name, with an `agent_id` | — | **no** | lead: yes · in-process: not measured and not tested · separate-process: no |
+| PostToolUse (incl. `TaskCreate` / `TaskUpdate`) | `agent_type` | lead spelling | separate-process: `pact-<specialist>` · in-process: the member's name | — | **no** | lead: yes · in-process: yes (the lead's journal; tested by `tests/test_canonical_journal_frame_gate.py::TestSubprocessOrderingPin::test_in_process_teammate_emits_through_a_real_hook_process`) · separate-process: no |
+| TaskCompleted | `agent_type` | lead spelling | separate-process (tmux): `pact-<specialist>` · in-process: the member's name, with an `agent_id` (canonical; the fire may be a turn end, not a completion) | — | lead: **no** · teammate: **yes** (also `teammate_name`) | lead: yes · in-process: yes (the lead's journal; tested by `tests/test_emitter_in_process_turn_end.py::test_in_process_turn_end_writes_no_handoff_row_but_still_snapshots`) · separate-process: no |
 | PreCompact | `agent_type` (an in-process teammate's frame carries the lead's value, so no field marks it as a teammate) | lead spelling | in-process: lead spelling · separate-process: `pact-<specialist>` (inferred) | — | no | not read |
 | PostCompact | `agent_type` (an in-process teammate's frame carries the lead's value, so no field marks it as a teammate) | lead spelling | in-process: lead spelling · separate-process: `pact-<specialist>` (inferred) | — | no | lead: yes · in-process: yes (the lead's journal) · separate-process: no |
 

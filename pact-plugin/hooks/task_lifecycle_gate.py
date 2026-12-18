@@ -295,6 +295,7 @@ try:
         handoff_content_key,
         handoff_unclaim,
         is_signal_task,
+        journal_task_id,
         occupant_hash,
         sanitize_path_component,
         unclaim,
@@ -304,6 +305,7 @@ try:
         is_pact_specialist_owner,
         variety_stamp_as_of_write,
     )
+    from shared.frame_role import FRAME_LEAD, deferral_line, note_deferral
     from shared.handoff_schema import (
         HANDOFF_SCHEMA_ECHO,
         validate_handoff_schema,
@@ -986,12 +988,118 @@ def _emit_dispatch_site(
         pass
 
 
+def _read_task_without_context(task_id: object, input_data: dict) -> dict:
+    """The completed task for a lead's no-context completion: read from the
+    store of the team whose config.json leadSessionId is the stdin
+    session_id, else from the store named by the session_id; {} when neither
+    holds it or the session_id is blank.
+
+    With no persisted context, resolve_task_dir has no candidates and the real
+    PostToolUse(TaskUpdate) response carries no task, so the lead-side
+    deferral could never see the owner or the HANDOFF. It feeds only the
+    deferral line and the failure-log entry. read_task_json reads the named
+    store only (folded name first, then as given), so no store path is
+    compared."""
+    session_id = input_data.get("session_id")
+    if not isinstance(session_id, str) or not session_id.strip():
+        return {}
+    return read_task_json(
+        str(task_id), pact_context.identity_matched_team(session_id), base_fallback=False
+    ) or read_task_json(str(task_id), session_id, base_fallback=False)
+
+
+def _completion_task(task_id: str, team_name: str, tool_response: object) -> dict:
+    """The task a TaskUpdate(status=completed) completed: tool_response.task
+    when it carries dict metadata, else the file in the named store, which
+    REPLACES the whole response task (subject, owner and metadata); the
+    response task is kept when that read misses. Named store only: a
+    bare-base file is not this store's task and must never be journaled under
+    this store's `team`."""
+    task = tool_response.get("task") if isinstance(tool_response, dict) else None
+    if not isinstance(task, dict) or not isinstance(task.get("metadata"), dict):
+        disk_task = (
+            read_task_json(task_id, team_name, base_fallback=False)
+            if team_name else {}
+        )
+        if disk_task or not isinstance(task, dict):
+            task = disk_task
+    return task
+
+
+def _emit_completion_handoff(
+    input_data: dict, team_name: str, task_id: str, task: dict
+) -> None:
+    """The lead-side agent_handoff emit for a completed task. The caller has
+    checked is_canonical_journal_frame. With no session journal in an is_lead
+    frame and a task without dict metadata, the task is read from the store
+    stdin names (_read_task_without_context); that read feeds only this emit,
+    whose eligibility checks still decide."""
+    owner = task.get("owner") or ""
+    if not isinstance(owner, str):
+        owner = ""
+    subject = task.get("subject") or ""
+    raw_metadata = task.get("metadata")
+    metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
+    if (
+        not isinstance(raw_metadata, dict)
+        and not get_journal_path()
+        and pact_context.is_lead(input_data)
+    ):
+        found = _read_task_without_context(task_id, input_data)
+        found_owner = found.get("owner")
+        owner = found_owner if isinstance(found_owner, str) else ""
+        found_subject = found.get("subject")
+        subject = found_subject if isinstance(found_subject, str) else ""
+        found_metadata = found.get("metadata")
+        metadata = found_metadata if isinstance(found_metadata, dict) else {}
+    _emit_lead_side_agent_handoff(
+        team_name, task_id, owner, subject, metadata, input_data=input_data,
+    )
+
+
+def _emit_completion_handoff_after_failure(
+    input_data: dict, decision: dict | None = None
+) -> None:
+    """main()'s exception path. A rule that raises before the completion block
+    would otherwise skip the lead-side emit, which is the only writer of an
+    owned task's row for an in-process teammate frame (the emitter steps aside
+    there). Re-derive the completion and emit. Skip when the completion block
+    already ran the emit in this fire (decision["completion_emitted"]): a
+    second run writes no row, but on a fire with no session context it would
+    print a second deferral line. Never raises."""
+    try:
+        if decision and decision.get("completion_emitted"):
+            return
+        tool_input = input_data.get("tool_input")
+        if (
+            input_data.get("tool_name") != "TaskUpdate"
+            or not isinstance(tool_input, dict)
+            or tool_input.get("status") != "completed"
+        ):
+            return
+        incoming = tool_input.get("metadata")
+        if isinstance(incoming, dict) and incoming.get("gate_writeback") is True:
+            return
+        if not pact_context.is_canonical_journal_frame(input_data):
+            return
+        resolved_task_dir = resolve_task_dir()
+        team_name = resolved_task_dir.name if resolved_task_dir else ""
+        task_id = _norm_id(tool_input.get("taskId"))
+        task = _completion_task(
+            task_id, team_name, extract_tool_response(input_data)
+        )
+        _emit_completion_handoff(input_data, team_name, task_id, task)
+    except Exception:
+        pass
+
+
 def _emit_lead_side_agent_handoff(
     team_name: str,
     task_id: str,
     owner: str,
     subject: str,
     task_metadata: dict,
+    input_data: dict | None = None,
 ) -> None:
     """Fix A (#869): emit a single agent_handoff event at the lead's
     acceptance-commit — the lead's TaskUpdate(status="completed") on a work
@@ -1027,6 +1135,16 @@ def _emit_lead_side_agent_handoff(
     the chosen direction: a duplicate resolves by latest timestamp and a
     suppression does not resolve at all.
 
+    No persisted session context: the same deferral as the emitter's, taken
+    only by a completion that passes the emit-eligibility checks (so it would
+    have written a row) in a frame where pact_context.is_lead(input_data)
+    holds. It writes no journal row, claims no marker, prints one
+    `PACT handoff emit deferred:` stderr line with source=task_lifecycle_gate
+    and frame=lead, and appends the one handoff_emit_deferred failure-log
+    entry for that completion, carrying input_data's cwd (the emitter writes
+    none). Any other frame without a journal, and a fire whose stdin has no
+    non-blank session_id, returns silently.
+
     Best-effort: fail-open on any error (matches append_event's policy and
     this hook's livelock-safe exit-0 posture; never raises to the caller).
     """
@@ -1041,7 +1159,8 @@ def _emit_lead_side_agent_handoff(
         # (b1 claims the sanitized form, b2 the raw form → dedup miss →
         # double emit). The marker resolver's own internal sanitization is
         # retained — this intake pass is what aligns the EVENT field.
-        task_id = sanitize_path_component(str(task_id))
+        raw_task_id = task_id  # deferral_line derives the same form itself
+        task_id = journal_task_id(task_id)
         # Emit-eligibility (mirrors b1). owner-empty / teachback / signal-task
         # / handoff-absent all suppress, same as the emitter's bypass gates.
         # #917 R2 (validate-before-claim): also reject a WHITESPACE-only owner —
@@ -1060,6 +1179,45 @@ def _emit_lead_side_agent_handoff(
         handoff = task_metadata.get("handoff")
         if not isinstance(handoff, dict) or not handoff:
             return
+        # Twin of the emitter's no-context deferral. get_journal_path() == ""
+        # MEANS "no session context" (it is "" exactly when get_session_dir()
+        # is, and it is the name existing harnesses patch to model a writable
+        # process). Report and log only from an is_lead frame, checked here
+        # rather than assumed: a context that names a team but has no
+        # project_dir passes the canonical-frame gate in a non-lead frame
+        # and also has no journal.
+        # This is also the #917 marker-claim precondition: it runs before
+        # handoff_already_emitted, so a fire with no journal never claims the
+        # O_EXCL marker. A journal that resolves but fails to write is handled by
+        # the compensating unclaim after append_event. Do not add a second
+        # get_journal_path() check before the claim: the context is cached per
+        # process, so it would test the same value and could never fire.
+        # It runs AFTER the eligibility checks above, so only a completion
+        # that would have written a row defers and logs.
+        # F3 twin: agent_handoff_emitter.main.
+        if not get_journal_path():
+            frame_data = input_data if isinstance(input_data, dict) else {}
+            session_id = frame_data.get("session_id")
+            # No session_id: no dedupe key, so each fire would add an entry.
+            if not pact_context.is_lead(frame_data) or not (
+                isinstance(session_id, str) and session_id.strip()
+            ):
+                return
+            try:
+                print(
+                    deferral_line("task_lifecycle_gate", FRAME_LEAD, raw_task_id),
+                    file=sys.stderr,
+                )
+            except Exception:
+                pass
+            note_deferral(
+                "task_lifecycle_gate",
+                FRAME_LEAD,
+                raw_task_id,
+                frame_data.get("cwd"),
+                session_id,
+            )
+            return
         # #917 R2 (validate-before-claim): THE SUBSTITUTION IS THE SHARED
         # HELPER, not a local copy. It is STRICT — any value that is not a
         # non-empty stripped STRING becomes the sentinel — so a non-str
@@ -1071,19 +1229,6 @@ def _emit_lead_side_agent_handoff(
         # blank subject is not a teachback), so substituting here does not
         # change the teachback gate.
         subject = emit_side_subject(subject)
-        # #917 symmetry: same writability precondition as b1
-        # (agent_handoff_emitter). In the lead's gate process this is a no-op
-        # (the lead's context is persisted -> get_journal_path() resolves), but
-        # keeping both emit paths' marker-claim preconditions IDENTICAL prevents
-        # the b1/b2 divergence class (#887/#901): a future change that makes b2
-        # reachable from a non-lead / unresolvable context cannot silently
-        # claim-without-write and poison the shared marker. Pure read; the
-        # mark-then-write order below is unchanged.
-        # F3: this gate is the TWIN of agent_handoff_emitter.main — keep both
-        # in parity. Mark-then-write / O_EXCL contract:
-        # shared/agent_handoff_marker.already_emitted.
-        if not get_journal_path():
-            return
         # The CONTENT term is hashed from the SAME `handoff` mapping passed
         # to make_event below, and never from a re-read of disk. b2 receives
         # its mapping from the caller, so hashing the value about to be
@@ -1094,8 +1239,8 @@ def _emit_lead_side_agent_handoff(
             return
         # #917 R1 (compensating-unclaim): we OWN the marker here (already_emitted
         # returned False = fresh O_EXCL claim). Roll the claim back if the write
-        # returns False (schema rejection / unwritable dir — the residual paths
-        # the writability gate does NOT cover) OR raises, so a later writable
+        # returns False (schema rejection / unwritable dir — the paths the
+        # no-context deferral does not cover) OR raises, so a later writable
         # fire can re-emit instead of being permanently suppressed by the
         # poisoned marker. Best-effort + fail-safe (worst case reverts to
         # today's behavior). F3 twin of agent_handoff_emitter.main.
@@ -1932,7 +2077,9 @@ def evaluate_lifecycle(
     ``decision`` (keyword-only out-parameter): when a dict is passed, the
     completion block writes ``decision["actor"]`` (the resolved actor plus
     ``task_id`` and ``owner_match``) for the lifecycle_decision journal
-    event. Callers that do not pass it are unaffected.
+    event, and ``decision["completion_emitted"] = True`` once it has run the
+    lead-side emit, so main()'s exception path does not run it again. Callers
+    that do not pass it are unaffected.
     """
     advisories: list[tuple[str, str]] = []
     tool_name = input_data.get("tool_name", "")
@@ -1998,7 +2145,7 @@ def evaluate_lifecycle(
             if isinstance(incoming_metadata, dict)
             else None
         )
-        ah_task_id = tool_input.get("taskId", "") or ""
+        ah_task_id = _norm_id(tool_input.get("taskId"))
         if incoming_audit is not None and team_name and ah_task_id:
             ah_task = read_task_json(ah_task_id, team_name)
             ah_meta = ah_task.get("metadata") if isinstance(ah_task, dict) else None
@@ -2261,20 +2408,17 @@ def evaluate_lifecycle(
     # ③ TaskUpdate-to-completed rules — paired-send, handoff presence,
     # handoff schema, self-completion
     if tool_name == "TaskUpdate" and tool_input.get("status") == "completed":
-        task_id = tool_input.get("taskId", "") or ""
+        # A JSON-number taskId must reach read_task_json as a string; integer
+        # 0 is a real id ("0").
+        task_id = _norm_id(tool_input.get("taskId"))
         # team_name resolved at function scope above; consumed here by the
         # disk-fallback read and the self-completion carve-out predicate
         # (is_self_complete_exempt keys on team-config agentType).
-        # Final post-state — prefer tool_response.task; fallback to bare dict.
-        task = tool_response.get("task") if isinstance(tool_response, dict) else None
-        if not isinstance(task, dict):
-            # Fall back to disk if harness output didn't include the task.
-            # Named store only: a bare-base file is not this store's task and
-            # must never be journaled under this store's `team`.
-            task = (
-                read_task_json(task_id, team_name, base_fallback=False)
-                if team_name else {}
-            )
+        # Final post-state — prefer tool_response.task; fallback to disk.
+        # Every reader below (the teachback checks, the HANDOFF schema
+        # advisory, the artifact-paths backstop, the lead-side emit and its
+        # metadata snapshot, and the self-completion rule) reads this task.
+        task = _completion_task(task_id, team_name, tool_response)
 
         subject = task.get("subject") or ""
         is_teachback = _is_teachback_subject(subject)
@@ -2319,9 +2463,9 @@ def evaluate_lifecycle(
         # restore is_lead: it returns False for a lead launched with no --agent
         # flag, and that frame DOES write the canonical journal.
         if pact_context.is_canonical_journal_frame(input_data):
-            _emit_lead_side_agent_handoff(
-                team_name, task_id, owner, subject, metadata
-            )
+            _emit_completion_handoff(input_data, team_name, task_id, task)
+            if decision is not None:
+                decision["completion_emitted"] = True
             # task_metadata_snapshot seam — lead completion (additive-after;
             # hermetic). Mirrors non-handoff sibling metadata into the
             # journal at the lead's acceptance-commit, the completion-time
@@ -2673,7 +2817,7 @@ def evaluate_lifecycle(
         # write-time rules below all consume one disk read per
         # non-completed TaskUpdate. Single-pay disk cost across all
         # write-time rules that need task_a's subject + blocks.
-        task_id = tool_input.get("taskId", "") or ""
+        task_id = _norm_id(tool_input.get("taskId"))
         # Named store only: a bare-base file is not this store's task and
         # must never be journaled under this store's `team`.
         task_a = (
@@ -2893,26 +3037,39 @@ def evaluate_lifecycle(
         # advisory (never blocks), the backstop is the guarantee, and a
         # journal-emit failure must never break completion. One lost durable
         # record is strictly better than a stranded completion.
+        task_bs = task_a
+        # No context file: the store is unresolved, so task_a is empty. Read
+        # the task from the store stdin names, as the completion block does,
+        # so a late HANDOFF on a completed task defers and logs.
         if (
             isinstance(incoming_handoff, dict)
             and incoming_handoff
-            and isinstance(task_a, dict)
-            and task_a
-            and task_a.get("status") == "completed"
+            and not (isinstance(task_a, dict) and task_a)
+            and not get_journal_path()
+            and pact_context.is_lead(input_data)
+        ):
+            task_bs = _read_task_without_context(task_id, input_data)
+        if (
+            isinstance(incoming_handoff, dict)
+            and incoming_handoff
+            and isinstance(task_bs, dict)
+            and task_bs
+            and task_bs.get("status") == "completed"
             and pact_context.is_canonical_journal_frame(input_data)
         ):
-            owner_bs = task_a.get("owner") or ""
-            subject_bs = task_a.get("subject") or ""
+            owner_bs = task_bs.get("owner") or ""
+            subject_bs = task_bs.get("subject") or ""
             # Pass the incoming handoff merged onto the on-disk metadata view so
             # the emitter sees it explicitly (order-independent: the platform's
             # synchronous metadata write has landed by PostToolUse, so the
             # on-disk handoff IS the incoming handoff — but pass it resolved to
             # stay correct regardless of write-ordering). _emit_lead_side_agent_handoff
             # re-validates owner/teachback/signal/handoff-dict + dedups.
-            meta_bs = task_a.get("metadata") if isinstance(task_a.get("metadata"), dict) else {}
+            meta_bs = task_bs.get("metadata") if isinstance(task_bs.get("metadata"), dict) else {}
             meta_for_emit = {**meta_bs, "handoff": incoming_handoff}
             _emit_lead_side_agent_handoff(
-                team_name, task_id, owner_bs, subject_bs, meta_for_emit
+                team_name, task_id, owner_bs, subject_bs, meta_for_emit,
+                input_data=input_data,
             )
 
         # task_metadata_snapshot seam — post-completion backstop (hermetic).
@@ -3254,6 +3411,8 @@ def main() -> None:
         print(_SUPPRESS_OUTPUT)
         sys.exit(0)
 
+    # Created before the try so the exception path can read it.
+    decision: dict = {}
     try:
         # ORDERING IS LOAD-BEARING: init() must run BEFORE evaluate_lifecycle().
         # The frame gates below resolve the team through get_team_name(), and an
@@ -3261,9 +3420,9 @@ def main() -> None:
         # degrades SILENTLY to is_lead and a canonical-frame emit is lost with no
         # record. Do not move this call and do not make it lazy.
         pact_context.init(input_data)
-        decision: dict = {}
         advisories = evaluate_lifecycle(input_data, decision=decision)
     except Exception as e:  # noqa: BLE001 — runtime catch-all → advisory
+        _emit_completion_handoff_after_failure(input_data, decision)
         _emit_load_failure_advisory("runtime", e, input_data)
         return  # unreachable; helper exits
 

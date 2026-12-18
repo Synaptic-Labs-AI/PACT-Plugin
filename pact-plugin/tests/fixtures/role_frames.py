@@ -438,14 +438,16 @@ _CAPTURED_FRAMES_JSON = r'''
 _CAPTURED_FRAMES = json.loads(_CAPTURED_FRAMES_JSON)
 
 # Agent-tool SUBAGENT TaskUpdate / TaskCompleted frames, captured 2026-10-24
-# on Claude Code 2.1.310 (cloud container) by the self-completion-actor TEST
-# phase, probe P2 (design docs/architecture/self-completion-actor.md §9.2).
+# on Claude Code 2.1.310 (cloud container) during the self-completion-actor
+# test phase, by a live probe that spawned one Agent-tool subagent and recorded
+# its TaskUpdate and TaskCompleted hook stdin. _P2_META and _P2_COMMON are named
+# for that probe.
 # Source: a child `claude -p --settings <scratch> --setting-sources project`
 # whose only hooks were a keys-and-shapes recorder. Plugin untouched.
 _P2_META = {
     "capture_method": (
         "live Agent-tool SUBAGENT frame, captured 2026-10-24 on Claude Code "
-        "2.1.310 (cloud) by probe P2: a headless child claude -p with a "
+        "2.1.310 (cloud) by a live subagent probe: a headless child claude -p with a "
         "scratch --settings keys-and-shapes recorder; plugin untouched. KEY SET "
         "IS REAL AND VERBATIM. EVERY VALUE IS SYNTHETIC."
     ),
@@ -499,6 +501,70 @@ _CAPTURED_FRAMES.update({
         "task_description": "<elided>",
         "task_id": "2",
         "task_subject": "<synthetic>",
+    },
+})
+
+
+# In-process TEAMMATE TaskCompleted (turn end) and PostToolUse(TaskUpdate,
+# status=completed) frames, recorded 2026-12-15 and 2026-12-16 by a
+# field recorder patched into the installed agent_handoff_emitter and
+# task_lifecycle_gate during the handoff-emitter-unpersisted-context probes.
+_INPROCESS_META = {
+    "capture_method": (
+        "live in-process TEAMMATE frame, recorded 2026-12-15/16 by a field "
+        "recorder patched into the installed agent_handoff_emitter.py and "
+        "task_lifecycle_gate.py during two live probes; Claude Code version not "
+        "recorded. THE RECORDER LOGGED A FIXED FIELD LIST, NOT THE KEY SET."
+    ),
+    "authority": (
+        "Recorded facts: agent_id is 'a<member name>-<16 hex>'; agent_type is "
+        "the member NAME (not pact-<specialist>, not a lead spelling); "
+        "session_id equals the lead's. TaskCompleted carries teammate_name "
+        "and team_name; PostToolUse(TaskUpdate) carries neither. The "
+        "TaskCompleted frame fired at the teammate's TURN END on an "
+        "in-progress task, before any completion. Measured on Claude Code "
+        "with the unpatched 4.9.5 plugin, 2026-12-16: a teammate's turn-end "
+        "TaskCompleted fire wrote an agent_handoff row for task 69 at "
+        "03:40:36Z while task 69 still read in_progress at 03:40:40Z, so the "
+        "fire does not complete the task. Two live probes recorded each "
+        "hook's stdin, one across three completion paths and one where a "
+        "teammate ended its turn twice on an in-progress task; every "
+        "in-process teammate TaskCompleted fire they recorded (8) carried "
+        "the teammate's own agent_type."
+    ),
+    "synthetic_values": (
+        "session_id, team_name, the agent_id hex and task ids are synthetic. "
+        "task_subject, task_description, cwd and transcript_path were not "
+        "recorded and are placeholders; tool_response content was not "
+        "recorded."
+    ),
+}
+_CAPTURED_FRAMES.update({
+    "taskcompleted_teammate_inprocess_turn_end": {
+        "_meta": dict(_INPROCESS_META),
+        "agent_id": "apreparer-0123456789abcdef",
+        "agent_type": "preparer",
+        "cwd": "<cwd>",
+        "hook_event_name": "TaskCompleted",
+        "session_id": "5ee55e55-0000-4000-8000-000000000000",
+        "task_description": "<elided>",
+        "task_id": "43",
+        "task_subject": "<synthetic>",
+        "team_name": "session-5ee55e55",
+        "teammate_name": "preparer",
+        "transcript_path": "<transcript_path>",
+    },
+    "posttooluse_teammate_inprocess_taskupdate_completed": {
+        "_meta": dict(_INPROCESS_META),
+        "agent_id": "apreparer-0123456789abcdef",
+        "agent_type": "preparer",
+        "cwd": "<cwd>",
+        "hook_event_name": "PostToolUse",
+        "session_id": "5ee55e55-0000-4000-8000-000000000000",
+        "tool_input": {"status": "completed", "taskId": "43"},
+        "tool_name": "TaskUpdate",
+        "tool_response": {},
+        "transcript_path": "<transcript_path>",
     },
 })
 
@@ -725,20 +791,36 @@ def constructed_pretooluse_teammate_inprocess(tool_name="Edit"):
 
 def captured_pretooluse_subagent_taskupdate_first_call():
     """Real Agent-tool subagent PreToolUse(TaskUpdate) KEY SET, its first
-    tool call (CC 2.1.310, probe P2). agent_type is a TYPE; agent_id is
+    tool call (CC 2.1.310, live subagent probe). agent_type is a TYPE; agent_id is
     a<16 hex>; meta.json already existed. Every value is synthetic."""
     return captured_frame("pretooluse_subagent_taskupdate_first_call")
 
 
 def captured_posttooluse_subagent_taskupdate_completed():
     """Real Agent-tool subagent PostToolUse(TaskUpdate, status=completed) KEY
-    SET (CC 2.1.310, probe P2). The frame the self-completion rule reads for
+    SET (CC 2.1.310, live subagent probe). The frame the self-completion rule reads for
     a cloud teammate. Every value is synthetic; tool_response content was
     not recorded."""
     return captured_frame("posttooluse_subagent_taskupdate_completed")
 
 
 def captured_taskcompleted_subagent():
-    """Real Agent-tool subagent TaskCompleted KEY SET (CC 2.1.310, probe P2):
+    """Real Agent-tool subagent TaskCompleted KEY SET (CC 2.1.310, live subagent probe):
     agent_id and agent_type present, no teammate_name or team_name."""
     return captured_frame("taskcompleted_subagent")
+
+
+def recorded_fields_taskcompleted_teammate_inprocess_turn_end():
+    """A recorded FIELD LIST, not a recorded key set: in-process teammate
+    TaskCompleted fired at its TURN END on an in-progress task: agent_id and
+    teammate_name present, agent_type the member name, session_id the
+    lead's. Only the recorded fields are real."""
+    return captured_frame("taskcompleted_teammate_inprocess_turn_end")
+
+
+def recorded_fields_posttooluse_teammate_inprocess_taskupdate_completed():
+    """A recorded FIELD LIST, not a recorded key set: in-process teammate
+    PostToolUse(TaskUpdate, status=completed)
+    for its own task: agent_id present, no teammate_name or team_name.
+    tool_response content was not recorded, so the gate reads the disk."""
+    return captured_frame("posttooluse_teammate_inprocess_taskupdate_completed")

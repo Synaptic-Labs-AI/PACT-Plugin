@@ -92,7 +92,9 @@ def _marker_files(home: Path) -> list[str]:
 def _task_data(subject: str) -> dict:
     """Disk-shape task record both paths read (b1 via read_task_json, b2 via
     its disk-fallback). owner + subject define the occupant; handoff present so
-    both paths reach the writability gate (not the handoff-presence gate)."""
+    both paths reach the marker claim; the no-context deferral (b1 before its
+    task read, b2 after its eligibility checks) is the only thing that stops
+    an unwritable fire, before any claim."""
     return {
         "id": TASK_ID,
         "owner": OWNER,
@@ -338,12 +340,12 @@ class TestReverseOrderingBenign:
     CANNOT poison.
 
     These are deliberately NOT gate-coupled: already_emitted() would dedup the
-    second fire even without the writability gate, which is EXACTLY why the
+    second fire even without the no-context deferral, which is EXACTLY why the
     reverse direction is safe. #917's poison requires the UNWRITABLE fire to come
     FIRST and claim the marker before any successful write (the headline
     SEQUENCE). Here the writable fire claims first, so the marker honestly
-    reflects a written event and the later unwritable fire (a) defers at its
-    writability gate and (b) could not corrupt the marker even if it reached
+    reflects a written event and the later unwritable fire (a) defers at the
+    no-context deferral and (b) could not corrupt the marker even if it reached
     already_emitted(). These pin no-double-emit + marker-integrity for the two
     orderings the headline SEQUENCE does not cover.
 
