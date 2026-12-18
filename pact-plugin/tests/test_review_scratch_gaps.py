@@ -558,7 +558,7 @@ def _unjudged_cases():
             return _fake_stat(st, st_dev=st.st_dev + 1) if st.st_ino == sub_ino else st
 
         monkeypatch.setattr(review_scratch.os, "stat", other_device)
-        return f"cannot judge: mount point at {root / 'r01' / 'sub'}"
+        return f"cannot judge: mount point at {json.dumps(str(root / 'r01' / 'sub'))}"
 
     def fd_exhaustion(monkeypatch, root, parent):
         real_open = os.open

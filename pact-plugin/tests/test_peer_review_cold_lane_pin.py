@@ -726,7 +726,7 @@ class TestReviewScratchLifecycle:
          "before running `end` for that round, since it can recreate a round that `end` removed.", (
          "the killed- and background-begin re-run rule and its wait-before-end condition")),
         ("never while a warm reviewer of that round still runs probes in its lane. Until then, a round with nothing "
-         "written under its root for the orphan age can be removed by another session's sweep: when you leave a "
+         "written or changed under its root for the orphan age can be removed by another session's sweep: when you leave a "
          "review open across a long break, tell the user.", (
          "the open-round warning, placed where the round's end state is defined")),
         (f"Whenever a round-start `begin` warns that its sweep stopped at its {BUDGET} time budget, skipped a root "
