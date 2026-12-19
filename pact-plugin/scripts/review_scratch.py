@@ -205,7 +205,11 @@ the rounds in the aside when it judges it idle; if no sweep is running,
 renaming the aside back to the root's name keeps this session's rounds. An
 aside changed longer ago or dated further ahead, one not yours, group- or
 other-writable or on another device, or a parent or aside begin cannot read
-does not stop it. A root that was not there when begin started and vanishes
+does not stop it. When begin makes a new root while an aside whose own marker
+names this session remains (after the sweep, when begin runs one), it warns
+'root moved aside by a sweep ... holds a newer root', naming every such aside:
+once no sweep is running, copy what is needed out of them and never rename one
+over the new root. A root that was not there when begin started and vanishes
 right after begin made it is a creation failure instead (exit 1, 'cannot create
 root').
 
@@ -3936,6 +3940,12 @@ def cmd_begin(args):
         exit3_sweep_lines = (
             ([] if sweep_skip else [sweep_summary]) + sweep_detail if sweeps else []
         )
+        if root_state is None:
+            # Older asides of this session do not stop begin, but the root it made takes
+            # their name; named after the sweep, which may have removed some of them.
+            aside_warning = own_aside_warning(root_real, args.session, root_present=True)
+            if aside_warning is not None:
+                warnings.append(aside_warning)
         try:
             free = measure_free(root_real)
         except OSError as exc:

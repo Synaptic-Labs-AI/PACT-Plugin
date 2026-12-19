@@ -4394,12 +4394,107 @@ def test_a_begin_whose_root_sits_aside_refuses_as_root_moved(tmp_path, capsys, m
             f"is running, rename it back to {root} to keep this session's rounds"
         ) in err, err
         assert not root.exists()
+    elif case in ("own-tag-stale", "own-tag-future-beyond-slack", "own-tag-just-over-the-hour"):
+        assert rc == 0, err
+        assert (root / "r01").is_dir()
+        warning = _own_aside_line(aside, root)
+        assert warning in err.splitlines(), err
+        if lane:
+            recreated = next(line for line in err.splitlines() if "recreated it empty" in line)
+            assert err.index(warning) < err.index(recreated), err
     else:
         assert rc == 0, err
         assert (root / "r01").is_dir()
         assert "root moved" not in err, err
     if aside is not None:
         assert (aside / "r01" / "work.txt").is_file()
+
+
+def _own_aside_line(aside, root):
+    """begin's warning for one aside of its own session left beside a new root."""
+    return (
+        f"review-scratch: warning: root moved aside by a sweep: an earlier root of this session is at {aside} "
+        f"while {root} holds a newer root; the sweep may still be running, or may have died or failed; once no "
+        f"sweep is running, copy what you need out of {aside} and never rename it over {root}, which would "
+        "replace the newer root; once a begin runs after the aside has been unchanged for 1 h, a sweep can "
+        "discard it when it judges the aside idle"
+    )
+
+
+def _own_aside(tmp_path, capsys):
+    """A parent holding this session's root moved aside (with its marker and a
+    round), and the root's path now empty."""
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700, exist_ok=True)
+    root = parent / f"pact-review-{OWN}"
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 0, err
+    (root / "r01" / "work.txt").write_text("x", encoding="utf-8")
+    aside = parent / f"{review_scratch.SWEEPING_PREFIX}{OWN}-424242-{LEFTOVER_SUFFIX}"
+    os.rename(root, aside)
+    return parent, root, aside
+
+
+def test_begin_names_every_own_aside_left_beside_its_new_root(tmp_path, capsys, monkeypatch):
+    """Two asides of this session, both unchanged past the hour, are named on one
+    line when begin makes a new root."""
+    monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "0")
+    parent, root, first = _own_aside(tmp_path, capsys)
+    second = parent / f"{review_scratch.SWEEPING_PREFIX}{OWN}-434343-0badc0df"
+    shutil.copytree(first, second, symlinks=True)
+    later = time.time() + review_scratch.LEFTOVER_ACTIVE_SECONDS + HOUR
+    monkeypatch.setattr(review_scratch, "_now", lambda: later)
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 0, err
+    lines = [line for line in err.splitlines() if "root moved aside by a sweep" in line]
+    expected = [
+        f"review-scratch: warning: root moved aside by a sweep: earlier roots of this session are at {a}, {b} "
+        f"while {root} holds a newer root; the sweeps may still be running, or may have died or failed; once no "
+        f"sweep is running, copy what you need out of them and never rename one over {root}, which would replace "
+        "the newer root; once a begin runs after an aside has been unchanged for 1 h, a sweep can discard it "
+        "when it judges that aside idle"
+        for a, b in ((first, second), (second, first))
+    ]
+    assert len(lines) == 1 and lines[0] in expected, err
+
+
+def test_begin_whose_root_was_there_names_no_old_own_aside(tmp_path, capsys, monkeypatch):
+    """A begin that finds its root in place says nothing about an old aside of
+    its session beside it."""
+    monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "0")
+    parent, root, aside = _own_aside(tmp_path, capsys)
+    later = time.time() + review_scratch.LEFTOVER_ACTIVE_SECONDS + HOUR
+    monkeypatch.setattr(review_scratch, "_now", lambda: later)
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 0, err  # this begin makes the new root and warns; the next one finds it in place
+    assert _own_aside_line(aside, root) in err.splitlines(), err
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r02", "--min-free-gb", "0"
+    )
+    assert rc == 0, err
+    assert aside.is_dir()
+    assert "root moved" not in err, err
+
+
+def test_begin_names_no_own_aside_its_own_sweep_deleted(tmp_path, capsys, monkeypatch):
+    """A round-start begin whose sweep deletes this session's old aside (idle
+    past the orphan age) does not name it when it makes the new root."""
+    parent, root, aside = _own_aside(tmp_path, capsys)
+    later = time.time() + (review_scratch.DEFAULT_ORPHAN_HOURS + 4) * HOUR
+    monkeypatch.setattr(review_scratch, "_now", lambda: later)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01", "--min-free-gb", "0"
+    )
+    assert rc == 0, err
+    assert json.loads(out)["swept"] == [str(aside)], out
+    assert not os.path.lexists(aside)
+    assert "root moved" not in err, err
 
 
 def test_begin_sweeps_a_stale_sibling_and_reports_it(tmp_path, capsys, monkeypatch):
@@ -6943,8 +7038,9 @@ def _two_fresh_root(parent, newer_hours):
     ids=["newest-counted", "dated-ahead-capped", "far-ahead-not-counted"],
 )
 def test_a_live_record_is_dated_by_the_newest_counted_entry(tmp_path, capsys, monkeypatch, newer_hours, when):
-    """The sweep command walks a root it records live to the end and dates the
-    record by its newest counted entry, not the first fresh one it reached; an
+    """The sweep command walks a root it records live up to WALK_ON_LIMIT entries
+    past the first fresh one and dates the record by the newest counted entry it
+    reached, not the first fresh one; an
     entry dated less than 1 h ahead counts at the sweep's own time, and one
     further ahead does not count."""
     _now_box(monkeypatch)
@@ -8144,6 +8240,35 @@ def _dead_leftover(monkeypatch, parent):
         (leftover / "r01" / sub / "f.txt").write_text("x", encoding="utf-8")
         _age(leftover / "r01" / sub / "f.txt", 200)
     return leftover
+
+
+@pytest.mark.parametrize("ctime", ["recent", "old"])
+@pytest.mark.parametrize("kind", ["root", "leftover"])
+def test_a_files_change_time_alone_keeps_it_live(tmp_path, capsys, clock, monkeypatch, kind, ctime):
+    """A single-link file whose modification time is past the orphan age but whose
+    change time is within it keeps a session root or a dead sweeper's leftover
+    live; with that change time old too, the same tree is swept."""
+    parent = sweep_parent_dir(tmp_path)
+    if kind == "root":
+        target = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/live.txt",))
+        live = target / "r01" / "live.txt"
+    else:
+        target = _dead_leftover(monkeypatch, parent)
+        live = target / "r01" / "a" / "live.txt"
+        live.write_text("x", encoding="utf-8")
+        _age(live, 200)
+        _date_subdirs(target, NOW - 200 * HOUR)
+    if ctime == "recent":
+        # Real change times read a year old against NOW, so only this one is recent.
+        _patch_stat_for_name(monkeypatch, "live.txt", st_ctime=NOW - HOUR, st_nlink=1)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    if ctime == "old":
+        assert payload["swept"] == [str(target)], payload
+        return
+    assert payload["swept"] == [], payload
+    assert _reasons(payload)[target.name] == f"live: {live}", payload
+    assert live.is_file()
 
 
 def test_a_dead_leftovers_delete_re_stamps_its_aside(tmp_path, capsys, monkeypatch):
@@ -12672,7 +12797,10 @@ def test_begin_refuses_a_root_moved_during_its_own_sweep(tmp_path, capsys, monke
     assert out == ""
     real = os.path.realpath(parent) + f"/pact-review-{OWN}"
     assert f"review-scratch: refused: {review_scratch.root_moved_refusal(real, before_round=True)}; pruned=r01" in err, err
-    assert "root moved before begin could create the round (most likely another session's sweep): " in err, err
+    assert (
+        "review-scratch: refused: root moved before begin could create the round (most likely another "
+        f"session's sweep): {real}; re-run begin; pruned=r01"
+    ) in err, err
     assert "review-scratch: sweep parent=" in err, err
     assert not (aside / "r02").exists(), "begin wrote a round into the moved root"
     assert not (root / "r02").exists(), "begin wrote a round into the directory now at the path"
@@ -14369,8 +14497,11 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "the rounds in the aside when it judges it idle; if no sweep is running, renaming the aside back to the root's name keeps this "
             "session's rounds. An aside changed longer ago or dated further ahead, one "
             "not yours, group- or other-writable or on another device, or a parent or aside begin cannot read does "
-            "not stop it. A root that was not there when begin started and vanishes right after begin made it is a "
-            "creation failure instead (exit 1, 'cannot create root').",
+            "not stop it. When begin makes a new root while an aside whose own marker names this session remains "
+            "(after the sweep, when begin runs one), it warns 'root moved aside by a sweep ... holds a newer root', "
+            "naming every such aside: once no sweep is running, copy what is needed out of them and never rename one "
+            "over the new root. A root that was not there when begin started and vanishes right after begin made it "
+            "is a creation failure instead (exit 1, 'cannot create root').",
             f"Its {review_scratch.SWEEP_BUDGET_SECONDS:g} s time budget bounds the whole sweep: once it is spent no walk starts and no root is "
             "moved aside, a running walk stops, keeping its root, and a running re-check of a root already moved aside "
             "stops and moves it back; each such root is left for a later sweep.",
