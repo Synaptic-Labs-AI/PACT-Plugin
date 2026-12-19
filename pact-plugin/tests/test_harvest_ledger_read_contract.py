@@ -556,6 +556,32 @@ class TestExistenceCountSurvivesTruncation:
         assert two_plus != -1, "no `2` or more: routing clause in Step 8"
         assert "A `Grep` call that returns an error is NOT `0`: refuse and report" in step8[two_plus:]
 
+    def _awk_refusal(self, skill_text):
+        step8 = region(skill_text, "### Step 8", "### Step 9")
+        assert step8, "Step 8 region is empty — nothing was read"
+        plain = step8.replace("`", "")
+        head = "**An awk error"
+        start = plain.find(head)
+        assert start != -1, f"no {head!r} sentence in Step 8"
+        return plain, start, plain[start:plain.find(".", start) + 1]
+
+    def test_an_awk_error_after_a_count_of_one_refuses(self, skill_text):
+        _, _, sentence = self._awk_refusal(skill_text)
+        assert sentence.startswith("**An awk error,"), sentence
+        assert "is NOT an empty processed set: refuse and report to the team-lead." in sentence, sentence
+
+    def test_an_empty_extract_after_a_count_of_one_refuses(self, skill_text):
+        _, _, sentence = self._awk_refusal(skill_text)
+        assert "or an empty extract after Grep counted 1, is NOT an empty processed set" in sentence, sentence
+        assert "refuse and report" in sentence, sentence
+
+    def test_the_awk_refusal_sits_in_the_count_of_one_branch(self, skill_text):
+        plain, start, _ = self._awk_refusal(skill_text)
+        extract = plain.find("extract it with awk")
+        zero = plain.find("0 (Grep reports no matches)")
+        assert -1 not in (extract, zero), (extract, zero)
+        assert extract < start < zero, (extract, start, zero)
+
 
 class TestUnionRuleIsCoupledAcrossItsThreeSites:
     """The union rule at its write site and both reader sites.

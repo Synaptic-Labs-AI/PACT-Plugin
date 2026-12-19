@@ -430,6 +430,14 @@ def test_control_arm1_fires_on_each_spelling():
         assert ARM1.search(spelling), f"ARM 1 blind to {spelling}"
 
 
+def test_control_arm1_fires_on_the_agent_memory_root():
+    """The agent-memory root is a config-dir path like any other: no carve-out."""
+    for spelling in ("~/.claude/agent-memory/", "$HOME/.claude/agent-memory/",
+                     "`~/.claude/agent-memory/<agent-type>/`",
+                     "Write(~/.claude/agent-memory/**)"):
+        assert ARM1.search(spelling), f"ARM 1 blind to the agent-memory root in {spelling}"
+
+
 def test_control_arm1_stays_quiet_on_a_different_root():
     for quiet in ("$CLAUDE_PROJECT_DIR/.claude/CLAUDE.md",  # project dir, not config root
                   "`.claude/` as a file category",           # narrative
