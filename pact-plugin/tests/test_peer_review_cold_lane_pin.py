@@ -773,7 +773,7 @@ class TestReviewScratchLifecycle:
          "If `begin` is killed before it prints its JSON, or keeps running in the background past the timeout, "
          "re-run the same `begin` with the same label and use the round it prints; if the first `begin` still "
          "runs in the background, never stop it: wait for that background task to finish "
-         "before running `end` for that round, since it can recreate a round that `end` removed.",
+         "before running `end` for that round.",
          "the killed- and background-begin re-run rule and its wait-before-end condition"),
         ("Dispatch: `begin` created its round",
          f"Whenever a round-start `begin` that created its round (exit 0 or 4) warns that its sweep stopped at its "
@@ -853,8 +853,8 @@ class TestReviewScratchLifecycle:
          "deleting it;", "the absent round in a named aside"),
         ("Dispatch: round end",
          "when the warning says the root's path `holds a newer root`, also tell the user to copy what is needed out "
-         "of the asides once no sweep is running and never to rename one over the root, which would replace the newer "
-         "root;", "the copy-out advice when a newer root holds the name"),
+         "of the asides once no sweep is running and never to rename one over the root;",
+         "the copy-out advice when a newer root holds the name"),
         ("Dispatch: round end",
          "otherwise tell the user that renaming one aside back to the root's name once no sweep is running keeps what "
          "it holds, and that what is needed is copied out of any other.", "the rename-back advice when the root is absent"),

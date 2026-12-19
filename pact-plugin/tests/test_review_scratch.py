@@ -4149,7 +4149,8 @@ def test_the_cache_reader_drops_a_record_whose_session_root_is_not_under_the_par
     "case, kept",
     [
         ("real", True), ("link", True), ("dotdot", True), ("other-real-dir", False),
-        ("newline-dir-link", False), ("relative", False), ("held-link", True), ("held-other-real-dir", False),
+        ("newline-dir-link", False), ("del-dir-link", False), ("relative", False), ("held-link", True),
+        ("held-other-real-dir", False), ("same-inode-other-device", False), ("same-inode-same-device", True),
     ],
 )
 def test_the_cache_reader_matches_the_parent_by_identity_not_spelling(tmp_path, monkeypatch, case, kept):
@@ -4157,19 +4158,35 @@ def test_the_cache_reader_matches_the_parent_by_identity_not_spelling(tmp_path, 
     any absolute spelling of that directory (a symlink to it, a '..' detour) keeps
     the record and names its root under the parent as this run spells it; a root
     in another real directory, one whose directory name holds a control character
-    (even through a symlink to the parent) or a relative one is dropped. A held
-    record is checked the same way; dropping it keeps its live record."""
+    (even through a symlink to the parent) or a relative one is dropped, and so is
+    one whose directory has the parent's inode on another device. A held record is
+    checked the same way; dropping it keeps its live record."""
     link = tmp_path / "link"
     link.symlink_to(tmp_path, target_is_directory=True)
     other = tmp_path / "other"
     other.mkdir()
     newline_dir = tmp_path / "nl\nx"
     newline_dir.symlink_to(tmp_path, target_is_directory=True)
+    del_dir = tmp_path / "d\x7fx"
+    del_dir.symlink_to(tmp_path, target_is_directory=True)
+    if case.startswith("same-inode-"):
+        parent_st = os.stat(tmp_path)
+        real_stat = os.stat
+        dev = parent_st.st_dev + (1 if case == "same-inode-other-device" else 0)
+
+        def faked(path, *args, **kwargs):
+            st = real_stat(path, *args, **kwargs)
+            if kwargs.get("dir_fd") is None and os.fspath(path) == str(other):
+                return _fake_stat(st, st_ino=parent_st.st_ino, st_dev=dev)
+            return st
+
+        monkeypatch.setattr(review_scratch.os, "stat", faked)
     monkeypatch.chdir(tmp_path)
     name = "pact-review-0a1b2c3d"
     spelled = {
         "real": tmp_path / name, "link": link / name, "dotdot": other / ".." / name,
-        "other-real-dir": other / name, "newline-dir-link": newline_dir / name,
+        "other-real-dir": other / name, "newline-dir-link": newline_dir / name, "del-dir-link": del_dir / name,
+        "same-inode-other-device": other / name, "same-inode-same-device": other / name,
         "relative": f"./{name}", "held-link": link / name, "held-other-real-dir": other / name,
     }
     root = str(spelled[case])
@@ -4186,6 +4203,24 @@ def test_the_cache_reader_matches_the_parent_by_identity_not_spelling(tmp_path, 
     assert (name in read) is kept, read
     if kept:
         assert read[name]["root"] == str(tmp_path / name), read
+
+
+def test_the_cache_reader_reads_nothing_when_the_parent_cannot_be_stated(tmp_path, monkeypatch):
+    """When the sweep parent's identity cannot be read through the own root, the
+    reader keeps no record, not even one that names no session root."""
+    real_stat = os.stat
+
+    def failing(path, *args, **kwargs):
+        if os.fspath(path) == ".." and kwargs.get("dir_fd") is not None:
+            raise PermissionError(errno.EACCES, "Permission denied", "..")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "stat", failing)
+    records = {
+        "pact-review-0a1b2c3d": _cache_record(),
+        "pact-review-0b1b2c3d": _cache_record(root=str(tmp_path / "pact-review-0b1b2c3d")),
+    }
+    assert _read_cache_with(tmp_path, records) == {}
 
 
 @pytest.mark.parametrize("recorded_in", ["this-parent", "other-parent"])
@@ -7019,6 +7054,28 @@ def test_a_live_records_walk_stops_at_a_keep_condition_and_stays_live(tmp_path, 
     assert rc == 0, err
     assert _reasons(payload)[root.name].startswith("live: "), payload
     assert _own_cache(parent)[root.name]["when"] == NOW - 2 * HOUR
+
+
+@pytest.mark.parametrize("past_bound", [True, False], ids=["newer-entry-past-the-bound", "newer-entry-at-the-bound"])
+def test_a_live_records_walk_stops_past_the_first_fresh_entry_plus_the_bound(tmp_path, capsys, monkeypatch, past_bound):
+    """The walk a live record continues stops once it visits more than
+    WALK_ON_LIMIT entries past the first fresh one, and the record is dated by
+    the newest entry it reached: r01/z.txt, listed after the top level, dates the
+    record only when it lies within the bound of the top-level a.txt."""
+    _now_box(monkeypatch)
+    monkeypatch.setattr(review_scratch, "WALK_LIMIT", 0)
+    parent = sweep_parent_dir(tmp_path)
+    (parent / f"pact-review-{OWN}").mkdir(mode=0o700)
+    root = _two_fresh_root(parent, 0.5)
+    top = [entry.name for entry in os.scandir(root)]
+    distance = len(top) + 1 - (top.index("a.txt") + 1)  # z.txt is the first entry after the top level
+    monkeypatch.setattr(review_scratch, "WALK_ON_LIMIT", distance - 1 if past_bound else distance)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload)[root.name] == f"live: {root / 'a.txt'}", payload
+    record = _own_cache(parent)[root.name]
+    when = NOW - 2 * HOUR if past_bound else NOW - HOUR / 2
+    assert (record["reason"], record["when"]) == (review_scratch.LIVE_REASON, when), record
 
 
 @pytest.mark.parametrize("caller", ["sweep-command", "begin"])
@@ -13500,9 +13557,10 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "A root the `sweep` command finds live after more than 1000000 entries, or one holding a record that a "
         "round-start `begin`'s time budget left or an earlier such record, is recorded (again on each such run) in "
         "the sweeping session's own root as `found live by the sweep command`, dated by the newest counted entry the "
-        "`sweep` command reaches, walking on to the end unless a directory it cannot read that someone may search, "
+        "`sweep` command reaches within 100000 entries past the first fresh one, unless a directory it cannot read "
+        "that someone may search, "
         "a mount point, a walk deeper "
-        "than 128 directories or an error stops it (or by the time of "
+        "than 128 directories or an error stops it sooner (or by the time of "
         "the sweep when that entry is dated ahead); while it is the same directory (device and inode), whatever its own times, and that date is "
         "within the orphan age, a round-start `begin` skips it without walking it or warning, so it no longer asks "
         "for the `sweep` command every round. The `sweep` command never reuses that record and judges the root "
@@ -14294,9 +14352,8 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "or an invalid flag or PACT_REVIEW_* value, except that"]),
         (["begin"], [
             f"(or PACT_REVIEW_MIN_FREE_GB; default {review_scratch.DEFAULT_MIN_FREE_GB:g})",
-            "A begin with --lane that finds its round missing creates it empty and warns ('recreated it empty'): the "
-            "round was missing, as when it was removed after the round-start begin, so send the rebuild message to the "
-            "round's reviewers already dispatched.",
+            "A begin with --lane that finds its round missing creates it empty and warns ('recreated it empty'): send "
+            "the rebuild message to the round's reviewers already dispatched.",
             "Missing parent components of the root are created 0o700",
             "never a reviewer's clone that happens to contain a tmp/ directory",
             "begin refuses (exit 2, 'root moved while begin was opening it ... re-run begin') and creates no round "
@@ -14306,8 +14363,7 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "A begin that finds no root while the parent holds an aside of this session's tag that changed within the "
             f"last {review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h and is dated at most "
             f"{review_scratch.FUTURE_SLACK_SECONDS / 3600:g} h ahead refuses too, with 'root moved aside by a sweep', "
-            "naming the aside, and creates nothing. The sweep that made it may still be running, or may have died or "
-            "failed, so re-run begin once that path is gone or has been unchanged for "
+            "naming the aside, and creates nothing. Re-run begin once that path is gone or has been unchanged for "
             f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h, though once begin runs after that hour a sweep can discard "
             "the rounds in the aside when it judges it idle; if no sweep is running, renaming the aside back to the root's name keeps this "
             "session's rounds. An aside changed longer ago or dated further ahead, one "
@@ -14333,9 +14389,10 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             f"begin, only by the sweep command; one that command finds live past {review_scratch.WALK_LIMIT} entries, "
             "or after a begin's "
             "time budget left it and recorded it, or after an earlier such record, is recorded instead (again on each "
-            "such run), dated by the newest counted entry that command reaches, walking on to the end unless a "
+            "such run), dated by the newest counted entry that command reaches within "
+            f"{review_scratch.WALK_ON_LIMIT} entries past the first fresh one, unless a "
             f"directory it cannot read that someone may search, a mount point, a walk deeper than {review_scratch.WALK_DEPTH_LIMIT} directories or "
-            "an error stops it (or by "
+            "an error stops it sooner (or by "
             "the time of the sweep when that entry is dated ahead), and begin then skips it without a walk or a "
             "warning while it is the same directory (device and inode), whatever its own times, and that date is "
             "within the orphan age. A root that turns stale sooner (its evidence hard-linked or removed) "
@@ -14383,19 +14440,23 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "a sweep holding the root aside", "root moved aside by another session's sweep",
             "name restores this session's rounds", "though a begin re-run after that hour discards",
             "the round vanished since the round-start begin",
+            "walking on to the end", "The sweep that made it may still be running",
+            "the round was missing, as when it was removed",
         ]),
         (["end"], [
             "a part it could not remove is reported (exit 4)",
             "A round missing under --root reports absent= (exit 0); when a sweep moved this session's root aside and "
-            "the aside's own marker names this session, a warning names every such aside: an aside may still hold the "
-            "round and a sweep may still be deleting it.",
+            "the aside's own marker names this session, a warning names every such aside.",
             "When the root is absent, renaming one aside back to the root once no sweep is running keeps what it holds, "
             "as for prune, and what is needed is copied out of any other;",
             "when a newer root holds the root's name, copy what is needed out of the asides once no sweep is running "
-            "and never rename one over the root, which would replace the newer root.",
+            "and never rename one over the root.",
             f"Once a begin runs after an aside has been unchanged for {review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can "
             "discard it when it judges that aside idle.",
-        ], ["holds this session's rounds", "when the root itself is absent and a sweep", "a warning names the aside:"]),
+        ], [
+            "holds this session's rounds", "when the root itself is absent and a sweep", "a warning names the aside:",
+            "a sweep may still be deleting it", "which would replace the newer root",
+        ]),
         (["prune"], [
             "With --keep 0 it removes every child it may remove",
             "then the root itself",
@@ -14407,16 +14468,17 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "aside), it reports root=gone with a warning and leaves the emptied directory for that sweep to remove; "
             "another directory at the name is left alone (root=left, exit 4, 'root changed before removal').",
             "A root that is absent reports kept=- pruned=- skipped=- and exits 0; when a sweep moved it aside and the "
-            "aside's own marker names this session, a warning names every such aside: the sweep may still be running, "
-            "or may have died or failed, and once no sweep is running, renaming one aside back to the root keeps its "
+            "aside's own marker names this session, a warning names every such aside: once no sweep is running, "
+            "renaming one aside back to the root keeps its "
             "rounds (copy what is needed out of any other), while once a begin runs after an aside has been unchanged "
             f"for {review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard it when it judges that aside idle.",
         ], [
             "(not a round, the session marker or the sweep cache)", "the root restores this session's rounds",
             "while a begin run once the aside has been unchanged for 1 h discards them",
+            "the sweep may still be running",
         ]),
         (["sweep"], [
-            "whose marker names its tag or, with no marker (as in a root an older plugin version made), which holds an "
+            "whose marker names its tag or, with no marker, which holds an "
             "rNN directory; one with no marker and no rNN directory is kept.",
             "renamed back to pact-review-TAG when its own marker names TAG, the run is not --dry-run and that name is free",
             "when its name was taken meanwhile it stays aside with a warning",
@@ -14428,9 +14490,7 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "keeps it.",
             "a heartbeat that reaches the moved root itself before the re-check (its session already held it open) "
             "renames it back; an aside that is empty at the re-check is deleted, not renamed back; when a fresh root "
-            "is at the name (made by an older plugin's begin, by a begin after the aside sat unchanged for an hour or "
-            "while it is dated more than an hour ahead, by a begin that cannot list the parent directory, or by hand), "
-            "the aside is still deleted, with a warning that the old root's rounds are lost when a directory is at the name just "
+            "is at the name, the aside is still deleted, with a warning that the old root's rounds are lost when a directory is at the name just "
             "before or just after the delete (the warning names a non-directory there as one instead)",
             "when the aside itself could not be removed, while its device, inode and times are unchanged",
             "A root is idle when no single-link file and no directory below it was modified or changed (its "
@@ -14460,9 +14520,10 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             f"orphan age. A root the sweep command finds live past {review_scratch.WALK_LIMIT} entries, or that holds a "
             "budget record or an "
             "earlier such record, is recorded (again on each such run) as 'found live by the sweep command' instead, "
-            "dated by the newest counted entry the sweep command reaches, walking on to the end unless a directory "
+            "dated by the newest counted entry the sweep command reaches within "
+            f"{review_scratch.WALK_ON_LIMIT} entries past the first fresh one, unless a directory "
             f"it cannot read that someone may search, a mount point, a walk deeper than {review_scratch.WALK_DEPTH_LIMIT} directories or an error "
-            "stops it (or by the "
+            "stops it sooner (or by the "
             "time of the sweep when that entry is dated ahead): a round-start begin skips it without a walk or a "
             "warning while it is the same directory (device and inode), whatever its own times, and that date is "
             "within the orphan age, and the sweep command never reuses it. A cannot-delete record the root holds is "
@@ -14477,23 +14538,21 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "writes nothing when another sweep of this session changed the file after this one read it; a change "
             "between that check and the write is not covered.",
             "Such an aside exits 4; when its own marker still names TAG and pact-review-TAG is free it "
-            "is renamed back to that name, with a warning, so it blocks no begin of its session; otherwise it stays "
+            "is renamed back to that name, with a warning; otherwise it stays "
             "aside. Either way it is kept while the entry it could not remove remains or, when the aside itself could "
             "not be removed, while its device, inode and times are unchanged.",
             "That record is written only when you have your own root (pact-review-SESSION under --parent), so "
             "without one every sweep exits 4 on it again, and an aside's record lapses at the orphan age.",
-            "A root renamed back is walked first and kept so only when it is judged stale, so a session that "
-            "resumes into it keeps it as live; a round-start begin whose walk stops at its entry limit or time budget "
-            "keeps it with no line at all, since it may be live, without renewing the record or asking for the sweep "
-            "command.",
+            "A root renamed back is walked first and kept so only when it is judged stale; a round-start begin whose "
+            "walk stops at its entry limit or time budget keeps it with no line at all, without renewing the record or "
+            "asking for the sweep command.",
             "All of the sweep's records live in that root, so they last only for the session that wrote them: wrap-up "
             "removes them with the root, so a new session's first round can warn about the entry limit again, and a "
             "root that cannot be deleted is tried again once per session.",
-            "Those walks count only changes made after the record's date, since the failed delete re-dated what it "
-            "entered or emptied; the record holds for two orphan ages, and each sweep that judges it stale renews it: a dead root stays kept, with the remove-by-hand line at each sweep, "
+            "Those walks count only changes made after the record's date; the record holds for two orphan ages, and each sweep that judges it stale renews it: a dead root stays kept, with the remove-by-hand line at each sweep, "
             "until the entry it could not remove is removed or replaced (one fixed in place stays held until it is "
             "removed), its times change (when the aside itself could not be removed), or no sweep judges it stale "
-            "within two orphan ages of the record's date (a sweep gap that long, or a session that resumed into it).",
+            "within two orphan ages of the record's date.",
             f"One dated more than {review_scratch.FUTURE_SLACK_SECONDS / 3600:g} h ahead is judged instead, with a "
             "warning naming it.",
             "Output: one JSON line {swept, skipped, failed, dry_run}; the stderr summary line JSON-quotes each name, "
@@ -14506,11 +14565,9 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "parent, so a missing or unsafe parent is not refused.",
             "A root with nothing to date is kept (no-evidence).",
             "A file left with one link when another root's delete removes its other name reads as changed then, so a "
-            "dead root sharing a hard-linked file with a root the sweep just deleted waits one more orphan age; "
-            "nothing live is deleted.",
+            "dead root sharing a hard-linked file with a root the sweep just deleted waits one more orphan age.",
             "--session must be exactly 8 lowercase hex characters; anything else exits 1.",
-            "whatever the PID in its name: a running sweeper re-stamps its aside more often than that, so one left by "
-            "a killed sweeper is taken over once that time has passed.",
+            "whatever the PID in its name; one left by a killed sweeper is taken over once that time has passed.",
             "while those entries are dated ahead: a later sweep removes it once those dates plus the orphan age pass, "
             "or remove it by hand once its session is dead. A directory below a root or an aside that the walk cannot "
             "read keeps it without judging it ('cannot judge: unreadable directory \"PATH\"'), unless it has no search (x) "
@@ -14537,7 +14594,7 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "a round-start begin then skips a no-marker, marker-mismatch, unusable-marker, group/other-writable or "
             "other-device root without the warning",
             "one replaced by another directory between the sweep's stat and open is skipped without a warning ('changed during check')",
-            "It reaches only entries directly under --parent, so sessions whose TMPDIR resolves to different directories never sweep each other.",
+            "It reaches only entries directly under --parent.",
             "A moved-aside leftover that an interrupted sweep left behind (.pact-review-sweeping-*) is also a candidate: it is judged and, when idle, deleted.",
         ], [
             "skipped silently", "different TMPDIR values", "a heartbeat before the re-check renames it back",
@@ -14564,7 +14621,12 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "removed or back-dated", "The failed delete re-dates what it emptied",
             "no directory below it changed within the orphan age", "'sweep failed PATH: ERROR' line",
             "('cannot judge: unreadable directory PATH')",
-            "a begin that starts after the move makes a fresh root"]),
+            "a begin that starts after the move makes a fresh root",
+            "walking on to the end", "an older plugin", "nothing live is deleted",
+            "so it blocks no begin of its session", "so a session that resumes into it keeps it as live",
+            "since it may be live", "since the failed delete re-dated", "or a session that resumed into it",
+            "a running sweeper re-stamps its aside more often than that",
+            "never sweep each other"]),
     ],
     ids=["main", "begin", "end", "prune", "sweep"],
 )
