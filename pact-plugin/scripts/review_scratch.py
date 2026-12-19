@@ -57,6 +57,7 @@ UNJUDGED_MARK = " without judging it: "
 JUDGED_AGAIN_TAIL = "a later sweep judges it again"  # ends every keep a later sweep re-judges
 ENTRY_LIMIT_TAIL = "run the sweep command, which has no entry limit, to judge it"
 STALE_RETRY_TAIL = "; the next sweep retries it"  # ends every stale root a failed move kept
+UNDELETABLE_TAIL = " by hand"  # ends every stale root an earlier sweep could not delete
 # Errors a later sweep would likely not hit again: a keep for one is not lasting.
 TRANSIENT_ERRNOS = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EINTR, errno.EAGAIN})
 NO_MARKER_REASON = "no-marker"  # no marker and no rNN directory: maybe not the helper's
@@ -299,11 +300,12 @@ repeats --orphan-hours only when this begin was given it; otherwise the age
 comes from PACT_REVIEW_ORPHAN_HOURS, as for sweep and wrap-up. When the parent
 or the script path holds a non-printable character, it prints no runnable
 command: it names the sweep command with that --session and the JSON-quoted
---parent instead, so the line stays whole. An invalid
-PACT_REVIEW_ORPHAN_HOURS, or a --session that is well-formed but not 8
-lowercase hex characters, skips the sweep with a warning; any error inside the
-sweep stops it with a warning, and begin goes on to create the round and keeps
-its own exit.
+--parent instead, so the line stays whole. It also counts the stale roots an
+earlier sweep could not delete and says to remove them by hand, as their lines
+below say. An invalid PACT_REVIEW_ORPHAN_HOURS, or a --session that is
+well-formed but not 8 lowercase hex characters, skips the sweep with a warning;
+any error inside the sweep stops it with a warning, and begin goes on to create
+the round and keeps its own exit.
 
 Output: one JSON object on stdout when the round is created (also on exit 4),
 none on exit 1, 2 or 3. Keys: root, round_dir, scratch_dir, tmp, tmpdir_len,
@@ -3548,7 +3550,7 @@ def undeletable_warning(path, reason, root=None):
     )
     return (
         f"{UNJUDGED_PREFIX}{quoted(path)}{was} although it is stale: {quoted(reason)}; "
-        f"an earlier sweep could not delete it, so remove {quoted(path)} by hand"
+        f"an earlier sweep could not delete it, so remove {quoted(path)}{UNDELETABLE_TAIL}"
     )
 
 
@@ -4195,6 +4197,11 @@ def cmd_begin(args):
                     )
                     if stale_kept:
                         parts.append(f"kept {stale_kept} stale root(s) it could not move aside")
+                    # Not among parts: the sweep command only keeps these again.
+                    undeletable = sum(
+                        line.startswith(UNJUDGED_PREFIX) and line.endswith(UNDELETABLE_TAIL)
+                        for line in sweep_warnings
+                    )
                     if sweep_stopped:
                         parts.append("stopped on an error before it finished")
                     if sweep_refused:
@@ -4207,6 +4214,11 @@ def cmd_begin(args):
                         sweep_hint += (
                             f"; the sweep {' and '.join(parts)}; to finish it run: "
                             f"{sweep_command}"
+                        )
+                    if undeletable:
+                        sweep_hint += (
+                            f"; the sweep kept {undeletable} stale root(s) an earlier sweep could "
+                            "not delete; remove them by hand (listed below)"
                         )
                     kept = [
                         line for line in sweep_warnings

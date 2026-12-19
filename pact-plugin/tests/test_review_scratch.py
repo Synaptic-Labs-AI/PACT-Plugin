@@ -225,7 +225,7 @@ def test_missing_root_is_success_for_end_and_prune(tmp_path, capsys):
     rc, out, err = run(capsys, "end", "--root", str(root), "--label", "r1")
     assert rc == 0
     assert out == ""
-    assert "absent=" in err
+    assert f"{_peer_review_trigger('absent=')}{root / 'r1'}" in err, err
     rc, out, _err = run(capsys, "prune", "--root", str(root), "--keep", "1")
     assert rc == 0
     assert out == ""
@@ -2293,6 +2293,7 @@ def test_exit3_refusal_line_names_pruned_labels(tmp_path, capsys, monkeypatch):
     assert rc == 3
     assert out == ""
     assert "(pruned=r0,r1)" in err
+    assert f"({_peer_review_trigger('pruned=<labels>', labels='r0,r1')})" in err, err
     assert not (root / "r2").exists()
 
 
@@ -4772,6 +4773,8 @@ def test_begin_names_every_own_aside_left_beside_its_new_root(tmp_path, capsys, 
         for a, b in ((first, second), (second, first))
     ]
     assert len(lines) == 1 and lines[0] in expected, err
+    assert lines[0].startswith(f"review-scratch: warning: {_peer_review_trigger('root moved aside by a sweep')}: "), err
+    assert f"while {_q(root)} {_peer_review_trigger('holds a newer root')};" in lines[0], err
 
 
 def test_begin_whose_root_was_there_names_no_old_own_aside(tmp_path, capsys, monkeypatch):
@@ -4947,6 +4950,8 @@ def test_keep_zero_reports_the_root_it_could_not_remove_truthfully(tmp_path, cap
             "review-scratch: prune keep=0 kept=- pruned=r01 skipped=- root=left; "
             f"failed={_q(real)}: {_q('root changed before removal')}"
         ), err
+        trigger = _peer_review_trigger('failed="<path>": "<error>"', path=str(real), error="root changed before removal")
+        assert lines[0].endswith(f"; {trigger}"), err
         assert os.path.isdir(real) and os.listdir(real) == [], "prune removed or filled the other directory"
 
 
@@ -7856,11 +7861,14 @@ def test_a_lane_begin_that_recreates_its_round_warns(tmp_path, capsys, monkeypat
         return
     payload = json.loads(out)
     assert set(payload) == BEGIN_JSON_KEYS | ({"lane_tmp_len"} if case.startswith("lane") else set()), payload
+    names = ("scratch_dir", "lane", "lane_tmp") if case.startswith("lane") else ("scratch_dir",)
+    assert all(_peer_review_trigger(name) in payload for name in names), payload
     line = (
         f"review-scratch: warning: round r01 was missing and this --lane begin recreated it empty: "
         f"{_q(payload['round_dir'])}; {RECREATED_ROUND_TAIL}"
     )
     assert (line in err) is warns, err
+    assert (f"this --lane begin {_peer_review_trigger('recreated it empty')}: " in err) is warns, err
     if not warns:
         assert "recreated it empty" not in err, err
 
@@ -7981,6 +7989,7 @@ def test_the_free_space_hint_offers_a_re_check_for_roots_kept_without_judging(
     suffix = "" if hours is None else f" --orphan-hours {hours}"
     if keep == "entry-limit":
         assert _LASTING_HINT.format(n=1) + f"; to re-check them run: {command}{suffix}\n" in err, err
+        assert f"; {_peer_review_trigger('to re-check them run:')} {command}" in err, err
         assert f"{review_scratch.UNJUDGED_PREFIX}{_q(kept)} without judging it: entry-limit" in err, err
         assert err.count("--orphan-hours") == (0 if hours is None else 1), err
     else:
@@ -8962,7 +8971,7 @@ def test_the_sweep_summary_line_json_quotes_its_parent(tmp_path, capsys, clock):
     make_session_root(parent, OWN)
     rc, payload, err = _sweep(capsys, parent, "--dry-run")
     assert rc == 0, err
-    summary = [ln for ln in err.splitlines() if ln.startswith("review-scratch: sweep parent=")]
+    summary = [ln for ln in err.splitlines() if ln.startswith(_peer_review_trigger("review-scratch: sweep parent="))]
     assert summary == [ln for ln in err.splitlines() if "sweep parent=" in ln], err
     assert len(summary) == 1, err
     assert summary[0].startswith(f"review-scratch: sweep parent={_q(parent)} orphan_hours="), summary
@@ -9593,8 +9602,9 @@ def test_an_exit3_counts_each_stale_root_a_failed_move_kept(tmp_path, capsys, cl
 
 
 def test_an_exit3_names_no_sweep_command_for_a_root_an_earlier_sweep_could_not_delete(tmp_path, capsys, monkeypatch):
-    """A stale root kept from the record of a failed delete is to be removed by hand,
-    so it adds no count and no sweep command to begin's exit-3 refusal."""
+    """A stale root kept from the record of a failed delete is to be removed by hand:
+    begin's exit-3 refusal counts it as its own kind and says so, and names no sweep
+    command for it, since a sweep would keep it again."""
     parent, root, offset, _attempts = _held_root_in_real_time(tmp_path, monkeypatch, capsys)
     offset[0] = (HELD_START_HOURS + 1) * HOUR
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
@@ -9606,6 +9616,10 @@ def test_an_exit3_names_no_sweep_command_for_a_root_an_earlier_sweep_could_not_d
     assert _held_line(root) in err.splitlines(), err
     assert "could not move aside" not in err, err
     assert "to finish it run:" not in err, err
+    assert (
+        f"; other sessions' review roots under {_q(parent)} are swept after 24 h idle; the sweep kept 1 stale "
+        "root(s) an earlier sweep could not delete; remove them by hand (listed below)\n"
+    ) in err, err
 
 @pytest.mark.parametrize("raised", ["oserror", "refusal"])
 def test_a_creation_failure_after_the_sweep_carries_the_sweep_report(
@@ -10776,6 +10790,18 @@ def test_a_sweep_stopped_after_a_failed_move_back_still_names_that_failure(tmp_p
 
 
 _ENTRY_LIMIT_TRIGGER = "run the sweep command, which has no entry limit"
+
+
+def _peer_review_trigger(form, **fill):
+    """A phrase of the helper's output that peer-review.md quotes for the lead to
+    match, checked to stand there in backticks, with each <name> placeholder
+    filled from fill. A test asserts the result in the output it names, so the
+    phrase drifting on either side reds."""
+    peer_review = Path(__file__).resolve().parents[1] / "commands" / "peer-review.md"
+    assert f"`{form}`" in peer_review.read_text(encoding="utf-8"), form
+    for name, value in fill.items():
+        form = form.replace(f"<{name}>", value)
+    return form
 
 
 @pytest.mark.parametrize(
@@ -13310,6 +13336,7 @@ def test_an_exit3_begin_whose_sweep_ran_out_of_time_says_how_to_finish_it(tmp_pa
         f"stopped at its {review_scratch.SWEEP_BUDGET_SECONDS:g} s time budget with 1 root(s) left; "
         f"to finish it run: {finish}\n"
     ) in err, err
+    assert f"; {_peer_review_trigger('to finish it run:')} {finish}\n" in err, err
     assert "--orphan-hours" not in err, err  # not given to begin, so not repeated
     assert _budget_line(root) in err
     assert root.is_dir()
@@ -14249,6 +14276,7 @@ def test_begin_refuses_a_root_taken_while_it_was_opening_or_reading_it(tmp_path,
     assert rc == review_scratch.REFUSED, err
     assert out == ""
     assert f"review-scratch: refused: {_moved_while_opening(str(root))}\n" in err, err
+    assert f"review-scratch: refused: {_peer_review_trigger('root moved')} while " in err, err
     assert "aside" in taken and not root.exists()
     assert how == "removed" or not (taken["aside"] / "r01").exists()
 
@@ -14265,6 +14293,7 @@ def test_begin_refuses_a_root_moved_after_its_scan_with_the_before_round_text(tm
     assert rc == review_scratch.REFUSED, err
     assert out == ""
     assert f"review-scratch: refused: {_moved_before_round(str(root))}\n" in err, err
+    assert f"review-scratch: refused: {_peer_review_trigger('root moved')} before " in err, err
     assert "aside" in taken and not root.exists()
     assert not (taken["aside"] / "r01").exists()
 
@@ -14554,7 +14583,10 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "orphan age pass; a root with no marker and no round kept for future-dated contents is counted among the "
         "roots to remove by hand, as its warning says. It counts roots kept "
         "for a passing reason (a no-marker root changed within the last hour, or a one-off error) apart from the "
-        "lasting ones and says a later sweep judges them again, without advising removal by hand. When the sweep stopped because its parent was refused (unopenable, unsafe or "
+        "lasting ones and says a later sweep judges them again, without advising removal by hand. It also counts the "
+        "stale roots an earlier sweep could not delete, `kept N stale root(s) an earlier sweep could not delete; "
+        "remove them by hand (listed below)`, and names no command for them, since a sweep would keep them again. "
+        "When the sweep stopped because its parent was refused (unopenable, unsafe or "
         "unreadable), the refusal says so and what that directory needs instead of naming a command. When the sweep was skipped the refusal says the sweep did not run, with an orphan "
         "age of 0 it names the flag or variable that disabled the sweep, and a `begin --lane`, which does not "
         "sweep, adds nothing about it. When that refusal names the `sweep` command, the peer-review instructions run "
@@ -15614,6 +15646,8 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "PACT_REVIEW_ORPHAN_HOURS, as for sweep and wrap-up.",
             "When the parent or the script path holds a non-printable character, it prints no runnable command: it names "
             "the sweep command with that --session and the JSON-quoted --parent instead, so the line stays whole.",
+            "It also counts the stale roots an earlier sweep could not delete and says to remove them by hand, as "
+            "their lines below say.",
             "any error inside the sweep stops it with a warning, and begin goes on to create the round and keeps its "
             "own exit.",
             f"A root whose walk needs more than the budget, or visits more than {review_scratch.WALK_LIMIT} entries, "
