@@ -3681,7 +3681,7 @@ def test_rollback_keeps_a_genuine_lane_tmp_failure(
 # Smoke arms, one per new path; the exhaustive matrix lives elsewhere.
 # ---------------------------------------------------------------------------
 
-NOW = 2_000_000_000
+NOW = int(time.time()) + 365 * 24 * 3600  # a year past the real clock, so real ctimes read old on any date
 HOUR = 3600
 
 
@@ -7193,6 +7193,11 @@ class _SortedScandir:
 def test_walk_limit_is_one_million():
     """The cap is high enough for a real dead root (261294 entries measured)."""
     assert review_scratch.WALK_LIMIT == 1_000_000
+
+
+def test_walk_on_limit_is_one_hundred_thousand():
+    """The CHANGELOG states this bound as a number."""
+    assert review_scratch.WALK_ON_LIMIT == 100_000
 
 
 def test_the_walk_stops_at_the_first_fresh_entry(tmp_path, capsys, clock, monkeypatch):
@@ -12924,18 +12929,12 @@ def test_a_lane_begin_refuses_a_root_moved_before_the_round(tmp_path, capsys, mo
     assert not (aside / "r01").exists(), "begin --lane wrote a round into the moved root"
 
 
-def _deleted_as_named(deleted, fresh):
-    """How the fresh-root warning names what the sweep deleted: the name the sweep found
-    it under (as in swept=), or 'the earlier root at ROOT' for a root it moved aside
-    itself, never the temporary aside name it gave the entry before the delete."""
-    return f"the earlier root at {deleted}" if deleted == fresh else deleted
-
-
-def _fresh_root_warning(parent, tag, deleted):
+def _fresh_root_warning(parent, tag, named):
     """The warning a sweep gives when it deletes a moved-aside root whose session
-    has since made a fresh root under the same name, as an exact pattern."""
+    has since made a fresh root under the same name, as an exact pattern; named is
+    how it names what it deleted."""
     fresh_path = f"{parent}/pact-review-{tag}"
-    aside = re.escape(_deleted_as_named(str(deleted), fresh_path))
+    aside = re.escape(named)
     fresh = re.escape(fresh_path)
     return re.compile(
         rf"^review-scratch: warning: sweep deleted {aside}, judged idle past the "
@@ -12979,7 +12978,9 @@ def test_a_root_remade_after_the_move_is_kept_and_the_lost_rounds_are_warned(
         )
     rc, payload, err = _sweep(capsys, parent)
     assert len(calls) == 2, calls
-    warned = _fresh_root_warning(parent, tag, moved).findall(err)
+    # A root it moved aside itself is named by its own path; a leftover by the name it was found under.
+    named = f"the earlier root at {parent}/pact-review-{tag}" if kind == "root" else str(moved)
+    warned = _fresh_root_warning(parent, tag, named).findall(err)
     if case == "delete-failed":
         assert rc == review_scratch.DELETE_FAILED, err
         assert warned == [], err
@@ -13039,7 +13040,7 @@ def test_the_name_is_checked_before_and_after_the_delete(tmp_path, capsys, clock
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert payload["swept"] == [str(moved)], payload
-    aside = re.escape(_deleted_as_named(str(moved), str(at_name)))
+    aside = re.escape(f"the earlier root at {at_name}")
     head = rf"^review-scratch: warning: sweep deleted {aside}, judged idle past the orphan age, "
     named = re.escape(str(at_name))
     gone = when == "before-delete-then-gone"  # only the check before the delete saw it: past tense
@@ -14359,7 +14360,7 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "begin refuses (exit 2, 'root moved while begin was opening it ... re-run begin') and creates no round "
             "and no new root. It checks this again before pruning extra rounds for free space and just before creating the "
             "round (after the sweep, when begin runs one) and refuses "
-            "the same way, with 'root moved before begin could create the round'.",
+            "the same way, with 'root moved before begin could create the round ... re-run begin'.",
             "A begin that finds no root while the parent holds an aside of this session's tag that changed within the "
             f"last {review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h and is dated at most "
             f"{review_scratch.FUTURE_SLACK_SECONDS / 3600:g} h ahead refuses too, with 'root moved aside by a sweep', "

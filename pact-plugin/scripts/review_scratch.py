@@ -196,17 +196,18 @@ before begin opened it, or another directory took its name, begin refuses (exit
 round and no new root. It checks this again before pruning extra rounds for
 free space and just before creating the round (after the sweep, when begin runs
 one) and refuses the same way, with 'root moved before begin could create the
-round'. A begin that finds no root while the parent holds an aside of this
-session's tag that changed within the last {LEFTOVER_ACTIVE_SECONDS / 3600:g} h and is dated at most {FUTURE_SLACK_SECONDS / 3600:g} h ahead
-refuses too, with 'root moved aside by a sweep', naming the aside, and creates
-nothing. Re-run begin once that path is gone or has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h,
-though once begin runs after that hour a sweep can discard the rounds in the
-aside when it judges it idle; if no sweep is running, renaming the aside back
-to the root's name keeps this session's rounds. An aside changed longer ago or
-dated further ahead, one not yours, group- or other-writable or on another
-device, or a parent or aside begin cannot read does not stop it. A root that
-was not there when begin started and vanishes right after begin made it is a
-creation failure instead (exit 1, 'cannot create root').
+round ... re-run begin'. A begin that finds no root while the parent holds an
+aside of this session's tag that changed within the last {LEFTOVER_ACTIVE_SECONDS / 3600:g} h and is dated at
+most {FUTURE_SLACK_SECONDS / 3600:g} h ahead refuses too, with 'root moved aside by a sweep', naming the
+aside, and creates nothing. Re-run begin once that path is gone or has been
+unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, though once begin runs after that hour a sweep can discard
+the rounds in the aside when it judges it idle; if no sweep is running,
+renaming the aside back to the root's name keeps this session's rounds. An
+aside changed longer ago or dated further ahead, one not yours, group- or
+other-writable or on another device, or a parent or aside begin cannot read
+does not stop it. A root that was not there when begin started and vanishes
+right after begin made it is a creation failure instead (exit 1, 'cannot create
+root').
 
 A begin with --lane that finds its round missing creates it empty and warns
 ('recreated it empty'): send the rebuild message to the round's reviewers

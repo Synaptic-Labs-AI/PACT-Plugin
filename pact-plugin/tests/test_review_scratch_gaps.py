@@ -11,6 +11,7 @@ import errno
 import json
 import os
 import tempfile
+import time
 import types
 from pathlib import Path
 
@@ -18,7 +19,7 @@ import pytest
 
 import review_scratch  # pyright: ignore[reportMissingImports]  # conftest adds scripts/ to sys.path
 
-NOW = 2_000_000_000
+NOW = int(time.time()) + 365 * 24 * 3600  # a year past the real clock, so real ctimes read old on any date
 HOUR = 3600
 OWN = "11111111"
 
