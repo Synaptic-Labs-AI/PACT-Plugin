@@ -69,6 +69,7 @@ _QUOTED_CASES = [
     ("a\x7fb", '"a\\u007fb"'),  # DEL
     ("a\nb\tc", '"a\\nb\\tc"'),  # C0 keeps JSON's own short escapes
     ("é ü", '"é ü"'),  # printable non-ASCII and space stay as they are
+    ("a\U0001f600b", '"a\U0001f600b"'),  # a printable character above U+FFFF stays as it is, not a surrogate pair
 ]
 
 
