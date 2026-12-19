@@ -3500,7 +3500,7 @@ def sweep_stopped_warning(exc, result, dry_run=False):
     if not result["swept"]:
         return f"review-scratch: warning: sweep stopped: {reason}"
     done = "would sweep" if dry_run else "already swept"
-    return f"review-scratch: warning: sweep stopped: {reason}; {done}: {', '.join(result['swept'])}"
+    return f"review-scratch: warning: sweep stopped: {reason}; {done}: {', '.join(quoted(path) for path in result['swept'])}"
 
 
 def undeletable_warning(path, reason, root=None):
@@ -4028,7 +4028,7 @@ def cmd_begin(args):
             if ran_out:
                 sweep_warnings.append(
                     f"review-scratch: warning: sweep stopped at its {SWEEP_BUDGET_SECONDS:g} s "
-                    f"time budget; left for the next sweep: {', '.join(ran_out)}"
+                    f"time budget; left for the next sweep: {', '.join(quoted(path) for path in ran_out)}"
                 )
             if sweep_overruns:
                 sweep_warnings.append(

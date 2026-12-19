@@ -12067,7 +12067,7 @@ def test_begin_names_the_roots_a_raising_sweep_already_removed(tmp_path, capsys,
         capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0"
     )
     assert rc == 0, err
-    assert f"review-scratch: warning: sweep stopped: boom; already swept: {first}\n" in err
+    assert f"review-scratch: warning: sweep stopped: boom; already swept: {_q(first)}\n" in err
     assert "sweep skipped" not in err
     assert json.loads(out)["swept"] == [str(first)]
     assert not first.exists() and second.is_dir()
@@ -12083,7 +12083,7 @@ def test_the_sweep_command_names_the_roots_it_removed_before_raising(tmp_path, c
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 2, err
     assert payload == {}
-    assert f"review-scratch: warning: sweep stopped: boom; already swept: {first}\n" in err
+    assert f"review-scratch: warning: sweep stopped: boom; already swept: {_q(first)}\n" in err
     assert not first.exists()
 
 
@@ -12096,7 +12096,7 @@ def test_a_dry_run_sweep_that_raises_names_what_it_would_sweep(tmp_path, capsys,
     rc, payload, err = _sweep(capsys, parent, "--dry-run")
     assert rc == 2, err
     assert payload == {}
-    assert f"review-scratch: warning: sweep stopped: boom; would sweep: {first}\n" in err
+    assert f"review-scratch: warning: sweep stopped: boom; would sweep: {_q(first)}\n" in err
     assert "already swept" not in err
     assert first.is_dir()
 
@@ -12130,7 +12130,7 @@ def test_the_sweep_command_writes_its_kept_warnings_before_raising(
     assert kept_line in err, err
     assert kept.is_dir()
     if swept_first:
-        stopped = f"review-scratch: warning: sweep stopped: boom; already swept: {first}\n"
+        stopped = f"review-scratch: warning: sweep stopped: boom; already swept: {_q(first)}\n"
         assert stopped in err
         assert err.index(kept_line) < err.index(stopped), "the kept line came after the stop line"
     else:
@@ -12158,7 +12158,7 @@ def _begin_own(capsys, parent, *extra):
 def _budget_line(*paths):
     return (
         f"review-scratch: warning: sweep stopped at its {review_scratch.SWEEP_BUDGET_SECONDS:g} s "
-        f"time budget; left for the next sweep: {', '.join(str(p) for p in paths)}\n"
+        f"time budget; left for the next sweep: {', '.join(_q(p) for p in paths)}\n"
     )
 
 
@@ -12167,6 +12167,51 @@ def _overrun_line(*paths):
         "review-scratch: warning: sweep skipped roots whose walk overran an earlier begin's time budget; "
         f"left for the sweep command: {', '.join(_q(p) for p in paths)}\n"
     )
+
+
+@pytest.mark.parametrize("case", ["begin-stopped", "dry-run-stopped", "begin-budget"])
+def test_a_hostile_parent_in_a_swept_or_left_root_list_is_json_quoted(tmp_path, capsys, monkeypatch, case):
+    """The 'already swept' / 'would sweep' list of a stopped sweep and the 'left for
+    the next sweep' list of begin's time budget JSON-quote each root, so a parent
+    whose name holds a newline keeps each warning on one line."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    parent = tmp_path / HOSTILE
+    parent.mkdir(mode=0o700)
+    if case == "begin-budget":
+        clock = _monotonic_box(monkeypatch)
+        first = make_session_root(parent, "0a1b2c3d", age_hours=200)
+        named = make_session_root(parent, "0b1b2c3d", age_hours=200, files=("f.txt",))
+        real = review_scratch._sweep_one
+
+        def spend_after_first(parent_fd, pdisp, name, *args, **kwargs):
+            outcome = real(parent_fd, pdisp, name, *args, **kwargs)
+            if name == first.name:
+                clock[0] = review_scratch.SWEEP_BUDGET_SECONDS
+            return outcome
+
+        monkeypatch.setattr(review_scratch, "_sweep_one", spend_after_first)
+        rc, _out, err = _begin_own(capsys, parent)
+        assert rc == 0, err
+        prefix = "review-scratch: warning: sweep stopped at its "
+        expected = _budget_line(named)
+    else:
+        error = RuntimeError("boom") if case == "begin-stopped" else review_scratch.Refusal("boom")
+        named, _second = _raise_on_second_root(monkeypatch, parent, error)
+        if case == "begin-stopped":
+            rc, _out, err = _begin_own(capsys, parent)
+            assert rc == 0, err
+            done = "already swept"
+        else:
+            rc, _payload, err = _sweep(capsys, parent, "--dry-run")
+            assert rc == 2, err
+            done = "would sweep"
+        prefix = "review-scratch: warning: sweep stopped: boom; "
+        expected = f"{prefix}{done}: {_q(named)}\n"
+    assert expected in err, err
+    assert [line for line in err.splitlines() if line.startswith(prefix)] == [expected[:-1]], err
+    # A bare path would put its tail on a line of its own: "ent; é/pact-review-TAG".
+    tail = str(named).split("\n", 1)[1]
+    assert tail not in err.splitlines(), err
 
 
 def _asides(parent):
@@ -12503,7 +12548,7 @@ def test_a_sweep_stopped_by_an_error_leaves_the_sweep_cache_as_it_was(tmp_path, 
     monkeypatch.setattr(review_scratch, "_sweep_one", raise_on_second)
     rc, _payload, err = _sweep(capsys, parent)
     assert rc == review_scratch.REFUSED, err
-    assert f"review-scratch: warning: sweep stopped: boom; already swept: {first}\n" in err
+    assert f"review-scratch: warning: sweep stopped: boom; already swept: {_q(first)}\n" in err
     assert not first.exists()
     assert cache.read_bytes() == before
 
@@ -13023,7 +13068,9 @@ def test_the_budget_line_names_only_the_roots_with_work_left(tmp_path, capsys, m
     assert rc == 0, err
     left = [line for line in err.splitlines() if "left for the next sweep: " in line]
     assert len(left) == 1, err
-    assert sorted(left[0].split("left for the next sweep: ")[1].split(", ")) == [str(stopped), str(unreached)]
+    named = left[0].split("left for the next sweep: ")[1].split(", ")
+    assert all(item.startswith('"') for item in named), left[0]  # each path JSON-quoted
+    assert sorted(json.loads(item) for item in named) == [str(stopped), str(unreached)]
     assert f"sweep kept {_q(no_marker)} without judging it: no-marker" in err
     assert f"sweep kept {_q(mismatch)} without judging it: marker mismatch" in err
     assert all(path.is_dir() for path in (stopped, unreached, no_marker, mismatch))
@@ -14628,6 +14675,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "them once no sweep is running and never to rename one over the new root.",
         "A record under the moved-aside root's own name that has lapsed, or whose times no longer match, does not hide one "
         "either.",
+        "`begin` prints one `sweep stopped at its 20 s time budget; left for the next sweep: \"PATH\", \"PATH\"` warning "
+        "naming only roots a later sweep still has work on.",
     ],
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
@@ -14650,7 +14699,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "end-names-aside-and-fresh-root-names-swept", "lane-begin-recreated-round", "no-marker-candidate",
         "quoted-lane-marker-kinds", "undeletable-root-reason-quoted", "foreign-record-root-dropped",
         "several-asides-one-line", "begin-names-own-aside-beside-new-root",
-        "lapsed-named-record-hides-none",
+        "lapsed-named-record-hides-none", "budget-line-quoted",
     ],
 )
 def test_the_changelog_states_each_rule(phrase):
