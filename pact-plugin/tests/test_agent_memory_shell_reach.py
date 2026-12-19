@@ -93,12 +93,19 @@ def test_skipped_count_has_a_file_tool_limit_rule(phrase):
     assert phrase in _paragraph(_text()), f"{phrase!r} missing from the deviation paragraph"
 
 
+def _shipped_unit_pattern():
+    """The Grep pattern the skill ships, in Python `re` syntax: ripgrep's \\x{HEX} becomes \\U."""
+    found = re.search(r"finds no line matching (\S+?), where M is", _paragraph(_text()))
+    assert found, "the unit-limit rule no longer names its Grep pattern"
+    return re.sub(r"\\x\{([0-9A-Fa-f]+)\}", lambda h: "\\U%08X" % int(h.group(1), 16), found.group(1))
+
+
 def _rule_says_unit_limit_cannot_bind(index):
-    """The prose rule, executed: N from the line numbers, then the Grep pattern per line."""
+    """The shipped rule, executed: N from the line numbers, then its Grep pattern per line."""
     lines = index.split("\n")
-    n = len(lines)
-    m = UNIT_LIMIT // n
-    return not any(re.search(r".{%d,}|[\U00010000-\U0010FFFF]" % m, line) for line in lines)
+    m = UNIT_LIMIT // len(lines)
+    pattern = re.compile(_shipped_unit_pattern().replace("{M,}", "{%d,}" % m))
+    return not any(pattern.search(line) for line in lines)
 
 
 def _units(index):
@@ -114,6 +121,13 @@ def test_control_rule_is_sound_when_it_says_the_unit_limit_cannot_bind(index):
     """Whenever the rule clears the unit limit, the index really is within it."""
     assert _rule_says_unit_limit_cannot_bind(index), "control index should clear the rule"
     assert _units(index) <= UNIT_LIMIT, _units(index)
+
+
+def test_control_rule_refuses_an_over_limit_index_of_lines_exactly_m_long():
+    """At M code points per line the index is over the limit, so the rule must not clear it."""
+    index = "\n".join(["x" * (UNIT_LIMIT // LINE_LIMIT)] * LINE_LIMIT)
+    assert _units(index) > UNIT_LIMIT
+    assert not _rule_says_unit_limit_cannot_bind(index)
 
 
 def test_control_astral_clause_is_what_keeps_the_rule_sound():

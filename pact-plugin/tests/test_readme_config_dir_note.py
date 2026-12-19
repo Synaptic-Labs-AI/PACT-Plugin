@@ -96,8 +96,8 @@ def _snippet_dirs(data):
 
 
 def _blockquote(lines, head):
-    """(index, text) of the one line starting with `head`, headings never counted."""
-    hits = [(i, l) for i, l in enumerate(lines) if l.startswith(head) and not l.startswith("#")]
+    """(index, text) of the one line starting with `head`."""
+    hits = [(i, l) for i, l in enumerate(lines) if l.startswith(head)]
     assert len(hits) == 1, f"expected one line starting {head!r}, found {len(hits)}"
     return hits[0]
 
@@ -197,21 +197,20 @@ def test_note_says_session_tracking_follows_the_config_dir(readme):
     _check_session_tracking(third)
 
 
-def _fresh_telegram_config():
-    """A private, unregistered instance of telegram/config.py, so its import-time
-    CONFIG_DIR is computed under this test's home without touching sys.modules."""
+def _fresh_module(relative):
+    """A private, unregistered instance of a plugin module, so its import-time paths
+    are computed under this test's home and CLAUDE_CONFIG_DIR without touching sys.modules."""
     spec = importlib.util.spec_from_file_location(
-        "_readme_note_probe_telegram_config", PLUGIN_ROOT / "telegram" / "config.py")
+        "_readme_note_probe_" + relative.replace("/", "_").removesuffix(".py"), PLUGIN_ROOT / relative)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-@pytest.mark.parametrize("readme", READMES, ids=ids)
-def test_note_matches_where_the_code_puts_each_path(readme, tmp_path, monkeypatch):
-    """The note's classification is a claim about three resolvers. Resolve each
-    with CLAUDE_CONFIG_DIR set elsewhere and compare."""
+def test_note_matches_where_the_code_puts_each_path(tmp_path, monkeypatch):
+    """The note's classification is a claim about the resolvers. Resolve each with
+    CLAUDE_CONFIG_DIR set elsewhere and compare with both READMEs' note."""
     from scripts.config import get_memory_dir
     import track_files
 
@@ -220,20 +219,29 @@ def test_note_matches_where_the_code_puts_each_path(readme, tmp_path, monkeypatc
     monkeypatch.delenv("PACT_TEST_MEMORY_DIR", raising=False)
     home_root = Path.home() / ".claude"
 
-    pinned = {"memory database": get_memory_dir(),
-              "Telegram config": _fresh_telegram_config().CONFIG_DIR}
-    moved = [f"{what} at {path}" for what, path in pinned.items() if path.parent != home_root]
+    pinned = {
+        "memory database (skills/pact-memory/scripts/config.py)": get_memory_dir(),
+        "Telegram config (telegram/config.py CONFIG_DIR)": _fresh_module("telegram/config.py").CONFIG_DIR,
+        "Telegram .env (telegram/notify.py ENV_FILE)": _fresh_module("telegram/notify.py").ENV_FILE,
+        "Telegram coordinator (telegram/routing.py COORDINATOR_DIR)":
+            _fresh_module("telegram/routing.py").COORDINATOR_DIR,
+    }
+    moved = [f"{what} at {path}" for what, path in pinned.items() if not path.is_relative_to(home_root)]
     assert not moved, f"no longer home-pinned in code: {moved}; the README note says they keep ~/.claude"
-    _, second, third = _note_sentences(_lines(readme))
-    assert _names(second) == {p.name for p in pinned.values()}, (
-        f"the note keeps {sorted(_names(second))} under ~/.claude; the code pins "
-        f"{sorted(p.name for p in pinned.values())} there")
+    pinned_names = {path.relative_to(home_root).parts[0] for path in pinned.values()}
 
     tracking = track_files.get_tracking_dir()
     assert tracking.is_relative_to(config_dir), (
         f"session tracking resolves to {tracking}, outside CLAUDE_CONFIG_DIR={config_dir}; "
         f"the README note says it sits inside the config directory")
-    assert _names(third) == {tracking.relative_to(config_dir).as_posix()}, sorted(_names(third))
+
+    for readme in READMES:
+        _, second, third = _note_sentences(_lines(readme))
+        assert _names(second) == pinned_names, (
+            f"{readme.name}: the note keeps {sorted(_names(second))} under ~/.claude; the code pins "
+            f"{sorted(pinned_names)} there")
+        assert _names(third) == {tracking.relative_to(config_dir).as_posix()}, (
+            f"{readme.name}: {sorted(_names(third))}")
 
 
 @pytest.mark.parametrize("readme", READMES, ids=ids)
