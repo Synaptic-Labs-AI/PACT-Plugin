@@ -431,11 +431,14 @@ def test_control_arm1_fires_on_each_spelling():
 
 
 def test_control_arm1_fires_on_the_agent_memory_root():
-    """The agent-memory root is a config-dir path like any other: no carve-out."""
+    """The agent-memory root is a config-dir path like any other: ARM 1's pattern
+    matches it and no allowlist entry licenses it."""
     for spelling in ("~/.claude/agent-memory/", "$HOME/.claude/agent-memory/",
                      "`~/.claude/agent-memory/<agent-type>/`",
                      "Write(~/.claude/agent-memory/**)"):
         assert ARM1.search(spelling), f"ARM 1 blind to the agent-memory root in {spelling}"
+    licensed = [(path, literal) for path, literal, _, _ in ARM1_ALLOWLIST if "/agent-memory" in literal]
+    assert not licensed, f"ARM1_ALLOWLIST licenses the agent-memory root: {licensed}"
 
 
 def test_control_arm1_stays_quiet_on_a_different_root():

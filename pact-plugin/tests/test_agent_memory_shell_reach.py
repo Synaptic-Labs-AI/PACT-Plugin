@@ -2,14 +2,18 @@
 
 Two instructions in the "Index upkeep" rule read agent memory from the shell:
 the limit count one-liner and the reachability command. On a host whose shell
-is sandboxed away from the config directory, both report the directory or the
-index as absent while the file tools reach it. The deviation sentence tells the
-agent to skip that check, keep writing with `Edit`, and report the skip. Without
-it an agent reads "does not exist" as the truth and stops, or worse, rewrites.
+is sandboxed away from the config directory, either can fail on a path the
+shell cannot reach (does not exist, not a directory, permission denied) while
+the file tools reach the agent-memory directory. The deviation sentence tells
+the agent to skip that check, keep writing with `Edit`, and report the skip.
+Without it an agent reads the shell's error as the truth and stops, or worse,
+rewrites.
 
 Each arm reads ONE sentence (the one opening with SENTENCE_HEAD) out of the
 heading-stripped, backtick- and whitespace-normalized skill text, so a
-neighbouring sentence cannot satisfy a phrase that the deviation lost.
+neighbouring sentence cannot satisfy a phrase that the deviation lost. Each
+phrase also carries a word on the near side of its clause, so a "do not" or
+"never" inserted in front of the clause breaks the match.
 """
 
 from pathlib import Path
@@ -38,13 +42,18 @@ def _sentence(text):
 
 
 @pytest.mark.parametrize("phrase", [
-    "fails because the shell cannot reach a path it needs (it reports that the path does not exist, "
-    "is not a directory, or that permission is denied) while your file tools reach the agent-memory "
-    "directory the platform gave you, skip that check",
-    "either shell check — the limit count above or the reachability command —",
-    "keep making every write with Edit",
-    "say in your HANDOFF that the check was skipped",
-], ids=["skip on an unreachable path", "covers both checks", "writes stay on Edit", "reports the skip"])
+    "If either shell check — the limit count above or the reachability command — fails because",
+    "the reachability command — fails because the shell cannot reach a path it needs (it reports that",
+    "(it reports that the path does not exist,",
+    "does not exist, is not a directory,",
+    "is not a directory, or that permission is denied)",
+    "permission is denied) while your file tools reach the agent-memory directory the platform gave you, "
+    "skip that check,",
+    "skip that check, keep making every write with Edit,",
+    "Edit, and say in your HANDOFF that the check was skipped.",
+], ids=["covers both checks", "skip on an unreachable path", "cause: does not exist",
+        "cause: not a directory", "cause: permission denied", "file tools still reach it",
+        "writes stay on Edit", "reports the skip"])
 def test_deviation_sentence_carries(phrase):
     sentence = _sentence(_text())
     assert phrase in sentence, f"{phrase!r} missing from the deviation sentence: {sentence}"
