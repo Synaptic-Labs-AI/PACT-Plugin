@@ -379,12 +379,17 @@ class TestClosureOracleIsNonVacuous:
 # seam. teammate_idle's coverage in the missed_wake file is the IT-6 smoke and
 # IT-7, which runs the real hook as a subprocess through its inbox hold.
 TESTS_DIR = Path(__file__).parent
+# A hook's L2 file, or a tuple when a second file also exercises its real
+# seam in its own process.
 COVERED_L2 = {
     "missed_wake_scan": "test_missed_wake_scan_integration.py",
     "teammate_idle": "test_missed_wake_scan_integration.py",
     "session_end": "test_session_end_integration.py",
     "agent_handoff_emitter": "test_agent_handoff_emitter_integration.py",
-    "session_init": "test_session_init_integration.py",
+    # test_session_hooks_git_stall.py runs session_init.py as its own
+    # process against a logging fake git, in blocked and healthy layouts.
+    "session_init": ("test_session_init_integration.py",
+                     "test_session_hooks_git_stall.py"),
     "dispatch_gate": "test_dispatch_gate_integration.py",
     # The on-disk authorization token is the post(mint)→pre(read) integration
     # seam for the merge guards; the non-mocked S1 seam test exercises it for
@@ -511,10 +516,11 @@ class TestSeamHookL2Presence:
         assert set(COVERED_L2) | set(BACKLOG_L2) == set(SEAM_DEPENDENT_HOOKS)
 
     def test_covered_l2_test_files_exist(self):
-        for hook, fname in sorted(COVERED_L2.items()):
-            assert (TESTS_DIR / fname).exists(), (
-                f"COVERED seam hook {hook!r} maps to missing L2 file {fname!r}"
-            )
+        for hook, files in sorted(COVERED_L2.items()):
+            for fname in (files,) if isinstance(files, str) else files:
+                assert (TESTS_DIR / fname).exists(), (
+                    f"COVERED seam hook {hook!r} maps to missing L2 file {fname!r}"
+                )
 
     def test_presence_fires_on_a_seam_hook_without_test(self):
         # NON-VACUITY (quiet side): a hypothetical new seam hook absent from both
@@ -561,7 +567,10 @@ def _monkeypatches_resolver(text: str) -> list[str]:
 
 # The seam-hook L2 files that exist NOW and must obey the anti-mock invariant.
 _EXISTING_L2_FILES = sorted({
-    f for f in COVERED_L2.values() if (TESTS_DIR / f).exists()
+    fname
+    for files in COVERED_L2.values()
+    for fname in ((files,) if isinstance(files, str) else files)
+    if (TESTS_DIR / fname).exists()
 })
 
 

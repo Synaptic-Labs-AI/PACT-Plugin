@@ -2,7 +2,8 @@
 Location: pact-plugin/tests/fixtures/fake_git.py
 Summary: A `git` first on a hook child's PATH that writes each launch to a log
          before it answers: never (it outlasts the hook's timeout), a refusal
-         at once, never on its first launch only, or the real git. The same
+         at once, never on its first launch only, or the real git, behind one
+         slow answer when a test asks for it. The same
          file builds the child environment, runs a hook as its own process and
          lays out the repositories the git-stall arms start from.
 Used by: tests/test_session_hooks_git_stall.py and
@@ -17,7 +18,6 @@ import os
 import shutil
 import stat
 import subprocess
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,16 +31,23 @@ HOOKS = PLUGIN / "hooks"
 SESSION_ID = "0bb00a11-2222-4333-8444-555566667777"
 
 
-def fake_git(bin_dir: Path, log: Path, mode: str) -> Path:
+def fake_git(bin_dir: Path, log: Path, mode: str, slow: str = "") -> Path:
     """`bin_dir/git`. Every launch appends `<directory>\\t<arguments>` to `log`
     (the directory git is asked in, each `-C` resolved), then answers:
     `never` sleeps past the hook's timeout, `refuse` exits 128 at once,
     `first-never` sleeps on the first launch only and refuses after it, `real`
-    runs the real git."""
+    runs the real git. With `slow`, the FIRST launch whose arguments are
+    exactly `slow` sleeps past the timeout instead; every later launch answers
+    as `mode` says."""
     real = shutil.which("git")
     assert real and os.path.isabs(real), real
     refuse = 'echo "fatal: fake git refuses at once" >&2\nexit 128\n'
-    before = {
+    first_slow = (
+        f'case "$*" in \'{slow}\')\n'
+        f'  if [ ! -e "{log}.slow" ]; then : > "{log}.slow"; exec sleep 30; fi ;;\nesac\n'
+        if slow else ""
+    )
+    before = first_slow + {
         "never": "exec sleep 30\n",
         "refuse": refuse,
         "first-never": (
@@ -86,6 +93,7 @@ def world(tmp_path: Path, linked: str = "") -> SimpleNamespace:
     `<main>/.worktrees/<name>`, which is the nested layout. `bin` and `log`
     are where `fake_git` goes."""
     root = tmp_path / "stall"
+    root.mkdir()
     assert_outside_repository(root)
     home = root / "home"
     (home / ".claude").mkdir(parents=True)
@@ -128,15 +136,13 @@ def hook_env(world: SimpleNamespace, project: Path) -> dict:
 def run_hook(hook: str, frame: dict, env: dict, cwd: Path) -> SimpleNamespace:
     """`python3 hooks/<hook>.py` as its own process, the frame on stdin, as
     hooks.json runs it. `out` is the parsed stdout, `{}` when it printed
-    nothing; `elapsed` the seconds the process took."""
-    began = time.monotonic()
+    nothing."""
     proc = subprocess.run(
         [CHILD_PYTHON, str(HOOKS / f"{hook}.py")], input=json.dumps(frame),
         capture_output=True, text=True, env=env, cwd=str(cwd), timeout=60,
     )
     return SimpleNamespace(
-        proc=proc, elapsed=time.monotonic() - began,
-        out=json.loads(proc.stdout) if proc.stdout.strip() else {},
+        proc=proc, out=json.loads(proc.stdout) if proc.stdout.strip() else {},
     )
 
 

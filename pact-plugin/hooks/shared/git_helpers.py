@@ -1,16 +1,20 @@
 """
 Location: pact-plugin/hooks/shared/git_helpers.py
 Summary: Narrow subprocess wrapper for git CLI calls from PACT hooks.
-Used by: git_commit_check.get_staged_files, get_staged_file_content,
-         check_env_file_in_gitignore, and shared/project_scope.py.
+Used by: shared/project_scope.py, whose four readers that answer "unknown"
+         on None pass `skip_after_timeout=True`; git_commit_check.get_staged_files,
+         get_staged_file_content and check_env_file_in_gitignore; and
+         shared/wrap_up_record.py. None of the others passes it.
 
-Encapsulates try/except + subprocess boilerplate only. Callers own:
+Encapsulates try/except + subprocess boilerplate, and keeps the note of a
+directory that timed out for the callers that ask for it. Callers own:
 - success-path processing (list/string/tuple conversion)
 - fail-open default (what to return when run_git returns None)
 - return-type shape
 
 Fail-open contract: run_git returns None on TimeoutExpired or
-FileNotFoundError. All other exceptions propagate — this is NARROWER
+FileNotFoundError, and on a question its note covers for a caller that
+passed `skip_after_timeout=True`. All other exceptions propagate — this is NARROWER
 than gh_helpers.run_gh's `except Exception` catch-all. See arch §8
 "two-wrapper rationale" for why the git and gh wrappers have
 deliberately different exception postures.
@@ -106,14 +110,18 @@ def answered_once(
     """`run()`, the caller's own call of git command `argv`, made once per
     `git_results_pass` for each question (`_question`): a later caller asking
     the same question gets the same CompletedProcess, or the same exception
-    raised again. A timeout is never kept: it measures how long that caller
-    waited, not what git answers, so the next asker, who may wait longer, runs
-    git again. A failure to start git (`run()` raising) is kept only the
-    second time: the next asker after the first retries once. git's own
-    refusal (a completed run with a nonzero exit) is an answer and is kept.
+    raised again. A timeout is never kept here: it measures how long that
+    caller waited, not what git answers, so the next asker that reaches this
+    function, who may wait longer, runs git again. A failure to start git
+    (`run()` raising) is kept only the second time: the next asker after the
+    first retries once. git's own refusal (a completed run with a nonzero
+    exit) is an answer and is kept.
 
     `text`, `env` and `cwd` must be the ones `run` passes; a `run` that
-    sets no `cwd=` runs in this process's directory and passes none here. Outside a pass, `run()` is called every time. Only a READ may
+    sets no `cwd=` runs in this process's directory and passes none here.
+    Outside a pass, `run()` is called every time this function is reached;
+    `run_git` answers a question its note covers before coming here, for a
+    caller that passed `skip_after_timeout=True`. Only a READ may
     come through here: a command that changes the repository must run each
     time it is asked."""
     memo = PASS_GIT_RESULTS.get()
@@ -163,9 +171,10 @@ def _hook_process() -> bool:
 
 
 # The directories this hook process waited on git in without an answer,
-# outside a pass: {resolved asking directory: seconds waited}. Only a timeout
-# writes an entry. `run_git` reads and writes it in a hook process and only
-# while no pass is open.
+# outside a pass: {resolved asking directory: seconds waited}. Only the
+# timeout of a call that passes `skip_after_timeout=True` writes an entry,
+# and only such a call, in a hook process and while no pass is open, is
+# answered from it.
 _UNANSWERED: "dict[str, float]" = {}
 
 
@@ -176,6 +185,7 @@ def run_git(
     env: Optional[Mapping[str, str]] = None,
     *,
     once_per_pass: bool = False,
+    skip_after_timeout: bool = False,
 ) -> Optional[subprocess.CompletedProcess]:
     """
     Invoke `git <args...>` with capture_output and a 5-second default timeout.
@@ -198,11 +208,19 @@ def run_git(
         once_per_pass: a READ that `answered_once` asks once per
              `git_results_pass`; leave False for anything that changes the
              repository.
+        skip_after_timeout: a READ whose None every caller reads as "unknown",
+             asked in a hook process. Lets a later such call in the same
+             directory be answered from the note, and lets this call's own
+             timeout be written there. Leave False for a reader that treats
+             None as anything else.
 
-    Outside a pass in a hook process, a question asked in a directory where
-    git already ran out of a wait at least as long as `timeout` is not
-    launched: None is returned at once, the value a timeout gives. A command
-    that starts with `--git-dir` is never skipped.
+    Outside a pass in a hook process, a call with `skip_after_timeout=True`
+    asked in a directory where an earlier such call already ran out of a
+    wait at least as long as `timeout` is not launched: None is returned at
+    once, the value a timeout gives. A call without it is always launched
+    and never writes the note. A command that starts with `--git-dir` is
+    never skipped. A `timeout` that is not a number disables both: the call
+    reaches git as it is and nothing is written.
 
     Returns:
         CompletedProcess on success-path (regardless of returncode); None on
@@ -219,13 +237,19 @@ def run_git(
             env=env,
         )
 
-    # The asking directory while the note applies, else None: a pass is open,
-    # the process is not a hook, or the command names its own repository with
-    # a leading `--git-dir`. Leading only: `rev-parse --git-dir` is a flag
-    # that lets git discover.
+    # The asking directory while the note applies, else None: the caller did
+    # not ask for it, the timeout is not a number, a pass is open, the process
+    # is not a hook, the command names its own repository with a leading
+    # `--git-dir`, or the asking directory does not resolve. Such a call is
+    # always launched and writes nothing. Leading only: `rev-parse --git-dir`
+    # is a flag that lets git discover.
     where = None
-    if _hook_process() and PASS_GIT_RESULTS.get() is None and not (
-        args and str(args[0]).startswith("--git-dir")
+    if (
+        skip_after_timeout
+        and isinstance(timeout, (int, float))
+        and _hook_process()
+        and PASS_GIT_RESULTS.get() is None
+        and not (args and str(args[0]).startswith("--git-dir"))
     ):
         question = _question(["git", *args], text, env, None)
         where = None if question is None else question[0]

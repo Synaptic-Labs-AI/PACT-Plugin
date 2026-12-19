@@ -300,6 +300,7 @@ def _git_dir_answers(directory: Path) -> bool:
             text=False,
             env=git_env_without_location(),
             once_per_pass=True,
+            skip_after_timeout=True,
         )
     except (OSError, ValueError):
         return False
@@ -317,6 +318,7 @@ def _inside_a_git_dir(directory: Path) -> Optional[bool]:
             text=False,
             env=git_env_without_location(),
             once_per_pass=True,
+            skip_after_timeout=True,
         )
     except (OSError, ValueError):
         return None
@@ -361,6 +363,7 @@ def _raw_rev_parse(directory: Path, flag: str) -> tuple[Optional[Path], bool]:
             text=False,
             env=git_env_without_location(),
             once_per_pass=True,
+            skip_after_timeout=True,
         )
     except (OSError, ValueError):
         # `run_git` absorbs a timeout and a missing git but NOT a bare OSError
@@ -826,8 +829,9 @@ def _worktree_list_paths(checkout: Path) -> Optional[list[str]]:
     hold each linked worktree's full path and are not line-quoted. When they
     cannot be read either, git could not answer `rev-parse` for the
     directory, so it cannot list its worktrees and the answer is None. A
-    timeout or a missing git on the first call answers None at once: the
-    admin records would only wait on the same git again.
+    timeout, a missing git, or a question the note answers after an earlier
+    wait in this directory answers None at once: the admin records would
+    only wait on the same git again.
     """
     try:
         result = run_git(
@@ -835,11 +839,13 @@ def _worktree_list_paths(checkout: Path) -> Optional[list[str]]:
             timeout=5,
             text=False,
             env=git_env_without_location(),
+            skip_after_timeout=True,
         )
         if result is None:
-            # `run_git` returns None only on a timeout or a missing git. Both
-            # would repeat on the two sources below (two more rev-parse /
-            # listing calls, 5 s each on a hang), so stop here.
+            # Each way `run_git` answers None here (a timeout, a missing git,
+            # a question its note covers) would repeat on the two sources
+            # below (two more rev-parse / listing calls, 5 s each on a hang),
+            # so stop here.
             return None
         if result.returncode == 0:
             return [
