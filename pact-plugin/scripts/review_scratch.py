@@ -231,26 +231,28 @@ clone that happens to contain a tmp/ directory.
 
 If another session's sweep moved or removed the root after begin saw it and
 before begin opened it, or another directory took its name, begin refuses (exit
-2, 'root moved while begin was opening it ... re-run begin') and creates no
-round and no new root. It checks this again before pruning extra rounds for
-free space and just before creating the round (after the sweep, when begin runs
-one) and refuses the same way, with 'root moved before begin could create the
-round ... re-run begin'. A begin that finds no root while the parent holds an
-aside of this session's tag that changed within the last {LEFTOVER_ACTIVE_SECONDS / 3600:g} h and is dated at
-most {FUTURE_SLACK_SECONDS / 3600:g} h ahead refuses too, with 'root moved aside by a sweep', naming the
-aside, and creates nothing. Re-run begin once that path is gone or has been
-unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, though once begin runs after that hour a sweep can discard
-the rounds in the aside when it judges it idle; if no sweep is running,
-renaming the aside back to the root's name keeps this session's rounds. An
-aside changed longer ago or dated further ahead, one not yours, group- or
-other-writable or on another device, or a parent or aside begin cannot read
-does not stop it. When begin makes a new root while an aside whose own marker
-names this session remains (after the sweep, when begin runs one), it warns
-'root moved aside by a sweep ... holds a newer root', naming every such aside:
-once no sweep is running, copy what is needed out of them and never rename one
-over the new root. A root that was not there when begin started and vanishes
-right after begin made it is a creation failure instead (exit 1, 'cannot create
-root').
+2, 'root moved while begin was opening or reading it ... re-run begin'), as it
+does when its marker check or round scan refuses and the root has moved, and
+creates no round and no new root. It checks this again after refreshing the
+root's marker and before pruning or clearing any round, before pruning extra
+rounds for free space and just before creating the round (after the sweep, when
+begin runs one), and refuses the same way, with 'root moved before begin could
+create the round ... re-run begin'. A begin that finds no root while the parent
+holds an aside of this session's tag that changed within the last
+{LEFTOVER_ACTIVE_SECONDS / 3600:g} h and is dated at most {FUTURE_SLACK_SECONDS / 3600:g} h ahead refuses too, with 'root moved aside by a
+sweep', naming the aside, and creates nothing. Re-run begin once that path is
+gone or has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, though once begin runs after that hour a
+sweep can discard the rounds in the aside when it judges it idle; if no sweep
+is running, renaming the aside back to the root's name keeps this session's
+rounds. An aside changed longer ago or dated further ahead, one not yours,
+group- or other-writable or on another device, or a parent or aside begin
+cannot read does not stop it. When begin makes a new root while an aside whose
+own marker names this session remains (after the sweep, when begin runs one),
+it warns 'root moved aside by a sweep ... holds a newer root', naming every
+such aside: once no sweep is running, copy what is needed out of them and never
+rename one over the new root. A root that was not there when begin started and
+vanishes right after begin made it is a creation failure instead (exit 1,
+'cannot create root').
 
 A begin with --lane that finds its round missing creates it empty and warns
 ('recreated it empty'): send the rebuild message to the round's reviewers
@@ -364,20 +366,23 @@ file left with one link when another root's delete removes its other name reads
 as changed then, so a dead root sharing a hard-linked file with a root the
 sweep just deleted waits one more orphan age. A root with nothing to date is
 kept (no-evidence). A root holding any entry dated over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is kept
-however old its other entries are, with the warning 'contents dated in the
-future', while those entries are dated ahead: a later sweep removes it once
-those dates plus the orphan age pass, or remove it by hand once its session is
-dead. A directory below a root or an aside that the walk cannot read keeps it
-without judging it ('cannot judge: unreadable directory "PATH"'), unless it has
-no search (x) permission for anyone: then it counts as an entry dated by the
-later of its own modification and change times. An earlier sweeper's aside is
-judged like a root, except that one with nothing to date is removed and one
-holding a file or directory dated over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is treated as live (renamed
-back like any live aside). So an aside whose sweeper crashed while deleting it
-is kept, or renamed back to pact-review-TAG when its own marker survived and
-that name is free, until the directories that delete changed are older than the
-orphan age, and a later sweep then removes it: a 'found ... live and renamed it
-back' warning can name such remains, not only a live session's root.
+however old its other entries are, while those entries are dated ahead; when
+the walk finds no fresh entry and nothing below stops it sooner (such as a
+directory it cannot read that someone may search, which keeps the root as
+that instead), it warns 'contents dated in the future': a later sweep removes
+it once those dates plus the orphan age pass, or remove it by hand once its
+session is dead. A directory below a root or an aside that the walk cannot read
+keeps it without judging it ('cannot judge: unreadable directory "PATH"'),
+unless it has no search (x) permission for anyone: then it counts as an entry
+dated by the later of its own modification and change times. An earlier
+sweeper's aside is judged like a root, except that one with nothing to date is
+removed and one holding a file or directory dated over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is treated as
+live (renamed back like any live aside) when nothing below stops its walk
+sooner. So an aside whose sweeper crashed while deleting it is kept, or renamed
+back to pact-review-TAG when its own marker survived and that name is free,
+until the directories that delete changed are older than the orphan age, and a
+later sweep then removes it: a 'found ... live and renamed it back' warning can
+name such remains, not only a live session's root.
 
 Every root or aside kept without a verdict (for example group-writable, a
 foreign marker, no marker and no rNN directory, entry-limit over
@@ -482,10 +487,11 @@ failed, dry_run}}. The stderr summary line JSON-quotes the parent and each
 name, skip reason and error. The warnings, refusals and errors the script
 prints JSON-quote each path they name outside a reason and outside an error's
 own text (an OSError shows its file name in Python's escaped repr), and each
-quoted text writes a non-printable character, such as U+2028, as a \\uXXXX
-escape. Usage errors from argparse itself echo arguments as typed. After the
-warnings, a 'sweep failed "PATH": "ERROR"' line, path and error JSON-quoted,
-names the full path of each entry it failed on.
+quoted text writes a non-printable character as a JSON escape: \\n, \\t, \\r,
+\\b and \\f for those five, \\uXXXX for any other, such as U+2028. Usage errors
+from argparse itself echo arguments as typed. After the warnings, a 'sweep
+failed "PATH": "ERROR"' line, path and error JSON-quoted, names the full path
+of each entry it failed on.
 
 The sweep command has no time budget and no entry limit: it walks a root of
 any size to a verdict (the {WALK_DEPTH_LIMIT}-deep limit still applies) and judges again a
@@ -1693,7 +1699,8 @@ def quoted(text):
     """Text JSON-quoted for one stderr line: a name from inside a root can hold any
     character, and a newline in it must not start a line of its own.
 
-    Every character str.isprintable() rejects is written as its \\uXXXX escape, so a
+    Every character str.isprintable() rejects is written as a JSON escape: \\n,
+    \\t, \\r, \\b and \\f as json.dumps writes them, \\uXXXX for any other. So a
     Unicode line separator (NEL, U+2028, U+2029) cannot split the line and a
     direction override cannot reorder it; printable non-ASCII stays readable.
     json.loads returns the original text for every path or argument the OS can
@@ -1836,9 +1843,9 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
     returns at the first fresh one unless facts' "walk_on" goes on (see
     judge_liveness_fd). A subdirectory that cannot be read gives
     "unreadable" when it is searchable and is otherwise dated by the later of its
-    mtime and ctime; a vanished entry is skipped. A walk that found no fresh entry
-    but skipped one dated over 1 h ahead gives no-evidence with FUTURE_DETAIL,
-    however old its other entries are. With a
+    mtime and ctime; a vanished entry is skipped. A walk that ends with no other
+    verdict, found no fresh entry, and skipped one dated over 1 h ahead gives
+    no-evidence with FUTURE_DETAIL, however old its other entries are. With a
     deadline (a _monotonic() value) a walk still running stops with "budget". With
     entry_cap a walk past WALK_LIMIT entries stops with "entry-limit"; one past
     WALK_DEPTH_LIMIT directories deep always stops with "walk-limit". touch, when
@@ -3333,15 +3340,16 @@ def ensure_root_at_path(root_fd, root_real, before_round=False):
 
 
 def root_moved_refusal(root, before_round=False):
-    """begin's refusal when its root left its path: while begin was opening it,
-    or (before_round) later, before begin could create the round."""
+    """begin's refusal when its root left its path: while begin was opening it or
+    reading its marker and rounds, or (before_round) later, before begin could
+    create the round."""
     if before_round:
         return (
             f"root moved before begin could create the round (most likely another "
             f"session's sweep): {quoted(root)}; re-run begin"
         )
     return (
-        f"root moved while begin was opening it (another session's sweep took it): "
+        f"root moved while begin was opening or reading it (another session's sweep took it): "
         f"{quoted(root)}; re-run begin"
     )
 
@@ -3992,7 +4000,7 @@ def cmd_begin(args):
         # that moves the root between that last check and the round's creation
         # moves it back when its re-check sees the heartbeat; when the heartbeat
         # failed, only when the round was created before that re-check.
-        ensure_root_at_path(root_fd, root_real)
+        ensure_root_at_path(root_fd, root_real, before_round=True)
         for path, _, _ in doomed:
             removed = safe_remove_at(
                 root_fd, os.path.basename(path), path, warnings

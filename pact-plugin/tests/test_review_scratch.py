@@ -40,9 +40,10 @@ needs_non_root = pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses dir
 def _q(path):
     """A path or error as the stderr lines quote it, built here rather than by
     calling review_scratch.quoted, so each pin states its own expectation: JSON
-    without ASCII escaping, then every non-printable character except space as a
-    lowercase \\uXXXX escape (a surrogate pair above U+FFFF). _QUOTED_CASES is
-    the authority this encoder is checked against."""
+    without ASCII escaping, which already writes \\n, \\t, \\r, \\b and \\f as
+    two-character escapes, then every other non-printable character except space
+    as a lowercase \\uXXXX escape (a surrogate pair above U+FFFF). _QUOTED_CASES
+    is the authority this encoder is checked against."""
     out = []
     for ch in json.dumps(str(path), ensure_ascii=False):
         if ch == " " or ch.isprintable():
@@ -57,6 +58,16 @@ def _q(path):
     return "".join(out)
 
 
+def _moved_while_opening(root):
+    """begin's refusal for a root that left its path while begin opened it or read its marker and rounds."""
+    return f"root moved while begin was opening or reading it (another session's sweep took it): {_q(root)}; re-run begin"
+
+
+def _moved_before_round(root):
+    """begin's refusal for a root that left its path at a later check, before the round exists."""
+    return f"root moved before begin could create the round (most likely another session's sweep): {_q(root)}; re-run begin"
+
+
 # (raw text, its quoted form) written out by hand: the escape spelling is part of the contract.
 _QUOTED_CASES = [
     ("a\x85b", '"a\\u0085b"'),  # NEL: str.splitlines() breaks on it
@@ -68,6 +79,7 @@ _QUOTED_CASES = [
     ("a\u00a0b", '"a\\u00a0b"'),  # NO-BREAK SPACE: isprintable() rejects it
     ("a\x7fb", '"a\\u007fb"'),  # DEL
     ("a\nb\tc", '"a\\nb\\tc"'),  # C0 keeps JSON's own short escapes
+    ("a\rb\bc\fd", '"a\\rb\\bc\\fd"'),  # the other three short escapes, two characters each, not \\u000d
     ("é ü", '"é ü"'),  # printable non-ASCII and space stay as they are
     ("a\U0001f600b", '"a\U0001f600b"'),  # a printable character above U+FFFF stays as it is, not a surrogate pair
 ]
@@ -8308,9 +8320,13 @@ def test_an_error_reading_the_open_root_is_refused_not_raised(tmp_path, capsys, 
         monkeypatch.setattr(review_scratch, "check_session", check)
     else:
         real_ensure = review_scratch.ensure_root_at_path
+        calls = []
 
+        # Keyed on call order, since every check after the open passes before_round=True:
+        # with --min-free-gb 0 the first is the one before the prune, the second the one before the round.
         def ensure(root_fd, root_real, before_round=False):
-            if before_round == (caller == "before-round"):
+            calls.append(root_fd)
+            if len(calls) == (2 if caller == "before-round" else 1):
                 armed.append(root_fd)
             return real_ensure(root_fd, root_real, before_round)
 
@@ -13498,10 +13514,11 @@ def test_a_cannot_delete_record_does_not_hold_for_a_new_aside_on_its_inode(tmp_p
 
 
 @pytest.mark.parametrize("taken", ["renamed-aside", "removed"])
-def test_begin_refuses_a_root_moved_while_it_was_opening_it(tmp_path, capsys, monkeypatch, taken):
-    """A root another session's sweep moves aside
-    before begin's heartbeat lands is refused (exit 2) instead of receiving a
-    round the delete then removes; nothing is written through the old descriptor."""
+def test_begin_refuses_a_root_moved_after_it_refreshed_its_marker(tmp_path, capsys, monkeypatch, taken):
+    """A root another session's sweep moves aside or removes right after begin
+    refreshes its marker is refused (exit 2) at the check before the prune, with
+    the before-the-round text, instead of receiving a round the delete then
+    removes; nothing is written through the old descriptor."""
     parent = sweep_parent_dir(tmp_path)
     root = make_root(parent, f"pact-review-{OWN}")
     aside = parent / f"{review_scratch.SWEEPING_PREFIX}{OWN}-424242-0badc0de"
@@ -13524,8 +13541,8 @@ def test_begin_refuses_a_root_moved_while_it_was_opening_it(tmp_path, capsys, mo
     assert out == ""
     real = os.path.realpath(root)
     assert (
-        f"review-scratch: refused: root moved while begin was opening it (another session's "
-        f"sweep took it): {_q(real)}; re-run begin"
+        f"review-scratch: refused: root moved before begin could create the round (most likely another "
+        f"session's sweep): {_q(real)}; re-run begin\n"
     ) in err, err
     if taken == "renamed-aside":
         assert not (aside / "r01").exists(), "begin wrote a round through the moved root"
@@ -13570,7 +13587,7 @@ def test_begin_refuses_a_root_that_vanished_before_its_open(tmp_path, capsys, mo
     assert out == ""
     if case == "already-there":
         assert rc == review_scratch.REFUSED, err
-        assert f"review-scratch: refused: {review_scratch.root_moved_refusal(real)}\n" in err, err
+        assert f"review-scratch: refused: {_moved_while_opening(real)}\n" in err, err
     else:
         assert rc == review_scratch.USAGE, err
         assert f"cannot create root {_q(real)}: " in err, err
@@ -13629,7 +13646,7 @@ def test_begin_refuses_a_root_moved_after_it_saw_the_root(tmp_path, capsys, monk
         "--min-free-gb", "0", "--orphan-hours", "0",
     )
     assert (rc, out) == (review_scratch.REFUSED, ""), err
-    assert f"review-scratch: refused: {review_scratch.root_moved_refusal(real)}\n" in err, err
+    assert f"review-scratch: refused: {_moved_while_opening(real)}\n" in err, err
     if when == "replaced-before-the-mkdir":
         assert sorted(os.listdir(real)) == [review_scratch.SESSION_MARKER], "begin wrote into the replacement"
         assert stat.S_IMODE(os.stat(real).st_mode) == 0o750, "begin changed the replacement's mode"
@@ -13785,7 +13802,7 @@ def test_begin_refuses_a_root_moved_during_its_own_sweep(tmp_path, capsys, monke
     assert rc == review_scratch.REFUSED, err
     assert out == ""
     real = os.path.realpath(parent) + f"/pact-review-{OWN}"
-    assert f"review-scratch: refused: {review_scratch.root_moved_refusal(real, before_round=True)}; pruned=r01" in err, err
+    assert f"review-scratch: refused: {_moved_before_round(real)}; pruned=r01" in err, err
     assert (
         "review-scratch: refused: root moved before begin could create the round (most likely another "
         f"session's sweep): {_q(real)}; re-run begin; pruned=r01"
@@ -14042,7 +14059,7 @@ def test_a_lane_begin_refuses_a_root_moved_before_the_round(tmp_path, capsys, mo
     assert out == ""
     assert swept == []
     real = os.path.realpath(parent) + f"/pact-review-{OWN}"
-    assert f"review-scratch: refused: {review_scratch.root_moved_refusal(real, before_round=True)}; pruned=-" in err, err
+    assert f"review-scratch: refused: {_moved_before_round(real)}; pruned=-" in err, err
     assert not (aside / "r01").exists(), "begin --lane wrote a round into the moved root"
 
 
@@ -14231,7 +14248,9 @@ def test_begin_refuses_a_root_taken_before_it_could_open_it(tmp_path, capsys, mo
     rc, out, err = run(capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01", "--orphan-hours", "0")
     assert rc == review_scratch.REFUSED, err
     assert out == ""
-    assert f"review-scratch: refused: {review_scratch.root_moved_refusal(str(root))}\n" in err, err
+    # A root moved after a scan that succeeded is caught at the check before the prune, not while reading it.
+    moved = _moved_before_round if (step, how) == ("scan_rounds", "renamed") else _moved_while_opening
+    assert f"review-scratch: refused: {moved(str(root))}\n" in err, err
     assert "aside" in taken and not root.exists()
     assert how == "removed" or not (taken["aside"] / "r01").exists()
 
@@ -14271,7 +14290,7 @@ def test_a_refusal_for_a_root_still_at_its_path_keeps_its_own_text(tmp_path, cap
         assert original in err, err
         assert "root moved" not in err, err
     else:
-        assert f"review-scratch: refused: {review_scratch.root_moved_refusal(real)}\n" in err, err
+        assert f"review-scratch: refused: {_moved_while_opening(real)}\n" in err, err
         assert original not in err, err
         assert os.listdir(real) == [], "begin wrote into the directory now at the name"
 
@@ -14499,7 +14518,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "A moved-aside root that an interrupted sweep left behind is judged like a root, by its files and "
         "directories, including a subdirectory the walk cannot read, except that one with nothing to date is "
         "removed, while one holding a file or directory dated more than 1 h ahead is treated as live and renamed "
-        "back like any live aside. So one whose sweeper crashed while deleting it is kept, or renamed back to its "
+        "back like any live aside when nothing below stops its walk sooner. So one whose sweeper crashed while deleting it is kept, or renamed back to its "
         "session root's name when its own marker survived and that name is free, until the directories that "
         "delete changed are older than the orphan age, which holds disk space but never deletes a root a crashed "
         "sweeper found live.",
@@ -14547,10 +14566,11 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "scan refuses, it compares the directory at the root's path with the one it opened and gives the `root "
         "moved` refusal instead when they differ or the path is gone. When it cannot read the root it holds open for "
         "that comparison, it keeps the original refusal; at its other checks of the root it refuses (exit 2) with "
-        "`cannot check root` and the error. It re-checks its root before pruning extra rounds for free space and "
-        "just before creating the round, after the sweep "
-        "when it runs one (a `begin --lane` re-checks too), and refuses with `root moved before begin could create "
-        "the round` when the root has moved since.",
+        "`cannot check root` and the error. It re-checks its root after refreshing its marker and before pruning or "
+        "clearing any round, again before pruning extra rounds for free space and just before creating the round, "
+        "after the sweep when it runs one (a `begin --lane` re-checks too), and refuses with `root moved before begin "
+        "could create the round` when the root has moved since; the earlier refusals say `root moved while begin was "
+        "opening or reading it`.",
         "A sweep that deletes a moved-aside root whose session has since made a fresh root under the same name warns "
         "`sweep deleted \"ASIDE\", judged idle past the orphan age, while its session has made a fresh root at \"ROOT\"; "
         "that session's earlier rounds are lost`; the name is checked just before and just after the delete, and a "
@@ -14640,7 +14660,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "stops the sweep with a `sweep stopped: ERROR` warning (the error's type name when it has no message), worded "
         "the same whether or not it had removed a root",
         "one holding any entry dated more than 1 h ahead however old its other entries are (named "
-        "`no-evidence: contents dated in the future`)",
+        "`no-evidence: contents dated in the future` when its walk finds no fresh entry and is not stopped sooner, "
+        "for example by a directory it cannot read that someone may search, which keeps it as that instead)",
         "as long as the file the delete could not remove is still there, found without following a symlinked "
         "directory on its path.",
         "One kept because its contents are dated in the future stays while they are dated ahead, and a later sweep "
@@ -14650,7 +14671,9 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "error's type name when it has no message), worded the same whether or not it had removed a root, and `begin` "
         "goes on to create the round.",
         "This covers one with nothing it can date, one holding any entry dated more than 1 h ahead however old its "
-        "other entries are (named `no-evidence: contents dated in the future`), one more than 128 directories deep, "
+        "other entries are (named `no-evidence: contents dated in the future` when its walk finds no fresh entry and "
+        "is not stopped sooner, for example by a directory it cannot read that someone may search, which keeps it "
+        "as that instead), one more than 128 directories deep, "
         "one whose walk in a round-start `begin` visits more than 1000000 entries (the `sweep` command has no entry "
         "limit, so it judges such a root again and removes it once idle), one with no marker and no `rNN` round "
         "directory, one whose marker names another session, one holding a mount point, one holding a directory the "
@@ -14746,7 +14769,9 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "inside one no longer reads as the start of the next item or line.",
         "Every `refused:` line, every `error:` line and every other warning line the script prints JSON-quotes each "
         "root, round, lane, marker or parent path it names, so a newline in `--root` or `--parent` cannot split it "
-        "either. The quoting writes every character `str.isprintable()` rejects as a lowercase `\\uXXXX` escape (a "
+        "either. The quoting writes every character `str.isprintable()` rejects as a JSON escape: a newline, tab, "
+        "carriage return, backspace and form feed as `\\n`, `\\t`, `\\r`, `\\b` and `\\f`, and every other one "
+        "as a lowercase `\\uXXXX` escape (a "
         "surrogate pair above U+FFFF), including NEL, U+2028, U+2029 and direction overrides such as U+202E, so no "
         "Unicode line separator splits a line and no override reorders it; printable non-ASCII text such as `é` "
         "stays as it is, and the quoted text stays JSON that decodes to the original for every path or argument the "
@@ -14891,6 +14916,7 @@ def test_the_changelog_states_each_rule(phrase):
     "keeps it the same way, without renewing the record",
     "The `sweep` command stopped by an error also prints each entry it had failed on",
     "from rounds and clones that reviewers created themselves",
+    "rejects as a lowercase `\\uXXXX` escape",
 ])
 def test_the_changelog_drops_the_replaced_release_wording(phrase):
     """A release rule that was reworded is not stated beside its replacement."""
@@ -15541,9 +15567,11 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "the rebuild message to the round's reviewers already dispatched.",
             "Missing parent components of the root are created 0o700",
             "never a reviewer's clone that happens to contain a tmp/ directory",
-            "begin refuses (exit 2, 'root moved while begin was opening it ... re-run begin') and creates no round "
-            "and no new root. It checks this again before pruning extra rounds for free space and just before creating the "
-            "round (after the sweep, when begin runs one) and refuses "
+            "begin refuses (exit 2, 'root moved while begin was opening or reading it ... re-run begin'), as it does "
+            "when its marker check or round scan refuses and the root has moved, and creates no round and no new "
+            "root. It checks this again after refreshing the root's marker and before pruning or clearing any round, "
+            "before pruning extra rounds for free space and just before creating the round (after the sweep, when "
+            "begin runs one), and refuses "
             "the same way, with 'root moved before begin could create the round ... re-run begin'.",
             "A begin that finds no root while the parent holds an aside of this session's tag that changed within the "
             f"last {review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h and is dated at most "
@@ -15606,6 +15634,7 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "characters, skips the sweep with a warning;",
         ], [
             "PACT_REVIEW_ORPHAN_HOURS or --session skips",
+            "'root moved while begin was opening it",
             "one that command found live past 1000000 entries is recorded, and",
             "the entry that showed it live is within the orphan age",
             "and recorded it, is recorded instead,",
@@ -15689,8 +15718,9 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "modification or change time) within the orphan age",
             "the root's own time never counts, so a root of only old directories is idle",
             f"A root holding any entry dated over {review_scratch.FUTURE_SLACK_SECONDS / 3600:g} h ahead is kept however "
-            "old its other entries are, with the "
-            "warning 'contents dated in the future', while those entries are dated ahead",
+            "old its other entries are, while those entries are dated ahead; when the walk finds no fresh entry and "
+            "nothing below stops it sooner (such as a directory it cannot read that someone may search, which keeps "
+            "the root as that instead), it warns 'contents dated in the future'",
             "a file with more than one hard link never counts, so writes only to hard-linked files (such as git "
             "objects a clone shares with another checkout) do not keep a root alive;",
             "So an aside whose sweeper crashed while deleting it is kept, or renamed back to pact-review-TAG when its "
@@ -15752,8 +15782,8 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "Output: one JSON line {swept, skipped, failed, dry_run}. The stderr summary line JSON-quotes the parent "
             "and each name, skip reason and error. The warnings, refusals and errors the script prints JSON-quote "
             "each path they name outside a reason and outside an error's own text (an OSError shows its file name in "
-            "Python's escaped repr), and each quoted text writes a non-printable character, such as U+2028, as a "
-            "\\uXXXX escape. Usage errors from argparse itself echo arguments as typed. "
+            "Python's escaped repr), and each quoted text writes a non-printable character as a JSON escape: \\n, "
+            "\\t, \\r, \\b and \\f for those five, \\uXXXX for any other, such as U+2028. Usage errors from argparse itself echo arguments as typed. "
             "After the warnings, a 'sweep failed \"PATH\": \"ERROR\"' line, path and error "
             "JSON-quoted, names the full path of each entry it failed on.",
             f"({review_scratch.DEFAULT_ORPHAN_HOURS:g} h; set by --orphan-hours or PACT_REVIEW_ORPHAN_HOURS, 0 disables, "
@@ -15766,13 +15796,13 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "dead root sharing a hard-linked file with a root the sweep just deleted waits one more orphan age.",
             "--session must be exactly 8 lowercase hex characters; anything else exits 1.",
             "whatever the PID in its name; one left by a killed sweeper is taken over once that time has passed.",
-            "while those entries are dated ahead: a later sweep removes it once those dates plus the orphan age pass, "
+            "it warns 'contents dated in the future': a later sweep removes it once those dates plus the orphan age pass, "
             "or remove it by hand once its session is dead. A directory below a root or an aside that the walk cannot "
             "read keeps it without judging it ('cannot judge: unreadable directory \"PATH\"'), unless it has no search (x) "
             "permission for anyone: then it counts as an entry dated by the later of its own modification and change "
             "times. An earlier sweeper's aside is judged like a root, except that one with nothing to date is removed "
             f"and one holding a file or directory dated over {review_scratch.FUTURE_SLACK_SECONDS / 3600:g} h ahead "
-            "is treated as live (renamed back like any live aside).",
+            "is treated as live (renamed back like any live aside) when nothing below stops its walk sooner.",
             f"A root with no marker and no rNN directory that changed within the last "
             f"{review_scratch.NEW_ROOT_SECONDS / 3600:g} h is reported as one another session's begin may still be "
             "making, is not recorded, and is judged again by the next sweep.",
@@ -15824,7 +15854,8 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "so it blocks no begin of its session", "so a session that resumes into it keeps it as live",
             "since it may be live", "since the failed delete re-dated", "or a session that resumed into it",
             "a running sweeper re-stamps its aside more often than that",
-            "never sweep each other", "a sweeper stuck over"]),
+            "never sweep each other", "a sweeper stuck over",
+            "writes a non-printable character, such as U+2028, as a", "with the warning 'contents dated in the future'"]),
     ],
     ids=["main", "begin", "end", "prune", "sweep"],
 )
