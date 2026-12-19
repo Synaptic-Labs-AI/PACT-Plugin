@@ -68,6 +68,12 @@ LOCAL_DELETE_VERB = re.compile(r"git\s+branch\s+(?:-D|--delete)\b")
 REMOTE_DELETE_VERB = re.compile(r"git\s+push\b[^\n]*?(?:--delete\b|\s:\S)")
 
 
+def _folded(text):
+    """TEXT with whitespace collapsed and case folded, so an absence pin also
+    catches a capitalized or line-wrapped copy of its phrase."""
+    return " ".join(text.split()).casefold()
+
+
 def _section(content, heading_prefix):
     """Return the body of the '## <heading_prefix>...' section, from the heading
     up to (but excluding) the next '## ' top-level heading.
@@ -233,8 +239,15 @@ class TestStep3ReviewScratchSweep:
             ("this session's own root", "a sweep spares this session's root only at its own path, not an aside with its tag"),
             ("an aside carrying this session's tag",
              "a sweep can delete an aside carrying this session's tag; only this session's root at its own path is spared"),
+            ("if a round is still live, prune with",
+             "while a round is still live the prune keeps one round with `--keep 1`, never `--keep 0`"),
+            ("run the same sweep again", "a sweep that ended without finishing is run once more, and then the session continues"),
+            ("is cut off", "a sweep moved to the background at its shell timeout keeps running and is waited for"),
+            ("also when it is moved to the background", "the sweep is never stopped; a backgrounded one is waited for"),
+            ("if it does not finish", "the prune runs once the sweep, or its one re-run, has ended"),
+            ("still running when its shell timeout ends", "no second sweep or prune starts while a sweep is running"),
         ):
-            assert old not in step3, f"step 3 carries {old!r}, against the rule that {rule}"
+            assert _folded(old) not in _folded(step3), f"step 3 carries {old!r}, against the rule that {rule}"
         assert (
             'run `python3 "{plugin_root}/scripts/review_scratch.py" sweep --session 3f2a9c1e '
             '--parent "${TMPDIR:-/tmp}"`'
@@ -281,8 +294,12 @@ class TestStep3ReviewScratchSweep:
             "kept round to another session's sweep, or no longer names "
             "the sweeping session's orphan age"
         )
-        assert "`PACT_REVIEW_ORPHAN_HOURS` when it is set" not in prune[0], (
+        assert _folded("`PACT_REVIEW_ORPHAN_HOURS` when it is set") not in _folded(prune[0]), (
             "refresh.md quotes the lead's own orphan age; the age that applies is the sweeping session's"
+        )
+        assert _folded("by default and never under") not in _folded(prune[0]), (
+            "refresh.md gives an orphan-age floor with no exception; it is never under the minimum unless it is 0, "
+            "which turns the sweep off"
         )
 
     def test_pause_says_a_long_pause_can_lose_the_kept_round(self):
@@ -303,8 +320,12 @@ class TestStep3ReviewScratchSweep:
             "to another session's sweep, or no longer names "
             "the sweeping session's orphan age"
         )
-        assert "`PACT_REVIEW_ORPHAN_HOURS` when it is set" not in prune[0], (
+        assert _folded("`PACT_REVIEW_ORPHAN_HOURS` when it is set") not in _folded(prune[0]), (
             "pause.md quotes the lead's own orphan age; the age that applies is the sweeping session's"
+        )
+        assert _folded("by default and never under") not in _folded(prune[0]), (
+            "pause.md gives an orphan-age floor with no exception; it is never under the minimum unless it is 0, "
+            "which turns the sweep off"
         )
 
     def test_step3_precedes_step4(self, wrapup_content):

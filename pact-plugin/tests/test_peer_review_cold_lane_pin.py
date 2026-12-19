@@ -165,6 +165,12 @@ def _region(text: str, marker: str, what: str) -> str:
     return text[start:end if end != -1 else None]
 
 
+def _folded(text: str) -> str:
+    """TEXT with whitespace collapsed and case folded, so an absence pin also
+    catches a capitalized or line-wrapped copy of its phrase."""
+    return " ".join(text.split()).casefold()
+
+
 def _peer_review_text() -> str:
     return PEER_REVIEW.read_text(encoding="utf-8")
 
@@ -874,10 +880,14 @@ class TestReviewScratchLifecycle:
          "an aside may still hold the round while a sweep may still be deleting it"),
         ("Dispatch: round end", "record the aside path it names",
          "one warning can name several asides, and each is recorded"),
+        ("Dispatch: round end", "but it may reappear",
+         "an absent round with no aside warning is most likely gone to another session's sweep"),
+        ("Dispatch: round end", "which may move back",
+         "an absent round's aside is recorded and reported to the user, never waited for"),
     ])
     def test_dispatch_substep_drops_a_replaced_clause(self, label, gone, rule):
         """The round-end paragraph carries no clause that breaks a rule still in force."""
-        assert gone not in _substep(_dispatch_block(), label), (
+        assert _folded(gone) not in _folded(_substep(_dispatch_block(), label)), (
             f"the **{label}.** paragraph carries {gone!r}, against the rule that {rule}"
         )
 
@@ -915,10 +925,18 @@ class TestReviewScratchLifecycle:
         )
 
     def test_dispatch_drops_the_exit_wording_main_shipped(self):
-        """A malformed session or label is a usage error, never an exit-2 refusal."""
-        assert "2 (a refused root, session or label)" not in _dispatch_block(), (
-            "the Dispatch paragraph lists a malformed session or label under exit 2; it exits 1"
-        )
+        """The Dispatch paragraph's exit list and exit-3 retry carry no wording that
+        breaks a rule still in force."""
+        for old, rule in (
+            ("2 (a refused root, session or label)", "a malformed session or label exits 1, never 2"),
+            ("`begin` exits 1 (usage)",
+             "exit 1 covers every usage error the list names, including a malformed session, label or lane"),
+            ("before choosing the retry. Either retry the same `begin`",
+             "on exit 3 the sweep the message names runs before any retry or override"),
+        ):
+            assert _folded(old) not in _folded(_dispatch_block()), (
+                f"the Dispatch paragraph carries {old!r}, against the rule that {rule}"
+            )
 
     def test_the_lane_name_mistake_is_not_called_a_refusal(self):
         """A bad lane name exits 1, so the warm paragraph no longer
@@ -2778,8 +2796,11 @@ class TestDuplicateColdFindingsMerge:
      "a sweep can delete an aside carrying this session's tag; only this session's root at its own path is spared"),
     ("wait for it to finish or stop it with `TaskStop`", "a reclaiming sweep is never stopped"),
     ("stop it with `TaskStop` or wait for it to finish before running `end`", "a backgrounded begin is never stopped"),
+    ("Check your scratch path", "the rebuild message names the scratch path that reviewer was given"),
+    ("the same-label re-runs below: a `begin` that was killed",
+     "every `begin` of one round, re-runs included, uses that round's label"),
 ])
 def test_review_scratch_drops_the_replaced_wording(old, lost):
     """peer-review.md carries no clause that breaks a rule still in force for the
-    rebuild message, the protected root or a running sweep or begin."""
-    assert old not in _peer_review_text(), f"peer-review.md still carries {old!r}: {lost}"
+    rebuild message, the labels, the protected root or a running sweep or begin."""
+    assert _folded(old) not in _folded(_peer_review_text()), f"peer-review.md still carries {old!r}: {lost}"

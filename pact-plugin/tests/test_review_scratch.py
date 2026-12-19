@@ -5993,6 +5993,79 @@ def test_a_cannot_delete_record_survives_a_sweeper_running_skip(tmp_path, capsys
         assert _own_cache(parent)[aside.name] == record
 
 
+@pytest.mark.parametrize("case", ["lapsed", "times-changed", "named-holds"])
+def test_a_named_record_that_no_longer_holds_does_not_hide_a_dev_ino_one(tmp_path, capsys, clock, case):
+    """An active aside's record under its own name that has lapsed, or whose times no
+    longer match, does not hide a valid cannot-delete record for the same directory
+    under an earlier aside name: the aside is labelled by that record, not as a running
+    sweeper. A named record that still holds wins over the other one."""
+    parent = sweep_parent_dir(tmp_path)
+    aside = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-{os.getpid()}-{LEFTOVER_SUFFIX}"
+    (aside / "r01").mkdir(mode=0o700, parents=True)
+    os.utime(aside, (NOW, NOW))  # changed within the active window, and this PID is alive
+    named = _cannot_delete_record(aside)
+    named["reason"] = f"{review_scratch.CANNOT_DELETE_REASON}: named"
+    if case == "lapsed":
+        named["when"] = NOW - 2 * 96 * HOUR
+    elif case == "times-changed":
+        named["mtime_ns"] += 10 ** 9
+    other = {**_cannot_delete_record(aside), "reason": f"{review_scratch.CANNOT_DELETE_REASON}: busy"}
+    earlier = f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-4141-cafebabe"
+    _write_own_cache(parent, {aside.name: named, earlier: other})
+    st = os.stat(aside)
+    record = review_scratch._cached_record({aside.name: named, earlier: other}, aside.name, "leftover", st, 96 * HOUR)
+    expected = named["reason"] if case == "named-holds" else other["reason"]
+    assert record is not None and record["reason"] == expected, record
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert _reasons(payload)[aside.name] == f"{expected} (cached)", payload
+
+
+@pytest.mark.parametrize("case", ["name-free", "name-taken", "no-marker"])
+def test_a_leftover_found_live_on_the_recheck_goes_back_to_its_root_name(tmp_path, capsys, clock, monkeypatch, case):
+    """A leftover aside judged stale on the first walk and live on the re-check after
+    the sweep's rename goes back to its session root's name, with the warning, when
+    its marker names that session and the name is free, as on the first walk. With
+    the name taken, or no marker naming the session, it goes back to its aside name."""
+    parent = sweep_parent_dir(tmp_path)
+    aside = _make_leftover(parent, "0a1b2c3d", 4242, 200)
+    if case != "no-marker":
+        (aside / review_scratch.SESSION_MARKER).write_text("0a1b2c3d\n", encoding="utf-8")
+        _age(aside / review_scratch.SESSION_MARKER, 200)
+    _age(aside / "r01", 200)
+    _age(aside, 200)
+    root = parent / "pact-review-0a1b2c3d"
+    if case == "name-taken":
+        make_session_root(parent, "0a1b2c3d", age_hours=0, files=("r01/mine.txt",))
+    real_judge = review_scratch.judge_liveness_fd
+    calls = []
+
+    def judge(fd, display, *args, **kwargs):
+        if not os.path.basename(display).startswith(review_scratch.SWEEPING_PREFIX):
+            return real_judge(fd, display, *args, **kwargs)
+        calls.append(display)
+        return ("stale", "") if len(calls) == 1 else ("fresh", f"{display}/r01/new.txt")
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0 and payload["swept"] == [], err
+    assert len(calls) == 2, calls
+    reason = _reasons(payload)[aside.name]
+    assert re.fullmatch(r"live after rename: \S+/r01/new\.txt(; restored to .*)?", reason), reason
+    if case == "name-free":
+        assert reason.endswith(f"; restored to {root}"), reason
+        assert not aside.exists() and (root / "r01" / "f.txt").is_file(), sorted(parent.iterdir())
+        assert f"review-scratch: warning: sweep found {aside} live and renamed it back to {root}\n" in err, err
+    else:
+        assert "restored to" not in reason, reason
+        assert (aside / "r01" / "f.txt").is_file(), sorted(parent.iterdir())
+        assert "renamed it back" not in err, err
+        if case == "name-taken":
+            assert (root / "r01" / "mine.txt").is_file()
+        else:
+            assert not root.exists()
+
+
 @pytest.mark.parametrize("ahead", ["beyond-slack", "within-slack", "at-slack"])
 def test_an_aside_dated_past_the_slack_ahead_is_judged_with_a_warning(tmp_path, capsys, monkeypatch, ahead):
     """An aside whose own time is more than the slack ahead of the clock (a clock
@@ -13852,6 +13925,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "runs one), it warns `root moved aside by a sweep: an earlier root of this session is at ASIDE while ROOT holds a "
         "newer root; ...` (one line naming every such aside when there are several), saying to copy what is needed out of "
         "them once no sweep is running and never to rename one over the new root.",
+        "A record under the moved-aside root's own name that has lapsed, or whose times no longer match, does not hide one "
+        "either.",
     ],
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
@@ -13874,6 +13949,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "end-names-aside-and-fresh-root-names-swept", "lane-begin-recreated-round", "no-marker-candidate",
         "quoted-lane-marker-kinds", "undeletable-root-reason-quoted", "foreign-record-root-dropped",
         "several-asides-one-line", "begin-names-own-aside-beside-new-root",
+        "lapsed-named-record-hides-none",
     ],
 )
 def test_the_changelog_states_each_rule(phrase):

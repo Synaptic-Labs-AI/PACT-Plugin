@@ -93,8 +93,8 @@ OVERRUN_SKIP = "walk overran an earlier begin's time budget (cached)"
 # Sweep-cache records by reason. "Stamps" are dev, ino, mtime_ns and ctime_ns; an age
 # is the orphan age. _read_sweep_cache validates every record on read, and
 # _write_sweep_cache drops the oldest "when" first when the file would be too large.
-# sweep_parent's visit order, _budget_order's out-of-time carry and _first_walk's walk-on
-# test read a record by name and reason alone, applying no identity rule or window.
+# A record's identity rule and window are applied only by _sweep_cache_hit; a read of a
+# record that does not go through it uses the record's name and reason alone.
 #
 # reason                 identity                window          read by
 # budget                 all four stamps         one age         sweep_parent (visit last),
@@ -2356,7 +2356,13 @@ def _cached_record(cache_in, name, kind, fst, threshold_s, fd=None):
     a root and is returned marked from_root, so the root's rules apply to it.
     """
     record = cache_in.get(name)
-    if record is None and kind == "leftover":
+    if kind == "leftover" and (
+        record is None
+        or not _sweep_cache_hit(record, fst, _now(), _record_window(record, threshold_s))
+        or (fd is not None and not _stuck_entry_matches(record, fd))
+    ):
+        # A named record that no longer holds does not hide a valid one found by dev/ino.
+        named = record
         now = _now()
         candidates = []
         for top in cache_in.values():
@@ -2378,6 +2384,8 @@ def _cached_record(cache_in, name, kind, fst, threshold_s, fd=None):
             record = max(
                 candidates, key=lambda item: (fd is not None and "entry" in item, item["when"])
             )
+        else:
+            record = named
     return record
 
 
@@ -2619,16 +2627,18 @@ class _SweepCandidate:
                     f"{self.display}: {exc}"
                 )
 
-    def restore_root(self):
-        """Rename a live leftover aside back to its session root's name, never
-        replacing anything; the restored path, or None when the name is taken
-        or the rename fails (the aside is then kept as it is)."""
+    def restore_root(self, source=None):
+        """Rename a live leftover aside (at source, by default its own name) back
+        to its session root's name, never replacing anything; the restored path,
+        or None when the name is taken or the rename fails (the aside is then
+        kept as it is)."""
+        source = self.name if source is None else source
         target = ROOT_PREFIX + self.tag
         try:
-            if not _rename_noreplace_at(self.name, target, self.parent_fd):
+            if not _rename_noreplace_at(source, target, self.parent_fd):
                 if _name_taken_at(self.parent_fd, target):
                     return None
-                os.rename(self.name, target, src_dir_fd=self.parent_fd, dst_dir_fd=self.parent_fd)
+                os.rename(source, target, src_dir_fd=self.parent_fd, dst_dir_fd=self.parent_fd)
         except OSError:
             return None
         restored = os.path.join(self.pdisp, target)
@@ -3050,6 +3060,11 @@ class _SweepCandidate:
                 why = _no_evidence_reason(detail, " after rename")
             else:
                 why = "live after rename"
+            if verdict == "fresh" and self.kind == "leftover" and self.found == self.tag:
+                # As on the first walk: a live leftover goes back to its session's root name.
+                restored = self.restore_root(self.new)
+                if restored is not None:
+                    return self.skip(f"live after rename: {detail}; restored to {restored}")
             if not self.rename_back(why):
                 return True
             if verdict == "budget":
