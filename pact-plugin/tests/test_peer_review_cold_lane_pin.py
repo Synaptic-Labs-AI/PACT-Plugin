@@ -869,17 +869,16 @@ class TestReviewScratchLifecycle:
             f"the **{label}.** paragraph lost {lost} ({token!r})"
         )
 
-    @pytest.mark.parametrize("label, gone", [
-        ("Dispatch", "except for the same-label re-runs"),
-        ("Dispatch: round end", "which may move back"),
-        ("Dispatch: round end", "but it may reappear"),
-        ("Dispatch: round end", "the aside holds the round"),
-        ("Dispatch: round end", "record the aside path it names"),
+    @pytest.mark.parametrize("label, gone, rule", [
+        ("Dispatch: round end", "the aside holds the round",
+         "an aside may still hold the round while a sweep may still be deleting it"),
+        ("Dispatch: round end", "record the aside path it names",
+         "one warning can name several asides, and each is recorded"),
     ])
-    def test_dispatch_substep_drops_a_replaced_clause(self, label, gone):
-        """A restated rule leaves no copy of the clause it replaced."""
+    def test_dispatch_substep_drops_a_replaced_clause(self, label, gone, rule):
+        """The round-end paragraph carries no clause that breaks a rule still in force."""
         assert gone not in _substep(_dispatch_block(), label), (
-            f"the **{label}.** paragraph still has a replaced clause ({gone!r})"
+            f"the **{label}.** paragraph carries {gone!r}, against the rule that {rule}"
         )
 
     def test_no_instruction_runs_a_command_named_in_the_helper_output(self):
@@ -888,7 +887,10 @@ class TestReviewScratchLifecycle:
         for path in sorted(PEER_REVIEW.parent.glob("*.md")):
             flat = " ".join(path.read_text(encoding="utf-8").split())
             for gone in ("run that command", "the command the message names", "names a `sweep` command"):
-                assert gone not in flat, f"{path.name} again tells the lead to {gone!r}"
+                assert gone not in flat, (
+                    f"{path.name} tells the lead to {gone!r}; the lead builds every sweep itself and "
+                    "never runs a command the helper's output names"
+                )
 
     def test_command_files_drop_the_why_it_is_safe_clauses(self):
         """Clauses that only explained why an action is safe are gone from the
@@ -896,27 +898,27 @@ class TestReviewScratchLifecycle:
         for path in sorted(PEER_REVIEW.parent.glob("*.md")):
             flat = " ".join(path.read_text(encoding="utf-8").split())
             for gone in (
-                "never deletes a round in this session's root at its own path",
+                "never deletes a round in this session's root",
                 "records end with the session that wrote them",
                 "never stop it, as with the sweep below",
                 "another session's sweep moved the root, so re-run",
             ):
-                assert gone not in flat, f"{path.name} still carries the rationale clause {gone!r}"
-
-    def test_dispatch_tries_the_named_sweep_before_an_override(self):
-        """The exit-3 branch no longer offers only an override or a stop."""
-        assert "before choosing the retry. Either retry the same `begin`" not in _dispatch_block()
+                assert gone not in flat, (
+                    f"{path.name} carries the rationale clause {gone!r}; command files take bare "
+                    "instructions and the CHANGELOG keeps the reasons"
+                )
 
     def test_dispatch_states_the_records_rule_as_an_instruction(self):
         """The one-session records rule is an instruction, not a description."""
-        assert "The sweep's records last only for the session that wrote them" not in _dispatch_block()
+        assert "The sweep's records last only for the session that wrote them" not in _dispatch_block(), (
+            "the Dispatch paragraph describes the one-session records rule; it states it as an instruction"
+        )
 
     def test_dispatch_drops_the_exit_wording_main_shipped(self):
-        """The exit list main shipped was replaced by the reclassified exits."""
-        for old in ("2 (a refused root, session or label)", "`begin` exits 1 (usage)"):
-            assert old not in _dispatch_block(), (
-                f"the Dispatch paragraph still carries the replaced wording {old!r}"
-            )
+        """A malformed session or label is a usage error, never an exit-2 refusal."""
+        assert "2 (a refused root, session or label)" not in _dispatch_block(), (
+            "the Dispatch paragraph lists a malformed session or label under exit 2; it exits 1"
+        )
 
     def test_the_lane_name_mistake_is_not_called_a_refusal(self):
         """A bad lane name exits 1, so the warm paragraph no longer
@@ -928,7 +930,10 @@ class TestReviewScratchLifecycle:
     def test_the_sweep_is_never_said_to_leave_this_sessions_root_untouched(self):
         """A sweep writes its record file into this session's own root, so the
         lead is told it deletes nothing there, never that it touches nothing."""
-        assert "never touches this session's own root" not in _peer_review_text()
+        assert "never touches this session's own root" not in _peer_review_text(), (
+            "peer-review.md says the sweep touches nothing in this session's root; it writes its "
+            "record file there and deletes nothing"
+        )
 
     def test_no_scratch_handoff_carries_the_hard_link_rule(self):
         """The hard-link rule is the sweep's, stated in its help, the CHANGELOG,
@@ -936,13 +941,13 @@ class TestReviewScratchLifecycle:
         repeats it, and the Dispatch paragraph no longer lists what the sweep may
         spend before its shell timeout."""
         text = _peer_review_text()
-        for gone in (
-            "Writes only to hard-linked files",
-            "do not keep a round alive past the orphan age",
-            "sweep can take its",
-            "a few fixed-size metadata reads",
+        for gone, rule in (
+            ("Writes only to hard-linked files", "the hard-link rule has its home in the sweep's help"),
+            ("do not keep a round alive past the orphan age", "the hard-link rule has its home in the sweep's help"),
+            ("sweep can take its", "the Dispatch paragraph gives instructions, not the sweep's spending"),
+            ("a few fixed-size metadata reads", "the Dispatch paragraph gives instructions, not the sweep's spending"),
         ):
-            assert gone not in text, f"peer-review.md again carries {gone!r}"
+            assert gone not in text, f"peer-review.md carries {gone!r}; {rule}"
 
     def test_script_named_only_in_the_dispatch_paragraph(self):
         """Absence arm: the script has one home. A copy in a lifecycle step
@@ -1037,16 +1042,13 @@ class TestReviewScratchLifecycle:
     def test_the_moved_root_advice_names_what_each_route_does_to_the_rounds(self):
         """Both moved-root aside instructions say that a sweep can discard the aside's
         rounds once it judges the aside idle and that the rename-back keeps them; the
-        wording that offered the two as equal routes, and the one that said the
-        begin itself discards them, are gone."""
+        wording that said the begin itself discards them is gone."""
         text = " ".join(_peer_review_text().split())
         assert text.count("discard the rounds in the aside once it judges the aside idle") == 2
         assert text.count("renaming the aside back to the root's name keeps them") == 2
-        for old in (
-            "renaming the aside back to the root's name restores the session's rounds",
-            "this `begin` discards the rounds in the aside",
-        ):
-            assert old not in text, old
+        assert "this `begin` discards the rounds in the aside" not in text, (
+            "peer-review.md says the begin discards the aside's rounds; a sweep does, once it judges the aside idle"
+        )
 
     def test_the_sweep_command_runs_after_the_reviewers_are_dispatched(self):
         """The sweep command that reclaims a root a round-start begin left comes after
@@ -2766,18 +2768,12 @@ class TestDuplicateColdFindingsMerge:
 
 
 @pytest.mark.parametrize("old, lost", [
-    ("warm or cold, with `SendMessage`", "each lane's route to the rebuild message is named apart"),
     ("by resume while it is still running", "a running cold reviewer gets the rebuild message by SendMessage, not resume"),
-    ("Check your scratch path", "the rebuild message names the scratch path that reviewer was given"),
-    ("check your scratch path", "the cold prompt's rebuild line names {scratch_dir}"),
-    ("where its live rounds are", "the protection sentence carries no clause without an action"),
-    ("an aside carrying this session's tag", "the aside clause gives the agent no action"),
     ("this session's own root", "only this session's root at its own path is protected, not an aside with its tag"),
     ("wait for it to finish or stop it with `TaskStop`", "a reclaiming sweep is never stopped"),
     ("stop it with `TaskStop` or wait for it to finish before running `end`", "a backgrounded begin is never stopped"),
-    ("the same-label re-runs below: a `begin` that was killed", "the label exceptions start with the exit retries"),
 ])
 def test_review_scratch_drops_the_replaced_wording(old, lost):
-    """The moved-root rebuild message and the reclaiming sweep no longer use the
-    wording they replaced."""
+    """peer-review.md carries no clause that breaks a rule still in force for the
+    rebuild message, the protected root or a running sweep or begin."""
     assert old not in _peer_review_text(), f"peer-review.md still carries {old!r}: {lost}"

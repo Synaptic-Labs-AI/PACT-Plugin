@@ -5885,16 +5885,28 @@ def test_a_kept_record_wins_over_a_spent_budget(tmp_path, clock, monkeypatch, re
     assert left == [] and root.is_dir(), (left, result)
 
 
-def test_a_no_marker_record_does_not_keep_a_root_that_now_has_a_marker(tmp_path, capsys, clock):
-    """A no-marker record only quiets the no-marker branch. A
-    root that now has its marker and a round is judged by its walk, even while
-    the record's stamps still match, so a stale root is swept, never kept with
-    advice to remove a live root by hand."""
+@pytest.mark.parametrize("begin", [False, True], ids=["sweep", "begin-deadline"])
+@pytest.mark.parametrize(
+    "reason", [review_scratch.NO_MARKER_REASON, review_scratch.NO_MARKER_FUTURE_REASON], ids=["no-marker", "future"]
+)
+def test_a_no_marker_record_does_not_keep_a_root_that_now_has_a_marker(tmp_path, capsys, clock, reason, begin):
+    """A no-marker record, plain or future-dated, only quiets the no-marker
+    branch. A root that now has its marker and a round is judged by its walk,
+    even while the record's stamps still match, so a stale root is swept, never
+    kept with advice to remove a live root by hand; a begin's sweep, with its
+    deadline, judges it too."""
     parent = sweep_parent_dir(tmp_path)
     root = make_session_root(parent, "0a1b2c3d", age_hours=200)
-    _write_own_cache(parent, {root.name: _record_for(root, review_scratch.NO_MARKER_REASON)})
-    rc, payload, err = _sweep(capsys, parent)
-    assert rc == 0, err
+    _write_own_cache(parent, {root.name: _record_for(root, reason)})
+    if begin:
+        warnings = []
+        payload = review_scratch.sweep_parent(
+            str(parent), OWN, 96, False, warnings, deadline=review_scratch._monotonic() + 10 ** 6
+        )
+        err = "\n".join(warnings)
+    else:
+        rc, payload, err = _sweep(capsys, parent)
+        assert rc == 0, err
     assert payload["swept"] == [str(root)], payload
     assert "no-marker" not in err, err
 
@@ -13835,6 +13847,10 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "as this sweep was given it.",
         "When several such asides remain, one line names them all and says to rename the one you need back to ROOT, to "
         "copy what you need out of the others and never to rename one over ROOT once it exists.",
+        "When `begin` makes a new root while an aside whose own marker names its session remains (after the sweep, when it "
+        "runs one), it warns `root moved aside by a sweep: an earlier root of this session is at ASIDE while ROOT holds a "
+        "newer root; ...` (one line naming every such aside when there are several), saying to copy what is needed out of "
+        "them once no sweep is running and never to rename one over the new root.",
     ],
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
@@ -13856,7 +13872,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "warning-paths-json-quoted", "from-root-mark", "nested-held-aside-walked-first", "why-sweep-names-only",
         "end-names-aside-and-fresh-root-names-swept", "lane-begin-recreated-round", "no-marker-candidate",
         "quoted-lane-marker-kinds", "undeletable-root-reason-quoted", "foreign-record-root-dropped",
-        "several-asides-one-line",
+        "several-asides-one-line", "begin-names-own-aside-beside-new-root",
     ],
 )
 def test_the_changelog_states_each_rule(phrase):

@@ -206,12 +206,9 @@ class TestStep3ReviewScratchSweep:
             "step 3 no longer says the sweep runs whatever the state of this "
             "session's own rounds"
         )
-        assert "never deletes a round in this session's root" not in step3, (
-            "step 3 again explains why the sweep need not wait; the CHANGELOG keeps that reason"
-        )
         assert "moved-aside leftover" not in step3, (
-            "step 3 still carries the leftover disclosure, which the sweep's help and "
-            "the changelog carry instead"
+            "step 3 describes the sweep's moved-aside leftovers; that disclosure has one home, "
+            "the sweep's help and the changelog"
         )
         assert (
             "the first 8 characters of the session id), with a shell timeout of "
@@ -230,19 +227,12 @@ class TestStep3ReviewScratchSweep:
             "to re-run only one that ended without finishing, and to never start the "
             "prune while a sweep is running"
         )
-        for old in ("Run this only after every review round",
-                    "if a round is still live, prune with",
-                    "run the same sweep again",
-                    "is cut off",
-                    "wait for it to finish before running the prune below",
-                    "also when it is moved to the background",
-                    "if it does not finish",
-                    "TaskStop",
-                    "still running when its shell timeout ends",
-                    "this session's own root",
-                    "where its live rounds are",
-                    "an aside carrying this session's tag"):
-            assert old not in step3, f"step 3 still carries the replaced wording {old!r}"
+        for old, rule in (
+            ("Run this only after every review round", "the sweep runs whatever the state of the review rounds"),
+            ("TaskStop", "the sweep is never stopped"),
+            ("this session's own root", "a sweep spares this session's root only at its own path, not an aside with its tag"),
+        ):
+            assert old not in step3, f"step 3 carries {old!r}, against the rule that {rule}"
         assert (
             'run `python3 "{plugin_root}/scripts/review_scratch.py" sweep --session 3f2a9c1e '
             '--parent "${TMPDIR:-/tmp}"`'
@@ -289,8 +279,9 @@ class TestStep3ReviewScratchSweep:
             "kept round to another session's sweep, or no longer names "
             "the sweeping session's orphan age"
         )
-        assert "`PACT_REVIEW_ORPHAN_HOURS` when it is set" not in prune[0], "refresh.md still quotes the lead's own orphan age"
-        assert "by default and never under" not in prune[0], "refresh.md still omits that 0 turns the sweep off"
+        assert "`PACT_REVIEW_ORPHAN_HOURS` when it is set" not in prune[0], (
+            "refresh.md quotes the lead's own orphan age; the age that applies is the sweeping session's"
+        )
 
     def test_pause_says_a_long_pause_can_lose_the_kept_round(self):
         # DESIGN-INTENT: pause keeps one round the same way refresh does; both
@@ -310,8 +301,9 @@ class TestStep3ReviewScratchSweep:
             "to another session's sweep, or no longer names "
             "the sweeping session's orphan age"
         )
-        assert "`PACT_REVIEW_ORPHAN_HOURS` when it is set" not in prune[0], "pause.md still quotes the lead's own orphan age"
-        assert "by default and never under" not in prune[0], "pause.md still omits that 0 turns the sweep off"
+        assert "`PACT_REVIEW_ORPHAN_HOURS` when it is set" not in prune[0], (
+            "pause.md quotes the lead's own orphan age; the age that applies is the sweeping session's"
+        )
 
     def test_step3_precedes_step4(self, wrapup_content):
         # DESIGN-INTENT: the sweep stays in workspace cleanup; moving it past
@@ -410,8 +402,12 @@ class TestStep6BranchCleanupDataSafety:
         # one command. The prose's pedagogical anti-pattern uses X/R
         # placeholders — distinct from the real <branch>/<remote> form — so it
         # is intentionally not matched here.
-        assert f"{LOCAL_DELETE} && {REMOTE_DELETE}" not in step6
-        assert f"{LOCAL_DELETE}; {REMOTE_DELETE}" not in step6
+        assert f"{LOCAL_DELETE} && {REMOTE_DELETE}" not in step6, (
+            "step 6 joins the two deletes with &&; each delete is its own single-leg approval"
+        )
+        assert f"{LOCAL_DELETE}; {REMOTE_DELETE}" not in step6, (
+            "step 6 joins the two deletes with ;; each delete is its own single-leg approval"
+        )
 
     def test_no_pr_branch_preserves_branch(self, branch_b):
         # DESIGN-INTENT: a worktree with no PR may hold UNMERGED local work, so

@@ -90,6 +90,42 @@ BUDGET_REASON = "budget"  # a cache record a round-start begin skips; the sweep 
 # it silently while the record holds.
 LIVE_REASON = "found live by the sweep command"
 OVERRUN_SKIP = "walk overran an earlier begin's time budget (cached)"
+# Sweep-cache records by reason. "Stamps" are dev, ino, mtime_ns and ctime_ns; an age
+# is the orphan age. _read_sweep_cache validates every record on read, and
+# _write_sweep_cache drops the oldest "when" first when the file would be too large.
+#
+# reason                 identity                window          read by
+# budget                 all four stamps         one age         sweep_parent (visit last),
+#                                                                _budget_order (begin skips),
+#                                                                _first_walk (walk on)
+# found live             dev+ino only            one age         _found_live_record (begin
+#                                                                skips), _first_walk (walk on,
+#                                                                re-dated), _held_record
+# cannot delete, with    dev+ino, then the       one age under   _cached_record (dev+ino
+#   a stuck entry        entry's dev+ino         an aside's      lookup), _precheck,
+#                        (_stuck_entry_matches)  name; two under _cached_keep, _held_record,
+#                                                a root's name   _first_walk (renewed when
+#                                                or from_root    judged stale)
+# cannot delete, no      all four stamps         as above        as above
+#   stuck entry
+# held (cannot delete    as its own kind above   two ages        _read_sweep_cache (kept only
+#   inside found live)                                           inside found live),
+#                                                                _cached_record (marks it
+#                                                                from_root), _held_record
+# from_root (flag on a   as its cannot-delete    two ages        _record_window, _held_record;
+#   cannot-delete record kind                                    _record_fresh drops it when
+#   under an aside name)                                         the aside goes back to root
+# marker keeps           all four stamps         one age         recorded (from kept_unvouched
+#   (no-marker, no-marker                                        and _vouch); _cached_keep
+#   dated ahead, marker                                          skips them all, so a fixed
+#   mismatch, unusable)                                          marker is judged, not kept
+# unsafe keeps (group/   all four stamps         one age         kept_unsafe
+#   other-writable,
+#   other device)
+# walk keeps (entry-     all four stamps         one age         _cached_keep (the sweep
+#   limit, walk-limit,                                           command judges entry-limit
+#   cannot judge,                                                again)
+#   no-evidence)
 
 
 def _now():
@@ -2812,7 +2848,9 @@ class _SweepCandidate:
             and self.cached["reason"] != LIVE_REASON
             # A budget record only orders; a marker record has its own lookup above,
             # so one whose marker has since been fixed is judged, not kept.
-            and self.cached["reason"] not in (BUDGET_REASON, NO_MARKER_REASON, MARKER_MISMATCH_REASON)
+            and self.cached["reason"] not in (
+                BUDGET_REASON, NO_MARKER_REASON, NO_MARKER_FUTURE_REASON, MARKER_MISMATCH_REASON
+            )
             and not self.cached["reason"].startswith(MARKER_REFUSED_PREFIX)
             # The sweep command has no entry cap, so it judges an entry-limit keep again.
             and not (self.deadline is None and self.cached["reason"].startswith(ENTRY_LIMIT_REASON))
