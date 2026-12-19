@@ -8859,6 +8859,63 @@ def test_an_exit3_count_leaves_out_stale_kept_roots(tmp_path, capsys, clock, mon
     assert "without judging them" not in err
 
 
+@pytest.mark.parametrize("how", ["rename-failed", "name-taken", "name-unreadable"])
+def test_an_exit3_after_a_failed_move_counts_the_stale_root_and_names_the_sweep_command(
+    tmp_path, capsys, clock, monkeypatch, how
+):
+    """A stale root the sweep could not move aside is counted in begin's exit-3
+    refusal, which then names the sweep command that can reclaim it."""
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
+    parent = sweep_parent_dir(tmp_path)
+    _stale_root_that_cannot_move(parent, monkeypatch, how)
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--label", "r01", "--min-free-gb", "15"
+    )
+    assert rc == review_scratch.BELOW_THRESHOLD, err
+    finish = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {parent}"
+    assert err.splitlines()[0].endswith(
+        f"; the sweep kept 1 stale root(s) it could not move aside; to finish it run: {finish}"
+    ), err
+
+
+def test_an_exit3_counts_each_stale_root_a_failed_move_kept(tmp_path, capsys, clock, monkeypatch):
+    """Two stale roots whose moves aside fail are counted as two."""
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
+    parent = sweep_parent_dir(tmp_path)
+    for tag in ("0a1b2c3d", "0a1b2c3e"):
+        make_session_root(parent, tag, age_hours=200)
+    real_rename = os.rename
+
+    def failing_rename(src, dst, *args, **kwargs):
+        if str(dst).startswith(review_scratch.SWEEPING_PREFIX):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return real_rename(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "_native_noreplace", lambda: None)  # forward rename via os.rename
+    monkeypatch.setattr(review_scratch.os, "rename", failing_rename)
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--label", "r01", "--min-free-gb", "15"
+    )
+    assert rc == review_scratch.BELOW_THRESHOLD, err
+    assert err.count(" although it is stale: rename failed: ") == 2, err
+    assert "; the sweep kept 2 stale root(s) it could not move aside; to finish it run: " in err.splitlines()[0], err
+
+
+def test_an_exit3_names_no_sweep_command_for_a_root_an_earlier_sweep_could_not_delete(tmp_path, capsys, monkeypatch):
+    """A stale root kept from the record of a failed delete is to be removed by hand,
+    so it adds no count and no sweep command to begin's exit-3 refusal."""
+    parent, root, offset, _attempts = _held_root_in_real_time(tmp_path, monkeypatch, capsys)
+    offset[0] = (HELD_START_HOURS + 1) * HOUR
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--label", "r01",
+        "--min-free-gb", "15", "--orphan-hours", "24",
+    )
+    assert rc == review_scratch.BELOW_THRESHOLD, err
+    assert _held_line(root) in err.splitlines(), err
+    assert "could not move aside" not in err, err
+    assert "to finish it run:" not in err, err
+
 @pytest.mark.parametrize("raised", ["oserror", "refusal"])
 def test_a_creation_failure_after_the_sweep_carries_the_sweep_report(
     tmp_path, capsys, clock, monkeypatch, raised
@@ -13704,7 +13761,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "Sessions whose `TMPDIR` resolves to different directories never sweep each other.",
         "When a round-start `begin`'s sweep ran, its exit-3 refusal states the orphan age after which the sweep "
         "removes other sessions' roots, and names the `sweep` command only when the sweep left a root unfinished, "
-        "stopped on an error, or kept one without judging it at its entry limit (a root kept for another lasting reason, such as "
+        "kept a stale root it could not move aside, stopped on an error, or kept one without judging it at its entry limit (a root kept for another lasting reason, such as "
         "another session's marker, would only be kept again, so it names no command for those), with `--orphan-hours` only when that `begin` was "
         "given it, so otherwise the command takes its age from `PACT_REVIEW_ORPHAN_HOURS` as `sweep` and wrap-up "
         "do; it never suggests a shorter age. Its note on roots kept without judging them says a later sweep removes "

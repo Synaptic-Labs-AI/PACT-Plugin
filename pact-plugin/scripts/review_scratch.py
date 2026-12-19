@@ -56,6 +56,7 @@ UNJUDGED_PREFIX = "review-scratch: warning: sweep kept "
 UNJUDGED_MARK = " without judging it: "
 JUDGED_AGAIN_TAIL = "a later sweep judges it again"  # ends every keep a later sweep re-judges
 ENTRY_LIMIT_TAIL = "run the sweep command, which has no entry limit, to judge it"
+STALE_RETRY_TAIL = "; the next sweep retries it"  # ends every stale root a failed move kept
 # Errors a later sweep would likely not hit again: a keep for one is not lasting.
 TRANSIENT_ERRNOS = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EINTR, errno.EAGAIN})
 NO_MARKER_REASON = "no-marker"  # no marker and no rNN directory: maybe not the helper's
@@ -3463,7 +3464,7 @@ def undeletable_warning(path, reason, root=None):
 
 def stale_kept_warning(path, reason):
     """The line for a stale root the sweep judged but could not remove this time."""
-    return f"{UNJUDGED_PREFIX}{path} although it is stale: {reason}; the next sweep retries it"
+    return f"{UNJUDGED_PREFIX}{path} although it is stale: {reason}{STALE_RETRY_TAIL}"
 
 
 def sweep_summary_line(pdisp, hours, dry_run, result):
@@ -4088,6 +4089,12 @@ def cmd_begin(args):
                             f"skipped {len(sweep_overruns)} root(s) whose walk overran an "
                             "earlier begin's budget"
                         )
+                    stale_kept = sum(
+                        line.startswith(UNJUDGED_PREFIX) and line.endswith(STALE_RETRY_TAIL)
+                        for line in sweep_warnings
+                    )
+                    if stale_kept:
+                        parts.append(f"kept {stale_kept} stale root(s) it could not move aside")
                     if sweep_stopped:
                         parts.append("stopped on an error before it finished")
                     if sweep_refused:

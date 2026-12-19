@@ -92,6 +92,7 @@ maintenance: the rows are exact substrings, so a punctuation-only edit inside a
 pinned span (a semicolon replaced by a period, say) reds a row even though the
 meaning is unchanged, and the row must be updated with the prose.
 """
+import json
 import re
 from pathlib import Path
 
@@ -2816,13 +2817,15 @@ def test_no_command_file_documents_the_unquoted_failed_shape():
 
 
 def test_the_documented_failed_shape_is_what_the_helper_prints():
-    """Each failed= form peer-review.md documents, filled with a path holding a
-    space and an error holding a quote, is exactly what format_failures prints."""
+    """Each failed= form peer-review.md documents, filled with JSON-quoted values of a
+    path holding a space, a newline and a non-ASCII character and an error holding a
+    quote, is exactly what format_failures prints."""
     forms = re.findall(r"`(failed=[^`]*)`", _peer_review_text())
     assert len(forms) == 2, forms
-    path, error = "/tmp/pact-review-3f2a9c1e/r01 copy", 'OSError: [Errno 16] "busy"'
+    path, error = "/tmp/pact-review-3f2a9c1e/r01 cópy\nnext", 'OSError: [Errno 16] "busy"'
     printed = review_scratch.format_failures([(path, error)])
     for form in forms:
-        filled = form.replace('"<path>"', review_scratch.quoted(path)).replace('"<error>"', review_scratch.quoted(error))
+        filled = form.replace('"<path>"', json.dumps(path, ensure_ascii=False)).replace(
+            '"<error>"', json.dumps(error, ensure_ascii=False))
         assert "<" not in filled, f"{form!r} keeps a placeholder outside quotes"
         assert printed == "; " + filled, (printed, form)
