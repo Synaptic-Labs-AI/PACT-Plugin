@@ -476,10 +476,12 @@ can be deleted with it. A same-device bind mount inside a root is not
 detected, so the sweep deletes the bound directory's contents with an idle
 root. Output: one JSON line {{swept, skipped,
 failed, dry_run}}; the stderr summary line JSON-quotes the parent and each
-name, skip reason and error, the warnings, refusals and errors JSON-quote each
-path they name outside a reason, and after the warnings a 'sweep failed
-"PATH": "ERROR"' line, path and error JSON-quoted, names the full path of each
-entry it failed on.
+name, skip reason and error, the warnings, refusals and errors the script
+prints JSON-quote each path they name outside a reason and outside an error's
+own text (an OSError shows its file name in Python's escaped repr), argparse's
+own usage errors echo arguments as typed, and after the warnings a 'sweep
+failed "PATH": "ERROR"' line, path and error JSON-quoted, names the full path
+of each entry it failed on.
 
 The sweep command has no time budget and no entry limit: it walks a root of
 any size to a verdict (the {WALK_DEPTH_LIMIT}-deep limit still applies) and judges again a
@@ -2476,7 +2478,8 @@ def _write_sweep_cache(own_fd, records, previous, seen, warnings):
         low, high = 0, len(newest) - 1  # high records are known not to fit
         while low < high:
             mid = (low + high + 1) // 2
-            if len(json.dumps({n: records[n] for n in newest[:mid]}, sort_keys=True)) <= SWEEP_CACHE_MAX_BYTES:
+            subset = {n: records[n] for n in newest[:mid]}
+            if len(json.dumps(subset, sort_keys=True).encode("utf-8")) <= SWEEP_CACHE_MAX_BYTES:
                 low = mid
             else:
                 high = mid - 1

@@ -3642,7 +3642,7 @@ def test_rollback_closes_lane_tmp_fd_before_recursive_round_removal(
     so every child fd must already be closed when the round is removed (a leaked
     fd is observable after the run)."""
     root = make_root(tmp_path)
-    recorded, ordering_failures, removals, _reopened = _install_marker_failure_probe(monkeypatch)
+    recorded, ordering_failures, removals, reopened = _install_marker_failure_probe(monkeypatch)
     rc, out, err = run(
         capsys, "begin", "--root", str(root), "--label", "r02", "--lane",
         "cold", "--min-free-gb", "0",
@@ -3652,6 +3652,7 @@ def test_rollback_closes_lane_tmp_fd_before_recursive_round_removal(
     r02 = root / "r02"
     assert removals == [str(r02 / "cold" / "tmp"), str(r02 / "cold"), str(r02 / "tmp"), str(r02)], removals
     assert not (root / "r02").exists()
+    assert reopened[-2:] == ["r02", "cold"], reopened  # the rollback reopened the round, then the lane
     assert ordering_failures == []
     assert _still_open_recorded(recorded) == [], (
         "a created child descriptor leaked past the rollback"
@@ -14526,12 +14527,14 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "keeps it with no line at all, since the root may be live, without renewing the record or asking for the "
         "`sweep` command.",
         "The `sweep` summary line on stderr JSON-quotes its parent and each name, skip reason and error, and the "
-        "sweep's warnings, refusals and errors and `begin`'s sweep hint JSON-quote each path they name outside a "
-        "reason, so a `;`, `,` or newline "
+        "sweep's own warnings, refusals and errors and `begin`'s sweep hint JSON-quote each path they name outside a "
+        "reason and outside an error's own text, so a `;`, `,` or newline "
         "inside one no longer reads as the start of the next item or line.",
-        "Every `refused:` line, every `error:` line and every other warning line JSON-quotes each root, round, lane, "
-        "marker or parent path it names, so a newline in `--root` or `--parent` cannot split it either. The one "
-        "exception is the `end` and `begin` status lines (`absent=`, `removed=`, `left=` and `root=`), which "
+        "Every `refused:` line, every `error:` line and every other warning line the script prints JSON-quotes each "
+        "root, round, lane, marker or parent path it names, so a newline in `--root` or `--parent` cannot split it "
+        "either. An error's own text after it, such as an OSError's, shows its file name in Python's escaped repr "
+        "instead, and argparse's own usage errors, such as `unrecognized arguments`, echo the arguments as typed. "
+        "Among the script's own lines, the one exception is the `end` and `begin` status lines (`absent=`, `removed=`, `left=` and `root=`), which "
         "print their paths bare as before.",
         "Those walks count only changes made after the record's date, since the failed delete re-dated the "
         "directories it entered or emptied before the record was written, so a dead root is held again from the very "
@@ -15035,6 +15038,46 @@ def test_the_cache_writer_keeps_the_newest_records_within_the_read_limit(tmp_pat
     ], warnings
 
 
+def test_the_cache_writer_measures_the_limit_in_encoded_bytes(tmp_path, monkeypatch):
+    """The limit counts the file's UTF-8 bytes, not its characters: with
+    non-ASCII text left unescaped (each "é" one character but two bytes), the
+    written file still stays within SWEEP_CACHE_MAX_BYTES and keeps the longest
+    newest-first run of records that fits in bytes."""
+    real_dumps = json.dumps
+
+    def unescaped_dumps(obj, **kwargs):
+        kwargs["ensure_ascii"] = False
+        return real_dumps(obj, **kwargs)
+
+    monkeypatch.setattr(review_scratch.json, "dumps", unescaped_dumps)
+    monkeypatch.setattr(review_scratch, "SWEEP_CACHE_MAX_BYTES", 2048)
+    records = {}
+    for i in range(60):
+        record = _numbered_record(i)
+        record["reason"] = "é" * 20
+        records[f"pact-review-{i:08x}"] = record
+    newest = sorted(records, key=lambda name: records[name]["when"], reverse=True)
+    own = tmp_path / f"pact-review-{OWN}"
+    own.mkdir(mode=0o700)
+    warnings = []
+    own_fd = os.open(own, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        seen = review_scratch._sweep_cache_identity(own_fd)
+        review_scratch._write_sweep_cache(own_fd, dict(records), {}, seen, warnings)
+    finally:
+        os.close(own_fd)
+    raw = (own / review_scratch.SWEEP_CACHE).read_bytes()
+    assert "é" in raw.decode("utf-8")  # the patch reached the writer: the text is unescaped
+    assert len(raw) <= 2048, len(raw)
+    written = json.loads(raw)
+    kept = len(written)
+    assert 0 < kept < 60, kept
+    assert set(written) == set(newest[:kept]), sorted(written)
+    one_more = {name: records[name] for name in newest[: kept + 1]}
+    assert len(unescaped_dumps(one_more, sort_keys=True).encode("utf-8")) > 2048
+    assert len(warnings) == 1, warnings
+
+
 def test_the_cache_writer_keeps_every_record_that_fits_exactly(tmp_path, monkeypatch):
     """The newest records whose encoding is exactly SWEEP_CACHE_MAX_BYTES all
     stay: only the one older record that does not fit is dropped."""
@@ -15483,8 +15526,9 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             f"One dated more than {review_scratch.FUTURE_SLACK_SECONDS / 3600:g} h ahead is judged instead, with a "
             "warning naming it.",
             "Output: one JSON line {swept, skipped, failed, dry_run}; the stderr summary line JSON-quotes the parent "
-            "and each name, skip reason and error, the warnings, refusals and errors JSON-quote each path they name "
-            "outside a reason, and "
+            "and each name, skip reason and error, the warnings, refusals and errors the script prints JSON-quote "
+            "each path they name outside a reason and outside an error's own text (an OSError shows its file name in "
+            "Python's escaped repr), argparse's own usage errors echo arguments as typed, and "
             "after the warnings a 'sweep failed \"PATH\": \"ERROR\"' line, path and error "
             "JSON-quoted, names the full path of each entry it failed on.",
             f"({review_scratch.DEFAULT_ORPHAN_HOURS:g} h; set by --orphan-hours or PACT_REVIEW_ORPHAN_HOURS, 0 disables, "
