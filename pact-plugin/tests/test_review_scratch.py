@@ -7952,6 +7952,71 @@ def test_the_free_space_hint_offers_a_re_check_for_roots_kept_without_judging(
     assert kept.is_dir()
 
 
+_NO_COMMAND_TAIL = " (no runnable command is printed, since the parent or the script path holds a control character)"
+
+
+@pytest.mark.parametrize(
+    ("where", "name", "hours", "branch"),
+    [
+        ("parent", "par\nent; é", None, "re-check"),
+        ("parent", "ta\tb", "48", "re-check"),
+        ("parent", "es\x1bc", None, "finish"),
+        ("script", "ta\tb", None, "re-check"),
+    ],
+    ids=["newline-parent", "tab-parent-with-age", "escape-parent-finish", "tab-script-path"],
+)
+def test_an_exit3_hint_prints_no_runnable_command_for_a_control_character(
+    tmp_path, capsys, monkeypatch, where, name, hours, branch
+):
+    """When the parent or the script path holds a character str.isprintable()
+    rejects, the free-space refusal names the sweep command with the JSON-quoted
+    parent instead of printing a shell command, after the same words, so the
+    refused: line stays one line; an explicit --orphan-hours is still repeated."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _path: types.SimpleNamespace(free=1))
+    if where == "parent":
+        parent = tmp_path / name
+        parent.mkdir(mode=0o700)
+    else:
+        parent = sweep_parent_dir(tmp_path)
+        monkeypatch.setattr(review_scratch, "__file__", str(tmp_path / name / "review_scratch.py"))
+    if branch == "re-check":
+        monkeypatch.setattr(review_scratch, "WALK_LIMIT", 0)
+        make_session_root(parent, "0a1b2c3d", age_hours=200)
+        words = "; to re-check them run: "
+    else:
+        clock = _monotonic_box(monkeypatch)
+        first = make_session_root(parent, "0a1b2c3d", age_hours=200)
+        make_session_root(parent, "0b1b2c3d", age_hours=200, files=("f.txt",))
+        real = review_scratch._sweep_one
+
+        def spend_after_first(parent_fd, pdisp, root_name, *args, **kwargs):
+            outcome = real(parent_fd, pdisp, root_name, *args, **kwargs)
+            if root_name == first.name:
+                clock[0] = review_scratch.SWEEP_BUDGET_SECONDS
+            return outcome
+
+        monkeypatch.setattr(review_scratch, "_sweep_one", spend_after_first)
+        words = "; to finish it run: "
+    root = parent / f"pact-review-{OWN}"
+    age = [] if hours is None else ["--orphan-hours", hours]
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01",
+        "--min-free-gb", "15", *age,
+    )
+    assert rc == review_scratch.BELOW_THRESHOLD, err
+    assert out == ""
+    refused = [line for line in err.splitlines() if line.startswith("review-scratch: refused: ")]
+    assert len(refused) == 1, err
+    suffix = "" if hours is None else f" --orphan-hours {hours}"
+    named = f"{words}the sweep command with --session {OWN} --parent {_q(parent)}{suffix}{_NO_COMMAND_TAIL}"
+    assert named in refused[0], refused[0]
+    assert "python3 " not in err, err
+    assert all(line.startswith("review-scratch: ") for line in err.splitlines()), err
+    if where == "parent":
+        assert str(parent) not in err, err  # the raw parent never reaches stderr
+
+
 @pytest.mark.parametrize("mix", ["new-root-only", "new-root-and-one-off", "new-root-and-lasting"])
 def test_an_exit3_hint_never_counts_a_root_in_the_making_as_a_lasting_keep(tmp_path, capsys, monkeypatch, mix):
     """A root kept because another session's begin may still be making it is
@@ -12214,6 +12279,31 @@ def test_a_hostile_parent_in_a_swept_or_left_root_list_is_json_quoted(tmp_path, 
     assert tail not in err.splitlines(), err
 
 
+@pytest.mark.parametrize("dry_run", [False, True], ids=["already-swept", "would-sweep"])
+def test_a_stopped_sweep_names_every_root_it_had_swept_comma_separated(tmp_path, capsys, monkeypatch, dry_run):
+    """A sweep that raises after removing (or, under --dry-run, choosing) two roots
+    names both in one list, each JSON-quoted and joined by ', ', in name order."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    parent = sweep_parent_dir(tmp_path)
+    first = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    second = make_session_root(parent, "0b1b2c3d", age_hours=200)
+    third = make_session_root(parent, "0c1b2c3d", age_hours=200)
+    real = review_scratch._sweep_one
+
+    def raise_on_third(parent_fd, pdisp, name, *args, **kwargs):
+        if name == third.name:
+            raise review_scratch.Refusal("boom")
+        return real(parent_fd, pdisp, name, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "_sweep_one", raise_on_third)
+    rc, _payload, err = _sweep(capsys, parent, *(["--dry-run"] if dry_run else []))
+    assert rc == review_scratch.REFUSED, err
+    done = "would sweep" if dry_run else "already swept"
+    assert f"review-scratch: warning: sweep stopped: boom; {done}: {_q(first)}, {_q(second)}\n" in err, err
+    assert third.is_dir()
+    assert first.is_dir() is dry_run and second.is_dir() is dry_run
+
+
 def _asides(parent):
     return sorted(p.name for p in parent.iterdir() if p.name.startswith(review_scratch.SWEEPING_PREFIX))
 
@@ -14349,7 +14439,11 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "kept a stale root it could not move aside, stopped on an error, or kept one without judging it at its entry limit (a root kept for another lasting reason, such as "
         "another session's marker, would only be kept again, so it names no command for those), with `--orphan-hours` only when that `begin` was "
         "given it, so otherwise the command takes its age from `PACT_REVIEW_ORPHAN_HOURS` as `sweep` and wrap-up "
-        "do; it never suggests a shorter age. Its note on roots kept without judging them says a later sweep removes "
+        "do; it never suggests a shorter age. When the sweep parent or the script path holds a control character (any "
+        "character Python's `str.isprintable()` rejects, such as a newline or a tab), the refusal prints no runnable "
+        "command: it names the sweep command with that `--session` and the JSON-quoted `--parent` instead, after the "
+        "same `to finish it run:` or `to re-check them run:` words, so the `refused:` line stays one line. "
+        "Its note on roots kept without judging them says a later sweep removes "
         "only one whose own warning says so, kept for contents dated in the future, once those dates plus the "
         "orphan age pass; a root with no marker and no round kept for future-dated contents is counted among the "
         "roots to remove by hand, as its warning says. It counts roots kept "
@@ -15397,6 +15491,8 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "One warning lists the roots the budget left and another the roots skipped as recorded overruns",
             "That command repeats --orphan-hours only when this begin was given it; otherwise the age comes from "
             "PACT_REVIEW_ORPHAN_HOURS, as for sweep and wrap-up.",
+            "When the parent or the script path holds a control character, it prints no runnable command: it names "
+            "the sweep command with that --session and the JSON-quoted --parent instead, so the line stays whole.",
             "any error inside the sweep stops it with a warning, and begin goes on to create the round and keeps its "
             "own exit.",
             f"A root whose walk needs more than the budget, or visits more than {review_scratch.WALK_LIMIT} entries, "
@@ -15574,11 +15670,11 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "within two orphan ages of the record's date.",
             f"One dated more than {review_scratch.FUTURE_SLACK_SECONDS / 3600:g} h ahead is judged instead, with a "
             "warning naming it.",
-            "Output: one JSON line {swept, skipped, failed, dry_run}; the stderr summary line JSON-quotes the parent "
-            "and each name, skip reason and error, the warnings, refusals and errors the script prints JSON-quote "
+            "Output: one JSON line {swept, skipped, failed, dry_run}. The stderr summary line JSON-quotes the parent "
+            "and each name, skip reason and error. The warnings, refusals and errors the script prints JSON-quote "
             "each path they name outside a reason and outside an error's own text (an OSError shows its file name in "
-            "Python's escaped repr), argparse's own usage errors echo arguments as typed, and "
-            "after the warnings a 'sweep failed \"PATH\": \"ERROR\"' line, path and error "
+            "Python's escaped repr). Usage errors from argparse itself echo arguments as typed. "
+            "After the warnings, a 'sweep failed \"PATH\": \"ERROR\"' line, path and error "
             "JSON-quoted, names the full path of each entry it failed on.",
             f"({review_scratch.DEFAULT_ORPHAN_HOURS:g} h; set by --orphan-hours or PACT_REVIEW_ORPHAN_HOURS, 0 disables, "
             "other values below "

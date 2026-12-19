@@ -294,7 +294,10 @@ sweep stopped on an error other than a refused parent, for which it says what
 to fix instead; when neither happened but the sweep kept roots without judging
 them, it gives the sweep command that re-checks them instead. That command
 repeats --orphan-hours only when this begin was given it; otherwise the age
-comes from PACT_REVIEW_ORPHAN_HOURS, as for sweep and wrap-up. An invalid
+comes from PACT_REVIEW_ORPHAN_HOURS, as for sweep and wrap-up. When the parent
+or the script path holds a control character, it prints no runnable command:
+it names the sweep command with that --session and the JSON-quoted --parent
+instead, so the line stays whole. An invalid
 PACT_REVIEW_ORPHAN_HOURS, or a --session that is well-formed but not 8
 lowercase hex characters, skips the sweep with a warning; any error inside the
 sweep stops it with a warning, and begin goes on to create the round and keeps
@@ -475,13 +478,13 @@ its session writes into the restored root before the first sweeper finishes
 can be deleted with it. A same-device bind mount inside a root is not
 detected, so the sweep deletes the bound directory's contents with an idle
 root. Output: one JSON line {{swept, skipped,
-failed, dry_run}}; the stderr summary line JSON-quotes the parent and each
-name, skip reason and error, the warnings, refusals and errors the script
+failed, dry_run}}. The stderr summary line JSON-quotes the parent and each
+name, skip reason and error. The warnings, refusals and errors the script
 prints JSON-quote each path they name outside a reason and outside an error's
-own text (an OSError shows its file name in Python's escaped repr), argparse's
-own usage errors echo arguments as typed, and after the warnings a 'sweep
-failed "PATH": "ERROR"' line, path and error JSON-quoted, names the full path
-of each entry it failed on.
+own text (an OSError shows its file name in Python's escaped repr). Usage
+errors from argparse itself echo arguments as typed. After the warnings, a
+'sweep failed "PATH": "ERROR"' line, path and error JSON-quoted, names the full
+path of each entry it failed on.
 
 The sweep command has no time budget and no entry limit: it walks a root of
 any size to a verdict (the {WALK_DEPTH_LIMIT}-deep limit still applies) and judges again a
@@ -4125,16 +4128,25 @@ def cmd_begin(args):
                     )
                     # --session goes in unquoted: reaching here means it matched SWEEP_TAG_RE
                     # (8 lowercase hex characters) above, or the sweep would have been skipped.
-                    sweep_command = (
-                        f"python3 {shlex.quote(os.path.abspath(__file__))} sweep "
-                        f"--session {args.session} --parent {shlex.quote(parent)}"
-                    )
                     # Only an explicit --orphan-hours is repeated; otherwise the age stays with
                     # PACT_REVIEW_ORPHAN_HOURS, as for sweep and wrap-up.
                     same_age = (
                         f" --orphan-hours {_hours_text(orphan_hours)}"
                         if args.orphan_hours is not None else ""
                     )
+                    script = os.path.abspath(__file__)
+                    if parent.isprintable() and script.isprintable():
+                        sweep_command = (
+                            f"python3 {shlex.quote(script)} sweep "
+                            f"--session {args.session} --parent {shlex.quote(parent)}{same_age}"
+                        )
+                    else:
+                        # shlex.quote keeps a control character raw, which would split this line.
+                        sweep_command = (
+                            f"the sweep command with --session {args.session} --parent "
+                            f"{quoted(parent)}{same_age} (no runnable command is printed, since "
+                            "the parent or the script path holds a control character)"
+                        )
                     ran_out_count = len(sweep_left) - len(sweep_overruns)
                     parts = []
                     if ran_out_count:
@@ -4164,7 +4176,7 @@ def cmd_begin(args):
                     if parts:
                         sweep_hint += (
                             f"; the sweep {' and '.join(parts)}; to finish it run: "
-                            f"{sweep_command}{same_age}"
+                            f"{sweep_command}"
                         )
                     kept = [
                         line for line in sweep_warnings
@@ -4184,7 +4196,7 @@ def cmd_begin(args):
                         # others wait for a person or for their future dates to pass.
                         if not parts and any(line.endswith(ENTRY_LIMIT_TAIL) for line in kept):
                             sweep_hint += (
-                                f"; to re-check them run: {sweep_command}{same_age}"
+                                f"; to re-check them run: {sweep_command}"
                             )
                     if passing:
                         sweep_hint += (
