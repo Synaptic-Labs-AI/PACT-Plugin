@@ -8770,6 +8770,29 @@ def test_a_failing_aside_stamp_warns_once(tmp_path, capsys, clock, monkeypatch):
     assert err.count("cannot refresh the sweep aside's time") == 1, err
 
 
+def test_a_failing_aside_stamp_names_the_aside_not_the_root(tmp_path, capsys, clock, monkeypatch):
+    """The stamp runs after the move aside, so its warning names the aside, the
+    path that exists, and not the session root's name it no longer has."""
+    real_utime = os.utime
+
+    def failing_utime(path, *args, **kwargs):
+        if isinstance(path, int):
+            raise OSError(errno.EPERM, "Operation not permitted")
+        return real_utime(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "utime", failing_utime)
+    monkeypatch.setattr(review_scratch.os, "urandom", lambda n: b"\xde\xad\xbe\xef"[:n])
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/a/f.txt",))
+    aside = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-{os.getpid()}-deadbeef"
+    rc, _payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    line = [x for x in err.splitlines() if "cannot refresh the sweep aside's time" in x]
+    assert line == [
+        f"review-scratch: warning: cannot refresh the sweep aside's time {aside}: [Errno 1] Operation not permitted"
+    ], err
+
+
 def test_the_exit3_hint_runs_as_printed(tmp_path, capsys, clock, monkeypatch):
     """The pasteable sweep command parses as printed: no placeholder, and
     the CLI accepts it."""
@@ -8876,6 +8899,36 @@ def test_an_exit3_after_a_failed_move_counts_the_stale_root_and_names_the_sweep_
     assert err.splitlines()[0].endswith(
         f"; the sweep kept 1 stale root(s) it could not move aside; to finish it run: {finish}"
     ), err
+
+
+def test_an_exit3_after_a_budget_stop_and_a_failed_move_names_both_and_one_command(
+    tmp_path, capsys, monkeypatch
+):
+    """A sweep whose budget left a root after it kept a stale root it could not move
+    aside reports both in one part of the exit-3 refusal, with one sweep command."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    clock = _monotonic_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    stale, _reason = _stale_root_that_cannot_move(parent, monkeypatch, "rename-failed")
+    left = make_session_root(parent, "0b1b2c3d", age_hours=200)
+    walks = _spend_budget_on_walk(monkeypatch, clock, 2)
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
+    rc, out, err = run(
+        capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--session", OWN,
+        "--label", "r01", "--min-free-gb", "15",
+    )
+    assert rc == review_scratch.BELOW_THRESHOLD, err
+    assert out == ""
+    assert walks[0] == str(stale), walks
+    finish = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {parent}"
+    assert (
+        f"; the sweep stopped at its {review_scratch.SWEEP_BUDGET_SECONDS:g} s time budget with 1 root(s) left "
+        f"and kept 1 stale root(s) it could not move aside; to finish it run: {finish}\n"
+    ) in err, err
+    assert err.count("to finish it run:") == 1, err
+    assert "to re-check them run:" not in err, err
+    assert _budget_line(left) in err, err
+    assert stale.is_dir() and left.is_dir()
 
 
 def test_an_exit3_counts_each_stale_root_a_failed_move_kept(tmp_path, capsys, clock, monkeypatch):

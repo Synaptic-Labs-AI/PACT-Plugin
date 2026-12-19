@@ -10,6 +10,7 @@ import ctypes
 import errno
 import json
 import os
+import re
 import tempfile
 import time
 import types
@@ -404,8 +405,8 @@ def test_sweep_refuses_a_session_that_is_not_8_hex(tmp_path, capsys, clock):
 
 
 def test_a_non_hex_begin_skips_the_sweep_and_keeps_its_own_root(tmp_path, capsys, clock):
-    """Begin accepts a tag sweep refuses; with such a tag
-    the sweep could not tell this session's own root apart, so begin skips it
+    """Begin accepts a tag sweep refuses; the sweep command that finishes what a
+    round-start sweep leaves takes only an 8-hex --session, so begin skips the sweep
     with a warning and keeps its own exit. A stale foreign root is kept too."""
     parent = tmp_path / "parent"
     parent.mkdir(mode=0o700)
@@ -419,11 +420,23 @@ def test_a_non_hex_begin_skips_the_sweep_and_keeps_its_own_root(tmp_path, capsys
     assert rc == 0, err
     assert (
         "review-scratch: warning: sweep skipped: --session 'aaaaaaaa-6fce' is not 8 "
-        "lowercase hex characters, so the sweep cannot recognise this session's own root\n"
+        "lowercase hex characters, which the sweep command requires, so no sweep command "
+        "could finish what this sweep leaves\n"
     ) in err
     assert json.loads(out)["swept"] == []
     assert own.is_dir() and other.is_dir()
     assert (root / "r01" / "tmp").is_dir()
+
+
+def test_the_non_hex_skip_no_longer_gives_the_own_root_reason():
+    """validate_root ties the root's name to its session, so a non-hex session's own
+    root can never be mistaken for another's; review_scratch.py does not claim it,
+    in a message, a comment or a docstring, however it is wrapped or split."""
+    text = Path(review_scratch.__file__).read_text(encoding="utf-8")
+    text = re.sub(r"\n[ \t]*#", " ", text)  # a comment continued on the next line
+    text = re.sub(r"\"\s+[fFrRbBuU]{0,2}\"", "", text)  # adjacent string literals
+    source = " ".join(text.split()).casefold()
+    assert "cannot recognise this session's own root" not in source
 
 
 def _wrap_up_review_scratch_order():

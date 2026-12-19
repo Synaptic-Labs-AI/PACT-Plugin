@@ -2626,7 +2626,7 @@ class _SweepCandidate:
                 self.stamp_failed.append(exc)
                 self.warnings.append(
                     f"review-scratch: warning: cannot refresh the sweep aside's time "
-                    f"{self.display}: {exc}"
+                    f"{self.new_display}: {exc}"
                 )
 
     def restore_root(self, source=None):
@@ -3943,10 +3943,12 @@ def cmd_begin(args):
             sweep_warnings.append(f"review-scratch: warning: sweep skipped: {sweep_skip}")
         elif sweeps and orphan_hours != 0 and not SWEEP_TAG_RE.fullmatch(args.session):
             sweep_skip = "--session is not 8 lowercase hex characters"
-            # The sweep tells this session's own root apart only by its 8-hex tag.
+            # What a round-start sweep leaves (the budget's roots, overrun records, entry-limit
+            # keeps) is finished by the sweep command, which takes only an 8-hex --session.
             sweep_warnings.append(
                 f"review-scratch: warning: sweep skipped: --session {args.session!r} is not "
-                "8 lowercase hex characters, so the sweep cannot recognise this session's own root"
+                "8 lowercase hex characters, which the sweep command requires, so no sweep "
+                "command could finish what this sweep leaves"
             )
         sweep_left = []  # roots the time budget left for the next sweep
         sweep_stop_line = None  # printed after the failed entries, as the sweep command does
