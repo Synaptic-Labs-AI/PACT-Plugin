@@ -719,7 +719,8 @@ class TestReviewScratchLifecycle:
          "the exit-1/2 post-prune creation-failure disclosure")),
         ("A creation failure can leave a leftover only when the cleanup that "
          "follows it also fails: that exit message names the leftover path as "
-         "`failed=<path>: <error>`, and the round still counts as not started — "
+         "`failed=\"<path>\": \"<error>\"`, with both the path and the error JSON-quoted, "
+         "and the round still counts as not started — "
          "record the leftover path with the refusal", (
          "the usable-round creation-failure leftover sentence")),
         ("On exit 1 or 2, fix the flag, root, round, session, label or environment "
@@ -728,7 +729,7 @@ class TestReviewScratchLifecycle:
         ("Exit 3 is the free-space stop. A refusal can come after `begin` has "
          "pruned retained rounds to make room, and the exit-3 message names "
          "every round it removed as `pruned=<labels>` and every leftover path "
-         "as `failed=<path>: <error>`", (
+         "as `failed=\"<path>\": \"<error>\"`, with both the path and the error JSON-quoted", (
          "the exit-3 prune disclosure and its reporting")),
         ("never improvise a scratch path outside the root", (
          "the no-improvised-scratch bar")),
@@ -2804,3 +2805,24 @@ def test_review_scratch_drops_the_replaced_wording(old, lost):
     """peer-review.md carries no clause that breaks a rule still in force for the
     rebuild message, the labels, the protected root or a running sweep or begin."""
     assert _folded(old) not in _folded(_peer_review_text()), f"peer-review.md still carries {old!r}: {lost}"
+
+def test_no_command_file_documents_the_unquoted_failed_shape():
+    """The leftover report quotes both its parts; no command file shows the old
+    unquoted failed=<path>: <error> form, in any case or wrapping."""
+    for path in sorted(PEER_REVIEW.parent.glob("*.md")):
+        assert _folded("failed=<path>: <error>") not in _folded(path.read_text(encoding="utf-8")), (
+            f"{path.name} shows the leftover report unquoted; format_failures JSON-quotes the path and the error"
+        )
+
+
+def test_the_documented_failed_shape_is_what_the_helper_prints():
+    """Each failed= form peer-review.md documents, filled with a path holding a
+    space and an error holding a quote, is exactly what format_failures prints."""
+    forms = re.findall(r"`(failed=[^`]*)`", _peer_review_text())
+    assert len(forms) == 2, forms
+    path, error = "/tmp/pact-review-3f2a9c1e/r01 copy", 'OSError: [Errno 16] "busy"'
+    printed = review_scratch.format_failures([(path, error)])
+    for form in forms:
+        filled = form.replace('"<path>"', review_scratch.quoted(path)).replace('"<error>"', review_scratch.quoted(error))
+        assert "<" not in filled, f"{form!r} keeps a placeholder outside quotes"
+        assert printed == "; " + filled, (printed, form)

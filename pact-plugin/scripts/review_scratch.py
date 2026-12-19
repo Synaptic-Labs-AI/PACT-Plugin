@@ -4064,6 +4064,8 @@ def cmd_begin(args):
                         f"; other sessions' review roots under {parent} are swept after "
                         f"{_hours_text(orphan_hours)} h idle"
                     )
+                    # --session goes in unquoted: reaching here means it matched SWEEP_TAG_RE
+                    # (8 lowercase hex characters) above, or the sweep would have been skipped.
                     sweep_command = (
                         f"python3 {shlex.quote(os.path.abspath(__file__))} sweep "
                         f"--session {args.session} --parent {shlex.quote(parent)}"
