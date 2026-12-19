@@ -2133,13 +2133,20 @@ def _read_sweep_cache(own_fd, pdisp):
 
     The record lives in the sweeper's OWN root, never in the judged root, whose
     times it would refresh. A missing, foreign, oversized or malformed file
-    reads as empty, so the sweep walks as if there were no cache. pdisp is the
-    sweep parent as displayed; a record whose session root is not a root name
-    directly under it is dropped.
+    reads as empty, so the sweep walks as if there were no cache. A record whose
+    session root is not a root name directly in the directory holding own_fd's
+    root, the open sweep parent (compared by device and inode, so any spelling of
+    that directory matches), is dropped; a kept one names its root under pdisp,
+    the parent as displayed.
     """
     raw = _read_sweep_cache_bytes(own_fd)
     if raw is None:
         return {}
+    try:
+        parent_st = os.stat("..", dir_fd=own_fd)
+    except OSError:
+        return {}
+    parent_id = (parent_st.st_dev, parent_st.st_ino)
     try:
         data = json.loads(raw.decode("utf-8"))
     except (ValueError, RecursionError):  # too deeply nested reads as malformed
@@ -2148,45 +2155,63 @@ def _read_sweep_cache(own_fd, pdisp):
         return {}
     records = {}
     for name, record in data.items():
-        if not _valid_record(record, pdisp) or type(record.get("from_root", False)) is not bool:
+        if not _valid_record(record, parent_id) or type(record.get("from_root", False)) is not bool:
             continue
-        record = _without_bad_entry(record)
+        record = _without_bad_entry(_root_under(record, pdisp))
         held = record.get("held")
         if held is not None:
             # A cannot-delete record kept inside a live record; any other shape is dropped.
             if (
                 record["reason"] == LIVE_REASON
-                and _valid_record(held, pdisp)
+                and _valid_record(held, parent_id)
                 and type(held.get("from_root", False)) is bool
                 and held["reason"].startswith(CANNOT_DELETE_REASON)
             ):
-                record = {**record, "held": _without_bad_entry(held)}
+                record = {**record, "held": _without_bad_entry(_root_under(held, pdisp))}
             else:
                 record = {key: value for key, value in record.items() if key != "held"}
         records[name] = record
     return records
 
 
-def _valid_record(record, pdisp):
+def _valid_record(record, parent_id):
     """A cache record with integer stamps, a string reason, a valid time and, when
-    it names one, a session root that is a root name directly under pdisp."""
+    it names one, a session root that is a root name directly in the directory
+    whose (device, inode) is parent_id."""
     return (
         isinstance(record, dict)
         and all(type(record.get(key)) is int for key in ("dev", "ino", "mtime_ns", "ctime_ns"))
         and isinstance(record.get("reason"), str)
         and _valid_when(record.get("when"))
-        and ("root" not in record or _valid_root(record["root"], pdisp))
+        and ("root" not in record or _valid_root(record["root"], parent_id))
     )
 
 
-def _valid_root(root, pdisp):
-    """A record's session root: a string naming pact-review-TAG directly under pdisp,
-    so it holds no control character pdisp does not."""
-    return (
+def _valid_root(root, parent_id):
+    """A record's session root: an absolute path without control characters naming
+    pact-review-TAG in the directory whose (device, inode) is parent_id. Its
+    directory is stat'ed through symlinks, so /tmp and /private/tmp both match
+    the parent they name; a directory that cannot be stat'ed matches nothing."""
+    if not (
         isinstance(root, str)
-        and os.path.dirname(root) == pdisp
+        and os.path.isabs(root)
+        and not any(ord(char) < 32 or ord(char) == 127 for char in root)
         and SWEEP_ROOT_RE.fullmatch(os.path.basename(root)) is not None
-    )
+    ):
+        return False
+    try:
+        st = os.stat(os.path.dirname(root))
+    except (OSError, ValueError):
+        return False
+    return (st.st_dev, st.st_ino) == parent_id
+
+
+def _root_under(record, pdisp):
+    """The record with its session root, if it names one, spelled under pdisp, so
+    a warning names the aside and the root it came from under one spelling."""
+    if "root" not in record:
+        return record
+    return {**record, "root": os.path.join(pdisp, os.path.basename(record["root"]))}
 
 
 def _without_bad_entry(record):
@@ -3124,7 +3149,9 @@ def sweep_parent(parent, own_session, orphan_hours, dry_run, warnings, result=No
         own_fd = _open_own_root(parent_fd, own_session, parent_dev)
         try:
             seen = _sweep_cache_identity(own_fd) if own_fd is not None else None
-            cache_in = _read_sweep_cache(own_fd, pdisp) if own_fd is not None else {}
+            cache_in = (
+                _read_sweep_cache(own_fd, pdisp) if own_fd is not None else {}
+            )
             cache_out = {}
             if deadline is not None:
                 # Roots whose walk ran out last time go last, so one large root
@@ -3893,7 +3920,8 @@ def cmd_begin(args):
             if sweep_overruns:
                 sweep_warnings.append(
                     "review-scratch: warning: sweep skipped roots whose walk overran an earlier "
-                    f"begin's time budget; left for the sweep command: {', '.join(sweep_overruns)}"
+                    "begin's time budget; left for the sweep command: "
+                    + ", ".join(quoted(path) for path in sweep_overruns)
                 )
         # On a created round the summary line is written only when the sweep
         # removed or failed something: begin's own report reserves failed= for

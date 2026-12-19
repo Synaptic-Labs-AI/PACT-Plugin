@@ -4058,7 +4058,7 @@ def test_an_end_whose_root_is_absent_names_this_sessions_moved_aside(tmp_path, c
 
 
 @pytest.mark.parametrize("case", [
-    "end-absent", "end-present", "prune-absent", "end-one-own-among-others",
+    "end-absent", "end-present", "prune-absent", "end-one-own-among-others", "end-absent-recent",
 ])
 def test_every_own_aside_is_named_when_a_session_has_several(tmp_path, capsys, monkeypatch, case):
     """With several asides of this session's root whose own marker names the
@@ -4084,8 +4084,9 @@ def test_every_own_aside_is_named_when_a_session_has_several(tmp_path, capsys, m
         (second / review_scratch.SESSION_MARKER).write_text(f"{OWN}\n", encoding="utf-8")
     if case == "end-present":
         root.mkdir(mode=0o700)  # a newer root at the name
-    later = time.time() + review_scratch.LEFTOVER_ACTIVE_SECONDS + HOUR
-    monkeypatch.setattr(review_scratch, "_now", lambda: later)
+    if case != "end-absent-recent":  # a recent aside, one a sweep may still be deleting, is named too
+        later = time.time() + review_scratch.LEFTOVER_ACTIVE_SECONDS + HOUR
+        monkeypatch.setattr(review_scratch, "_now", lambda: later)
     if case == "prune-absent":
         rc, out, err = run(capsys, "prune", "--root", str(root), "--session", OWN, "--keep", "1")
     else:
@@ -4142,6 +4143,73 @@ def test_the_cache_reader_drops_a_record_whose_session_root_is_not_under_the_par
         record["root"] = root.format(parent=tmp_path) if isinstance(root, str) else root
     read = _read_cache_with(tmp_path, {"pact-review-0a1b2c3d": record})
     assert ("pact-review-0a1b2c3d" in read) is kept, read
+
+
+@pytest.mark.parametrize(
+    "case, kept",
+    [
+        ("real", True), ("link", True), ("dotdot", True), ("other-real-dir", False),
+        ("newline-dir-link", False), ("relative", False), ("held-link", True), ("held-other-real-dir", False),
+    ],
+)
+def test_the_cache_reader_matches_the_parent_by_identity_not_spelling(tmp_path, monkeypatch, case, kept):
+    """A recorded session root is checked against the sweep parent as a directory:
+    any absolute spelling of that directory (a symlink to it, a '..' detour) keeps
+    the record and names its root under the parent as this run spells it; a root
+    in another real directory, one whose directory name holds a control character
+    (even through a symlink to the parent) or a relative one is dropped. A held
+    record is checked the same way; dropping it keeps its live record."""
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path, target_is_directory=True)
+    other = tmp_path / "other"
+    other.mkdir()
+    newline_dir = tmp_path / "nl\nx"
+    newline_dir.symlink_to(tmp_path, target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+    name = "pact-review-0a1b2c3d"
+    spelled = {
+        "real": tmp_path / name, "link": link / name, "dotdot": other / ".." / name,
+        "other-real-dir": other / name, "newline-dir-link": newline_dir / name,
+        "relative": f"./{name}", "held-link": link / name, "held-other-real-dir": other / name,
+    }
+    root = str(spelled[case])
+    if case.startswith("held-"):
+        held = _cache_record(root=root)
+        outer = {**_cache_record(), "reason": review_scratch.LIVE_REASON, "held": held}
+        record = _read_cache_with(tmp_path, {name: outer})[name]
+        assert record["reason"] == review_scratch.LIVE_REASON, record
+        assert ("held" in record) is kept, record
+        if kept:
+            assert record["held"]["root"] == str(tmp_path / name), record
+        return
+    read = _read_cache_with(tmp_path, {name: _cache_record(root=root)})
+    assert (name in read) is kept, read
+    if kept:
+        assert read[name]["root"] == str(tmp_path / name), read
+
+
+@pytest.mark.parametrize("recorded_in", ["this-parent", "other-parent"])
+def test_a_record_for_a_root_in_another_parent_never_keeps_a_same_named_root(tmp_path, capsys, clock, recorded_in):
+    """A cannot-delete record that names a root in directory A, read by a sweep of
+    directory B (an own root copied or moved from A), never keeps B's root of the
+    same name: B's stale root is judged and swept. The same record naming B's own
+    root keeps it with the cached line."""
+    parent_a = tmp_path / "a"
+    parent_a.mkdir(mode=0o700)
+    parent_b = sweep_parent_dir(tmp_path)
+    name = "pact-review-0a1b2c3d"
+    (parent_a / name).mkdir(mode=0o700)
+    root = make_session_root(parent_b, "0a1b2c3d", age_hours=200)
+    recorded = (parent_b if recorded_in == "this-parent" else parent_a) / name
+    record = {**_stamps(root, f"{review_scratch.CANNOT_DELETE_REASON}: EACCES", NOW), "root": str(recorded)}
+    _write_own_cache(parent_b, {name: record})
+    rc, out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(parent_b))
+    assert rc == 0, err
+    if recorded_in == "this-parent":
+        assert root.is_dir() and "although it is stale" in err, err
+    else:
+        assert not root.exists() and "although it is stale" not in err, err
+        assert (parent_a / name).is_dir()
 
 
 @pytest.mark.parametrize("held_root", ["under-parent", "other-parent"])
@@ -5631,6 +5699,60 @@ def _write_own_cache(parent, records):
     own = parent / f"pact-review-{OWN}"
     own.mkdir(mode=0o700, exist_ok=True)
     (own / review_scratch.SWEEP_CACHE).write_text(json.dumps(records), encoding="utf-8")
+
+
+@pytest.mark.parametrize("first, second", [("real", "link"), ("link", "real")])
+def test_a_cannot_delete_record_holds_whichever_way_the_parent_is_spelled(
+    tmp_path, capsys, monkeypatch, first, second
+):
+    """A round-start begin sweeps the real parent and wrap-up sweeps the temp
+    directory as spelled, which may be a symlink to it: a cannot-delete record
+    written by either run keeps the root quietly in the other (exit 0, the cached
+    line), never a second failed delete."""
+    box = [NOW]
+    monkeypatch.setattr(review_scratch, "_now", lambda: box[0])
+    parent = sweep_parent_dir(tmp_path)
+    link = tmp_path / "tmp-link"
+    link.symlink_to(parent, target_is_directory=True)
+    spelled = {"real": parent, "link": link}
+    make_session_root(parent, OWN, files=("r01/live.txt",), age_hours=0)
+    make_session_root(parent, "0a1b2c3d", files=("r01/f.txt",))
+    real_unlink = os.unlink
+
+    def undeletable(path, *args, **kwargs):
+        if path == "f.txt" and kwargs.get("dir_fd") is not None:
+            raise PermissionError(errno.EACCES, "Permission denied", "f.txt")
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "unlink", undeletable)
+    rc, _out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(spelled[first]))
+    assert rc == review_scratch.DELETE_FAILED, err
+    box[0] = NOW + 2 * HOUR
+    rc, _out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(spelled[second]))
+    assert rc == 0, err
+    kept = spelled[second] / "pact-review-0a1b2c3d"
+    assert (
+        f"review-scratch: warning: sweep kept {kept} although it is stale: "
+        f"{_q('cannot delete: PermissionError: [Errno 13] Permission denied: ' + repr('f.txt') + ' (cached)')};"
+    ) in err, err
+    assert "sweep failed" not in err, err
+
+
+@pytest.mark.parametrize("reason", ["walk-limit", review_scratch.NO_EVIDENCE_REASON, "cannot judge: mount point"])
+def test_a_kept_record_wins_over_a_spent_budget(tmp_path, clock, monkeypatch, reason):
+    """A round-start sweep whose budget is already spent still keeps a root its
+    record keeps: the record's reason is reported, and the root is not left for
+    the next sweep as one the budget never reached."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    _write_own_cache(parent, {root.name: _stamps(root, reason, NOW)})
+    monkeypatch.setattr(review_scratch, "_monotonic", lambda: 1000.0)
+    warnings, left = [], []
+    result = review_scratch.sweep_parent(
+        str(parent), OWN, 96, False, warnings, deadline=999.0, left=left
+    )
+    assert {"path": str(root), "reason": f"{reason} (cached)"} in result["skipped"], result
+    assert left == [] and root.is_dir(), (left, result)
 
 
 def test_a_no_marker_record_does_not_keep_a_root_that_now_has_a_marker(tmp_path, capsys, clock):
@@ -11077,7 +11199,7 @@ def _budget_line(*paths):
 def _overrun_line(*paths):
     return (
         "review-scratch: warning: sweep skipped roots whose walk overran an earlier begin's time budget; "
-        f"left for the sweep command: {', '.join(str(p) for p in paths)}\n"
+        f"left for the sweep command: {', '.join(_q(p) for p in paths)}\n"
     )
 
 
@@ -13293,7 +13415,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "root; one the budget left before walking it is not. "
         "While the root's own times are unchanged and the record is within the orphan age, that session's "
         "round-start `begin` skips the root without walking it again and lists it in a `sweep skipped roots whose "
-        "walk overran an earlier begin's time budget; left for the sweep command: PATHS` warning; once the record "
+        "walk overran an earlier begin's time budget; left for the sweep command: \"PATH\", \"PATH\"` warning, each path "
+        "JSON-quoted; once the record "
         "lapses, `begin` checks it last, so one large root cannot stall every round or starve the rest. A root "
         "whose walk needs more than 20 s is finished only by the `sweep` command, which has no budget and walks a "
         "root recorded as a budget overrun once the safety checks pass: a recorded root that has become unsafe, "
@@ -13515,12 +13638,14 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "A root is a candidate when its session marker names its tag or, with no marker (as in a root an older plugin "
         "version made), when it holds an `rNN` round directory; one with no marker and no `rNN` directory is kept.",
         "every `skipped` line (a path that is unsafe, unreadable, outside the root, not a directory or a symlink, a "
-        "mount point, and a lane marker with an invalid name or that is not a regular file), the session root and "
-        "reason in a recorded `although it is stale` line,",
+        "mount point, a lane marker with an invalid name or that is not a regular file, and each root in the `sweep "
+        "skipped roots whose walk overran` list), the session root and reason in a recorded `although it is stale` line,",
         "(the session root it came from: \"ROOT\") although it is stale: \"cannot delete: ERROR (cached)\"`, the root and "
         "reason JSON-quoted since they come from the record file,",
-        "A record whose session root is not a `pact-review-TAG` name directly under the sweep parent is dropped as "
-        "malformed.",
+        "A record whose session root is not a `pact-review-TAG` name directly in the sweep parent is dropped as "
+        "malformed; the parent is compared as a directory (device and inode), so a record written under one spelling "
+        "of its path, such as through a symlink, is kept under another, and the line names that root under the parent "
+        "as this sweep was given it.",
         "When several such asides remain, one line names them all and says to rename the one you need back to ROOT, to "
         "copy what you need out of the others and never to rename one over ROOT once it exists.",
     ],
