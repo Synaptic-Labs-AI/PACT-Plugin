@@ -9,7 +9,7 @@ config dir, while PACT's memory database and Telegram config are home-pinned in
 code (`skills/pact-memory/scripts/config.py`, `telegram/config.py`). The hooks'
 session tracking sits under `pact-memory/` too but follows the config dir
 (`hooks/track_files.py`), as do the session directories
-(`hooks/shared/pact_context.py`). A note that moved all five would send users to rewrite
+(`hooks/shared/pact_context.py`) and the team directories (`hooks/shared/cloud_roster.py`). A note that moved all five would send users to rewrite
 rules for paths that never moved.
 
 The snippet is read as parsed JSON, never as line text, and the note's lists
@@ -224,6 +224,7 @@ def test_note_matches_where_the_code_puts_each_path(tmp_path, monkeypatch):
     """The note's classification is a claim about the resolvers. Resolve each with
     CLAUDE_CONFIG_DIR set elsewhere, then compare with each shipped README's note."""
     from scripts.config import get_memory_dir
+    import shared.cloud_roster as cloud_roster
     import shared.pact_context as pact_context
     import track_files
 
@@ -251,12 +252,16 @@ def test_note_matches_where_the_code_puts_each_path(tmp_path, monkeypatch):
     assert sessions.is_relative_to(config_dir), (
         f"session directories resolve to {sessions}, outside CLAUDE_CONFIG_DIR={config_dir}; "
         f"the README note says pact-sessions follows the config directory")
-    followed = sessions.relative_to(config_dir).parts[0]
+    teams = cloud_roster.teams_root()
+    assert teams.is_relative_to(config_dir), (
+        f"team directories resolve to {teams}, outside CLAUDE_CONFIG_DIR={config_dir}; "
+        f"the README note says teams follows the config directory")
+    followed = {sessions.relative_to(config_dir).parts[0], teams.relative_to(config_dir).parts[0]}
 
     for readme in _shipped_readmes():
         first, second, third = _note_sentences(readme.read_text(encoding="utf-8").splitlines())
-        assert followed in _names(first), (
-            f"{readme.name}: the code keeps {followed} in CLAUDE_CONFIG_DIR; the note relocates "
+        assert followed <= _names(first), (
+            f"{readme.name}: the code keeps {sorted(followed)} in CLAUDE_CONFIG_DIR; the note relocates "
             f"only {sorted(_names(first))}")
         assert _names(second) == pinned_names, (
             f"{readme.name}: the note keeps {sorted(_names(second))} under ~/.claude; the code pins "

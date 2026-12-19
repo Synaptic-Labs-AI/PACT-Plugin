@@ -996,7 +996,8 @@ CONVENTION_PHRASES = (
     " ABSENT; on PRESENT treat the file as found: Read it and continue as the found branch says.",
     "For a file under the config root, where compound commands are not allowed, the site gives its own confirm instead:"
     " one standalone find '<folder>/' -maxdepth 1 -name '<file name>', started at a folder that exists; a printed path"
-    " means found, no output means absent, and a find error is reported and not acted on.",
+    " means found, no output means absent, and a find error for which the site names no next step is reported and"
+    " not acted on.",
     "A link whose target is missing counts as found; if its Read errors, report the error and do not create the file.",
     "Put every folder that may not exist in pattern, never in path.",
     "There are two exceptions. For a file this step, or the phase it closes, has just written, set path to"

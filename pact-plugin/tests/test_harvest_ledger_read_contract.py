@@ -417,14 +417,12 @@ class TestExistenceCountSurvivesTruncation:
         """Where ripgrep exists, the engine behind the `Grep` tool counts the
         extracted pattern over the same files."""
         ledger, prefix = self._ledger_and_prefix(tmp_path)
-        rg = shutil.which("rg")
-        assert rg is not None
 
         def count(path):
             # `rg -c` prints nothing and exits 1 on zero matches; that is a
-            # count, not an error.
+            # count, not an error. The skipif guarantees "rg" resolves on PATH.
             done = subprocess.run(
-                [rg, "-c", pattern, str(path)], capture_output=True, text=True)
+                ["rg", "-c", pattern, str(path)], capture_output=True, text=True)
             assert done.returncode in (0, 1), done.stderr
             return int(done.stdout.strip() or 0)
 
