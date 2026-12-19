@@ -33,6 +33,12 @@ from pathlib import Path
 
 import pytest
 
+import review_scratch  # pyright: ignore[reportMissingImports]  # conftest adds scripts/ to sys.path
+
+# The prose states the default orphan age; derived, so a changed constant reds the pins.
+ORPHAN_AGE = f"{review_scratch.DEFAULT_ORPHAN_HOURS:g} h"
+MIN_ORPHAN_AGE = f"{review_scratch.MIN_ORPHAN_HOURS:g} h"
+
 
 WRAPUP_PATH = Path(__file__).parent.parent / "commands" / "wrap-up.md"
 
@@ -60,6 +66,20 @@ REMOTE_DELETE = "git push <remote> --delete <branch>"
 # (worktree-cleanup's `-d` declines a not-fully-merged branch).
 LOCAL_DELETE_VERB = re.compile(r"git\s+branch\s+(?:-D|--delete)\b")
 REMOTE_DELETE_VERB = re.compile(r"git\s+push\b[^\n]*?(?:--delete\b|\s:\S)")
+
+
+def _folded(text):
+    """TEXT with whitespace collapsed and case folded, so an absence pin also
+    catches a capitalized or line-wrapped copy of its phrase."""
+    return " ".join(text.split()).casefold()
+
+
+def _keep1_paragraph(name):
+    """The one blank-line-delimited paragraph of command NAME that holds `--keep 1`."""
+    text = (WRAPUP_PATH.parent / name).read_text(encoding="utf-8")
+    paragraphs = [p for p in re.split(r"\n[ \t]*\n", text) if "--keep 1" in p]
+    assert len(paragraphs) == 1, f"{name} no longer has exactly one keep-1 paragraph"
+    return paragraphs[0]
 
 
 def _section(content, heading_prefix):
@@ -177,14 +197,149 @@ class TestStep3ReviewScratchSweep:
             "step 3 lost the post-failure report-and-continue rule"
         )
         assert (
-            "Run this only after every review round has reached its scratch "
-            "end state as the peer-review command's Cold Reviewer Lane defines it"
+            "If its report line carries `root=left`, report the warning or "
+            "failure that names the entry kept."
         ) in step3, (
-            "step 3 no longer gates the sweep on every round's scratch end "
+            "step 3 no longer tells the lead to report the entry that kept the "
+            "root on disk, which can happen at exit 0"
+        )
+        assert (
+            "That `--keep 0` prune runs only after every review round has reached "
+            "its scratch end state as the peer-review command's Cold Reviewer Lane "
+            "defines it"
+        ) in step3, (
+            "step 3 no longer gates the keep-0 prune on every round's scratch end "
             "state — a live round's clones and temp could be pruned"
         )
-        assert "if a round is still live, prune with `--keep 1` instead" in step3, (
+        assert (
+            "while a round is still live, run the prune with `--keep 1` instead"
+        ) in step3, (
             "step 3 lost the live-round keep-1 fallback"
+        )
+        assert "The sweep does not wait for this. Report a non-zero exit" in step3, (
+            "step 3 no longer says the sweep runs whatever the state of this "
+            "session's own rounds"
+        )
+        assert _folded("moved-aside leftover") not in _folded(step3), (
+            "step 3 describes the sweep's moved-aside leftovers; that disclosure has one home, "
+            "the sweep's help and the changelog"
+        )
+        assert (
+            "the first 8 characters of the session id), with a shell timeout of "
+            "at least 10 minutes; report a non-zero exit"
+        ) in step3, (
+            "step 3 lost the sweep's 10-minute shell timeout"
+        )
+        assert (
+            "Never stop the sweep: if it is moved to the background at its shell timeout, "
+            "wait for that background task to finish. If it ended without finishing "
+            "(stopped at its shell timeout), run the same sweep once more, and if that one "
+            "also ends without finishing, continue. It was moved to the background when the "
+            "tool result names a background task in place of the sweep's output, and it ended "
+            "without finishing when the result reports the shell timeout, names no background "
+            "task, and carries no "
+            "`review-scratch: sweep parent=` summary line. Never start the prune while a sweep "
+            "is running. Then run the same script's `prune"
+        ) in step3, (
+            "step 3 lost the rule to never stop the sweep, to wait for a backgrounded one, "
+            "to re-run only one that ended without finishing, how to tell those two outcomes "
+            "from the tool result, and to never start the prune while a sweep is running"
+        )
+        for old, rule in (
+            ("Run this only after every review round", "the sweep runs whatever the state of the review rounds"),
+            ("TaskStop", "the sweep is never stopped"),
+            ("this session's own root", "a sweep spares this session's root only at its own path, not an aside with its tag"),
+            ("an aside carrying this session's tag",
+             "a sweep can delete an aside carrying this session's tag; only this session's root at its own path is spared"),
+            ("if a round is still live, prune with",
+             "while a round is still live the prune keeps one round with `--keep 1`, never `--keep 0`"),
+            ("run the same sweep again", "a sweep that ended without finishing is run once more, and then the session continues"),
+            ("is cut off", "a sweep moved to the background at its shell timeout keeps running and is waited for"),
+            ("also when it is moved to the background", "the sweep is never stopped; a backgrounded one is waited for"),
+            ("if it does not finish", "the prune runs once the sweep, or its one re-run, has ended"),
+            ("still running when its shell timeout ends", "no second sweep or prune starts while a sweep is running"),
+        ):
+            assert _folded(old) not in _folded(step3), f"step 3 carries {old!r}, against the rule that {rule}"
+        assert (
+            'run `python3 "{plugin_root}/scripts/review_scratch.py" sweep --session 3f2a9c1e '
+            '--parent "${TMPDIR:-/tmp}"`'
+        ) in step3, (
+            "step 3 lost the dead-session sweep — roots of sessions that ended "
+            "without wrap-up would never be reclaimed"
+        )
+        assert "Then run the same script's `prune --session 3f2a9c1e --root" in step3, (
+            "step 3 no longer prunes after the sweep"
+        )
+        assert (
+            "report a non-zero exit and every warning line the sweep prints, and "
+            "continue the session"
+        ) in step3, (
+            "step 3 no longer tells the lead to report every warning the sweep "
+            "prints — a kept root is never removed by any idle age"
+        )
+
+    def test_the_sweep_runs_before_the_keep_0_prune(self, step3):
+        # DESIGN-INTENT: the sweep reads its cannot-delete records from this
+        # session's own root, which prune --keep 0 removes; pruning first would
+        # make wrap-up's own sweep exit 4 on that undeletable root instead of
+        # reporting the cached keep.
+        sweep = step3.find(" sweep --session 3f2a9c1e")
+        prune = step3.find("prune --session 3f2a9c1e")
+        assert sweep != -1 and prune != -1, "step 3 lost the sweep or the prune"
+        assert sweep < prune, "step 3 prunes the session's own root before it sweeps"
+
+    def test_refresh_says_a_long_idle_session_can_lose_the_kept_round(self):
+        # DESIGN-INTENT: the lead relays this to the user, who decides whether
+        # to resume within the orphan age.
+        lines = (WRAPUP_PATH.parent / "refresh.md").read_text(encoding="utf-8").splitlines()
+        prune = [line for line in lines if "--keep 1" in line]
+        assert len(prune) == 1, "refresh.md no longer has exactly one keep-1 prune line"
+        assert (
+            "Tell the user that a session idle longer than the orphan age of the session that sweeps that temp directory (its "
+            f"`--orphan-hours` or `PACT_REVIEW_ORPHAN_HOURS`, {ORPHAN_AGE} by default, and never under {MIN_ORPHAN_AGE} "
+            "unless it is 0, which turns the sweep off) "
+            "can lose that whole review root, its kept round and everything else in it, to another session's sweep, and that writes "
+            "only to hard-linked files in it (such as git objects a "
+            "clone shares with another checkout) do not keep it alive."
+        ) in prune[0], (
+            "refresh.md lost the sentence that a long-idle session can lose its "
+            "kept round to another session's sweep, or no longer names "
+            "the sweeping session's orphan age"
+        )
+        paragraph = _keep1_paragraph("refresh.md")
+        assert _folded("`PACT_REVIEW_ORPHAN_HOURS` when it is set") not in _folded(paragraph), (
+            "refresh.md quotes the lead's own orphan age; the age that applies is the sweeping session's"
+        )
+        assert _folded("by default and never under") not in _folded(paragraph), (
+            "refresh.md gives an orphan-age floor with no exception; it is never under the minimum unless it is 0, "
+            "which turns the sweep off"
+        )
+
+    def test_pause_says_a_long_pause_can_lose_the_kept_round(self):
+        # DESIGN-INTENT: pause keeps one round the same way refresh does; both
+        # warnings are guarded here, in one module.
+        lines = (WRAPUP_PATH.parent / "pause.md").read_text(encoding="utf-8").splitlines()
+        prune = [line for line in lines if "--keep 1" in line]
+        assert len(prune) == 1, "pause.md no longer has exactly one keep-1 prune line"
+        assert (
+            "Tell the user that a session paused longer than the orphan age of the session that sweeps that temp directory (its "
+            f"`--orphan-hours` or `PACT_REVIEW_ORPHAN_HOURS`, {ORPHAN_AGE} by default, and never under {MIN_ORPHAN_AGE} "
+            "unless it is 0, which turns the sweep off) "
+            "can lose that whole review root, its kept round and everything else in it, to another session's sweep, and that writes "
+            "only to hard-linked files in it (such as git objects a "
+            "clone shares with another checkout) do not keep it alive."
+        ) in prune[0], (
+            "pause.md lost the sentence that a long pause can lose its kept round "
+            "to another session's sweep, or no longer names "
+            "the sweeping session's orphan age"
+        )
+        paragraph = _keep1_paragraph("pause.md")
+        assert _folded("`PACT_REVIEW_ORPHAN_HOURS` when it is set") not in _folded(paragraph), (
+            "pause.md quotes the lead's own orphan age; the age that applies is the sweeping session's"
+        )
+        assert _folded("by default and never under") not in _folded(paragraph), (
+            "pause.md gives an orphan-age floor with no exception; it is never under the minimum unless it is 0, "
+            "which turns the sweep off"
         )
 
     def test_step3_precedes_step4(self, wrapup_content):
@@ -284,8 +439,12 @@ class TestStep6BranchCleanupDataSafety:
         # one command. The prose's pedagogical anti-pattern uses X/R
         # placeholders — distinct from the real <branch>/<remote> form — so it
         # is intentionally not matched here.
-        assert f"{LOCAL_DELETE} && {REMOTE_DELETE}" not in step6
-        assert f"{LOCAL_DELETE}; {REMOTE_DELETE}" not in step6
+        assert f"{LOCAL_DELETE} && {REMOTE_DELETE}" not in step6, (
+            "step 6 joins the two deletes with &&; each delete is its own single-leg approval"
+        )
+        assert f"{LOCAL_DELETE}; {REMOTE_DELETE}" not in step6, (
+            "step 6 joins the two deletes with ;; each delete is its own single-leg approval"
+        )
 
     def test_no_pr_branch_preserves_branch(self, branch_b):
         # DESIGN-INTENT: a worktree with no PR may hold UNMERGED local work, so
