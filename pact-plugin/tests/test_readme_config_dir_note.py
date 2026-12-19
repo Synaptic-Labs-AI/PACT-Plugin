@@ -241,8 +241,8 @@ def test_host_requirement_names_the_shell_and_the_file_tools(readme):
     _, host = _blockquote(_lines(readme), HOST_HEAD)
     text = _phrase(host)
     for phrase in ("Host requirement:** the host's shell must be able to reach the Claude config directory",
-                   "(~/.claude, or $CLAUDE_CONFIG_DIR when set), including its agent-memory, teams, "
-                   "tasks and pact-sessions directories, because PACT's instructions read those "
+                   "(~/.claude, or $CLAUDE_CONFIG_DIR when set), including its agent-memory, tasks "
+                   "and pact-sessions directories, because PACT's instructions read those "
                    "from the shell.",
                    "Agent-memory writes use the file tools, not the shell."):
         assert phrase in text, f"{phrase!r} missing from: {text}"
