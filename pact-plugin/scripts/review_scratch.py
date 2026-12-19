@@ -295,9 +295,9 @@ to fix instead; when neither happened but the sweep kept roots without judging
 them, it gives the sweep command that re-checks them instead. That command
 repeats --orphan-hours only when this begin was given it; otherwise the age
 comes from PACT_REVIEW_ORPHAN_HOURS, as for sweep and wrap-up. When the parent
-or the script path holds a control character, it prints no runnable command:
-it names the sweep command with that --session and the JSON-quoted --parent
-instead, so the line stays whole. An invalid
+or the script path holds a non-printable character, it prints no runnable
+command: it names the sweep command with that --session and the JSON-quoted
+--parent instead, so the line stays whole. An invalid
 PACT_REVIEW_ORPHAN_HOURS, or a --session that is well-formed but not 8
 lowercase hex characters, skips the sweep with a warning; any error inside the
 sweep stops it with a warning, and begin goes on to create the round and keeps
@@ -481,10 +481,11 @@ root. Output: one JSON line {{swept, skipped,
 failed, dry_run}}. The stderr summary line JSON-quotes the parent and each
 name, skip reason and error. The warnings, refusals and errors the script
 prints JSON-quote each path they name outside a reason and outside an error's
-own text (an OSError shows its file name in Python's escaped repr). Usage
-errors from argparse itself echo arguments as typed. After the warnings, a
-'sweep failed "PATH": "ERROR"' line, path and error JSON-quoted, names the full
-path of each entry it failed on.
+own text (an OSError shows its file name in Python's escaped repr), and each
+quoted text writes a non-printable character, such as U+2028, as a \\uXXXX
+escape. Usage errors from argparse itself echo arguments as typed. After the
+warnings, a 'sweep failed "PATH": "ERROR"' line, path and error JSON-quoted,
+names the full path of each entry it failed on.
 
 The sweep command has no time budget and no entry limit: it walks a root of
 any size to a verdict (the {WALK_DEPTH_LIMIT}-deep limit still applies) and judges again a
@@ -1679,10 +1680,28 @@ def measure_free(path):
     return shutil.disk_usage(nearest_existing(path)).free
 
 
+def _escape_unprintable(char):
+    """The JSON \\uXXXX escape of one character, a surrogate pair above the BMP."""
+    code = ord(char)
+    if code > 0xFFFF:
+        code -= 0x10000
+        return f"\\u{0xD800 + (code >> 10):04x}\\u{0xDC00 + (code & 0x3FF):04x}"
+    return f"\\u{code:04x}"
+
+
 def quoted(text):
     """Text JSON-quoted for one stderr line: a name from inside a root can hold any
-    character, and a newline in it must not start a line of its own."""
-    return json.dumps(text, ensure_ascii=False)
+    character, and a newline in it must not start a line of its own.
+
+    Every character str.isprintable() rejects is written as its \\uXXXX escape, so a
+    Unicode line separator (NEL, U+2028, U+2029) cannot split the line and a
+    direction override cannot reorder it; printable non-ASCII stays readable, and
+    json.loads returns the original text.
+    """
+    return "".join(
+        char if char.isprintable() else _escape_unprintable(char)
+        for char in json.dumps(text, ensure_ascii=False)
+    )
 
 
 def format_failures(failures):
@@ -4145,7 +4164,7 @@ def cmd_begin(args):
                         sweep_command = (
                             f"the sweep command with --session {args.session} --parent "
                             f"{quoted(parent)}{same_age} (no runnable command is printed, since "
-                            "the parent or the script path holds a control character)"
+                            "the parent or the script path holds a non-printable character)"
                         )
                     ran_out_count = len(sweep_left) - len(sweep_overruns)
                     parts = []

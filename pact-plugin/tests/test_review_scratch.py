@@ -38,8 +38,38 @@ needs_non_root = pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses dir
 
 
 def _q(path):
-    """A path or error as the stderr lines quote it."""
-    return review_scratch.quoted(str(path))
+    """A path or error as the stderr lines quote it, built here rather than by
+    calling review_scratch.quoted, so each pin states its own expectation: JSON
+    without ASCII escaping, then every non-printable character except space as a
+    lowercase \\uXXXX escape (a surrogate pair above U+FFFF). _QUOTED_CASES is
+    the authority this encoder is checked against."""
+    out = []
+    for ch in json.dumps(str(path), ensure_ascii=False):
+        if ch == " " or ch.isprintable():
+            out.append(ch)
+            continue
+        code = ord(ch)
+        if code > 0xFFFF:
+            code -= 0x10000
+            out.append(f"\\u{0xD800 + (code >> 10):04x}\\u{0xDC00 + (code & 0x3FF):04x}")
+        else:
+            out.append(f"\\u{code:04x}")
+    return "".join(out)
+
+
+# (raw text, its quoted form) written out by hand: the escape spelling is part of the contract.
+_QUOTED_CASES = [
+    ("a\x85b", '"a\\u0085b"'),  # NEL: str.splitlines() breaks on it
+    ("a\u2028b", '"a\\u2028b"'),  # LINE SEPARATOR
+    ("a\u2029b", '"a\\u2029b"'),  # PARAGRAPH SEPARATOR
+    ("a\u202eb", '"a\\u202eb"'),  # RIGHT-TO-LEFT OVERRIDE: reorders what follows on screen
+    ("a\U000e0001b", '"a\\udb40\\udc01b"'),  # LANGUAGE TAG, above U+FFFF: a surrogate pair
+    ("a\udc80b", '"a\\udc80b"'),  # a lone surrogate, as os.fsdecode makes from byte 0x80
+    ("a\u00a0b", '"a\\u00a0b"'),  # NO-BREAK SPACE: isprintable() rejects it
+    ("a\x7fb", '"a\\u007fb"'),  # DEL
+    ("a\nb\tc", '"a\\nb\\tc"'),  # C0 keeps JSON's own short escapes
+    ("é ü", '"é ü"'),  # printable non-ASCII and space stay as they are
+]
 
 
 def make_root(tmp_path, name="pact-review-test"):
@@ -7952,7 +7982,7 @@ def test_the_free_space_hint_offers_a_re_check_for_roots_kept_without_judging(
     assert kept.is_dir()
 
 
-_NO_COMMAND_TAIL = " (no runnable command is printed, since the parent or the script path holds a control character)"
+_NO_COMMAND_TAIL = " (no runnable command is printed, since the parent or the script path holds a non-printable character)"
 
 
 @pytest.mark.parametrize(
@@ -9247,6 +9277,48 @@ def test_a_hostile_parent_is_json_quoted_in_each_prose_line_that_names_it(tmp_pa
     assert len(expected) == 1 and named == expected, err
     assert all(x.startswith("review-scratch: ") for x in err.splitlines()), err
     assert str(parent) not in err, err
+
+
+@pytest.mark.parametrize(("raw", "expected"), _QUOTED_CASES, ids=[repr(raw) for raw, _ in _QUOTED_CASES])
+def test_quoted_escapes_every_non_printable_character_but_keeps_printable_text(raw, expected):
+    """quoted() escapes each non-printable character except space, so a quoted
+    path is one line for str.splitlines() and shows no raw format control, and
+    the result is still JSON that reads back as the original text."""
+    # Compared as ascii() text: a raw lone surrogate in a failure diff would crash the xdist worker.
+    out = review_scratch.quoted(raw)
+    assert ascii(out) == ascii(expected)
+    assert len(out.splitlines()) == 1, ascii(out)
+    assert all(ch == " " or ch.isprintable() for ch in out), ascii(out)
+    assert ascii(json.loads(out)) == ascii(raw)
+
+
+@pytest.mark.parametrize(("raw", "expected"), _QUOTED_CASES, ids=[repr(raw) for raw, _ in _QUOTED_CASES])
+def test_the_test_quote_helper_matches_the_written_cases(raw, expected):
+    """_q builds the expected quoting itself; the hand-written cases keep it honest."""
+    assert ascii(_q(raw)) == ascii(expected)
+
+
+@pytest.mark.parametrize("char", ["\u2028", "\x85", "\u202e", "\udc80"], ids=["LS", "NEL", "RLO", "lone-surrogate"])
+def test_a_non_printable_character_in_a_parent_keeps_a_warning_on_one_line(tmp_path, capsys, monkeypatch, char):
+    """A real sweep warning naming a root under a parent whose name holds a
+    non-printable character prints it escaped: every stderr line is a whole
+    review-scratch line for str.splitlines(), and the raw character never appears."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    parent = tmp_path / f"par{char}ent"
+    parent.mkdir(mode=0o700)
+    first, _second = _raise_on_second_root(monkeypatch, parent, review_scratch.Refusal("boom"))
+    rc, _payload, err = _sweep(capsys, parent, "--dry-run")
+    assert rc == review_scratch.REFUSED, ascii(err)
+    escape = _QUOTED_CASES_BY_CHAR[char]
+    expected = f"review-scratch: warning: sweep stopped: boom; would sweep: {_q(first)}"
+    assert escape in expected
+    lines = err.splitlines()
+    assert (expected in lines) is True, ascii(err)
+    assert (char in err) is False, ascii(err)
+    assert all(line.startswith("review-scratch: ") for line in lines) is True, ascii(err)
+
+
+_QUOTED_CASES_BY_CHAR = {"\u2028": "\\u2028", "\x85": "\\u0085", "\u202e": "\\u202e", "\udc80": "\\udc80"}
 
 
 HOSTILE = "par\nent; é"
@@ -14439,8 +14511,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "kept a stale root it could not move aside, stopped on an error, or kept one without judging it at its entry limit (a root kept for another lasting reason, such as "
         "another session's marker, would only be kept again, so it names no command for those), with `--orphan-hours` only when that `begin` was "
         "given it, so otherwise the command takes its age from `PACT_REVIEW_ORPHAN_HOURS` as `sweep` and wrap-up "
-        "do; it never suggests a shorter age. When the sweep parent or the script path holds a control character (any "
-        "character Python's `str.isprintable()` rejects, such as a newline or a tab), the refusal prints no runnable "
+        "do; it never suggests a shorter age. When the sweep parent or the script path holds a non-printable character "
+        "(any character Python's `str.isprintable()` rejects, such as a newline, a tab or U+2028), the refusal prints no runnable "
         "command: it names the sweep command with that `--session` and the JSON-quoted `--parent` instead, after the "
         "same `to finish it run:` or `to re-check them run:` words, so the `refused:` line stays one line. "
         "Its note on roots kept without judging them says a later sweep removes "
@@ -14673,7 +14745,11 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "inside one no longer reads as the start of the next item or line.",
         "Every `refused:` line, every `error:` line and every other warning line the script prints JSON-quotes each "
         "root, round, lane, marker or parent path it names, so a newline in `--root` or `--parent` cannot split it "
-        "either. An error's own text after it, such as an OSError's, shows its file name in Python's escaped repr "
+        "either. The quoting writes every character `str.isprintable()` rejects as a lowercase `\\uXXXX` escape (a "
+        "surrogate pair above U+FFFF), including NEL, U+2028, U+2029 and direction overrides such as U+202E, so no "
+        "Unicode line separator splits a line and no override reorders it; printable non-ASCII text such as `é` "
+        "stays as it is, and the quoted text stays JSON that decodes to the original. "
+        "An error's own text after it, such as an OSError's, shows its file name in Python's escaped repr "
         "instead, and argparse's own usage errors, such as `unrecognized arguments`, echo the arguments as typed. "
         "Among the script's own lines, the one exception is the `end` and `begin` status lines (`absent=`, `removed=`, `left=` and `root=`), which "
         "print their paths bare as before.",
@@ -15491,7 +15567,7 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "One warning lists the roots the budget left and another the roots skipped as recorded overruns",
             "That command repeats --orphan-hours only when this begin was given it; otherwise the age comes from "
             "PACT_REVIEW_ORPHAN_HOURS, as for sweep and wrap-up.",
-            "When the parent or the script path holds a control character, it prints no runnable command: it names "
+            "When the parent or the script path holds a non-printable character, it prints no runnable command: it names "
             "the sweep command with that --session and the JSON-quoted --parent instead, so the line stays whole.",
             "any error inside the sweep stops it with a warning, and begin goes on to create the round and keeps its "
             "own exit.",
@@ -15673,7 +15749,8 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "Output: one JSON line {swept, skipped, failed, dry_run}. The stderr summary line JSON-quotes the parent "
             "and each name, skip reason and error. The warnings, refusals and errors the script prints JSON-quote "
             "each path they name outside a reason and outside an error's own text (an OSError shows its file name in "
-            "Python's escaped repr). Usage errors from argparse itself echo arguments as typed. "
+            "Python's escaped repr), and each quoted text writes a non-printable character, such as U+2028, as a "
+            "\\uXXXX escape. Usage errors from argparse itself echo arguments as typed. "
             "After the warnings, a 'sweep failed \"PATH\": \"ERROR\"' line, path and error "
             "JSON-quoted, names the full path of each entry it failed on.",
             f"({review_scratch.DEFAULT_ORPHAN_HOURS:g} h; set by --orphan-hours or PACT_REVIEW_ORPHAN_HOURS, 0 disables, "

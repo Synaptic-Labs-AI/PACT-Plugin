@@ -22,6 +22,13 @@ import pytest
 
 import review_scratch  # pyright: ignore[reportMissingImports]  # conftest adds scripts/ to sys.path
 
+
+def _q(text):
+    """A printable path as the stderr lines quote it: plain JSON without ASCII
+    escaping, which is what quoted() prints for text with no non-printable character."""
+    assert all(ch == " " or ch.isprintable() for ch in str(text)), ascii(text)
+    return json.dumps(str(text), ensure_ascii=False)
+
 NOW = int(time.time()) + 365 * 24 * 3600  # a year past the real clock, so real ctimes read old on any date
 HOUR = 3600
 OWN = "11111111"
@@ -318,7 +325,7 @@ def _sweep_a_root_recreated_during_the_recheck(tmp_path, capsys, monkeypatch):
     assert list(root.iterdir()) == [], "the recreated root was replaced by the aside"
     assert len(asides) == 1, sorted(p.name for p in parent.iterdir())
     message = f"live after rename; left as {parent}/{asides[0]} because {root.name} exists"  # a reason stays unquoted
-    left = review_scratch.quoted(f"{parent}/{asides[0]}")
+    left = _q(f"{parent}/{asides[0]}")
     assert f"review-scratch: warning: live after rename; left as {left} because {root.name} exists" in err
     reasons = {os.path.basename(item["path"]): item["reason"] for item in json.loads(out)["skipped"]}
     assert reasons[root.name] == message
@@ -599,7 +606,7 @@ def _unjudged_cases():
             return _fake_stat(st, st_dev=st.st_dev + 1) if st.st_ino == sub_ino else st
 
         monkeypatch.setattr(review_scratch.os, "stat", other_device)
-        return f"cannot judge: mount point at {review_scratch.quoted(str(root / 'r01' / 'sub'))}"
+        return f"cannot judge: mount point at {_q(str(root / 'r01' / 'sub'))}"
 
     def fd_exhaustion(monkeypatch, root, parent):
         real_open = os.open
@@ -636,7 +643,7 @@ def _unjudged_cases():
             raise OSError(errno.EIO, "I/O error")
 
         monkeypatch.setattr(review_scratch, "_has_round_dir", broken)
-        return f"cannot judge: {review_scratch.quoted(str(root))}: [Errno 5] I/O error"
+        return f"cannot judge: {_q(str(root))}: [Errno 5] I/O error"
 
     def after_rename(monkeypatch, root, parent):
         real_judge = review_scratch.judge_liveness_fd
@@ -679,7 +686,7 @@ def test_sweep_names_every_root_it_keeps_without_judging(tmp_path, capsys, clock
     assert root.is_dir()
     line = [x for x in err.splitlines() if x.startswith(review_scratch.UNJUDGED_PREFIX)]
     assert len(line) == 1, err
-    assert line[0].startswith(f"{review_scratch.UNJUDGED_PREFIX}{review_scratch.quoted(str(root))} without judging it: {reason}"), line[0]
+    assert line[0].startswith(f"{review_scratch.UNJUDGED_PREFIX}{_q(str(root))} without judging it: {reason}"), line[0]
 
 
 def test_an_exit3_begin_names_the_roots_kept_without_judging(tmp_path, capsys, clock, monkeypatch):
@@ -693,9 +700,9 @@ def test_an_exit3_begin_names_the_roots_kept_without_judging(tmp_path, capsys, c
         capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01", "--min-free-gb", "15"
     )
     assert rc == review_scratch.BELOW_THRESHOLD, err
-    assert f"{review_scratch.UNJUDGED_PREFIX}{review_scratch.quoted(str(stale))} without judging it: entry-limit" in err
+    assert f"{review_scratch.UNJUDGED_PREFIX}{_q(str(stale))} without judging it: entry-limit" in err
     summary = "the sweep kept 1 root(s) without judging them for a lasting reason (listed below)"
-    kept = f"{review_scratch.UNJUDGED_PREFIX}{review_scratch.quoted(str(stale))} without judging it: entry-limit"
+    kept = f"{review_scratch.UNJUDGED_PREFIX}{_q(str(stale))} without judging it: entry-limit"
     assert summary in err
     assert err.index(summary) < err.index(kept), "the kept roots print above the line that says below"
     assert stale.is_dir()
