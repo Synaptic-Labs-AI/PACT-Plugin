@@ -177,7 +177,9 @@ STEP8_TEXT = (
     'while the file is intact — so a search of what you received answers "not found" for a '
     "section that is there. `1`: it exists — extract it with `awk 'f&&/^## team=/{exit} /^## "
     'team={your team_id}/{f=1} f\' "{ledger path}"`, which reads **the FIRST matching section '
-    'only and stops before the next `## team=` header**, then append. `0` (`Grep` reports no '
+    'only and stops before the next `## team=` header**, then append. **An `awk` error, or an '
+    'empty extract after `Grep` counted `1`, is NOT an empty processed set: refuse and report to '
+    'the team-lead.** `0` (`Grep` reports no '
     'matches): it genuinely does not exist — create it (append a new section at the end of '
     'the file); never recreate the file from scratch. `2` or more: refuse and report — '
     'duplicates mean an earlier pass already created a second section from a truncated read, '
@@ -414,12 +416,14 @@ class TestExistenceCountSurvivesTruncation:
         """Where ripgrep exists, the engine behind the `Grep` tool counts the
         extracted pattern over the same files."""
         ledger, prefix = self._ledger_and_prefix(tmp_path)
+        rg = shutil.which("rg")
+        assert rg is not None
 
         def count(path):
             # `rg -c` prints nothing and exits 1 on zero matches; that is a
             # count, not an error.
             done = subprocess.run(
-                [shutil.which("rg"), "-c", pattern, str(path)], capture_output=True, text=True)
+                [rg, "-c", pattern, str(path)], capture_output=True, text=True)
             assert done.returncode in (0, 1), done.stderr
             return int(done.stdout.strip() or 0)
 

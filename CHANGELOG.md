@@ -18,6 +18,24 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
+## v4.9.9: agent memory on relocated or sandboxed config directories
+
+### Summary
+
+PACT's setup notes and agent instructions now cover hosts whose Claude config directory is moved with `CLAUDE_CONFIG_DIR` or hidden from the shell by a sandbox. PACT never builds the agent-memory path itself (the platform hands each agent its directory), so the change is documentation and instruction hardening, with no new setting or environment variable.
+
+### What landed
+
+- Both READMEs: the permission snippet keeps its literal `~/.claude` paths so it still copy-pastes. A note beside it says that when `CLAUDE_CONFIG_DIR` is set, the `agent-memory`, `teams` and `pact-sessions` entries mean those directories inside `$CLAUDE_CONFIG_DIR`, while the `pact-memory` and `pact-telegram` rules keep `~/.claude`, because PACT's memory database and Telegram config always live under the home directory. A host requirement follows: the host's shell must reach the Claude config directory (`agent-memory`, `teams`, `tasks`, `pact-sessions`), because PACT's instructions read those from the shell; agent-memory writes use the file tools.
+- Agent-teams skill, index upkeep: the limit-count command now takes the absolute path of the `MEMORY.md` index in the agent-memory directory the platform gave the agent, not a bare relative `MEMORY.md`. If the shell reports that directory or a file in it does not exist while the file tools reach it, the agent skips the shell check (the limit count or the reachability command), keeps making every write with `Edit`, and says in its HANDOFF that the check was skipped.
+- Handoff-harvest skill, ledger read: an `awk` error, or an empty extract after the `Grep` header count returned `1`, is no longer read as an empty processed set; the secretary refuses and reports to the team-lead. Before, that case looked like "nothing processed yet" and could reprocess and re-save every HANDOFF.
+- `tests/test_agent_memory_leaf_construction.py`: its docstring and failure message no longer recommend the `~/.claude/agent-memory/` spelling, which the prose-root gate bans in the same files; they now point at "the agent-memory directory the platform gave you". The pass rows for a mention with no leaf are kept and relabelled; no assertion changed.
+- `testing/scenario-memory-layer-interaction.md`: the three manual steps that name `~/.claude/agent-memory/` now say what the path is under `CLAUDE_CONFIG_DIR`, and the `ls` commands use `"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/agent-memory/"`.
+
+### Why
+
+A host reported that PACT hardcodes `~/.claude/agent-memory` and that a sandboxed shell cannot reach it. No PACT hook or script builds that path, so there was nothing for a new variable to configure; what was missing was a statement of which paths follow `CLAUDE_CONFIG_DIR`, the shell-access requirement, and a safe path for agents when the shell cannot see agent memory.
+
 ## v4.9.8: stable reason for a handoff emit with no session context
 
 ### Summary

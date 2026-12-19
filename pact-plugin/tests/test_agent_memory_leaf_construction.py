@@ -11,12 +11,14 @@ leaf. Two were found by the work that introduced the rule; the other five only
 because somebody swept afterwards. A sweep is something a person has to remember;
 this is a red suite.
 
-WHAT COUNTS AS THE DEFECT — and the distinction is the whole design. The GENERIC
-form `~/.claude/agent-memory/` naming the directory is CORRECT and must pass: a
-shipped plugin cannot name an absolute path, so describing the location is the
-only thing it can do. Only a NAMED LEAF after the slash is the defect. A pin that
-forbade the generic form would refuse the correct spelling and be worse than no
-pin at all.
+WHAT COUNTS AS THE DEFECT — and the distinction is the whole design. This pin
+judges only leaf construction. A generic mention of the directory, such as
+`~/.claude/agent-memory/` with nothing after the slash, is not a leaf and must
+pass here; whether a `~/.claude/` literal may appear at all is the prose-root
+gate's question, not this pin's. Shipped prose names the location as "the
+agent-memory directory the platform gave you". Only a NAMED LEAF after the slash
+is the defect. A pin that flagged a mention with no leaf would over-block text
+that constructs nothing.
 
 WHAT THIS DOES NOT COVER, stated here because a bound that lives only in a
 handoff is lost at the next reading:
@@ -126,7 +128,7 @@ def test_no_shipped_file_constructs_an_agent_memory_leaf():
         f"{len(offenders)} shipped file(s) construct an agent-memory leaf: "
         f"{offenders}. The platform gives each agent the absolute path to its "
         f"own memory directory; the leaf is GIVEN, never derived from the type "
-        f"name. Describe the location generically (`~/.claude/agent-memory/`) "
+        f"name. Refer to \"the agent-memory directory the platform gave you\" "
         f"and tell the agent to use the path it was handed. NOTE the bounds in "
         f"this module's docstring: a leaf split across lines, or built by prose "
         f"concatenation, is NOT caught here."
@@ -148,13 +150,13 @@ _MUST_FLAG = (
 )
 
 _MUST_PASS = (
-    ("generic, backtick close", "under `~/.claude/agent-memory/` — use the path you are given"),
-    ("generic, mid-sentence", "the path contains `.claude/agent-memory/` and nothing more"),
-    ("generic, sentence end", "notes live under ~/.claude/agent-memory/."),
-    ("generic, space after", "stored in ~/.claude/agent-memory/ by the platform"),
+    ("not a leaf, backtick close", "under `~/.claude/agent-memory/` — use the path you are given"),
+    ("not a leaf, mid-sentence", "the path contains `.claude/agent-memory/` and nothing more"),
+    ("not a leaf, sentence end", "notes live under ~/.claude/agent-memory/."),
+    ("not a leaf, space after", "stored in ~/.claude/agent-memory/ by the platform"),
     ("no slash at all", "the agent-memory directory the platform gave you"),
     ("prose only", "check your agent memory for relevant patterns"),
-    ("generic, end of line", "the directory is ~/.claude/agent-memory/\nand the schema follows"),
+    ("not a leaf, end of line", "the directory is ~/.claude/agent-memory/\nand the schema follows"),
 )
 
 
@@ -177,13 +179,11 @@ def test_predicate_flags_a_constructed_leaf(label, text):
 def test_predicate_accepts_the_generic_form(label, text):
     """The over-block guard, and the constraint that decides the pin's worth.
 
-    Naming the directory generically is the CORRECT thing for a shipped plugin
-    to do — it cannot know the absolute path. Refusing this form would push
-    authors toward spelling out a leaf, which is the defect. Reddening here
-    means the pin has become worse than no pin.
+    None of these texts constructs a leaf, so this pin must pass every one of
+    them. Reddening here means the pin flags text with no leaf in it.
     """
     assert constructed_leaf_count(text) == 0, (
-        f"the {label} form is CORRECT and was flagged as a defect. This is an "
-        f"over-block: it refuses the spelling the rule asks authors to use. "
+        f"the {label} form constructs no leaf and was flagged as a defect. "
+        f"This is an over-block. "
         f"Narrow the predicate; do not change the shipped text to satisfy it."
     )

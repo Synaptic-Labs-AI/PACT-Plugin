@@ -386,6 +386,10 @@ Add the following to your `settings.json` (global `~/.claude/settings.json` or p
 
 The `env` settings enable Agent Teams and restore the task tools PACT must have to bootstrap. The `permissions.additionalDirectories` entries allow agents to access team coordination files in `~/.claude/teams/` and session journals in `~/.claude/pact-sessions/` without permission prompts. The `permissions.allow` rules prevent recurring prompts for agent memory, session state, and Telegram config file operations.
 
+> **Note:** If you set `CLAUDE_CONFIG_DIR`, the `agent-memory`, `teams` and `pact-sessions` entries above mean those directories inside `$CLAUDE_CONFIG_DIR`, so write their rules with that directory in place of `~/.claude`. The `pact-memory` and `pact-telegram` rules keep `~/.claude` either way, because PACT's memory database and Telegram config always live under your home directory.
+
+> **Host requirement:** the host's shell must be able to reach the Claude config directory (`~/.claude`, or `$CLAUDE_CONFIG_DIR` when set), including its `agent-memory`, `teams`, `tasks` and `pact-sessions` directories, because PACT's instructions read those from the shell. Agent-memory writes use the file tools, not the shell.
+
 > **Note:** Bash allow rules are intentionally omitted — they are [fragile](https://docs.anthropic.com/en/docs/claude-code/settings#permission-settings) for commands with arguments. When agents run `mkdir` or `rm` in `~/.claude/` paths, select **"Yes, and always allow from this project"** to add the rule automatically.
 
 Without the Agent Teams `env` setting, PACT commands like `/PACT:orchestrate` and `/PACT:comPACT` cannot spawn specialist agents. A missing task-tools `env` setting stops the spawn for a different cause. See [If specialist agents will not spawn](#if-specialist-agents-will-not-spawn) below, which covers that case.
@@ -665,7 +669,7 @@ When installed as a plugin, PACT lives in your plugin cache:
 │   └── cache/
 │       └── pact-plugin/
 │           └── PACT/
-│               └── 4.9.8/      # Plugin version
+│               └── 4.9.9/      # Plugin version
 │                   ├── agents/
 │                   ├── commands/
 │                   ├── skills/
