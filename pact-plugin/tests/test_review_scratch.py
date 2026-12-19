@@ -14234,25 +14234,39 @@ def _moving_root_at(monkeypatch, step, how):
         ("ensure_private_root", "removed"),
         ("ensure_private_root", "renamed"),
         ("scan_rounds", "raises"),
-        ("scan_rounds", "renamed"),
     ],
-    ids=["removed-before-check", "moved-before-check", "moved-during-scan", "moved-before-open"],
+    ids=["removed-before-check", "moved-before-check", "moved-during-scan"],
 )
-def test_begin_refuses_a_root_taken_before_it_could_open_it(tmp_path, capsys, monkeypatch, step, how):
-    """A root another session's sweep moves or removes before begin
-    opens it gets the same re-run advice as one moved after the open, never a
-    bare read or open error."""
+def test_begin_refuses_a_root_taken_while_it_was_opening_or_reading_it(tmp_path, capsys, monkeypatch, step, how):
+    """A root another session's sweep removes or moves aside right after begin
+    opens it, or moves aside while begin's round scan reads it, so that begin's
+    marker check or round scan fails, is refused (exit 2) with the 'while begin
+    was opening or reading it' re-run advice, never a bare read or open error."""
     parent = sweep_parent_dir(tmp_path)
     root = parent / f"pact-review-{OWN}"
     taken = _moving_root_at(monkeypatch, step, how)
     rc, out, err = run(capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01", "--orphan-hours", "0")
     assert rc == review_scratch.REFUSED, err
     assert out == ""
-    # A root moved after a scan that succeeded is caught at the check before the prune, not while reading it.
-    moved = _moved_before_round if (step, how) == ("scan_rounds", "renamed") else _moved_while_opening
-    assert f"review-scratch: refused: {moved(str(root))}\n" in err, err
+    assert f"review-scratch: refused: {_moved_while_opening(str(root))}\n" in err, err
     assert "aside" in taken and not root.exists()
     assert how == "removed" or not (taken["aside"] / "r01").exists()
+
+
+def test_begin_refuses_a_root_moved_after_its_scan_with_the_before_round_text(tmp_path, capsys, monkeypatch):
+    """A root another session's sweep moves aside right after begin's round scan
+    succeeds is caught at begin's check before the prune and refused (exit 2)
+    with the 'before begin could create the round' re-run advice; no round is
+    written into the aside."""
+    parent = sweep_parent_dir(tmp_path)
+    root = parent / f"pact-review-{OWN}"
+    taken = _moving_root_at(monkeypatch, "scan_rounds", "renamed")
+    rc, out, err = run(capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01", "--orphan-hours", "0")
+    assert rc == review_scratch.REFUSED, err
+    assert out == ""
+    assert f"review-scratch: refused: {_moved_before_round(str(root))}\n" in err, err
+    assert "aside" in taken and not root.exists()
+    assert not (taken["aside"] / "r01").exists()
 
 
 @pytest.mark.parametrize("name", ["same-directory", "another-directory"])
