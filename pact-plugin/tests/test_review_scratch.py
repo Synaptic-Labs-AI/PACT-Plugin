@@ -489,7 +489,7 @@ def test_relative_root_is_a_usage_error(tmp_path, capsys, monkeypatch):
         "--min-free-gb", "0",
     )
     assert rc == review_scratch.USAGE, err
-    assert err == "review-scratch: error: root must be an absolute path: pact-review-relative\n", err
+    assert err == 'review-scratch: error: root must be an absolute path: "pact-review-relative"\n', err
     assert out == ""
     assert not (tmp_path / "pact-review-relative").exists()
 
@@ -498,7 +498,7 @@ def test_root_with_dotdot_component_is_a_usage_error(tmp_path, capsys):
     root = tmp_path / "pact-review-a" / ".." / "pact-review-b"
     rc, out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
     assert rc == review_scratch.USAGE, err
-    assert err == f"review-scratch: error: root must not contain a '..' component: {root}\n", err
+    assert err == f"review-scratch: error: root must not contain a '..' component: {_q(root)}\n", err
     assert out == ""
 
 
@@ -508,7 +508,7 @@ def test_relative_root_is_a_usage_error_for_end_and_prune(tmp_path, capsys, monk
     extra = ["--label", "r01"] if command == "end" else ["--keep", "1"]
     rc, out, err = run(capsys, command, "--root", "pact-review-relative", *extra)
     assert rc == review_scratch.USAGE, err
-    assert "review-scratch: error: root must be an absolute path: pact-review-relative" in err, err
+    assert 'review-scratch: error: root must be an absolute path: "pact-review-relative"' in err, err
     assert out == ""
 
 
@@ -588,7 +588,7 @@ def test_an_unreadable_root_exits_1_for_begin_and_2_for_end_and_prune(tmp_path, 
     denied = f"[Errno 13] Permission denied: {real!r}"
     if command == "begin":
         assert rc == review_scratch.USAGE, err
-        assert err == f"review-scratch: error: cannot create root {real}: {denied}\n", err
+        assert err == f"review-scratch: error: cannot create root {_q(real)}: {denied}\n", err
     else:
         assert rc == review_scratch.REFUSED, err
         assert err == f"review-scratch: refused: cannot open root {_q(real)}: {denied}\n", err
@@ -3519,16 +3519,28 @@ def test_rollback_closes_reopened_lane_fd_before_lane_removal(
 def _install_marker_failure_probe(monkeypatch):
     """Record every created child fd, then fail the lane-marker write.
 
-    Returns (recorded, ordering_failures, removals): rmdir_at records a failure
-    when the exact removed display path is still open to its recorded inode;
-    `recorded` supports a post-run leak check for the created-round case, and
-    `removals` lists every path passed to rmdir_at, so a test proves the
-    patched seam was called."""
+    Returns (recorded, ordering_failures, removals, reopened): rmdir_at records a
+    failure when the exact removed display path is still open to its recorded
+    inode, or when a descriptor the rollback reopened through open_dir_at is
+    still open to the directory being removed; `recorded` supports a post-run
+    leak check for the created-round case, `removals` lists every path passed
+    to rmdir_at and `reopened` every name open_dir_at reopened, so a test proves
+    the patched seams were called."""
     recorded = []
     ordering_failures = []
     removals = []
+    reopened = []
+    reopened_fds = []
     real_ensure = review_scratch.ensure_private_child
     real_remove = review_scratch.rmdir_at
+    real_open_dir_at = review_scratch.open_dir_at
+
+    def recording_open_dir_at(parent_fd, name):
+        fd = real_open_dir_at(parent_fd, name)
+        st = os.fstat(fd)
+        reopened.append(name)
+        reopened_fds.append((name, fd, st.st_dev, st.st_ino))
+        return fd
 
     def recording_ensure(parent_fd, name, display_path):
         fd, created = real_ensure(parent_fd, name, display_path)
@@ -3557,12 +3569,28 @@ def _install_marker_failure_probe(monkeypatch):
                 raise
             if (st.st_dev, st.st_ino) == (rec_dev, rec_ino):
                 ordering_failures.append((removed, rec_fd))
+        try:
+            target = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            target = None
+        for rec_name, rec_fd, rec_dev, rec_ino in reopened_fds:
+            if target is None or (rec_dev, rec_ino) != (target.st_dev, target.st_ino):
+                continue
+            try:
+                st = os.fstat(rec_fd)
+            except OSError as exc:
+                if exc.errno == errno.EBADF:
+                    continue
+                raise
+            if (st.st_dev, st.st_ino) == (rec_dev, rec_ino):
+                ordering_failures.append((removed, f"reopened {rec_name}", rec_fd))
         return real_remove(parent_fd, name, display_path)
 
     monkeypatch.setattr(review_scratch, "ensure_private_child", recording_ensure)
     monkeypatch.setattr(review_scratch, "write_lane_marker", failing_marker)
     monkeypatch.setattr(review_scratch, "rmdir_at", checking_remove)
-    return recorded, ordering_failures, removals
+    monkeypatch.setattr(review_scratch, "open_dir_at", recording_open_dir_at)
+    return recorded, ordering_failures, removals, reopened
 
 
 def _still_open_recorded(recorded):
@@ -3588,13 +3616,14 @@ def test_rollback_closes_lane_tmp_fd_before_its_removal(
     lane-tmp removal is explicit, and its recorded fd must be closed first."""
     root = make_root(tmp_path)
     round_dir = make_round(root, "r01")
-    recorded, ordering_failures, removals = _install_marker_failure_probe(monkeypatch)
+    recorded, ordering_failures, removals, reopened = _install_marker_failure_probe(monkeypatch)
     rc, out, err = run(
         capsys, "begin", "--root", str(root), "--label", "r01", "--lane",
         "cold", "--min-free-gb", "0",
     )
     assert rc == 1
     assert out == ""
+    assert reopened[-2:] == ["r01", "cold"], reopened  # the rollback reopened the round, then the lane
     assert removals == [str(round_dir / "cold" / "tmp"), str(round_dir / "cold"), str(round_dir / "tmp")], removals
     assert round_dir.is_dir()
     assert not (round_dir / "tmp").exists()
@@ -3613,7 +3642,7 @@ def test_rollback_closes_lane_tmp_fd_before_recursive_round_removal(
     so every child fd must already be closed when the round is removed (a leaked
     fd is observable after the run)."""
     root = make_root(tmp_path)
-    recorded, ordering_failures, removals = _install_marker_failure_probe(monkeypatch)
+    recorded, ordering_failures, removals, _reopened = _install_marker_failure_probe(monkeypatch)
     rc, out, err = run(
         capsys, "begin", "--root", str(root), "--label", "r02", "--lane",
         "cold", "--min-free-gb", "0",
@@ -3873,7 +3902,7 @@ def test_a_lane_marker_whose_close_fails_is_removed(tmp_path, monkeypatch, pinne
         if parent_fd is not None:
             real_close(parent_fd)
     assert len(failed) == 1, opened  # the close of the marker it made failed
-    assert "cannot write lane marker" in str(raised.value)
+    assert str(raised.value).startswith(f"cannot write lane marker {_q(marker)}: "), str(raised.value)
     assert not os.path.lexists(marker), sorted(round_dir.iterdir())
 
 
@@ -9154,6 +9183,99 @@ def test_a_hostile_parent_is_json_quoted_in_each_prose_line_that_names_it(tmp_pa
     assert str(parent) not in err, err
 
 
+HOSTILE = "par\nent; é"
+
+
+def _assert_quoted_once_and_never_raw(err, path):
+    """The path is printed JSON-quoted, every stderr line is a whole review-scratch
+    line, and the raw path (whose newline would split a line) appears nowhere."""
+    assert _q(path) in err, err
+    assert all(x.startswith("review-scratch: ") for x in err.splitlines()), err
+    assert str(path) not in err, err
+
+
+@pytest.mark.parametrize("case", ["relative-root", "dotdot-root", "create-root", "lane-marker"])
+def test_a_hostile_path_in_a_usage_error_is_json_quoted(tmp_path, capsys, monkeypatch, case):
+    """Each usage error that names a caller-controlled path prints it JSON-quoted,
+    so a newline, a ';' or a non-ASCII character in it never splits the line."""
+    hostile = tmp_path / HOSTILE
+    hostile.mkdir(mode=0o700)
+    root = hostile / "pact-review-test"
+    lane = []
+    if case == "relative-root":
+        shown = os.path.join(HOSTILE, "pact-review-test")
+        argv = ["--root", shown]
+        expected = f"review-scratch: error: root must be an absolute path: {_q(shown)}"
+    elif case == "dotdot-root":
+        shown = f"{hostile}/../{HOSTILE}/pact-review-test"
+        argv = ["--root", shown]
+        expected = f"review-scratch: error: root must not contain a '..' component: {_q(shown)}"
+    elif case == "create-root":
+        shown = os.path.realpath(root)
+
+        def failing_create(*_args, **_kwargs):
+            raise OSError(errno.EIO, "I/O error")
+
+        monkeypatch.setattr(review_scratch, "ensure_private_root", failing_create)
+        argv = ["--root", str(root)]
+        expected = f"review-scratch: error: cannot create root {_q(shown)}: [Errno 5] I/O error"
+    else:
+        shown = os.path.join(os.path.realpath(root), "r01", review_scratch.LANE_MARKER_PREFIX + "cold")
+        real_open = os.open
+
+        def failing_marker_open(path, *args, **kwargs):
+            if os.path.basename(str(path)).startswith(review_scratch.LANE_MARKER_PREFIX):
+                raise OSError(errno.EDQUOT, "Disk quota exceeded")
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(review_scratch.os, "open", failing_marker_open)
+        argv = ["--root", str(root)]
+        lane = ["--lane", "cold"]
+    rc, out, err = run(capsys, "begin", *argv, "--label", "r01", "--min-free-gb", "0", *lane)
+    assert rc == review_scratch.USAGE and out == "", err
+    if case == "lane-marker":
+        round_dir = os.path.join(os.path.realpath(root), "r01")
+        assert err.startswith(f"review-scratch: error: cannot create scratch directory {_q(round_dir)}: "), err
+        assert f"cannot write lane marker {_q(shown)}: [Errno 122] Disk quota exceeded" in err, err
+    else:
+        assert err.splitlines()[0] == expected, err
+    _assert_quoted_once_and_never_raw(err, shown)
+
+
+def test_a_hostile_parent_in_the_rename_back_detail_is_json_quoted(tmp_path, capsys, clock, monkeypatch):
+    """The re-check error that rename_back names carries the aside's path under the
+    parent; with a hostile parent the warning still prints it JSON-quoted, once per
+    mention, and never splits the line."""
+    parent = tmp_path / HOSTILE
+    parent.mkdir(mode=0o700)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    real_judge = review_scratch.judge_liveness_fd
+    calls = []
+
+    def judge(fd, display, *args, **kwargs):
+        if os.path.basename(display).startswith(review_scratch.SWEEPING_PREFIX):
+            root.mkdir(mode=0o700)  # the session makes its root again meanwhile
+            return ("no-evidence", "")
+        return real_judge(fd, display, *args, **kwargs)
+
+    def is_empty_fails(fd):
+        calls.append(fd)
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge)
+    monkeypatch.setattr(review_scratch, "_is_empty_dir", is_empty_fails)
+    rc, _payload, err = _sweep(capsys, parent)
+    assert rc == 0 and len(calls) == 1, err  # the re-check error fired
+    (aside,) = _asides(parent)
+    aside = f"{parent}/{aside}"
+    warning = (
+        f"review-scratch: warning: cannot judge after rename: {_q(aside)}: [Errno 24] Too many open files; "
+        f"left as {_q(aside)} because {root.name} exists"
+    )
+    assert [line for line in err.splitlines() if "warning" in line] == [warning], err
+    _assert_quoted_once_and_never_raw(err, aside)
+
+
 def test_the_exit3_hint_runs_as_printed(tmp_path, capsys, clock, monkeypatch):
     """The pasteable sweep command parses as printed: no placeholder, and
     the CLI accepts it."""
@@ -10020,7 +10142,7 @@ def test_an_emptiness_check_error_with_the_name_taken_names_the_error(tmp_path, 
     asides = _asides(parent)
     assert len(asides) == 1, sorted(p.name for p in parent.iterdir())
     aside = f"{parent}/{asides[0]}"
-    why = f"cannot judge after rename: {aside}: [Errno 24] Too many open files"
+    why = f"cannot judge after rename: {_q(aside)}: [Errno 24] Too many open files"
     message = f"{why}; left as {aside} because {root.name} exists"  # a reason stays unquoted
     warning = f"review-scratch: warning: {why}; left as {_q(aside)} because {root.name} exists"
     assert [line for line in err.splitlines() if "warning" in line] == [warning], err
@@ -13240,7 +13362,7 @@ def test_begin_refuses_a_root_that_vanished_before_its_open(tmp_path, capsys, mo
         assert f"review-scratch: refused: {review_scratch.root_moved_refusal(real)}\n" in err, err
     else:
         assert rc == review_scratch.USAGE, err
-        assert f"cannot create root {real}: " in err, err
+        assert f"cannot create root {_q(real)}: " in err, err
         assert "root moved" not in err, err
 
 
@@ -13412,7 +13534,7 @@ def test_begin_never_recreates_a_vanished_intermediate_parent(tmp_path, capsys, 
     if case == "parent-vanished":
         assert rc == review_scratch.USAGE, err
         assert out == ""
-        assert f"cannot create root {os.path.realpath(root)}: " in err, err
+        assert f"cannot create root {_q(os.path.realpath(root))}: " in err, err
         assert "root moved" not in err, err
         assert not middle.exists(), "begin made the vanished parent again"
         assert stat.S_IMODE(upper.stat().st_mode) == 0o700
@@ -14404,9 +14526,13 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "keeps it with no line at all, since the root may be live, without renewing the record or asking for the "
         "`sweep` command.",
         "The `sweep` summary line on stderr JSON-quotes its parent and each name, skip reason and error, and the "
-        "sweep's warnings and `begin`'s sweep hint JSON-quote each path they name outside a reason, so a `;`, "
-        "`,` or newline "
+        "sweep's warnings, refusals and errors and `begin`'s sweep hint JSON-quote each path they name outside a "
+        "reason, so a `;`, `,` or newline "
         "inside one no longer reads as the start of the next item or line.",
+        "Every `refused:` line, every `error:` line and every other warning line JSON-quotes each root, round, lane, "
+        "marker or parent path it names, so a newline in `--root` or `--parent` cannot split it either. The one "
+        "exception is the `end` and `begin` status lines (`absent=`, `removed=`, `left=` and `root=`), which "
+        "print their paths bare as before.",
         "Those walks count only changes made after the record's date, since the failed delete re-dated the "
         "directories it entered or emptied before the record was written, so a dead root is held again from the very "
         "next sweep rather than read as live for an orphan age; its record holds for two orphan ages, and each sweep that judges it stale renews it, so a dead "
@@ -14513,7 +14639,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "prune-root-gone", "sweep-deletes-empty-aside", "moved-root-name-taken", "unsearchable-dir-dated", "new-no-marker-root",
         "no-marker-clock-set-back", "re-check-empty-error", "re-check-names-its-verdict", "one-off-error-judged-again",
         "label-reuse-and-open-round", "record-file-capped", "root-moved-aside-refusal",
-        "failed-delete-renamed-back", "summary-line-json-quoted", "held-record-two-orphan-ages",
+        "failed-delete-renamed-back", "summary-line-json-quoted", "status-lines-stay-bare", "held-record-two-orphan-ages",
         "failed-path-under-restored-root", "future-dated-aside-judged", "prune-absent-names-aside",
         "held-record-inside-live-record", "clock-step-not-closed", "records-last-one-session", "nested-held-found-after-rename",
         "sweep-command-failed-lines", "marker-deleted-last", "own-failed-delete-label", "matching-record-preferred",
@@ -15357,8 +15483,8 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             f"One dated more than {review_scratch.FUTURE_SLACK_SECONDS / 3600:g} h ahead is judged instead, with a "
             "warning naming it.",
             "Output: one JSON line {swept, skipped, failed, dry_run}; the stderr summary line JSON-quotes the parent "
-            "and each name, skip reason and error, the warnings and refusals JSON-quote each path they name outside a "
-            "reason, and "
+            "and each name, skip reason and error, the warnings, refusals and errors JSON-quote each path they name "
+            "outside a reason, and "
             "after the warnings a 'sweep failed \"PATH\": \"ERROR\"' line, path and error "
             "JSON-quoted, names the full path of each entry it failed on.",
             f"({review_scratch.DEFAULT_ORPHAN_HOURS:g} h; set by --orphan-hours or PACT_REVIEW_ORPHAN_HOURS, 0 disables, "

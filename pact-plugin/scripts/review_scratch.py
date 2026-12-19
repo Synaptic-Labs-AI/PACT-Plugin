@@ -476,10 +476,10 @@ can be deleted with it. A same-device bind mount inside a root is not
 detected, so the sweep deletes the bound directory's contents with an idle
 root. Output: one JSON line {{swept, skipped,
 failed, dry_run}}; the stderr summary line JSON-quotes the parent and each
-name, skip reason and error, the warnings and refusals JSON-quote each path
-they name outside a reason, and after the warnings a 'sweep failed "PATH":
-"ERROR"' line, path and error JSON-quoted, names the full path of each entry
-it failed on.
+name, skip reason and error, the warnings, refusals and errors JSON-quote each
+path they name outside a reason, and after the warnings a 'sweep failed
+"PATH": "ERROR"' line, path and error JSON-quoted, names the full path of each
+entry it failed on.
 
 The sweep command has no time budget and no entry limit: it walks a root of
 any size to a verdict (the {WALK_DEPTH_LIMIT}-deep limit still applies) and judges again a
@@ -564,9 +564,9 @@ def validate_root(root, session):
     if not SESSION_RE.fullmatch(session):
         raise UsageError(f"session must match [a-z0-9][a-z0-9-]{{0,63}}: {session!r}")
     if not os.path.isabs(root):
-        raise UsageError(f"root must be an absolute path: {root}")
+        raise UsageError(f"root must be an absolute path: {quoted(root)}")
     if ".." in root.split(os.sep):
-        raise UsageError(f"root must not contain a '..' component: {root}")
+        raise UsageError(f"root must not contain a '..' component: {quoted(root)}")
     root = os.path.normpath(root)
     if root == os.sep:
         raise Refusal("root must not be /")
@@ -901,7 +901,7 @@ def write_lane_marker(round_dir, lane, parent_fd=None):
     except OSError as exc:
         # An environmental create failure (quota, I/O, an odd NAME_MAX), not a
         # safety refusal: exit 1, the same class as the other create failures.
-        raise UsageError(f"cannot write lane marker {path}: {exc}")
+        raise UsageError(f"cannot write lane marker {quoted(path)}: {exc}")
     try:
         os.close(fd)
     except OSError as exc:
@@ -913,7 +913,7 @@ def write_lane_marker(round_dir, lane, parent_fd=None):
                 os.unlink(marker_name, dir_fd=parent_fd)
         except OSError:
             pass
-        raise UsageError(f"cannot write lane marker {path}: {exc}")
+        raise UsageError(f"cannot write lane marker {quoted(path)}: {exc}")
 
 
 def check_dir_safety(path, role, private_root=False):
@@ -3095,7 +3095,7 @@ class _SweepCandidate:
                     verdict = "stale"
             except OSError as exc:
                 # Kept, renamed back and warned about below, like any re-check error.
-                verdict, detail = "error", f"{self.new_display}: {exc}"
+                verdict, detail = "error", f"{quoted(self.new_display)}: {exc}"
         if verdict != "stale":
             # The rename back's own warning names this verdict when the name is taken.
             if verdict == "budget":
@@ -3876,7 +3876,7 @@ def cmd_begin(args):
     except RootVanished:
         raise Refusal(root_moved_refusal(root_real))
     except OSError as exc:
-        raise UsageError(f"cannot create root {root_real}: {exc}")
+        raise UsageError(f"cannot create root {quoted(root_real)}: {exc}")
     try:
         warnings = []
         # root_fd is the directory ensure_private_root checked, and the marker check
