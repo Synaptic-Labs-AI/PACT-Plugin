@@ -114,6 +114,9 @@ PHRASE_PINS = [
     # The shell one-liner form named by its exact call sequence — the form
     # both observed near-misses used. The arrows are literal text.
     (SKILL, "read_text() → replace() → write_text() in one shell command is still a whole-file rewrite"),
+    # What counts as a stale anchor: a non-matching anchor, or a file changed since the read.
+    (SKILL, "If the Edit fails on a stale anchor (its anchor no longer matches, or the file has been "
+            "modified since you read it), another instance wrote while you were working"),
     # The stale-anchor response: re-read, re-anchor, retry.
     (SKILL, "re-read the file from disk, re-anchor on the fresh text, and retry the Edit"),
     # The anti-fallback clause (sentence-initial capital N on this surface).

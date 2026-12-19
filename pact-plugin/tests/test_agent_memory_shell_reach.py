@@ -18,7 +18,8 @@ checks that the reachability command single-quotes its directory placeholder.
 One arm pins the paragraph's full text sentence by sentence, split at every
 ". ", so a sentence added, removed, moved or reworded, whatever its case, and a
 clause spliced inside a pinned sentence each red it; a second pins the whole
-source line, so text added before the paragraph's opening on its line reds too.
+source line and checks that the line above it is blank, so text added before
+the paragraph's opening, on its line or the line above, reds too.
 The grid arm checks that each `Glob` outcome selects exactly one sentence.
 
 Phrase arms read the paragraph after stripping headings and backticks and
@@ -26,11 +27,16 @@ collapsing whitespace, and each binds a word on the near side of its clause,
 so an inserted "do not" or "never" breaks the match as a deletion does.
 
 Executable arms translate the patterns extracted from the shipped paragraph
-into Python `re`, count them under the rule's line model (lines split on \n,
-a \r kept on its line, an unterminated last line counted, an empty index of
-no lines), and check the rule against the limit count one-liner the same skill
-ships, with both limits read from the sentence that states them, so a prose
-edit changes what runs. They test PACT's rule and arithmetic, not the
+into Python bytes `re` (a `(?-u:...)` group matching bytes, a class outside
+it matching the UTF-8 encoding of its code points), count them on the index
+bytes under the rule's line model (a leading UTF-8 byte-order mark dropped,
+lines split on \n, a \r kept on its line, an unterminated last line counted,
+an empty index of no lines), and check the rule against both limits, read from
+the sentence that states them, so a prose edit changes what runs. Units are
+measured with each byte that is not valid UTF-8 charged one unit, and on valid
+UTF-8 the limit count one-liner the same skill ships must never charge more.
+Fixtures are raw bytes: invalid UTF-8, NUL, CJK, emoji, CRLF, a mid-line CR
+and a leading byte-order mark. They test PACT's rule and arithmetic, not the
 platform's `Grep` engine, and need no tool beyond Python; only the quoting arm
 also runs bash. The translator
 accepts only the constructs the paragraph uses and fails on any other.
@@ -93,8 +99,8 @@ NEW_INDEX = ("If Glob returns nothing, or an error that the directory does not e
              "create it with one Write holding the title, the preamble above and your pointer, which has room;")
 WRITE_ERRORS = ("If that Write errors, or Glob gives any other error, report the error in your HANDOFF, do not "
                 "write the index, and name the pending pointer in your HANDOFF; never answer the error with a rewrite.")
-ROOM_HEAD = ("If Glob returns the index, decide before each append whether it has room, using Grep on the index "
-             "with output_mode count, where no match counts as 0:")
+ROOM_HEAD = ("If Glob returns the index, decide before each append whether it has room, using Grep with the "
+             "absolute path of the index as path and output_mode count, where no match counts as 0:")
 # The fallback paragraph, sentence by sentence, exactly as shipped once backticks are stripped and
 # whitespace collapsed. A sentence added, removed, moved or reworded, of any case, and a clause spliced
 # inside one, each change this tuple.
@@ -112,10 +118,11 @@ SENTENCES = (
     "If that Write errors, or Glob gives any other error, report the error in your HANDOFF, do not "
     "write the index, and name the pending pointer in your HANDOFF; never answer the error with a "
     "rewrite.",
-    "If Glob returns the index, decide before each append whether it has room, using Grep on the "
-    "index with output_mode count, where no match counts as 0: L counts lines matching ^; a, b, c and "
-    "d count lines matching .{100,}, .{150,}, .{200,} and .{300,}; z counts lines matching "
-    ".{600,}|[\\x{10000}-\\x{10FFFF}\\x0b\\x0c\\x1c-\\x1e\\x85\\x{2028}\\x{2029}]|\\r..",
+    "If Glob returns the index, decide before each append whether it has room, using Grep with the "
+    "absolute path of the index as path and output_mode count, where no match counts as 0: L counts "
+    "lines matching ^; a, b, c and d count lines matching (?-u:.{100,}), (?-u:.{150,}), (?-u:.{200,}) "
+    "and (?-u:.{300,}); z counts lines matching "
+    "(?-u:.{600,}|\\r.)|[\\x0b\\x0c\\x1c-\\x1e\\x85\\x{2028}\\x{2029}].",
     "The index has room only when z is 0, L is less than the line limit above, and 100L + 50a + 50b + "
     "100c + 300d + 600 is at most the code-unit limit above; an empty index, L of 0, has room.",
     "When it has room, append the pointer as one line of fewer than 300 characters.",
@@ -185,8 +192,13 @@ def test_paragraph_is_exactly_the_pinned_sentences():
 
 
 def test_paragraph_line_is_exactly_the_pinned_sentences():
-    """The whole source line, so nothing can sit before the opening the paragraph arm starts at."""
-    assert " ".join(_raw_paragraph().replace("`", "").split()) == " ".join(SENTENCES), _raw_paragraph()
+    """The whole source line equals the pins, and the line above it is blank, so no text before the
+    opening the paragraph arm starts at can join the paragraph, on its line or the one above."""
+    paragraph = _raw_paragraph()
+    assert " ".join(paragraph.replace("`", "").split()) == " ".join(SENTENCES), paragraph
+    lines = _raw().splitlines()
+    above = lines[lines.index(paragraph) - 1]
+    assert above.strip() == "", f"the line above the fallback paragraph joins it: {above!r}"
 
 
 # The Glob outcomes, keyed by the phrase that selects each.
@@ -249,25 +261,83 @@ def test_count_one_liner_takes_the_absolute_index_path():
 # ---- executable arms: the shipped rule, run on a Python translation ----
 
 # The only constructs the paragraph's patterns use. Anything else fails _translate.
-_TOKEN = re.compile(r"\\x\{([0-9A-Fa-f]{1,6})\}|\\x[0-9A-Fa-f]{2}|\\r|\{\d+,\}|[\^.|\[\]-]|[^\\(){}*+?$]")
+_TOKEN = re.compile(r"\(\?-u:|\)|\\x\{([0-9A-Fa-f]{1,6})\}|\\x([0-9A-Fa-f]{2})|\\r|\{\d+,\}|[\^.|\[\]-]|[^\\(){}*+?$]")
+_UTF8_BOM = b"\xef\xbb\xbf"
+
+
+def _utf8_alternation(points):
+    """Code points as an alternation of their UTF-8 byte sequences, as a Unicode-mode class matches bytes."""
+    return "(?:" + "|".join("".join(f"\\x{b:02x}" for b in chr(p).encode("utf-8")) for p in points) + ")"
+
+
+def _class_points(members, pattern):
+    """The code points of a class from its members, ranges marked by "-"."""
+    points, at = [], 0
+    while at < len(members):
+        if at + 2 < len(members) and members[at + 1] == "-":
+            low, high = members[at], members[at + 2]
+            assert high - low < 256, (
+                f"the fallback rule's pattern {pattern!r} has a class range {low:#x}-{high:#x} "
+                f"too wide for this translation to enumerate")
+            points.extend(range(low, high + 1))
+            at += 3
+        else:
+            assert members[at] != "-", f"the fallback rule's pattern {pattern!r} has a dangling - in a class"
+            points.append(members[at])
+            at += 1
+    return points
 
 
 def _translate(pattern):
-    """Python `re` for a Grep pattern, refusing any construct outside _TOKEN."""
-    out, at, in_class = [], 0, False
+    """A Python bytes regex for a Grep pattern, refusing any construct outside _TOKEN and its place.
+
+    Inside (?-u:...) a . is any byte but a newline, as ripgrep's byte mode reads it, and only there
+    are . {n,} and \r accepted. Outside, only ^, | and a class of code points are accepted; the class
+    matches each code point's UTF-8 encoding, so a lone 0x85 byte is not U+0085."""
+    out, at, byte_mode, members = [], 0, False, None
+
+    def refuse(rest):
+        return (f"the fallback rule's pattern {pattern!r} uses {rest!r}, a construct "
+                f"this translation does not handle; extend _translate before relying on it")
+
     while at < len(pattern):
         token = _TOKEN.match(pattern, at)
         # Inside a class, ripgrep reads these as a nested class or a set operation; Python as literals.
-        nested = in_class and pattern.startswith(("[", "&&", "~~", "--"), at)
-        assert token and not nested, (
-            f"the fallback rule's pattern {pattern!r} uses {pattern[at:]!r}, a construct "
-            f"this translation does not handle; extend _translate before relying on it")
-        if token.group(0) in "[]":
-            in_class = token.group(0) == "["
-        out.append(f"\\U{int(token.group(1), 16):08X}" if token.group(1) else token.group(0))
+        nested = members is not None and pattern.startswith(("[", "&&", "~~", "--"), at)
+        assert token and not nested, refuse(pattern[at:])
+        text, hexed = token.group(0), token.group(1) or token.group(2)
+        if members is not None:
+            if text == "]":
+                out.append(_utf8_alternation(_class_points(members, pattern)))
+                members = None
+            elif text == "-" or hexed:
+                members.append(text if text == "-" else int(hexed, 16))
+            else:
+                assert text.isascii() and text.isalnum(), refuse(pattern[at:])
+                members.append(ord(text))
+        elif text == "(?-u:":
+            assert not byte_mode, refuse(pattern[at:])
+            byte_mode = True
+            out.append("(?:")
+        elif text == ")":
+            assert byte_mode, refuse(pattern[at:])
+            byte_mode = False
+            out.append(")")
+        elif text == "[":
+            assert not byte_mode, refuse(pattern[at:])
+            members = []
+        elif text in (".", "\\r") or text.startswith("{"):
+            assert byte_mode, refuse(pattern[at:])
+            out.append(text)
+        elif text in ("^", "|"):
+            out.append(text)
+        else:
+            assert text.isascii() and text.isalnum() and not hexed, refuse(pattern[at:])
+            out.append(text)
         at = token.end()
-    assert not in_class, f"the fallback rule's pattern {pattern!r} leaves a class open"
-    return re.compile("".join(out))
+    assert members is None, f"the fallback rule's pattern {pattern!r} leaves a class open"
+    assert not byte_mode, f"the fallback rule's pattern {pattern!r} leaves a (?-u: group open"
+    return re.compile("".join(out).encode("ascii"))
 
 
 def _rule():
@@ -299,17 +369,18 @@ def _limits():
     return int(found.group(1)), int(found.group(2).replace(",", ""))
 
 
-def _lines(text):
-    """The rule's line model: split on \\n, \\r stays on its line, no line after a final \\n."""
-    lines = text.split("\n")
-    if lines[-1] == "":
+def _lines(data):
+    """The rule's line model on the index bytes: a leading UTF-8 byte-order mark dropped, as Grep
+    drops it; split on \\n; \\r stays on its line; no line after a final \\n."""
+    lines = data.removeprefix(_UTF8_BOM).split(b"\n")
+    if lines[-1] == b"":
         lines.pop()
     return lines
 
 
-def _counts(text, rule):
-    """What each of the six counts reports on `text` (no match = 0)."""
-    lines = _lines(text)
+def _counts(data, rule):
+    """What each of the six counts reports on the index bytes (no match = 0)."""
+    lines = _lines(data)
     return {name: sum(1 for line in lines if _translate(pattern).search(line))
             for name, pattern in rule["patterns"].items()}
 
@@ -319,12 +390,19 @@ def _has_room(c, rule):
     return c["z"] == 0 and c["L"] < rule["line_limit"] and weighted <= rule["unit_limit"]
 
 
-def _shell_count(text, tmp_path):
-    """Run the limit count one-liner the skill ships on `text`; (units, lines)."""
+def _truth(data):
+    """(units, lines) of the index bytes, charging each byte that is not valid UTF-8 one unit (the
+    most any decoding charges it), keeping a byte-order mark and every carriage return."""
+    text = data.decode("utf-8", "surrogateescape").strip()
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2, len(text.splitlines())
+
+
+def _shell_count(data, tmp_path):
+    """Run the limit count one-liner the skill ships on the index bytes; (units, lines)."""
     found = re.search(r"python3 -c \"([^\"]+)\" '<absolute path of your MEMORY.md index>'", _raw())
     assert found, "the limit count one-liner is gone"
     target = tmp_path / "after-append.md"
-    target.write_text(text, encoding="utf-8", newline="")
+    target.write_bytes(data)
     out = io.StringIO()
     argv = sys.argv
     try:
@@ -337,39 +415,95 @@ def _shell_count(text, tmp_path):
     return int(units), int(lines)
 
 
+def _is_utf8(data):
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
 def test_translator_handles_every_construct_in_the_shipped_patterns():
     """E0: a construct the translation does not know reds here, not as a wrong count."""
     for name, pattern in _rule()["patterns"].items():
         assert _translate(pattern).pattern, name
 
 
-@pytest.mark.parametrize("text, lines", [
-    ("", 0), ("a", 1), ("a\n", 1), ("a\n\n", 2), ("a\nb", 2), ("a\r\nb\r\n", 2),
-], ids=["empty", "unterminated", "terminated", "blank last line", "two, unterminated", "CRLF"])
-def test_line_count_follows_the_rule_line_model(text, lines):
-    """E1 line model: L counts every line, an unterminated last one included."""
-    assert _counts(text, _rule())["L"] == lines
+@pytest.mark.parametrize("pattern", [
+    ".{100,}", "\\r.", "(?-u:[\\x85])", "(?-u:(?-u:.))", "(?:.)", "(?-u:.{1,2})", "(?-u:\\d)",
+    "\\x85", "[\\x{10000}-\\x{10FFFF}]", "[[a]]", "[^a]", "(?-u:.", "[\\x0b",
+], ids=["unicode dot", "unicode CR", "byte-mode class", "nested group", "plain group", "bounded repeat",
+        "digit class", "hex outside a class", "astral range", "nested class", "negated class",
+        "open group", "open class"])
+def test_translator_refuses_constructs_outside_the_shipped_syntax(pattern):
+    """E0 refusal: only the byte-mode syntax the paragraph uses is translated."""
+    with pytest.raises(AssertionError):
+        _translate(pattern)
 
 
-def test_translation_counts_the_shipped_patterns_as_designed():
-    """E1: each extracted pattern counts what the rule says it counts."""
-    text = "\n".join(["", "x" * 99, "x" * 100, "x" * 150, "x" * 200, "x" * 300, "x" * 600,
-                      "a\u2028b", "a\rb", "c\r", ASTRAL, "\x0b", "\x85",
-                      "\x0c", "\x1c", "\x1d", "\x1e", "\u2029"]) + "\n"
-    assert _counts(text, _rule()) == {"L": 18, "a": 5, "b": 4, "c": 3, "d": 2, "z": 11}
+@pytest.mark.parametrize("data, lines", [
+    (b"", 0), (b"a", 1), (b"a\n", 1), (b"a\n\n", 2), (b"a\nb", 2), (b"a\r\nb\r\n", 2),
+    (_UTF8_BOM, 0), (_UTF8_BOM + b"a\n", 1), (b"\xff\x00\n\xe9", 2),
+], ids=["empty", "unterminated", "terminated", "blank last line", "two, unterminated", "CRLF",
+        "byte-order mark alone", "byte-order mark then a line", "invalid bytes and NUL"])
+def test_line_count_follows_the_rule_line_model(data, lines):
+    """E1 line model: L counts every line of bytes, an unterminated last one included."""
+    assert _counts(data, _rule())["L"] == lines
 
 
-def _sound_cases(line_limit, unit_limit):
-    """Fixed-seed indexes: band-edge lines at each line count near the bound, plus random shapes."""
+# One-line indexes, and the counts besides L each must match, in bytes.
+_BAND_ROWS = [
+    ("ascii 99", b"x" * 99, ""), ("ascii 100", b"x" * 100, "a"), ("ascii 149", b"x" * 149, "a"),
+    ("ascii 150", b"x" * 150, "ab"), ("ascii 199", b"x" * 199, "ab"), ("ascii 200", b"x" * 200, "abc"),
+    ("ascii 299", b"x" * 299, "abc"), ("ascii 300", b"x" * 300, "abcd"), ("ascii 599", b"x" * 599, "abcd"),
+    ("ascii 600", b"x" * 600, "abcdz"),
+    ("0xFF x150", b"\xff" * 150, "ab"), ("0xE9 x599", b"\xe9" * 599, "abcd"),
+    ("0xE9 x600", b"\xe9" * 600, "abcdz"), ("NUL x100", b"\x00" * 100, "a"),
+    ("CJK 33 = 99 bytes", "中".encode() * 33, ""), ("CJK 34 = 102 bytes", "中".encode() * 34, "a"),
+    ("CJK 200 = 600 bytes", "中".encode() * 200, "abcdz"),
+    ("emoji 24 + 3 = 99 bytes", ASTRAL.encode() * 24 + b"abc", ""),
+    ("emoji 25 = 100 bytes", ASTRAL.encode() * 25, "a"), ("one emoji", ASTRAL.encode(), ""),
+    ("CR before newline", b"x" * 99 + b"\r", "a"), ("mid-line CR", b"a\rb", "z"),
+    ("CR then 0xFF", b"\r\xff", "z"),
+    ("vertical tab", b"a\x0bb", "z"), ("form feed", b"a\x0cb", "z"), ("file separator", b"a\x1cb", "z"),
+    ("group separator", b"a\x1db", "z"), ("record separator", b"a\x1eb", "z"),
+    ("next line", "a\x85b".encode(), "z"), ("line separator", "a\u2028b".encode(), "z"),
+    ("paragraph separator", "a\u2029b".encode(), "z"),
+    ("0xFF then line separator", b"\xff" + "\u2028".encode(), "z"),
+    ("raw 0x85 byte", b"a\x85b", ""), ("Cyrillic with an 0x85 byte", "х".encode() * 3, ""),
+    ("ellipsis", "a\u2026b".encode(), ""),
+    ("byte-order mark + 97", _UTF8_BOM + b"x" * 97, ""), ("byte-order mark + 100", _UTF8_BOM + b"x" * 100, "a"),
+]
+
+
+@pytest.mark.parametrize("line, matched", [(line, m) for _, line, m in _BAND_ROWS],
+                         ids=[name for name, _, _ in _BAND_ROWS])
+def test_translation_counts_the_shipped_patterns_in_bytes(line, matched):
+    """E1: each extracted pattern counts what the rule says it counts, by byte length."""
+    counts = _counts(line + b"\n", _rule())
+    assert counts == {"L": 1, **{k: int(k in matched) for k in "abcdz"}}, counts
+
+
+def _band_weight(length, rule):
+    """What one line of the given byte length adds to the rule's sum."""
+    return sum(w for w, edge in zip(rule["weights"], (0, 100, 150, 200, 300)) if length >= edge)
+
+
+def _sound_cases(rule):
+    """Fixed-seed indexes as bytes: band-edge lines of ASCII, invalid bytes and NUL at each line
+    count near both bounds, tight mixes on the room cut, plus random shapes."""
+    line_limit, unit_limit = rule["line_limit"], rule["unit_limit"]
     rnd = random.Random(1745)
     cases = []
-    for length in (98, 99, 148, 149, 198, 199, 298, 299, 598, 599):
-        centre = min(line_limit, unit_limit // (length + 1))
-        for lines in range(centre - 4, min(line_limit + 1, centre + 3)):
-            for end in ("", "\n", "\n\n"):
-                cases.append("\n".join(["x" * length] * lines) + end)
+    for fill in (b"x", b"\xff", b"\xe9", b"\x00"):
+        for length in (98, 99, 148, 149, 198, 199, 298, 299, 598, 599):
+            for centre in {min(line_limit, unit_limit // (length + 1)),
+                           (unit_limit - rule["constant"]) // _band_weight(length, rule)}:
+                for lines in range(centre - 4, min(line_limit + 1, centre + 3)):
+                    for end in (b"", b"\n", b"\n\n"):
+                        cases.append(b"\n".join([fill * length] * lines) + end)
     for lines in range(line_limit - 2, line_limit + 2):
-        cases.append("\n".join(["x" * 10] * lines) + "\n")
+        cases.append(b"\n".join([b"x" * 10] * lines) + b"\n")
     edges = (99, 149, 199, 299, 599)
     for _ in range(200):
         # Lines exactly one under a band's bound, mixed until the bound sum passes a target
@@ -379,65 +513,91 @@ def _sound_cases(line_limit, unit_limit):
         while left:
             fits = [(e, w) for e, w in zip(edges, weights) if e + 1 <= left and left - e - 1 != 50]
             length = rnd.choices([e for e, _ in fits], [w for _, w in fits])[0]
-            rows.append("x" * length)
+            rows.append(rnd.choice([b"x", b"\xff", b"\xe9"]) * length)
             left -= length + 1
         rnd.shuffle(rows)
-        cases.append("\n".join(rows) + "\n")
-    plain, odd = ["x", "é", "中", " "], [ASTRAL, "\u2028", "\u2029", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\r"]
+        cases.append(rnd.choice([b"", _UTF8_BOM]) + b"\n".join(rows) + b"\n")
+    plain = [b"x", "é".encode(), "中".encode(), b" ", b"\xff", b"\xe9", b"\x00"]
+    odd = [ASTRAL.encode(), "\ufeff".encode(), "\u2028".encode(), "\u2029".encode(), b"\x0b", b"\x0c",
+           b"\x1c", b"\x1d", b"\x1e", "\x85".encode(), b"\r"]
     for i in range(300):
         pool = plain + odd if i % 3 == 0 else plain
         cap = rnd.choice([99, 149, 199, 299, 599, 700])
-        rows = ["".join(rnd.choices(pool, k=rnd.randint(0, cap)))
+        rows = [b"".join(rnd.choices(pool, k=rnd.randint(0, cap)))
                 for _ in range(rnd.randint(0, min(line_limit + 15, 3 * unit_limit // (cap + 1))))]
-        newline = rnd.choice(["\n", "\r\n"])
-        cases.append(newline.join(rows) + rnd.choice(["", newline, newline * 3]))
+        newline = rnd.choice([b"\n", b"\r\n"])
+        cases.append(rnd.choice([b"", _UTF8_BOM]) + newline.join(rows)
+                     + rnd.choice([b"", newline, newline * 3]))
     return cases
 
 
-def _append(text, pointer):
-    return text + pointer + "\n" if text == "" or text.endswith("\n") else text + "\n" + pointer + "\n"
+def _append(data, pointer):
+    return data + pointer + b"\n" if data == b"" or data.endswith(b"\n") else data + b"\n" + pointer + b"\n"
 
 
 def test_rule_never_clears_an_index_the_shell_count_puts_over_a_limit(tmp_path):
     """E2: whenever the rule says room, appending the longest pointer it allows stays within both
-    limits as the skill's own limit count measures them."""
+    limits, charged one unit for each byte that is not valid UTF-8; on valid UTF-8 the skill's own
+    limit count agrees, never charging more."""
     rule = _rule()
     line_limit, unit_limit = rule["line_limit"], rule["unit_limit"]
-    pointer = ASTRAL * (rule["pointer_under"] - 1)
-    cleared, tightest, over = 0, unit_limit, []
-    for i, text in enumerate(_sound_cases(line_limit, unit_limit)):
-        counts = _counts(text, rule)
+    pointer = (ASTRAL * (rule["pointer_under"] - 1)).encode()
+    cleared, invalid, tightest, over = 0, 0, unit_limit, []
+    for i, data in enumerate(_sound_cases(rule)):
+        counts = _counts(data, rule)
         if not _has_room(counts, rule):
             continue
         cleared += 1
-        units, lines = _shell_count(_append(text, pointer), tmp_path)
+        after = _append(data, pointer)
+        units, lines = _truth(after)
+        if _is_utf8(after):
+            shell_units, shell_lines = _shell_count(after, tmp_path)
+            assert shell_units <= units and shell_lines <= lines, (i, shell_units, units, shell_lines, lines)
+        else:
+            invalid += 1
         tightest = min(tightest, unit_limit - units)
         if units > unit_limit or lines > line_limit:
             over.append((i, counts, units, lines))
     assert not over, f"room declared but the append breaks a limit: {over[:5]}"
-    assert cleared >= 100, f"only {cleared} indexes cleared; the check has too little to say"
+    assert cleared >= 100 and invalid >= 50, (
+        f"only {cleared} indexes cleared, {invalid} holding invalid bytes; the check has too little to say")
     assert tightest < 600, f"no cleared index came within 600 units of the limit ({tightest})"
+
+
+@pytest.mark.parametrize("lines, room", [(30, True), (199, False)], ids=["30 lines", "199 lines"])
+def test_invalid_utf8_lines_count_by_their_bytes(lines, room):
+    """E6: lines of 599 0xE9 bytes. A Unicode . matches no invalid byte, so a character-counted
+    rule put none of them in a band and cleared both indexes on L alone; counted in bytes, 199 such
+    lines have no room, and the append would overrun the code-unit limit."""
+    rule = _rule()
+    data = (b"\xe9" * 599 + b"\n") * lines
+    assert _has_room({"L": lines, "a": 0, "b": 0, "c": 0, "d": 0, "z": 0}, rule)
+    counts = _counts(data, rule)
+    assert counts == {"L": lines, "a": lines, "b": lines, "c": lines, "d": lines, "z": 0}, counts
+    assert _has_room(counts, rule) is room, counts
+    units, _ = _truth(_append(data, (ASTRAL * (rule["pointer_under"] - 1)).encode()))
+    assert (units <= rule["unit_limit"]) is room, units
 
 
 def test_byte_order_mark_leaves_one_unit_of_margin(tmp_path):
     """E2 margin: once the largest pointer (fewer than 300 characters, all astral: 598 units) is
     appended, the 600 allowance leaves the real size at least 2 units under the bound. A leading
-    byte-order mark is one unit the limit count includes and a count that skips it misses, so it
-    spends one of those 2: an index that such a count puts exactly on the bound must still take the
-    pointer, with allowance - 2 * (pointer length) - 1 units to spare, 1 at the shipped numbers."""
+    UTF-8 byte-order mark is one unit the limit count includes and Grep drops, so it spends one of
+    those 2: an index that the counts put exactly on the bound must still take the pointer, with
+    allowance - 2 * (pointer length) - 1 units to spare, 1 at the shipped numbers."""
     rule = _rule()
-    rows, left = ["\ufeff" + "x" * 99], rule["unit_limit"] - rule["constant"] - 100
+    rows, left = [_UTF8_BOM + b"x" * 99], rule["unit_limit"] - rule["constant"] - 100
     for weight, length in ((600, 599), (300, 299), (200, 199), (150, 149), (100, 99)):
         while left >= weight and left - weight != 50:
-            rows.append("x" * length)
+            rows.append(b"x" * length)
             left -= weight
     assert left == 0, f"no band-edge fill reaches the bound exactly ({left} left)"
-    text = "\n".join(rows) + "\n"
-    counts = _counts(text.removeprefix("\ufeff"), rule)
+    data = b"\n".join(rows) + b"\n"
+    counts = _counts(data, rule)
     bound = sum(w * counts[k] for w, k in zip(rule["weights"], "Labcd")) + rule["constant"]
     assert bound == rule["unit_limit"] and _has_room(counts, rule), (bound, counts)
     pointer = rule["pointer_under"] - 1
-    units, _ = _shell_count(_append(text, ASTRAL * pointer), tmp_path)
+    units, _ = _shell_count(_append(data, (ASTRAL * pointer).encode()), tmp_path)
     assert units <= rule["unit_limit"], f"the mark and the largest pointer overrun the limit: {units}"
     assert rule["unit_limit"] - units == rule["constant"] - 2 * pointer - 1, units
 
@@ -445,28 +605,29 @@ def test_byte_order_mark_leaves_one_unit_of_margin(tmp_path):
 def test_lead_example_has_room():
     """E3: 149 lines under 100 characters plus one of 200 leaves room."""
     rule = _rule()
-    assert _has_room(_counts("\n".join(["x" * 60] * 149 + ["y" * 200]) + "\n", rule), rule)
+    assert _has_room(_counts(b"\n".join([b"x" * 60] * 149 + [b"y" * 200]) + b"\n", rule), rule)
 
 
-@pytest.mark.parametrize("line", ["a\u2028b", "a\u2029b", "a\x0bb", "a\x0cb", "a\x1cb", "a\x1db",
-                                  "a\x1eb", "a\x85b", "a\rb", "a" + ASTRAL, "x" * 600],
-                         ids=["line separator", "paragraph separator", "vertical tab", "form feed",
-                              "file separator", "group separator", "record separator", "next line",
-                              "mid-line CR", "astral", "600 chars"])
+@pytest.mark.parametrize("line", [
+    "a\u2028b".encode(), "a\u2029b".encode(), b"a\x0bb", b"a\x0cb", b"a\x1cb", b"a\x1db", b"a\x1eb",
+    "a\x85b".encode(), b"a\rb", b"a\r\xff", b"x" * 600, b"\xe9" * 600,
+], ids=["line separator", "paragraph separator", "vertical tab", "form feed", "file separator",
+        "group separator", "record separator", "next line", "mid-line CR", "CR then an invalid byte",
+        "600 bytes", "600 invalid bytes"])
 def test_z_case_is_unproven(line):
     """E4: anything that breaks the line or unit model leaves the limits unproven."""
     rule = _rule()
-    assert not _has_room(_counts("short\n" + line + "\nshort\n", rule), rule)
+    assert not _has_room(_counts(b"short\n" + line + b"\nshort\n", rule), rule)
 
 
 def test_plain_crlf_index_has_room():
     """E4 control: CRLF line ends alone do not trip z."""
     rule = _rule()
-    assert _has_room(_counts("short\r\nlines\r\nonly\r\n", rule), rule)
+    assert _has_room(_counts(b"short\r\nlines\r\nonly\r\n", rule), rule)
 
 
 def test_empty_index_has_room():
     """E5: an empty index counts L of 0 and has room."""
     rule = _rule()
-    counts = _counts("", rule)
+    counts = _counts(b"", rule)
     assert counts["L"] == 0 and _has_room(counts, rule), counts
