@@ -177,7 +177,10 @@ STEP8_TEXT = (
     'while the file is intact — so a search of what you received answers "not found" for a '
     "section that is there. `1`: it exists — extract it with `awk 'f&&/^## team=/{exit} /^## "
     'team={your team_id}/{f=1} f\' "{ledger path}"`, which reads **the FIRST matching section '
-    'only and stops before the next `## team=` header**, then append. `0` (`Grep` reports no '
+    'only and stops before the next `## team=` header**, then append. **An `awk` error, or an '
+    'empty extract after `Grep` counted `1`, is NOT an empty processed set: refuse and report to '
+    'the team-lead, quoting the `awk` error or stating that the extract was empty.** `0` (`Grep` '
+    'reports no '
     'matches): it genuinely does not exist — create it (append a new section at the end of '
     'the file); never recreate the file from scratch. `2` or more: refuse and report — '
     'duplicates mean an earlier pass already created a second section from a truncated read, '
@@ -417,9 +420,9 @@ class TestExistenceCountSurvivesTruncation:
 
         def count(path):
             # `rg -c` prints nothing and exits 1 on zero matches; that is a
-            # count, not an error.
+            # count, not an error. The skipif guarantees "rg" resolves on PATH.
             done = subprocess.run(
-                [shutil.which("rg"), "-c", pattern, str(path)], capture_output=True, text=True)
+                ["rg", "-c", pattern, str(path)], capture_output=True, text=True)
             assert done.returncode in (0, 1), done.stderr
             return int(done.stdout.strip() or 0)
 
@@ -551,6 +554,34 @@ class TestExistenceCountSurvivesTruncation:
         two_plus = step8.find("`2` or more:")
         assert two_plus != -1, "no `2` or more: routing clause in Step 8"
         assert "A `Grep` call that returns an error is NOT `0`: refuse and report" in step8[two_plus:]
+
+    def _awk_refusal(self, skill_text):
+        step8 = region(skill_text, "### Step 8", "### Step 9")
+        assert step8, "Step 8 region is empty — nothing was read"
+        plain = step8.replace("`", "")
+        head = "**An awk error"
+        start = plain.find(head)
+        assert start != -1, f"no {head!r} sentence in Step 8"
+        return plain, start, plain[start:plain.find(".", start) + 1]
+
+    def test_an_awk_error_after_a_count_of_one_refuses(self, skill_text):
+        _, _, sentence = self._awk_refusal(skill_text)
+        assert sentence.startswith("**An awk error,"), sentence
+        assert "is NOT an empty processed set: refuse and report to the team-lead," in sentence, sentence
+        assert "quoting the awk error" in sentence, sentence
+
+    def test_an_empty_extract_after_a_count_of_one_refuses(self, skill_text):
+        _, _, sentence = self._awk_refusal(skill_text)
+        assert "or an empty extract after Grep counted 1, is NOT an empty processed set" in sentence, sentence
+        assert "refuse and report" in sentence, sentence
+        assert "or stating that the extract was empty." in sentence, sentence
+
+    def test_the_awk_refusal_sits_in_the_count_of_one_branch(self, skill_text):
+        plain, start, _ = self._awk_refusal(skill_text)
+        extract = plain.find("extract it with awk")
+        zero = plain.find("0 (Grep reports no matches)")
+        assert -1 not in (extract, zero), (extract, zero)
+        assert extract < start < zero, (extract, start, zero)
 
 
 class TestUnionRuleIsCoupledAcrossItsThreeSites:
