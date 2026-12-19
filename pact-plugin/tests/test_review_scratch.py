@@ -4717,7 +4717,7 @@ def test_an_error_checking_an_emptied_aside_keeps_the_root(tmp_path, capsys, mon
     assert reason.startswith("cannot judge after rename: "), payload
     assert reason.endswith(": [Errno 24] Too many open files"), payload
     assert [line for line in err.splitlines() if "Too many open files" in line] == [
-        f"review-scratch: sweep parent={parent} orphan_hours=96 dry_run=no swept=- "
+        f"review-scratch: sweep parent={_q(parent)} orphan_hours=96 dry_run=no swept=- "
         f"skipped={json.dumps(stale.name)}({json.dumps(reason, ensure_ascii=False)}) failed=-",
         _again_line(stale, reason),
     ], err
@@ -8003,7 +8003,7 @@ def test_a_disabled_sweep_never_opens_the_parent(tmp_path, capsys, parent_name):
     assert rc == 0, err
     assert payload == {"swept": [], "skipped": [], "failed": [], "dry_run": False}
     assert err.splitlines() == [
-        f"review-scratch: sweep parent={parent} orphan_hours=0 dry_run=no "
+        f"review-scratch: sweep parent={_q(parent)} orphan_hours=0 dry_run=no "
         "swept=- skipped=- failed=- (disabled)"
     ], err
 
@@ -8034,7 +8034,7 @@ def test_a_disabled_sweep_still_checks_its_parent_argument(tmp_path, capsys, mon
         assert rc == 0, err
         assert payload == {"swept": [], "skipped": [], "failed": [], "dry_run": False}
         assert err.splitlines() == [
-            f"review-scratch: sweep parent={parent} orphan_hours=0 dry_run=no "
+            f"review-scratch: sweep parent={_q(parent)} orphan_hours=0 dry_run=no "
             "swept=- skipped=- failed=- (disabled)"
         ], err
         assert kept.is_dir()
@@ -8518,6 +8518,102 @@ def test_a_long_delete_inside_one_directory_is_re_stamped(tmp_path, capsys, monk
     )
 
 
+def _stamps_during_delete(monkeypatch, parent, dirs, step=0.0):
+    """A stale root holding DIRS subdirectories of one file each; sweep it with
+    the clock moving STEP seconds at each file the delete unlinks, and return the
+    clock at each aside stamp made during the delete."""
+    clock = [NOW]
+    monkeypatch.setattr(review_scratch, "_now", lambda: clock[0])
+    root = make_session_root(
+        parent, "0a1b2c3d", age_hours=200, files=tuple(f"r01/d{i:03}/f.txt" for i in range(dirs))
+    )
+    deleting = []
+    stamps = []
+    real_remove, real_stamp, real_unlink = (
+        review_scratch.remove_pinned_tree, review_scratch._SweepCandidate.stamp, os.unlink,
+    )
+
+    def remove(*args, **kwargs):
+        deleting.append(None)
+        try:
+            return real_remove(*args, **kwargs)
+        finally:
+            deleting.clear()
+
+    def stamp(self, fd):
+        if deleting:
+            stamps.append(clock[0])
+        return real_stamp(self, fd)
+
+    def unlink(path, *args, **kwargs):
+        if deleting and path == "f.txt":
+            clock[0] += step
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "remove_pinned_tree", remove)
+    monkeypatch.setattr(review_scratch._SweepCandidate, "stamp", stamp)
+    monkeypatch.setattr(review_scratch.os, "unlink", unlink)
+    return root, stamps
+
+
+def test_a_delete_through_many_directories_stamps_its_aside_once_per_interval(tmp_path, capsys, clock, monkeypatch):
+    """Entering a subdirectory offers a stamp, and the delete makes at most one
+    stamp per STAMP_EVERY_SECONDS: 60 directories deleted within one interval
+    give one stamp, not one each."""
+    parent = sweep_parent_dir(tmp_path)
+    root, stamps = _stamps_during_delete(monkeypatch, parent, 60)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(root)], payload
+    assert len(stamps) == 1, stamps
+
+
+@pytest.mark.parametrize("direction", [1, -1], ids=["forward", "backward"])
+def test_a_delete_running_past_the_interval_still_re_stamps_its_aside(tmp_path, capsys, clock, monkeypatch, direction):
+    """A delete whose clock moves STAMP_EVERY_SECONDS either way re-stamps its
+    aside at the next directory it enters, and never sooner: with 0.6 of an
+    interval per directory, every second directory stamps."""
+    parent = sweep_parent_dir(tmp_path)
+    every = review_scratch.STAMP_EVERY_SECONDS
+    root, stamps = _stamps_during_delete(monkeypatch, parent, 20, step=direction * 0.6 * every)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(root)], payload
+    assert len(stamps) >= 5, stamps
+    gaps = [later - earlier for earlier, later in zip(stamps, stamps[1:])]
+    assert all(abs(gap) >= every for gap in gaps), (gaps, every)
+    assert len(stamps) < 20, stamps
+
+
+def test_a_delete_re_stamps_its_aside_once_exactly_one_interval_has_passed(tmp_path, capsys, clock, monkeypatch):
+    """The interval is inclusive: with exactly STAMP_EVERY_SECONDS per directory,
+    every directory after the first stamp re-stamps, each one interval apart."""
+    parent = sweep_parent_dir(tmp_path)
+    every = review_scratch.STAMP_EVERY_SECONDS
+    root, stamps = _stamps_during_delete(monkeypatch, parent, 6, step=every)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(root)], payload
+    gaps = [later - earlier for earlier, later in zip(stamps, stamps[1:])]
+    assert gaps == [every] * 5, (gaps, every)  # entering r01 stamps; d000 comes at the same time
+
+
+def test_the_sweep_summary_line_json_quotes_its_parent(tmp_path, capsys, clock):
+    """A --parent holding a newline, a ';' and a non-ASCII character is one
+    JSON-quoted item on the sweep's one summary line, as quoted() prints it."""
+    parent = tmp_path / "odd\nreview-scratch: warning: FORGED;é"
+    parent.mkdir(mode=0o700)
+    make_session_root(parent, OWN)
+    rc, payload, err = _sweep(capsys, parent, "--dry-run")
+    assert rc == 0, err
+    summary = [ln for ln in err.splitlines() if ln.startswith("review-scratch: sweep parent=")]
+    assert summary == [ln for ln in err.splitlines() if "sweep parent=" in ln], err
+    assert len(summary) == 1, err
+    assert summary[0].startswith(f"review-scratch: sweep parent={review_scratch.quoted(str(parent))} orphan_hours="), summary
+    assert "\\n" in summary[0] and "é" in summary[0], summary
+    assert not [ln for ln in err.splitlines() if ln.startswith("review-scratch: warning: FORGED")], err
+
+
 @needs_non_root
 @pytest.mark.parametrize("command", ["begin", "end", "prune"])
 def test_a_read_only_marker_still_gets_its_heartbeat(tmp_path, capsys, monkeypatch, command):
@@ -8996,7 +9092,7 @@ def test_a_creation_failure_after_the_sweep_carries_the_sweep_report(
     assert rc == (review_scratch.REFUSED if raised == "refusal" else review_scratch.USAGE), err
     assert out == ""
     lines = err.splitlines()
-    assert any(x.startswith(f"review-scratch: sweep parent={parent} ") for x in lines), err
+    assert any(x.startswith(f"review-scratch: sweep parent={_q(parent)} ") for x in lines), err
     assert any(
         x.startswith(f"{review_scratch.UNJUDGED_PREFIX}{stale} without judging it: entry-limit") for x in lines
     ), err
@@ -10333,6 +10429,7 @@ def test_an_aside_whose_delete_fails_is_renamed_back_when_its_name_is_free(tmp_p
             if case == "marker-gone":
                 for aside in parent.glob(f"{review_scratch.SWEEPING_PREFIX}{tag}-*"):
                     real_unlink(aside / marker)  # removed by hand while the delete ran
+                    os.utime(aside, (box[0], box[0]))  # the removal dates the aside now, on the test's clock
             raise PermissionError(errno.EACCES, "Permission denied", path)
         return real_unlink(path, *args, **kwargs)
 
@@ -14041,7 +14138,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "into it keeps it as live; a round-start `begin` whose walk of it stops at its entry limit or time budget "
         "keeps it with no line at all, since the root may be live, without renewing the record or asking for the "
         "`sweep` command.",
-        "The `sweep` summary line on stderr JSON-quotes each name, skip reason and error, so a `;`, `,` or newline "
+        "The `sweep` summary line on stderr JSON-quotes its parent and each name, skip reason and error, so a `;`, "
+        "`,` or newline "
         "inside one no longer reads as the start of the next item or line.",
         "Those walks count only changes made after the record's date, since the failed delete re-dated the "
         "directories it entered or emptied before the record was written, so a dead root is held again from the very "
@@ -14990,8 +15088,8 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "within two orphan ages of the record's date.",
             f"One dated more than {review_scratch.FUTURE_SLACK_SECONDS / 3600:g} h ahead is judged instead, with a "
             "warning naming it.",
-            "Output: one JSON line {swept, skipped, failed, dry_run}; the stderr summary line JSON-quotes each name, "
-            "skip reason and error, and after the warnings a 'sweep failed \"PATH\": \"ERROR\"' line, path and error "
+            "Output: one JSON line {swept, skipped, failed, dry_run}; the stderr summary line JSON-quotes the parent "
+            "and each name, skip reason and error, and after the warnings a 'sweep failed \"PATH\": \"ERROR\"' line, path and error "
             "JSON-quoted, names the full path of each entry it failed on.",
             f"({review_scratch.DEFAULT_ORPHAN_HOURS:g} h; set by --orphan-hours or PACT_REVIEW_ORPHAN_HOURS, 0 disables, "
             "other values below "

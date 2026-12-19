@@ -80,7 +80,7 @@ WALK_LIMIT = 1000000  # entries a liveness walk visits before it keeps the root
 # visits after that entry; it bounds what each sweep command spends on a huge live root.
 WALK_ON_LIMIT = 100000
 WALK_DEPTH_LIMIT = 128  # directories a liveness walk holds open below the root (one descriptor each)
-TOUCH_EVERY_ENTRIES = 1000  # a deleting sweeper re-stamps its aside this often
+TOUCH_EVERY_ENTRIES = 1000  # a deleting sweeper offers to re-stamp its aside this often
 SWEEP_CACHE = ".pact-review-sweep-cache"  # in the sweeper's own root; never a round
 SWEEP_CACHE_MAX_BYTES = 1 << 20
 SWEEP_BUDGET_SECONDS = 20  # a round-start begin's sweep stops starting work after this
@@ -472,9 +472,10 @@ its session writes into the restored root before the first sweeper finishes
 can be deleted with it. A same-device bind mount inside a root is not
 detected, so the sweep deletes the bound directory's contents with an idle
 root. Output: one JSON line {{swept, skipped,
-failed, dry_run}}; the stderr summary line JSON-quotes each name, skip reason
-and error, and after the warnings a 'sweep failed "PATH": "ERROR"' line, path
-and error JSON-quoted, names the full path of each entry it failed on.
+failed, dry_run}}; the stderr summary line JSON-quotes the parent and each
+name, skip reason and error, and after the warnings a 'sweep failed
+"PATH": "ERROR"' line, path and error JSON-quoted, names the full path of
+each entry it failed on.
 
 The sweep command has no time budget and no entry limit: it walks a root of
 any size to a verdict (the {WALK_DEPTH_LIMIT}-deep limit still applies) and judges again a
@@ -3028,7 +3029,7 @@ class _SweepCandidate:
                 self.skip("changed before the rename")
             return True
         # Stamp the aside so a concurrent sweeper reads it as active (_leftover_active);
-        # the delete below re-stamps it at every directory it enters.
+        # the delete below re-stamps it at most once per STAMP_EVERY_SECONDS.
         self.stamp(self.fd)
 
     def _recheck(self):
@@ -3096,9 +3097,17 @@ class _SweepCandidate:
         fresh_root = ROOT_PREFIX + self.tag
         taken_before = _entry_at(self.parent_fd, fresh_root)
         self.owned = False
+        stamped = []  # when the delete last stamped the aside; the first offer always stamps
+
+        def touch():
+            # Wall-clock time, as other sweepers judge the aside; a step either way re-stamps.
+            now = _now()
+            if not stamped or abs(now - stamped[0]) >= STAMP_EVERY_SECONDS:
+                self.stamp(self.fd)
+                stamped[:] = [now]
+
         failures = remove_pinned_tree(
-            self.parent_fd, self.new, self.fd, self.new_display, self.warnings,
-            touch=lambda: self.stamp(self.fd),
+            self.parent_fd, self.new, self.fd, self.new_display, self.warnings, touch=touch,
         )
         if failures:
             self._record_undeleted(failures)
@@ -3471,7 +3480,7 @@ def stale_kept_warning(path, reason):
 
 def sweep_summary_line(pdisp, hours, dry_run, result):
     base = (
-        f"review-scratch: sweep parent={pdisp} orphan_hours={_hours_text(hours)} "
+        f"review-scratch: sweep parent={quoted(pdisp)} orphan_hours={_hours_text(hours)} "
         f"dry_run={'yes' if dry_run else 'no'} "
     )
     if hours == 0:
