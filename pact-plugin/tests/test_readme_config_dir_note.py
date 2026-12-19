@@ -232,6 +232,9 @@ def test_note_matches_where_the_code_puts_each_path(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
     monkeypatch.delenv("PACT_TEST_MEMORY_DIR", raising=False)
     home_root = Path.home() / ".claude"
+    assert not config_dir.is_relative_to(home_root), (
+        f"the relocated CLAUDE_CONFIG_DIR {config_dir} lies inside {home_root}, so a path that followed it "
+        f"would still read as home-pinned below")
 
     pinned = {
         "memory database (skills/pact-memory/scripts/config.py)": get_memory_dir(),

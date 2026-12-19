@@ -8,9 +8,18 @@ the roll-up. A failed count is reported and moves the index to the file tools:
 `Glob` on the platform-given directory, then one `Write` when there is no
 index yet, a report when that `Write` or `Glob` errors, or, when `Glob`
 returns the index, six `Grep` counts that decide whether it has room, the
-answer being "room" or "unproven", never "binds". One arm pins the paragraph's
-exact sentence sequence, so an added catch-all reds whatever its wording; the
-grid arm checks that each `Glob` outcome selects exactly one sentence.
+answer being "room" or "unproven", never "reached". A `Grep` count that
+errors, or an append `Edit` that errors for any reason but a stale anchor, is
+reported, with no append and no roll-up. Each shell check is run with the path
+written in place of its placeholder and a single quote in it escaped; one arm
+runs the limit count that way in a shell on a path holding a quote, and another
+checks that the reachability command single-quotes its directory placeholder.
+
+One arm pins the paragraph's full text sentence by sentence, split at every
+". ", so a sentence added, removed, moved or reworded, whatever its case, and a
+clause spliced inside a pinned sentence each red it; a second pins the whole
+source line, so text added before the paragraph's opening on its line reds too.
+The grid arm checks that each `Glob` outcome selects exactly one sentence.
 
 Phrase arms read the paragraph after stripping headings and backticks and
 collapsing whitespace, and each binds a word on the near side of its clause,
@@ -22,7 +31,8 @@ a \r kept on its line, an unterminated last line counted, an empty index of
 no lines), and check the rule against the limit count one-liner the same skill
 ships, with both limits read from the sentence that states them, so a prose
 edit changes what runs. They test PACT's rule and arithmetic, not the
-platform's `Grep` engine, and need no tool beyond Python. The translator
+platform's `Grep` engine, and need no tool beyond Python; only the quoting arm
+also runs bash. The translator
 accepts only the constructs the paragraph uses and fails on any other.
 """
 
@@ -30,10 +40,14 @@ import contextlib
 import io
 import random
 import re
+import shlex
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+from helpers import CHILD_PYTHON
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 SKILL = PLUGIN_ROOT / "skills" / "pact-agent-teams" / "SKILL.md"
@@ -81,17 +95,42 @@ WRITE_ERRORS = ("If that Write errors, or Glob gives any other error, report the
                 "write the index, and name the pending pointer in your HANDOFF; never answer the error with a rewrite.")
 ROOM_HEAD = ("If Glob returns the index, decide before each append whether it has room, using Grep on the index "
              "with output_mode count, where no match counts as 0:")
-# The opening of every sentence in the paragraph, in order. A sentence added, removed or moved,
-# whatever its wording (an "Otherwise ..." catch-all included), changes this sequence.
-SENTENCE_OPENINGS = (
-    "Run each shell check exactly as given,", "If the reachability command fails,", "If the limit count fails,",
-    "If Glob returns nothing,", "If that Write errors,", "If Glob returns the index,",
-    "The index has room only when", "When it has room,", "When it does not,",
+# The fallback paragraph, sentence by sentence, exactly as shipped once backticks are stripped and
+# whitespace collapsed. A sentence added, removed, moved or reworded, of any case, and a clause spliced
+# inside one, each change this tuple.
+SENTENCES = (
+    "Run each shell check exactly as given, with the path written in place of its placeholder and "
+    "each ' in that path written as '\\'', and never edit or re-run one that has failed.",
+    "If the reachability command fails, report the command and its output in your HANDOFF and do not "
+    "roll up: keep the memory in its leaf file and name the pending pointer in your HANDOFF.",
+    "If the limit count fails, report the command and its output in your HANDOFF and use the file "
+    "tools alone for the index for the rest of your task: run Glob with the absolute path of the "
+    "agent-memory directory the platform gave you as path and ./MEMORY.md as pattern.",
+    "If Glob returns nothing, or an error that the directory does not exist, you have no index yet: "
+    "create it with one Write holding the title, the preamble above and your pointer, which has room; "
+    "Write refuses a symbolic link, so it needs no shell confirm first.",
+    "If that Write errors, or Glob gives any other error, report the error in your HANDOFF, do not "
+    "write the index, and name the pending pointer in your HANDOFF; never answer the error with a "
+    "rewrite.",
+    "If Glob returns the index, decide before each append whether it has room, using Grep on the "
+    "index with output_mode count, where no match counts as 0: L counts lines matching ^; a, b, c and "
+    "d count lines matching .{100,}, .{150,}, .{200,} and .{300,}; z counts lines matching "
+    ".{600,}|[\\x{10000}-\\x{10FFFF}\\x0b\\x0c\\x1c-\\x1e\\x85\\x{2028}\\x{2029}]|\\r..",
+    "The index has room only when z is 0, L is less than the line limit above, and 100L + 50a + 50b + "
+    "100c + 300d + 600 is at most the code-unit limit above; an empty index, L of 0, has room.",
+    "When it has room, append the pointer as one line of fewer than 300 characters.",
+    "When it does not, the limits are unproven, not reached: do not append and do not roll up; keep "
+    "the memory in its leaf file and name the pending pointer in your HANDOFF.",
+    "If a Grep count errors, or the append Edit errors for any reason other than a stale anchor, "
+    "report the error in your HANDOFF, do not append and do not roll up; keep the memory in its leaf "
+    "file and name the pending pointer in your HANDOFF.",
 )
 
 
 @pytest.mark.parametrize("phrase", [
-    "Run each shell check exactly as given, and never edit or re-run one that has failed.",
+    "Run each shell check exactly as given, with the path written in place of its placeholder",
+    "and each ' in that path written as '\\'',",
+    "and never edit or re-run one that has failed.",
     REACH_FAILS,
     COUNT_FAILS,
     "run Glob with the absolute path of the agent-memory directory the platform gave you as path and "
@@ -105,11 +144,16 @@ SENTENCE_OPENINGS = (
     "When it has room, append the pointer as one line of fewer than 300 characters.",
     "When it does not, the limits are unproven, not reached: do not append and do not roll up; "
     "keep the memory in its leaf file and name the pending pointer in your HANDOFF.",
-], ids=["Q1 never edit or re-run a failed check", "Q2 reachability failure is reported, no roll-up",
+    "If a Grep count errors, or the append Edit errors for any reason other than a stale anchor, "
+    "report the error in your HANDOFF,",
+    "other than a stale anchor, report the error in your HANDOFF, do not append and do not roll up; "
+    "keep the memory in its leaf file and name the pending pointer in your HANDOFF.",
+], ids=["C39 placeholder filled in", "C41 quote in the path escaped", "Q1 never edit or re-run a failed check", "Q2 reachability failure is reported, no roll-up",
         "Q3 count failure: file tools alone", "Q4 Glob on the absolute platform dir",
         "Q5 no index yet, one Write", "Q6 Write needs no shell confirm", "Q7 Write or other Glob error is reported",
         "Q8 Glob index: decide room before each append", "P8 z and line bound", "P9 empty index has room",
-        "P10 pointer length", "P11 unproven is not reached"])
+        "P10 pointer length", "P11 unproven is not reached",
+        "C37 Grep or Edit error is reported", "C37 Grep or Edit error: no append, no roll-up"])
 def test_fallback_paragraph_carries(phrase):
     paragraph = _paragraph(_text())
     assert phrase in paragraph, f"{phrase!r} missing from the fallback paragraph: {paragraph}"
@@ -127,15 +171,22 @@ def test_fallback_paragraph_avoids(token):
 
 
 def _sentences(paragraph):
-    return re.split(r"(?<=\.) (?=[A-Z])", paragraph.strip())
+    """Split at every ". ", whatever the next character, so a lowercase-led sentence is its own."""
+    return re.split(r"(?<=\.) ", paragraph.strip())
 
 
-def test_paragraph_is_exactly_the_pinned_sentences_in_order():
-    sentences = _sentences(_paragraph(_text()))
-    openings = [next((o for o in SENTENCE_OPENINGS if s.startswith(o)), s[:60]) for s in sentences]
-    assert openings == list(SENTENCE_OPENINGS), (
-        f"the fallback paragraph must be exactly these sentences in this order: {list(SENTENCE_OPENINGS)}; "
-        f"found {openings}")
+def test_paragraph_is_exactly_the_pinned_sentences():
+    found, pinned = _sentences(_paragraph(_text())), list(SENTENCES)
+    for at, (got, want) in enumerate(zip(found, pinned)):
+        assert got == want, f"fallback sentence {at + 1} changed:\n  found  {got!r}\n  pinned {want!r}"
+    assert len(found) == len(pinned), (
+        f"the fallback paragraph has {len(found)} sentences, pinned {len(pinned)}; "
+        f"the extra or missing ones: {found[len(pinned):] or pinned[len(found):]}")
+
+
+def test_paragraph_line_is_exactly_the_pinned_sentences():
+    """The whole source line, so nothing can sit before the opening the paragraph arm starts at."""
+    assert " ".join(_raw_paragraph().replace("`", "").split()) == " ".join(SENTENCES), _raw_paragraph()
 
 
 # The Glob outcomes, keyed by the phrase that selects each.
@@ -158,6 +209,30 @@ def test_deviation_follows_both_shell_checks():
     deviation = text.find(SENTENCE_HEAD)
     assert -1 not in (count, reach, deviation), (count, reach, deviation)
     assert count < reach < deviation, (count, reach, deviation)
+
+
+def test_reachability_command_quotes_its_directory():
+    """The quoting rule only holds if the placeholder sits inside single quotes."""
+    assert "memory_reachability.py\" '<your agent-memory directory>' --emit-edit" in _text(), (
+        "the reachability command no longer single-quotes its directory placeholder")
+
+
+def test_count_one_liner_runs_on_a_path_holding_a_quote(tmp_path):
+    """C41: fill the limit count's placeholder by the paragraph's own quoting rule and run it in a
+    shell on an index whose path holds a single quote; it must count that index."""
+    escape = re.search(r"each `'` in that path written as `([^`]+)`", _raw_paragraph())
+    assert escape, "the paragraph no longer says how to write a single quote in the path"
+    found = re.search(r"`(python3 -c \"[^\"]+\" )'<absolute path of your MEMORY.md index>'`", _raw())
+    assert found, "the limit count one-liner is gone"
+    index = tmp_path / "it's memory" / "MEMORY.md"
+    index.parent.mkdir()
+    body = "# Index\n- one\n"
+    index.write_text(body, encoding="utf-8")
+    command = found.group(1).replace("python3", shlex.quote(CHILD_PYTHON), 1)
+    command += "'" + str(index).replace("'", escape.group(1)) + "'"
+    result = subprocess.run(["bash", "-c", command], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0 and result.stdout.split() == [str(len(body.strip())), "units", "2", "lines"], (
+        command, result.returncode, result.stdout, result.stderr)
 
 
 def test_count_one_liner_takes_the_absolute_index_path():
