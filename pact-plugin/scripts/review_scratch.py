@@ -3559,6 +3559,28 @@ def stale_kept_warning(path, reason):
     return f"{UNJUDGED_PREFIX}{quoted(path)} although it is stale: {reason}{STALE_RETRY_TAIL}"
 
 
+def kept_line_kind(line):
+    """The kind of a sweep line that names a kept root: "unjudged", "stale-retry",
+    "undeletable", or None for any other line.
+
+    It decodes the quoted path after UNJUDGED_PREFIX and reads what follows it, so
+    a path, reason or error that holds another kind's mark or tail counts once.
+    """
+    if not line.startswith(UNJUDGED_PREFIX):
+        return None
+    try:
+        _path, end = json.JSONDecoder().raw_decode(line, len(UNJUDGED_PREFIX))
+    except ValueError:
+        return None
+    if line.startswith(UNJUDGED_MARK, end):
+        return "unjudged"
+    if line.endswith(STALE_RETRY_TAIL):
+        return "stale-retry"
+    if line.endswith(UNDELETABLE_TAIL):
+        return "undeletable"
+    return None
+
+
 def sweep_summary_line(pdisp, hours, dry_run, result):
     base = (
         f"review-scratch: sweep parent={quoted(pdisp)} orphan_hours={_hours_text(hours)} "
@@ -4191,17 +4213,12 @@ def cmd_begin(args):
                             f"skipped {len(sweep_overruns)} root(s) whose walk overran an "
                             "earlier begin's budget"
                         )
-                    stale_kept = sum(
-                        line.startswith(UNJUDGED_PREFIX) and line.endswith(STALE_RETRY_TAIL)
-                        for line in sweep_warnings
-                    )
+                    kinds = [kept_line_kind(line) for line in sweep_warnings]
+                    stale_kept = kinds.count("stale-retry")
                     if stale_kept:
                         parts.append(f"kept {stale_kept} stale root(s) it could not move aside")
                     # Not among parts: the sweep command only keeps these again.
-                    undeletable = sum(
-                        line.startswith(UNJUDGED_PREFIX) and line.endswith(UNDELETABLE_TAIL)
-                        for line in sweep_warnings
-                    )
+                    undeletable = kinds.count("undeletable")
                     if sweep_stopped:
                         parts.append("stopped on an error before it finished")
                     if sweep_refused:
@@ -4221,8 +4238,7 @@ def cmd_begin(args):
                             "not delete; remove them by hand (listed below)"
                         )
                     kept = [
-                        line for line in sweep_warnings
-                        if line.startswith(UNJUDGED_PREFIX) and UNJUDGED_MARK in line
+                        line for line, kind in zip(sweep_warnings, kinds) if kind == "unjudged"
                     ]
                     passing = sum(line.endswith(JUDGED_AGAIN_TAIL) for line in kept)
                     lasting = len(kept) - passing

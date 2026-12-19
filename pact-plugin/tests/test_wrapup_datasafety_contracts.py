@@ -38,6 +38,7 @@ import review_scratch  # pyright: ignore[reportMissingImports]  # conftest adds 
 # The prose states the default orphan age; derived, so a changed constant reds the pins.
 ORPHAN_AGE = f"{review_scratch.DEFAULT_ORPHAN_HOURS:g} h"
 MIN_ORPHAN_AGE = f"{review_scratch.MIN_ORPHAN_HOURS:g} h"
+ABOUT_DAYS = f"about {review_scratch.DEFAULT_ORPHAN_HOURS / 24:g} days"  # the plain-words default
 
 
 WRAPUP_PATH = Path(__file__).parent.parent / "commands" / "wrap-up.md"
@@ -295,11 +296,17 @@ class TestStep3ReviewScratchSweep:
         prune = [line for line in lines if "--keep 1" in line]
         assert len(prune) == 1, "refresh.md no longer has exactly one keep-1 prune line"
         assert (
-            "Tell the user that a session idle longer than the orphan age of the session that sweeps that temp directory (its "
-            f"`--orphan-hours` or `PACT_REVIEW_ORPHAN_HOURS`, {ORPHAN_AGE} by default, and never under {MIN_ORPHAN_AGE} "
-            "unless it is 0, which turns the sweep off) "
-            "can lose that whole review root, its kept round and everything else in it, to another session's sweep, and that writes "
-            "only to hard-linked files in it (such as git objects a "
+            f"Tell the user in one sentence that a session idle for more than {ABOUT_DAYS} (the default; it can be as little as a day) "
+            "can lose its review scratch to another session's cleanup. If the user asks for detail, give it: "
+        ) in prune[0], (
+            "refresh.md no longer tells the user, in plain words, that a long idle spell can lose the review "
+            "scratch, or no longer gives the detail only on request"
+        )
+        assert (
+            "If the user asks for detail, give it: the age is the orphan age of the session that sweeps that temp "
+            f"directory (its `--orphan-hours` or `PACT_REVIEW_ORPHAN_HOURS`, {ORPHAN_AGE} by default, and never under "
+            f"{MIN_ORPHAN_AGE} unless it is 0, which turns the sweep off), the loss is that whole review root, its "
+            "kept round and everything else in it, and writes only to hard-linked files in it (such as git objects a "
             "clone shares with another checkout) do not keep it alive."
         ) in prune[0], (
             "refresh.md lost the sentence that a long-idle session can lose its "
@@ -307,6 +314,9 @@ class TestStep3ReviewScratchSweep:
             "the sweeping session's orphan age"
         )
         paragraph = _keep1_paragraph("refresh.md")
+        assert _folded("Tell the user that a session idle longer than") not in _folded(paragraph), (
+            "refresh.md still tells the user the internals in the one sentence meant for them"
+        )
         assert _folded("`PACT_REVIEW_ORPHAN_HOURS` when it is set") not in _folded(paragraph), (
             "refresh.md quotes the lead's own orphan age; the age that applies is the sweeping session's"
         )
@@ -322,11 +332,17 @@ class TestStep3ReviewScratchSweep:
         prune = [line for line in lines if "--keep 1" in line]
         assert len(prune) == 1, "pause.md no longer has exactly one keep-1 prune line"
         assert (
-            "Tell the user that a session paused longer than the orphan age of the session that sweeps that temp directory (its "
-            f"`--orphan-hours` or `PACT_REVIEW_ORPHAN_HOURS`, {ORPHAN_AGE} by default, and never under {MIN_ORPHAN_AGE} "
-            "unless it is 0, which turns the sweep off) "
-            "can lose that whole review root, its kept round and everything else in it, to another session's sweep, and that writes "
-            "only to hard-linked files in it (such as git objects a "
+            f"Tell the user in one sentence that a session paused for more than {ABOUT_DAYS} (the default; it can be as little as a day) "
+            "can lose its review scratch to another session's cleanup. If the user asks for detail, give it: "
+        ) in prune[0], (
+            "pause.md no longer tells the user, in plain words, that a long pause can lose the review "
+            "scratch, or no longer gives the detail only on request"
+        )
+        assert (
+            "If the user asks for detail, give it: the age is the orphan age of the session that sweeps that temp "
+            f"directory (its `--orphan-hours` or `PACT_REVIEW_ORPHAN_HOURS`, {ORPHAN_AGE} by default, and never under "
+            f"{MIN_ORPHAN_AGE} unless it is 0, which turns the sweep off), the loss is that whole review root, its "
+            "kept round and everything else in it, and writes only to hard-linked files in it (such as git objects a "
             "clone shares with another checkout) do not keep it alive."
         ) in prune[0], (
             "pause.md lost the sentence that a long pause can lose its kept round "
@@ -334,6 +350,9 @@ class TestStep3ReviewScratchSweep:
             "the sweeping session's orphan age"
         )
         paragraph = _keep1_paragraph("pause.md")
+        assert _folded("Tell the user that a session paused longer than") not in _folded(paragraph), (
+            "pause.md still tells the user the internals in the one sentence meant for them"
+        )
         assert _folded("`PACT_REVIEW_ORPHAN_HOURS` when it is set") not in _folded(paragraph), (
             "pause.md quotes the lead's own orphan age; the age that applies is the sweeping session's"
         )

@@ -9601,11 +9601,29 @@ def test_an_exit3_counts_each_stale_root_a_failed_move_kept(tmp_path, capsys, cl
     assert "; the sweep kept 2 stale root(s) it could not move aside; to finish it run: " in err.splitlines()[0], err
 
 
-def test_an_exit3_names_no_sweep_command_for_a_root_an_earlier_sweep_could_not_delete(tmp_path, capsys, monkeypatch):
+MARKED_ERROR = "PermissionError: [Errno 13] Permission denied: 'r01/x without judging it: y'"
+
+
+@pytest.mark.parametrize(
+    ("tags", "error"),
+    [
+        (("0a1b2c3d",), None),
+        (("0a1b2c3d", "0e1f2a3b"), None),
+        (("0a1b2c3d",), MARKED_ERROR),
+    ],
+    ids=["one-root", "two-roots", "error-names-the-keep-mark"],
+)
+def test_an_exit3_names_no_sweep_command_for_a_root_an_earlier_sweep_could_not_delete(
+    tmp_path, capsys, monkeypatch, tags, error
+):
     """A stale root kept from the record of a failed delete is to be removed by hand:
-    begin's exit-3 refusal counts it as its own kind and says so, and names no sweep
-    command for it, since a sweep would keep it again."""
-    parent, root, offset, _attempts = _held_root_in_real_time(tmp_path, monkeypatch, capsys)
+    begin's exit-3 refusal counts each one once as its own kind and says so, and names
+    no sweep command for it, since a sweep would keep it again. A cached delete error
+    naming an entry that holds the keep-without-judging mark is still that kind only."""
+    error = error or PROBE_ERROR
+    parent, root, offset, _attempts = _held_root_in_real_time(
+        tmp_path, monkeypatch, capsys, tags=tags, error=error
+    )
     offset[0] = (HELD_START_HOURS + 1) * HOUR
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
     rc, _out, err = run(
@@ -9613,11 +9631,13 @@ def test_an_exit3_names_no_sweep_command_for_a_root_an_earlier_sweep_could_not_d
         "--min-free-gb", "15", "--orphan-hours", "24",
     )
     assert rc == review_scratch.BELOW_THRESHOLD, err
-    assert _held_line(root) in err.splitlines(), err
+    for tag in tags:
+        assert _held_line(parent / f"pact-review-{tag}", error) in err.splitlines(), err
     assert "could not move aside" not in err, err
     assert "to finish it run:" not in err, err
+    assert "without judging them" not in err, err
     assert (
-        f"; other sessions' review roots under {_q(parent)} are swept after 24 h idle; the sweep kept 1 stale "
+        f"; other sessions' review roots under {_q(parent)} are swept after 24 h idle; the sweep kept {len(tags)} stale "
         "root(s) an earlier sweep could not delete; remove them by hand (listed below)\n"
     ) in err, err
 
@@ -11182,16 +11202,20 @@ PROBE_ERROR = "PermissionError: [Errno 13] Permission denied (probe)"
 HELD_START_HOURS = 100  # the patched clock's lead over the real one at the failed delete
 
 
-def _held_root_in_real_time(tmp_path, monkeypatch, capsys, aside_itself=False):
+def _held_root_in_real_time(
+    tmp_path, monkeypatch, capsys, aside_itself=False, tags=("0a1b2c3d",), error=PROBE_ERROR
+):
     """A dead session's root that a sweep cannot delete, dated as in real use: the
     tree is written at the real time and never back-dated; the patched clock only
     moves forward, starting HELD_START_HOURS ahead so the tree reads stale. The
     delete's partial removal re-dates r01 to the clock's now, as the kernel does.
+    Each of tags names one such root; the first is returned, and every delete fails
+    with error.
     """
-    tag = "0a1b2c3d"
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
-    root = make_session_root(parent, tag, files=("r01/work.txt", "r01/sub/x.txt"))
+    roots = [make_session_root(parent, tag, files=("r01/work.txt", "r01/sub/x.txt")) for tag in tags]
+    root = roots[0]
     offset = [HELD_START_HOURS * HOUR]
     monkeypatch.setattr(review_scratch, "_now", lambda: time.time() + offset[0])
     attempts = []
@@ -11207,17 +11231,20 @@ def _held_root_in_real_time(tmp_path, monkeypatch, capsys, aside_itself=False):
         if touch is not None:
             touch()
         os.close(fd)
-        return [(display if aside_itself else os.path.join(display, "r01", "work.txt"), PROBE_ERROR)]
+        return [(display if aside_itself else os.path.join(display, "r01", "work.txt"), error)]
 
     monkeypatch.setattr(review_scratch, "remove_pinned_tree", fails_after_a_partial_delete)
     rc, _payload, err = _sweep(capsys, parent, "--orphan-hours", "24")
     assert rc == review_scratch.DELETE_FAILED, err
-    assert f"renamed it back to {_q(root)}" in err, err
-    # The failed entry is named where it now lives, under the restored root.
-    stuck = root if aside_itself else root / "r01" / "work.txt"
-    assert _payload["failed"] == [{"path": str(stuck), "error": PROBE_ERROR}], _payload
-    assert f'failed={json.dumps(stuck.name)}: ' in err, err
-    assert not (root / "r01" / "sub").exists() and (root / "r01" / "work.txt").is_file()
+    # Each failed entry is named where it now lives, under its restored root.
+    stuck = [held if aside_itself else held / "r01" / "work.txt" for held in roots]
+    assert sorted(_payload["failed"], key=lambda f: f["path"]) == [
+        {"path": str(path), "error": error} for path in sorted(stuck)
+    ], _payload
+    for held, path in zip(roots, stuck):
+        assert f"renamed it back to {_q(held)}" in err, err
+        assert f'failed={json.dumps(path.name)}: ' in err, err
+        assert not (held / "r01" / "sub").exists() and (held / "r01" / "work.txt").is_file()
     attempts.clear()
     return parent, root, offset, attempts
 
@@ -11228,10 +11255,10 @@ def _sweep_at(capsys, parent, offset, hours, *extra):
     return _sweep(capsys, parent, "--orphan-hours", "24", *extra)
 
 
-def _held_line(root):
+def _held_line(root, error=PROBE_ERROR):
     return (
         f"review-scratch: warning: sweep kept {_q(root)} although it is stale: "
-        f"{_q(f'cannot delete: {PROBE_ERROR} (cached)')}; an earlier sweep could not delete it, so remove {_q(root)} by hand"
+        f"{_q(f'cannot delete: {error} (cached)')}; an earlier sweep could not delete it, so remove {_q(root)} by hand"
     )
 
 
@@ -14554,10 +14581,10 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "is not a regular "
         "file of yours, and one of yours that is group- or other-writable or on another device, is also recorded in the sweeping session's own root, so while it is unchanged within the "
         "orphan age a later round-start `begin` skips it without the warning; the `sweep` command still reports it.",
-        "Pause and refresh tell the lead to warn the user that a session idle past the orphan age of the session that "
-        f"sweeps that temp directory (its `--orphan-hours` or `PACT_REVIEW_ORPHAN_HOURS`, 96 h by default, and never under "
-        f"{review_scratch.MIN_ORPHAN_HOURS:g} h unless it is 0, which turns the sweep off) can lose "
-        "its whole review root, its kept round and everything else in it, to another session's sweep,",
+        "Pause and refresh tell the lead to warn the user in one sentence that a session paused or idle for more than "
+        "about 4 days (the default; it can be as little as a day) can lose its review scratch to another session's "
+        "cleanup, and to give the detail if the user "
+        "asks:",
         "A moved-aside root that an interrupted sweep left behind is judged like a root, by its files and "
         "directories, including a subdirectory the walk cannot read, except that one with nothing to date is "
         "removed, while one holding a file or directory dated more than 1 h ahead is treated as live and renamed "
@@ -14586,7 +14613,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "lasting ones and says a later sweep judges them again, without advising removal by hand. It also counts the "
         "stale roots an earlier sweep could not delete, `kept N stale root(s) an earlier sweep could not delete; "
         "remove them by hand (listed below)`, and names no command for them, since a sweep would keep them again. "
-        "When the sweep stopped because its parent was refused (unopenable, unsafe or "
+        "Each kept root counts once, as the kind its line names right after its quoted path, whatever its name, "
+        "reason or error holds. When the sweep stopped because its parent was refused (unopenable, unsafe or "
         "unreadable), the refusal says so and what that directory needs instead of naming a command. When the sweep was skipped the refusal says the sweep did not run, with an orphan "
         "age of 0 it names the flag or variable that disabled the sweep, and a `begin --lane`, which does not "
         "sweep, adds nothing about it. When that refusal names the `sweep` command, the peer-review instructions run "
@@ -14678,12 +14706,11 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "as above), and EMFILE, ENFILE, ENOMEM, EINTR or EAGAIN while reading, opening or listing it "
         "before the walk; any other error there (such as EACCES or EIO) is a lasting keep.",
         "Warm reviewers are told a scratch path is valid for one round only.",
-        "Pause and refresh tell the lead to warn the user that a session idle past the orphan age of the session that "
-        f"sweeps that temp directory (its `--orphan-hours` or `PACT_REVIEW_ORPHAN_HOURS`, 96 h by default, and never under "
-        f"{review_scratch.MIN_ORPHAN_HOURS:g} h unless it is 0, which turns the sweep off) can lose "
-        "its whole review root, its kept round and everything else in it, to another session's sweep, and that "
-        "writes only to hard-linked files in "
-        "it do not keep it alive.",
+        "and to give the detail if the user asks: the age is the orphan age of the session that sweeps that temp "
+        f"directory (its `--orphan-hours` or `PACT_REVIEW_ORPHAN_HOURS`, 96 h by default, and never under "
+        f"{review_scratch.MIN_ORPHAN_HOURS:g} h unless it is 0, which turns the sweep off), the loss is the whole "
+        "review root, its kept round and everything else in it, and writes only to hard-linked files in it do not "
+        "keep it alive.",
         "An internal error exits 1 with a traceback; `--help` now says so.",
         "### Summary Another session's review or wrap-up now removes the review roots that sessions leave behind when "
         "they end without wrap-up, once it judges them idle for longer than the orphan age (96 hours by default); a "
@@ -15006,6 +15033,7 @@ def test_the_changelog_drops_the_replaced_release_wording(phrase):
     "skips the root without checking it again", "No idle age removes one kept for any other of these lasting reasons, so",
     "one whose check overran a round-start",
     "and that writes only to hard-linked files do not keep a round alive",
+    "to warn the user that a session idle past the orphan age",
     "no longer stay in the temp directory forever", "which is removed by hand",
     "one with unsafe permissions or on another device", "Another session's review or wrap-up can now remove them",
     "naming `PACT_REVIEW_ORPHAN_HOURS` beside the 96 h default",
