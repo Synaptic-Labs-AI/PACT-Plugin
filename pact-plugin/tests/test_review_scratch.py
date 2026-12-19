@@ -39,7 +39,7 @@ needs_non_root = pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses dir
 
 def _q(path):
     """A path or error as the stderr lines quote it."""
-    return json.dumps(str(path))
+    return review_scratch.quoted(str(path))
 
 
 def make_root(tmp_path, name="pact-review-test"):
@@ -364,7 +364,7 @@ def test_tmpdir_len_warning_boundary(tmp_path, capsys, monkeypatch):
     directories deeper.
     """
     root_ok = make_root(tmp_path, "pact-review-0a0a0a0a")  # 8 hex, so begin sweeps and warns about nothing
-    ok_len = len(os.path.join(str(root_ok), "r01", "tmp"))
+    ok_len = len(os.fsencode(os.path.join(str(root_ok), "r01", "tmp")))
     monkeypatch.setattr(review_scratch, "TMPDIR_WARN_BYTES", ok_len)
     rc, _out, err = run(
         capsys, "begin", "--root", str(root_ok), "--label", "r01", "--min-free-gb", "0"
@@ -374,7 +374,7 @@ def test_tmpdir_len_warning_boundary(tmp_path, capsys, monkeypatch):
     assert "review-scratch: warning:" not in err
 
     root_warn = make_root(tmp_path, "pact-review-0b0b0b0b")
-    warn_len = len(os.path.join(str(root_warn), "r02", "tmp"))
+    warn_len = len(os.fsencode(os.path.join(str(root_warn), "r02", "tmp")))
     monkeypatch.setattr(review_scratch, "TMPDIR_WARN_BYTES", warn_len - 1)
     rc, _out, err = run(
         capsys, "begin", "--root", str(root_warn), "--label", "r02", "--min-free-gb", "0"
@@ -1338,9 +1338,9 @@ def test_json_has_null_lane_keys_without_lane(tmp_path, capsys):
 
 def test_lane_tmp_length_drives_the_warning(tmp_path, capsys, monkeypatch):
     root = make_root(tmp_path)
-    round_len = len(os.path.join(str(root), "r01", "tmp"))
+    round_len = len(os.fsencode(os.path.join(str(root), "r01", "tmp")))
     lane = "w" * 40
-    lane_len = len(os.path.join(str(root), "r01", lane, "tmp"))
+    lane_len = len(os.fsencode(os.path.join(str(root), "r01", lane, "tmp")))
     assert lane_len > round_len
     monkeypatch.setattr(review_scratch, "TMPDIR_WARN_BYTES", round_len)
     rc, out, err = run(
@@ -2031,7 +2031,7 @@ def test_tmpdir_default_boundary_is_100_bytes(capsys):
     name = "pact-review-test"
     try:
         for target, should_warn in ((100, False), (101, True)):
-            pad_len = target - len(str(base)) - len(name) - len("/r01/tmp") - 2
+            pad_len = target - len(os.fsencode(str(base))) - len(name) - len("/r01/tmp") - 2
             assert pad_len > 0, (
                 "the resolved temp base is too long to build a 100-byte path"
             )
@@ -7690,7 +7690,7 @@ def test_the_free_space_hint_offers_a_re_check_for_roots_kept_without_judging(
     )
     assert rc == review_scratch.BELOW_THRESHOLD, err
     assert out == ""
-    command = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {parent}"
+    command = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {shlex.quote(str(parent))}"
     suffix = "" if hours is None else f" --orphan-hours {hours}"
     if keep == "entry-limit":
         assert _LASTING_HINT.format(n=1) + f"; to re-check them run: {command}{suffix}\n" in err, err
@@ -7746,7 +7746,7 @@ def test_an_exit3_hint_never_counts_a_root_in_the_making_as_a_lasting_keep(tmp_p
         f"; the sweep kept {1 if one_off is None else 2} root(s) without judging them for a passing reason "
         "(listed below); a later sweep judges them again"
     )
-    command = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {parent}"
+    command = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {shlex.quote(str(parent))}"
     if lasting is None:
         assert refusal.endswith(f"swept after 96 h idle{passing}"), refusal
         assert "lasting reason" not in refusal and "no idle age removes" not in refusal, refusal
@@ -7789,7 +7789,7 @@ def test_the_free_space_hint_offers_a_re_check_only_for_a_root_it_can_change(tmp
     )
     assert (rc, out) == (review_scratch.BELOW_THRESHOLD, ""), err
     refusal = err.splitlines()[0]
-    command = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {parent}"
+    command = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {shlex.quote(str(parent))}"
     assert _LASTING_HINT.format(n=len(kept)) in refusal, refusal
     if keeps == "marker-mismatch":
         assert refusal.endswith(_LASTING_HINT.format(n=1)), refusal
@@ -7876,7 +7876,7 @@ def test_an_error_before_the_walk_is_kept_for_its_errno(tmp_path, capsys, monkey
     }[site] + str(failure)
     line = f"{review_scratch.UNJUDGED_PREFIX}{root}{review_scratch.UNJUDGED_MARK}{reason}; "
     refusal = err.splitlines()[0]
-    command = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {parent}"
+    command = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {shlex.quote(str(parent))}"
     if code in _TRANSIENT:
         assert line + "not recorded, so a later sweep judges it again\n" in err, err
         assert refusal.endswith(
@@ -8895,7 +8895,7 @@ def test_an_exit3_after_a_failed_move_counts_the_stale_root_and_names_the_sweep_
         capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--label", "r01", "--min-free-gb", "15"
     )
     assert rc == review_scratch.BELOW_THRESHOLD, err
-    finish = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {parent}"
+    finish = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {shlex.quote(str(parent))}"
     assert err.splitlines()[0].endswith(
         f"; the sweep kept 1 stale root(s) it could not move aside; to finish it run: {finish}"
     ), err
@@ -8920,7 +8920,7 @@ def test_an_exit3_after_a_budget_stop_and_a_failed_move_names_both_and_one_comma
     assert rc == review_scratch.BELOW_THRESHOLD, err
     assert out == ""
     assert walks[0] == str(stale), walks
-    finish = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {parent}"
+    finish = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {shlex.quote(str(parent))}"
     assert (
         f"; the sweep stopped at its {review_scratch.SWEEP_BUDGET_SECONDS:g} s time budget with 1 root(s) left "
         f"and kept 1 stale root(s) it could not move aside; to finish it run: {finish}\n"
@@ -12335,7 +12335,7 @@ def test_an_exit3_begin_whose_sweep_stopped_on_an_error_says_how_to_finish_it(
     )
     assert rc == review_scratch.BELOW_THRESHOLD, err
     assert out == ""
-    finish = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {parent}"
+    finish = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {shlex.quote(str(parent))}"
     assert (
         f"; other sessions' review roots under {parent} are swept after 96 h idle; the sweep "
         f"stopped on an error before it finished; to finish it run: {finish}"
@@ -12593,7 +12593,7 @@ def test_an_exit3_begin_whose_sweep_ran_out_of_time_says_how_to_finish_it(tmp_pa
     )
     assert rc == review_scratch.BELOW_THRESHOLD, err
     assert out == ""
-    finish = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {parent}"
+    finish = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {shlex.quote(str(parent))}"
     assert (
         f"; other sessions' review roots under {parent} are swept after 96 h idle; the sweep "
         f"stopped at its {review_scratch.SWEEP_BUDGET_SECONDS:g} s time budget with 1 root(s) left; "
@@ -12628,7 +12628,7 @@ def test_an_exit3_begin_names_the_roots_it_skipped_as_recorded_overruns(tmp_path
     assert rc == review_scratch.BELOW_THRESHOLD, err
     assert out == ""
     assert all(big.name not in walk for walk in walks), "begin walked a root recorded as an overrun"
-    finish = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {parent}"
+    finish = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {shlex.quote(str(parent))}"
     ran_out = (
         f"stopped at its {review_scratch.SWEEP_BUDGET_SECONDS:g} s time budget with 1 root(s) left and "
         if also_ran_out else ""
@@ -13739,7 +13739,7 @@ def test_the_finish_hint_repeats_only_a_given_orphan_age(tmp_path, capsys, monke
         "--label", "r01", "--min-free-gb", "15", *extra,
     )
     assert rc == review_scratch.BELOW_THRESHOLD, err
-    finish = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {parent}"
+    finish = f"python3 {os.path.abspath(review_scratch.__file__)} sweep --session {OWN} --parent {shlex.quote(str(parent))}"
     assert f"to finish it run: {finish}{suffix}\n" in err, err
     assert err.count("--orphan-hours") == (1 if suffix else 0), err
     assert f"are swept after {hours} h idle" in err, err
@@ -14911,6 +14911,8 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "the sweep may still be running",
         ]),
         (["sweep"], [
+            "A same-device bind mount inside a root is not detected, so the sweep deletes the bound directory's "
+            "contents with an idle root.",
             "whose marker names its tag or, with no marker, which holds an "
             "rNN directory; one with no marker and no rNN directory is kept.",
             "renamed back to pact-review-TAG when its own marker names TAG, the run is not --dry-run and that name is free",

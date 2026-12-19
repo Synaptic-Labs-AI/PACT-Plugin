@@ -469,7 +469,9 @@ until its next stamp; either way a second sweeper can rename that
 half-deleted root back to its name while the first keeps emptying it, which
 loses nothing that was there when the sweep judged it idle, though a round
 its session writes into the restored root before the first sweeper finishes
-can be deleted with it. Output: one JSON line {{swept, skipped,
+can be deleted with it. A same-device bind mount inside a root is not
+detected, so the sweep deletes the bound directory's contents with an idle
+root. Output: one JSON line {{swept, skipped,
 failed, dry_run}}; the stderr summary line JSON-quotes each name, skip reason
 and error, and after the warnings a 'sweep failed "PATH": "ERROR"' line, path
 and error JSON-quoted, names the full path of each entry it failed on.
@@ -2545,14 +2547,14 @@ class _SweepCandidate:
             if self.owned:
                 os.close(self.fd)
 
-    def judge(self, fd, where, limit, touch=None, facts=None, since=None):
+    def judge(self, fd, where, deadline, touch=None, facts=None, since=None):
         # Only a round-start begin caps the entries a walk visits; the sweep command walks all.
         # since: only a change after it counts (a held root, whose failed delete re-dated
         # what it entered or emptied before its record was dated).
         now = _now()
         window = self.threshold_s if since is None else min(self.threshold_s, max(0.0, now - since))
         return judge_liveness_fd(
-            fd, where, now, window, limit, entry_cap=self.deadline is not None,
+            fd, where, now, window, deadline, entry_cap=self.deadline is not None,
             touch=touch, facts=facts,
         )
 

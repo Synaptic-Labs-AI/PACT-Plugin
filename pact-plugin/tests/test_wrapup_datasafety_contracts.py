@@ -234,12 +234,15 @@ class TestStep3ReviewScratchSweep:
             "Never stop the sweep: if it is moved to the background at its shell timeout, "
             "wait for that background task to finish. If it ended without finishing "
             "(stopped at its shell timeout), run the same sweep once more, and if that one "
-            "also ends without finishing, continue. Never start the prune while a sweep is "
-            "running. Then run the same script's `prune"
+            "also ends without finishing, continue. It was moved to the background when the "
+            "tool result names a background task in place of the sweep's output, and it ended "
+            "without finishing when the result reports the shell timeout and carries no "
+            "`review-scratch: sweep parent=` summary line. Never start the prune while a sweep "
+            "is running. Then run the same script's `prune"
         ) in step3, (
             "step 3 lost the rule to never stop the sweep, to wait for a backgrounded one, "
-            "to re-run only one that ended without finishing, and to never start the "
-            "prune while a sweep is running"
+            "to re-run only one that ended without finishing, how to tell those two outcomes "
+            "from the tool result, and to never start the prune while a sweep is running"
         )
         for old, rule in (
             ("Run this only after every review round", "the sweep runs whatever the state of the review rounds"),

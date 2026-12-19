@@ -12,7 +12,6 @@ import errno
 import io
 import json
 import os
-import re
 import tempfile
 import time
 import tokenize
@@ -431,61 +430,37 @@ def test_a_non_hex_begin_skips_the_sweep_and_keeps_its_own_root(tmp_path, capsys
     assert (root / "r01" / "tmp").is_dir()
 
 
-def _literal_text(token):
-    """The literal text of one STRING token: its value, or for an f-string (one
-    token before Python 3.12) its parts outside the replacement fields."""
-    prefix = re.match(r"[A-Za-z]*", token).group()
-    if "f" not in prefix.lower():
-        value = ast.literal_eval(token)
-        return value.decode("utf-8", "replace") if isinstance(value, bytes) else value
-    body = token[len(prefix):]
-    quote = body[:3] if body[:3] in ('"""', "'''") else body[0]
-    inner = re.sub(r"(?<!\{)\{[^{}]*\}(?!\})", "", body[len(quote):-len(quote)])
-    rest = prefix.lower().replace("f", "")
-    return ast.literal_eval(f"{rest}{quote}{inner}{quote}").replace("{{", "{").replace("}}", "}")
-
-
 def _strings_and_comments(path):
-    """Each run of adjacent string literals as one text, joined across line breaks
-    and comments, and each run of comment lines without its '#'; runs are kept apart
-    by a NUL, which folding leaves in place."""
-    runs, strings, comments, fstrings = [], [], [], []
-
-    def flush(run):
-        if run:
-            runs.append("".join(run) if run is strings else " ".join(run))
-            run.clear()
-
-    start = getattr(tokenize, "FSTRING_START", None)  # Python 3.12+ splits f-strings
-    for tok in tokenize.generate_tokens(io.StringIO(path.read_text(encoding="utf-8")).readline):
-        if start is not None and tok.type == start:
-            fstrings.append([])
-            continue
-        if fstrings:
-            if tok.type == tokenize.FSTRING_MIDDLE:
-                fstrings[-1].append(tok.string)
-            elif tok.type == tokenize.FSTRING_END:
-                text = "".join(fstrings.pop())
-                (fstrings[-1] if fstrings else strings).append(text)
-            continue
-        if tok.type == tokenize.STRING:
-            flush(comments)
-            strings.append(_literal_text(tok.string))
-        elif tok.type == tokenize.COMMENT:
-            comments.append(tok.string.lstrip("#"))
-        elif tok.type != tokenize.NL:
-            flush(strings)
-            flush(comments)
-    flush(strings)
-    flush(comments)
-    return "\0".join(runs)
+    """The literal text of a module, each piece kept apart by a NUL, which folding
+    leaves in place: every str or bytes constant as the parser reads it (adjacent
+    literals joined, escapes decoded), every f-string's literal parts joined with its
+    replacement fields dropped, and every run of consecutive comment lines without
+    its '#'."""
+    source = path.read_text(encoding="utf-8")
+    pieces = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.JoinedStr):
+            pieces.append("".join(v.value for v in node.values if isinstance(v, ast.Constant)))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
+            value = node.value
+            pieces.append(value.decode("utf-8", "replace") if isinstance(value, bytes) else value)
+    run = []
+    for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+        if tok.type == tokenize.COMMENT:
+            run.append(tok.string.lstrip("#"))
+        elif tok.type not in (tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT) and run:
+            pieces.append(" ".join(run))
+            run = []
+    if run:
+        pieces.append(" ".join(run))
+    return "\0".join(pieces)
 
 
 def test_the_non_hex_skip_no_longer_gives_the_own_root_reason():
     """validate_root ties the root's name to its session, so a non-hex session's own
-    root can never be mistaken for another's. No string literal of review_scratch.py
-    (adjacent literals read as one, across line breaks and comments) and no run of
-    comment lines claims it."""
+    root can never be mistaken for another's. No string or f-string literal of
+    review_scratch.py, read as the parser reads it, and no run of consecutive comment
+    lines claims it."""
     text = _strings_and_comments(Path(review_scratch.__file__))
     assert "cannot recognise this session's own root" not in " ".join(text.split()).casefold()
 
@@ -623,7 +598,7 @@ def _unjudged_cases():
             return _fake_stat(st, st_dev=st.st_dev + 1) if st.st_ino == sub_ino else st
 
         monkeypatch.setattr(review_scratch.os, "stat", other_device)
-        return f"cannot judge: mount point at {json.dumps(str(root / 'r01' / 'sub'))}"
+        return f"cannot judge: mount point at {review_scratch.quoted(str(root / 'r01' / 'sub'))}"
 
     def fd_exhaustion(monkeypatch, root, parent):
         real_open = os.open

@@ -813,6 +813,11 @@ class TestReviewScratchLifecycle:
          "If it ended without finishing (stopped at its shell timeout), run the same sweep once more, and if that "
          "one also ends without finishing, continue.",
          "the run-once-more rule for a sweep stopped at its shell timeout"),
+        ("Dispatch: running the sweep",
+         "It was moved to the background when the tool result names a background task in place of the sweep's "
+         "output, and it ended without finishing when the result reports the shell timeout and carries no "
+         "`review-scratch: sweep parent=` summary line.",
+         "how to tell a backgrounded sweep and one that ended without finishing from the tool result"),
         ("Dispatch: `begin` refused",
          "On exit 1 or 2, fix the flag, root, round, session, label or environment setting the message names and "
          "re-run, except that a `root moved` refusal follows **Dispatch: root moved**.",
