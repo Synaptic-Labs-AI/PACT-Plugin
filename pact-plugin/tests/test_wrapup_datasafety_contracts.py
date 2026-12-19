@@ -236,7 +236,8 @@ class TestStep3ReviewScratchSweep:
             "(stopped at its shell timeout), run the same sweep once more, and if that one "
             "also ends without finishing, continue. It was moved to the background when the "
             "tool result names a background task in place of the sweep's output, and it ended "
-            "without finishing when the result reports the shell timeout and carries no "
+            "without finishing when the result reports the shell timeout, names no background "
+            "task, and carries no "
             "`review-scratch: sweep parent=` summary line. Never start the prune while a sweep "
             "is running. Then run the same script's `prune"
         ) in step3, (

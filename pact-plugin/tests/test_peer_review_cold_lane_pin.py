@@ -783,6 +783,10 @@ class TestReviewScratchLifecycle:
          "runs in the background, never stop it: wait for that background task to finish "
          "before running `end` for that round.",
          "the killed- and background-begin re-run rule and its wait-before-end condition"),
+        ("Dispatch: `begin` killed or in the background",
+         "It keeps running in the background when the tool result names a background task in place of "
+         "`begin`'s output.",
+         "how to tell from the tool result that `begin` keeps running in the background"),
         ("Dispatch: `begin` created its round",
          f"Whenever a round-start `begin` that created its round (exit 0 or 4) warns that its sweep stopped at its "
          f"{BUDGET} time budget, skipped a root "
@@ -815,8 +819,8 @@ class TestReviewScratchLifecycle:
          "the run-once-more rule for a sweep stopped at its shell timeout"),
         ("Dispatch: running the sweep",
          "It was moved to the background when the tool result names a background task in place of the sweep's "
-         "output, and it ended without finishing when the result reports the shell timeout and carries no "
-         "`review-scratch: sweep parent=` summary line.",
+         "output, and it ended without finishing when the result reports the shell timeout, names no background "
+         "task, and carries no `review-scratch: sweep parent=` summary line.",
          "how to tell a backgrounded sweep and one that ended without finishing from the tool result"),
         ("Dispatch: `begin` refused",
          "On exit 1 or 2, fix the flag, root, round, session, label or environment setting the message names and "
