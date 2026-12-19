@@ -7996,7 +7996,7 @@ _NO_COMMAND_TAIL = " (no runnable command is printed, since the parent or the sc
     ],
     ids=["newline-parent", "tab-parent-with-age", "escape-parent-finish", "tab-script-path"],
 )
-def test_an_exit3_hint_prints_no_runnable_command_for_a_control_character(
+def test_an_exit3_hint_prints_no_runnable_command_for_a_non_printable_character(
     tmp_path, capsys, monkeypatch, where, name, hours, branch
 ):
     """When the parent or the script path holds a character str.isprintable()
@@ -8949,7 +8949,7 @@ def test_the_sweep_summary_line_json_quotes_its_parent(tmp_path, capsys, clock):
     summary = [ln for ln in err.splitlines() if ln.startswith("review-scratch: sweep parent=")]
     assert summary == [ln for ln in err.splitlines() if "sweep parent=" in ln], err
     assert len(summary) == 1, err
-    assert summary[0].startswith(f"review-scratch: sweep parent={review_scratch.quoted(str(parent))} orphan_hours="), summary
+    assert summary[0].startswith(f"review-scratch: sweep parent={_q(parent)} orphan_hours="), summary
     assert "\\n" in summary[0] and "é" in summary[0], summary
     assert not [ln for ln in err.splitlines() if ln.startswith("review-scratch: warning: FORGED")], err
 
@@ -14749,7 +14749,9 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "either. The quoting writes every character `str.isprintable()` rejects as a lowercase `\\uXXXX` escape (a "
         "surrogate pair above U+FFFF), including NEL, U+2028, U+2029 and direction overrides such as U+202E, so no "
         "Unicode line separator splits a line and no override reorders it; printable non-ASCII text such as `é` "
-        "stays as it is, and the quoted text stays JSON that decodes to the original. "
+        "stays as it is, and the quoted text stays JSON that decodes to the original for every path or argument the "
+        "OS can yield; only a lone high surrogate directly followed by a lone low surrogate, which no such path "
+        "holds, reads back as the one character that pair encodes. "
         "An error's own text after it, such as an OSError's, shows its file name in Python's escaped repr "
         "instead, and argparse's own usage errors, such as `unrecognized arguments`, echo the arguments as typed. "
         "Among the script's own lines, the one exception is the `end` and `begin` status lines (`absent=`, `removed=`, `left=` and `root=`), which "

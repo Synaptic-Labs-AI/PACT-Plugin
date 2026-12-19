@@ -1695,8 +1695,11 @@ def quoted(text):
 
     Every character str.isprintable() rejects is written as its \\uXXXX escape, so a
     Unicode line separator (NEL, U+2028, U+2029) cannot split the line and a
-    direction override cannot reorder it; printable non-ASCII stays readable, and
-    json.loads returns the original text.
+    direction override cannot reorder it; printable non-ASCII stays readable.
+    json.loads returns the original text for every path or argument the OS can
+    yield, since os.fsdecode maps an undecodable byte only to U+DC80-U+DCFF. A
+    lone high surrogate directly followed by a lone low one, which no such text
+    holds, reads back as the one character that pair encodes.
     """
     return "".join(
         char if char.isprintable() else _escape_unprintable(char)
