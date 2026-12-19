@@ -74,6 +74,14 @@ def _folded(text):
     return " ".join(text.split()).casefold()
 
 
+def _keep1_paragraph(name):
+    """The one blank-line-delimited paragraph of command NAME that holds `--keep 1`."""
+    text = (WRAPUP_PATH.parent / name).read_text(encoding="utf-8")
+    paragraphs = [p for p in re.split(r"\n[ \t]*\n", text) if "--keep 1" in p]
+    assert len(paragraphs) == 1, f"{name} no longer has exactly one keep-1 paragraph"
+    return paragraphs[0]
+
+
 def _section(content, heading_prefix):
     """Return the body of the '## <heading_prefix>...' section, from the heading
     up to (but excluding) the next '## ' top-level heading.
@@ -212,7 +220,7 @@ class TestStep3ReviewScratchSweep:
             "step 3 no longer says the sweep runs whatever the state of this "
             "session's own rounds"
         )
-        assert "moved-aside leftover" not in step3, (
+        assert _folded("moved-aside leftover") not in _folded(step3), (
             "step 3 describes the sweep's moved-aside leftovers; that disclosure has one home, "
             "the sweep's help and the changelog"
         )
@@ -294,10 +302,11 @@ class TestStep3ReviewScratchSweep:
             "kept round to another session's sweep, or no longer names "
             "the sweeping session's orphan age"
         )
-        assert _folded("`PACT_REVIEW_ORPHAN_HOURS` when it is set") not in _folded(prune[0]), (
+        paragraph = _keep1_paragraph("refresh.md")
+        assert _folded("`PACT_REVIEW_ORPHAN_HOURS` when it is set") not in _folded(paragraph), (
             "refresh.md quotes the lead's own orphan age; the age that applies is the sweeping session's"
         )
-        assert _folded("by default and never under") not in _folded(prune[0]), (
+        assert _folded("by default and never under") not in _folded(paragraph), (
             "refresh.md gives an orphan-age floor with no exception; it is never under the minimum unless it is 0, "
             "which turns the sweep off"
         )
@@ -320,10 +329,11 @@ class TestStep3ReviewScratchSweep:
             "to another session's sweep, or no longer names "
             "the sweeping session's orphan age"
         )
-        assert _folded("`PACT_REVIEW_ORPHAN_HOURS` when it is set") not in _folded(prune[0]), (
+        paragraph = _keep1_paragraph("pause.md")
+        assert _folded("`PACT_REVIEW_ORPHAN_HOURS` when it is set") not in _folded(paragraph), (
             "pause.md quotes the lead's own orphan age; the age that applies is the sweeping session's"
         )
-        assert _folded("by default and never under") not in _folded(prune[0]), (
+        assert _folded("by default and never under") not in _folded(paragraph), (
             "pause.md gives an orphan-age floor with no exception; it is never under the minimum unless it is 0, "
             "which turns the sweep off"
         )

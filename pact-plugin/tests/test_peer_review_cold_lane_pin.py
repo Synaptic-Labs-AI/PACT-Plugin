@@ -895,9 +895,9 @@ class TestReviewScratchLifecycle:
         """The lead builds every sweep itself; no command file tells it to run a
         command the exit-3 message or a warning line names."""
         for path in sorted(PEER_REVIEW.parent.glob("*.md")):
-            flat = " ".join(path.read_text(encoding="utf-8").split())
+            flat = _folded(path.read_text(encoding="utf-8"))
             for gone in ("run that command", "the command the message names", "names a `sweep` command"):
-                assert gone not in flat, (
+                assert _folded(gone) not in flat, (
                     f"{path.name} tells the lead to {gone!r}; the lead builds every sweep itself and "
                     "never runs a command the helper's output names"
                 )
@@ -906,21 +906,21 @@ class TestReviewScratchLifecycle:
         """Clauses that only explained why an action is safe are gone from the
         command files; the CHANGELOG keeps the reasons."""
         for path in sorted(PEER_REVIEW.parent.glob("*.md")):
-            flat = " ".join(path.read_text(encoding="utf-8").split())
+            flat = _folded(path.read_text(encoding="utf-8"))
             for gone in (
                 "never deletes a round in this session's root",
                 "records end with the session that wrote them",
                 "never stop it, as with the sweep below",
                 "another session's sweep moved the root, so re-run",
             ):
-                assert gone not in flat, (
+                assert _folded(gone) not in flat, (
                     f"{path.name} carries the rationale clause {gone!r}; command files take bare "
                     "instructions and the CHANGELOG keeps the reasons"
                 )
 
     def test_dispatch_states_the_records_rule_as_an_instruction(self):
         """The one-session records rule is an instruction, not a description."""
-        assert "The sweep's records last only for the session that wrote them" not in _dispatch_block(), (
+        assert _folded("The sweep's records last only for the session that wrote them") not in _folded(_dispatch_block()), (
             "the Dispatch paragraph describes the one-session records rule; it states it as an instruction"
         )
 
@@ -941,7 +941,7 @@ class TestReviewScratchLifecycle:
     def test_the_lane_name_mistake_is_not_called_a_refusal(self):
         """A bad lane name exits 1, so the warm paragraph no longer
         calls it a refusal."""
-        assert "a lane-name refusal" not in _peer_review_text(), (
+        assert _folded("a lane-name refusal") not in _folded(_peer_review_text()), (
             "peer-review.md again calls a lane-name usage error a refusal"
         )
 
@@ -965,7 +965,7 @@ class TestReviewScratchLifecycle:
             ("sweep can take its", "the Dispatch paragraph gives instructions, not the sweep's spending"),
             ("a few fixed-size metadata reads", "the Dispatch paragraph gives instructions, not the sweep's spending"),
         ):
-            assert gone not in text, f"peer-review.md carries {gone!r}; {rule}"
+            assert _folded(gone) not in _folded(text), f"peer-review.md carries {gone!r}; {rule}"
 
     def test_script_named_only_in_the_dispatch_paragraph(self):
         """Absence arm: the script has one home. A copy in a lifecycle step
@@ -1064,7 +1064,7 @@ class TestReviewScratchLifecycle:
         text = " ".join(_peer_review_text().split())
         assert text.count("discard the rounds in the aside once it judges the aside idle") == 2
         assert text.count("renaming the aside back to the root's name keeps them") == 2
-        assert "this `begin` discards the rounds in the aside" not in text, (
+        assert _folded("this `begin` discards the rounds in the aside") not in _folded(text), (
             "peer-review.md says the begin discards the aside's rounds; a sweep does, once it judges the aside idle"
         )
 
@@ -1217,9 +1217,9 @@ class TestReviewScratchLifecycle:
 
     def test_moved_root_rerun_drops_the_empty_lanes_claim(self):
         region = _review_scratch_block()
-        flat = " ".join(region.split())
+        flat = _folded(region)
         for old in ("with empty rounds and lanes at the same paths", "its scratch is gone"):
-            assert old not in flat, (
+            assert _folded(old) not in flat, (
                 f"the moved-root re-run still claims {old!r}; begin re-creates only the lane it is run for"
             )
 

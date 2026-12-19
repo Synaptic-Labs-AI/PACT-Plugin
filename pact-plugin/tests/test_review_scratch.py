@@ -699,6 +699,30 @@ def test_nan_threshold_from_environment_is_refused(tmp_path, capsys, monkeypatch
     assert out == ""
     assert not (root / "r01").exists()
 
+@pytest.mark.parametrize(
+    ("flag", "env", "default", "suffix"),
+    [
+        (None, None, 5.0, ""),
+        (None, None, float("nan"), ""),
+        (None, "5", 96.0, " (from PACT_REVIEW_ORPHAN_HOURS)"),
+        (5.0, None, 96.0, ""),
+    ],
+    ids=["default-too-low", "default-not-finite", "env", "flag"],
+)
+def test_an_orphan_age_error_names_the_variable_only_when_it_gave_the_value(monkeypatch, flag, env, default, suffix):
+    """A refused orphan age names PACT_REVIEW_ORPHAN_HOURS as its source only when the
+    value came from that variable, never for the default or the flag."""
+    monkeypatch.setattr(review_scratch, "DEFAULT_ORPHAN_HOURS", default)
+    if env is None:
+        monkeypatch.delenv("PACT_REVIEW_ORPHAN_HOURS", raising=False)
+    else:
+        monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", env)
+    with pytest.raises(review_scratch.UsageError) as exc:
+        review_scratch.resolve_orphan_hours(flag)
+    message = str(exc.value)
+    value = "nan" if default != default else "5"
+    assert message.endswith(f": {value}{suffix}"), message
+
 
 def test_group_writable_root_is_refused(tmp_path, capsys):
     root = make_root(tmp_path)
@@ -6020,6 +6044,49 @@ def test_a_named_record_that_no_longer_holds_does_not_hide_a_dev_ino_one(tmp_pat
     assert rc == 0, err
     assert _reasons(payload)[aside.name] == f"{expected} (cached)", payload
 
+def _stuck_entry_case(tmp_path):
+    """An aside whose cannot-delete record under its own name holds by its stamps and
+    window, but whose stuck entry r01/stuck.txt is gone; a stamp-only cannot-delete
+    record for the same directory sits under an earlier aside name."""
+    parent = sweep_parent_dir(tmp_path)
+    aside = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-4242-{LEFTOVER_SUFFIX}"
+    (aside / "r01").mkdir(mode=0o700, parents=True)
+    (aside / "r01" / "stuck.txt").write_text("x", encoding="utf-8")
+    named = _leftover_record(aside, f"{review_scratch.CANNOT_DELETE_REASON}: named", NOW - HOUR, "r01/stuck.txt")
+    (aside / "r01" / "stuck.txt").unlink()
+    st = os.stat(aside)
+    named.update(mtime_ns=st.st_mtime_ns, ctime_ns=st.st_ctime_ns)  # still a hit by its stamps
+    other = _stamps(aside, f"{review_scratch.CANNOT_DELETE_REASON}: other", NOW - 2 * HOUR)
+    return aside, st, named, other
+
+
+def test_a_named_record_whose_stuck_entry_is_gone_does_not_hide_a_dev_ino_one(tmp_path, clock):
+    """A named record that holds by its stamps and window but whose stuck entry is gone
+    does not decide: the valid record found by device and inode does."""
+    aside, st, named, other = _stuck_entry_case(tmp_path)
+    cache = {aside.name: named, f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-4141-cafebabe": other}
+    fd = os.open(aside, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        record = review_scratch._cached_record(cache, aside.name, "leftover", st, 96 * HOUR, fd=fd)
+    finally:
+        os.close(fd)
+    assert record is not None and record["reason"] == other["reason"], record
+
+
+@pytest.mark.parametrize("case", ["lapsed", "stuck-entry-gone"])
+def test_a_named_record_that_misses_is_returned_when_no_dev_ino_one_hits(tmp_path, clock, case):
+    """With no other record for the directory, a leftover's named record that no longer
+    holds is still returned as it is, so the caller can carry it forward."""
+    aside, st, named, _other = _stuck_entry_case(tmp_path)
+    if case == "lapsed":
+        named["when"] = NOW - 2 * 96 * HOUR
+    fd = os.open(aside, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        record = review_scratch._cached_record({aside.name: named}, aside.name, "leftover", st, 96 * HOUR, fd=fd)
+    finally:
+        os.close(fd)
+    assert record == named, record
+
 
 @pytest.mark.parametrize("case", ["name-free", "name-taken", "no-marker"])
 def test_a_leftover_found_live_on_the_recheck_goes_back_to_its_root_name(tmp_path, capsys, clock, monkeypatch, case):
@@ -6064,6 +6131,37 @@ def test_a_leftover_found_live_on_the_recheck_goes_back_to_its_root_name(tmp_pat
             assert (root / "r01" / "mine.txt").is_file()
         else:
             assert not root.exists()
+
+@pytest.mark.parametrize("verdict", ["budget", "walk-limit", "error"])
+def test_a_leftover_not_found_live_on_the_recheck_keeps_its_aside_name(tmp_path, capsys, clock, monkeypatch, verdict):
+    """Only a re-check that finds the leftover live sends it back to its session
+    root's name: one whose re-check runs out of time, stops at its walk limit or
+    fails goes back under its aside name, though its own marker names the session and the name is
+    free, with no 'renamed it back' warning."""
+    parent = sweep_parent_dir(tmp_path)
+    aside = _make_leftover(parent, "0a1b2c3d", 4242, 200)
+    (aside / review_scratch.SESSION_MARKER).write_text("0a1b2c3d\n", encoding="utf-8")
+    _age(aside / review_scratch.SESSION_MARKER, 200)
+    _age(aside / "r01", 200)
+    _age(aside, 200)
+    root = parent / "pact-review-0a1b2c3d"
+    real_judge = review_scratch.judge_liveness_fd
+    calls = []
+
+    def judge(fd, display, *args, **kwargs):
+        if not os.path.basename(display).startswith(review_scratch.SWEEPING_PREFIX):
+            return real_judge(fd, display, *args, **kwargs)
+        calls.append(display)
+        return ("stale", "") if len(calls) == 1 else (verdict, "boom" if verdict == "error" else "")
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0 and payload["swept"] == [], err
+    assert len(calls) == 2, calls
+    reason = _reasons(payload)[aside.name]
+    assert "restored to" not in reason and not reason.startswith("live"), reason
+    assert (aside / "r01" / "f.txt").is_file() and not root.exists(), sorted(parent.iterdir())
+    assert "renamed it back" not in err, err
 
 
 @pytest.mark.parametrize("ahead", ["beyond-slack", "within-slack", "at-slack"])

@@ -1133,6 +1133,7 @@ def _hours_text(hours):
 
 def resolve_orphan_hours(flag_value):
     """The sweep's idle age in hours; 0 disables the sweep. Mirrors resolve_min_free_gb."""
+    source = ""  # named only when the value came from the variable
     if flag_value is not None:
         hours = flag_value
     else:
@@ -1140,11 +1141,11 @@ def resolve_orphan_hours(flag_value):
         if env_value is None:
             hours = DEFAULT_ORPHAN_HOURS
         else:
+            source = " (from PACT_REVIEW_ORPHAN_HOURS)"
             try:
                 hours = float(env_value)
             except ValueError:
                 raise UsageError(f"PACT_REVIEW_ORPHAN_HOURS is not a number: {env_value!r}")
-    source = "" if flag_value is not None else " (from PACT_REVIEW_ORPHAN_HOURS)"
     if not math.isfinite(hours) or hours < 0:
         raise UsageError(f"orphan age must be a finite number >= 0 hours: {hours}{source}")
     if 0 < hours < MIN_ORPHAN_HOURS:
@@ -1749,7 +1750,7 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None,
 
     When facts holds "walk_on" (a callable taking the entries counted so far)
     and it returns true at the first fresh entry, the walk goes on for up to
-    WALK_ON_LIMIT more entries so facts["newest_mtime"] covers the entries it
+    WALK_ON_LIMIT more entries so facts["newest_dated"] covers the entries it
     reached; the verdict stays fresh whatever stops that walk.
     """
     verdict = _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch,
@@ -1776,7 +1777,7 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
     given, is called at most once per STAMP_EVERY_SECONDS, checked every 256
     entries and before each subdirectory the walk enters (the re-check stamps its
     aside with it); apart from that it makes no mutation. Any other OSError
-    returns error, which keeps the root. facts, when given, receives "newest_mtime"
+    returns error, which keeps the root. facts, when given, receives "newest_dated"
     (the newest counted entry the walk reached).
     """
     stack = []
@@ -1803,7 +1804,7 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
 
     def counted_at(mtime):
         if facts is not None:
-            facts["newest_mtime"] = max(facts.get("newest_mtime", mtime), mtime)
+            facts["newest_dated"] = max(facts.get("newest_dated", mtime), mtime)
 
     def maybe_touch():
         nonlocal touched
@@ -2978,7 +2979,7 @@ class _SweepCandidate:
                 self.cache_out[self.name] = {
                     "dev": cst.st_dev, "ino": cst.st_ino, "mtime_ns": cst.st_mtime_ns,
                     "ctime_ns": cst.st_ctime_ns, "reason": LIVE_REASON,
-                    "when": min(facts["newest_mtime"], _now()),
+                    "when": min(facts["newest_dated"], _now()),
                 }
                 if self.undeletable is not None:
                     # Kept inside, undated, so a later stale verdict keeps the root again.
