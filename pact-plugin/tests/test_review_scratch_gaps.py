@@ -471,7 +471,7 @@ def test_wrap_ups_sweep_keeps_a_root_an_earlier_sweep_could_not_delete(tmp_path,
         results[step] = run(capsys, *steps[step])
     rc, _out, err = results["sweep"]
     assert rc == 0, f"wrap-up's sweep failed on the root again: {err}"
-    assert "although it is stale: cannot delete: " in err and "(cached)" in err, err
+    assert 'although it is stale: "cannot delete: ' in err and '(cached)";' in err, err
     assert results["prune"][0] == 0, results["prune"][2]
     assert not own.exists()
 

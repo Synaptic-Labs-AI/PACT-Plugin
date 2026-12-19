@@ -266,13 +266,14 @@ HELP_END = f"""\
 Remove round --label under --root. Prints no JSON; a part it could not remove
 is reported (exit 4). A round missing under --root reports absent= (exit 0);
 when a sweep moved this session's root aside and the aside's own marker names
-this session, a warning names the aside: the aside may still hold the round
-and a sweep may still be deleting it. When the root is absent, renaming the
-aside back to the root once no sweep is running keeps what remains, as for
-prune; when a newer root holds the root's name, copy what is needed out of the
-aside once no sweep is running and never rename it over the root, which would
-replace the newer root. Once a begin runs after the aside has been unchanged
-for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard it when it judges the aside idle.
+this session, a warning names every such aside: an aside may still hold the
+round and a sweep may still be deleting it. When the root is absent, renaming
+one aside back to the root once no sweep is running keeps what it holds, as
+for prune, and what is needed is copied out of any other; when a newer root
+holds the root's name, copy what is needed out of the asides once no sweep is
+running and never rename one over the root, which would replace the newer
+root. Once a begin runs after an aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep
+can discard it when it judges that aside idle.
 """
 
 HELP_PRUNE = f"""\
@@ -288,11 +289,12 @@ it also names each other child it removes (not a round, the session marker, the
 sweep cache or its temporary file) on its own line after the summary line, as
 'review-scratch: prune removed PATH (not a round)'. A root that is absent
 reports kept=- pruned=- skipped=- and exits 0; when a sweep moved it aside and
-the aside's own marker names this session, a warning names the aside: the sweep
-may still be running, or may have died or failed, and once no sweep is running,
-renaming it back to the root keeps this session's rounds, while once a begin
-runs after the aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard them
-when it judges the aside idle. Prints no JSON.
+the aside's own marker names this session, a warning names every such aside:
+the sweep may still be running, or may have died or failed, and once no sweep
+is running, renaming one aside back to the root keeps its rounds (copy what is
+needed out of any other), while once a begin runs after an aside has been
+unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard it when it judges that aside idle.
+Prints no JSON.
 """
 
 HELP_SWEEP = f"""\
@@ -1157,7 +1159,9 @@ def scan_rounds(root, root_real):
                 skipped.append(entry.name)
                 continue
             if not in_root(entry.path, root_real):
-                warnings.append(f"review-scratch: warning: skipped {entry.path}: outside the root")
+                warnings.append(
+                    f"review-scratch: warning: skipped {quoted(entry.path)}: outside the root"
+                )
                 skipped.append(entry.name)
                 continue
             candidates.append((entry.path, entry.name, mtime))
@@ -1383,7 +1387,7 @@ def _clear_tmp_once(round_path, failures, warnings, parent_fd=None, name=None):
         inspect_warning(tmp, exc, warnings)
         return
     if stat.S_ISLNK(st.st_mode):
-        warnings.append(f"review-scratch: warning: skipped {tmp}: symlink")
+        warnings.append(f"review-scratch: warning: skipped {quoted(tmp)}: symlink")
         return
     if not stat.S_ISDIR(st.st_mode):
         return
@@ -1509,7 +1513,7 @@ def _clear_lane_tmps_once(round_path, failures, warnings, parent_fd=None, name=N
                     else:
                         reason = "not a directory"
                     warnings.append(
-                        f"review-scratch: warning: skipped {lane_path}: {reason}"
+                        f"review-scratch: warning: skipped {quoted(lane_path)}: {reason}"
                     )
                     continue
                 inspect_warning(lane_path, exc, warnings)
@@ -1527,7 +1531,7 @@ def _clear_lane_tmps_once(round_path, failures, warnings, parent_fd=None, name=N
                 if stat.S_ISLNK(lane_tmp_st.st_mode):
                     warnings.append(
                         f"review-scratch: warning: skipped "
-                        f"{os.path.join(lane_path, 'tmp')}: symlink"
+                        f"{quoted(os.path.join(lane_path, 'tmp'))}: symlink"
                     )
                     continue
                 if not stat.S_ISDIR(lane_tmp_st.st_mode):
@@ -1705,7 +1709,7 @@ def open_sweep_parent(parent):
 
 def _not_a_directory_warning(path):
     """The warning scan_rounds writes for a round-named non-directory; cmd_prune matches it."""
-    return f"review-scratch: warning: skipped {path}: not a directory"
+    return f"review-scratch: warning: skipped {quoted(path)}: not a directory"
 
 
 def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None,
@@ -2124,12 +2128,14 @@ def _read_sweep_cache_bytes(own_fd):
         os.close(fd)
 
 
-def _read_sweep_cache(own_fd):
+def _read_sweep_cache(own_fd, pdisp):
     """The roots an earlier sweep kept unjudged: {name: record}; {} on any doubt.
 
     The record lives in the sweeper's OWN root, never in the judged root, whose
     times it would refresh. A missing, foreign, oversized or malformed file
-    reads as empty, so the sweep walks as if there were no cache.
+    reads as empty, so the sweep walks as if there were no cache. pdisp is the
+    sweep parent as displayed; a record whose session root is not a root name
+    directly under it is dropped.
     """
     raw = _read_sweep_cache_bytes(own_fd)
     if raw is None:
@@ -2142,7 +2148,7 @@ def _read_sweep_cache(own_fd):
         return {}
     records = {}
     for name, record in data.items():
-        if not _valid_record(record) or type(record.get("from_root", False)) is not bool:
+        if not _valid_record(record, pdisp) or type(record.get("from_root", False)) is not bool:
             continue
         record = _without_bad_entry(record)
         held = record.get("held")
@@ -2150,7 +2156,7 @@ def _read_sweep_cache(own_fd):
             # A cannot-delete record kept inside a live record; any other shape is dropped.
             if (
                 record["reason"] == LIVE_REASON
-                and _valid_record(held)
+                and _valid_record(held, pdisp)
                 and type(held.get("from_root", False)) is bool
                 and held["reason"].startswith(CANNOT_DELETE_REASON)
             ):
@@ -2161,13 +2167,25 @@ def _read_sweep_cache(own_fd):
     return records
 
 
-def _valid_record(record):
-    """A cache record with integer stamps, a string reason and a valid time."""
+def _valid_record(record, pdisp):
+    """A cache record with integer stamps, a string reason, a valid time and, when
+    it names one, a session root that is a root name directly under pdisp."""
     return (
         isinstance(record, dict)
         and all(type(record.get(key)) is int for key in ("dev", "ino", "mtime_ns", "ctime_ns"))
         and isinstance(record.get("reason"), str)
         and _valid_when(record.get("when"))
+        and ("root" not in record or _valid_root(record["root"], pdisp))
+    )
+
+
+def _valid_root(root, pdisp):
+    """A record's session root: a string naming pact-review-TAG directly under pdisp,
+    so it holds no control character pdisp does not."""
+    return (
+        isinstance(root, str)
+        and os.path.dirname(root) == pdisp
+        and SWEEP_ROOT_RE.fullmatch(os.path.basename(root)) is not None
     )
 
 
@@ -2403,463 +2421,550 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
     while the record holds (the sweep command still judges it); one never walked keeps only an
     earlier record, and one left as an aside because its name is taken gets none.
     """
-    display = os.path.join(pdisp, name)
-    cache_in = {} if cache_in is None else cache_in
-    cache_out = {} if cache_out is None else cache_out
-    left = [] if left is None else left
+    return _SweepCandidate(
+        parent_fd, pdisp, name, own_session, parent_dev, threshold_s, dry_run,
+        warnings, result, cache_in, cache_out, deadline, left,
+    ).run()
 
-    def judge(fd, where, limit, touch=None, facts=None, since=None):
+
+class _SweepCandidate:
+    """One _sweep_one call: the shared state, the helpers each step uses, and the
+    steps in their fixed order. A step returns True once the entry's outcome is
+    recorded (a skip, an unjudged keep, a failure or a dry-run sweep), so run()
+    stops there; the helpers that record an outcome return True for that."""
+
+    kind: str
+    tag: str
+    st: os.stat_result
+    fd: int
+    fst: os.stat_result
+    new: str
+    new_display: str
+
+    def __init__(self, parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
+                 dry_run, warnings, result, cache_in, cache_out, deadline, left):
+        self.parent_fd, self.pdisp, self.name = parent_fd, pdisp, name
+        self.own_session, self.parent_dev, self.threshold_s = own_session, parent_dev, threshold_s
+        self.dry_run, self.warnings, self.result = dry_run, warnings, result
+        self.deadline = deadline
+        self.display = os.path.join(pdisp, name)
+        self.cache_in = {} if cache_in is None else cache_in
+        self.cache_out = {} if cache_out is None else cache_out
+        self.left = [] if left is None else left
+        self.leftover_match = None
+        self.owned = False
+        self.found = self.cached = None
+        self.stamp_failed = []
+        self.undeletable = None  # a held cannot-delete record of a root renamed back, set below
+
+    def run(self):
+        if self._classify() or self._precheck() or self._open():
+            return None
+        try:
+            for step in (
+                self._identity, self._vouch, self._found_live_record, self._held_record,
+                self._cached_keep, self._budget_order, self._first_walk, self._move_aside,
+                self._recheck,
+            ):
+                if step():
+                    return None
+            self._delete()
+            return None
+        finally:
+            if self.owned:
+                os.close(self.fd)
+
+    def judge(self, fd, where, limit, touch=None, facts=None, since=None):
         # Only a round-start begin caps the entries a walk visits; the sweep command walks all.
         # since: only a change after it counts (a held root, whose failed delete re-dated
         # what it entered or emptied before its record was dated).
         now = _now()
-        window = threshold_s if since is None else min(threshold_s, max(0.0, now - since))
+        window = self.threshold_s if since is None else min(self.threshold_s, max(0.0, now - since))
         return judge_liveness_fd(
-            fd, where, now, window, limit, entry_cap=deadline is not None,
+            fd, where, now, window, limit, entry_cap=self.deadline is not None,
             touch=touch, facts=facts,
         )
 
-    def out_of_time():
-        return deadline is not None and _monotonic() >= deadline
+    def out_of_time(self):
+        return self.deadline is not None and _monotonic() >= self.deadline
 
-    def skip(reason):
-        result["skipped"].append({"path": display, "reason": reason})
+    def skip(self, reason):
+        self.result["skipped"].append({"path": self.display, "reason": reason})
+        return True
 
-    def fail(path, error):
-        result["failed"].append({"path": path, "error": error})
+    def fail(self, path, error):
+        self.result["failed"].append({"path": path, "error": error})
+        return True
 
-    def unjudged(reason, kept=display, again=False):
+    def unjudged(self, reason, again=False):
         """Keep a root no liveness verdict was reached for, and say so on stderr."""
-        warnings.append(unjudged_warning(kept, reason, again))
-        return skip(reason)
+        self.warnings.append(unjudged_warning(self.display, reason, again))
+        return self.skip(reason)
 
-    def budget_record(entry_st):
+    def budget_record(self, entry_st):
         """A budget record for an entry the round-start budget left after walking it."""
         return {
             "dev": entry_st.st_dev, "ino": entry_st.st_ino, "mtime_ns": entry_st.st_mtime_ns,
             "ctime_ns": entry_st.st_ctime_ns, "reason": BUDGET_REASON, "when": _now(),
         }
 
-    def keep_record(entry_st):
+    def keep_record(self, entry_st):
         """Keep the entry's existing record, unchanged, when this sweep reaches no
         conclusion about it (its 'when' is never extended)."""
         if entry_st is None:
-            record = cache_in.get(name)
+            record = self.cache_in.get(self.name)
         else:
-            record = _cached_record(cache_in, name, kind, entry_st, threshold_s)
+            record = _cached_record(self.cache_in, self.name, self.kind, entry_st, self.threshold_s)
         if record is not None:
-            cache_out[name] = record
+            self.cache_out[self.name] = record
 
-    def kept_unsafe(reason, entry_st):
+    def kept_unsafe(self, reason, entry_st):
         """Report a root of this user's that the safety gate keeps for good; a
         symlink, a non-directory or another user's entry is not reported.
         Recorded like a no-marker root, so a round-start begin warns once until
         the record lapses at the orphan age; the sweep command reports it each run."""
         if reason not in ("group/other-writable", "other device"):
-            return skip(reason)
-        cached = cache_in.get(name)
+            return self.skip(reason)
+        cached = self.cache_in.get(self.name)
         if (
             cached is not None
             and cached["reason"] == reason
-            and _sweep_cache_hit(cached, entry_st, _now(), threshold_s)
+            and _sweep_cache_hit(cached, entry_st, _now(), self.threshold_s)
         ):
-            cache_out[name] = cached  # keeps its first time, so it expires at the orphan age
+            self.cache_out[self.name] = cached  # keeps its first time, so it expires at the orphan age
             reason = f"{reason} (cached)"
-            return skip(reason) if deadline is not None else unjudged(reason)
-        cache_out[name] = {
+            return self.skip(reason) if self.deadline is not None else self.unjudged(reason)
+        self.cache_out[self.name] = {
             "dev": entry_st.st_dev, "ino": entry_st.st_ino, "mtime_ns": entry_st.st_mtime_ns,
             "ctime_ns": entry_st.st_ctime_ns, "reason": reason, "when": _now(),
         }
-        return unjudged(reason)
+        return self.unjudged(reason)
 
-    def kept_stale(reason):
+    def kept_stale(self, reason):
         """Keep a root judged stale that could not be moved aside, and say so."""
-        warnings.append(stale_kept_warning(display, reason))
-        return skip(reason)
+        self.warnings.append(stale_kept_warning(self.display, reason))
+        return self.skip(reason)
 
-    stamp_failed = []
-    undeletable = None  # a held cannot-delete record of a root renamed back, set below
-
-    def stamp(fd):
+    def stamp(self, fd):
         """Refresh an aside's time so a concurrent sweeper reads it as active."""
         try:
             now = _now()
             os.utime(fd, times=(now, now))
         except OSError as exc:
-            if not stamp_failed:  # once per aside: a long delete calls this often
-                stamp_failed.append(exc)
-                warnings.append(
+            if not self.stamp_failed:  # once per aside: a long delete calls this often
+                self.stamp_failed.append(exc)
+                self.warnings.append(
                     f"review-scratch: warning: cannot refresh the sweep aside's time "
-                    f"{display}: {exc}"
+                    f"{self.display}: {exc}"
                 )
 
-    def restore_root():
+    def restore_root(self):
         """Rename a live leftover aside back to its session root's name, never
         replacing anything; the restored path, or None when the name is taken
         or the rename fails (the aside is then kept as it is)."""
-        target = ROOT_PREFIX + tag
+        target = ROOT_PREFIX + self.tag
         try:
-            if not _rename_noreplace_at(name, target, parent_fd):
-                if _name_taken_at(parent_fd, target):
+            if not _rename_noreplace_at(self.name, target, self.parent_fd):
+                if _name_taken_at(self.parent_fd, target):
                     return None
-                os.rename(name, target, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+                os.rename(self.name, target, src_dir_fd=self.parent_fd, dst_dir_fd=self.parent_fd)
         except OSError:
             return None
-        restored = os.path.join(pdisp, target)
-        warnings.append(
-            f"review-scratch: warning: sweep found {display} live and renamed it back to {restored}"
+        restored = os.path.join(self.pdisp, target)
+        self.warnings.append(
+            f"review-scratch: warning: sweep found {self.display} live and renamed it back "
+            f"to {restored}"
         )
         return restored
 
-    def unjudged_walk(reason, fd, permanent=True):
+    def unjudged_walk(self, reason, fd, permanent=True):
         """unjudged() for a walk verdict; a permanent one is recorded so the next
         sweep skips the walk. A transient error (a vanished path, EMFILE) is not."""
         if not permanent:
-            return unjudged(reason, again=True)
+            return self.unjudged(reason, again=True)
         try:
             cst = os.fstat(fd)
         except OSError:
-            return unjudged(reason)
-        if undeletable is None:  # a held cannot-delete record outlasts a non-verdict
-            cache_out[name] = {
+            return self.unjudged(reason)
+        if self.undeletable is None:  # a held cannot-delete record outlasts a non-verdict
+            self.cache_out[self.name] = {
                 "dev": cst.st_dev, "ino": cst.st_ino, "mtime_ns": cst.st_mtime_ns,
                 "ctime_ns": cst.st_ctime_ns, "reason": reason, "when": _now(),
             }
-        return unjudged(reason)
+        return self.unjudged(reason)
 
-    root_match = SWEEP_ROOT_RE.fullmatch(name)
-    leftover_match = SWEEP_LEFTOVER_RE.fullmatch(name)
-    if root_match:
-        kind, tag = "root", root_match.group(1)
-        if tag == own_session:
-            return skip("own session")
-    elif leftover_match:
-        kind, tag = "leftover", leftover_match.group(1)
-    else:
-        return skip("name is not a session tag")
-
-    try:
-        st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-    except FileNotFoundError:
-        return skip("vanished")
-    except OSError as exc:
-        keep_record(None)
-        return unjudged(f"unreadable: {exc}", again=exc.errno in TRANSIENT_ERRNOS)
-    reason = _candidate_unsafe(st, parent_dev)
-    if reason is not None:
-        return kept_unsafe(reason, st)
-    if leftover_match and _leftover_active(st):
-        keep_record(st)
-        cached = _cached_record(cache_in, name, kind, st, threshold_s)
+    def recorded(self, reason):
+        """This root's cache record when it holds reason and still matches, else None."""
+        cached = self.cache_in.get(self.name)
         if (
             cached is not None
-            and cached["reason"].startswith(CANNOT_DELETE_REASON)
-            and _sweep_cache_hit(cached, st, _now(), _record_window(cached, threshold_s))
+            and cached["reason"] == reason
+            and _sweep_cache_hit(cached, self.fst, _now(), self.threshold_s)
         ):
-            # This session's own failed delete left it, not a running sweeper.
-            return skip(f"{cached['reason']} (cached)")
-        return skip("sweeper running")
-    if leftover_match and max(st.st_mtime, st.st_ctime) > _now() + FUTURE_SLACK_SECONDS:
-        # A clock set back: its date says nothing about a running sweeper.
-        warnings.append(
-            f"review-scratch: warning: sweep found {display} dated more than "
-            f"{FUTURE_SLACK_SECONDS / 3600:g} h ahead, so it is judged instead of being "
-            f"taken for a running sweeper's"
-        )
+            return cached
+        return None
 
-    try:
-        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
-    except FileNotFoundError:
-        return skip("vanished")  # renamed or removed since the lstat, as by another sweeper
-    except OSError as exc:
-        keep_record(st)
-        return unjudged(f"cannot open: {exc}", again=exc.errno in TRANSIENT_ERRNOS)
-    owned = True
-    try:
+    def kept_unvouched(self, reason):
+        """Keep a root whose marker cannot vouch for it (none and no rNN, another
+        session's, not a regular file), recorded so a round-start begin skips it
+        silently while the record holds; the sweep command reports it each run."""
+        cached = self.recorded(reason)
+        if cached is not None:
+            self.cache_out[self.name] = cached  # keeps its first time, so it expires at the orphan age
+            reason = f"{reason} (cached)"
+            # A round-start begin (the only caller with a deadline) does not repeat it.
+            return self.skip(reason) if self.deadline is not None else self.unjudged(reason)
+        return self.unjudged_walk(reason, self.fd)
+
+    def rename_back(self, why):
+        """Move the aside back to its name without replacing anything; True when
+        done, else the outcome is already recorded (warned skip or failure)."""
+        taken = f"{why}; left as {self.pdisp}/{self.new} because {self.name} exists"
         try:
-            fst = os.fstat(fd)
+            # Native no-replace makes the existence check atomic; elsewhere check, then rename.
+            if not _rename_noreplace_at(self.new, self.name, self.parent_fd):
+                if _name_taken_at(self.parent_fd, self.name):
+                    self.warnings.append(f"review-scratch: warning: {taken}")
+                    self.skip(taken)
+                    return False
+                os.rename(self.new, self.name, src_dir_fd=self.parent_fd, dst_dir_fd=self.parent_fd)
+        except FileExistsError:
+            self.warnings.append(f"review-scratch: warning: {taken}")
+            self.skip(taken)
+            return False
         except OSError as exc:
-            keep_record(st)
-            return unjudged(f"cannot judge: {display}: {exc}", again=exc.errno in TRANSIENT_ERRNOS)
-        if (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
-            return skip("changed during check")
-        reason = _candidate_unsafe(fst, parent_dev)
-        if reason is not None:
-            return kept_unsafe(reason, fst)
+            self.fail(self.display, f"rename back failed, left as {self.pdisp}/{self.new}: {exc}")
+            return False
+        return True
 
-        def recorded(reason):
-            """This root's cache record when it holds reason and still matches, else None."""
-            cached = cache_in.get(name)
+    def _classify(self):
+        root_match = SWEEP_ROOT_RE.fullmatch(self.name)
+        self.leftover_match = SWEEP_LEFTOVER_RE.fullmatch(self.name)
+        if root_match:
+            self.kind, self.tag = "root", root_match.group(1)
+            if self.tag == self.own_session:
+                return self.skip("own session")
+        elif self.leftover_match:
+            self.kind, self.tag = "leftover", self.leftover_match.group(1)
+        else:
+            return self.skip("name is not a session tag")
+
+    def _precheck(self):
+        try:
+            self.st = os.stat(self.name, dir_fd=self.parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return self.skip("vanished")
+        except OSError as exc:
+            self.keep_record(None)
+            return self.unjudged(f"unreadable: {exc}", again=exc.errno in TRANSIENT_ERRNOS)
+        reason = _candidate_unsafe(self.st, self.parent_dev)
+        if reason is not None:
+            return self.kept_unsafe(reason, self.st)
+        if self.leftover_match and _leftover_active(self.st):
+            self.keep_record(self.st)
+            cached = _cached_record(self.cache_in, self.name, self.kind, self.st, self.threshold_s)
             if (
                 cached is not None
-                and cached["reason"] == reason
-                and _sweep_cache_hit(cached, fst, _now(), threshold_s)
+                and cached["reason"].startswith(CANNOT_DELETE_REASON)
+                and _sweep_cache_hit(cached, self.st, _now(), _record_window(cached, self.threshold_s))
             ):
-                return cached
-            return None
+                # This session's own failed delete left it, not a running sweeper.
+                return self.skip(f"{cached['reason']} (cached)")
+            return self.skip("sweeper running")
+        if (
+            self.leftover_match
+            and max(self.st.st_mtime, self.st.st_ctime) > _now() + FUTURE_SLACK_SECONDS
+        ):
+            # A clock set back: its date says nothing about a running sweeper.
+            self.warnings.append(
+                f"review-scratch: warning: sweep found {self.display} dated more than "
+                f"{FUTURE_SLACK_SECONDS / 3600:g} h ahead, so it is judged instead of being "
+                f"taken for a running sweeper's"
+            )
 
-        def kept_unvouched(reason):
-            """Keep a root whose marker cannot vouch for it (none and no rNN, another
-            session's, not a regular file), recorded so a round-start begin skips it
-            silently while the record holds; the sweep command reports it each run."""
-            cached = recorded(reason)
-            if cached is not None:
-                cache_out[name] = cached  # keeps its first time, so it expires at the orphan age
-                reason = f"{reason} (cached)"
-                # A round-start begin (the only caller with a deadline) does not repeat it.
-                return skip(reason) if deadline is not None else unjudged(reason)
-            return unjudged_walk(reason, fd)
-
+    def _open(self):
         try:
-            found = read_session_marker_at(fd, display, owned=True)
+            self.fd = os.open(
+                self.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=self.parent_fd
+            )
+        except FileNotFoundError:
+            return self.skip("vanished")  # renamed or removed since the lstat, as by another sweeper
+        except OSError as exc:
+            self.keep_record(self.st)
+            return self.unjudged(f"cannot open: {exc}", again=exc.errno in TRANSIENT_ERRNOS)
+        self.owned = True
+
+    def _identity(self):
+        try:
+            self.fst = os.fstat(self.fd)
+        except OSError as exc:
+            self.keep_record(self.st)
+            return self.unjudged(
+                f"cannot judge: {self.display}: {exc}", again=exc.errno in TRANSIENT_ERRNOS
+            )
+        if (self.fst.st_dev, self.fst.st_ino) != (self.st.st_dev, self.st.st_ino):
+            return self.skip("changed during check")
+        reason = _candidate_unsafe(self.fst, self.parent_dev)
+        if reason is not None:
+            return self.kept_unsafe(reason, self.fst)
+
+    def _vouch(self):
+        try:
+            self.found = read_session_marker_at(self.fd, self.display, owned=True)
         except Refusal as exc:
-            return kept_unvouched(f"{MARKER_REFUSED_PREFIX}{exc}")
-        if found is not None and found != tag:
-            return kept_unvouched(MARKER_MISMATCH_REASON)
+            return self.kept_unvouched(f"{MARKER_REFUSED_PREFIX}{exc}")
+        if self.found is not None and self.found != self.tag:
+            return self.kept_unvouched(MARKER_MISMATCH_REASON)
         # A leftover's sweeper-made name is its evidence: a half-finished deletion
         # may have taken its marker and rounds, so only a root needs an rNN child.
-        if found is None and kind == "root":
+        if self.found is None and self.kind == "root":
             # Recorded and unchanged: skip the listing; a new rNN directory changes its times.
-            if recorded(NO_MARKER_REASON) is not None:
-                return kept_unvouched(NO_MARKER_REASON)
+            if self.recorded(NO_MARKER_REASON) is not None:
+                return self.kept_unvouched(NO_MARKER_REASON)
             try:
-                helper_made = _has_round_dir(fd)
+                helper_made = _has_round_dir(self.fd)
             except OSError as exc:
-                keep_record(fst)
-                return unjudged(
-                    f"cannot judge: {display}: {exc}", again=exc.errno in TRANSIENT_ERRNOS
+                self.keep_record(self.fst)
+                return self.unjudged(
+                    f"cannot judge: {self.display}: {exc}", again=exc.errno in TRANSIENT_ERRNOS
                 )
             if not helper_made:
-                if fst.st_ctime > _now() + FUTURE_SLACK_SECONDS:
+                if self.fst.st_ctime > _now() + FUTURE_SLACK_SECONDS:
                     # A clock set back: its change time says nothing about a begin in progress.
-                    return kept_unvouched(NO_MARKER_FUTURE_REASON)
-                if _now() - fst.st_ctime < NEW_ROOT_SECONDS:
+                    return self.kept_unvouched(NO_MARKER_FUTURE_REASON)
+                if _now() - self.fst.st_ctime < NEW_ROOT_SECONDS:
                     # Possibly a root another session's begin has made and not yet marked.
-                    return unjudged(NEW_ROOT_REASON)
-                return kept_unvouched(NO_MARKER_REASON)
-        cached = _cached_record(cache_in, name, kind, fst, threshold_s, fd)
+                    return self.unjudged(NEW_ROOT_REASON)
+                return self.kept_unvouched(NO_MARKER_REASON)
+
+    def _found_live_record(self):
+        self.cached = _cached_record(
+            self.cache_in, self.name, self.kind, self.fst, self.threshold_s, self.fd
+        )
         if (
-            deadline is not None
-            and cached is not None
-            and cached["reason"] == LIVE_REASON
-            and _sweep_cache_hit(cached, fst, _now(), threshold_s)
+            self.deadline is not None
+            and self.cached is not None
+            and self.cached["reason"] == LIVE_REASON
+            and _sweep_cache_hit(self.cached, self.fst, _now(), self.threshold_s)
         ):
             # Found live by the sweep command past begin's limits: a round-start begin
             # neither walks it nor warns until the record lapses at the orphan age.
-            cache_out[name] = cached
-            return skip(f"{LIVE_REASON} (cached)")
+            self.cache_out[self.name] = self.cached
+            return self.skip(f"{LIVE_REASON} (cached)")
+
+    def _held_record(self):
         # A cannot-delete record under a root's name (an aside renamed back) keeps
         # the root only once the walk below judges it stale: its session may resume.
         # The failed delete re-dated what it entered or emptied before the record was
         # dated, so the walk counts only changes after the record's date; the record
         # holds for two orphan ages, and each stale judgement re-dates it.
         # A live record can carry one inside it (held), which the same rules apply to.
-        held = cached
-        if cached is not None and cached["reason"] == LIVE_REASON:
-            held = cached.get("held")
+        held = self.cached
+        if self.cached is not None and self.cached["reason"] == LIVE_REASON:
+            held = self.cached.get("held")
         # One that came from a root (kept inside a live record, or marked from_root once
         # held under an aside's name) holds the aside as it would the root, never unwalked.
-        rooted = kind == "leftover" and cached is not None and cached.get("from_root") is True
+        rooted = (
+            self.kind == "leftover"
+            and self.cached is not None
+            and self.cached.get("from_root") is True
+        )
         if (
-            (kind == "root" or rooted)
+            (self.kind == "root" or rooted)
             and held is not None
             and held["reason"].startswith(CANNOT_DELETE_REASON)
-            and _sweep_cache_hit(held, fst, _now(), 2 * threshold_s)
-            and _stuck_entry_matches(held, fd)
+            and _sweep_cache_hit(held, self.fst, _now(), 2 * self.threshold_s)
+            and _stuck_entry_matches(held, self.fd)
         ):
-            undeletable = held
-            if held is cached:
-                cached = None
-            cache_out[name] = undeletable
+            self.undeletable = held
+            if held is self.cached:
+                self.cached = None
+            self.cache_out[self.name] = self.undeletable
         if rooted:
-            cached = None
+            self.cached = None
+
+    def _cached_keep(self):
         if (
-            cached is not None
-            and cached["reason"] != LIVE_REASON
+            self.cached is not None
+            and self.cached["reason"] != LIVE_REASON
             # A budget record only orders; a marker record has its own lookup above,
             # so one whose marker has since been fixed is judged, not kept.
-            and cached["reason"] not in (BUDGET_REASON, NO_MARKER_REASON, MARKER_MISMATCH_REASON)
-            and not cached["reason"].startswith(MARKER_REFUSED_PREFIX)
+            and self.cached["reason"] not in (BUDGET_REASON, NO_MARKER_REASON, MARKER_MISMATCH_REASON)
+            and not self.cached["reason"].startswith(MARKER_REFUSED_PREFIX)
             # The sweep command has no entry cap, so it judges an entry-limit keep again.
-            and not (deadline is None and cached["reason"].startswith(ENTRY_LIMIT_REASON))
-            and _sweep_cache_hit(cached, fst, _now(), threshold_s)
-            and _stuck_entry_matches(cached, fd)
+            and not (self.deadline is None and self.cached["reason"].startswith(ENTRY_LIMIT_REASON))
+            and _sweep_cache_hit(self.cached, self.fst, _now(), self.threshold_s)
+            and _stuck_entry_matches(self.cached, self.fd)
         ):
-            cache_out[name] = cached  # keeps its first time, so it expires at the orphan age
-            if cached["reason"].startswith(CANNOT_DELETE_REASON):
-                warnings.append(undeletable_warning(
-                    display, f"{cached['reason']} (cached)", cached.get("root")
+            self.cache_out[self.name] = self.cached  # keeps its first time, so it expires at the orphan age
+            if self.cached["reason"].startswith(CANNOT_DELETE_REASON):
+                self.warnings.append(undeletable_warning(
+                    self.display, f"{self.cached['reason']} (cached)", self.cached.get("root")
                 ))
-                return skip(f"{cached['reason']} (cached)")
-            return unjudged(f"{cached['reason']} (cached)")
+                return self.skip(f"{self.cached['reason']} (cached)")
+            return self.unjudged(f"{self.cached['reason']} (cached)")
+
+    def _budget_order(self):
         if (
-            deadline is not None
-            and cached is not None
-            and cached["reason"] == BUDGET_REASON
-            and _sweep_cache_hit(cached, fst, _now(), threshold_s)
+            self.deadline is not None
+            and self.cached is not None
+            and self.cached["reason"] == BUDGET_REASON
+            and _sweep_cache_hit(self.cached, self.fst, _now(), self.threshold_s)
         ):
             # A round-start begin does not walk again a root whose walk overran an
             # earlier budget; the sweep command (no deadline) judges it.
-            cache_out[name] = cached  # keeps its first time, so it expires at the orphan age
-            left.append(display)
-            return skip(OVERRUN_SKIP)
-        if out_of_time():
+            self.cache_out[self.name] = self.cached  # keeps its first time, so it expires at the orphan age
+            self.left.append(self.display)
+            return self.skip(OVERRUN_SKIP)
+        if self.out_of_time():
             # Not reached in time: keep an earlier order hint so it stays last.
-            if cached is not None and cached["reason"] == BUDGET_REASON:
-                cache_out[name] = cached
-            left.append(display)
-            return skip("sweep time budget spent")
+            if self.cached is not None and self.cached["reason"] == BUDGET_REASON:
+                self.cache_out[self.name] = self.cached
+            self.left.append(self.display)
+            return self.skip("sweep time budget spent")
+
+    def _first_walk(self):
         facts = {}
-        if deadline is None and kind == "root":
+        if self.deadline is None and self.kind == "root":
             # The sweep command records a root found live where a round-start begin
             # would stop at its entry limit or time budget and warn (an earlier live
             # record re-dates); such a walk goes on past the first fresh entry.
-            cached_live = cached is not None and cached["reason"] in (BUDGET_REASON, LIVE_REASON)
+            cached_live = (
+                self.cached is not None and self.cached["reason"] in (BUDGET_REASON, LIVE_REASON)
+            )
             facts["walk_on"] = lambda seen: seen > WALK_LIMIT or cached_live
-        verdict, detail = judge(
-            fd, display, deadline, facts=facts,
-            since=undeletable["when"] if undeletable is not None else None,
+        verdict, detail = self.judge(
+            self.fd, self.display, self.deadline, facts=facts,
+            since=self.undeletable["when"] if self.undeletable is not None else None,
         )
-        if undeletable is not None and verdict in ("budget", "entry-limit"):
+        if self.undeletable is not None and verdict in ("budget", "entry-limit"):
             # A round-start begin stopped short of a verdict: the held record keeps the
             # root silently and unchanged; the root may be live, so no stale line.
             limit = "entry limit" if verdict == "entry-limit" else "time budget"
-            return skip(
+            return self.skip(
                 f"not judged: walk stopped at the {limit}; an earlier sweep could not delete it"
             )
         if verdict == "budget":
             # The walk itself ran out: the next round-start begin skips it while the record holds.
-            cache_out[name] = budget_record(fst)
-            left.append(display)
-            return skip("sweep time budget spent")
-        if verdict == "no-evidence" and kind == "leftover":
+            self.cache_out[self.name] = self.budget_record(self.fst)
+            self.left.append(self.display)
+            return self.skip("sweep time budget spent")
+        if verdict == "no-evidence" and self.kind == "leftover":
             # It passed the activity gate: a half-deleted aside with nothing to date is
             # dead; one holding an entry dated ahead may be live, so it counts as found live.
             verdict = "fresh" if detail == FUTURE_DETAIL else "stale"
         if verdict == "fresh":
-            if kind == "leftover" and found == tag and not dry_run:
-                restored = restore_root()
-                if restored is not None:
-                    if undeletable is not None:
-                        # The held record follows the root back to its name.
-                        cache_out[ROOT_PREFIX + tag] = {
-                            key: value for key, value in cache_out.pop(name).items()
-                            if key != "from_root"
-                        }
-                    return skip(f"live: {detail}; restored to {restored}")
-            if "first" in facts:
-                # Record the live verdict, dated by the newest counted entry the walk
-                # reached (not past now). A root whose evidence later stops counting
-                # can turn stale sooner; begin leaves it until the record lapses, at
-                # most one orphan age after that entry, the sweep command not.
-                try:
-                    cst = os.fstat(fd)
-                except OSError:
-                    pass
-                else:
-                    cache_out[name] = {
-                        "dev": cst.st_dev, "ino": cst.st_ino, "mtime_ns": cst.st_mtime_ns,
-                        "ctime_ns": cst.st_ctime_ns, "reason": LIVE_REASON,
-                        "when": min(facts["newest_mtime"], _now()),
-                    }
-                    if undeletable is not None:
-                        # Kept inside, undated, so a later stale verdict keeps the root again.
-                        cache_out[name]["held"] = undeletable
-            return skip(f"live: {detail}")
+            return self._record_fresh(detail, facts)
         if verdict == "no-evidence":
-            return unjudged_walk(_no_evidence_reason(detail), fd)
+            return self.unjudged_walk(_no_evidence_reason(detail), self.fd)
         if verdict in ("walk-limit", "entry-limit"):
-            return unjudged_walk(verdict, fd)
+            return self.unjudged_walk(verdict, self.fd)
         if verdict in ("mount-point", "unreadable"):
-            return unjudged_walk(f"cannot judge: {detail}", fd)
+            return self.unjudged_walk(f"cannot judge: {detail}", self.fd)
         if verdict != "stale":
-            return unjudged_walk(f"cannot judge: {detail}", fd, permanent=False)
-        if undeletable is not None:
-            cache_out[name] = {**undeletable, "when": _now()}
-            reason = f"{undeletable['reason']} (cached)"
-            warnings.append(undeletable_warning(display, reason, undeletable.get("root")))
-            return skip(reason)
-        if dry_run:
-            result["swept"].append(display)
-            return None
-        if out_of_time():
+            return self.unjudged_walk(f"cannot judge: {detail}", self.fd, permanent=False)
+        if self.undeletable is not None:
+            self.cache_out[self.name] = {**self.undeletable, "when": _now()}
+            reason = f"{self.undeletable['reason']} (cached)"
+            self.warnings.append(
+                undeletable_warning(self.display, reason, self.undeletable.get("root"))
+            )
+            return self.skip(reason)
+        if self.dry_run:
+            self.result["swept"].append(self.display)
+            return True
+        if self.out_of_time():
             # A round-start begin moves no root aside once its budget is spent, so
             # the budget never leaves a new aside behind; recorded like a walk that
             # ran out, so the next begin does not walk it first again.
-            cache_out[name] = budget_record(fst)
-            left.append(display)
-            return skip("sweep time budget spent")
+            self.cache_out[self.name] = self.budget_record(self.fst)
+            self.left.append(self.display)
+            return self.skip("sweep time budget spent")
 
+    def _record_fresh(self, detail, facts):
+        if self.kind == "leftover" and self.found == self.tag and not self.dry_run:
+            restored = self.restore_root()
+            if restored is not None:
+                if self.undeletable is not None:
+                    # The held record follows the root back to its name.
+                    self.cache_out[ROOT_PREFIX + self.tag] = {
+                        key: value for key, value in self.cache_out.pop(self.name).items()
+                        if key != "from_root"
+                    }
+                return self.skip(f"live: {detail}; restored to {restored}")
+        if "first" in facts:
+            # Record the live verdict, dated by the newest counted entry the walk
+            # reached (not past now). A root whose evidence later stops counting
+            # can turn stale sooner; begin leaves it until the record lapses, at
+            # most one orphan age after that entry, the sweep command not.
+            try:
+                cst = os.fstat(self.fd)
+            except OSError:
+                pass
+            else:
+                self.cache_out[self.name] = {
+                    "dev": cst.st_dev, "ino": cst.st_ino, "mtime_ns": cst.st_mtime_ns,
+                    "ctime_ns": cst.st_ctime_ns, "reason": LIVE_REASON,
+                    "when": min(facts["newest_mtime"], _now()),
+                }
+                if self.undeletable is not None:
+                    # Kept inside, undated, so a later stale verdict keeps the root again.
+                    self.cache_out[self.name]["held"] = self.undeletable
+        return self.skip(f"live: {detail}")
+
+    def _move_aside(self):
         # A leftover too is moved into a new aside named with this sweeper's PID:
         # the rename picks one deleter, and the stamps then keep it active.
-        new = f"{SWEEPING_PREFIX}{tag}-{os.getpid()}-{os.urandom(4).hex()}"
-        new_display = os.path.join(pdisp, new)
+        self.new = f"{SWEEPING_PREFIX}{self.tag}-{os.getpid()}-{os.urandom(4).hex()}"
+        self.new_display = os.path.join(self.pdisp, self.new)
         try:
-            os.stat(new, dir_fd=parent_fd, follow_symlinks=False)
+            os.stat(self.new, dir_fd=self.parent_fd, follow_symlinks=False)
         except FileNotFoundError:
             pass
         except OSError as exc:
-            return kept_stale(f"sweep name in use: {new}: {exc}")
+            return self.kept_stale(f"sweep name in use: {self.new}: {exc}")
         else:
-            return kept_stale(f"sweep name in use: {new}")
+            return self.kept_stale(f"sweep name in use: {self.new}")
         try:
             # No-replace where the platform has it, so an empty directory that
             # took the aside name since the check above is never replaced;
             # elsewhere check again just before the rename, as rename_back does.
-            if not _rename_noreplace_at(name, new, parent_fd):
-                if _name_taken_at(parent_fd, new):
-                    return kept_stale(f"sweep name in use: {new}")
-                os.rename(name, new, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            if not _rename_noreplace_at(self.name, self.new, self.parent_fd):
+                if _name_taken_at(self.parent_fd, self.new):
+                    return self.kept_stale(f"sweep name in use: {self.new}")
+                os.rename(self.name, self.new, src_dir_fd=self.parent_fd, dst_dir_fd=self.parent_fd)
         except FileNotFoundError:
-            return skip("vanished")  # another sweeper moved or removed it first
+            return self.skip("vanished")  # another sweeper moved or removed it first
         except FileExistsError:
-            return kept_stale(f"sweep name in use: {new}")
+            return self.kept_stale(f"sweep name in use: {self.new}")
         except OSError as exc:
-            return kept_stale(f"rename failed: {exc}")
-
-        def rename_back(why):
-            """Move the aside back to its name without replacing anything; True when
-            done, else the outcome is already recorded (warned skip or failure)."""
-            taken = f"{why}; left as {pdisp}/{new} because {name} exists"
-            try:
-                # Native no-replace makes the existence check atomic; elsewhere check, then rename.
-                if not _rename_noreplace_at(new, name, parent_fd):
-                    if _name_taken_at(parent_fd, name):
-                        warnings.append(f"review-scratch: warning: {taken}")
-                        skip(taken)
-                        return False
-                    os.rename(new, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
-            except FileExistsError:
-                warnings.append(f"review-scratch: warning: {taken}")
-                skip(taken)
-                return False
-            except OSError as exc:
-                fail(display, f"rename back failed, left as {pdisp}/{new}: {exc}")
-                return False
-            return True
+            return self.kept_stale(f"rename failed: {exc}")
 
         try:
-            st2 = os.stat(new, dir_fd=parent_fd, follow_symlinks=False)
+            st2 = os.stat(self.new, dir_fd=self.parent_fd, follow_symlinks=False)
         except OSError as exc:
-            return fail(display, f"inode mismatch after rename to {new}: {exc}")
-        if (st2.st_dev, st2.st_ino) != (fst.st_dev, fst.st_ino):
+            return self.fail(self.display, f"inode mismatch after rename to {self.new}: {exc}")
+        if (st2.st_dev, st2.st_ino) != (self.fst.st_dev, self.fst.st_ino):
             # The name held another directory by the time of the rename (a root
             # recreated by its live session): put it back, never leave it aside.
-            if rename_back("changed before the rename"):
-                skip("changed before the rename")
-            return None
+            if self.rename_back("changed before the rename"):
+                self.skip("changed before the rename")
+            return True
         # Stamp the aside so a concurrent sweeper reads it as active (_leftover_active);
         # the delete below re-stamps it at every directory it enters.
-        stamp(fd)
+        self.stamp(self.fd)
 
+    def _recheck(self):
         # Under the same deadline: one that runs out moves the root back for a later sweep.
         # It re-stamps the aside as it goes, so a long walk stays active to other sweepers.
-        verdict, detail = judge(fd, new_display, deadline, touch=lambda: stamp(fd))
-        if verdict == "no-evidence" and kind == "leftover":
+        verdict, detail = self.judge(
+            self.fd, self.new_display, self.deadline, touch=lambda: self.stamp(self.fd)
+        )
+        if verdict == "no-evidence" and self.kind == "leftover":
             verdict = "fresh" if detail == FUTURE_DETAIL else "stale"
         if verdict == "no-evidence" and not detail:
             try:
-                if _is_empty_dir(fd):
+                if _is_empty_dir(self.fd):
                     # This root was judged idle past the orphan age before the move, and an
                     # empty directory holds nothing to lose: whatever emptied it since (its own
                     # session's prune --keep 0 or end, or anything else) left no entry whose age
@@ -2869,7 +2974,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                     verdict = "stale"
             except OSError as exc:
                 # Kept, renamed back and warned about below, like any re-check error.
-                verdict, detail = "error", f"{new_display}: {exc}"
+                verdict, detail = "error", f"{self.new_display}: {exc}"
         if verdict != "stale":
             # The rename back's own warning names this verdict when the name is taken.
             if verdict == "budget":
@@ -2882,22 +2987,23 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                 why = _no_evidence_reason(detail, " after rename")
             else:
                 why = "live after rename"
-            if not rename_back(why):
-                return None
+            if not self.rename_back(why):
+                return True
             if verdict == "budget":
                 # Keyed on its times after the move back: the rename and stamps changed them.
                 try:
-                    bst = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+                    bst = os.stat(self.name, dir_fd=self.parent_fd, follow_symlinks=False)
                 except OSError:
                     bst = None
-                if bst is not None and (bst.st_dev, bst.st_ino) == (fst.st_dev, fst.st_ino):
-                    cache_out[name] = budget_record(bst)
-                left.append(display)
-                return skip("sweep time budget spent")
+                if bst is not None and (bst.st_dev, bst.st_ino) == (self.fst.st_dev, self.fst.st_ino):
+                    self.cache_out[self.name] = self.budget_record(bst)
+                self.left.append(self.display)
+                return self.skip("sweep time budget spent")
             if verdict != "fresh":
-                return unjudged_walk(why, fd, permanent=verdict != "error")
-            return skip(f"live after rename: {detail}")
+                return self.unjudged_walk(why, self.fd, permanent=verdict != "error")
+            return self.skip(f"live after rename: {detail}")
 
+    def _delete(self):
         # A fresh root at the session's name (an older plugin's begin, a begin
         # after the aside sat unchanged for an hour or while it is dated more
         # than an hour ahead, a begin that cannot list the parent, or a mkdir by
@@ -2905,78 +3011,83 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
         # judged dead and deleted, but the loss of its rounds is reported. The
         # name is checked before and after the delete, since a long delete gives
         # the session time to return.
-        fresh_root = ROOT_PREFIX + tag
-        taken_before = _entry_at(parent_fd, fresh_root)
-        owned = False
+        fresh_root = ROOT_PREFIX + self.tag
+        taken_before = _entry_at(self.parent_fd, fresh_root)
+        self.owned = False
         failures = remove_pinned_tree(
-            parent_fd, new, fd, new_display, warnings, touch=lambda: stamp(fd)
+            self.parent_fd, self.new, self.fd, self.new_display, self.warnings,
+            touch=lambda: self.stamp(self.fd),
         )
         if failures:
-            for path, error in failures:
-                fail(path, error)
-            # Recorded so later sweeps keep the aside, with a line saying so, instead
-            # of failing on it again at every sweep; a hit only ever keeps it.
-            try:
-                ast = os.stat(new, dir_fd=parent_fd, follow_symlinks=False)
-            except OSError:
-                return None
-            if (ast.st_dev, ast.st_ino) == (fst.st_dev, fst.st_ino):
-                record = {
-                    "dev": ast.st_dev, "ino": ast.st_ino, "mtime_ns": ast.st_mtime_ns,
-                    "ctime_ns": ast.st_ctime_ns,
-                    "reason": f"{CANNOT_DELETE_REASON}: {failures[0][1]}", "when": _now(),
-                    "root": os.path.join(pdisp, ROOT_PREFIX + tag),
-                }
-                rel = os.path.relpath(failures[0][0], new_display)
-                if rel != os.curdir and not (rel == os.pardir or rel.startswith(os.pardir + os.sep)):
-                    try:
-                        est = _lstat_beneath(parent_fd, os.path.join(new, rel))
-                    except OSError:
-                        est = None
-                    if est is not None:
-                        record["entry"] = {"path": rel, "dev": est.st_dev, "ino": est.st_ino}
-                restored = _restore_undeleted_aside(parent_fd, new, new_display, tag, fst)
-                if restored is None:
-                    cache_out[new] = record
-                else:
-                    # The record moves with it (same device and inode). Later sweeps judge
-                    # the root first and honour the record only when it is stale, so a
-                    # session that resumes into it keeps it. The stamps after the rename
-                    # matter only to a record with no stuck entry, which needs all four.
-                    root_name = ROOT_PREFIX + tag
-                    record["root"] = os.path.join(pdisp, root_name)
-                    try:
-                        rst = os.stat(root_name, dir_fd=parent_fd, follow_symlinks=False)
-                    except OSError:
-                        rst = None
-                    if rst is not None and (rst.st_dev, rst.st_ino) == (fst.st_dev, fst.st_ino):
-                        record["mtime_ns"], record["ctime_ns"] = rst.st_mtime_ns, rst.st_ctime_ns
-                        cache_out[root_name] = record
-                    # The failed entries now live under the restored root; an item
-                    # outside the aside (another entry's) is left as it is.
-                    for item in result["failed"]:
-                        rel = os.path.relpath(item["path"], new_display)
-                        if rel == os.curdir:
-                            item["path"] = restored
-                        elif not (rel == os.pardir or rel.startswith(os.pardir + os.sep)):
-                            item["path"] = os.path.join(restored, rel)
-                    warnings.append(
-                        f"review-scratch: warning: sweep could not delete {new_display} and "
-                        f"renamed it back to {restored}, since its own marker names that session"
-                    )
+            self._record_undeleted(failures)
         else:
-            result["swept"].append(display)
-            taken_after = _entry_at(parent_fd, fresh_root)
+            self.result["swept"].append(self.display)
+            taken_after = _entry_at(self.parent_fd, fresh_root)
             taken = taken_after or taken_before
             if taken is not None:
-                warnings.append(fresh_root_warning(
-                    display, os.path.join(pdisp, fresh_root), taken,
+                self.warnings.append(fresh_root_warning(
+                    self.display, os.path.join(self.pdisp, fresh_root), taken,
                     present=taken_after is not None,
                 ))
         return None
-    finally:
-        if owned:
-            os.close(fd)
+
+    def _record_undeleted(self, failures):
+        for path, error in failures:
+            self.fail(path, error)
+        # Recorded so later sweeps keep the aside, with a line saying so, instead
+        # of failing on it again at every sweep; a hit only ever keeps it.
+        try:
+            ast = os.stat(self.new, dir_fd=self.parent_fd, follow_symlinks=False)
+        except OSError:
+            return None
+        if (ast.st_dev, ast.st_ino) == (self.fst.st_dev, self.fst.st_ino):
+            record = {
+                "dev": ast.st_dev, "ino": ast.st_ino, "mtime_ns": ast.st_mtime_ns,
+                "ctime_ns": ast.st_ctime_ns,
+                "reason": f"{CANNOT_DELETE_REASON}: {failures[0][1]}", "when": _now(),
+                "root": os.path.join(self.pdisp, ROOT_PREFIX + self.tag),
+            }
+            rel = os.path.relpath(failures[0][0], self.new_display)
+            if rel != os.curdir and not (rel == os.pardir or rel.startswith(os.pardir + os.sep)):
+                try:
+                    est = _lstat_beneath(self.parent_fd, os.path.join(self.new, rel))
+                except OSError:
+                    est = None
+                if est is not None:
+                    record["entry"] = {"path": rel, "dev": est.st_dev, "ino": est.st_ino}
+            restored = _restore_undeleted_aside(
+                self.parent_fd, self.new, self.new_display, self.tag, self.fst
+            )
+            if restored is None:
+                self.cache_out[self.new] = record
+            else:
+                # The record moves with it (same device and inode). Later sweeps judge
+                # the root first and honour the record only when it is stale, so a
+                # session that resumes into it keeps it. The stamps after the rename
+                # matter only to a record with no stuck entry, which needs all four.
+                root_name = ROOT_PREFIX + self.tag
+                record["root"] = os.path.join(self.pdisp, root_name)
+                try:
+                    rst = os.stat(root_name, dir_fd=self.parent_fd, follow_symlinks=False)
+                except OSError:
+                    rst = None
+                if rst is not None and (rst.st_dev, rst.st_ino) == (
+                    self.fst.st_dev, self.fst.st_ino
+                ):
+                    record["mtime_ns"], record["ctime_ns"] = rst.st_mtime_ns, rst.st_ctime_ns
+                    self.cache_out[root_name] = record
+                # The failed entries now live under the restored root; an item
+                # outside the aside (another entry's) is left as it is.
+                for item in self.result["failed"]:
+                    rel = os.path.relpath(item["path"], self.new_display)
+                    if rel == os.curdir:
+                        item["path"] = restored
+                    elif not (rel == os.pardir or rel.startswith(os.pardir + os.sep)):
+                        item["path"] = os.path.join(restored, rel)
+                self.warnings.append(
+                    f"review-scratch: warning: sweep could not delete {self.new_display} and "
+                    f"renamed it back to {restored}, since its own marker names that session"
+                )
 
 
 def sweep_parent(parent, own_session, orphan_hours, dry_run, warnings, result=None,
@@ -3013,7 +3124,7 @@ def sweep_parent(parent, own_session, orphan_hours, dry_run, warnings, result=No
         own_fd = _open_own_root(parent_fd, own_session, parent_dev)
         try:
             seen = _sweep_cache_identity(own_fd) if own_fd is not None else None
-            cache_in = _read_sweep_cache(own_fd) if own_fd is not None else {}
+            cache_in = _read_sweep_cache(own_fd, pdisp) if own_fd is not None else {}
             cache_out = {}
             if deadline is not None:
                 # Roots whose walk ran out last time go last, so one large root
@@ -3071,19 +3182,9 @@ def root_moved_refusal(root, before_round=False):
     )
 
 
-def _active_own_aside(root_real, session, any_age=False):
-    """The path of an aside a sweep made of this session's root and changed lately, or None.
-
-    A sweep renames a root it judged idle to SWEEPING_PREFIX + TAG + '-PID-HEX'
-    and re-stamps it while it re-checks and deletes it, so only an aside of this
-    session's tag that a candidate check accepts counts, and only while its later
-    of mtime and ctime is under LEFTOVER_ACTIVE_SECONDS old and at most
-    FUTURE_SLACK_SECONDS ahead. An older aside (a sweeper that died) or one dated
-    further ahead (a clock set back) does not count, or every begin of this
-    session would refuse until another session swept it. A parent or an entry
-    that cannot be read counts as holding none: a sweep never moves a root aside
-    in a parent it cannot list. With any_age, the age and date bounds are not
-    applied and the aside's own marker must name session instead.
+def _own_tag_asides(root_real, session):
+    """(path, lstat) of each aside of this session's tag beside root_real that a
+    candidate check accepts, in name order; none when the parent cannot be read.
     """
     parent = os.path.dirname(root_real)
     try:
@@ -3091,7 +3192,8 @@ def _active_own_aside(root_real, session, any_age=False):
         with os.scandir(parent) as entries:
             names = sorted(entry.name for entry in entries if entry.name.startswith(SWEEPING_PREFIX))
     except OSError:
-        return None
+        return []
+    asides = []
     for name in names:
         match = SWEEP_LEFTOVER_RE.fullmatch(name)
         if match is None or match.group(1) != session:
@@ -3103,10 +3205,24 @@ def _active_own_aside(root_real, session, any_age=False):
             continue
         if _candidate_unsafe(st, parent_dev) is not None:
             continue
-        if any_age:
-            if _aside_marker(aside) == session:
-                return aside
-            continue
+        asides.append((aside, st))
+    return asides
+
+
+def _active_own_aside(root_real, session):
+    """The path of an aside a sweep made of this session's root and changed lately, or None.
+
+    A sweep renames a root it judged idle to SWEEPING_PREFIX + TAG + '-PID-HEX'
+    and re-stamps it while it re-checks and deletes it, so only an aside of this
+    session's tag that a candidate check accepts counts, and only while its later
+    of mtime and ctime is under LEFTOVER_ACTIVE_SECONDS old and at most
+    FUTURE_SLACK_SECONDS ahead. An older aside (a sweeper that died) or one dated
+    further ahead (a clock set back) does not count, or every begin of this
+    session would refuse until another session swept it. A parent or an entry
+    that cannot be read counts as holding none: a sweep never moves a root aside
+    in a parent it cannot list.
+    """
+    for aside, st in _own_tag_asides(root_real, session):
         changed = max(st.st_mtime, st.st_ctime)
         now = _now()
         if now - changed < LEFTOVER_ACTIVE_SECONDS and changed <= now + FUTURE_SLACK_SECONDS:
@@ -3129,14 +3245,41 @@ def _aside_marker(aside):
 
 
 def own_aside_warning(root_real, session, root_present=False):
-    """The warning naming this session's aside of its root, when a sweep left one, or None.
+    """The warning naming every aside of this session's root whose own marker names
+    the session, whatever its age, when a sweep left any, or None.
 
-    root_present: a newer root holds the root's name, so the aside must not be
-    renamed back over it; what is needed is copied out instead.
+    root_present: a newer root holds the root's name, so no aside may be renamed
+    back over it; what is needed is copied out instead. With several asides and
+    no root, one can be renamed back and the others copied out.
     """
-    aside = _active_own_aside(root_real, session, any_age=True)
-    if aside is None:
+    asides = [
+        aside for aside, _ in _own_tag_asides(root_real, session)
+        if _aside_marker(aside) == session
+    ]
+    if not asides:
         return None
+    if len(asides) > 1:
+        listed = ", ".join(asides)
+        if root_present:
+            return (
+                f"review-scratch: warning: root moved aside by a sweep: earlier roots of this "
+                f"session are at {listed} while {root_real} holds a newer root; the sweeps may "
+                f"still be running, or may have died or failed; once no sweep is running, copy "
+                f"what you need out of them and never rename one over {root_real}, which would "
+                f"replace the newer root; once a begin runs after an aside has been unchanged "
+                f"for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard it when it judges "
+                f"that aside idle"
+            )
+        return (
+            f"review-scratch: warning: root moved aside by a sweep: earlier roots of this "
+            f"session are at {listed} while {root_real} is absent; the sweeps may still be "
+            f"running, or may have died or failed; once no sweep is running, rename the one "
+            f"you need back to {root_real} to keep its rounds, copy what you need out of the "
+            f"others and never rename one over {root_real} once it exists; once a begin runs "
+            f"after an aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep "
+            f"can discard it when it judges that aside idle"
+        )
+    aside = asides[0]
     if root_present:
         return (
             f"review-scratch: warning: root moved aside by a sweep: an earlier root of this "
@@ -3228,11 +3371,11 @@ def undeletable_warning(path, reason, root=None):
     session root it came from (named by the aside's tag; it may exist again).
     """
     was = (
-        f" (the session root it came from: {root})"
+        f" (the session root it came from: {quoted(root)})"
         if isinstance(root, str) and root != path else ""
     )
     return (
-        f"{UNJUDGED_PREFIX}{path}{was} although it is stale: {reason}; "
+        f"{UNJUDGED_PREFIX}{path}{was} although it is stale: {quoted(reason)}; "
         f"an earlier sweep could not delete it, so remove {path} by hand"
     )
 
