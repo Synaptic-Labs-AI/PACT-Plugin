@@ -386,7 +386,7 @@ Add the following to your `settings.json` (global `~/.claude/settings.json` or p
 
 The `env` settings enable Agent Teams and restore the task tools PACT must have to bootstrap. The `permissions.additionalDirectories` entries allow agents to access team coordination files in `~/.claude/teams/` and session journals in `~/.claude/pact-sessions/` without permission prompts. The `permissions.allow` rules prevent recurring prompts for agent memory, session state, and Telegram config file operations.
 
-> **Note:** If you set `CLAUDE_CONFIG_DIR`, the `agent-memory`, `teams` and `pact-sessions` entries above mean those directories inside `$CLAUDE_CONFIG_DIR`, so write their rules with that directory in place of `~/.claude`. The `pact-memory` and `pact-telegram` rules keep `~/.claude` either way, because PACT's memory database and Telegram config always live under your home directory.
+> **Note:** If you set `CLAUDE_CONFIG_DIR`, the `agent-memory`, `teams` and `pact-sessions` entries above mean those directories inside `$CLAUDE_CONFIG_DIR`, so write their rules with that directory in place of `~/.claude`. The `pact-memory` and `pact-telegram` rules keep `~/.claude` either way, because PACT's memory database and Telegram config always live under your home directory. PACT's hooks also keep session tracking in `pact-memory/session-tracking` inside the config directory, which needs no permission rule.
 
 > **Host requirement:** the host's shell must be able to reach the Claude config directory (`~/.claude`, or `$CLAUDE_CONFIG_DIR` when set), including its `agent-memory`, `teams`, `tasks` and `pact-sessions` directories, because PACT's instructions read those from the shell. Agent-memory writes use the file tools, not the shell.
 

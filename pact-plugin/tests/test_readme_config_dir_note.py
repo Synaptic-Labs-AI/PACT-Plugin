@@ -92,9 +92,9 @@ def _names(sentence):
 
 def _note_sentences(lines):
     _, note = _blockquote(lines, NOTE_HEAD)
-    first, sep, second = note.partition(". ")
-    assert sep, f"the config-dir note has one sentence, expected two: {note!r}"
-    return first, second
+    sentences = note.split(". ")
+    assert len(sentences) >= 2, f"the config-dir note has one sentence, expected at least two: {note!r}"
+    return sentences[0], sentences[1]
 
 
 ids = [p.relative_to(PLUGIN_ROOT.parent).as_posix() for p in READMES]

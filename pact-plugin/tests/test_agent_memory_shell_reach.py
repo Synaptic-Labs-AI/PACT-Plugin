@@ -19,7 +19,7 @@ import pytest
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 SKILL = PLUGIN_ROOT / "skills" / "pact-agent-teams" / "SKILL.md"
 
-SENTENCE_HEAD = "If the shell reports that the agent-memory directory the platform gave you"
+SENTENCE_HEAD = "If either shell check"
 COUNT_ONE_LINER = "print(len(t.encode('utf-16-le'))//2,'units',len(t.splitlines()),'lines')\""
 REACHABILITY = "scripts/memory_reachability.py"
 
@@ -38,11 +38,13 @@ def _sentence(text):
 
 
 @pytest.mark.parametrize("phrase", [
-    "or a file in it, does not exist while your file tools reach it, skip that shell check",
-    "the limit count above or the reachability command",
+    "fails because the shell cannot reach a path it needs (it reports that the path does not exist, "
+    "is not a directory, or that permission is denied) while your file tools reach the agent-memory "
+    "directory the platform gave you, skip that check",
+    "either shell check — the limit count above or the reachability command —",
     "keep making every write with Edit",
     "say in your HANDOFF that the check was skipped",
-], ids=["skip on reported absence", "covers both checks", "writes stay on Edit", "reports the skip"])
+], ids=["skip on an unreachable path", "covers both checks", "writes stay on Edit", "reports the skip"])
 def test_deviation_sentence_carries(phrase):
     sentence = _sentence(_text())
     assert phrase in sentence, f"{phrase!r} missing from the deviation sentence: {sentence}"

@@ -179,7 +179,8 @@ STEP8_TEXT = (
     'team={your team_id}/{f=1} f\' "{ledger path}"`, which reads **the FIRST matching section '
     'only and stops before the next `## team=` header**, then append. **An `awk` error, or an '
     'empty extract after `Grep` counted `1`, is NOT an empty processed set: refuse and report to '
-    'the team-lead.** `0` (`Grep` reports no '
+    'the team-lead, quoting the `awk` error or stating that the extract was empty.** `0` (`Grep` '
+    'reports no '
     'matches): it genuinely does not exist — create it (append a new section at the end of '
     'the file); never recreate the file from scratch. `2` or more: refuse and report — '
     'duplicates mean an earlier pass already created a second section from a truncated read, '
@@ -568,12 +569,14 @@ class TestExistenceCountSurvivesTruncation:
     def test_an_awk_error_after_a_count_of_one_refuses(self, skill_text):
         _, _, sentence = self._awk_refusal(skill_text)
         assert sentence.startswith("**An awk error,"), sentence
-        assert "is NOT an empty processed set: refuse and report to the team-lead." in sentence, sentence
+        assert "is NOT an empty processed set: refuse and report to the team-lead," in sentence, sentence
+        assert "quoting the awk error" in sentence, sentence
 
     def test_an_empty_extract_after_a_count_of_one_refuses(self, skill_text):
         _, _, sentence = self._awk_refusal(skill_text)
         assert "or an empty extract after Grep counted 1, is NOT an empty processed set" in sentence, sentence
         assert "refuse and report" in sentence, sentence
+        assert "or stating that the extract was empty." in sentence, sentence
 
     def test_the_awk_refusal_sits_in_the_count_of_one_branch(self, skill_text):
         plain, start, _ = self._awk_refusal(skill_text)
