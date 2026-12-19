@@ -18,6 +18,25 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
+## v4.9.9: one git wait per directory in a hook process
+
+### Summary
+
+When a checkout's git does not answer, a session hook no longer waits out its 5 s timeout for every git question it asks. After the first timeout in a directory, the hook answers its later questions about that directory as a timeout does, without launching git. The session-start hook that resolves the project memory file takes about 5 s instead of 15 s in a main checkout and about 10 s instead of 20 s in a linked worktree with its record; the other session-start hook asks one question, which this change cannot shorten. The text the hooks print is unchanged.
+
+### What landed
+
+- **One wait per directory in a hook process.** `run_git` in `hooks/shared/git_helpers.py` keeps, for the life of one hook process, the seconds it already waited on a git call that timed out, keyed by the directory the question was asked in (the `-C` target, else the working directory). A later question asked in that directory, with a wait no longer than the one already spent, is not launched: `run_git` returns None at once, the value a timeout gives. Only an observed timeout writes the record. A non-zero exit is git's answer and a missing git costs no wait; neither writes it. A question about another directory is asked on its own. A command that starts with `--git-dir` names its own repository and is never skipped.
+- **Measured**, each hook its own process, against a git that never answers: a session start in a main checkout makes 1 git launch in 5.3 s instead of 3 in 15.3 s; a resume in a linked worktree with its record makes 2 in 10.3 s instead of 4 in 20.3 s; a resume in a worktree nested under its main checkout, blocked only inside that worktree, still recovers the main checkout as the root, in 3 launches and 5.3 s instead of 5 launches and 15.3 s; an unrecorded lead's first prompt makes 1 launch in 5.3 s instead of 3 in 15.3 s. With the real git and a `[include] path` that names a FIFO in `.git/config`, a session start makes 1 launch in 5.3 s instead of 3 in 15.3 s. A healthy checkout and a git that refuses at once keep their launch counts: 5, 11 and 10, and 3 and 5.
+- **The record is off outside hook processes.** It is read and written only in a hook process, a process whose main script sits in the plugin's `hooks` directory, where every registered hook runs from, and only while no `git_results_pass` is open. A pact-memory command, a backlog command, `archive_pin.py`, a test run and any other script are never skipped and never write it. It is process state that is never written to disk, so it ends with the hook process that made it.
+- Tests: `tests/test_git_unanswered_note.py` covers one launch per directory after a timeout and that a longer wait still launches; `tests/test_session_hooks_git_stall.py` runs a main script outside the `hooks` directory as its own process and shows that it asks git again after a timeout.
+
+### Why
+
+The v4.9.2 rule still holds inside a detection pass: a timeout is asked again, once per pass. It was recorded against a defect class, "memoising a timeout's None for the pass", whose harm was pact-memory's decline value: one slow git call made every later question in a command answer "no repository", and a memory can be filed under that folder name. A hook never produces that value. The skip returns the timeout's own None, which each hook reader turns into "unknown" while it writes nothing; the record is neither read nor written inside a pass, so the v4.9.2 rule stands where it was recorded; outside a hook process the record is never read or written; and it ends with the hook process. The hooks paid two to four waits per start because they ask git two to four times from one process and, outside a pass, nothing stopped after the first timeout.
+
+A blocked checkout still costs one 5 s wait for every hook process that asks git: once per prompt, once per Bash call and once per edit of a CLAUDE.md file. A note shared across hook processes would remove that wait; it would outlive the hook process, which this change does not do. One behaviour changes in a healthy checkout: when a single git answer arrives slower than 5 s, the hook's later questions in that one invocation decline too, and the next invocation asks again.
+
 ## v4.9.8: stable reason for a handoff emit with no session context
 
 ### Summary

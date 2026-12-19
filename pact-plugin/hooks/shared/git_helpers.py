@@ -24,6 +24,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence, TypeVar
 
@@ -35,7 +36,8 @@ _Answer = TypeVar("_Answer")
 # output mode and the environment variables git reads (every GIT_* and LC_*
 # one and `_GIT_READS_FROM_ENV`). Set only by `git_results_pass` (which
 # `memory_api.detection_pass` enters), so readers that parse the same answer
-# differently share one git command and outside a pass every call runs git.
+# differently share one git command and outside a pass every call runs git,
+# except a question `_UNANSWERED` skips in a hook process.
 # A ContextVar, so concurrent passes never share one.
 PASS_GIT_RESULTS: "contextvars.ContextVar[Optional[dict]]" = contextvars.ContextVar(
     "PASS_GIT_RESULTS", default=None
@@ -143,6 +145,30 @@ def answered_once(
     return result
 
 
+def _hook_process() -> bool:
+    """Whether this process is one of the plugin's hooks: its main script
+    sits in the `hooks` directory that holds this file's folder, where
+    `hooks.json` runs every hook (`python3 <plugin>/hooks/<name>.py`).
+    False when the main script has no file or the two directories cannot
+    be compared."""
+    script = getattr(sys.modules.get("__main__"), "__file__", None)
+    if not script:
+        return False
+    try:
+        return os.path.samefile(
+            os.path.dirname(script), os.path.dirname(os.path.dirname(__file__))
+        )
+    except OSError:
+        return False
+
+
+# The directories this hook process waited on git in without an answer,
+# outside a pass: {resolved asking directory: seconds waited}. Only a timeout
+# writes an entry. `run_git` reads and writes it in a hook process and only
+# while no pass is open.
+_UNANSWERED: "dict[str, float]" = {}
+
+
 def run_git(
     args: Sequence[str],
     timeout: int = 5,
@@ -173,10 +199,16 @@ def run_git(
              `git_results_pass`; leave False for anything that changes the
              repository.
 
+    Outside a pass in a hook process, a question asked in a directory where
+    git already ran out of a wait at least as long as `timeout` is not
+    launched: None is returned at once, the value a timeout gives. A command
+    that starts with `--git-dir` is never skipped.
+
     Returns:
         CompletedProcess on success-path (regardless of returncode); None on
-        (TimeoutExpired, FileNotFoundError). Callers MUST check for None
-        before touching result.returncode or result.stdout.
+        (TimeoutExpired, FileNotFoundError) and for a skipped question.
+        Callers MUST check for None before touching result.returncode or
+        result.stdout.
     """
     def run() -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -187,11 +219,28 @@ def run_git(
             env=env,
         )
 
+    # The asking directory while the note applies, else None: a pass is open,
+    # the process is not a hook, or the command names its own repository with
+    # a leading `--git-dir`. Leading only: `rev-parse --git-dir` is a flag
+    # that lets git discover.
+    where = None
+    if _hook_process() and PASS_GIT_RESULTS.get() is None and not (
+        args and str(args[0]).startswith("--git-dir")
+    ):
+        question = _question(["git", *args], text, env, None)
+        where = None if question is None else question[0]
+    if where is not None and timeout <= _UNANSWERED.get(where, 0):
+        return None
+
     try:
         if once_per_pass:
             return answered_once(["git", *args], run, text=text, env=env)
         return run()
-    except (subprocess.TimeoutExpired, FileNotFoundError):
+    except subprocess.TimeoutExpired:
+        if where is not None:
+            _UNANSWERED[where] = max(timeout, _UNANSWERED.get(where, 0))
+        return None
+    except FileNotFoundError:
         return None
 
 
