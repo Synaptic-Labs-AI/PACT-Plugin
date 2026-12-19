@@ -4005,8 +4005,8 @@ def _isolate_temp_dirs(tmp_path, monkeypatch):
     monkeypatch.delenv("PACT_REVIEW_ORPHAN_HOURS", raising=False)
 
 
-def sweep_parent_dir(tmp_path):
-    parent = tmp_path / "parent"
+def sweep_parent_dir(tmp_path, name="parent"):
+    parent = tmp_path / name
     parent.mkdir(mode=0o700)
     return parent
 
@@ -9434,7 +9434,7 @@ def test_a_hostile_parent_in_the_rename_back_detail_is_json_quoted(tmp_path, cap
     aside = f"{parent}/{aside}"
     warning = (
         f"review-scratch: warning: cannot judge after rename: {_q(aside)}: [Errno 24] Too many open files; "
-        f"left as {_q(aside)} because {root.name} exists"
+        f"left as {_q(aside)} because {_q(root.name)} exists"
     )
     assert [line for line in err.splitlines() if "warning" in line] == [warning], err
     _assert_quoted_once_and_never_raw(err, aside)
@@ -9605,24 +9605,25 @@ MARKED_ERROR = "PermissionError: [Errno 13] Permission denied: 'r01/x without ju
 
 
 @pytest.mark.parametrize(
-    ("tags", "error"),
+    ("tags", "error", "parent_name"),
     [
-        (("0a1b2c3d",), None),
-        (("0a1b2c3d", "0e1f2a3b"), None),
-        (("0a1b2c3d",), MARKED_ERROR),
+        (("0a1b2c3d",), None, "parent"),
+        (("0a1b2c3d", "0e1f2a3b"), None, "parent"),
+        (("0a1b2c3d",), MARKED_ERROR, "parent"),
+        (("0a1b2c3d", "0e1f2a3b"), None, 'p" without judging it: q'),
     ],
-    ids=["one-root", "two-roots", "error-names-the-keep-mark"],
+    ids=["one-root", "two-roots", "error-names-the-keep-mark", "path-holds-a-quote-and-the-keep-mark"],
 )
 def test_an_exit3_names_no_sweep_command_for_a_root_an_earlier_sweep_could_not_delete(
-    tmp_path, capsys, monkeypatch, tags, error
+    tmp_path, capsys, monkeypatch, tags, error, parent_name
 ):
     """A stale root kept from the record of a failed delete is to be removed by hand:
     begin's exit-3 refusal counts each one once as its own kind and says so, and names
     no sweep command for it, since a sweep would keep it again. A cached delete error
-    naming an entry that holds the keep-without-judging mark is still that kind only."""
+    naming an entry, or a path holding a quote and that mark, is still that kind only."""
     error = error or PROBE_ERROR
     parent, root, offset, _attempts = _held_root_in_real_time(
-        tmp_path, monkeypatch, capsys, tags=tags, error=error
+        tmp_path, monkeypatch, capsys, tags=tags, error=error, parent_name=parent_name
     )
     offset[0] = (HELD_START_HOURS + 1) * HOUR
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
@@ -9640,6 +9641,49 @@ def test_an_exit3_names_no_sweep_command_for_a_root_an_earlier_sweep_could_not_d
         f"; other sessions' review roots under {_q(parent)} are swept after 24 h idle; the sweep kept {len(tags)} stale "
         "root(s) an earlier sweep could not delete; remove them by hand (listed below)\n"
     ) in err, err
+
+@pytest.mark.parametrize("tags", [("0a1b2c3d",), ("0a1b2c3d", "0e1f2a3b")], ids=["one-root", "two-roots"])
+def test_an_exit3_counts_the_roots_its_sweep_left_aside_because_their_names_were_taken(
+    tmp_path, capsys, clock, monkeypatch, tags
+):
+    """A stale root whose name another session took while its aside was re-checked
+    stays aside: begin's exit-3 refusal counts it as its own kind, quotes the name in
+    its warning, says a sweep run an hour or more later judges it again or to remove
+    it by hand, and names no sweep command for it."""
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
+    parent = sweep_parent_dir(tmp_path)
+    roots = {tag: make_session_root(parent, tag, age_hours=200) for tag in tags}
+    real_judge = review_scratch.judge_liveness_fd
+
+    def retake_the_name_at_the_recheck(fd, display, *args, **kwargs):
+        name = os.path.basename(display)
+        if name.startswith(review_scratch.SWEEPING_PREFIX):
+            roots[name[len(review_scratch.SWEEPING_PREFIX):].split("-")[0]].mkdir(mode=0o700)
+            return ("fresh", "recreated")
+        return real_judge(fd, display, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", retake_the_name_at_the_recheck)
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--label", "r01",
+        "--min-free-gb", "15", "--orphan-hours", "24",
+    )
+    assert rc == review_scratch.BELOW_THRESHOLD, err
+    asides = sorted(_asides(parent))
+    assert len(asides) == len(tags), sorted(p.name for p in parent.iterdir())
+    for aside in asides:
+        root = roots[aside[len(review_scratch.SWEEPING_PREFIX):].split("-")[0]]
+        assert (
+            f"review-scratch: warning: live after rename; left as {_q(f'{parent}/{aside}')} "
+            f"because {_q(root.name)} exists"
+        ) in err.splitlines(), err
+    assert "to finish it run:" not in err, err
+    assert "without judging them" not in err, err
+    assert (
+        f"; other sessions' review roots under {_q(parent)} are swept after 24 h idle; the sweep left {len(tags)} "
+        "root(s) aside because their names were taken (listed below); a sweep run "
+        f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h or more later judges them again, or remove them by hand\n"
+    ) in err, err
+
 
 @pytest.mark.parametrize("raised", ["oserror", "refusal"])
 def test_a_creation_failure_after_the_sweep_carries_the_sweep_report(
@@ -10303,7 +10347,7 @@ def test_a_re_check_that_cannot_move_the_root_back_names_its_verdict(
     asides = _asides(parent)
     assert len(asides) == 1 and list(root.iterdir()) == [], sorted(p.name for p in parent.iterdir())
     message = f"{why}; left as {parent}/{asides[0]} because {root.name} exists"  # a reason stays unquoted
-    warning = f"review-scratch: warning: {why}; left as {_q(f'{parent}/{asides[0]}')} because {root.name} exists"
+    warning = f"review-scratch: warning: {why}; left as {_q(f'{parent}/{asides[0]}')} because {_q(root.name)} exists"
     assert [line for line in err.splitlines() if "warning" in line] == [warning], err
     assert _reasons(payload)[root.name] == message, payload
 
@@ -10333,7 +10377,7 @@ def test_an_emptiness_check_error_with_the_name_taken_names_the_error(tmp_path, 
     aside = f"{parent}/{asides[0]}"
     why = f"cannot judge after rename: {_q(aside)}: [Errno 24] Too many open files"
     message = f"{why}; left as {aside} because {root.name} exists"  # a reason stays unquoted
-    warning = f"review-scratch: warning: {why}; left as {_q(aside)} because {root.name} exists"
+    warning = f"review-scratch: warning: {why}; left as {_q(aside)} because {_q(root.name)} exists"
     assert [line for line in err.splitlines() if "warning" in line] == [warning], err
     assert _reasons(payload)[root.name] == message, payload
 
@@ -10639,7 +10683,7 @@ def test_a_swapped_root_whose_name_is_retaken_is_left_aside_with_a_warning(
     assert (parent / swapped[0]).is_dir()
     assert (
         f"review-scratch: warning: changed before the rename; left as {_q(f'{parent}/{swapped[0]}')} "
-        f"because {root.name} exists"
+        f"because {_q(root.name)} exists"
     ) in err, err
 
 
@@ -11203,7 +11247,8 @@ HELD_START_HOURS = 100  # the patched clock's lead over the real one at the fail
 
 
 def _held_root_in_real_time(
-    tmp_path, monkeypatch, capsys, aside_itself=False, tags=("0a1b2c3d",), error=PROBE_ERROR
+    tmp_path, monkeypatch, capsys, aside_itself=False, tags=("0a1b2c3d",), error=PROBE_ERROR,
+    parent_name="parent",
 ):
     """A dead session's root that a sweep cannot delete, dated as in real use: the
     tree is written at the real time and never back-dated; the patched clock only
@@ -11212,7 +11257,7 @@ def _held_root_in_real_time(
     Each of tags names one such root; the first is returned, and every delete fails
     with error.
     """
-    parent = sweep_parent_dir(tmp_path)
+    parent = sweep_parent_dir(tmp_path, parent_name)
     make_session_root(parent, OWN)
     roots = [make_session_root(parent, tag, files=("r01/work.txt", "r01/sub/x.txt")) for tag in tags]
     root = roots[0]
@@ -12576,7 +12621,7 @@ def test_a_recheck_after_the_rename_that_runs_out_of_time_moves_the_root_back(
         assert (parent / aside / "r01" / "lane" / "f.txt").is_file()
         assert (
             f"review-scratch: warning: sweep time budget spent at the re-check; left as {_q(f'{parent}/{aside}')} "
-            f"because {root.name} exists"
+            f"because {_q(root.name)} exists"
         ) in err, err
     else:
         assert (root / "r01" / "lane" / "f.txt").is_file() and _asides(parent) == []
@@ -14574,6 +14619,18 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
     assert "any file in it" not in entry
 
 
+def _days(hours):
+    return "a day" if hours == 24 else f"{hours / 24:g} days"
+
+
+def _about_the_orphan_days():
+    """The plain-words orphan age pause and refresh give the user, from the script's constants."""
+    return (
+        f"about {_days(review_scratch.DEFAULT_ORPHAN_HOURS)} (the default; it can be as little as "
+        f"{_days(review_scratch.MIN_ORPHAN_HOURS)})"
+    )
+
+
 @pytest.mark.parametrize(
     "phrase",
     [
@@ -14582,7 +14639,7 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "file of yours, and one of yours that is group- or other-writable or on another device, is also recorded in the sweeping session's own root, so while it is unchanged within the "
         "orphan age a later round-start `begin` skips it without the warning; the `sweep` command still reports it.",
         "Pause and refresh tell the lead to warn the user in one sentence that a session paused or idle for more than "
-        "about 4 days (the default; it can be as little as a day) can lose its review scratch to another session's "
+        f"{_about_the_orphan_days()} can lose its review scratch to another session's "
         "cleanup, and to give the detail if the user "
         "asks:",
         "A moved-aside root that an interrupted sweep left behind is judged like a root, by its files and "
@@ -14614,7 +14671,11 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "stale roots an earlier sweep could not delete, `kept N stale root(s) an earlier sweep could not delete; "
         "remove them by hand (listed below)`, and names no command for them, since a sweep would keep them again. "
         "Each kept root counts once, as the kind its line names right after its quoted path, whatever its name, "
-        "reason or error holds. When the sweep stopped because its parent was refused (unopenable, unsafe or "
+        "reason or error holds. It also counts the roots a sweep left aside because their names were taken, "
+        "`left N root(s) aside because their names were taken (listed below); a sweep run "
+        f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h or more later judges them again, or remove them by "
+        "hand`, and names no command for them, since a sweep run within the hour skips them as a running "
+        "sweeper's. When the sweep stopped because its parent was refused (unopenable, unsafe or "
         "unreadable), the refusal says so and what that directory needs instead of naming a command. When the sweep was skipped the refusal says the sweep did not run, with an orphan "
         "age of 0 it names the flag or variable that disabled the sweep, and a `begin --lane`, which does not "
         "sweep, adds nothing about it. When that refusal names the `sweep` command, the peer-review instructions run "
@@ -14707,8 +14768,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "before the walk; any other error there (such as EACCES or EIO) is a lasting keep.",
         "Warm reviewers are told a scratch path is valid for one round only.",
         "and to give the detail if the user asks: the age is the orphan age of the session that sweeps that temp "
-        f"directory (its `--orphan-hours` or `PACT_REVIEW_ORPHAN_HOURS`, 96 h by default, and never under "
-        f"{review_scratch.MIN_ORPHAN_HOURS:g} h unless it is 0, which turns the sweep off), the loss is the whole "
+        f"directory (its `--orphan-hours` or `PACT_REVIEW_ORPHAN_HOURS`, {review_scratch.DEFAULT_ORPHAN_HOURS:g} h by default, "
+        f"and never under {review_scratch.MIN_ORPHAN_HOURS:g} h unless it is 0, which turns the sweep off), the loss is the whole "
         "review root, its kept round and everything else in it, and writes only to hard-linked files in it do not "
         "keep it alive.",
         "An internal error exits 1 with a traceback; `--help` now says so.",
@@ -14807,7 +14868,8 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
         "re-check error.",
         "A re-check that does not find the root live names its actual reason (an error, a mount point, an "
         "unreadable directory, the walk or entry limit, or no evidence) when it cannot move the root back because "
-        "the name is taken again, saying where the root was left; `live after rename` is used only for a root "
+        "the name is taken again, saying where the root was left, with the aside and the name JSON-quoted; "
+        "`live after rename` is used only for a root "
         "found live.",
         "A root kept for a one-off error, before or after the move, is not recorded, and its warning says a later "
         "sweep judges it again instead of advising to remove it by hand.",
@@ -15676,6 +15738,8 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "the sweep command with that --session and the JSON-quoted --parent instead, so the line stays whole.",
             "It also counts the stale roots an earlier sweep could not delete and says to remove them by hand, as "
             "their lines below say.",
+            "It counts the roots a sweep left aside because their names were taken and says that a sweep run "
+            f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h or more later judges them again, or to remove them by hand.",
             "any error inside the sweep stops it with a warning, and begin goes on to create the round and keeps its "
             "own exit.",
             f"A root whose walk needs more than the budget, or visits more than {review_scratch.WALK_LIMIT} entries, "

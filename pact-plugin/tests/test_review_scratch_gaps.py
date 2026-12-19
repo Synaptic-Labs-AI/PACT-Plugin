@@ -326,7 +326,7 @@ def _sweep_a_root_recreated_during_the_recheck(tmp_path, capsys, monkeypatch):
     assert len(asides) == 1, sorted(p.name for p in parent.iterdir())
     message = f"live after rename; left as {parent}/{asides[0]} because {root.name} exists"  # a reason stays unquoted
     left = _q(f"{parent}/{asides[0]}")
-    assert f"review-scratch: warning: live after rename; left as {left} because {root.name} exists" in err
+    assert f"review-scratch: warning: live after rename; left as {left} because {_q(root.name)} exists" in err
     reasons = {os.path.basename(item["path"]): item["reason"] for item in json.loads(out)["skipped"]}
     assert reasons[root.name] == message
 

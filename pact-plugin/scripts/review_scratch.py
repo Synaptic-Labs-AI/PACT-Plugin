@@ -58,6 +58,9 @@ JUDGED_AGAIN_TAIL = "a later sweep judges it again"  # ends every keep a later s
 ENTRY_LIMIT_TAIL = "run the sweep command, which has no entry limit, to judge it"
 STALE_RETRY_TAIL = "; the next sweep retries it"  # ends every stale root a failed move kept
 UNDELETABLE_TAIL = " by hand"  # ends every stale root an earlier sweep could not delete
+WARNING_PREFIX = "review-scratch: warning: "
+# A root left aside because its name was taken: '; left as "ASIDE" because "NAME" exists'.
+LEFT_ASIDE_MARK, LEFT_ASIDE_JOIN, LEFT_ASIDE_TAIL = "; left as ", " because ", " exists"
 # Errors a later sweep would likely not hit again: a keep for one is not lasting.
 TRANSIENT_ERRNOS = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EINTR, errno.EAGAIN})
 NO_MARKER_REASON = "no-marker"  # no marker and no rNN directory: maybe not the helper's
@@ -302,10 +305,12 @@ or the script path holds a non-printable character, it prints no runnable
 command: it names the sweep command with that --session and the JSON-quoted
 --parent instead, so the line stays whole. It also counts the stale roots an
 earlier sweep could not delete and says to remove them by hand, as their lines
-below say. An invalid PACT_REVIEW_ORPHAN_HOURS, or a --session that is
-well-formed but not 8 lowercase hex characters, skips the sweep with a warning;
-any error inside the sweep stops it with a warning, and begin goes on to create
-the round and keeps its own exit.
+below say. It counts the roots a sweep left aside because their names were
+taken and says that a sweep run 1 h or more later judges them again, or to
+remove them by hand. An invalid PACT_REVIEW_ORPHAN_HOURS, or a --session that
+is well-formed but not 8 lowercase hex characters, skips the sweep with a
+warning; any error inside the sweep stops it with a warning, and begin goes on
+to create the round and keeps its own exit.
 
 Output: one JSON object on stdout when the round is created (also on exit 4),
 none on exit 1, 2 or 3. Keys: root, round_dir, scratch_dir, tmp, tmpdir_len,
@@ -2773,8 +2778,8 @@ class _SweepCandidate:
         # The warning line quotes the path; the skip reason keeps it bare, since the
         # summary line JSON-quotes each reason whole.
         taken_warning = (
-            f"review-scratch: warning: {why}; left as "
-            f"{quoted(os.path.join(self.pdisp, self.new))} because {self.name} exists"
+            f"{WARNING_PREFIX}{why}{LEFT_ASIDE_MARK}{quoted(os.path.join(self.pdisp, self.new))}"
+            f"{LEFT_ASIDE_JOIN}{quoted(self.name)}{LEFT_ASIDE_TAIL}"
         )
         try:
             # Native no-replace makes the existence check atomic; elsewhere check, then rename.
@@ -3559,14 +3564,35 @@ def stale_kept_warning(path, reason):
     return f"{UNJUDGED_PREFIX}{quoted(path)} although it is stale: {reason}{STALE_RETRY_TAIL}"
 
 
+def _is_left_aside_line(line):
+    """True for a warning that ends '; left as "ASIDE" because "NAME" exists', with
+    both names decoded as JSON strings and nothing after the tail."""
+    decoder = json.JSONDecoder()
+    start = line.find(LEFT_ASIDE_MARK)
+    while start != -1:
+        try:
+            aside, end = decoder.raw_decode(line, start + len(LEFT_ASIDE_MARK))
+            if isinstance(aside, str) and line.startswith(LEFT_ASIDE_JOIN, end):
+                name, end = decoder.raw_decode(line, end + len(LEFT_ASIDE_JOIN))
+                if isinstance(name, str) and line[end:] == LEFT_ASIDE_TAIL:
+                    return True
+        except ValueError:
+            pass
+        start = line.find(LEFT_ASIDE_MARK, start + 1)
+    return False
+
+
 def kept_line_kind(line):
     """The kind of a sweep line that names a kept root: "unjudged", "stale-retry",
-    "undeletable", or None for any other line.
+    "undeletable", "left-aside", or None for any other line.
 
     It decodes the quoted path after UNJUDGED_PREFIX and reads what follows it, so
-    a path, reason or error that holds another kind's mark or tail counts once.
+    a path, reason or error that holds another kind's mark or tail counts once; a
+    left-aside line is read from its quoted aside and name to the line's end.
     """
     if not line.startswith(UNJUDGED_PREFIX):
+        if line.startswith(WARNING_PREFIX) and _is_left_aside_line(line):
+            return "left-aside"
         return None
     try:
         _path, end = json.JSONDecoder().raw_decode(line, len(UNJUDGED_PREFIX))
@@ -4219,6 +4245,7 @@ def cmd_begin(args):
                         parts.append(f"kept {stale_kept} stale root(s) it could not move aside")
                     # Not among parts: the sweep command only keeps these again.
                     undeletable = kinds.count("undeletable")
+                    left_aside = kinds.count("left-aside")
                     if sweep_stopped:
                         parts.append("stopped on an error before it finished")
                     if sweep_refused:
@@ -4236,6 +4263,14 @@ def cmd_begin(args):
                         sweep_hint += (
                             f"; the sweep kept {undeletable} stale root(s) an earlier sweep could "
                             "not delete; remove them by hand (listed below)"
+                        )
+                    if left_aside:
+                        # A sweep within the hour skips them as a running sweeper's.
+                        sweep_hint += (
+                            f"; the sweep left {left_aside} root(s) aside because their names "
+                            f"were taken (listed below); a sweep run "
+                            f"{LEFTOVER_ACTIVE_SECONDS / 3600:g} h or more later judges them "
+                            "again, or remove them by hand"
                         )
                     kept = [
                         line for line, kind in zip(sweep_warnings, kinds) if kind == "unjudged"
