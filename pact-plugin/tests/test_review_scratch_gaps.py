@@ -6,13 +6,16 @@ heartbeat's foreign-owner refusal, the private-root owner check, and the
 identity re-check before a swept root's final rmdir.
 """
 
+import ast
 import ctypes
 import errno
+import io
 import json
 import os
 import re
 import tempfile
 import time
+import tokenize
 import types
 from pathlib import Path
 
@@ -428,15 +431,63 @@ def test_a_non_hex_begin_skips_the_sweep_and_keeps_its_own_root(tmp_path, capsys
     assert (root / "r01" / "tmp").is_dir()
 
 
+def _literal_text(token):
+    """The literal text of one STRING token: its value, or for an f-string (one
+    token before Python 3.12) its parts outside the replacement fields."""
+    prefix = re.match(r"[A-Za-z]*", token).group()
+    if "f" not in prefix.lower():
+        value = ast.literal_eval(token)
+        return value.decode("utf-8", "replace") if isinstance(value, bytes) else value
+    body = token[len(prefix):]
+    quote = body[:3] if body[:3] in ('"""', "'''") else body[0]
+    inner = re.sub(r"(?<!\{)\{[^{}]*\}(?!\})", "", body[len(quote):-len(quote)])
+    rest = prefix.lower().replace("f", "")
+    return ast.literal_eval(f"{rest}{quote}{inner}{quote}").replace("{{", "{").replace("}}", "}")
+
+
+def _strings_and_comments(path):
+    """Each run of adjacent string literals as one text, joined across line breaks
+    and comments, and each run of comment lines without its '#'; runs are kept apart
+    by a NUL, which folding leaves in place."""
+    runs, strings, comments, fstrings = [], [], [], []
+
+    def flush(run):
+        if run:
+            runs.append("".join(run) if run is strings else " ".join(run))
+            run.clear()
+
+    start = getattr(tokenize, "FSTRING_START", None)  # Python 3.12+ splits f-strings
+    for tok in tokenize.generate_tokens(io.StringIO(path.read_text(encoding="utf-8")).readline):
+        if start is not None and tok.type == start:
+            fstrings.append([])
+            continue
+        if fstrings:
+            if tok.type == tokenize.FSTRING_MIDDLE:
+                fstrings[-1].append(tok.string)
+            elif tok.type == tokenize.FSTRING_END:
+                text = "".join(fstrings.pop())
+                (fstrings[-1] if fstrings else strings).append(text)
+            continue
+        if tok.type == tokenize.STRING:
+            flush(comments)
+            strings.append(_literal_text(tok.string))
+        elif tok.type == tokenize.COMMENT:
+            comments.append(tok.string.lstrip("#"))
+        elif tok.type != tokenize.NL:
+            flush(strings)
+            flush(comments)
+    flush(strings)
+    flush(comments)
+    return "\0".join(runs)
+
+
 def test_the_non_hex_skip_no_longer_gives_the_own_root_reason():
     """validate_root ties the root's name to its session, so a non-hex session's own
-    root can never be mistaken for another's; review_scratch.py does not claim it,
-    in a message, a comment or a docstring, however it is wrapped or split."""
-    text = Path(review_scratch.__file__).read_text(encoding="utf-8")
-    text = re.sub(r"\n[ \t]*#", " ", text)  # a comment continued on the next line
-    text = re.sub(r"\"\s+[fFrRbBuU]{0,2}\"", "", text)  # adjacent string literals
-    source = " ".join(text.split()).casefold()
-    assert "cannot recognise this session's own root" not in source
+    root can never be mistaken for another's. No string literal of review_scratch.py
+    (adjacent literals read as one, across line breaks and comments) and no run of
+    comment lines claims it."""
+    text = _strings_and_comments(Path(review_scratch.__file__))
+    assert "cannot recognise this session's own root" not in " ".join(text.split()).casefold()
 
 
 def _wrap_up_review_scratch_order():
