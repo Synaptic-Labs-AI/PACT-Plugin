@@ -8,7 +8,8 @@ matter of style: `agent-memory`, `teams` and `pact-sessions` live under the
 config dir, while PACT's memory database and Telegram config are home-pinned in
 code (`skills/pact-memory/scripts/config.py`, `telegram/config.py`). The hooks'
 session tracking sits under `pact-memory/` too but follows the config dir
-(`hooks/track_files.py`). A note that moved all five would send users to rewrite
+(`hooks/track_files.py`), as do the session directories
+(`hooks/shared/pact_context.py`). A note that moved all five would send users to rewrite
 rules for paths that never moved.
 
 The snippet is read as parsed JSON, never as line text, and the note's lists
@@ -208,10 +209,22 @@ def _fresh_module(relative):
     return module
 
 
+def _shipped_readmes():
+    """The READMEs this layout ships; a missing one fails in the dev checkout only."""
+    present = []
+    for readme in READMES:
+        if readme.exists():
+            present.append(readme)
+        elif PLUGIN_ROOT.name == "pact-plugin":
+            pytest.fail(f"{readme} is missing from the checkout")
+    return present
+
+
 def test_note_matches_where_the_code_puts_each_path(tmp_path, monkeypatch):
     """The note's classification is a claim about the resolvers. Resolve each with
-    CLAUDE_CONFIG_DIR set elsewhere and compare with both READMEs' note."""
+    CLAUDE_CONFIG_DIR set elsewhere, then compare with each shipped README's note."""
     from scripts.config import get_memory_dir
+    import shared.pact_context as pact_context
     import track_files
 
     config_dir = tmp_path / "relocated-config"
@@ -234,9 +247,17 @@ def test_note_matches_where_the_code_puts_each_path(tmp_path, monkeypatch):
     assert tracking.is_relative_to(config_dir), (
         f"session tracking resolves to {tracking}, outside CLAUDE_CONFIG_DIR={config_dir}; "
         f"the README note says it sits inside the config directory")
+    sessions = pact_context._build_session_path("probe-project", "probe-session")
+    assert sessions.is_relative_to(config_dir), (
+        f"session directories resolve to {sessions}, outside CLAUDE_CONFIG_DIR={config_dir}; "
+        f"the README note says pact-sessions follows the config directory")
+    followed = sessions.relative_to(config_dir).parts[0]
 
-    for readme in READMES:
-        _, second, third = _note_sentences(_lines(readme))
+    for readme in _shipped_readmes():
+        first, second, third = _note_sentences(readme.read_text(encoding="utf-8").splitlines())
+        assert followed in _names(first), (
+            f"{readme.name}: the code keeps {followed} in CLAUDE_CONFIG_DIR; the note relocates "
+            f"only {sorted(_names(first))}")
         assert _names(second) == pinned_names, (
             f"{readme.name}: the note keeps {sorted(_names(second))} under ~/.claude; the code pins "
             f"{sorted(pinned_names)} there")
@@ -249,7 +270,7 @@ def test_host_requirement_names_the_shell_and_the_file_tools(readme):
     _, host = _blockquote(_lines(readme), HOST_HEAD)
     text = _phrase(host)
     for phrase in ("Host requirement:** the host's shell must be able to reach the Claude config directory",
-                   "(~/.claude, or $CLAUDE_CONFIG_DIR when set), including its agent-memory, tasks "
+                   "(~/.claude, or $CLAUDE_CONFIG_DIR when set), including its agent-memory, teams, tasks "
                    "and pact-sessions directories, because PACT's instructions read those "
                    "from the shell.",
                    "Agent-memory writes use the file tools, not the shell."):
