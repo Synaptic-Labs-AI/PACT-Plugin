@@ -1,17 +1,16 @@
 """Pins the agent-teams fallback for a shell that cannot see agent memory.
 
 Two instructions in the "Index upkeep" rule read agent memory from the shell:
-the limit count one-liner and the reachability command. When either fails, the
-paragraph opening with SENTENCE_HEAD has the agent probe the host, not the
-error: one standalone `find` on the platform-given directory beside a
-`Glob` on the same absolute path, a `find` error counting as no line. Four
-branches follow, each conditioned on the `find` output: Glob sees the index
-and find does not (skip the shell checks), Glob sees nothing or no directory
-(write a new index), find lists the index (correct the command; a second
-failure leaves the limits unproven), or any other Glob error (report it). The
-grid arm checks that every Glob outcome and find outcome selects exactly one of
-them. With the count skipped, six `Grep` counts decide whether the index has room, and
-the answer is "room" or "unproven", never "binds".
+the limit count one-liner and the reachability command. The paragraph opening
+with SENTENCE_HEAD has the agent run each exactly as given and never edit or
+re-run one that failed. A failed reachability command is reported and blocks
+the roll-up. A failed count is reported and moves the index to the file tools:
+`Glob` on the platform-given directory, then one `Write` when there is no
+index yet, a report when that `Write` or `Glob` errors, or, when `Glob`
+returns the index, six `Grep` counts that decide whether it has room, the
+answer being "room" or "unproven", never "binds". One arm pins the paragraph's
+exact sentence sequence, so an added catch-all reds whatever its wording; the
+grid arm checks that each `Glob` outcome selects exactly one sentence.
 
 Phrase arms read the paragraph after stripping headings and backticks and
 collapsing whitespace, and each binds a word on the near side of its clause,
@@ -39,7 +38,7 @@ import pytest
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 SKILL = PLUGIN_ROOT / "skills" / "pact-agent-teams" / "SKILL.md"
 
-SENTENCE_HEAD = "If either shell check"
+SENTENCE_HEAD = "Run each shell check exactly as given"
 COUNT_ONE_LINER = "print(len(t.encode('utf-16-le'))//2,'units',len(t.splitlines()),'lines')\""
 REACHABILITY = "scripts/memory_reachability.py"
 PARAGRAPH_END = "If you're working without an assigned task"
@@ -72,46 +71,45 @@ def _raw_paragraph():
     return hits[0]
 
 
-FIND_ERROR = "A find error here counts as output with no line ending in MEMORY.md."
-SKIP_BRANCH = "If Glob returns the index and the find output has no line ending in MEMORY.md, "
-NEW_INDEX = ("If Glob returns nothing, or an error that the directory does not exist, and the find output has "
-             "no line ending in MEMORY.md, you have no index yet: create it with one Write holding the title, "
-             "the preamble above and your pointer, which has room.")
-CORRECT = "If the find output has a line ending in MEMORY.md, the failure is in the command: correct it and run it again,"
-OTHER_ERROR = ("If Glob gives any other error and the find output has no line ending in MEMORY.md, report the "
-               "error in your HANDOFF and do not write the index.")
-ROOM_HEAD = "With the limit count skipped,"
+REACH_FAILS = ("If the reachability command fails, report the command and its output in your HANDOFF and do "
+               "not roll up: keep the memory in its leaf file and name the pending pointer in your HANDOFF.")
+COUNT_FAILS = ("If the limit count fails, report the command and its output in your HANDOFF and use the file "
+               "tools alone for the index for the rest of your task:")
+NEW_INDEX = ("If Glob returns nothing, or an error that the directory does not exist, you have no index yet: "
+             "create it with one Write holding the title, the preamble above and your pointer, which has room;")
+WRITE_ERRORS = ("If that Write errors, or Glob gives any other error, report the error in your HANDOFF, do not "
+                "write the index, and name the pending pointer in your HANDOFF; never answer the error with a rewrite.")
+ROOM_HEAD = ("If Glob returns the index, decide before each append whether it has room, using Grep on the index "
+             "with output_mode count, where no match counts as 0:")
+# The opening of every sentence in the paragraph, in order. A sentence added, removed or moved,
+# whatever its wording (an "Otherwise ..." catch-all included), changes this sequence.
+SENTENCE_OPENINGS = (
+    "Run each shell check exactly as given,", "If the reachability command fails,", "If the limit count fails,",
+    "If Glob returns nothing,", "If that Write errors,", "If Glob returns the index,",
+    "The index has room only when", "When it has room,", "When it does not,",
+)
 
 
 @pytest.mark.parametrize("phrase", [
-    "If either shell check — the limit count above or the reachability command — fails, "
-    "or the reachability command reports no MEMORY.md, "
-    "run one standalone find '<dir>/' -maxdepth 1 -name MEMORY.md, where",
-    "where <dir> is the absolute path of the agent-memory directory the platform gave you,",
-    "and run Glob with that same absolute path as path and ./MEMORY.md as pattern.",
-    SKIP_BRANCH + "your shell cannot see agent memory:",
-    "agent memory: skip both shell checks for the rest of your task, keep making every write "
-    "with Edit, and say in your HANDOFF that they were skipped.",
-    CORRECT,
-    "and if it fails again, report the command and its output in your HANDOFF and treat the limits as "
-    "unproven for the rest of your task: do not append and do not roll up; keep the memory in its leaf "
-    "file and name the pending pointer in your HANDOFF.",
-    FIND_ERROR,
+    "Run each shell check exactly as given, and never edit or re-run one that has failed.",
+    REACH_FAILS,
+    COUNT_FAILS,
+    "run Glob with the absolute path of the agent-memory directory the platform gave you as path and "
+    "./MEMORY.md as pattern.",
     NEW_INDEX,
-    OTHER_ERROR,
-    "With the limit count skipped, decide before each append whether the index has room, "
-    "using Grep on the index with output_mode count, where no match counts as 0:",
+    "Write refuses a symbolic link, so it needs no shell confirm first.",
+    WRITE_ERRORS,
+    ROOM_HEAD,
     "The index has room only when z is 0, L is less than the line limit above,",
     "is at most the code-unit limit above; an empty index, L of 0, has room.",
     "When it has room, append the pointer as one line of fewer than 300 characters.",
     "When it does not, the limits are unproven, not reached: do not append and do not roll up; "
     "keep the memory in its leaf file and name the pending pointer in your HANDOFF.",
-], ids=["P1' trigger runs find, also on no MEMORY.md", "P2 absolute platform dir", "P3 Glob on the same path",
-        "P4 skip condition", "P5 skip, Edit, report", "P6' a find line means correct and re-run",
-        "P7' second failure is unproven", "N1 find error is no line", "N2 no index yet, one Write",
-        "N4 other Glob error is reported", "P12 decide room before each append",
-        "P8 z and line bound", "P9 empty index has room", "P10 pointer length",
-        "P11 unproven is not reached"])
+], ids=["Q1 never edit or re-run a failed check", "Q2 reachability failure is reported, no roll-up",
+        "Q3 count failure: file tools alone", "Q4 Glob on the absolute platform dir",
+        "Q5 no index yet, one Write", "Q6 Write needs no shell confirm", "Q7 Write or other Glob error is reported",
+        "Q8 Glob index: decide room before each append", "P8 z and line bound", "P9 empty index has room",
+        "P10 pointer length", "P11 unproven is not reached"])
 def test_fallback_paragraph_carries(phrase):
     paragraph = _paragraph(_text())
     assert phrase in paragraph, f"{phrase!r} missing from the fallback paragraph: {paragraph}"
@@ -120,50 +118,37 @@ def test_fallback_paragraph_carries(phrase):
 @pytest.mark.parametrize("token", [
     "does not exist, is not a directory", "permission is denied", "operation is not permitted",
     "test -d", "&&", "||", "In every other case",
+    "find '", "find output", "correct it", "run it again", "skip both shell checks",
+    "the limits are unproven for the rest of your task",
 ])
 def test_fallback_paragraph_avoids(token):
-    """The trigger reads the probe, never error text, and the probe is one standalone command."""
+    """No error-text trigger, no shell probe, and no diagnosing or re-running a failed check."""
     assert token not in _paragraph(_text()), f"{token!r} is back in the fallback paragraph"
 
 
-def test_find_error_rule_precedes_the_branches_it_governs():
-    paragraph = _paragraph(_text())
-    at = [paragraph.find(p) for p in (FIND_ERROR, SKIP_BRANCH, NEW_INDEX, CORRECT, OTHER_ERROR, ROOM_HEAD)]
-    assert -1 not in at and at == sorted(at), (
-        f"expected the find-error rule, then the skip, new-index, correct and other-error branches, then "
-        f"the room rule; found offsets {at}")
+def _sentences(paragraph):
+    return re.split(r"(?<=\.) (?=[A-Z])", paragraph.strip())
 
 
-# Each branch's condition phrases, mapped to the outcomes they select. A branch that names no Glob
-# phrase applies to every Glob outcome; every branch must name a find phrase.
+def test_paragraph_is_exactly_the_pinned_sentences_in_order():
+    sentences = _sentences(_paragraph(_text()))
+    openings = [next((o for o in SENTENCE_OPENINGS if s.startswith(o)), s[:60]) for s in sentences]
+    assert openings == list(SENTENCE_OPENINGS), (
+        f"the fallback paragraph must be exactly these sentences in this order: {list(SENTENCE_OPENINGS)}; "
+        f"found {openings}")
+
+
+# The Glob outcomes, keyed by the phrase that selects each.
 GLOB_OUTCOMES = {"Glob returns the index": {"index"},
                  "Glob returns nothing, or an error that the directory does not exist": {"nothing", "no dir"},
                  "Glob gives any other error": {"other error"}}
-FIND_OUTCOMES = {"the find output has no line ending in MEMORY.md": {False},
-                 "the find output has a line ending in MEMORY.md": {True}}
 
 
-def _branch_conditions():
-    paragraph = _paragraph(_text())
-    body = paragraph[paragraph.index(FIND_ERROR) + len(FIND_ERROR):paragraph.index(ROOM_HEAD)]
-    branches = []
-    for sentence in re.split(r"(?<=\.) (?=If )", body.strip()):
-        assert sentence.startswith("If "), f"a sentence between the find-error rule and the room rule is not a branch: {sentence!r}"
-        head = sentence.split(":", 1)[0]
-        finds = [v for k, v in FIND_OUTCOMES.items() if k in head]
-        assert len(finds) == 1, f"branch names {len(finds)} find conditions: {sentence!r}"
-        globs = [v for k, v in GLOB_OUTCOMES.items() if k in head]
-        assert len(globs) <= 1, f"branch names {len(globs)} Glob conditions: {sentence!r}"
-        branches.append((sentence, globs[0] if globs else set().union(*GLOB_OUTCOMES.values()), finds[0]))
-    return branches
-
-
-def test_every_probe_outcome_selects_exactly_one_branch():
-    branches = _branch_conditions()
-    for glob in set().union(*GLOB_OUTCOMES.values()):
-        for has_line in (True, False):
-            hits = [s for s, globs, finds in branches if glob in globs and has_line in finds]
-            assert len(hits) == 1, f"Glob {glob}, find line {has_line}: {len(hits)} branches {hits}"
+def test_every_glob_outcome_selects_exactly_one_sentence():
+    sentences = _sentences(_paragraph(_text()))
+    for outcome in set().union(*GLOB_OUTCOMES.values()):
+        hits = [s for s in sentences if any(outcome in v and k in s for k, v in GLOB_OUTCOMES.items())]
+        assert len(hits) == 1, f"Glob {outcome}: {len(hits)} sentences select it: {hits}"
 
 
 def test_deviation_follows_both_shell_checks():

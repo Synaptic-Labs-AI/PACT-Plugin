@@ -291,7 +291,8 @@ _GOOD_FIRST = ("> **Note:** If you set `CLAUDE_CONFIG_DIR`, the `agent-memory`, 
                "entries above mean those directories inside `$CLAUDE_CONFIG_DIR`, so write their "
                "rules with that directory in place of `~/.claude`.")
 _GOOD_SECOND = ("The `pact-memory` and `pact-telegram` rules keep `~/.claude` either way, because "
-                "PACT's memory database and Telegram config always live under your home directory.")
+                "PACT's memory database and Telegram config live under your home directory by default, and "
+                "`CLAUDE_CONFIG_DIR` does not move them.")
 _GOOD_THIRD = ("PACT's hooks also keep session tracking in `pact-memory/session-tracking` inside the "
                "config directory, which needs no permission rule.")
 _SNIPPET_DIRS = RELOCATED | HOME_PINNED
