@@ -93,6 +93,8 @@ OVERRUN_SKIP = "walk overran an earlier begin's time budget (cached)"
 # Sweep-cache records by reason. "Stamps" are dev, ino, mtime_ns and ctime_ns; an age
 # is the orphan age. _read_sweep_cache validates every record on read, and
 # _write_sweep_cache drops the oldest "when" first when the file would be too large.
+# sweep_parent's visit order, _budget_order's out-of-time carry and _first_walk's walk-on
+# test read a record by name and reason alone, applying no identity rule or window.
 #
 # reason                 identity                window          read by
 # budget                 all four stamps         one age         sweep_parent (visit last),

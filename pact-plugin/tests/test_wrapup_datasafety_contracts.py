@@ -231,6 +231,8 @@ class TestStep3ReviewScratchSweep:
             ("Run this only after every review round", "the sweep runs whatever the state of the review rounds"),
             ("TaskStop", "the sweep is never stopped"),
             ("this session's own root", "a sweep spares this session's root only at its own path, not an aside with its tag"),
+            ("an aside carrying this session's tag",
+             "a sweep can delete an aside carrying this session's tag; only this session's root at its own path is spared"),
         ):
             assert old not in step3, f"step 3 carries {old!r}, against the rule that {rule}"
         assert (

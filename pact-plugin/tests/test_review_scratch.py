@@ -3700,7 +3700,8 @@ def sweep_parent_dir(tmp_path):
 
 
 def make_session_root(parent, tag, age_hours=None, marker=True, files=("r01/lane/f.txt",)):
-    """A hex-named root whose FILES are aged; directory times are irrelevant."""
+    """A hex-named root whose files and subdirectories are aged, since directory
+    times count as evidence too; the root's own time is never evidence and is not aged."""
     root = parent / f"pact-review-{tag}"
     root.mkdir(mode=0o700)
     paths = []

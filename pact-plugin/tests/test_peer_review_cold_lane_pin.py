@@ -1135,6 +1135,10 @@ class TestReviewScratchLifecycle:
             assert token in region, f"the warm **Review scratch.** paragraph lost {lost}"
 
     @pytest.mark.parametrize("label, token, lost", [
+        ("Review scratch",
+         "Run each warm reviewer's `begin --lane` only after the round-start `begin` (the cold call, without "
+         "`--lane`) has printed its `scratch_dir`.",
+         "the order of a warm lane begin after the round-start begin"),
         ("Review scratch: refusals",
          "On exit 1 or 2, fix the lane flag or path and re-run that `begin` once, except that a `root moved` refusal "
          "follows **Review scratch: root moved**;",
@@ -2770,6 +2774,8 @@ class TestDuplicateColdFindingsMerge:
 @pytest.mark.parametrize("old, lost", [
     ("by resume while it is still running", "a running cold reviewer gets the rebuild message by SendMessage, not resume"),
     ("this session's own root", "only this session's root at its own path is protected, not an aside with its tag"),
+    ("an aside carrying this session's tag",
+     "a sweep can delete an aside carrying this session's tag; only this session's root at its own path is spared"),
     ("wait for it to finish or stop it with `TaskStop`", "a reclaiming sweep is never stopped"),
     ("stop it with `TaskStop` or wait for it to finish before running `end`", "a backgrounded begin is never stopped"),
 ])
