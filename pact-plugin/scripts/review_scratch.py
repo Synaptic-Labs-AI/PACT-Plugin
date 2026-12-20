@@ -242,22 +242,23 @@ directory that could not be opened; no later try or pass of the same command
 deletes it. Below those names a second try lists each directory afresh, so a
 directory swapped in there between tries is deleted with the rest.
 
-Exit codes: 0 ok; 1 a usage error (a malformed --session, --label or --lane, a
-value flag given more than once, a relative --root or --parent or one with a
-'..' component, an invalid flag, an invalid PACT_REVIEW_MIN_FREE_GB for begin,
-with or without --lane, when --min-free-gb is not given, or an invalid
-PACT_REVIEW_ORPHAN_HOURS for sweep when --orphan-hours is not given; a
+Exit codes. Exit 0 means ok. Exit 1 means a usage error (a malformed --session,
+--label or --lane, a value flag given more than once, a relative --root or
+--parent or one with a '..' component, an invalid flag, an invalid
+PACT_REVIEW_MIN_FREE_GB for begin, with or without --lane, when --min-free-gb
+is not given, or an invalid PACT_REVIEW_ORPHAN_HOURS for sweep when
+--orphan-hours is not given), a root, round or lane begin cannot create
+(including an unreadable root), or an internal error (with a traceback). A
 round-start begin with an invalid PACT_REVIEW_ORPHAN_HOURS skips its sweep with
 a warning and keeps its own exit; begin --lane, end and prune never read
 PACT_REVIEW_ORPHAN_HOURS, and end, prune and sweep never read
-PACT_REVIEW_MIN_FREE_GB), a root, round or lane begin cannot create (including
-an unreadable root), or an internal error (with a traceback); 2 a safety
-refusal, including a root of /, a wrong root name, the home directory, a
-symlinked, non-directory or unsafe root, an unreadable root for end and prune,
-a marker naming another session, and, for the sweep command, a missing,
-unopenable or unsafe sweep parent (not checked when the sweep is disabled); 3
-free space below the threshold or unmeasurable (begin, fail closed); 4 a
-deletion failed after one retry. Reports and warnings go to stderr.
+PACT_REVIEW_MIN_FREE_GB. Exit 2 means a safety refusal, including a root of /,
+a wrong root name, the home directory, a symlinked, non-directory or unsafe
+root, an unreadable root for end and prune, a marker naming another session,
+and, for the sweep command, a missing, unopenable or unsafe sweep parent (not
+checked when the sweep is disabled). Exit 3 means free space below the
+threshold or unmeasurable (begin, fail closed). Exit 4 means a deletion failed
+after one retry. Reports and warnings go to stderr.
 """
 
 HELP_BEGIN = f"""\
@@ -461,13 +462,16 @@ session's begin may still be making, is not recorded, and is judged again
 by the next sweep. One whose change time is over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is kept as
 'no-marker: contents dated in the future'. An empty one is dated by the later
 of its own modification and change times instead: until that is older than the
-orphan age its warning says it is empty, and then it is swept, unless something
-is in it when the sweep re-checks it after moving it aside ('no-marker: not
-empty after rename', renamed back and not recorded). The no-marker,
-marker-mismatch, unusable-marker ('marker: ...', a marker that is not a regular
-file of yours), group/other-writable, other-device, entry-limit, walk-limit,
-mount-point, unreadable-directory and no-evidence keeps are also recorded in
-.pact-review-sweep-cache in your own root; while the root is unchanged within
+orphan age its warning says it is empty, and then it is swept. One that holds
+something when the sweep re-checks it after moving it aside is renamed back: a
+fresh entry keeps it as 'live after rename', and anything else (old, dated
+ahead, or only entries the walk cannot date, such as hard-linked files) as
+'no-marker: not empty after rename', not recorded, so the next sweep judges
+what it holds. The no-marker, marker-mismatch, unusable-marker ('marker: ...',
+a marker that is not a regular file of yours), group/other-writable,
+other-device, entry-limit, walk-limit, mount-point, unreadable-directory and
+no-evidence keeps are also recorded in .pact-review-sweep-cache in your own
+root; while the root is unchanged within
 the orphan age the next sweep reuses the record ('(cached)'), except that the
 sweep command judges an entry-limit root again, and a round-start begin then
 skips a no-marker, marker-mismatch, unusable-marker, group/other-writable or
@@ -3429,9 +3433,10 @@ class _SweepCandidate:
             except OSError as exc:
                 # Kept, renamed back and warned about below, like any re-check error.
                 verdict, detail = "error", f"{quoted(self.new_display)}: {exc}"
-        if verdict == "stale" and self.empty_unmarked:
-            # Only its emptiness let its own times date it: anything moved in since has no
-            # marker or round to vouch for it, so it goes back unrecorded for a later sweep.
+        if verdict in ("stale", "no-evidence") and self.empty_unmarked:
+            # Only its emptiness let its own times date it: anything moved in since (old,
+            # dated ahead or undatable) has no marker or round to vouch for it, so it goes
+            # back unrecorded and the next sweep judges what it now holds.
             try:
                 if not _is_empty_dir(self.fd):
                     verdict = "refilled"
