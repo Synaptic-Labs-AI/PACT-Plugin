@@ -12,16 +12,18 @@ session tracking sits under `pact-memory/` too but follows the config dir
 (`hooks/shared/pact_context.py`) and the team directories (`hooks/shared/cloud_roster.py`). A note that moved all five would send users to rewrite
 rules for paths that never moved.
 
-The snippet is read as parsed JSON, never as line text. The classification arms
-read the note's directory lists from its backticked names: the relocation clause
-of the first sentence, ahead of its allow-rule form, and the second sentence.
-The partition arm ties the two together: every `~/.claude/<dir>`
-the snippet names must be classified by the note exactly once. The code arm
-ties the classification to the resolvers, so a code change that moves one of
-these paths reds here. The relocation wording, the allow-rule form, the
-session-tracking and settings-file sentences and the host requirement's last
-sentence are phrase pins; the note is split into exactly four sentences, and
-its whole line is pinned verbatim beside them.
+Each README's config-dir note line and host-requirement line are pinned whole,
+raw and verbatim with backticks kept, so a sentence added, removed or reworded
+anywhere in either line, an inserted "do not" and a backtick change each red
+them; a third arm requires the two READMEs to carry the same two lines. The
+arms that remain check the note against things outside it: the snippet, read
+as parsed JSON, still grants the agent-memory rules, and the note sits after
+it; the classification read from the note's backticked names (the relocation
+clause of the first sentence, ahead of its allow-rule form, and the second
+sentence) covers every `~/.claude/<dir>` the snippet names exactly once; and
+the code arm resolves each path with CLAUDE_CONFIG_DIR set elsewhere and
+compares it with that classification, so a code change that moves one of
+these paths reds here.
 """
 
 import importlib.util
@@ -34,8 +36,6 @@ import pytest
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 READMES = (PLUGIN_ROOT / "README.md", PLUGIN_ROOT.parent / "README.md")
 
-RELOCATED = {"agent-memory", "teams", "pact-sessions"}
-HOME_PINNED = {"pact-memory", "pact-telegram"}
 AGENT_MEMORY_RULES = {
     "Write(~/.claude/agent-memory/**)",
     "Read(~/.claude/agent-memory/**)",
@@ -51,9 +51,7 @@ CONFIG_DIR_SEGMENT = re.compile(r"~/\.claude/([A-Za-z0-9_-]+)")
 SENTENCE_BREAK = re.compile(r"(?<=\.)\s+(?=[A-Z`])")
 # The note's first sentence ends on an allow-rule form whose backticked spans are not directory names.
 ALLOW_RULE_CLAUSE = ", and in an `allow` rule"
-HOST_LAST = "not the shell. On a host whose shell cannot reach it, the handoff harvest refuses and says why."
-# Each README's config-dir note line, verbatim: a sentence added, removed or reworded, whatever it starts
-# with, reds the whole-line arm.
+# Each README's config-dir note line, verbatim.
 NOTE_LINE = (
     "> **Note:** If you set `CLAUDE_CONFIG_DIR`, the `agent-memory`, `teams` and `pact-sessions`"
     " entries above mean those directories inside `$CLAUDE_CONFIG_DIR`, so write those entries with that directory in place of `~/.claude`"
@@ -61,6 +59,12 @@ NOTE_LINE = (
     "The `pact-memory` and `pact-telegram` rules keep `~/.claude` either way, because PACT's memory database and Telegram config live under your home directory by default, and `CLAUDE_CONFIG_DIR` does not move them. "
     "PACT's hooks also keep session tracking in `pact-memory/session-tracking` inside the config directory, which needs no permission rule. "
     "With `CLAUDE_CONFIG_DIR` set, the global settings file is `$CLAUDE_CONFIG_DIR/settings.json`."
+)
+# Each README's host-requirement line, verbatim.
+HOST_LINE = (
+    "> **Host requirement:** the host's shell must be able to reach the Claude config directory (`~/.claude`, or `$CLAUDE_CONFIG_DIR` when set), including its `agent-memory`, `teams`, `tasks` and `pact-sessions` directories, because PACT's instructions read those from the shell. "
+    "Agent-memory writes use the file tools, not the shell. "
+    "On a host whose shell cannot reach it, the handoff harvest refuses and reports the error."
 )
 
 
@@ -70,11 +74,6 @@ def _lines(path):
             pytest.fail(f"{path} is missing from the checkout")
         pytest.skip(f"{path.name} is not shipped in this layout")
     return path.read_text(encoding="utf-8").splitlines()
-
-
-def _phrase(text):
-    """Strip backticks and collapse whitespace, on both sides of a phrase match."""
-    return " ".join(text.replace("`", "").split())
 
 
 def _permission_block(lines, where="the README"):
@@ -143,27 +142,6 @@ def _note_sentences(lines):
     return _split_note(note)
 
 
-def _check_relocated(first):
-    assert "entries above mean those directories inside $CLAUDE_CONFIG_DIR" in _phrase(first), first
-    assert "so write those entries with that directory in place of ~/.claude" in _phrase(first), first
-    assert ("in place of ~/.claude, and in an allow rule start an absolute path with //, "
-            "as in Write(//opt/claude/agent-memory/**).") in _phrase(first), first
-    assert _relocated_names(first) == RELOCATED, (
-        f"the note relocates {sorted(_relocated_names(first))}; only {sorted(RELOCATED)} follow "
-        f"$CLAUDE_CONFIG_DIR. {sorted(HOME_PINNED)} are home-pinned in code."
-    )
-
-
-def _check_settings_file(settings):
-    assert "With CLAUDE_CONFIG_DIR set, the global settings file is $CLAUDE_CONFIG_DIR/settings.json." in _phrase(
-        settings), settings
-
-
-def _check_home_pinned(second):
-    assert "rules keep ~/.claude either way" in _phrase(second), second
-    assert _names(second) == HOME_PINNED, sorted(_names(second))
-
-
 def _check_partition(first, second, snippet_dirs):
     relocated, pinned = _relocated_names(first), _names(second)
     assert not relocated & pinned, sorted(relocated & pinned)
@@ -172,12 +150,6 @@ def _check_partition(first, second, snippet_dirs):
         f"{sorted(relocated | pinned)}. A directory the note does not classify leaves "
         f"a relocated install guessing which rule to rewrite."
     )
-
-
-def _check_session_tracking(third):
-    phrase = ("PACT's hooks also keep session tracking in pact-memory/session-tracking "
-              "inside the config directory, which needs no permission rule.")
-    assert phrase in _phrase(third), third
 
 
 ids = [p.relative_to(PLUGIN_ROOT.parent).as_posix() for p in READMES]
@@ -204,35 +176,11 @@ def test_note_follows_the_snippet(readme):
 
 
 @pytest.mark.parametrize("readme", READMES, ids=ids)
-def test_note_relocates_exactly_the_config_dir_entries(readme):
-    first, _, _, _ = _note_sentences(_lines(readme))
-    _check_relocated(first)
-
-
-@pytest.mark.parametrize("readme", READMES, ids=ids)
-def test_note_names_the_relocated_settings_file(readme):
-    _, _, _, settings = _note_sentences(_lines(readme))
-    _check_settings_file(settings)
-
-
-@pytest.mark.parametrize("readme", READMES, ids=ids)
-def test_note_keeps_the_home_pinned_entries_under_home(readme):
-    _, second, _, _ = _note_sentences(_lines(readme))
-    _check_home_pinned(second)
-
-
-@pytest.mark.parametrize("readme", READMES, ids=ids)
 def test_note_classifies_every_snippet_directory_once(readme):
     lines = _lines(readme)
     data, _ = _permission_block(lines, readme.name)
     first, second, _, _ = _note_sentences(lines)
     _check_partition(first, second, _snippet_dirs(data))
-
-
-@pytest.mark.parametrize("readme", READMES, ids=ids)
-def test_note_says_session_tracking_follows_the_config_dir(readme):
-    _, _, third, _ = _note_sentences(_lines(readme))
-    _check_session_tracking(third)
 
 
 def _fresh_module(relative):
@@ -311,43 +259,17 @@ def test_note_matches_where_the_code_puts_each_path(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("readme", READMES, ids=ids)
-def test_host_requirement_names_the_shell_and_the_file_tools(readme):
-    _, host = _blockquote(_lines(readme), HOST_HEAD)
-    text = _phrase(host)
-    for phrase in ("Host requirement:** the host's shell must be able to reach the Claude config directory",
-                   "(~/.claude, or $CLAUDE_CONFIG_DIR when set), including its agent-memory, teams, tasks "
-                   "and pact-sessions directories, because PACT's instructions read those "
-                   "from the shell.",
-                   "Agent-memory writes use the file tools, not the shell."):
-        assert phrase in text, f"{phrase!r} missing from: {text}"
-
-
-@pytest.mark.parametrize("readme", READMES, ids=ids)
-def test_host_requirement_ends_on_the_harvest_refusal(readme):
-    """The requirement's last sentence, verbatim, bound to the end of the sentence before it and to the end of
-    the line, so a deletion, an inserted "do not" or an appended sentence each red it."""
-    _, host = _blockquote(_lines(readme), HOST_HEAD)
-    text = _phrase(host)
-    assert text.endswith(HOST_LAST), f"the host requirement no longer ends {HOST_LAST!r}: {text}"
-
-
-@pytest.mark.parametrize("readme", READMES, ids=ids)
-@pytest.mark.parametrize("token", [
-    "exits non-zero", "shell check on agent memory", "names each new memory", "named in", "instead of adding it",
-    "out of the index", "until someone adds its pointer", "pending",
-])
-def test_host_requirement_carries_no_failed_check_rule(readme, token):
-    """The failed-check rule is cut: the host requirement no longer says what an agent does after a shell check
-    exits non-zero, and no memory is named in the handoff, kept out of the index or pending."""
-    _, host = _blockquote(_lines(readme), HOST_HEAD)
-    assert token not in _phrase(host), f"{token!r}: the removed failed-check rule is back in: {host}"
-
-
-@pytest.mark.parametrize("readme", READMES, ids=ids)
 def test_note_line_is_exactly_the_pinned_line(readme):
-    """C78: the whole note line, backticks kept, so a fifth sentence of any lead character reds here."""
+    """The whole note line, backticks kept."""
     _, note = _blockquote(_lines(readme), NOTE_HEAD)
     assert note == NOTE_LINE, f"{readme.name}: the config-dir note line changed:\n  found  {note!r}\n  pinned {NOTE_LINE!r}"
+
+
+@pytest.mark.parametrize("readme", READMES, ids=ids)
+def test_host_line_is_exactly_the_pinned_line(readme):
+    """The whole host-requirement line, backticks kept."""
+    _, host = _blockquote(_lines(readme), HOST_HEAD)
+    assert host == HOST_LINE, f"{readme.name}: the host requirement line changed:\n  found  {host!r}\n  pinned {HOST_LINE!r}"
 
 
 def test_both_readmes_carry_the_same_note_and_requirement():
@@ -365,60 +287,22 @@ _GOOD_SECOND = ("The `pact-memory` and `pact-telegram` rules keep `~/.claude` ei
                 "`CLAUDE_CONFIG_DIR` does not move them.")
 _GOOD_THIRD = ("PACT's hooks also keep session tracking in `pact-memory/session-tracking` inside the "
                "config directory, which needs no permission rule.")
-_SNIPPET_DIRS = RELOCATED | HOME_PINNED
+_SNIPPET_DIRS = {"agent-memory", "teams", "pact-sessions", "pact-memory", "pact-telegram"}
 
 
-def test_control_good_note_passes_every_check():
-    first, second, third, settings = _split_note(" ".join((_GOOD_FIRST, _GOOD_SECOND, _GOOD_THIRD, _GOOD_SETTINGS)))
-    _check_relocated(first)
-    _check_settings_file(settings)
-    _check_home_pinned(second)
+def test_control_good_note_passes_the_partition():
+    first, second, _, _ = _split_note(" ".join((_GOOD_FIRST, _GOOD_SECOND, _GOOD_THIRD, _GOOD_SETTINGS)))
     _check_partition(first, second, _SNIPPET_DIRS)
-    _check_session_tracking(third)
 
 
-@pytest.mark.parametrize("first, second, failing", [
-    (_GOOD_FIRST.replace("`teams` and `pact-sessions`", "`teams`, `pact-sessions`, `pact-memory` and `pact-telegram`"),
-     "Nothing keeps `~/.claude`.", ("relocated", "home-pinned")),
-    (_GOOD_FIRST.replace("`, `teams` and `pact-sessions`", "` and `teams`"), _GOOD_SECOND, ("relocated", "partition")),
-    (_GOOD_FIRST, _GOOD_SECOND.replace("`pact-telegram`", "`pact-telegram` and `teams`"), ("home-pinned", "partition")),
-    (_GOOD_FIRST.replace("entries above mean", "entries above do not mean"), _GOOD_SECOND, ("relocated",)),
-    (_GOOD_FIRST, _GOOD_SECOND.replace("rules keep", "rules do not keep"), ("home-pinned",)),
-    (_GOOD_FIRST.replace("so write those entries", "so write their rules"), _GOOD_SECOND, ("relocated",)),
-    (_GOOD_FIRST.replace("`//`, as in `Write(//", "`/`, as in `Write(/"), _GOOD_SECOND, ("relocated",)),
-    (_GOOD_FIRST.replace("rule start", "rule do not start"), _GOOD_SECOND, ("relocated",)),
-], ids=["all five relocated", "pact-sessions unclassified", "teams in both", "relocation negated",
-        "home pin negated", "rules instead of entries", "allow-rule form single slash", "allow-rule form negated"])
-def test_control_checks_reject_a_wrong_note(first, second, failing):
-    """Each shipped check fires on the wrong notes it exists for, and only the ones named."""
-    checks = {"relocated": lambda: _check_relocated(first),
-              "home-pinned": lambda: _check_home_pinned(second),
-              "partition": lambda: _check_partition(first, second, _SNIPPET_DIRS)}
-    for name, check in checks.items():
-        if name in failing:
-            with pytest.raises(AssertionError):
-                check()
-        else:
-            check()
-
-
-@pytest.mark.parametrize("third", [
-    _GOOD_THIRD.replace("hooks also keep", "hooks do not keep"),
-    _GOOD_THIRD.replace("which needs no permission rule", "which needs a permission rule"),
-    _GOOD_THIRD.replace(", which needs no permission rule", ""),
-], ids=["tracking negated", "rule needed", "rule clause deleted"])
-def test_control_session_tracking_check_rejects_a_wrong_sentence(third):
+@pytest.mark.parametrize("first, second", [
+    (_GOOD_FIRST.replace("`, `teams` and `pact-sessions`", "` and `teams`"), _GOOD_SECOND),
+    (_GOOD_FIRST, _GOOD_SECOND.replace("`pact-telegram`", "`pact-telegram` and `teams`")),
+], ids=["pact-sessions unclassified", "teams in both"])
+def test_control_partition_rejects_a_wrong_note(first, second):
+    """The partition fires on a directory the note leaves out and on one it classifies twice."""
     with pytest.raises(AssertionError):
-        _check_session_tracking(third)
-
-
-@pytest.mark.parametrize("settings", [
-    _GOOD_SETTINGS.replace("`$CLAUDE_CONFIG_DIR/settings.json`", "`~/.claude/settings.json`"),
-    _GOOD_SETTINGS.replace("settings file is", "settings file is not"),
-], ids=["home settings file", "settings file negated"])
-def test_control_settings_file_check_rejects_a_wrong_sentence(settings):
-    with pytest.raises(AssertionError):
-        _check_settings_file(settings)
+        _check_partition(first, second, _SNIPPET_DIRS)
 
 
 def test_control_split_keeps_an_abbreviation_inside_its_sentence():
@@ -429,7 +313,7 @@ def test_control_split_keeps_an_abbreviation_inside_its_sentence():
 
 
 def test_control_split_counts_a_backtick_led_fifth_sentence():
-    """C78: a fifth sentence led by a backtick is its own sentence, so the four-sentence split rejects it."""
+    """A fifth sentence led by a backtick is its own sentence, so the four-sentence split rejects it."""
     note = " ".join((_GOOD_FIRST, _GOOD_SECOND, _GOOD_THIRD, _GOOD_SETTINGS, "`CLAUDE_CONFIG_DIR` moves nothing else."))
     with pytest.raises(AssertionError, match="expected exactly four"):
         _split_note(note)
