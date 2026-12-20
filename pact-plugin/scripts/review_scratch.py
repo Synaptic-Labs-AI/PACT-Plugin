@@ -393,7 +393,10 @@ modification or change time) and no directory below it was modified (its
 modification time) within the orphan age; a file with more than one hard link
 never counts, so writes only to hard-linked files (such as git objects a clone
 shares with another checkout) do not keep a root alive; the root's own time
-never counts, so a root of only old directories is idle. A
+never counts, so a root of only old directories is idle. A directory moved or
+hard-link-copied (cp -al) straight into a root's top level, or a copy there
+(cp -a, rsync -a, tar -x) holding no single-link file, reads by its own old
+modification times: the only directory whose time that changes is the root. A
 file left with one link when another root's delete removes its other name reads
 as changed then, so a dead root sharing a hard-linked file with a root the
 sweep just deleted waits one more orphan age. A root with nothing to date is
@@ -2029,10 +2032,11 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
             # No one may search it, so nothing below it can be created or changed
             # through a path, and making it searchable again is a chmod that sets its
             # ctime: the later of its mtime and ctime bounds every such write. This is the
-            # only directory whose ctime is read: a searchable one is walked, so its mtime
-            # and its entries show every write below it, while its ctime also moves with a
-            # chmod or a tool that restores times (systemd-tmpfiles after cleaning /tmp,
-            # or a delete of ours that stopped after its fchmod), which is no activity. Not
+            # only directory below the candidate whose ctime is read: a searchable one is
+            # walked, so its mtime and its entries show every write below it, while its
+            # ctime also moves with a chmod or a tool that restores times (systemd-tmpfiles
+            # after cleaning /tmp, or a delete of ours that stopped after its fchmod),
+            # which is no activity. Not
             # covered: a process holding a descriptor or cwd below it can still write
             # there without changing either time. Accepted because a live session would
             # have to do nothing else for the whole orphan age, with no marker heartbeat.

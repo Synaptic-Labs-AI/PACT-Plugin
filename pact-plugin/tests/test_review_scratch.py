@@ -8969,23 +8969,42 @@ def test_a_files_change_time_alone_keeps_it_live(tmp_path, capsys, clock, monkey
     assert live.is_file()
 
 
-@pytest.mark.parametrize("kind", ["root", "leftover"])
-def test_a_searchable_directorys_change_time_alone_does_not_keep_it_live(tmp_path, capsys, clock, monkeypatch, kind):
-    """A searchable directory whose modification time is past the orphan age but whose
-    change time is within it (a chmod, a tool that restores times, or a delete that
-    stopped partway) does not keep a session root or a dead sweeper's leftover live:
-    the tree is swept."""
+@pytest.mark.parametrize("mode", [0o700, 0o610, 0o601], ids=["owner-x", "group-x-only", "other-x-only"])
+@pytest.mark.parametrize("kind", ["root", "leftover", "round-start-begin"])
+def test_a_searchable_directorys_change_time_alone_does_not_keep_it_live(
+    tmp_path, capsys, clock, monkeypatch, kind, mode
+):
+    """A directory with an x bit for anyone, whose modification time is past the orphan
+    age but whose change time is within it (a chmod, a tool that restores times, or the
+    chmod of a delete that stopped partway), does not keep a session root or a dead
+    sweeper's leftover live, for the sweep command and for a round-start begin's sweep
+    alike: the tree is swept."""
     parent = sweep_parent_dir(tmp_path)
-    if kind == "root":
-        target = make_session_root(parent, "0a1b2c3d", age_hours=200)
-    else:
+    if kind == "leftover":
         target = _dead_leftover(monkeypatch, parent)
-        _date_subdirs(target, NOW - 200 * HOUR)
-    # Real change times read a year old against NOW, so only r01's is recent.
-    _patch_stat_for_name(monkeypatch, "r01", st_ctime=NOW - HOUR)
-    rc, payload, err = _sweep(capsys, parent)
+    else:
+        target = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    stamp = NOW - 200 * HOUR
+    searchable = target / "r01" / "zz"
+    searchable.mkdir(mode=0o700)
+    _date_subdirs(target, stamp)
+    searchable.chmod(mode)
+    # Real change times read a year old against NOW, so only zz's is recent.
+    _patch_stat_for_name(monkeypatch, "zz", st_ctime=NOW - HOUR)
+    try:
+        if kind == "round-start-begin":
+            rc, out, err = run(
+                capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--label", "r01",
+                "--min-free-gb", "0",
+            )
+            payload = json.loads(out) if out.strip() else {}
+        else:
+            rc, payload, err = _sweep(capsys, parent)
+    finally:
+        if searchable.is_dir():
+            searchable.chmod(0o700)
     assert rc == 0, err
-    assert payload["swept"] == [str(target)], payload
+    assert payload["swept"] == [str(target)], (payload, err)
     assert not target.exists()
 
 
@@ -15102,9 +15121,12 @@ def _about_the_orphan_days():
         "`rsync -a`) still counts by the change time that setting made, and creating, removing or renaming an entry in "
         "a directory below a session root counts too, since it changes that directory's modification time. A "
         "directory the sweep can search is not dated by its change time: the walk sees every write below it through "
-        "its modification time and its entries, while its change time also moves with a `chmod` or a tool that "
-        "restores times, such as `systemd-tmpfiles` after it cleans `/tmp` or an earlier delete that stopped "
-        "partway, so such a pass no longer keeps a dead root live for another orphan age. The sweep's own walk changes no time it "
+        "its modification time and its entries, while its change time also moves with a `chmod`, such as the one an "
+        "earlier delete that stopped partway made, or a tool that restores times, such as `systemd-tmpfiles` after it "
+        "cleans `/tmp`, so such a pass no longer keeps a dead root live for another orphan age. A directory moved or "
+        "hard-link-copied (`cp -al`) straight into a root's top level, or a copy there (`cp -a`, `rsync -a`, "
+        "`tar -x`) holding no single-link file, reads by its own old modification times, since the only directory "
+        "whose time that changes is the root, whose own times never count. The sweep's own walk changes no time it "
         "reads: it opens and reads without changing anything below the root it judges, and its renames and stamps "
         "change only that root's own times, which never count. A round an older plugin version has just created, "
         "which holds only directories, is therefore "
@@ -16252,7 +16274,11 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "before or just after the delete (the warning names a non-directory there as one instead)",
             "when the aside itself could not be removed, while its device, inode and times are unchanged",
             "A root is idle when no single-link file below it was modified or changed (its modification or change "
-            "time) and no directory below it was modified (its modification time) within the orphan age",            "the root's own time never counts, so a root of only old directories is idle",
+            "time) and no directory below it was modified (its modification time) within the orphan age",
+            "the root's own time never counts, so a root of only old directories is idle. A directory moved or "
+            "hard-link-copied (cp -al) straight into a root's top level, or a copy there (cp -a, rsync -a, tar -x) "
+            "holding no single-link file, reads by its own old modification times: the only directory whose time "
+            "that changes is the root. A file left with one link",
             f"A root holding any entry dated over {review_scratch.FUTURE_SLACK_SECONDS / 3600:g} h ahead is kept however "
             "old its other entries are, while those entries are dated ahead; when the walk finds no fresh entry and "
             "nothing below stops it sooner (such as a directory it cannot read that someone may search, which keeps "
