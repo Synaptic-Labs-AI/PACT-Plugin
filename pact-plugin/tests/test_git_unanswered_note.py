@@ -10,8 +10,9 @@ Summary: In a hook process, after one timeout in a directory `run_git`
          `--git-dir` is never skipped, a call that does not ask for it is
          never answered from the note and never writes it, and outside a hook
          process nothing is read or written. Three layouts also run the real
-         `session_init.main()` here, and one census keeps the modules that run
-         a hook in this process from ever arming the note.
+         `session_init.main()` here, and one census names every module that
+         can arm the note for a later test: one that runs a hook in this
+         process, or turns the guard on, without emptying the note.
 Used by: pytest. A fake `subprocess.run` answers every git launch at once, so
          no arm waits; the child-process arms with a real wait and the arms of
          the guard itself are in tests/test_session_hooks_git_stall.py.
@@ -22,10 +23,10 @@ Used by: pytest. A fake `subprocess.run` answers every git launch at once, so
 Counter-test, measured by a source-only revert of the note (both production
 files, git_helpers.py and project_scope.py, restored from the base commit,
 these tests left in place):
-  this file alone (25 tests): 25 errors. The pre-fix helper has neither the
+  this file alone (32 tests): 32 errors. The pre-fix helper has neither the
     note nor its guard, so every arm fails in its first fixture.
-  with tests/test_session_hooks_git_stall.py in one session (48 tests):
-    16 failed, 7 passed, 25 errors.
+  with tests/test_session_hooks_git_stall.py in one session (55 tests):
+    16 failed, 7 passed, 32 errors.
 """
 
 from __future__ import annotations
@@ -59,8 +60,11 @@ def _no_note_left_by_an_earlier_test():
     """Runs first, before anything empties the note: the tests of this module
     arm it as they work, and this fixture empties it after each one. A note
     that is not empty here was left by an earlier test of this worker, from
-    this module or another, and fails this one."""
-    assert not git_helpers._UNANSWERED, "an earlier test left its note armed"
+    this module or another. It is emptied before this test fails on it, so
+    the failure lands on this test alone and names what the note held."""
+    left = dict(git_helpers._UNANSWERED)
+    _empty_note()
+    assert not left, f"an earlier test left its note armed: {left}"
     yield
     _empty_note()
 
@@ -128,6 +132,15 @@ def test_after_a_timeout_one_launch_per_directory_and_a_longer_wait_still_launch
 
     assert _asked_by_the_hooks(["rev-parse", "--git-dir"], timeout=30) is None
     assert len(launched) == 3, launched  # a longer wait is asked
+
+    # ... and replaces the note: the directory now holds the 30 s spent.
+    assert git_helpers._UNANSWERED == {
+        os.path.realpath(here): 30, os.path.realpath(there): 5,
+    }
+    assert _asked_by_the_hooks(["rev-parse", "--git-common-dir"], timeout=10) is None
+    assert len(launched) == 3, launched  # 10 s is no longer than the 30 s spent
+    assert _asked_by_the_hooks(["rev-parse", "--git-common-dir"], timeout=40) is None
+    assert len(launched) == 4, launched  # a wait longer than the new record is asked
 
 
 def test_an_emptied_note_lets_the_next_question_launch(tmp_path, monkeypatch):
@@ -412,13 +425,27 @@ def test_a_blocked_worktree_start_without_its_record_waits_once(tmp_path, monkey
     assert not list(world.config.glob(f"pact-sessions/*/{fake_git.SESSION_ID}/worktree-identity.json"))
 
 
-_HOOK_RUN_TEXT = re.compile(r"runpy\.run_(?:path|module)\s*\(")
-_CAN_ARM_THE_NOTE = [
+# Names runpy or one of its run functions anywhere in the module, in code or
+# in a string: the cheap gate before the module is parsed.
+_HOOK_RUN_TEXT = re.compile(r"\brunpy\b|\brun_(?:path|module)\b")
+_RUNPY_FUNCTIONS = ("run_path", "run_module")
+# The ways a test delivers a timeout to `run_git` without a real wait.
+_TIMEOUT_DELIVERY = [
     re.compile("TimeoutExpired"),
     re.compile(r"""["'][\w.]*subprocess\.(?:run|Popen)["']"""),
     re.compile(r"""subprocess\s*,\s*["'](?:run|Popen)["']"""),
     re.compile(r"subprocess\.(?:run|Popen)\s*=(?!=)"),
 ]
+# The guard, replaced by a patch: a `setattr` or `patch` call that names
+# `_hook_process`, or an assignment to it. A module that only reads the
+# guard is not named. A patch built at run time is not seen.
+_GUARD = re.compile(
+    r"""\b(?:setattr|patch(?:\.\w+)?)\([^)\n]*_hook_process|_hook_process\s*=(?!=)"""
+)
+_CAN_ARM_THE_NOTE = _TIMEOUT_DELIVERY + [_GUARD]
+# A module that empties the note itself keeps what it arms from reaching a
+# later test.
+_EMPTIES_THE_NOTE = re.compile(r"\b_UNANSWERED\s*\.\s*clear\s*\(")
 # One way of arming the note per pattern above, each matched by that pattern
 # alone: the planted modules of the per-pattern control.
 _ONE_WAY_TO_ARM = [
@@ -426,13 +453,41 @@ _ONE_WAY_TO_ARM = [
     'monkeypatch.setattr("shared.git_helpers.subprocess.run", never_answers)\n',
     'monkeypatch.setattr(subprocess, "run", never_answers)\n',
     "subprocess.run = never_answers\n",
+    'monkeypatch.setattr(git_helpers, "_hook_process", lambda: True)\n',
 ]
 
 
-def _names_runpy(function) -> bool:
+def _runpy_function_names(tree: ast.AST) -> frozenset:
+    """The names that mean runpy's `run_path` or `run_module` in a module:
+    those it imports from runpy (`from runpy import run_path as run`), and
+    the bare names where it imports runpy at all."""
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import) and any(alias.name == "runpy" for alias in node.names):
+            names.update(_RUNPY_FUNCTIONS)
+        elif isinstance(node, ast.ImportFrom) and node.module == "runpy" and not node.level:
+            names.update(_RUNPY_FUNCTIONS)
+            names.update(alias.asname or alias.name for alias in node.names
+                         if alias.name in _RUNPY_FUNCTIONS)
+    return frozenset(names)
+
+
+def _names_runpy(function, names: frozenset) -> bool:
+    """Whether a call's function is runpy's `run_path` or `run_module`, under
+    any spelling: an attribute of either name, whatever its object (`runpy`,
+    an alias of it, or a name the census cannot read); a name the module
+    binds to one of them; or `getattr` with the name as a string. A name or
+    a string built at run time is not seen."""
+    if isinstance(function, ast.Attribute):
+        return function.attr in _RUNPY_FUNCTIONS
+    if isinstance(function, ast.Name):
+        return function.id in names
     return (
-        isinstance(function, ast.Name) and function.id in ("run_path", "run_module")
-        or isinstance(function, ast.Attribute) and function.attr in ("run_path", "run_module")
+        isinstance(function, ast.Call)
+        and isinstance(function.func, ast.Name) and function.func.id == "getattr"
+        and len(function.args) >= 2
+        and isinstance(function.args[1], ast.Constant)
+        and function.args[1].value in _RUNPY_FUNCTIONS
     )
 
 
@@ -447,37 +502,44 @@ def _runs_as_main(call: ast.Call) -> bool:
     return bool(given) and (not isinstance(given[0], ast.Constant) or given[0].value == "__main__")
 
 
-def _runs_a_hook_in_this_process(path: Path) -> bool:
+def _runs_a_hook_in_this_process(text: str) -> bool:
     """Whether a module's own code runs a script as this process's main
-    module: a call of `runpy.run_path` or `runpy.run_module` that names its
-    run "__main__". Only a call does: the same text inside a string constant
-    is a child process's source, which runs in a process of its own and
-    cannot arm the note here. A module that names runpy but does not parse
-    counts, so a reader cannot hide the call from the census."""
-    text = path.read_text(encoding="utf-8")
+    module: a call of runpy's `run_path` or `run_module`, under any of its
+    spellings, that names its run "__main__". Only a call does: the same text
+    inside a string constant is a child process's source, which runs in a
+    process of its own and cannot arm the note here. A module that names
+    runpy but does not parse counts, so a reader cannot hide the call from
+    the census."""
     if not _HOOK_RUN_TEXT.search(text):
         return False
     try:
         tree = ast.parse(text)
     except SyntaxError:
         return True
+    names = _runpy_function_names(tree)
     return any(
-        isinstance(node, ast.Call) and _names_runpy(node.func) and _runs_as_main(node)
+        isinstance(node, ast.Call) and _names_runpy(node.func, names) and _runs_as_main(node)
         for node in ast.walk(tree)
     )
 
 
 def _modules_that_can_arm_the_note(tests: Path) -> "tuple[list[str], list[str]]":
     """The modules under `tests` that run a hook in this process, and those
-    of them that also name the timeout exception or a replacement of
-    `subprocess.run`."""
+    that can arm the note for a later test: a module that runs a hook that
+    way and names the timeout exception, a replacement of `subprocess.run` or
+    the guard; or one that names the guard and such a way to deliver a
+    timeout without runpy and never empties the note. This module turns the
+    guard on itself and empties the note around each of its tests, so it is
+    not named."""
     running, arming = [], []
     for path in sorted(tests.rglob("*.py")):
-        if not _runs_a_hook_in_this_process(path):
-            continue
-        running.append(path.name)
         text = path.read_text(encoding="utf-8")
-        if any(pattern.search(text) for pattern in _CAN_ARM_THE_NOTE):
+        delivers = any(pattern.search(text) for pattern in _TIMEOUT_DELIVERY)
+        if _runs_a_hook_in_this_process(text):
+            running.append(path.name)
+            if delivers or _GUARD.search(text):
+                arming.append(path.name)
+        elif _GUARD.search(text) and delivers and not _EMPTIES_THE_NOTE.search(text):
             arming.append(path.name)
     return running, arming
 
@@ -486,7 +548,8 @@ def test_no_module_that_runs_a_hook_in_this_process_can_arm_the_note():
     """A hook run in this process through runpy is a hook process to the
     guard, so a timeout delivered there arms the note for every later test
     of the same worker. A module that runs a hook that way therefore names
-    neither the timeout exception nor a replacement of `subprocess.run`."""
+    neither the timeout exception, a replacement of `subprocess.run` nor the
+    guard; and a module that turns the guard on itself empties the note."""
     own = Path(__file__).read_text(encoding="utf-8")
     assert any(pattern.search(own) for pattern in _CAN_ARM_THE_NOTE)
     running, arming = _modules_that_can_arm_the_note(_TESTS)
@@ -495,11 +558,11 @@ def test_no_module_that_runs_a_hook_in_this_process_can_arm_the_note():
 
 
 @pytest.mark.parametrize("index", range(len(_CAN_ARM_THE_NOTE)),
-                         ids=["exception", "target-string", "target-args", "assignment"])
+                         ids=["exception", "target-string", "target-args", "assignment", "guard"])
 def test_a_module_that_runs_a_hook_here_and_arms_the_note_is_reported(tmp_path, index):
     """One planted module per pattern, each naming that pattern alone. When a
     pattern stops matching, its own planted module is no longer reported and
-    this arm fails; the other three stay green."""
+    this arm fails; the other four stay green."""
     planted = tmp_path / "planted.py"
     planted.write_text(
         "import runpy\n"
@@ -508,6 +571,41 @@ def test_a_module_that_runs_a_hook_here_and_arms_the_note_is_reported(tmp_path, 
         encoding="utf-8",
     )
     assert _modules_that_can_arm_the_note(tmp_path) == ([planted.name], [planted.name])
+
+
+@pytest.mark.parametrize("body", [
+    "from runpy import run_path\nrun_path('hooks/session_init.py', run_name='__main__')\n",
+    "import runpy as rp\nrp.run_path('hooks/session_init.py', run_name='__main__')\n",
+    "from runpy import run_path as run\nrun('hooks/session_init.py', run_name='__main__')\n",
+    "import runpy\ngetattr(runpy, 'run_path', None)('hooks/session_init.py', run_name='__main__')\n",
+], ids=["from-import", "module-alias", "from-import-alias", "getattr"])
+def test_every_spelling_of_a_run_as_main_is_seen(tmp_path, body):
+    """Each way of spelling runpy's call that the dotted form hides. When
+    the census stops reading one, its module is no longer reported and this
+    arm fails."""
+    planted = tmp_path / "spelled.py"
+    planted.write_text(body + _ONE_WAY_TO_ARM[0], encoding="utf-8")
+    assert _modules_that_can_arm_the_note(tmp_path) == ([planted.name], [planted.name])
+
+
+def test_a_module_that_turns_the_guard_on_without_emptying_the_note_is_named(tmp_path):
+    """No runpy: the module turns the guard on itself and delivers a
+    timeout. The note it arms outlives its test, so it is named like a module
+    that runs a hook in this process."""
+    planted = tmp_path / "patched.py"
+    planted.write_text(_ONE_WAY_TO_ARM[4] + _ONE_WAY_TO_ARM[0], encoding="utf-8")
+    assert _modules_that_can_arm_the_note(tmp_path) == ([], [planted.name])
+
+
+def test_a_module_that_turns_the_guard_on_and_empties_the_note_is_not_named(tmp_path):
+    """What this module does: it empties the note around each of its tests,
+    so the note it arms cannot reach another test."""
+    planted = tmp_path / "careful.py"
+    planted.write_text(
+        _ONE_WAY_TO_ARM[4] + _ONE_WAY_TO_ARM[0] + "git_helpers._UNANSWERED.clear()\n",
+        encoding="utf-8",
+    )
+    assert _modules_that_can_arm_the_note(tmp_path) == ([], [])
 
 
 def test_a_hook_run_as_a_child_process_does_not_count_as_run_in_this_one(tmp_path):

@@ -28,8 +28,8 @@ these tests left in place):
     the note's parameter, which the pre-fix helper does not take. Green: the
     healthy and fast-refusal arms, the commit-check arm and the hooks.json
     pin, which the fix leaves unchanged.
-  with tests/test_git_unanswered_note.py in one session (48 tests):
-    16 failed, 7 passed, 25 errors.
+  with tests/test_git_unanswered_note.py in one session (55 tests):
+    16 failed, 7 passed, 32 errors.
 """
 
 from __future__ import annotations

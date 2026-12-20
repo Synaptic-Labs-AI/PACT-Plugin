@@ -192,7 +192,9 @@ def run_git(
 
     Returns the CompletedProcess on any invocation that reaches git (including
     non-zero exits that the caller needs to triage on `returncode`). Returns
-    None on TimeoutExpired or FileNotFoundError (fail-open).
+    None on TimeoutExpired or FileNotFoundError (fail-open), and for a skipped
+    question: a call with `skip_after_timeout=True` that an earlier wait in
+    its directory already answers (see below).
 
     `text=True` by default so stdout/stderr are str, not bytes. Callers that
     need raw bytes (e.g., binary git output) pass `text=False`.
@@ -217,8 +219,8 @@ def run_git(
     Outside a pass in a hook process, a call with `skip_after_timeout=True`
     asked in a directory where an earlier such call already ran out of a
     wait at least as long as `timeout` is not launched: None is returned at
-    once, the value a timeout gives. A call without it is always launched
-    and never writes the note. A command that starts with `--git-dir` is
+    once, the value a timeout gives. A call without it is never answered from
+    the note and never writes it. A command that starts with `--git-dir` is
     never skipped. A `timeout` that is not a number disables both: the call
     reaches git as it is and nothing is written.
 
@@ -241,8 +243,8 @@ def run_git(
     # not ask for it, the timeout is not a number, a pass is open, the process
     # is not a hook, the command names its own repository with a leading
     # `--git-dir`, or the asking directory does not resolve. Such a call is
-    # always launched and writes nothing. Leading only: `rev-parse --git-dir`
-    # is a flag that lets git discover.
+    # never answered from the note and writes nothing. Leading only:
+    # `rev-parse --git-dir` is a flag that lets git discover.
     where = None
     if (
         skip_after_timeout
@@ -262,7 +264,9 @@ def run_git(
         return run()
     except subprocess.TimeoutExpired:
         if where is not None:
-            _UNANSWERED[where] = max(timeout, _UNANSWERED.get(where, 0))
+            # A launch in a noted directory needs a longer timeout, so this
+            # wait always replaces the entry.
+            _UNANSWERED[where] = timeout
         return None
     except FileNotFoundError:
         return None
