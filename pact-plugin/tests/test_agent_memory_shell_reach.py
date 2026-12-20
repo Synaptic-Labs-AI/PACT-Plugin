@@ -1,10 +1,10 @@
-"""Pins what an agent does when a shell check on agent memory fails.
+"""Pins what an agent does when a shell check on agent memory exits non-zero.
 
 Two instructions in the "Index upkeep" rule read agent memory from the shell:
 the limit count one-liner and the reachability command. The paragraph opening
 with SENTENCE_HEAD has the agent run each exactly as this skill gives it, with
 the path written in place of its placeholder and a single quote in it escaped,
-and never edit or re-run one that failed. If either fails, the agent reports
+and never edit or re-run one that exits non-zero. If either does, the agent reports
 the command and its output and, for the rest of its task, does not append to or
 roll up the index, keeping each new memory in its leaf file and naming each
 pending pointer in its HANDOFF. There is
@@ -75,8 +75,9 @@ def _raw_paragraph():
 # one, each change this tuple.
 SENTENCES = (
     "Run each shell check exactly as this skill gives it, with the path written in place of its "
-    "placeholder and each ' in that path written as '\\'', and never edit or re-run one that has failed.",
-    "If either check fails, report the command and its output in your HANDOFF and, for the rest of your "
+    "placeholder and each ' in that path written as '\\'', and never edit or re-run one that exits "
+    "non-zero.",
+    "If either check exits non-zero, report the command and its output in your HANDOFF and, for the rest of your "
     "task, do not append to or roll up the index: keep each new memory in its leaf file and name each "
     "pending pointer in your HANDOFF.",
 )
@@ -85,13 +86,13 @@ SENTENCES = (
 @pytest.mark.parametrize("phrase", [
     "Run each shell check exactly as this skill gives it, with the path written in place of its placeholder",
     "and each ' in that path written as '\\'',",
-    "and never edit or re-run one that has failed.",
-    "If either check fails, report the command and its output in your HANDOFF",
+    "and never edit or re-run one that exits non-zero.",
+    "If either check exits non-zero, report the command and its output in your HANDOFF",
     "and, for the rest of your task, do not append to or roll up the index:",
-    "keep each new memory in its leaf file",
+    "the index: keep each new memory in its leaf file",
     "and name each pending pointer in your HANDOFF.",
-], ids=["C39 placeholder filled in", "C41 quote in the path escaped", "Q1 never edit or re-run a failed check",
-        "F1 either failure is reported", "F2 no append and no roll-up for the rest of the task",
+], ids=["C39 placeholder filled in", "C41 quote in the path escaped", "Q1 never edit or re-run a check that exits non-zero",
+        "F1 a non-zero exit of either check is reported", "F2 no append and no roll-up for the rest of the task",
         "F3 each new memory stays in its leaf file", "F4 each pending pointer named"])
 def test_fallback_paragraph_carries(phrase):
     paragraph = _paragraph(_text())
@@ -101,10 +102,11 @@ def test_fallback_paragraph_carries(phrase):
 @pytest.mark.parametrize("token", [
     "does not exist, is not a directory", "permission is denied", "operation is not permitted",
     "test -d", "&&", "||", "In every other case",
-    "find '", "find output", "correct it", "run it again", "skip both shell checks",
+    "find '", "find output", "correct it", "run it again", "skip both shell checks", "fails", "failed",
 ])
 def test_fallback_paragraph_avoids(token):
-    """No error-text trigger, no shell probe, and no diagnosing or re-running a failed check."""
+    """No error-text trigger, no shell probe, no diagnosing or re-running a check that exited non-zero, and
+    no undefined "fails" in place of the exit status."""
     assert token not in _paragraph(_text()), f"{token!r} is back in the shell-check paragraph"
 
 

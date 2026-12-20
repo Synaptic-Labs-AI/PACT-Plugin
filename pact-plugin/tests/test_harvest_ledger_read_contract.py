@@ -568,7 +568,7 @@ class TestExistenceCountSurvivesTruncation:
         _, _, sentence = self._awk_refusal(skill_text)
         assert sentence.startswith("**An awk error,"), sentence
         assert "is NOT an empty processed set: refuse and report to the team-lead," in sentence, sentence
-        assert "quoting the awk error" in sentence, sentence
+        assert "team-lead, quoting the awk error" in sentence, sentence
 
     def test_an_extract_with_no_header_after_a_count_of_one_refuses(self, skill_text):
         _, _, sentence = self._awk_refusal(skill_text)

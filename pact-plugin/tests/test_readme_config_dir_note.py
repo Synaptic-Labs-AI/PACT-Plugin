@@ -110,9 +110,10 @@ def _names(sentence):
 
 
 def _split_note(note):
+    """(relocated, home-pinned, session tracking, settings file): the note's four sentences, in order."""
     sentences = SENTENCE_BREAK.split(note)
-    assert len(sentences) >= 3, f"the config-dir note has {len(sentences)} sentence(s), expected three: {note!r}"
-    return sentences[0], sentences[1], sentences[2]
+    assert len(sentences) >= 4, f"the config-dir note has {len(sentences)} sentence(s), expected four: {note!r}"
+    return sentences[0], sentences[1], sentences[2], sentences[3]
 
 
 def _note_sentences(lines):
@@ -122,10 +123,16 @@ def _note_sentences(lines):
 
 def _check_relocated(first):
     assert "entries above mean those directories inside $CLAUDE_CONFIG_DIR" in _phrase(first), first
+    assert "so write those entries with that directory in place of ~/.claude" in _phrase(first), first
     assert _names(first) == RELOCATED, (
         f"the note relocates {sorted(_names(first))}; only {sorted(RELOCATED)} follow "
         f"$CLAUDE_CONFIG_DIR. {sorted(HOME_PINNED)} are home-pinned in code."
     )
+
+
+def _check_settings_file(settings):
+    assert "With CLAUDE_CONFIG_DIR set, the global settings file is $CLAUDE_CONFIG_DIR/settings.json." in _phrase(
+        settings), settings
 
 
 def _check_home_pinned(second):
@@ -174,13 +181,19 @@ def test_note_follows_the_snippet(readme):
 
 @pytest.mark.parametrize("readme", READMES, ids=ids)
 def test_note_relocates_exactly_the_config_dir_entries(readme):
-    first, _, _ = _note_sentences(_lines(readme))
+    first, _, _, _ = _note_sentences(_lines(readme))
     _check_relocated(first)
 
 
 @pytest.mark.parametrize("readme", READMES, ids=ids)
+def test_note_names_the_relocated_settings_file(readme):
+    _, _, _, settings = _note_sentences(_lines(readme))
+    _check_settings_file(settings)
+
+
+@pytest.mark.parametrize("readme", READMES, ids=ids)
 def test_note_keeps_the_home_pinned_entries_under_home(readme):
-    _, second, _ = _note_sentences(_lines(readme))
+    _, second, _, _ = _note_sentences(_lines(readme))
     _check_home_pinned(second)
 
 
@@ -188,13 +201,13 @@ def test_note_keeps_the_home_pinned_entries_under_home(readme):
 def test_note_classifies_every_snippet_directory_once(readme):
     lines = _lines(readme)
     data, _ = _permission_block(lines, readme.name)
-    first, second, _ = _note_sentences(lines)
+    first, second, _, _ = _note_sentences(lines)
     _check_partition(first, second, _snippet_dirs(data))
 
 
 @pytest.mark.parametrize("readme", READMES, ids=ids)
 def test_note_says_session_tracking_follows_the_config_dir(readme):
-    _, _, third = _note_sentences(_lines(readme))
+    _, _, third, _ = _note_sentences(_lines(readme))
     _check_session_tracking(third)
 
 
@@ -262,7 +275,7 @@ def test_note_matches_where_the_code_puts_each_path(tmp_path, monkeypatch):
     followed = {sessions.relative_to(config_dir).parts[0], teams.relative_to(config_dir).parts[0]}
 
     for readme in _shipped_readmes():
-        first, second, third = _note_sentences(readme.read_text(encoding="utf-8").splitlines())
+        first, second, third, _ = _note_sentences(readme.read_text(encoding="utf-8").splitlines())
         assert followed <= _names(first), (
             f"{readme.name}: the code keeps {sorted(followed)} in CLAUDE_CONFIG_DIR; the note relocates "
             f"only {sorted(_names(first))}")
@@ -287,12 +300,14 @@ def test_host_requirement_names_the_shell_and_the_file_tools(readme):
 
 @pytest.mark.parametrize("readme", READMES, ids=ids)
 @pytest.mark.parametrize("phrase", [
-    "On a host whose shell cannot reach it, agents keep each new memory pointer pending in their handoffs",
+    "On a host whose shell cannot reach it, an agent whose shell check on agent memory exits non-zero",
+    "exits non-zero keeps each new memory pointer pending in its handoff",
     "instead of adding it to the index,",
     "and the handoff harvest refuses and says why.",
-], ids=["pointer kept pending", "not added to the index", "harvest refuses"])
+], ids=["only after a non-zero exit", "pointer kept pending", "not added to the index", "harvest refuses"])
 def test_host_requirement_says_what_happens_when_the_shell_cannot_reach(readme, phrase):
-    """The requirement's last sentence: without shell reach, pointers stay pending and the harvest refuses."""
+    """The requirement's last sentence: without shell reach, a pointer goes pending once a shell check exits
+    non-zero, and the harvest refuses."""
     _, host = _blockquote(_lines(readme), HOST_HEAD)
     text = _phrase(host)
     assert phrase in text, f"{phrase!r} missing from: {text}"
@@ -304,8 +319,9 @@ def test_both_readmes_carry_the_same_note_and_requirement():
 
 
 _GOOD_FIRST = ("> **Note:** If you set `CLAUDE_CONFIG_DIR`, the `agent-memory`, `teams` and `pact-sessions` "
-               "entries above mean those directories inside `$CLAUDE_CONFIG_DIR`, so write their "
-               "rules with that directory in place of `~/.claude`.")
+               "entries above mean those directories inside `$CLAUDE_CONFIG_DIR`, so write those "
+               "entries with that directory in place of `~/.claude`.")
+_GOOD_SETTINGS = "With `CLAUDE_CONFIG_DIR` set, the global settings file is `$CLAUDE_CONFIG_DIR/settings.json`."
 _GOOD_SECOND = ("The `pact-memory` and `pact-telegram` rules keep `~/.claude` either way, because "
                 "PACT's memory database and Telegram config live under your home directory by default, and "
                 "`CLAUDE_CONFIG_DIR` does not move them.")
@@ -315,8 +331,9 @@ _SNIPPET_DIRS = RELOCATED | HOME_PINNED
 
 
 def test_control_good_note_passes_every_check():
-    first, second, third = _split_note(" ".join((_GOOD_FIRST, _GOOD_SECOND, _GOOD_THIRD)))
+    first, second, third, settings = _split_note(" ".join((_GOOD_FIRST, _GOOD_SECOND, _GOOD_THIRD, _GOOD_SETTINGS)))
     _check_relocated(first)
+    _check_settings_file(settings)
     _check_home_pinned(second)
     _check_partition(first, second, _SNIPPET_DIRS)
     _check_session_tracking(third)
@@ -329,8 +346,9 @@ def test_control_good_note_passes_every_check():
     (_GOOD_FIRST, _GOOD_SECOND.replace("`pact-telegram`", "`pact-telegram` and `teams`"), ("home-pinned", "partition")),
     (_GOOD_FIRST.replace("entries above mean", "entries above do not mean"), _GOOD_SECOND, ("relocated",)),
     (_GOOD_FIRST, _GOOD_SECOND.replace("rules keep", "rules do not keep"), ("home-pinned",)),
+    (_GOOD_FIRST.replace("so write those entries", "so write their rules"), _GOOD_SECOND, ("relocated",)),
 ], ids=["all five relocated", "pact-sessions unclassified", "teams in both", "relocation negated",
-        "home pin negated"])
+        "home pin negated", "rules instead of entries"])
 def test_control_checks_reject_a_wrong_note(first, second, failing):
     """Each shipped check fires on the wrong notes it exists for, and only the ones named."""
     checks = {"relocated": lambda: _check_relocated(first),
@@ -354,11 +372,20 @@ def test_control_session_tracking_check_rejects_a_wrong_sentence(third):
         _check_session_tracking(third)
 
 
+@pytest.mark.parametrize("settings", [
+    _GOOD_SETTINGS.replace("`$CLAUDE_CONFIG_DIR/settings.json`", "`~/.claude/settings.json`"),
+    _GOOD_SETTINGS.replace("settings file is", "settings file is not"),
+], ids=["home settings file", "settings file negated"])
+def test_control_settings_file_check_rejects_a_wrong_sentence(settings):
+    with pytest.raises(AssertionError):
+        _check_settings_file(settings)
+
+
 def test_control_split_keeps_an_abbreviation_inside_its_sentence():
-    first, second, third = _split_note(" ".join(
-        (_GOOD_FIRST.replace("so write", "e.g. write"), _GOOD_SECOND, _GOOD_THIRD)))
+    first, second, third, settings = _split_note(" ".join(
+        (_GOOD_FIRST.replace("so write", "e.g. write"), _GOOD_SECOND, _GOOD_THIRD, _GOOD_SETTINGS)))
     assert first.endswith("in place of `~/.claude`."), first
-    assert second == _GOOD_SECOND and third == _GOOD_THIRD
+    assert (second, third, settings) == (_GOOD_SECOND, _GOOD_THIRD, _GOOD_SETTINGS)
 
 
 @pytest.mark.parametrize("lines, cause", [
