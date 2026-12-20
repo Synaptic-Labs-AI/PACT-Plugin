@@ -15101,7 +15101,9 @@ def _about_the_orphan_days():
         "non-directory there is named as `a non-directory entry` instead; when only the check before the delete saw "
         "the entry, the warning says `had made` or `was`. When a write the liveness rule counts (to a single-link "
         "file or to a directory), such as a heartbeat, reaches the moved root itself "
-        "before the sweep's re-check, the re-check finds the root live and moves it back.",
+        "before the sweep's re-check passes the directory it lands in, the re-check finds the root live and moves it "
+        "back; what is written after the re-check, or during it into a directory the re-check has already passed, is "
+        "deleted with the root (`sweep --help` lists this among the cases it does not close).",
         "A caller mistake is a usage error (exit 1), checked before any safety refusal: a malformed or too-long "
         "`--session`, `--label` or `--lane` (for `begin`, `end` and `prune` as for `sweep`), a flag that takes a value "
         "given more than once, such as `prune --keep 5 --keep 0` (`argument --keep: given more than once`), where "
@@ -15123,10 +15125,12 @@ def _about_the_orphan_days():
         "directory the sweep can search is not dated by its change time: the walk sees every write below it through "
         "its modification time and its entries, while its change time also moves with a `chmod`, such as the one an "
         "earlier delete that stopped partway made, or a tool that restores times, such as `systemd-tmpfiles` after it "
-        "cleans `/tmp`, so such a pass no longer keeps a dead root live for another orphan age. A directory moved or "
-        "hard-link-copied (`cp -al`) straight into a root's top level, or a copy there (`cp -a`, `rsync -a`, "
-        "`tar -x`) holding no single-link file, reads by its own old modification times, since the only directory "
-        "whose time that changes is the root, whose own times never count. The sweep's own walk changes no time it "
+        "cleans `/tmp`, so such a pass no longer keeps a dead root live for another orphan age. A searchable "
+        "directory moved straight into a root's top level, or one that a copy holding no single-link file or "
+        "unsearchable directory (`cp -a`, `cp -al`, `rsync -a`, `tar -x`) makes there or writes onto at any depth, "
+        "reads by its own old modification times, since a searchable directory is dated by its modification time "
+        "only, which the move leaves and the copy restores, and any other directory modification time they "
+        "change is the root's, whose own times never count. The sweep's own walk changes no time it "
         "reads: it opens and reads without changing anything below the root it judges, and its renames and stamps "
         "change only that root's own times, which never count. A round an older plugin version has just created, "
         "which holds only directories, is therefore "
@@ -15524,6 +15528,9 @@ def test_the_changelog_drops_the_replaced_release_wording(phrase):
     "stop that `begin` or wait for it to finish",
     "by its files only",
     "except in a leftover aside",
+    "or an earlier delete that stopped partway",
+    "the only directory whose time that changes is the root",
+    "before the sweep's re-check, the re-check finds",
 ])
 def test_the_changelog_drops_the_wording_its_rules_replaced(phrase):
     """The wording a narrower, removed or repeated rule replaced is gone."""
@@ -16275,10 +16282,14 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "when the aside itself could not be removed, while its device, inode and times are unchanged",
             "A root is idle when no single-link file below it was modified or changed (its modification or change "
             "time) and no directory below it was modified (its modification time) within the orphan age",
-            "the root's own time never counts, so a root of only old directories is idle. A directory moved or "
-            "hard-link-copied (cp -al) straight into a root's top level, or a copy there (cp -a, rsync -a, tar -x) "
-            "holding no single-link file, reads by its own old modification times: the only directory whose time "
-            "that changes is the root. A file left with one link",
+            "the root's own time never counts, so a root of only old directories is idle. A searchable directory "
+            "moved straight into a root's top level, or one that a copy holding no single-link file or unsearchable "
+            "directory (cp -a, cp -al, rsync -a, tar -x) makes there or writes onto at any depth, reads by its own old "
+            "modification times: a searchable directory is dated by its modification time only, which the move leaves "
+            "and the copy restores, and any other directory modification time they change is the root's, which "
+            "never counts. A file left with one link",
+            "Not closed: what a process inside the tree writes after the re-check, or during it into a directory the "
+            "re-check has already passed, is deleted;",
             f"A root holding any entry dated over {review_scratch.FUTURE_SLACK_SECONDS / 3600:g} h ahead is kept however "
             "old its other entries are, while those entries are dated ahead; when the walk finds no fresh entry and "
             "nothing below stops it sooner (such as a directory it cannot read that someone may search, which keeps "
@@ -16393,6 +16404,8 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "A moved-aside leftover that an interrupted sweep left behind (.pact-review-sweeping-*) is also a candidate: it is judged and, when idle, deleted.",
         ], [
             "skipped silently", "different TMPDIR values", "a heartbeat before the re-check renames it back",
+            "a file a process inside the tree writes after the re-check is deleted",
+            "the only directory whose time that changes is the root",
             "names its tag or which holds an rNN directory",
             "budget overrun is recorded too",
             "only files, and subdirectories the walk cannot read, count",

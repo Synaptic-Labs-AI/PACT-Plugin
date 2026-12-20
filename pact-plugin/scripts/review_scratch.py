@@ -393,10 +393,13 @@ modification or change time) and no directory below it was modified (its
 modification time) within the orphan age; a file with more than one hard link
 never counts, so writes only to hard-linked files (such as git objects a clone
 shares with another checkout) do not keep a root alive; the root's own time
-never counts, so a root of only old directories is idle. A directory moved or
-hard-link-copied (cp -al) straight into a root's top level, or a copy there
-(cp -a, rsync -a, tar -x) holding no single-link file, reads by its own old
-modification times: the only directory whose time that changes is the root. A
+never counts, so a root of only old directories is idle. A searchable
+directory moved straight into a root's top level, or one that a copy holding
+no single-link file or unsearchable directory (cp -a, cp -al, rsync -a,
+tar -x) makes there or writes onto at any depth, reads by its own old
+modification times: a searchable directory is dated by its modification time
+only, which the move leaves and the copy restores, and any other directory
+modification time they change is the root's, which never counts. A
 file left with one link when another root's delete removes its other name reads
 as changed then, so a dead root sharing a hard-linked file with a root the
 sweep just deleted waits one more orphan age. A root with nothing to date is
@@ -510,19 +513,20 @@ them: wrap-up removes them with the root, so a new session's first round can
 warn about the entry limit again, and a root that cannot be deleted is tried
 again once per session.
 
-Not closed: a file a process inside the tree writes after the re-check is
-deleted; without no-replace renames an empty directory made at the aside name
-can be replaced; a sweeper stuck inside one system call (a hung filesystem)
-stops re-stamping its aside, which it last stamped up to {STAMP_EVERY_SECONDS / 60:g} min earlier, so
-after {(LEFTOVER_ACTIVE_SECONDS - STAMP_EVERY_SECONDS) / 60:g} min stuck (sooner when the clock steps forward meanwhile) its
-aside reads as idle, and a clock stepped back more than {FUTURE_SLACK_SECONDS / 3600:g} h while a
-sweeper deletes makes its aside read as dated ahead until its next stamp;
-either way a second sweeper can rename that half-deleted root back to its name
-while the first keeps emptying it, which loses nothing that was there when the
-sweep judged it idle, though a round its session writes into the restored root
-before the first sweeper finishes can be deleted with it. A same-device bind
-mount inside a root is not detected, so the sweep deletes the bound directory's
-contents with an idle root.
+Not closed: what a process inside the tree writes after the re-check, or during
+it into a directory the re-check has already passed, is deleted; without
+no-replace renames an empty directory made at the aside name can be replaced; a
+sweeper stuck inside one system call (a hung filesystem) stops re-stamping its
+aside, which it last stamped up to {STAMP_EVERY_SECONDS / 60:g} min earlier, so after {(LEFTOVER_ACTIVE_SECONDS - STAMP_EVERY_SECONDS) / 60:g} min stuck
+(sooner when the clock steps forward meanwhile) its aside reads as idle, and a
+clock stepped back more than {FUTURE_SLACK_SECONDS / 3600:g} h while a sweeper deletes makes its aside read
+as dated ahead until its next stamp; either way a second sweeper can rename
+that half-deleted root back to its name while the first keeps emptying it,
+which loses nothing that was there when the sweep judged it idle, though a
+round its session writes into the restored root before the first sweeper
+finishes can be deleted with it. A same-device bind mount inside a
+root is not detected, so the sweep deletes the bound directory's contents
+with an idle root.
 
 Output: one JSON line {{swept, skipped, failed, dry_run}}. The stderr summary
 line JSON-quotes the parent and each name, skip reason and error. The warnings,
@@ -2029,21 +2033,20 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
                 # it and a root holding one is never moved aside, so one found in an aside
                 # was made after the move, by a live session.
                 return ("unreadable", f"unreadable directory {quoted(child)}")
-            # No one may search it, so nothing below it can be created or changed
-            # through a path, and making it searchable again is a chmod that sets its
-            # ctime: the later of its mtime and ctime bounds every such write. This is the
-            # only directory below the candidate whose ctime is read: a searchable one is
-            # walked, so its mtime and its entries show every write below it, while its
-            # ctime also moves with a chmod or a tool that restores times (systemd-tmpfiles
-            # after cleaning /tmp, or a delete of ours that stopped after its fchmod),
-            # which is no activity. Not
-            # covered: a process holding a descriptor or cwd below it can still write
-            # there without changing either time. Accepted because a live session would
-            # have to do nothing else for the whole orphan age, with no marker heartbeat.
-            # Also not covered: a privileged writer (CAP_DAC_OVERRIDE) that ignores the
-            # missing x bit, and a bind mount of one of its subdirectories made elsewhere,
-            # whose writes land below it through the other path. Accepted because both
-            # need deliberate privileged action on another session's scratch, which a
+            # No one may search it, so nothing below it can be created or changed through a
+            # path, and making it searchable again is a chmod that sets its ctime: the later
+            # of its mtime and ctime bounds every such write. This is the only directory
+            # below the candidate whose ctime is read: a searchable one is walked, so its
+            # mtime and its entries show every write below it, while its ctime also moves
+            # with a chmod or a tool that restores times (systemd-tmpfiles after cleaning
+            # /tmp, or a delete of ours that stopped after its fchmod), which is no
+            # activity. Not covered: a process holding a descriptor or cwd below it can
+            # still write there without changing either time. Accepted because a live
+            # session would have to do nothing else for the whole orphan age, with no marker
+            # heartbeat. Also not covered: a privileged writer (CAP_DAC_OVERRIDE) that
+            # ignores the missing x bit, and a bind mount of one of its subdirectories made
+            # elsewhere, whose writes land below it through the other path. Accepted because
+            # both need deliberate privileged action on another session's scratch, which a
             # helper-made root never invites. The scan of its parent already counted it by
             # that time (or set future), so it is skipped here.
             continue
