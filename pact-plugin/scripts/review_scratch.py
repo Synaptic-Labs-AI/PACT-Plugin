@@ -370,10 +370,12 @@ aside idle.
 """
 
 HELP_PRUNE = f"""\
-Keep the newest --keep rounds under --root and remove the others. With --keep 0
-it removes every child it may remove (in a private root this includes a file
-named like a round) and then the root itself; a child it will not remove is
-reported and keeps the root (root=left, exit 0 unless a deletion failed). If
+Keep the newest --keep rounds under --root and remove the others. It names each
+path it could not remove once in failed=, and only while that path still
+exists (a round gone by then counts as pruned). With --keep 0 it removes every
+child it may remove (in a private root this includes a file named like a
+round) and then the root itself; a child it will not remove is reported and
+keeps the root (root=left, exit 0 unless a deletion failed). If
 the root's name is gone by the time prune removes the emptied root (another
 session's sweep moved it aside), it reports root=gone with a warning and leaves
 the emptied directory for that sweep to remove; another directory at the name
@@ -4054,13 +4056,14 @@ def cmd_prune(args):
                 rounds={os.path.basename(path) for path, _, _ in safe_candidates},
                 removed=removed_other,
             )
-            # The children pass retries a round the main loop failed to remove.
-            failures = leftovers_still_present(failures)
-            pruned.extend(
-                path for path, _, _ in safe_candidates
-                if path not in pruned and not is_present(path)
-            )
             root_st = os.fstat(root_fd)
+        # A failed path that is gone by now (removed by the children pass's retry,
+        # or by anyone else) is not a leftover.
+        failures = leftovers_still_present(failures)
+        pruned.extend(
+            path for path, _, _ in safe_candidates[args.keep:]
+            if path not in pruned and not is_present(path)
+        )
     finally:
         os.close(root_fd)
     root_report = ""
