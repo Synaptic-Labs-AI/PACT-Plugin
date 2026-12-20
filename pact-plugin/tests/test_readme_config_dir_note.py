@@ -12,12 +12,16 @@ session tracking sits under `pact-memory/` too but follows the config dir
 (`hooks/shared/pact_context.py`) and the team directories (`hooks/shared/cloud_roster.py`). A note that moved all five would send users to rewrite
 rules for paths that never moved.
 
-The snippet is read as parsed JSON, never as line text, and the note's lists
-are read from its backticked names, so the arms hold the CLASSIFICATION, not a
-phrasing. The partition arm ties the two together: every `~/.claude/<dir>`
+The snippet is read as parsed JSON, never as line text. The classification arms
+read the note's directory lists from its backticked names: the relocation clause
+of the first sentence, ahead of its allow-rule form, and the second sentence.
+The partition arm ties the two together: every `~/.claude/<dir>`
 the snippet names must be classified by the note exactly once. The code arm
 ties the classification to the resolvers, so a code change that moves one of
-these paths reds here.
+these paths reds here. The relocation wording, the allow-rule form, the
+session-tracking and settings-file sentences and the host requirement's last
+sentence are phrase pins; the note is split into exactly four sentences, and
+its whole line is pinned verbatim beside them.
 """
 
 import importlib.util
@@ -42,11 +46,22 @@ HOST_HEAD = "> **Host requirement:**"
 FENCE = re.compile(r"^```(\w*)\s*$")
 BACKTICKED = re.compile(r"`([^`]+)`")
 CONFIG_DIR_SEGMENT = re.compile(r"~/\.claude/([A-Za-z0-9_-]+)")
-# A sentence ends at a period followed by whitespace and an uppercase letter, so
-# an abbreviation such as "e.g. the" stays inside its sentence.
-SENTENCE_BREAK = re.compile(r"(?<=\.)\s+(?=[A-Z])")
+# A sentence ends at a period followed by whitespace and an uppercase letter or a backtick, so
+# an abbreviation such as "e.g. the" stays inside its sentence and a backtick-led sentence is its own.
+SENTENCE_BREAK = re.compile(r"(?<=\.)\s+(?=[A-Z`])")
 # The note's first sentence ends on an allow-rule form whose backticked spans are not directory names.
 ALLOW_RULE_CLAUSE = ", and in an `allow` rule"
+HOST_LAST = "not the shell. On a host whose shell cannot reach it, the handoff harvest refuses and says why."
+# Each README's config-dir note line, verbatim: a sentence added, removed or reworded, whatever it starts
+# with, reds the whole-line arm.
+NOTE_LINE = (
+    "> **Note:** If you set `CLAUDE_CONFIG_DIR`, the `agent-memory`, `teams` and `pact-sessions`"
+    " entries above mean those directories inside `$CLAUDE_CONFIG_DIR`, so write those entries with that directory in place of `~/.claude`"
+    ", and in an `allow` rule start an absolute path with `//`, as in `Write(//opt/claude/agent-memory/**)`. "
+    "The `pact-memory` and `pact-telegram` rules keep `~/.claude` either way, because PACT's memory database and Telegram config live under your home directory by default, and `CLAUDE_CONFIG_DIR` does not move them. "
+    "PACT's hooks also keep session tracking in `pact-memory/session-tracking` inside the config directory, which needs no permission rule. "
+    "With `CLAUDE_CONFIG_DIR` set, the global settings file is `$CLAUDE_CONFIG_DIR/settings.json`."
+)
 
 
 def _lines(path):
@@ -308,26 +323,31 @@ def test_host_requirement_names_the_shell_and_the_file_tools(readme):
 
 
 @pytest.mark.parametrize("readme", READMES, ids=ids)
-@pytest.mark.parametrize("phrase", [
-    "On a host whose shell cannot reach it, an agent whose shell check on agent memory exits non-zero",
-    "exits non-zero names each new memory in its handoff instead of adding it to the index,",
-    "to the index, so the memory stays out of the index until someone adds its pointer,",
-    "its pointer, and the handoff harvest refuses and says why.",
-], ids=["only after a non-zero exit", "named in the handoff, not added to the index", "kept out until its pointer is added",
-        "harvest refuses"])
-def test_host_requirement_says_what_happens_when_the_shell_cannot_reach(readme, phrase):
-    """The requirement's last sentence: without shell reach, once a shell check exits non-zero each new memory is
-    named in the handoff and kept out of the index, and the harvest refuses."""
+def test_host_requirement_ends_on_the_harvest_refusal(readme):
+    """The requirement's last sentence, verbatim, bound to the end of the sentence before it and to the end of
+    the line, so a deletion, an inserted "do not" or an appended sentence each red it."""
     _, host = _blockquote(_lines(readme), HOST_HEAD)
     text = _phrase(host)
-    assert phrase in text, f"{phrase!r} missing from: {text}"
+    assert text.endswith(HOST_LAST), f"the host requirement no longer ends {HOST_LAST!r}: {text}"
 
 
 @pytest.mark.parametrize("readme", READMES, ids=ids)
-def test_host_requirement_no_longer_says_pending(readme):
-    """The host requirement says the memory stays out of the index; "pending" must not come back."""
+@pytest.mark.parametrize("token", [
+    "exits non-zero", "shell check on agent memory", "names each new memory", "named in", "instead of adding it",
+    "out of the index", "until someone adds its pointer", "pending",
+])
+def test_host_requirement_carries_no_failed_check_rule(readme, token):
+    """The failed-check rule is cut: the host requirement no longer says what an agent does after a shell check
+    exits non-zero, and no memory is named in the handoff, kept out of the index or pending."""
     _, host = _blockquote(_lines(readme), HOST_HEAD)
-    assert "pending" not in host, f'"pending" is back in the host requirement: {host}'
+    assert token not in _phrase(host), f"{token!r}: the removed failed-check rule is back in: {host}"
+
+
+@pytest.mark.parametrize("readme", READMES, ids=ids)
+def test_note_line_is_exactly_the_pinned_line(readme):
+    """C78: the whole note line, backticks kept, so a fifth sentence of any lead character reds here."""
+    _, note = _blockquote(_lines(readme), NOTE_HEAD)
+    assert note == NOTE_LINE, f"{readme.name}: the config-dir note line changed:\n  found  {note!r}\n  pinned {NOTE_LINE!r}"
 
 
 def test_both_readmes_carry_the_same_note_and_requirement():
@@ -406,6 +426,13 @@ def test_control_split_keeps_an_abbreviation_inside_its_sentence():
         (_GOOD_FIRST.replace("so write", "e.g. write"), _GOOD_SECOND, _GOOD_THIRD, _GOOD_SETTINGS)))
     assert first.endswith("as in `Write(//opt/claude/agent-memory/**)`."), first
     assert (second, third, settings) == (_GOOD_SECOND, _GOOD_THIRD, _GOOD_SETTINGS)
+
+
+def test_control_split_counts_a_backtick_led_fifth_sentence():
+    """C78: a fifth sentence led by a backtick is its own sentence, so the four-sentence split rejects it."""
+    note = " ".join((_GOOD_FIRST, _GOOD_SECOND, _GOOD_THIRD, _GOOD_SETTINGS, "`CLAUDE_CONFIG_DIR` moves nothing else."))
+    with pytest.raises(AssertionError, match="expected exactly four"):
+        _split_note(note)
 
 
 @pytest.mark.parametrize("lines, cause", [

@@ -118,11 +118,11 @@ PHRASE_PINS = [
     (SKILL, "If the Edit fails on a stale anchor (its anchor no longer matches, or the file has been "
             "modified since you read it), another instance wrote while you were working"),
     # The stale-anchor response: re-read, re-anchor, retry.
-    (SKILL, "re-read the file from disk, re-anchor on the fresh text, and retry the Edit"),
+    (SKILL, "you were working — re-read the file from disk, re-anchor on the fresh text, and retry the Edit"),
     # The anti-fallback clause (sentence-initial capital N on this surface).
     (SKILL, "Never answer a failed Edit with a rewrite"),
     # The presence-check names the satellite indexes explicitly.
-    (SKILL, "check the MEMORY-*.md and INDEX_*.md satellites the preamble names"),
+    (SKILL, "as lost, check the MEMORY-*.md and INDEX_*.md satellites the preamble names"),
     # The audit-direction procedure: reachability command in read-only mode.
     (SKILL, "without --emit-edit, which reports every leaf no index still points at"),
     # --- lead-variant ORCHESTRATOR surface ---
@@ -135,7 +135,7 @@ PHRASE_PINS = [
     # The stale-anchor response on the lead surface (the condition above
     # and the anti-fallback below leave this imperative clause unpinned
     # without it — measured: deleting it alone leaves both green).
-    (ORCHESTRATOR, "re-read from disk, re-anchor, and retry"),
+    (ORCHESTRATOR, "the file changed under you — re-read from disk, re-anchor, and retry"),
     # Anti-fallback, lowercase n — mid-sentence on this surface; the
     # distinct case from the SKILL pin above is deliberate (per-surface
     # casing — do not normalize case to unify these pins).

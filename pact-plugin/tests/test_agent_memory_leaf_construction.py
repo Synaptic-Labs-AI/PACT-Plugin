@@ -185,5 +185,5 @@ def test_predicate_accepts_the_generic_form(label, text):
     assert constructed_leaf_count(text) == 0, (
         f"the {label} form constructs no leaf and was flagged as a defect. "
         f"This is an over-block. "
-        f"Narrow the predicate; do not change the shipped text to satisfy it."
+        f"Narrow the predicate; do not change this generic form to satisfy it."
     )
