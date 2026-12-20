@@ -97,12 +97,19 @@ def get_staged_files():
     return records
 
 
+# How long the commit check waits for `git show` to answer one staged file.
+_READ_SECONDS = 5
+
+
 def _could_not_read(filename):
     """The blocking message for a staged file no scan could read: `git show`
-    did not answer for it, so going on would pass it unscanned."""
+    did not answer for it, so going on would pass it unscanned. It names the
+    wait and the next step. There is no way round the block."""
     return (
         f"COMMIT CHECK INCOMPLETE: staged file {filename} could not be read "
-        "(git did not answer); its scans did not run"
+        f"(git did not answer within {_READ_SECONDS} s or is not installed); "
+        "its scans did not run. Retry the commit: a file git cannot read in "
+        "time cannot be scanned, so the commit stays blocked"
     )
 
 
@@ -121,7 +128,7 @@ def get_staged_file_content(filename):
     would be the weaker trade: it leaves a real file unscanned in a security
     gate. Reading a timeout as an empty file was that same trade.
     """
-    result = run_git(["show", f":{filename}"], text=False)
+    result = run_git(["show", f":{filename}"], text=False, timeout=_READ_SECONDS)
     if result is None:
         return None
     if result.returncode != 0:
@@ -131,7 +138,21 @@ def get_staged_file_content(filename):
     return (result.stdout or b"").decode("utf-8", "surrogateescape")
 
 
-def check_security(staged_files):
+def _staged_content(filename, unreadable):
+    """The content of staged file `filename`, read once in one run of the
+    scans. A file `get_staged_file_content` answered None for is kept in
+    `unreadable`, and every scan after the first gets None for it without
+    asking git again: a read that did not answer blocks the commit either
+    way, and asking again would cost the wait once more per scan."""
+    if filename in unreadable:
+        return None
+    content = get_staged_file_content(filename)
+    if content is None:
+        unreadable.add(filename)
+    return content
+
+
+def check_security(staged_files, unreadable=None):
     """
     Check for basic security violations in staged files.
 
@@ -142,6 +163,7 @@ def check_security(staged_files):
         List of error messages for any violations found
     """
     errors = []
+    unreadable = set() if unreadable is None else unreadable
 
     # 1. Check for .env files being committed
     for f in staged_files:
@@ -170,7 +192,7 @@ def check_security(staged_files):
 
     for f in staged_files:
         if f.endswith(code_extensions):
-            content = get_staged_file_content(f)
+            content = _staged_content(f, unreadable)
             if content is None:
                 errors.append(_could_not_read(f))
                 continue
@@ -184,7 +206,7 @@ def check_security(staged_files):
     return errors
 
 
-def check_frontend_credentials(staged_files):
+def check_frontend_credentials(staged_files, unreadable=None):
     """
     SACROSANCT Rule 2: Check for credential exposure in frontend code.
 
@@ -198,6 +220,7 @@ def check_frontend_credentials(staged_files):
         List of error messages for any violations found
     """
     errors = []
+    unreadable = set() if unreadable is None else unreadable
 
     # Patterns indicating credential usage in frontend env vars
     credential_patterns = [
@@ -226,7 +249,7 @@ def check_frontend_credentials(staged_files):
         )
 
         if should_check:
-            content = get_staged_file_content(f)
+            content = _staged_content(f, unreadable)
             if content is None:
                 errors.append(_could_not_read(f))
                 continue
@@ -242,7 +265,7 @@ def check_frontend_credentials(staged_files):
     return errors
 
 
-def check_direct_api_calls(staged_files):
+def check_direct_api_calls(staged_files, unreadable=None):
     """
     SACROSANCT Rule 2: Warn about potential direct API calls from frontend.
 
@@ -256,6 +279,7 @@ def check_direct_api_calls(staged_files):
         List of warning messages (non-blocking)
     """
     warnings = []
+    unreadable = set() if unreadable is None else unreadable
 
     # Patterns suggesting direct external API calls
     direct_api_patterns = [
@@ -285,10 +309,11 @@ def check_direct_api_calls(staged_files):
 
         # Only warn for frontend files, not backend
         if is_frontend_ext and is_frontend_dir and not is_backend:
-            content = get_staged_file_content(f)
+            content = _staged_content(f, unreadable)
             if content is None:
-                # A warning-only scan. The credential scan reads every file
-                # this one reads and blocks when git does not answer for it.
+                # A warning-only scan, and no read at all if an earlier scan
+                # already found git would not answer for this file: the
+                # credential scan reads every file this one reads.
                 continue
             for pattern, description in direct_api_patterns:
                 if re.search(pattern, content, re.IGNORECASE):
@@ -351,7 +376,7 @@ def check_env_file_in_gitignore():
     )
 
 
-def check_hardcoded_secrets(staged_files):
+def check_hardcoded_secrets(staged_files, unreadable=None):
     """
     Check for hardcoded secrets and API keys in code.
 
@@ -362,6 +387,7 @@ def check_hardcoded_secrets(staged_files):
         List of error messages for any violations found
     """
     errors = []
+    unreadable = set() if unreadable is None else unreadable
 
     # Patterns that suggest hardcoded secrets
     secret_patterns = [
@@ -410,7 +436,7 @@ def check_hardcoded_secrets(staged_files):
 
     for f in staged_files:
         if f.endswith(code_extensions):
-            content = get_staged_file_content(f)
+            content = _staged_content(f, unreadable)
             if content is None:
                 errors.append(_could_not_read(f))
                 continue
@@ -447,21 +473,22 @@ def main():
 
         # Collect all errors and warnings
         security_errors = []
+        unreadable = set()  # staged files git did not answer for
         warnings = []
 
         # --- SACROSANCT Security Checks ---
 
         # Basic security check (env files, logging secrets)
-        security_errors.extend(check_security(staged_files))
+        security_errors.extend(check_security(staged_files, unreadable))
 
         # SACROSANCT Rule 1: Check for hardcoded secrets
-        security_errors.extend(check_hardcoded_secrets(staged_files))
+        security_errors.extend(check_hardcoded_secrets(staged_files, unreadable))
 
         # SACROSANCT Rule 2: Frontend credential exposure
-        security_errors.extend(check_frontend_credentials(staged_files))
+        security_errors.extend(check_frontend_credentials(staged_files, unreadable))
 
         # SACROSANCT Rule 2: Direct API call warnings (non-blocking)
-        warnings.extend(check_direct_api_calls(staged_files))
+        warnings.extend(check_direct_api_calls(staged_files, unreadable))
 
         # Check .gitignore protection for .env files
         env_protected, env_error = check_env_file_in_gitignore()
@@ -492,7 +519,7 @@ def main():
             for err in security_errors:
                 print(f"* {err}", file=sys.stderr)
             print("=" * 40, file=sys.stderr)
-            print("Please fix security issues before committing.", file=sys.stderr)
+            print("Please fix the issues above before committing.", file=sys.stderr)
             print("See SACROSANCT rules in CLAUDE.md for guidance.", file=sys.stderr)
             sys.exit(2)  # Block the tool execution
 

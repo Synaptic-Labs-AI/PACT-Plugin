@@ -203,8 +203,20 @@ def _asking_directory(args: Sequence[str]) -> "Optional[str]":
     this process's when `args` holds no `-C`, or the one named by a single
     leading, separated `-C <dir>`. Any other `-C` answers None: one attached
     to its directory (`-C<dir>`), one placed after another argument, a second
-    one, or one given no directory. Such a call is keyed nowhere, so the note
-    neither answers it nor records its timeout: it is launched every time."""
+    one, or one given no directory. So does git's own `--git-dir` option,
+    separated or attached (`--git-dir=<path>`): such a command names its
+    repository itself and asks about no directory. The option is git's own
+    only before the subcommand, or beside a subcommand that has no such
+    flag; after `rev-parse` it is that command's flag, which asks which
+    repository the directory is in, so `rev-parse --git-dir` stays keyed. A
+    call answered None here is keyed nowhere, so the note neither answers it
+    nor records its timeout: it is launched every time."""
+    for arg in args[2:] if list(args[:1]) == ["-C"] else args:
+        text = str(arg)
+        if text == "rev-parse":
+            break
+        if text == "--git-dir" or text.startswith("--git-dir="):
+            return None
     switches = [str(arg) for arg in args if str(arg).startswith("-C")]
     if len(switches) > 1 or (switches and (str(args[0]) != "-C" or len(args) < 2)):
         return None
@@ -315,8 +327,10 @@ def run_git(
     stall alone, on a linked worktree that does not respond, while rev-parse
     in the same checkout answers, so it must not silence the rev-parse
     questions that recover the root. A call with no family is never answered
-    from the note and never writes it. A command that starts with `--git-dir`
-    is never skipped. The directory is the working directory, or the one
+    from the note and never writes it. A command with git's own `--git-dir`
+    option, before the subcommand or attached as `--git-dir=<path>`, names
+    its repository and is never skipped; `rev-parse --git-dir` is that
+    command's flag and is asked about the directory like any other question. The directory is the working directory, or the one
     named by a single leading, separated `-C <dir>`: any other `-C`
     (attached to its directory, after another argument, or a second one) has
     no key, so the call is launched every time and writes nothing. The note
@@ -349,17 +363,17 @@ def run_git(
     # The asking directory while the note applies, else None: the caller
     # named no family, the timeout is not a number, a pass is open, the
     # process is not a hook, the command names its own repository with a
-    # leading `--git-dir`, the asking directory does not resolve, or the
-    # command does not name one directory (`_asking_directory`). Such a
-    # call is never answered from the note and writes nothing. Leading only:
-    # `rev-parse --git-dir` is a flag that lets git discover.
+    # `--git-dir` option, the asking directory does not resolve, or the
+    # command does not name one directory (the last three in
+    # `_asking_directory`). Such a call is never answered from the note and
+    # writes nothing. The pass comes before the guard, which costs two stats
+    # and is not needed inside a pass.
     where = None
     if (
         skip_after_timeout
         and isinstance(timeout, (int, float))
-        and _hook_process()
         and PASS_GIT_RESULTS.get() is None
-        and not (args and str(args[0]).startswith("--git-dir"))
+        and _hook_process()
     ):
         where = _asking_directory(args)
     key = None if where is None else (where, skip_after_timeout)

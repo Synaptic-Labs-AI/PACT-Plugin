@@ -9,16 +9,18 @@ Summary: The session hooks, each run as its own process with a `git` on PATH
          before; the note is off outside a hook process, on for every
          spelling a registered hook is launched with, and off again for a
          script that sits in the hooks directory without being registered,
-         or beside a hooks.json that cannot be read; and the commit check
-         keeps asking after one slow answer, and blocks, naming the file,
-         when a read of one staged file never answers.
+         or beside a hooks.json that cannot be read; and the commit check asks
+         every question about the other files after one slow answer, and
+         blocks, naming the file once, when a read of one staged file never
+         answers: a staged file git did not answer for is read once in one
+         run.
 Used by: pytest. Real hook scripts and real repositories; the fake git is
          tests/fixtures/fake_git.py, the frames tests/fixtures/role_frames.py.
-         No resolver is patched. About 45 s of real waits: eight waits of
+         No resolver is patched. About 40 s of real waits: seven waits of
          about 5 s (three blocked session or prompt hooks, the commit check
          behind one slow answer, a start stalled by an include FIFO, a resume
-         stalled in its worktree listing, and the commit check's two stalled
-         reads of one file) and three of 1 s.
+         stalled in its worktree listing, and the commit check behind one
+         stalled read) and three of 1 s.
          This module never raises git's timeout exception in this process and
          never replaces `subprocess.run`: it runs a hook script in this
          process, where the guard answers True, so either would arm the note
@@ -40,8 +42,8 @@ these tests left in place):
     with the guard's own reader, absent from the pre-fix helper. Green: the
     healthy and fast-refusal arms and the two commit-check arms; the commit
     check is not one of the reverted files.
-  with tests/test_git_unanswered_note.py in one session (87 tests):
-    27 failed, 8 passed, 104 errors.
+  with tests/test_git_unanswered_note.py in one session (91 tests):
+    27 failed, 8 passed, 112 errors.
 """
 
 from __future__ import annotations
@@ -272,15 +274,16 @@ def test_s7_an_unrecorded_leads_first_prompt_waits_once(tmp_path):
 
 def test_the_commit_check_keeps_asking_after_one_slow_answer(tmp_path):
     """`git_commit_check.py` as its own process, with the real git behind one
-    slow answer: the first `show :big.py` never answers. This hook keeps
-    asking after a read that does not answer (a `show` that does not answer
-    is no longer permission to continue: the next arm), so every question
-    after the slow one is still asked: the staged key and the unignored .env
-    are named and the commit is blocked, as before the note existed. The
-    load-bearing assertion is that the second `show :big.py` is launched; the
-    8 launches are the evidence that every question was asked, and a
-    legitimate change to the commit check's question count updates that
-    figure, not the first one."""
+    slow answer: the first `show :big.py` never answers. A read that does not
+    answer is no longer permission to continue: the slow file is read once,
+    named as unreadable and remembered for the run, so the scan after the
+    first does not ask for it again. Every question about the other files is
+    still asked after the slow one: the staged key in z.py and the unignored
+    .env are named and the commit is blocked, as before the note existed. The
+    load-bearing assertion is that both reads of z.py are launched; the 7
+    launches are the evidence that every question was asked, and a legitimate
+    change to the commit check's question count updates that figure, not the
+    first one."""
     world = fake_git.world(tmp_path)
     # Built by pieces so this file, when it is staged, holds no key itself.
     key = 'key = "' + "sk-" + "x" * 24 + '"\n'
@@ -297,14 +300,16 @@ def test_the_commit_check_keeps_asking_after_one_slow_answer(tmp_path):
 
     assert checked.out == {}, checked.out  # not a load failure, which also exits 2
     assert checked.proc.returncode == 2, checked.proc.stderr
+    assert "COMMIT CHECK INCOMPLETE: staged file big.py could not be read " in checked.proc.stderr
     assert "SACROSANCT VIOLATION: Potential OpenAI API key in z.py" in checked.proc.stderr
     assert "SACROSANCT VIOLATION: .env is not ignored by git." in checked.proc.stderr
     launches = fake_git.launches(world.log, world.labels)
-    assert launches.count("main show :big.py") == 2, launches  # the load-bearing assertion
+    assert launches.count("main show :big.py") == 1, launches  # read once, then remembered
+    assert launches.count("main show :z.py") == 2, launches  # the load-bearing assertion
     assert launches == [
         "main diff --name-only --cached --diff-filter=d -z",
         "main show :a.py", "main show :big.py", "main show :z.py",
-        "main show :a.py", "main show :big.py", "main show :z.py",
+        "main show :a.py", "main show :z.py",
         "main check-ignore -q .env",
     ]
 
@@ -315,7 +320,7 @@ def test_a_staged_file_git_will_not_show_blocks_the_commit_instead_of_passing_un
     key sits in big.py alone. Read as an empty file, that let the commit
     through with the key unscanned. Now each scan that could not read the
     file names it and the commit is blocked; the other staged files are still
-    read, and the file is named once."""
+    read, and the file is read once and named once."""
     world = fake_git.world(tmp_path)
     # Built by pieces so this file, when it is staged, holds no key itself.
     key = 'key = "' + "sk-" + "x" * 24 + '"\n'
@@ -333,14 +338,17 @@ def test_a_staged_file_git_will_not_show_blocks_the_commit_instead_of_passing_un
     assert checked.out == {}, checked.out  # not a load failure, which also exits 2
     assert checked.proc.returncode == 2, checked.proc.stderr
     incomplete = ("COMMIT CHECK INCOMPLETE: staged file big.py could not be read "
-                  "(git did not answer); its scans did not run")
-    # Two scans read a .py file; the file is named once.
+                  "(git did not answer within 5 s or is not installed); "
+                  "its scans did not run. Retry the commit: a file git cannot read in "
+                  "time cannot be scanned, so the commit stays blocked")
+    # Two scans name a .py file; it is read once and named once.
     assert checked.proc.stderr.count(incomplete) == 1, checked.proc.stderr
+    assert "Please fix the issues above before committing." in checked.proc.stderr
     assert "SACROSANCT VIOLATION" not in checked.proc.stderr, checked.proc.stderr
     assert fake_git.launches(world.log, world.labels) == [
         "main diff --name-only --cached --diff-filter=d -z",
         "main show :a.py", "main show :big.py", "main show :z.py",
-        "main show :a.py", "main show :big.py", "main show :z.py",
+        "main show :a.py", "main show :z.py",
         "main check-ignore -q .env",
     ]
 

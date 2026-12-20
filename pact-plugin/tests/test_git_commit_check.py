@@ -1059,6 +1059,22 @@ class TestGitHelpers:
         _, kwargs = mock_run.call_args
         assert kwargs.get("timeout") == 5
 
+    def test_get_staged_file_content_waits_as_long_as_the_message_says(self):
+        """The wait the block message names is the wait the read uses: the
+        `show` call carries `_READ_SECONDS` itself. `run_git`'s default wait is
+        the same number, so a call that fell back to it would still satisfy
+        `test_get_staged_file_content_invokes_with_timeout` while the message
+        named a wait of its own."""
+        import git_commit_check
+        from git_commit_check import get_staged_file_content
+
+        answered = MagicMock(returncode=0, stdout=b"")
+        with patch("git_commit_check.run_git", return_value=answered) as asked:
+            assert get_staged_file_content("any.py") == ""
+
+        _, options = asked.call_args
+        assert options.get("timeout") == git_commit_check._READ_SECONDS
+
 
 # ---------------------------------------------------------------------------
 # main
@@ -1267,11 +1283,20 @@ _LOGGED_ENV = "console." + "log(process.env.UR" + "L)"
 
 
 class TestUnreadableStagedFile:
-    """`git show :<path>` did not answer for a staged file: that is not an
-    empty file. No scan read it, so each scan that reads it names the file
-    and goes on to the next, and the commit is blocked. A non-zero exit from
-    `show` is git's answer (the path is not in the index) and stays an empty
-    read, as before."""
+    """What each scan does with a staged file whose content is None: that is
+    not an empty file. No scan read it, so each blocking scan that reads the
+    file names it and goes on to the next, the warning-only scan skips it,
+    the file is read once in one run, and the commit is blocked. A non-zero
+    exit from `show` is git's answer (the path is not in the index) and stays
+    an empty read, as before.
+
+    The arms here inject None by patching `get_staged_file_content`, so they
+    do not show that a `show` git does not answer for comes out of that
+    function as None. That link is pinned elsewhere: in TestGitHelpers, by
+    the timeout and missing-git arms of `get_staged_file_content`, and in
+    tests/test_session_hooks_git_stall.py, by the arm that runs the real
+    `git_commit_check.py` behind a `show` that never answers. One arm below
+    starts one step higher, at `run_git`."""
 
     @pytest.mark.parametrize("scan, files, next_content, found_in_next", [
         ("check_security", ["a.py", "b.py"], _LOGGED_ENV,
@@ -1292,15 +1317,64 @@ class TestUnreadableStagedFile:
         assert errors[0] == git_commit_check._could_not_read(files[0]), errors
         assert len(errors) == 2 and found_in_next in errors[1], errors
 
-    def test_the_message_names_the_file_and_says_git_did_not_answer(self):
+    def test_the_message_names_the_file_the_wait_and_the_next_step(self):
+        """A user whose `show` is merely slow needs to know it was a wait and
+        what to do; the message gives no way round the block."""
         import git_commit_check
 
         message = git_commit_check._could_not_read("big.py")
 
         assert message == (
             "COMMIT CHECK INCOMPLETE: staged file big.py could not be read "
-            "(git did not answer); its scans did not run"
+            "(git did not answer within 5 s or is not installed); "
+            "its scans did not run. Retry the commit: a file git cannot read in "
+            "time cannot be scanned, so the commit stays blocked"
         )
+        assert str(git_commit_check._READ_SECONDS) + " s" in message
+
+    def test_a_file_found_unreadable_is_read_once_in_one_run(self):
+        """Four scans read a staged file; a file git did not answer for is
+        asked for once. Every scan after the first gets None for it without
+        a read, and the blocking ones still name it."""
+        import git_commit_check
+
+        unreadable = set()
+        read = MagicMock(return_value=None)
+        with patch("git_commit_check.get_staged_file_content", read):
+            logged = git_commit_check.check_security(["a.py", "Card.jsx"], unreadable)
+            secrets = git_commit_check.check_hardcoded_secrets(["a.py", "Card.jsx"], unreadable)
+            credentials = git_commit_check.check_frontend_credentials(["a.py", "Card.jsx"], unreadable)
+            direct = git_commit_check.check_direct_api_calls(["a.py", "Card.jsx"], unreadable)
+
+        # The first scan reads both; the three after it read neither.
+        assert read.call_count == 2, read.call_args_list
+        assert unreadable == {"a.py", "Card.jsx"}
+        both = [git_commit_check._could_not_read(name) for name in ("a.py", "Card.jsx")]
+        assert logged == secrets == both, (logged, secrets)
+        assert credentials == both[1:], credentials
+        assert direct == []  # a warning-only scan
+
+    def test_a_show_run_git_does_not_answer_for_reaches_the_block(self, capsys):
+        """One step above the other arms: `run_git` answers None for `show`
+        and the staged list for `diff`. The read is the real one, so this arm
+        goes red if that None ever comes out of it as an empty file."""
+        import git_commit_check
+
+        def run_git(argv, **options):
+            return None if argv[0] == "show" else MagicMock(returncode=0, stdout=b"a.py\0")
+
+        input_data = {"tool_input": {"command": "git commit -m 'test'"}}
+        with (
+            patch("sys.stdin", io.StringIO(json.dumps(input_data))),
+            patch("git_commit_check.run_git", side_effect=run_git),
+            patch("git_commit_check.check_env_file_in_gitignore",
+                  return_value=(True, None)),
+            pytest.raises(SystemExit) as exc,
+        ):
+            git_commit_check.main()
+
+        assert exc.value.code == 2
+        assert git_commit_check._could_not_read("a.py") in capsys.readouterr().err
 
     def test_the_warning_only_scan_skips_a_file_the_credential_scan_names(self):
         """The direct-API scan only warns, so it skips the file. It reads no
@@ -1333,9 +1407,12 @@ class TestUnreadableStagedFile:
         assert exc.value.code == 2
         err = capsys.readouterr().err
         for name in ("a.py", "b.py"):
-            # Two scans read a .py file: one line each, not two.
+            # Two scans name a .py file: one line each, not two.
             assert err.count(git_commit_check._could_not_read(name)) == 1, err
         assert "Hook Error" not in err, err
+        # The closing line fits an incomplete check as well as a violation.
+        assert "Please fix the issues above before committing." in err, err
+        assert "security issues" not in err, err
 
     def test_a_show_git_answers_with_a_nonzero_exit_is_still_an_empty_read(self):
         """The path is not in the index: git answered, there is nothing to

@@ -10,14 +10,16 @@ Summary: In a hook process, after one timeout in a directory `run_git`
          can stall alone while rev-parse still answers and recovers the root.
          A question about another directory, or with a longer wait, still
          launches. A refusal, a missing git and a timeout inside a
-         `git_results_pass` record nothing, a command that starts with
-         `--git-dir` is never skipped, nor is one whose `-C` is attached,
-         later or doubled (it is never answered from the note and never
-         writes it), a call that does not ask for it is never answered from
-         the note and never writes it, a success does not clear the note, a
-         zero or negative timeout is asked where nothing is noted, outside a
-         hook process nothing is read or written, and a helper without a
-         file of its own is never in one. Three layouts also run the real
+         `git_results_pass` record nothing (and inside a pass the guard is not
+         even consulted), a command with git's own `--git-dir` option, before
+         the subcommand or attached, is never skipped while `rev-parse
+         --git-dir` stays a question about the directory, nor is one whose
+         `-C` is attached, later or doubled (such a command is never answered
+         from the note and never writes it), a call that does not ask for it
+         is never answered from the note and never writes it, a success does
+         not clear the note, a zero or negative timeout is asked where nothing
+         is noted, outside a hook process nothing is read or written, and a
+         helper without a file of its own is never in one. Three layouts also run the real
          `session_init.main()` here (one with only the worktree listing
          stalled: 11 launches and the root recovered; one of them again
          through a symlinked directory), and one census names every module
@@ -37,11 +39,11 @@ Used by: pytest. A fake `subprocess.run` answers every git launch at once, so
 Counter-test, measured by a source-only revert of the note (both production
 files, git_helpers.py and project_scope.py, restored from the base commit,
 these tests left in place):
-  this file alone (52 tests): 104 errors, two for each arm: its fixture
+  this file alone (56 tests): 112 errors, two for each arm: its fixture
     turns the guard on and its teardown empties the note, and the pre-fix
     helper has neither.
-  with tests/test_session_hooks_git_stall.py in one session (87 tests):
-    27 failed, 8 passed, 104 errors.
+  with tests/test_session_hooks_git_stall.py in one session (91 tests):
+    27 failed, 8 passed, 112 errors.
 """
 
 from __future__ import annotations
@@ -239,6 +241,51 @@ def test_a_question_asked_with_another_c_spelling_is_never_answered_from_the_not
     assert git_helpers._UNANSWERED == noted, "nothing was written for it"
 
 
+# Git's own `--git-dir` option, each asking about `there` while it names
+# another repository: {spelling: (the family of its question, the argv)}.
+_OWN_REPOSITORY_SPELLINGS = {
+    "after-the-directory": ("rev-parse", lambda there, own: [
+        "-C", str(there), "--git-dir", str(own), "rev-parse", "--show-toplevel"]),
+    "attached-after-a-token": ("rev-parse", lambda there, own: [
+        "-C", str(there), "--no-optional-locks", f"--git-dir={own}", "rev-parse", "--show-toplevel"]),
+    "attached-after-the-directory": ("rev-parse", lambda there, own: [
+        "-C", str(there), f"--git-dir={own}", "rev-parse", "--show-toplevel"]),
+    "beside-another-subcommand": ("worktree-list", lambda there, own: [
+        "-C", str(there), "worktree", "list", f"--git-dir={own}"]),
+}
+
+
+@pytest.mark.parametrize("spelling", sorted(_OWN_REPOSITORY_SPELLINGS))
+def test_a_command_with_gits_own_git_dir_option_is_never_answered_from_the_note(
+        tmp_path, monkeypatch, spelling):
+    """Such a command names its repository itself, so it asks about no
+    directory: a note on the directory it runs in, or on the one it was
+    switched to, must not answer it, and its own timeout is kept nowhere. The
+    option counts wherever git's can stand: before the subcommand, separated
+    or attached, and beside a subcommand that has no such flag. A rule that
+    counted the token anywhere, rev-parse's own flag included, turned the
+    note off for `rev-parse --git-dir`, the first question of every hook
+    start: measured, the blocked main-checkout start made 3 launches instead
+    of 1, and 24 arms went red (19 here, 5 in the seam module)."""
+    family, question = _OWN_REPOSITORY_SPELLINGS[spelling]
+    here, there, own = tmp_path / "here", tmp_path / "there", tmp_path / "own"
+    here.mkdir()
+    there.mkdir()
+    monkeypatch.chdir(here)
+    launched = _git_never_answers(monkeypatch)
+    assert _asked_by_the_hooks(["rev-parse", "--git-dir"]) is None  # a note on the cwd
+    assert git_helpers.run_git(["-C", str(there), "rev-parse", "--git-dir"],
+                              once_per_pass=True, skip_after_timeout="rev-parse") is None
+    noted = dict(git_helpers._UNANSWERED)
+    assert len(noted) == 2  # the cwd and `there`; the first also answers a listing
+
+    for _ in range(2):
+        assert git_helpers.run_git(question(there, own), once_per_pass=True,
+                                   skip_after_timeout=family) is None
+    assert len(launched) == 4, launched  # the two notes exist, neither answers this
+    assert git_helpers._UNANSWERED == noted, "nothing was written for it"
+
+
 def test_a_nonzero_exit_is_an_answer_and_never_a_reason_to_stop_asking(tmp_path, monkeypatch):
     _in(tmp_path, monkeypatch)
     launched: list = []
@@ -292,9 +339,12 @@ def test_the_note_is_not_read_inside_a_pass(tmp_path, monkeypatch):
     _in(tmp_path, monkeypatch)
     launched = _git_never_answers(monkeypatch)
     assert _asked_by_the_hooks(["rev-parse", "--git-dir"]) is None
+    consulted = []
+    monkeypatch.setattr(git_helpers, "_hook_process", lambda: consulted.append(1) or True)
     with git_helpers.git_results_pass():
         assert _asked_by_the_hooks(["rev-parse", "--git-common-dir"]) is None
     assert len(launched) == 2, launched  # the pass asks although the directory is noted
+    assert consulted == [], consulted  # and never asks whether this is a hook process
 
 
 def test_a_directory_that_will_not_resolve_is_asked_every_time(tmp_path, monkeypatch):
