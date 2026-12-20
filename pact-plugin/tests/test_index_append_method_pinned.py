@@ -99,9 +99,9 @@ PHRASE_PINS = [
     # What counts as a stale anchor: a non-matching anchor, or a file changed since the read.
     (SKILL, "If the Edit fails on a stale anchor (its anchor no longer matches, or the file has been "
             "modified since you read it), another instance wrote while you were working"),
-    # The reachability block's stale-anchor stop: no match, or a file modified since the read.
+    # The reachability block's stale-anchor stop: no match, or a file modified since the read; re-read before reapplying.
     (SKILL, "If the Edit reports no match, or that the file has been modified since you read it, the file "
-            "changed while you were working — STOP, re-run the command, and apply the fresh block"),
+            "changed while you were working — STOP, re-run the command, re-read the file from disk, and apply the fresh block"),
     # The stale-anchor response: re-read, re-anchor, retry.
     (SKILL, "you were working — re-read the file from disk, re-anchor on the fresh text, and retry the Edit"),
     # The anti-fallback clause (sentence-initial capital N on this surface).
