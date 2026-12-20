@@ -403,48 +403,49 @@ below {MIN_ORPHAN_HOURS:g} exit 1). A disabled sweep checks the --parent argumen
 not refused. A candidate is a same-device pact-review-<8 hex> directory you
 own, not group- or other-writable, whose marker names its tag or, with no
 marker, which holds an rNN directory; one with no marker and no rNN directory
-is kept. A moved-aside leftover that an interrupted sweep left behind
-(.pact-review-sweeping-*) is also a candidate: it is judged and, when idle,
-deleted. It reaches only entries directly under --parent.
+is kept unless empty (see below). A moved-aside leftover that an interrupted
+sweep left behind (.pact-review-sweeping-*) is also a candidate: it is judged
+and, when idle, deleted. It reaches only entries directly under --parent.
 --session must be exactly 8 lowercase hex characters; anything else exits 1.
 
 A root is idle when no single-link file below it was modified or changed (its
 modification or change time) and no directory below it was modified (its
 modification time) within the orphan age; a file with more than one hard link
 never counts, so writes only to hard-linked files (such as git objects a clone
-shares with another checkout) do not keep a root alive; the root's own time
-never counts, so a root of only old directories is idle. A move or copy into a
-root is not counted when every directory below the root keeps an old
-modification time and every single-link entry and unsearchable directory keeps
-old modification and change times, since a searchable directory is dated by its
-modification time only and the root's own times never count: for example, a
+shares with another checkout) do not keep a root alive; the root's own times
+count only for an empty root with no marker (see below), so a root of only old
+directories is idle. A move or copy into a root is not counted when every
+directory below the root keeps an old modification time and every single-link
+entry and unsearchable directory keeps old modification and change times, since
+a searchable directory is dated by its modification time only and the root's
+own times do not count for a root that holds anything: for example, a
 searchable directory holding an old tree, moved straight into the root's top
 level, or a time-preserving copy of a tree with no single-link file or
 unsearchable directory whose own top directory is the destination or that lands
 at the top level (cp -a src/. dir/, rsync -a src/ dir/, tar -x of an archive
-holding ./, cp -al). A
-file left with one link when another root's delete removes its other name reads
-as changed then, so a dead root sharing a hard-linked file with a root the
-sweep just deleted waits one more orphan age. A root with nothing to date is
-kept (no-evidence). A root holding any entry dated over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is kept
+holding ./, cp -al). A file left with one link when another root's delete
+removes its other name reads as changed then, so a dead root sharing a
+hard-linked file with a root the sweep just deleted waits one more orphan age.
+A root with nothing to date is kept (no-evidence), except an empty one with no
+marker (see below). A root holding any entry dated over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is kept
 however old its other entries are, while those entries are dated ahead; when
 the walk finds no fresh entry and nothing below stops it sooner (such as a
-directory it cannot read that someone may search, which keeps the root as
-that instead), it warns 'contents dated in the future': a later sweep removes
-it once those dates plus the orphan age pass, or remove it by hand once its
+directory it cannot read that someone may search, which keeps the root as that
+instead), it warns 'contents dated in the future': a later sweep removes it
+once those dates plus the orphan age pass, or remove it by hand once its
 session is dead. A directory below a root or an aside that the walk cannot read
 keeps it without judging it ('cannot judge: unreadable directory "PATH"'),
 unless it has no search (x) permission for anyone: then it counts as an entry
-dated by the later of its own modification and change times, the only
-directory whose change time counts. An earlier
-sweeper's aside is judged like a root, except that one with nothing to date is
-removed and one holding a file or directory dated over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is treated as
-live (renamed back like any live aside) when nothing below stops its walk
-sooner. So an aside whose sweeper crashed while deleting it is kept, or renamed
-back to pact-review-TAG when its own marker survived and that name is free,
-until the directories that delete changed are older than the orphan age, and a
-later sweep then removes it: a 'found ... live and renamed it back' warning can
-name such remains, not only a live session's root.
+dated by the later of its own modification and change times, the only directory
+whose change time counts. An earlier sweeper's aside is judged like a root,
+except that one with nothing to date is removed and one holding a file or
+directory dated over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is treated as live (renamed back like any live
+aside) when nothing below stops its walk sooner. So an aside whose sweeper
+crashed while deleting it is kept, or renamed back to pact-review-TAG when its
+own marker survived and that name is free, until the directories that delete
+changed are older than the orphan age, and a later sweep then removes it: a
+'found ... live and renamed it back' warning can name such remains, not only a
+live session's root.
 
 Every root or aside kept without a verdict (for example group-writable, a
 foreign marker, no marker and no rNN directory, entry-limit over
@@ -459,12 +460,13 @@ directory that changed within the last {NEW_ROOT_SECONDS / 3600:g} h is reported
 session's begin may still be making, is not recorded, and is judged again
 by the next sweep. One whose change time is over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is kept as
 'no-marker: contents dated in the future'. An empty one is dated by the later
-of its own modification and change times instead and is swept once that is
-older than the orphan age; until then its warning says it is empty. The
-no-marker, marker-mismatch, unusable-marker ('marker: ...', a marker
-that is not a regular file of yours), group/other-writable, other-device,
-entry-limit, walk-limit, mount-point, unreadable-directory
-and no-evidence keeps are also recorded in
+of its own modification and change times instead: until that is older than the
+orphan age its warning says it is empty, and then it is swept, unless something
+is in it when the sweep re-checks it after moving it aside ('no-marker: not
+empty after rename', renamed back and not recorded). The no-marker,
+marker-mismatch, unusable-marker ('marker: ...', a marker that is not a regular
+file of yours), group/other-writable, other-device, entry-limit, walk-limit,
+mount-point, unreadable-directory and no-evidence keeps are also recorded in
 .pact-review-sweep-cache in your own root; while the root is unchanged within
 the orphan age the next sweep reuses the record ('(cached)'), except that the
 sweep command judges an entry-limit root again, and a round-start begin then
@@ -3427,6 +3429,14 @@ class _SweepCandidate:
             except OSError as exc:
                 # Kept, renamed back and warned about below, like any re-check error.
                 verdict, detail = "error", f"{quoted(self.new_display)}: {exc}"
+        if verdict == "stale" and self.empty_unmarked:
+            # Only its emptiness let its own times date it: anything moved in since has no
+            # marker or round to vouch for it, so it goes back unrecorded for a later sweep.
+            try:
+                if not _is_empty_dir(self.fd):
+                    verdict = "refilled"
+            except OSError as exc:
+                verdict, detail = "error", f"{quoted(self.new_display)}: {exc}"
         if verdict != "stale":
             # The rename back's own warning names this verdict when the name is taken.
             if verdict == "budget":
@@ -3437,6 +3447,8 @@ class _SweepCandidate:
                 why = f"cannot judge after rename: {detail}"
             elif verdict == "no-evidence":
                 why = _no_evidence_reason(detail, " after rename")
+            elif verdict == "refilled":
+                why = f"{NO_MARKER_REASON}: not empty after rename"
             else:
                 why = "live after rename"
             if verdict == "fresh" and self.kind == "leftover" and self.found == self.tag:
@@ -3457,7 +3469,7 @@ class _SweepCandidate:
                 self.left.append(self.display)
                 return self.skip("sweep time budget spent")
             if verdict != "fresh":
-                return self.unjudged_walk(why, self.fd, permanent=verdict != "error")
+                return self.unjudged_walk(why, self.fd, permanent=verdict not in ("error", "refilled"))
             return self.skip(f"live after rename: {detail}")
 
     def _delete(self):

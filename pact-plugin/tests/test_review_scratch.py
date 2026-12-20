@@ -2650,6 +2650,9 @@ def test_a_round_left_in_a_root_moved_aside_during_the_prune_is_reported(
             f"review-scratch: warning: root {_q(real)} was moved aside during the prune (another session's sweep) "
             "with what this prune left in it; that sweep judges it"
         ) in err.splitlines(), err
+    if keep == 0 and symlink:
+        # A path is at the root name again, so the root reads as left, not moved aside.
+        assert " root=left" in err and "moved aside during the prune" not in err, err
     if symlink:
         assert os.path.islink(real) and os.listdir(elsewhere) == ["keep.txt"], "prune followed the symlink"
         assert (elsewhere / "keep.txt").read_text(encoding="utf-8") == "keep"
@@ -2715,6 +2718,104 @@ def test_begins_low_space_prune_names_a_round_left_in_a_root_moved_aside(tmp_pat
     assert "failed=" in err and "r0" in err.split("failed=", 1)[1], err
     assert all("r0" not in item.split(",") for item in re.findall(r"pruned=([^\s);]+)", err)), err
     assert (aside / "r0").is_dir()
+
+
+def test_a_failed_round_that_cannot_be_read_is_never_listed_as_pruned(tmp_path, capsys, monkeypatch):
+    """A failed round whose presence cannot be read through the root (an error
+    other than not-found) counts as still there: named once in failed=, never
+    listed as pruned, exit 4."""
+    root = make_root(tmp_path)
+    r01 = make_round(root, "r01", mtime=1_000)
+    make_round(root, "r02", mtime=2_000)
+    real_remove = review_scratch.safe_remove_at
+    real_stat = os.stat
+    failed = []
+
+    def fail_r01(parent_fd, name, display_path, warnings):
+        if name == "r01":
+            failed.append(name)
+            return [(display_path, "PermissionError: simulated")]
+        return real_remove(parent_fd, name, display_path, warnings)
+
+    def unreadable_once_failed(path, *args, **kwargs):
+        if failed and path == "r01" and kwargs.get("dir_fd") is not None:
+            raise PermissionError(errno.EACCES, "Permission denied", path)
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "safe_remove_at", fail_r01)
+    monkeypatch.setattr(review_scratch.os, "stat", unreadable_once_failed)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
+    assert failed == ["r01"], failed
+    assert rc == review_scratch.DELETE_FAILED, err
+    assert f"failed={_q(r01)}" in err and " pruned=- " in err, err
+    assert r01.is_dir()
+
+
+def test_keep_0_names_a_symlink_it_could_not_remove_even_when_its_target_is_gone(tmp_path, capsys, monkeypatch):
+    """A dangling symlink child whose removal fails is still there: its presence
+    is read without following it, so failed= names the link (not the root's
+    'Directory not empty') and the root is left."""
+    root = make_root(tmp_path)
+    (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
+    link = root / "link"
+    os.symlink(tmp_path / "nowhere", link)
+    real_unlink = os.unlink
+    tried = []
+
+    def link_fails(path, *args, **kwargs):
+        if path == "link" and kwargs.get("dir_fd") is not None:
+            tried.append(path)
+            raise PermissionError(errno.EACCES, "Permission denied", path)
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "unlink", link_fails)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    assert tried, "the injected failure never ran"
+    assert rc == review_scratch.DELETE_FAILED, err
+    assert " root=left" in err and f"failed={_q(link)}" in err, err
+    assert "Directory not empty" not in err, err
+    assert os.path.islink(link)
+
+
+def test_keep_0_names_the_marker_when_its_last_removal_fails(tmp_path, capsys, monkeypatch):
+    """Once the failed round is gone, prune --keep 0 removes the marker it kept;
+    when that unlink fails (not not-found), failed= names the marker, not the
+    root's 'Directory not empty', and the exit is 4."""
+    root = make_root(tmp_path)
+    marker = root / review_scratch.SESSION_MARKER
+    marker.write_text("test\n", encoding="utf-8")
+    r01 = make_round(root, "r01", files=("x.txt",))
+    real_remove = review_scratch.safe_remove_at
+    real_children = review_scratch.prune_root_children
+    real_unlink = os.unlink
+    late = []
+
+    def fail_r01(parent_fd, name, display_path, warnings):
+        if name != "r01":
+            return real_remove(parent_fd, name, display_path, warnings)
+        return [(display_path, "PermissionError: simulated")]
+
+    def children_then_r01_goes(*args, **kwargs):
+        try:
+            return real_children(*args, **kwargs)
+        finally:
+            shutil.rmtree(r01)
+            late.append(True)
+
+    def marker_fails_late(path, *args, **kwargs):
+        if late and path == review_scratch.SESSION_MARKER and kwargs.get("dir_fd") is not None:
+            raise PermissionError(errno.EACCES, "Permission denied", path)
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "safe_remove_at", fail_r01)
+    monkeypatch.setattr(review_scratch, "prune_root_children", children_then_r01_goes)
+    monkeypatch.setattr(review_scratch.os, "unlink", marker_fails_late)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    assert late, "the children pass never ran"
+    assert rc == review_scratch.DELETE_FAILED, err
+    assert " root=left" in err and f"failed={_q(marker)}" in err, err
+    assert "Directory not empty" not in err, err
+    assert marker.is_file()
 
 
 def test_unmeasurable_free_space_after_pruning_names_the_labels(
@@ -5025,7 +5126,7 @@ def test_a_round_outside_the_root_is_skipped_and_quoted(tmp_path, capsys, monkey
         "own-tag", "no-aside", "other-tag", "own-tag-stale", "own-tag-unsafe", "parent-unlistable",
         "own-tag-other-device", "own-tag-lstat-fails", "own-tag-suffixed", "own-tag-symlink",
         "own-tag-future-within-slack", "own-tag-future-beyond-slack", "own-tag-future-at-slack",
-        "own-tag-just-under-the-hour", "own-tag-just-over-the-hour",
+        "own-tag-just-under-the-hour", "own-tag-just-over-the-hour", "own-tag-old-mtime-fresh-ctime",
     ],
 )
 def test_a_begin_whose_root_sits_aside_refuses_as_root_moved(tmp_path, capsys, monkeypatch, lane, case):
@@ -5036,7 +5137,8 @@ def test_a_begin_whose_root_sits_aside_refuses_as_root_moved(tmp_path, capsys, m
     group-writable, on another device or that it cannot lstat, a symlink, a
     name that only starts like an aside, one dated more than the slack ahead,
     or a parent it cannot list, it creates the root as before. One dated less
-    than the slack ahead still refuses."""
+    than the slack ahead still refuses, and so does one whose mtime is old but
+    whose ctime is within the hour."""
     # The other tag shares all but its last character with this session's.
     aside_tag = None if case == "no-aside" else OWN[:-1] + "0" if case == "other-tag" else OWN
     monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "0")
@@ -5084,6 +5186,10 @@ def test_a_begin_whose_root_sits_aside_refuses_as_root_moved(tmp_path, capsys, m
         edge = max(ast.st_mtime, ast.st_ctime) + review_scratch.LEFTOVER_ACTIVE_SECONDS
         edge += -60 if case == "own-tag-just-under-the-hour" else 60
         monkeypatch.setattr(review_scratch, "_now", lambda: edge)
+    elif case == "own-tag-old-mtime-fresh-ctime":
+        assert aside is not None
+        old = time.time() - 3 * HOUR
+        os.utime(aside, (old, old), follow_symlinks=False)  # sets ctime to now
     elif case == "own-tag-unsafe":
         assert aside is not None
         os.chmod(aside, 0o770)
@@ -5118,7 +5224,10 @@ def test_a_begin_whose_root_sits_aside_refuses_as_root_moved(tmp_path, capsys, m
     rc, _out, err = run(
         capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01", *extra, "--min-free-gb", "0"
     )
-    if case in ("own-tag", "own-tag-future-within-slack", "own-tag-future-at-slack", "own-tag-just-under-the-hour"):
+    if case in (
+        "own-tag", "own-tag-future-within-slack", "own-tag-future-at-slack", "own-tag-just-under-the-hour",
+        "own-tag-old-mtime-fresh-ctime",
+    ):
         assert rc == review_scratch.REFUSED, err
         hours = f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g}"
         assert (
@@ -17008,7 +17117,8 @@ def _days(hours):
         f"{review_scratch.DEFAULT_ORPHAN_HOURS:g} h, and no age under {review_scratch.MIN_ORPHAN_HOURS:g} "
         "h is accepted except 0, which turns the sweep off. `--session` must be 8 lowercase hex "
         "characters.",
-        "A file with more than one hard link never counts, and neither do the root's own times, so writes "
+        "A file with more than one hard link never counts, and neither do the root's own times except in an "
+        "empty root with no marker (below), so writes "
         "only to hard-linked files (such as git objects shared with another checkout) do not keep a root "
         "alive. Moving an old searchable directory straight into the root's top level does not count, since "
         "what it holds keeps its times. A copied single-link file counts, because a copy gets a new change "
@@ -17026,7 +17136,8 @@ def _days(hours):
         "command, which has no entry limit, judges that root), remove the root by hand once its session has "
         "ended.",
         "An empty root with no marker is dated by its own times instead: it is swept once they are older than "
-        "the orphan age, and until then its warning says it is empty.",
+        "the orphan age, and until then its warning says it is empty; one that holds something when the sweep "
+        "re-checks it after moving it aside is renamed back and judged again by a later sweep.",
         "A one-off error, or a root with "
         "no marker that changed within the last hour, says instead that a later sweep judges it again.",
         "A stale root it cannot delete is kept as `sweep kept \"PATH\" ... although it is stale: \"cannot "
@@ -17061,7 +17172,7 @@ def _days(hours):
         "The `end` and `begin` status lines (`absent=`, `removed=`, `left=`, `root=`) print their paths "
         "bare as before.",
         f"A `begin` without `--lane` also runs the sweep, within a {review_scratch.SWEEP_BUDGET_SECONDS:g} "
-        "s time budget.",
+        "s time budget that stops its walks and moves; a delete already started finishes past it.",
         f"What the budget leaves is named in `sweep stopped at its {review_scratch.SWEEP_BUDGET_SECONDS:g} "
         "s time budget; left for the next sweep: \"PATH\"` or `sweep skipped roots whose walk overran an "
         "earlier begin's time budget; left for the sweep command: \"PATH\"`.",
@@ -17266,6 +17377,9 @@ def test_the_changelog_drops_the_replaced_release_wording(phrase):
     "running out of descriptors or memory, or an interrupted call",
     "any error while walking it except finding",
     "under its parent, checks it is the same directory,",
+    "and neither do the root's own times, so",
+    "s time budget. What the budget leaves",
+    "until then its warning says it is empty. A one-off",
 ])
 def test_the_changelog_drops_the_wording_its_rules_replaced(phrase):
     """The wording a narrower, removed or repeated rule replaced is gone."""
@@ -18023,7 +18137,7 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "A same-device bind mount inside a root is not detected, so the sweep deletes the bound directory's "
             "contents with an idle root.",
             "whose marker names its tag or, with no marker, which holds an "
-            "rNN directory; one with no marker and no rNN directory is kept.",
+            "rNN directory; one with no marker and no rNN directory is kept unless empty (see below).",
             "renamed back to pact-review-TAG when its own marker names TAG, the run is not --dry-run and that name is free",
             "when its name was taken meanwhile it stays aside with a warning",
             "A leftover aside is skipped ('sweeper running') while it changed within "
@@ -18039,10 +18153,12 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "when the aside itself could not be removed, while its device, inode and times are unchanged",
             "A root is idle when no single-link file below it was modified or changed (its modification or change "
             "time) and no directory below it was modified (its modification time) within the orphan age",
-            "the root's own time never counts, so a root of only old directories is idle. A move or copy into a root "
+            "the root's own times count only for an empty root with no marker (see below), so a root of only old "
+            "directories is idle. A move or copy into a root "
             "is not counted when every directory below the root keeps an old modification time and every single-link "
             "entry and unsearchable directory keeps old modification and change times, since a searchable directory is "
-            "dated by its modification time only and the root's own times never count: for example, a searchable "
+            "dated by its modification time only and the root's own times do not count for a root that holds "
+            "anything: for example, a searchable "
             "directory holding an old tree, moved straight into the root's top level, or a time-preserving copy of a "
             "tree with no single-link file or unsearchable directory whose own top directory is the destination or "
             "that lands at the top level (cp -a src/. dir/, rsync -a src/ dir/, tar -x of an archive holding ./, "
@@ -18130,7 +18246,7 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             f"{review_scratch.MIN_ORPHAN_HOURS:g} exit 1). "
             "A disabled sweep checks the --parent argument (a relative or '..' path exits 1) but never opens the "
             "parent, so a missing or unsafe parent is not refused.",
-            "A root with nothing to date is kept (no-evidence).",
+            "A root with nothing to date is kept (no-evidence), except an empty one with no marker (see below).",
             "A file left with one link when another root's delete removes its other name reads as changed then, so a "
             "dead root sharing a hard-linked file with a root the sweep just deleted waits one more orphan age.",
             "--session must be exactly 8 lowercase hex characters; anything else exits 1.",
@@ -18163,9 +18279,13 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "one replaced by another directory between the sweep's stat and open is skipped without a warning ('changed during check')",
             "It reaches only entries directly under --parent.",
             "A moved-aside leftover that an interrupted sweep left behind (.pact-review-sweeping-*) is also a candidate: it is judged and, when idle, deleted.",
-            "An empty one is dated by the later of its own modification and change times instead and is swept once "
-            "that is older than the orphan age; until then its warning says it is empty.",
+            "An empty one is dated by the later of its own modification and change times instead: until that is "
+            "older than the orphan age its warning says it is empty, and then it is swept, unless something is in "
+            "it when the sweep re-checks it after moving it aside ('no-marker: not empty after rename', renamed "
+            "back and not recorded).",
         ], [
+            "own time never counts", "own times never count", "no rNN directory is kept.",
+            "is kept (no-evidence). A root", "instead and is swept once that is older",
             "skipped silently", "different TMPDIR values", "a heartbeat before the re-check renames it back",
             "a file a process inside the tree writes after the re-check is deleted",
             "the only directory whose time that changes is the root",
@@ -18219,21 +18339,37 @@ def test_each_help_states_the_rules_the_cut_docstring_moved_there(capsys, argv, 
 
 
 @pytest.mark.parametrize(
-    "case", ["empty-past-the-age", "empty-within-the-age", "empty-dated-ahead", "with-a-file-past-the-age"]
+    "case",
+    [
+        "empty-past-the-age", "empty-within-the-age", "empty-dated-ahead", "with-a-file-past-the-age",
+        "empty-just-made", "empty-old-mtime-fresh-ctime",
+    ],
 )
 def test_an_unmarked_root_with_no_round_is_swept_only_when_it_is_empty(tmp_path, capsys, monkeypatch, case):
     """A root with no marker and no rNN round that holds nothing is dated by its
-    own times: past the orphan age it is swept, and within it or dated ahead its
-    warning says it is empty. One that holds a file is still kept as no-marker."""
+    own times, the later of mtime and ctime: past the orphan age it is swept,
+    within the last hour it may be a begin still making it, and within the age
+    or dated ahead its warning says it is empty. One that holds a file is still
+    kept as no-marker."""
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
     files = ("loose.txt",) if case.startswith("with-a-file") else ()
     root = make_session_root(parent, "0a1b2c3d", marker=False, files=files)
+    if case == "empty-old-mtime-fresh-ctime":
+        old = time.time() - 200 * HOUR
+        os.utime(root, (old, old))  # as a cp -a leaves it: mtime old, ctime now
     hours = {"empty-within-the-age": 50, "empty-dated-ahead": -3}.get(case, 200)
+    if case in ("empty-just-made", "empty-old-mtime-fresh-ctime"):
+        hours = 0
     later = time.time() + hours * HOUR
     monkeypatch.setattr(review_scratch, "_now", lambda: later)
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
+    if hours == 0:
+        assert payload["swept"] == [] and root.is_dir(), payload
+        if case == "empty-just-made":
+            assert _reasons(payload)[root.name] == review_scratch.NEW_ROOT_REASON, payload
+        return
     if case == "empty-past-the-age":
         assert payload["swept"] == [str(root)], payload
         assert not root.exists()
@@ -18256,6 +18392,141 @@ def test_an_unmarked_root_with_no_round_is_swept_only_when_it_is_empty(tmp_path,
         assert empty in err.splitlines(), err
     else:
         assert "it is empty" not in err, err
+
+
+def test_an_empty_unmarked_root_recorded_within_the_age_is_swept_once_past_it(tmp_path, capsys, monkeypatch):
+    """An empty unmarked root kept within the orphan age leaves a no-marker
+    record; a later sweep past the age still judges it empty before it reads
+    that record, so it sweeps the root rather than keeping it as cached."""
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    root = make_session_root(parent, "0a1b2c3d", marker=False, files=())
+    start = time.time()
+    hours = [50]
+    monkeypatch.setattr(review_scratch, "_now", lambda: start + hours[0] * HOUR)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0 and payload["swept"] == [], err
+    assert _reasons(payload)[root.name] == review_scratch.NO_MARKER_REASON, payload
+    cache = json.loads((parent / f"pact-review-{OWN}" / review_scratch.SWEEP_CACHE).read_text(encoding="utf-8"))
+    assert root.name in json.dumps(cache), cache  # the record the second sweep must not trust
+    hours[0] = 140
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(root)], payload
+    assert not root.exists()
+
+
+def test_an_empty_check_that_fails_keeps_the_roots_record(tmp_path, capsys, monkeypatch):
+    """When the emptiness check of an unmarked root fails, the sweep reaches no
+    conclusion about it, so the record an earlier sweep wrote for it is kept,
+    unchanged, for the next sweep."""
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    root = make_session_root(parent, "0a1b2c3d", marker=False, files=())
+    cache = parent / f"pact-review-{OWN}" / review_scratch.SWEEP_CACHE
+    start = time.time()
+    hours = [50]
+    monkeypatch.setattr(review_scratch, "_now", lambda: start + hours[0] * HOUR)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0 and _reasons(payload)[root.name] == review_scratch.NO_MARKER_REASON, (payload, err)
+    record = json.loads(cache.read_text(encoding="utf-8"))[root.name]
+    calls = []
+
+    def empty_check_fails(fd):
+        calls.append(fd)
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(review_scratch, "_is_empty_dir", empty_check_fails)
+    hours[0] = 60
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0 and len(calls) == 1, err
+    assert _reasons(payload)[root.name].startswith("cannot judge: "), payload
+    after = json.loads(cache.read_text(encoding="utf-8")) if cache.exists() else {}
+    assert after.get(root.name) == record, after
+
+
+def test_a_re_check_without_native_no_replace_leaves_the_root_aside_when_its_name_is_taken(
+    tmp_path, capsys, clock, monkeypatch
+):
+    """With no native no-replace rename, the rename back checks the name first:
+    a root the session made again while the aside was re-checked is never
+    replaced, and the aside stays put with the warning naming both."""
+    monkeypatch.setattr(review_scratch, "_native_noreplace", lambda: None)
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    real_judge = review_scratch.judge_liveness_fd
+    calls = []
+
+    def second_call_retakes_the_name(fd, display, now, threshold_s, deadline, **kwargs):
+        calls.append(display)
+        if len(calls) == 2:
+            root.mkdir(mode=0o700)  # the session makes its root again meanwhile
+            return ("error", "boom")
+        return real_judge(fd, display, now, threshold_s, deadline, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", second_call_retakes_the_name)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0 and len(calls) == 2, err
+    asides = _asides(parent)
+    assert len(asides) == 1 and list(root.iterdir()) == [], sorted(p.name for p in parent.iterdir())
+    why = "cannot judge after rename: boom"
+    warning = f"review-scratch: warning: {why}; left as {_q(f'{parent}/{asides[0]}')} because {_q(root.name)} exists"
+    assert [line for line in err.splitlines() if "warning" in line] == [warning], err
+
+
+@pytest.mark.parametrize("name", ["work", "r01"])
+@pytest.mark.parametrize("into", ["root", "aside"])
+def test_an_empty_unmarked_root_that_receives_a_tree_before_the_re_check_is_kept(
+    tmp_path, capsys, monkeypatch, into, name
+):
+    """An empty unmarked root past the orphan age is moved aside only because it
+    held nothing; a tree moved into it after its walk, or into its aside before
+    the re-check, is kept with it, even when that tree's own dates read stale:
+    the root goes back to its name, holding the tree, unrecorded. The next sweep
+    judges it as any root: a plain tree keeps it as no-marker, an old rNN round
+    is swept."""
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    root = make_session_root(parent, "0a1b2c3d", marker=False, files=())
+    tree = tmp_path / "tree"
+    (tree / name).mkdir(parents=True)
+    (tree / name / "f.txt").write_text("keep", encoding="utf-8")
+    later = time.time() + 200 * HOUR  # the tree's own dates read stale on this clock
+    monkeypatch.setattr(review_scratch, "_now", lambda: later)
+    real_judge = review_scratch.judge_liveness_fd
+    moved = []
+
+    def move_the_tree_in(fd, display, *args, **kwargs):
+        aside = os.path.basename(display).startswith(review_scratch.SWEEPING_PREFIX)
+        if into == "aside" and aside and not moved:
+            os.rename(tree / name, os.path.join(display, name))
+            moved.append(display)
+        result = real_judge(fd, display, *args, **kwargs)
+        if into == "root" and not aside and not moved:
+            os.rename(tree / name, root / name)  # after its walk, before the move aside
+            moved.append(display)
+        return result
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", move_the_tree_in)
+    rc, payload, err = _sweep(capsys, parent)
+    assert moved, "the injected move never ran"
+    assert rc == 0 and payload["swept"] == [], (payload, err)
+    assert _asides(parent) == [] and (root / name / "f.txt").read_text(encoding="utf-8") == "keep"
+    why = f"{review_scratch.NO_MARKER_REASON}: not empty after rename"
+    assert _reasons(payload)[root.name] == why, payload
+    assert (
+        f"{review_scratch.UNJUDGED_PREFIX}{_q(root)} without judging it: {why}; "
+        "not recorded, so a later sweep judges it again"
+    ) in err.splitlines(), err
+    cache = parent / f"pact-review-{OWN}" / review_scratch.SWEEP_CACHE
+    records = json.loads(cache.read_text(encoding="utf-8")) if cache.exists() else {}
+    assert root.name not in records, records
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    if name == "r01":
+        assert payload["swept"] == [str(root)] and not root.exists(), payload
+    else:
+        assert payload["swept"] == [] and _reasons(payload)[root.name] == review_scratch.NO_MARKER_REASON, payload
 
 
 def _read_cache_records(parent, records):
