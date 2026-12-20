@@ -7,9 +7,10 @@ the path written in place of its placeholder and a single quote in it escaped,
 and never edit or re-run one that exits non-zero. If either does, the agent reports
 the command and its output and, for the rest of its task, does not append to or
 roll up the index, keeping each new memory in its leaf file and naming each
-pending pointer in its HANDOFF. There is
+such leaf in its HANDOFF as missing from the index. There is
 no file-tools route to the index: one arm reds if Glob, Grep, Write, Edit,
-"room", "unproven" or "file tools" comes back into the paragraph.
+"room", "unproven" or "file tools" comes back into the paragraph, and another
+if "pending" does.
 
 One arm pins the paragraph's full text sentence by sentence, split at every
 ". ", so a sentence added, removed, moved or reworded, whatever its case, and a
@@ -79,7 +80,7 @@ SENTENCES = (
     "non-zero.",
     "If either check exits non-zero, report the command and its output in your HANDOFF and, for the rest of your "
     "task, do not append to or roll up the index: keep each new memory in its leaf file and name each "
-    "pending pointer in your HANDOFF.",
+    "such leaf in your HANDOFF as missing from the index.",
 )
 
 
@@ -90,10 +91,10 @@ SENTENCES = (
     "If either check exits non-zero, report the command and its output in your HANDOFF",
     "and, for the rest of your task, do not append to or roll up the index:",
     "the index: keep each new memory in its leaf file",
-    "and name each pending pointer in your HANDOFF.",
+    "leaf file and name each such leaf in your HANDOFF as missing from the index.",
 ], ids=["C39 placeholder filled in", "C41 quote in the path escaped", "Q1 never edit or re-run a check that exits non-zero",
         "F1 a non-zero exit of either check is reported", "F2 no append and no roll-up for the rest of the task",
-        "F3 each new memory stays in its leaf file", "F4 each pending pointer named"])
+        "F3 each new memory stays in its leaf file", "F4 each such leaf named as missing from the index"])
 def test_fallback_paragraph_carries(phrase):
     paragraph = _paragraph(_text())
     assert phrase in paragraph, f"{phrase!r} missing from the shell-check paragraph: {paragraph}"
@@ -102,17 +103,17 @@ def test_fallback_paragraph_carries(phrase):
 @pytest.mark.parametrize("token", [
     "does not exist, is not a directory", "permission is denied", "operation is not permitted",
     "test -d", "&&", "||", "In every other case",
-    "find '", "find output", "correct it", "run it again", "skip both shell checks", "fails", "failed",
+    "find '", "find output", "correct it", "run it again", "skip both shell checks", "fails", "failed", "pending",
 ])
 def test_fallback_paragraph_avoids(token):
     """No error-text trigger, no shell probe, no diagnosing or re-running a check that exited non-zero, and
-    no undefined "fails" in place of the exit status."""
+    no undefined "fails" in place of the exit status, and no "pending" pointer that nothing ever adds."""
     assert token not in _paragraph(_text()), f"{token!r} is back in the shell-check paragraph"
 
 
 @pytest.mark.parametrize("token", ["Glob", "Grep", "Write", "Edit", "room", "unproven", "file tools"])
 def test_fallback_paragraph_names_no_file_tools_route(token):
-    """A failed check ends in a report and a pending pointer; no file tool decides or writes the index."""
+    """A failed check ends in a report and a leaf named as missing; no file tool decides or writes the index."""
     assert token not in _paragraph(_text()), f"{token!r}: a file-tools route is back in the shell-check paragraph"
 
 

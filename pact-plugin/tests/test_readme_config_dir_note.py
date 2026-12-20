@@ -45,6 +45,8 @@ CONFIG_DIR_SEGMENT = re.compile(r"~/\.claude/([A-Za-z0-9_-]+)")
 # A sentence ends at a period followed by whitespace and an uppercase letter, so
 # an abbreviation such as "e.g. the" stays inside its sentence.
 SENTENCE_BREAK = re.compile(r"(?<=\.)\s+(?=[A-Z])")
+# The note's first sentence ends on an allow-rule form whose backticked spans are not directory names.
+ALLOW_RULE_CLAUSE = ", and in an `allow` rule"
 
 
 def _lines(path):
@@ -109,10 +111,15 @@ def _names(sentence):
             if "CLAUDE_CONFIG_DIR" not in n and "~/.claude" not in n}
 
 
+def _relocated_names(first):
+    """Backticked names in the first sentence's relocation clause, ahead of its allow-rule form."""
+    return _names(first.partition(ALLOW_RULE_CLAUSE)[0])
+
+
 def _split_note(note):
     """(relocated, home-pinned, session tracking, settings file): the note's four sentences, in order."""
     sentences = SENTENCE_BREAK.split(note)
-    assert len(sentences) >= 4, f"the config-dir note has {len(sentences)} sentence(s), expected four: {note!r}"
+    assert len(sentences) == 4, f"the config-dir note has {len(sentences)} sentence(s), expected exactly four: {note!r}"
     return sentences[0], sentences[1], sentences[2], sentences[3]
 
 
@@ -124,8 +131,10 @@ def _note_sentences(lines):
 def _check_relocated(first):
     assert "entries above mean those directories inside $CLAUDE_CONFIG_DIR" in _phrase(first), first
     assert "so write those entries with that directory in place of ~/.claude" in _phrase(first), first
-    assert _names(first) == RELOCATED, (
-        f"the note relocates {sorted(_names(first))}; only {sorted(RELOCATED)} follow "
+    assert ("in place of ~/.claude, and in an allow rule start an absolute path with //, "
+            "as in Write(//opt/claude/agent-memory/**).") in _phrase(first), first
+    assert _relocated_names(first) == RELOCATED, (
+        f"the note relocates {sorted(_relocated_names(first))}; only {sorted(RELOCATED)} follow "
         f"$CLAUDE_CONFIG_DIR. {sorted(HOME_PINNED)} are home-pinned in code."
     )
 
@@ -141,7 +150,7 @@ def _check_home_pinned(second):
 
 
 def _check_partition(first, second, snippet_dirs):
-    relocated, pinned = _names(first), _names(second)
+    relocated, pinned = _relocated_names(first), _names(second)
     assert not relocated & pinned, sorted(relocated & pinned)
     assert relocated | pinned == snippet_dirs, (
         f"the snippet names {sorted(snippet_dirs)}; the note classifies "
@@ -276,9 +285,9 @@ def test_note_matches_where_the_code_puts_each_path(tmp_path, monkeypatch):
 
     for readme in _shipped_readmes():
         first, second, third, _ = _note_sentences(readme.read_text(encoding="utf-8").splitlines())
-        assert followed <= _names(first), (
+        assert followed <= _relocated_names(first), (
             f"{readme.name}: the code keeps {sorted(followed)} in CLAUDE_CONFIG_DIR; the note relocates "
-            f"only {sorted(_names(first))}")
+            f"only {sorted(_relocated_names(first))}")
         assert _names(second) == pinned_names, (
             f"{readme.name}: the note keeps {sorted(_names(second))} under ~/.claude; the code pins "
             f"{sorted(pinned_names)} there")
@@ -301,16 +310,24 @@ def test_host_requirement_names_the_shell_and_the_file_tools(readme):
 @pytest.mark.parametrize("readme", READMES, ids=ids)
 @pytest.mark.parametrize("phrase", [
     "On a host whose shell cannot reach it, an agent whose shell check on agent memory exits non-zero",
-    "exits non-zero keeps each new memory pointer pending in its handoff",
-    "instead of adding it to the index,",
-    "and the handoff harvest refuses and says why.",
-], ids=["only after a non-zero exit", "pointer kept pending", "not added to the index", "harvest refuses"])
+    "exits non-zero names each new memory in its handoff instead of adding it to the index,",
+    "to the index, so the memory stays out of the index until someone adds its pointer,",
+    "its pointer, and the handoff harvest refuses and says why.",
+], ids=["only after a non-zero exit", "named in the handoff, not added to the index", "kept out until its pointer is added",
+        "harvest refuses"])
 def test_host_requirement_says_what_happens_when_the_shell_cannot_reach(readme, phrase):
-    """The requirement's last sentence: without shell reach, a pointer goes pending once a shell check exits
-    non-zero, and the harvest refuses."""
+    """The requirement's last sentence: without shell reach, once a shell check exits non-zero each new memory is
+    named in the handoff and kept out of the index, and the harvest refuses."""
     _, host = _blockquote(_lines(readme), HOST_HEAD)
     text = _phrase(host)
     assert phrase in text, f"{phrase!r} missing from: {text}"
+
+
+@pytest.mark.parametrize("readme", READMES, ids=ids)
+def test_host_requirement_no_longer_says_pending(readme):
+    """The host requirement says the memory stays out of the index; "pending" must not come back."""
+    _, host = _blockquote(_lines(readme), HOST_HEAD)
+    assert "pending" not in host, f'"pending" is back in the host requirement: {host}'
 
 
 def test_both_readmes_carry_the_same_note_and_requirement():
@@ -320,7 +337,8 @@ def test_both_readmes_carry_the_same_note_and_requirement():
 
 _GOOD_FIRST = ("> **Note:** If you set `CLAUDE_CONFIG_DIR`, the `agent-memory`, `teams` and `pact-sessions` "
                "entries above mean those directories inside `$CLAUDE_CONFIG_DIR`, so write those "
-               "entries with that directory in place of `~/.claude`.")
+               "entries with that directory in place of `~/.claude`, and in an `allow` rule start an absolute "
+               "path with `//`, as in `Write(//opt/claude/agent-memory/**)`.")
 _GOOD_SETTINGS = "With `CLAUDE_CONFIG_DIR` set, the global settings file is `$CLAUDE_CONFIG_DIR/settings.json`."
 _GOOD_SECOND = ("The `pact-memory` and `pact-telegram` rules keep `~/.claude` either way, because "
                 "PACT's memory database and Telegram config live under your home directory by default, and "
@@ -347,8 +365,10 @@ def test_control_good_note_passes_every_check():
     (_GOOD_FIRST.replace("entries above mean", "entries above do not mean"), _GOOD_SECOND, ("relocated",)),
     (_GOOD_FIRST, _GOOD_SECOND.replace("rules keep", "rules do not keep"), ("home-pinned",)),
     (_GOOD_FIRST.replace("so write those entries", "so write their rules"), _GOOD_SECOND, ("relocated",)),
+    (_GOOD_FIRST.replace("`//`, as in `Write(//", "`/`, as in `Write(/"), _GOOD_SECOND, ("relocated",)),
+    (_GOOD_FIRST.replace("rule start", "rule do not start"), _GOOD_SECOND, ("relocated",)),
 ], ids=["all five relocated", "pact-sessions unclassified", "teams in both", "relocation negated",
-        "home pin negated", "rules instead of entries"])
+        "home pin negated", "rules instead of entries", "allow-rule form single slash", "allow-rule form negated"])
 def test_control_checks_reject_a_wrong_note(first, second, failing):
     """Each shipped check fires on the wrong notes it exists for, and only the ones named."""
     checks = {"relocated": lambda: _check_relocated(first),
@@ -384,7 +404,7 @@ def test_control_settings_file_check_rejects_a_wrong_sentence(settings):
 def test_control_split_keeps_an_abbreviation_inside_its_sentence():
     first, second, third, settings = _split_note(" ".join(
         (_GOOD_FIRST.replace("so write", "e.g. write"), _GOOD_SECOND, _GOOD_THIRD, _GOOD_SETTINGS)))
-    assert first.endswith("in place of `~/.claude`."), first
+    assert first.endswith("as in `Write(//opt/claude/agent-memory/**)`."), first
     assert (second, third, settings) == (_GOOD_SECOND, _GOOD_THIRD, _GOOD_SETTINGS)
 
 

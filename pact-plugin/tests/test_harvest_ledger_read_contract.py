@@ -574,7 +574,7 @@ class TestExistenceCountSurvivesTruncation:
         _, _, sentence = self._awk_refusal(skill_text)
         assert ("or an extract with no ## team={your team_id} header line after Grep counted 1, "
                 "is NOT an empty processed set") in sentence, sentence
-        assert "refuse and report" in sentence, sentence
+        assert "processed set: refuse and report" in sentence, sentence
         assert "or stating that the extract had no header line." in sentence, sentence
 
     def test_the_awk_refusal_sits_in_the_count_of_one_branch(self, skill_text):
