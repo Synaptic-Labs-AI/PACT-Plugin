@@ -754,9 +754,9 @@ class TestReviewScratchLifecycle:
         ("and fills `{scratch_dir}` with the `scratch_dir` value it prints; run it with a shell timeout of at "
          "least 10 minutes", (
          "the round-start begin's shell timeout")),
-        ("never while a warm reviewer of that round still runs probes in its lane. Until then, a round with nothing "
-         "written or changed under its root for the orphan age can be removed by another session's sweep: when you leave a "
-         "review open across a long break, tell the user.", (
+        ("never while a warm reviewer of that round still runs probes in its lane. Whenever you end your turn to wait "
+         "on the user while a round has not reached its end state, tell the user that a round with nothing written or "
+         "changed under its root for the orphan age can be removed by another session's sweep.", (
          "the open-round warning, placed where the round's end state is defined")),
         ("If `end` exits 4, record the leftover path it reports in the review doc and continue", (
          "the exit-4 non-fatal path")),
@@ -895,6 +895,8 @@ class TestReviewScratchLifecycle:
          "an absent round with no aside warning is most likely gone to another session's sweep"),
         ("Dispatch: round end", "which may move back",
          "an absent round's aside is recorded and reported to the user, never waited for"),
+        ("Dispatch: round end", "when you leave a review open across a long break",
+         "the lead warns the user whenever it ends its turn to wait on the user while a round is not at its end state"),
     ])
     def test_dispatch_substep_drops_a_replaced_clause(self, label, gone, rule):
         """The round-end paragraph carries no clause that breaks a rule still in force."""

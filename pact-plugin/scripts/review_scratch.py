@@ -395,13 +395,15 @@ modification time) within the orphan age; a file with more than one hard link
 never counts, so writes only to hard-linked files (such as git objects a clone
 shares with another checkout) do not keep a root alive; the root's own time
 never counts, so a root of only old directories is idle. A move or copy into a
-root that adds no single-link entry or unsearchable directory, and leaves every
-directory below the root with an old modification time, is not counted, since a
-searchable directory is dated by its modification time only and the root's own
-times never count: for example, a searchable directory moved straight into the
-root's top level, or a time-preserving copy whose own top directory is the
-destination or that lands at the top level (cp -a src/. dir/,
-rsync -a src/ dir/, tar -x of an archive holding ./, cp -al). A
+root is not counted when every directory below the root keeps an old
+modification time and every single-link entry and unsearchable directory keeps
+old modification and change times, since a searchable directory is dated by its
+modification time only and the root's own times never count: for example, a
+searchable directory holding an old tree, moved straight into the root's top
+level, or a time-preserving copy of a tree with no single-link file or
+unsearchable directory whose own top directory is the destination or that lands
+at the top level (cp -a src/. dir/, rsync -a src/ dir/, tar -x of an archive
+holding ./, cp -al). A
 file left with one link when another root's delete removes its other name reads
 as changed then, so a dead root sharing a hard-linked file with a root the
 sweep just deleted waits one more orphan age. A root with nothing to date is
@@ -494,9 +496,12 @@ pact-review-TAG when its own marker names TAG, the run is not --dry-run and
 that name is free. The delete removes the aside's marker last, once everything
 else is gone, so an aside whose delete fails keeps it. Such an aside exits 4;
 when its own marker still names TAG and pact-review-TAG is free it is renamed
-back to that name, with a warning; otherwise it stays aside. Either way it is
-kept while the entry it could not remove remains or, when the aside itself
-could not be removed, while its device, inode and times are unchanged. A root
+back to that name, with a warning; otherwise it stays aside. When only
+transient errors (such as running out of descriptors or memory) stopped the
+delete, nothing is recorded ('not recorded, so a later sweep judges it again')
+and a later sweep judges it again. Otherwise, either way, it is kept while the
+entry it could not remove remains or, when the aside itself could not be
+removed, while its device, inode and times are unchanged. A root
 renamed back is walked first and kept so only when it is judged stale; a
 round-start begin whose time budget is spent before its walk, or whose walk
 stops at its entry limit or time budget, keeps it with no line at all, without
@@ -1311,7 +1316,7 @@ def open_dir_at(parent_fd, name):
 class _Failure(tuple):
     """One failed delete step, (path, message); errno is its OSError's, or None."""
 
-    errno = None
+    errno: "int | None" = None
 
 
 def _failure(path, exc):
@@ -1321,11 +1326,11 @@ def _failure(path, exc):
     return item
 
 
-def _listing(fd):
-    """Every entry of an open directory, read in full; the scandir's own descriptor
-    is closed before this returns, so a caller holding fd holds only fd."""
-    with os.scandir(fd) as entries:
-        return list(entries)
+def _out_of_memory(path):
+    """The failure for a MemoryError during the delete: transient, as ENOMEM."""
+    item = _Failure((path, "MemoryError: out of memory"))
+    item.errno = errno.ENOMEM
+    return item
 
 
 def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None):
@@ -1339,98 +1344,138 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None):
 
     Explicit stack, not recursion: a deep round (the probe round held a
     1500-deep tree) must not hit Python's recursion limit and leave the tree
-    undeleted. Each frame owns one open directory fd and its listing, read in
-    full before the walk descends, so each level holds one descriptor, as in the
-    liveness walk (WALK_DEPTH_LIMIT); a child frame is rmdir'd when its listing is
-    exhausted. An entry made after its directory was listed is not removed, so
-    that directory's rmdir fails and the tree is kept.
+    undeleted. Each level streams its listing once: it unlinks every
+    non-directory as it reads it, collects the names of its subdirectories,
+    and closes the listing before it descends, so each level holds one
+    descriptor, as in the liveness walk (WALK_DEPTH_LIMIT), and memory grows
+    with subdirectories, not entries. A subdirectory is rmdir'd once its own
+    subdirectories are done; when that rmdir finds it not empty (an entry the
+    listing did not return, or one made since), it is reopened by name under
+    its parent, checked to be the same directory, and listed and cleared once
+    more before the failure is recorded; an entry made while a directory is
+    listed may or may not be returned by that listing. A MemoryError is recorded
+    as an ENOMEM failure, never raised.
     """
     root_dev = os.fstat(fd).st_dev
-    seen = 0
-    stack = [
-        {
-            "fd": fd,
-            "path": display_path,
-            "entries": iter(_listing(fd)),  # an error here raises, as its callers expect
-            "parent_fd": None,
-            "name": None,
-            "failed_before": 0,
+    seen = [0]
+    stack = []
+
+    def scan(frame):
+        """Stream frame's listing: unlink non-directories, return subdirectory names."""
+        names = []
+        with os.scandir(frame["fd"]) as entries:
+            for entry in entries:
+                if frame["parent_fd"] is None and entry.name == keep:
+                    continue
+                seen[0] += 1
+                if touch is not None and seen[0] % TOUCH_EVERY_ENTRIES == 0:
+                    touch()
+                try:
+                    if not entry.is_symlink() and entry.is_dir(follow_symlinks=False):
+                        names.append(entry.name)
+                        continue
+                    os.unlink(entry.name, dir_fd=frame["fd"])  # a link is removed, never followed
+                except FileNotFoundError:
+                    continue  # removed by someone else meanwhile: already gone
+                except OSError as exc:
+                    if exc.errno in (errno.EISDIR, errno.EPERM):
+                        names.append(entry.name)  # a directory swapped in after the scan
+                    else:
+                        failures.append(_failure(os.path.join(frame["path"], entry.name), exc))
+        return iter(names)
+
+    def enter(parent, name, path, relisted=False, expected=None):
+        """Open name under parent's fd and push its frame; record a failure instead."""
+        try:
+            child_fd = open_dir_at(parent["fd"], name)
+        except FileNotFoundError as exc:
+            if relisted:
+                failures.append(_failure(path, exc))  # swapped out after rmdir found it not empty
+            return  # otherwise vanished after the scan: already gone
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR) and not relisted:
+                # Swapped for a link or a file after the scan: unlink, never follow.
+                try:
+                    os.unlink(name, dir_fd=parent["fd"])
+                except FileNotFoundError:
+                    pass
+                except OSError as unlink_exc:
+                    failures.append(_failure(path, unlink_exc))
+            else:
+                failures.append(_failure(path, exc))
+            return
+        try:
+            child_st = os.fstat(child_fd)
+        except OSError as exc:
+            os.close(child_fd)
+            failures.append(_failure(path, exc))
+            return
+        if expected is not None and (child_st.st_dev, child_st.st_ino) != expected:
+            os.close(child_fd)
+            failures.append(_Failure((path, "changed before removal")))
+            return
+        if child_st.st_dev != root_dev:
+            # Only a different-device child is detected here; a same-device
+            # bind mount, or a mount at the target itself, is not.
+            os.close(child_fd)
+            message = f"review-scratch: warning: skipped {quoted(path)}: mount point"
+            if message not in warnings:
+                warnings.append(message)
+            return
+        frame = {
+            "fd": child_fd, "path": path, "parent_fd": parent["fd"], "name": name,
+            "id": (child_st.st_dev, child_st.st_ino), "relisted": relisted,
+            "failed_before": len(failures), "names": iter(()),
         }
-    ]
-    while stack:
-        frame = stack[-1]
+        stack.append(frame)  # owned from here, so the finally below closes it
         try:
-            entry = next(frame["entries"])
-        except StopIteration:
-            stack.pop()
-            if frame["parent_fd"] is not None:
-                os.close(frame["fd"])
-                if len(failures) == frame["failed_before"]:
-                    try:
-                        os.rmdir(frame["name"], dir_fd=frame["parent_fd"])
-                    except FileNotFoundError:
-                        pass  # removed by someone else meanwhile: already gone
-                    except OSError as exc:
-                        failures.append(_failure(frame["path"], exc))
-            continue
-        if frame["parent_fd"] is None and entry.name == keep:
-            continue
-        entry_path = os.path.join(frame["path"], entry.name)
-        seen += 1
-        if touch is not None and seen % TOUCH_EVERY_ENTRIES == 0:
-            touch()
-        try:
-            if entry.is_symlink():
-                os.unlink(entry.name, dir_fd=frame["fd"])  # remove the link, never follow it
-                continue
-            try:
-                child_fd = open_dir_at(frame["fd"], entry.name)
-            except FileNotFoundError:
-                continue  # vanished after the scan: already gone
-            except OSError as exc:
-                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-                    # Swapped for a link or a file after the scan: unlink, never follow.
-                    os.unlink(entry.name, dir_fd=frame["fd"])
-                else:
-                    failures.append(_failure(entry_path, exc))
-                continue
-            try:
-                child_st = os.fstat(child_fd)
-            except OSError as exc:
-                os.close(child_fd)
-                failures.append(_failure(entry_path, exc))
-                continue
-            if child_st.st_dev != root_dev:
-                # Only a different-device child is detected here; a same-device
-                # bind mount, or a mount at the target itself, is not.
-                os.close(child_fd)
-                message = f"review-scratch: warning: skipped {quoted(entry_path)}: mount point"
-                if message not in warnings:
-                    warnings.append(message)
-                continue
-            try:
-                os.fchmod(child_fd, 0o700)  # fchmod FIRST, so a read-only tree is deletable
-                child_entries = _listing(child_fd)
-            except OSError as exc:
-                os.close(child_fd)
-                failures.append(_failure(entry_path, exc))
-                continue
+            os.fchmod(child_fd, 0o700)  # fchmod FIRST, so a read-only tree is deletable
             if touch is not None:
                 touch()
-            stack.append(
-                {
-                    "fd": child_fd,
-                    "path": entry_path,
-                    "entries": iter(child_entries),
-                    "parent_fd": frame["fd"],
-                    "name": entry.name,
-                    "failed_before": len(failures),
-                }
-            )
-        except FileNotFoundError:
-            continue  # an unlink found it already removed by someone else: already gone
+            frame["names"] = scan(frame)
         except OSError as exc:
-            failures.append(_failure(entry_path, exc))
+            stack.pop()
+            os.close(child_fd)
+            failures.append(_failure(path, exc))
+
+    root = {"fd": fd, "path": display_path, "parent_fd": None, "name": None}
+    try:
+        try:
+            root["names"] = scan(root)  # an OSError here raises, as its callers expect
+        except MemoryError:
+            failures.append(_out_of_memory(display_path))
+            return
+        stack.append(root)
+        while stack:
+            frame = stack[-1]
+            try:
+                name = next(frame["names"], None)
+                if name is not None:
+                    enter(frame, name, os.path.join(frame["path"], name))
+                    continue
+                stack.pop()
+                if frame["parent_fd"] is None:
+                    continue
+                os.close(frame["fd"])
+                if len(failures) != frame["failed_before"]:
+                    continue
+                try:
+                    os.rmdir(frame["name"], dir_fd=frame["parent_fd"])
+                except FileNotFoundError:
+                    pass  # removed by someone else meanwhile: already gone
+                except OSError as exc:
+                    if exc.errno in (errno.ENOTEMPTY, errno.EEXIST) and not frame["relisted"]:
+                        parent = stack[-1]
+                        enter(parent, frame["name"], frame["path"], relisted=True, expected=frame["id"])
+                    else:
+                        failures.append(_failure(frame["path"], exc))
+            except MemoryError:
+                failures.append(_out_of_memory(frame["path"]))
+                return
+    finally:
+        for frame in stack:
+            if frame["parent_fd"] is not None:
+                os.close(frame["fd"])
 
 
 def _remove_tree_at(parent_fd, name, display_path, failures, warnings):
@@ -3303,16 +3348,12 @@ class _SweepCandidate:
         # stopped only by transient errors (such as running out of descriptors) is
         # not recorded: a later sweep judges it again.
         transient = all(getattr(item, "errno", None) in TRANSIENT_ERRNOS for item in failures)
-        if transient:
-            self.warnings.append(
-                f"{UNJUDGED_PREFIX}{quoted(self.new_display)} although it is stale: "
-                f"{CANNOT_DELETE_REASON}: {failures[0][1]}; not recorded, so {JUDGED_AGAIN_TAIL}"
-            )
+        restored = None
         try:
             ast = os.stat(self.new, dir_fd=self.parent_fd, follow_symlinks=False)
         except OSError:
-            return None
-        if (ast.st_dev, ast.st_ino) == (self.fst.st_dev, self.fst.st_ino):
+            ast = None
+        if ast is not None and (ast.st_dev, ast.st_ino) == (self.fst.st_dev, self.fst.st_ino):
             record = {
                 "dev": ast.st_dev, "ino": ast.st_ino, "mtime_ns": ast.st_mtime_ns,
                 "ctime_ns": ast.st_ctime_ns,
@@ -3361,6 +3402,12 @@ class _SweepCandidate:
                     f"review-scratch: warning: sweep could not delete {quoted(self.new_display)} and "
                     f"renamed it back to {quoted(restored)}, since its own marker names that session"
                 )
+        if transient:
+            # After the rename-back, so the line names where the remainder is now.
+            self.warnings.append(
+                f"{UNJUDGED_PREFIX}{quoted(restored or self.new_display)} although it is stale: "
+                f"{CANNOT_DELETE_REASON}: {failures[0][1]}; not recorded, so {JUDGED_AGAIN_TAIL}"
+            )
 
 
 def sweep_parent(parent, own_session, orphan_hours, dry_run, warnings, result=None,

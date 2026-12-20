@@ -218,9 +218,14 @@ class TestStep3ReviewScratchSweep:
         ) in step3, (
             "step 3 lost the live-round keep-1 fallback"
         )
-        assert "The sweep does not wait for this. Report a non-zero exit" in step3, (
+        assert (
+            "The sweep does not wait for the rounds to reach their scratch end state. Report a non-zero exit"
+        ) in step3, (
             "step 3 no longer says the sweep runs whatever the state of this "
             "session's own rounds"
+        )
+        assert "The sweep does not wait for this." not in step3, (
+            "step 3 says the sweep does not wait for 'this', which reads as the prune's wait"
         )
         assert _folded("moved-aside leftover") not in _folded(step3), (
             "step 3 describes the sweep's moved-aside leftovers; that disclosure has one home, "
