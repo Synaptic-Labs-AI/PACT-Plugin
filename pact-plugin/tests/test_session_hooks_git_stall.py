@@ -6,15 +6,18 @@ Summary: The session hooks, each run as its own process with a `git` on PATH
          four), says the same decline as before and writes nothing; a worktree
          listing that stalls alone costs its one wait and the root is still
          recovered; healthy and fast-refusing runs ask exactly what they asked
-         before; the note is off outside a hook process and on for every
-         spelling a hook is launched with; and the commit check, which reads
-         None as permission to continue, keeps asking after one slow answer.
+         before; the note is off outside a hook process, on for every
+         spelling a registered hook is launched with, and off again for a
+         script that sits in the hooks directory without being registered,
+         or beside a hooks.json that cannot be read; and the commit check,
+         which reads None as permission to continue, keeps asking after one
+         slow answer.
 Used by: pytest. Real hook scripts and real repositories; the fake git is
          tests/fixtures/fake_git.py, the frames tests/fixtures/role_frames.py.
-         No resolver is patched. About 32 s of real waits: six runs of about
+         No resolver is patched. About 35 s of real waits: six runs of about
          5 s (three blocked session or prompt hooks, the commit check, a
          start stalled by an include FIFO and a resume stalled in its worktree
-         listing) and one of 1 s.
+         listing) and three of 1 s.
          This module never raises git's timeout exception in this process and
          never replaces `subprocess.run`: it runs a hook script in this
          process, where the guard answers True, so either would arm the note
@@ -24,16 +27,18 @@ Used by: pytest. Real hook scripts and real repositories; the fake git is
 Counter-test, measured by a source-only revert of the note (both production
 files, git_helpers.py and project_scope.py, restored from the base commit,
 these tests left in place):
-  this file alone (26 tests): 18 failed, 8 passed. Red: the four blocked
-    arms, which each wait three times; twelve arms of the guard, which the
-    pre-fix helper does not have; the non-hook arm, whose script passes the
-    note's parameter, which the pre-fix helper does not take; and the
-    stalled-listing arm, which asserts 11 launches where the base makes 12
-    (it asks the worktree listing a second time). Green: the healthy and
-    fast-refusal arms, the commit-check arm and the hooks.json pin, which
-    the fix leaves unchanged.
-  with tests/test_git_unanswered_note.py in one session (72 tests):
-    18 failed, 8 passed, 46 errors.
+  this file alone (34 tests): 26 failed, 8 passed. Red: the four blocked
+    arms, which each wait three times; the twelve arms of the guard that
+    answer it, the pre-fix helper having none; eight arms of the membership
+    check, which it has neither (six scratch-tree hooks.json arms, the
+    unregistered script in-process, and the unregistered script at process
+    level); the non-hook arm, whose script passes the note's parameter,
+    which the pre-fix helper does not take; and the stalled-listing arm,
+    which asserts 11 launches where the base makes 12 (it asks the worktree
+    listing a second time). Green: the healthy and fast-refusal arms, the
+    commit-check arm and the hooks.json pin, which the fix leaves unchanged.
+  with tests/test_git_unanswered_note.py in one session (82 tests):
+    26 failed, 8 passed, 48 errors.
 """
 
 from __future__ import annotations
@@ -268,7 +273,10 @@ def test_the_commit_check_keeps_asking_after_one_slow_answer(tmp_path):
     slow answer: the first `show :big.py` never answers. This hook reads None
     as permission to continue, so every question after the slow one must
     still be asked: the staged key and the unignored .env are named and the
-    commit is blocked, as before the note existed."""
+    commit is blocked, as before the note existed. The load-bearing assertion
+    is that the second `show :big.py` is launched; the 8 launches are the
+    evidence that every question was asked, and a legitimate change to the
+    commit check's question count updates that figure, not the first one."""
     world = fake_git.world(tmp_path)
     # Built by pieces so this file, when it is staged, holds no key itself.
     key = 'key = "' + "sk-" + "x" * 24 + '"\n'
@@ -287,7 +295,9 @@ def test_the_commit_check_keeps_asking_after_one_slow_answer(tmp_path):
     assert checked.proc.returncode == 2, checked.proc.stderr
     assert "SACROSANCT VIOLATION: Potential OpenAI API key in z.py" in checked.proc.stderr
     assert "SACROSANCT VIOLATION: .env is not ignored by git." in checked.proc.stderr
-    assert fake_git.launches(world.log, world.labels) == [
+    launches = fake_git.launches(world.log, world.labels)
+    assert launches.count("main show :big.py") == 2, launches  # the load-bearing assertion
+    assert launches == [
         "main diff --name-only --cached --diff-filter=d -z",
         "main show :a.py", "main show :big.py", "main show :z.py",
         "main show :a.py", "main show :big.py", "main show :z.py",
@@ -295,8 +305,10 @@ def test_the_commit_check_keeps_asking_after_one_slow_answer(tmp_path):
     ]
 
 
-# A main script OUTSIDE the hooks directory, asking what session_init asks
-# and opting in as it does: only the guard can keep the note off here.
+# A main script asking what session_init asks and opting in as it does. Run
+# from outside the hooks directory, or from inside one without being
+# registered, only the guard keeps the note off; registered, the note
+# answers the later asks.
 _ASK_THRICE = """\
 import json
 from shared import git_helpers
@@ -332,6 +344,38 @@ def test_a_script_outside_the_hooks_directory_asks_git_again_after_a_timeout(tmp
     assert len(log.read_text(encoding="utf-8").splitlines()) == 3
 
 
+def test_an_unregistered_script_in_a_hooks_directory_gets_no_note(tmp_path):
+    """The converse of the launch pin, at process level and in the tree the
+    guard arms use. A script that sits directly in a hooks directory without
+    being registered by its hooks.json (as the wait watcher does in the
+    plugin) is not a hook process: after one timeout the later questions are
+    still launched. Registered, the same script is a hook process and its
+    first wait answers the rest."""
+    log, bin_dir = tmp_path / "git.log", tmp_path / "bin"
+    fake_git.fake_git(bin_dir, log, "first-never")
+    hooks = _scratch_hooks(tmp_path)
+    script = hooks / "ask_git.py"
+    script.write_text(_ASK_THRICE, encoding="utf-8")
+    project = tmp_path / "project"
+    project.mkdir()
+
+    def ask() -> "tuple[list, int]":
+        """The script's answers, and how many times git was launched."""
+        log.unlink(missing_ok=True)
+        proc = subprocess.run(
+            [CHILD_PYTHON, str(script)], cwd=str(project),
+            env={"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path / "home"),
+                 "PYTHONPATH": str(hooks), "PYTHONDONTWRITEBYTECODE": "1"},
+            capture_output=True, text=True, timeout=60,
+        )
+        assert (proc.returncode, proc.stderr) == (0, ""), proc.stderr
+        return json.loads(proc.stdout), len(log.read_text(encoding="utf-8").splitlines())
+
+    assert ask() == ([None, 128, 128], 3)
+    (hooks / "hooks.json").write_text(_hooks_json("probe.py", "ask_git.py"), encoding="utf-8")
+    assert ask() == ([None, None, None], 1)
+
+
 _PROBE = """\
 import json, sys
 from shared import git_helpers
@@ -344,14 +388,26 @@ print(json.dumps({
 """
 
 
-def _scratch_hooks(tmp_path: Path) -> Path:
-    """A hooks directory holding a copy of the guard's helper and a probe
-    script: a probe cannot go into the real one. The probe reports the
-    guard's answer and the two paths it was computed from."""
+def _hooks_json(*scripts: str) -> str:
+    """The smallest hooks.json of the real shape: one event, one command-type
+    hook per script, each in the shape hooks.json starts every hook with."""
+    return json.dumps({"hooks": {"SessionStart": [{"hooks": [
+        {"type": "command",
+         "command": f'python3 "${{CLAUDE_PLUGIN_ROOT}}/hooks/{script}"'}
+        for script in scripts
+    ]}]}})
+
+
+def _scratch_hooks(tmp_path: Path, *scripts: str) -> Path:
+    """A hooks directory holding a copy of the guard's helper, a probe script
+    and a hooks.json that registers the probe and `scripts`: a probe cannot
+    go into the real one. The probe reports the guard's answer and the two
+    paths it was computed from."""
     hooks = tmp_path / "plugin" / "hooks"
     (hooks / "shared").mkdir(parents=True)
     shutil.copy(_HOOKS / "shared" / "git_helpers.py", hooks / "shared" / "git_helpers.py")
     (hooks / "probe.py").write_text(_PROBE, encoding="utf-8")
+    (hooks / "hooks.json").write_text(_hooks_json("probe.py", *scripts), encoding="utf-8")
     return hooks
 
 
@@ -449,10 +505,58 @@ def test_a_main_script_that_cannot_be_compared_is_not_a_hook_process(monkeypatch
 
 def test_a_main_script_in_the_hooks_directory_is_a_hook_process(monkeypatch):
     """What a hook run in this process looks like: its main script is a file
-    of the plugin's hooks directory."""
+    of the plugin's hooks directory that hooks.json registers."""
     monkeypatch.setattr(sys.modules["__main__"], "__file__",
                         str(_HOOKS / "session_init.py"), raising=False)
     assert git_helpers._hook_process() is True
+
+
+def test_a_script_in_the_hooks_directory_that_hooks_json_does_not_register_is_not_a_hook_process(
+        monkeypatch):
+    """The directory check passes for these too; the membership check is what
+    tells them apart. The wait watcher and the other scripts that sit in the
+    plugin's hooks directory without being registered answer False. A
+    registered script answers True in the same breath."""
+    unregistered = _unregistered_scripts()
+    assert "pact_wait.py" in unregistered, unregistered
+    for name in unregistered:
+        monkeypatch.setattr(sys.modules["__main__"], "__file__", str(_HOOKS / name),
+                            raising=False)
+        assert git_helpers._hook_process() is False, name
+    monkeypatch.setattr(sys.modules["__main__"], "__file__",
+                        str(_HOOKS / "session_init.py"), raising=False)
+    assert git_helpers._hook_process() is True
+
+
+@pytest.mark.parametrize("hooks_json, answer", [
+    (None, False),
+    ("{", False),
+    (_hooks_json("another.py"), False),
+    (_hooks_json("another.py", "registered.py"), True),
+    ('{"hooks": [{"matcher": "x", "hooks": [{"type": "command", "command": 42}, '
+     '{"type": "command", "command": "python3 hooks/registered.py"}]}]}', False),
+    ('{"a":' * 100_000 + "1" + "}" * 100_000, False),
+], ids=["missing", "unparseable", "registers-another-script", "registers-the-script",
+        "other-command-shapes", "nested-too-deeply"])
+def test_the_guard_reads_the_hooks_json_beside_its_own_file(tmp_path, monkeypatch, hooks_json,
+                                                            answer):
+    """In a plugin tree the guard reads the hooks.json beside its own file. A
+    file that is missing, is not JSON, is nested too deeply to parse, or
+    does not register the main script answers False, so the record stays
+    off; one that registers the script answers True. The other-command-shapes
+    arm bounds the reading: a command of another shape than the one
+    hooks.json starts hooks with, or one that is not a string, registers
+    nothing. And in the tree of the last True arm, by that spelling, the
+    guard can answer True: the control for every False above."""
+    hooks = tmp_path / "plugin" / "hooks"
+    (hooks / "shared").mkdir(parents=True)
+    (hooks / "registered.py").write_text("", encoding="utf-8")
+    if hooks_json is not None:
+        (hooks / "hooks.json").write_text(hooks_json, encoding="utf-8")
+    monkeypatch.setattr(git_helpers, "__file__", str(hooks / "shared" / "git_helpers.py"))
+    monkeypatch.setattr(sys.modules["__main__"], "__file__", str(hooks / "registered.py"),
+                        raising=False)
+    assert git_helpers._hook_process() is answer
 
 
 _HOOK_COMMAND = re.compile(r'python3 "\$\{CLAUDE_PLUGIN_ROOT\}/hooks/([\w.-]+)\.py"')
@@ -470,11 +574,21 @@ def _commands(node):
             yield from _commands(item)
 
 
+def _unregistered_scripts() -> list[str]:
+    """The files directly in the plugin's hooks directory that its hooks.json
+    does not start a hook with."""
+    registered = json.loads((_HOOKS / "hooks.json").read_text(encoding="utf-8"))
+    names = {match.group(1) for command in _commands(registered)
+             if (match := _HOOK_COMMAND.fullmatch(command))}
+    return sorted(path.name for path in _HOOKS.glob("*.py") if path.stem not in names)
+
+
 def test_every_registered_hook_is_launched_by_a_script_of_the_hooks_directory():
     """What the guard assumes of the platform: hooks.json starts every hook
     as `python3 ${CLAUDE_PLUGIN_ROOT}/hooks/<name>.py`, so its main script
-    sits in the directory the guard compares against. A hook started by any
-    other spelling is no hook process to the guard, and waits as before."""
+    sits in the directory the guard compares against and carries a name the
+    guard reads from these very commands. A hook started by any other
+    spelling is no hook process to the guard, and waits as before."""
     registered = json.loads((_HOOKS / "hooks.json").read_text(encoding="utf-8"))
     names = []
     for command in _commands(registered):
@@ -501,7 +615,7 @@ main = vars(sys.modules["__main__"]).get("__file__")
 def test_a_hook_script_run_in_this_process_is_a_hook_process(tmp_path):
     """What a test module gets that runs a hook script here through runpy:
     for as long as that run lasts the main script is the hook's file."""
-    hooks = _scratch_hooks(tmp_path)
+    hooks = _scratch_hooks(tmp_path, "probe_runpy.py")
     probe = hooks / "probe_runpy.py"
     probe.write_text(_RUNPY_PROBE, encoding="utf-8")
     namespace = runpy.run_path(str(probe), run_name="__main__")

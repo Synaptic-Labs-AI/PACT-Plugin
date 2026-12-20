@@ -14,10 +14,12 @@ Summary: In a hook process, after one timeout in a directory `run_git`
          `--git-dir` is never skipped, a call that does not ask for it is
          never answered from the note and never writes it, a success does
          not clear the note, a zero or negative timeout is asked where
-         nothing is noted, and outside a hook process nothing is read or
-         written. Three layouts also run the real
+         nothing is noted, outside a hook process nothing is read or
+         written, and a helper without a file of its own is never in one.
+         Three layouts also run the real
          `session_init.main()` here (one with only the worktree listing
-         stalled: 11 launches and the root recovered), and one census names
+         stalled: 11 launches and the root recovered; one of them again
+         through a symlinked directory), and one census names
          every module that can arm the note for a later test: one that names
          a way to deliver a timeout to `run_git`, runs a hook in this process
          or turns the guard on, and does not empty the note.
@@ -31,10 +33,10 @@ Used by: pytest. A fake `subprocess.run` answers every git launch at once, so
 Counter-test, measured by a source-only revert of the note (both production
 files, git_helpers.py and project_scope.py, restored from the base commit,
 these tests left in place):
-  this file alone (46 tests): 46 errors. The pre-fix helper has neither the
+  this file alone (48 tests): 48 errors. The pre-fix helper has neither the
     note nor its guard, so every arm fails in its first fixture.
-  with tests/test_session_hooks_git_stall.py in one session (72 tests):
-    18 failed, 8 passed, 46 errors.
+  with tests/test_session_hooks_git_stall.py in one session (82 tests):
+    26 failed, 8 passed, 48 errors.
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ import os
 import re
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -260,7 +263,9 @@ def test_the_note_is_not_read_inside_a_pass(tmp_path, monkeypatch):
 
 def test_a_directory_that_will_not_resolve_is_asked_every_time(tmp_path, monkeypatch):
     """The directory lookup answers None for it: it is asked, never shared,
-    and its wait is kept nowhere."""
+    and its wait is kept nowhere. Inside a pass too: with no memo key the
+    question is asked each time, even where the first answer would have been
+    kept."""
     _in(tmp_path, monkeypatch)
     monkeypatch.setattr(git_helpers, "_directory_and_rest", lambda argv, cwd: None)
     launched = _git_never_answers(monkeypatch)
@@ -268,6 +273,14 @@ def test_a_directory_that_will_not_resolve_is_asked_every_time(tmp_path, monkeyp
         assert _asked_by_the_hooks(question) is None
     assert len(launched) == 2, launched
     assert git_helpers._UNANSWERED == {}
+
+    answered = subprocess.CompletedProcess(["git"], 0, "", "")
+    monkeypatch.setattr(subprocess, "run",
+                        lambda command, *args, **kwargs: launched.append(list(command)) or answered)
+    with git_helpers.git_results_pass():
+        for _ in range(2):
+            assert _asked_by_the_hooks(["rev-parse", "--git-dir"]) is answered
+    assert len(launched) == 4, launched
 
 
 def test_outside_a_hook_process_nothing_is_read_or_written(monkeypatch, tmp_path):
@@ -280,6 +293,25 @@ def test_outside_a_hook_process_nothing_is_read_or_written(monkeypatch, tmp_path
         assert _asked_by_the_hooks(question) is None
     assert len(launched) == 2, launched
     assert git_helpers._UNANSWERED == {}
+
+
+def test_a_helper_loaded_without_its_own_file_is_not_a_hook_process(tmp_path, monkeypatch):
+    """A `git_helpers` built by hand has no `__file__` of its own. The guard
+    answers False instead of raising, so a call with a family reaches git
+    once and keeps nothing. The test process is given a main-script file
+    first, so that the guard has to read the helper's own path to answer,
+    whichever way this run was started."""
+    (tmp_path / "main.py").write_text("", encoding="utf-8")
+    monkeypatch.setattr(sys.modules["__main__"], "__file__", str(tmp_path / "main.py"),
+                        raising=False)
+    source = Path(git_helpers.__file__).read_text(encoding="utf-8")
+    hand_made = types.ModuleType("git_helpers_without_a_file")
+    exec(compile(source, git_helpers.__file__, "exec"), hand_made.__dict__)
+    launched = _git_never_answers(monkeypatch)
+
+    assert hand_made.run_git(["rev-parse", "--git-dir"], skip_after_timeout="rev-parse") is None
+    assert len(launched) == 1, launched
+    assert hand_made._UNANSWERED == {}
 
 
 def test_a_call_that_does_not_ask_for_the_note_is_answered_by_git(tmp_path, monkeypatch):
@@ -436,6 +468,13 @@ def test_a_zero_or_negative_wait_is_asked_where_nothing_is_noted(tmp_path, monke
     assert len(launched) == 4, launched  # every one reached git
 
 
+def _blocked_in(*directories: Path) -> frozenset:
+    """`directories`, resolved: git is asked by its resolved directory, so the
+    blocked set is compared resolved against resolved. A directory spelled
+    through a symlink is one directory to git under either spelling."""
+    return frozenset(Path(directory).resolve() for directory in directories)
+
+
 def _session_init_in_process(world, monkeypatch, blocked=frozenset(), source="resume",
                              stalled=None):
     """The real `session_init.main()`, run in this process in `world.wt` with
@@ -505,7 +544,23 @@ def test_s2a_a_resume_in_a_worktree_with_its_record_asks_each_directory_once(tmp
     its record asks only about itself, so a second launch is the proof that
     the record was read."""
     world = _world_with_a_record(tmp_path, "nested")
-    out, asked = _session_init_in_process(world, monkeypatch, {world.wt, world.project})
+    out, asked = _session_init_in_process(world, monkeypatch,
+                                          _blocked_in(world.wt, world.project))
+    assert asked == ["wt rev-parse --git-dir", "main rev-parse --show-toplevel"]
+    assert "Project CLAUDE.md skipped: git could not answer" in out["systemMessage"]
+
+
+def test_the_same_resume_reached_through_a_symlinked_directory_asks_each_directory_once(
+        tmp_path, monkeypatch):
+    """The control for the resolved comparison: the same resume with the
+    whole world reached through a symlinked directory. Git is asked by that
+    spelling and answers by the resolved one. Compared unresolved, nothing
+    is blocked and git answers eleven times."""
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path, target_is_directory=True)
+    world = _world_with_a_record(link, "nested")
+    out, asked = _session_init_in_process(world, monkeypatch,
+                                          _blocked_in(world.wt, world.project))
     assert asked == ["wt rev-parse --git-dir", "main rev-parse --show-toplevel"]
     assert "Project CLAUDE.md skipped: git could not answer" in out["systemMessage"]
 
@@ -515,7 +570,7 @@ def test_s2c_a_worktree_beside_its_main_checkout_blocked_only_there_stays_unknow
     and answers in the main checkout, which does not contain the worktree, so
     no root is recovered."""
     world = _world_with_a_record(tmp_path, "beside")
-    out, asked = _session_init_in_process(world, monkeypatch, {world.wt})
+    out, asked = _session_init_in_process(world, monkeypatch, _blocked_in(world.wt))
     assert asked == ["wt rev-parse --git-dir", "main rev-parse --show-toplevel",
                      "main rev-parse --git-common-dir"]
     assert "Project CLAUDE.md skipped: git could not answer" in out["systemMessage"]
@@ -526,7 +581,8 @@ def test_a_worktree_without_its_record_is_asked_about_itself_only(tmp_path, monk
     the main checkout, so the second launch of a recorded resume is the
     record's doing."""
     world = fake_git.world(tmp_path, "nested")
-    out, asked = _session_init_in_process(world, monkeypatch, {world.wt, world.project})
+    out, asked = _session_init_in_process(world, monkeypatch,
+                                          _blocked_in(world.wt, world.project))
     assert asked == ["wt rev-parse --git-dir"]
     assert "Project CLAUDE.md skipped: git could not answer" in out["systemMessage"]
 
@@ -537,7 +593,7 @@ def test_a_blocked_worktree_start_without_its_record_waits_once(tmp_path, monkey
     checkout yet, so one launch is the whole start's cost."""
     world = fake_git.world(tmp_path, "nested")
     out, asked = _session_init_in_process(
-        world, monkeypatch, {world.wt, world.project}, source="startup")
+        world, monkeypatch, _blocked_in(world.wt, world.project), source="startup")
     assert asked == ["wt rev-parse --git-dir"]
     assert "Project CLAUDE.md skipped: git could not answer" in out["systemMessage"]
     assert not list(world.config.glob(f"pact-sessions/*/{fake_git.SESSION_ID}/worktree-identity.json"))
@@ -598,6 +654,13 @@ _TIMEOUT_DELIVERY = [
 # the main module; and a whole-module swap,
 # `sys.modules["__main__"] = <module with a hooks __file__>`. A patch built at
 # run time is not seen.
+# The delivery patterns have two limits of their own, neither in the tree
+# today. A quoted `"subprocess.run"` counts as a patch even in prose, so a
+# docstring quoting it names its module. And a timeout delivered by a
+# fixture or helper module on behalf of a module that runs a hook is not
+# seen: the helper does not run the hook and the runner does not name the
+# delivery. The start-of-test check of the fixture above is what catches
+# that leak, and only in a worker where this module sorts after it.
 _GUARD = re.compile(
     r"""\b(?:setattr|patch(?:\.\w+)?)\([^)\n]*_hook_process"""
     r"""|_hook_process\s*=(?!=)"""

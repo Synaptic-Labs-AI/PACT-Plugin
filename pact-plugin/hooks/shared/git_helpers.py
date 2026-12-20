@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import contextvars
 import errno
+import json
 import os
 import re
 import stat
@@ -172,19 +173,72 @@ def answered_once(
 
 def _hook_process() -> bool:
     """Whether this process is one of the plugin's hooks: its main script
-    sits in the `hooks` directory that holds this file's folder, where
-    `hooks.json` runs every hook (`python3 <plugin>/hooks/<name>.py`).
-    False when the main script has no file or the two directories cannot
-    be compared."""
+    sits in the `hooks` directory that holds this file's folder and is a
+    script that directory's `hooks.json` registers, which is where and how
+    every hook runs (`python3 <plugin>/hooks/<name>.py`). A script the
+    directory holds without registering is not a hook process. False when
+    the main script has no file, when this module has none, when the two
+    directories cannot be compared, and when `hooks.json` cannot be read or
+    parsed: the record then stays off, as it did before it existed."""
     script = getattr(sys.modules.get("__main__"), "__file__", None)
-    if not script:
-        return False
     try:
-        return os.path.samefile(
-            os.path.dirname(script), os.path.dirname(os.path.dirname(__file__))
-        )
+        helper = __file__
+    except NameError:
+        # A module built by hand has no file of its own.
+        return False
+    if not script or not helper:
+        return False
+    hooks_dir = os.path.dirname(os.path.dirname(helper))
+    try:
+        if not os.path.samefile(os.path.dirname(script), hooks_dir):
+            return False
     except OSError:
         return False
+    registered = _registered_hooks(hooks_dir)
+    return registered is not None and os.path.basename(script) in registered
+
+
+# How `hooks.json` starts every hook, by the launch shape the plugin pins.
+_HOOK_SCRIPT = re.compile(r'python3 "\$\{CLAUDE_PLUGIN_ROOT\}/hooks/([\w.-]+)\.py"')
+# What the `hooks.json` of each hooks directory registers, read once per
+# directory for the life of the process: {hooks directory: the file names it
+# starts a hook with}, None for a file that could not be read or parsed.
+_REGISTERED_HOOKS: "dict[str, Optional[frozenset[str]]]" = {}
+
+
+def _registered_hooks(hooks_dir: str) -> "Optional[frozenset[str]]":
+    """The file names `hooks.json` in `hooks_dir` starts a hook with, from
+    every command of every event and matcher, or None when the file cannot
+    be read or parsed. A frame nested too deeply to parse is one that could
+    not be, and is read the same way as a torn one."""
+    if hooks_dir not in _REGISTERED_HOOKS:
+        try:
+            with open(os.path.join(hooks_dir, "hooks.json"), encoding="utf-8") as source:
+                registered = json.load(source)
+        except (OSError, ValueError, RecursionError):
+            names = None
+        else:
+            names = frozenset(
+                f"{match[1]}.py"
+                for match in (_HOOK_SCRIPT.fullmatch(command)
+                              for command in _hook_commands(registered))
+                if match
+            )
+        _REGISTERED_HOOKS[hooks_dir] = names
+    return _REGISTERED_HOOKS[hooks_dir]
+
+
+def _hook_commands(node: Any) -> Iterator[str]:
+    """The `command` of every command-type hook in a parsed `hooks.json`,
+    whatever events and matchers hold them."""
+    if isinstance(node, dict):
+        if node.get("type") == "command" and isinstance(node.get("command"), str):
+            yield node["command"]
+        for value in node.values():
+            yield from _hook_commands(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _hook_commands(item)
 
 
 # The questions this hook process waited on git in without an answer,
