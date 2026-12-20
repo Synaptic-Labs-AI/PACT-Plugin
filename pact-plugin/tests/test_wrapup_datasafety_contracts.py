@@ -297,7 +297,8 @@ class TestStep3ReviewScratchSweep:
         prune = [line for line in lines if "--keep 1" in line]
         assert len(prune) == 1, "refresh.md no longer has exactly one keep-1 prune line"
         assert (
-            f"Tell the user in one sentence that a session idle for more than {ABOUT_DAYS} (the default; it can be as little as {FLOOR_DAYS}) "
+            "When the prune's `kept=` names a round (anything but `kept=-`), tell the user in one sentence that a "
+            f"session idle for more than {ABOUT_DAYS} (the default; it can be as little as {FLOOR_DAYS}) "
             "can lose its review scratch to another session's cleanup. If the user asks for detail, give it: "
         ) in prune[0], (
             "refresh.md no longer tells the user, in plain words, that a long idle spell can lose the review "
@@ -333,7 +334,8 @@ class TestStep3ReviewScratchSweep:
         prune = [line for line in lines if "--keep 1" in line]
         assert len(prune) == 1, "pause.md no longer has exactly one keep-1 prune line"
         assert (
-            f"Tell the user in one sentence that a session paused for more than {ABOUT_DAYS} (the default; it can be as little as {FLOOR_DAYS}) "
+            "When the prune's `kept=` names a round (anything but `kept=-`), tell the user in one sentence that a "
+            f"session paused for more than {ABOUT_DAYS} (the default; it can be as little as {FLOOR_DAYS}) "
             "can lose its review scratch to another session's cleanup. If the user asks for detail, give it: "
         ) in prune[0], (
             "pause.md no longer tells the user, in plain words, that a long pause can lose the review "

@@ -460,21 +460,22 @@ back to that name, with a warning; otherwise it stays aside. Either way it is
 kept while the entry it could not remove remains or, when the aside itself
 could not be removed, while its device, inode and times are unchanged. A root
 renamed back is walked first and kept so only when it is judged stale; a
-round-start begin whose walk stops at its entry limit or time budget keeps it
-with no line at all, without renewing the record or asking for the sweep
-command. Those walks count only changes made after the record's date; the
-record holds for two orphan ages, and each sweep that judges it stale renews
-it: a dead root stays kept, with the remove-by-hand line at each sweep, until
-the entry it could not remove is removed or replaced (one fixed in place stays
-held until it is removed), its times change (when the aside itself could not be
-removed), or no sweep judges it stale within two orphan ages of the record's
-date. That record is written only when you have your own root
-(pact-review-SESSION under --parent), so without one every sweep exits 4 on it
-again, and an aside's record lapses at the orphan age. All of the sweep's
-records live in that root, so they last only for the session that wrote them:
-wrap-up removes them with the root, so a new session's first round can warn
-about the entry limit again, and a root that cannot be deleted is tried again
-once per session.
+round-start begin whose time budget is spent before its walk, or whose walk
+stops at its entry limit or time budget, keeps it with no line at all, without
+renewing the record, listing it among the roots left for a later sweep or
+asking for the sweep command. Those walks count only changes made after the
+record's date; the record holds for two orphan ages, and each sweep that judges
+it stale renews it: a dead root stays kept, with the remove-by-hand line at
+each sweep, until the entry it could not remove is removed or replaced (one
+fixed in place stays held until it is removed), its times change (when the
+aside itself could not be removed), or no sweep judges it stale within two
+orphan ages of the record's date. That record is written only when you have
+your own root (pact-review-SESSION under --parent), so without one every sweep
+exits 4 on it again, and an aside's record lapses at the orphan age. All of the
+sweep's records live in that root, so they last only for the session that wrote
+them: wrap-up removes them with the root, so a new session's first round can
+warn about the entry limit again, and a root that cannot be deleted is tried
+again once per session.
 
 Not closed: a file a process inside the tree writes after the re-check is
 deleted; without no-replace renames an empty directory made at the aside name
@@ -483,22 +484,22 @@ stops re-stamping its aside, which it last stamped up to {STAMP_EVERY_SECONDS / 
 after {(LEFTOVER_ACTIVE_SECONDS - STAMP_EVERY_SECONDS) / 60:g} min stuck (sooner when the clock steps forward meanwhile) its
 aside reads as idle, and a clock stepped back more than {FUTURE_SLACK_SECONDS / 3600:g} h while a
 sweeper deletes makes its aside read as dated ahead until its next stamp;
-either way a second sweeper can rename that half-deleted root back to its
-name while the first keeps emptying it, which
-loses nothing that was there when the sweep judged it idle, though a round
-its session writes into the restored root before the first sweeper finishes
-can be deleted with it. A same-device bind mount inside a root is not
-detected, so the sweep deletes the bound directory's contents with an idle
-root. Output: one JSON line {{swept, skipped,
-failed, dry_run}}. The stderr summary line JSON-quotes the parent and each
-name, skip reason and error. The warnings, refusals and errors the script
-prints JSON-quote each path they name outside a reason and outside an error's
-own text (an OSError shows its file name in Python's escaped repr), and each
-quoted text writes a non-printable character as a JSON escape: \\n, \\t, \\r,
-\\b and \\f for those five, \\uXXXX for any other, such as U+2028. Usage errors
-from argparse itself echo arguments as typed. After the warnings, a 'sweep
-failed "PATH": "ERROR"' line, path and error JSON-quoted, names the full path
-of each entry it failed on.
+either way a second sweeper can rename that half-deleted root back to its name
+while the first keeps emptying it, which loses nothing that was there when the
+sweep judged it idle, though a round its session writes into the restored root
+before the first sweeper finishes can be deleted with it. A same-device bind
+mount inside a root is not detected, so the sweep deletes the bound directory's
+contents with an idle root.
+
+Output: one JSON line {{swept, skipped, failed, dry_run}}. The stderr summary
+line JSON-quotes the parent and each name, skip reason and error. The warnings,
+refusals and errors the script prints JSON-quote each path they name outside a
+reason and outside an error's own text (an OSError shows its file name in
+Python's escaped repr), and each quoted text writes a non-printable character
+as a JSON escape: \\n, \\t, \\r, \\b and \\f for those five, \\uXXXX for any other,
+such as U+2028. Usage errors from argparse itself echo arguments as typed.
+After the warnings, a 'sweep failed "PATH": "ERROR"' line, path and error
+JSON-quoted, names the full path of each entry it failed on.
 
 The sweep command has no time budget and no entry limit: it walks a root of
 any size to a verdict (the {WALK_DEPTH_LIMIT}-deep limit still applies) and judges again a
@@ -2980,6 +2981,11 @@ class _SweepCandidate:
             self.left.append(self.display)
             return self.skip(OVERRUN_SKIP)
         if self.out_of_time():
+            if self.undeletable is not None:
+                # A held root is not left for a later sweep, which would only keep it again.
+                return self.skip(
+                    "not judged: time budget spent before its walk; an earlier sweep could not delete it"
+                )
             # Not reached in time: keep an earlier order hint so it stays last.
             if self.cached is not None and self.cached["reason"] == BUDGET_REASON:
                 self.cache_out[self.name] = self.cached

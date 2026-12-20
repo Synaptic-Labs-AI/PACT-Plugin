@@ -9642,6 +9642,37 @@ def test_an_exit3_names_no_sweep_command_for_a_root_an_earlier_sweep_could_not_d
         "root(s) an earlier sweep could not delete; remove them by hand (listed below)\n"
     ) in err, err
 
+@pytest.mark.parametrize("with_plain", [False, True], ids=["held-only", "held-and-plain"])
+def test_a_budget_spent_before_a_held_root_leaves_it_to_no_later_sweep(tmp_path, capsys, monkeypatch, with_plain):
+    """A root held by an earlier sweep's cannot-delete record, reached after begin's
+    budget is spent, is not named as left for the next sweep and draws no command to
+    finish the sweep, since a sweep would only keep it again; a plain stale root
+    reached then is still left, alone, in that warning."""
+    parent, root, offset, _attempts = _held_root_in_real_time(tmp_path, monkeypatch, capsys)
+    offset[0] = (HELD_START_HOURS + 1) * HOUR
+    plain = make_session_root(parent, "0e1f2a3b", age_hours=200) if with_plain else None
+    calls = iter([0.0])
+    monkeypatch.setattr(review_scratch, "_monotonic", lambda: next(calls, 1e9))  # deadline 20, then spent
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--label", "r01",
+        "--min-free-gb", "15", "--orphan-hours", "24",
+    )
+    assert rc == review_scratch.BELOW_THRESHOLD, err
+    assert root.is_dir(), err
+    budget = [line + "\n" for line in err.splitlines() if "time budget; left for the next sweep:" in line]
+    if with_plain:
+        assert budget == [_budget_line(plain)], err
+        assert "with 1 root(s) left; to finish it run:" in err, err
+    else:
+        assert budget == [], err
+        assert "to finish it run:" not in err, err
+    assert _q(root) not in "".join(budget), err
+    assert (
+        f'{_q(root.name)}({_q("not judged: time budget spent before its walk; an earlier sweep could not delete it")})'
+    ) in err, err
+
+
 @pytest.mark.parametrize("tags", [("0a1b2c3d",), ("0a1b2c3d", "0e1f2a3b")], ids=["one-root", "two-roots"])
 def test_an_exit3_counts_the_roots_its_sweep_left_aside_because_their_names_were_taken(
     tmp_path, capsys, clock, monkeypatch, tags
@@ -9683,6 +9714,48 @@ def test_an_exit3_counts_the_roots_its_sweep_left_aside_because_their_names_were
         "root(s) aside because their names were taken (listed below); a sweep run "
         f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h or more later judges them again, or remove them by hand\n"
     ) in err, err
+
+
+def test_an_exit3_counts_a_left_aside_root_whose_reason_quotes_the_mark_before_its_own(
+    tmp_path, capsys, clock, monkeypatch
+):
+    """A left-aside warning whose reason quotes a path holding '; left as ' (the
+    emptiness check's error names the aside, under a parent named with that text)
+    is still counted as one root left aside: the real mark is not the first one."""
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
+    parent = sweep_parent_dir(tmp_path, "x; left as y")
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    real_judge, real_is_empty = review_scratch.judge_liveness_fd, review_scratch._is_empty_dir
+    rechecked = []
+
+    def retake_the_name_at_the_recheck(fd, display, *args, **kwargs):
+        if os.path.basename(display).startswith(review_scratch.SWEEPING_PREFIX):
+            root.mkdir(mode=0o700)  # the session makes its root again meanwhile
+            rechecked.append(display)
+            return ("no-evidence", "")
+        return real_judge(fd, display, *args, **kwargs)
+
+    def is_empty_fails_after_the_recheck(fd):
+        if rechecked:
+            raise OSError(errno.EMFILE, "Too many open files")
+        return real_is_empty(fd)
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", retake_the_name_at_the_recheck)
+    monkeypatch.setattr(review_scratch, "_is_empty_dir", is_empty_fails_after_the_recheck)
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--label", "r01",
+        "--min-free-gb", "15", "--orphan-hours", "24",
+    )
+    assert rc == review_scratch.BELOW_THRESHOLD, err
+    asides = _asides(parent)
+    assert len(asides) == 1, sorted(p.name for p in parent.iterdir())
+    aside = _q(f"{parent}/{asides[0]}")
+    assert "; left as " in aside, aside
+    assert (
+        f"review-scratch: warning: cannot judge after rename: {aside}: [Errno 24] Too many open files; "
+        f"left as {aside} because {_q(root.name)} exists"
+    ) in err.splitlines(), err
+    assert "the sweep left 1 root(s) aside because their names were taken (listed below)" in err, err
 
 
 @pytest.mark.parametrize("raised", ["oserror", "refusal"])
@@ -14638,7 +14711,8 @@ def _about_the_orphan_days():
         "is not a regular "
         "file of yours, and one of yours that is group- or other-writable or on another device, is also recorded in the sweeping session's own root, so while it is unchanged within the "
         "orphan age a later round-start `begin` skips it without the warning; the `sweep` command still reports it.",
-        "Pause and refresh tell the lead to warn the user in one sentence that a session paused or idle for more than "
+        "Pause and refresh tell the lead, when the prune's `kept=` names a round (anything but `kept=-`), to warn the "
+        "user in one sentence that a session paused or idle for more than "
         f"{_about_the_orphan_days()} can lose its review scratch to another session's "
         "cleanup, and to give the detail if the user "
         "asks:",
@@ -14774,7 +14848,7 @@ def _about_the_orphan_days():
         "keep it alive.",
         "An internal error exits 1 with a traceback; `--help` now says so.",
         "### Summary Another session's review or wrap-up now removes the review roots that sessions leave behind when "
-        "they end without wrap-up, once it judges them idle for longer than the orphan age (96 hours by default); a "
+        f"they end without wrap-up, once it judges them idle for longer than the orphan age ({review_scratch.DEFAULT_ORPHAN_HOURS:g} hours by default); a "
         "root it cannot judge is kept with a warning, as listed below. ### What landed",
         "Whenever a round-start `begin`'s sweep stops at its time budget, skips a root as a recorded overrun or keeps "
         "a root without judging it at its entry limit, the cold-lane instructions run the `sweep` command to reclaim it, after dispatching the round's cold and "
@@ -14895,8 +14969,9 @@ def _about_the_orphan_days():
         "sweep renames it back to that name with the warning `sweep could not delete \"ASIDE\" and renamed it back to "
         "\"ROOT\", since its own marker names that session`, so it blocks no `begin` of its session; later sweeps walk "
         "that root first and keep it with the line above only when they judge it stale, so a session that resumes "
-        "into it keeps it as live; a round-start `begin` whose walk of it stops at its entry limit or time budget "
-        "keeps it with no line at all, since the root may be live, without renewing the record or asking for the "
+        "into it keeps it as live; a round-start `begin` whose time budget is spent before its walk of it, or whose "
+        "walk of it stops at its entry limit or time budget, keeps it with no line at all, since the root may be "
+        "live, without renewing the record, listing it among the roots left for the next sweep or asking for the "
         "`sweep` command.",
         "The `sweep` summary line on stderr JSON-quotes its parent and each name, skip reason and error, and the "
         "sweep's own warnings, refusals and errors and `begin`'s sweep hint JSON-quote each path they name outside a "
@@ -15675,6 +15750,18 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
     assert "failed on.\n\nThe sweep command has no time budget and no entry limit:" in text, text
 
 
+def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_before_it(capsys):
+    """The sweep command's 'Output:' description starts its own paragraph, and the
+    'Not closed:' paragraph before it is filled with no short line inside it."""
+    with pytest.raises(SystemExit) as stop:
+        review_scratch.main(["sweep", "--help"])
+    assert stop.value.code == 0
+    text = capsys.readouterr().out
+    assert "with an idle root.\n\nOutput: one JSON line {swept, skipped, failed, dry_run}." in text, text
+    [paragraph] = [part for part in text.split("\n\n") if part.startswith("Not closed:")]
+    assert [line for line in paragraph.splitlines()[:-1] if len(line) < 60] == [], paragraph
+
+
 @pytest.mark.parametrize(
     "argv, phrases, gone",
     [
@@ -15908,8 +15995,9 @@ def test_sweep_help_starts_the_no_budget_rule_as_its_own_paragraph(capsys):
             "That record is written only when you have your own root (pact-review-SESSION under --parent), so "
             "without one every sweep exits 4 on it again, and an aside's record lapses at the orphan age.",
             "A root renamed back is walked first and kept so only when it is judged stale; a round-start begin whose "
-            "walk stops at its entry limit or time budget keeps it with no line at all, without renewing the record or "
-            "asking for the sweep command.",
+            "time budget is spent before its walk, or whose walk stops at its entry limit or time budget, keeps it with "
+            "no line at all, without renewing the record, listing it among the roots left for a later sweep or asking "
+            "for the sweep command.",
             "All of the sweep's records live in that root, so they last only for the session that wrote them: wrap-up "
             "removes them with the root, so a new session's first round can warn about the entry limit again, and a "
             "root that cannot be deleted is tried again once per session.",
