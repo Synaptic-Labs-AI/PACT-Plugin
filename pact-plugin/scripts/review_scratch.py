@@ -471,32 +471,36 @@ the walk cannot date (such as hard-linked files), as 'no-marker: not empty
 after rename', not recorded, so the next sweep judges what it holds; a
 directory it cannot read that someone may search or a mount point as 'cannot
 judge after rename: ...' and a tree deeper than {WALK_DEPTH_LIMIT} directories as 'walk-limit
-after rename', both recorded and removed by hand; and an error while checking
-that it is empty as 'cannot judge after rename: ...', not recorded. One that
-gets something dated ahead before its first walk is kept as 'no-marker: not
-empty', not recorded. The no-marker, marker-mismatch, unusable-marker ('marker:
-...', a marker that is not a regular file of yours), group/other-writable,
-other-device, entry-limit, walk-limit, mount-point, unreadable-directory and
-no-evidence keeps are also recorded in .pact-review-sweep-cache in your own
-root; while the root is unchanged within the orphan age the next sweep reuses
-the record ('(cached)'), except that the sweep command judges an entry-limit
-root again, and a round-start begin then skips a no-marker, marker-mismatch,
-unusable-marker, group/other-writable or other-device root without the warning.
-A root a round-start begin's budget leaves after walking it is recorded too: it
-makes a later round-start begin skip that root while the record holds and visit
-it last once it lapses, and sweep itself walks it once the safety checks pass;
-a sweep without --dry-run that finishes then drops the record, while --dry-run
-and a sweep stopped by an error write no cache, so the record stays until a
-sweep that finishes drops it or it lapses at the orphan age. A root the sweep
-command finds live past {WALK_LIMIT} entries, or that holds a budget record or an
-earlier such record, is recorded (again on each such run) as 'found live by the
-sweep command' instead, dated by the newest counted entry the sweep command
-reaches within {WALK_ON_LIMIT} entries past the first fresh one, unless a directory it
-cannot read that someone may search, a mount point, a walk deeper than {WALK_DEPTH_LIMIT}
-directories or an error stops it sooner (or by the time of the sweep when that
-entry is dated ahead): a round-start begin skips it without a walk or a warning
-while it is the same directory (device and inode), whatever its own times, and
-that date is within the orphan age, and the sweep command never reuses it. A
+after rename', both recorded and removed by hand; an error while checking that
+it is empty as 'cannot judge after rename: ...', not recorded; and, in a
+round-start begin, a re-check stopped by its time budget as 'sweep time budget
+spent', with a budget record and listed among the roots left for the next
+sweep, and one stopped at its entry limit as 'entry-limit after rename',
+recorded, for the sweep command to judge. One that gets something dated ahead
+before its first walk is kept as 'no-marker: not empty', not recorded. The
+no-marker, marker-mismatch, unusable-marker ('marker: ...', a marker that is
+not a regular file of yours), group/other-writable, other-device, entry-limit,
+walk-limit, mount-point, unreadable-directory and no-evidence keeps are also
+recorded in .pact-review-sweep-cache in your own root; while the root is
+unchanged within the orphan age the next sweep reuses the record ('(cached)'),
+except that the sweep command judges an entry-limit root again, and a
+round-start begin then skips a no-marker, marker-mismatch, unusable-marker,
+group/other-writable or other-device root without the warning. A root a
+round-start begin's budget leaves after walking it is recorded too: it makes a
+later round-start begin skip that root while the record holds and visit it last
+once it lapses, and sweep itself walks it once the safety checks pass; a sweep
+without --dry-run that finishes then drops the record, while --dry-run and a
+sweep stopped by an error write no cache, so the record stays until a sweep
+that finishes drops it or it lapses at the orphan age. A root the sweep command
+finds live past {WALK_LIMIT} entries, or that holds a budget record or an earlier
+such record, is recorded (again on each such run) as 'found live by the sweep
+command' instead, dated by the newest counted entry the sweep command reaches
+within {WALK_ON_LIMIT} entries past the first fresh one, unless a directory it cannot
+read that someone may search, a mount point, a walk deeper than {WALK_DEPTH_LIMIT} directories
+or an error stops it sooner (or by the time of the sweep when that entry is
+dated ahead): a round-start begin skips it without a walk or a warning while it
+is the same directory (device and inode), whatever its own times, and that date
+is within the orphan age, and the sweep command never reuses it. A
 cannot-delete record the root holds is kept inside it, undated, and keeps the
 root again when a later sweep judges it stale. A root that turns stale sooner
 (its evidence hard-linked or removed) is left by a round-start begin until the
@@ -3591,9 +3595,10 @@ class _SweepCandidate:
                 )
         if transient:
             # After the rename-back, so the line names where the remainder is now.
+            reason = f"{CANNOT_DELETE_REASON}: {failures[0][1]}"
             self.warnings.append(
                 f"{UNJUDGED_PREFIX}{quoted(restored or self.new_display)}{STALE_MARK}"
-                f"{CANNOT_DELETE_REASON}: {failures[0][1]}; not recorded, so {JUDGED_AGAIN_TAIL}"
+                f"{quoted(reason)}; not recorded, so {JUDGED_AGAIN_TAIL}"
             )
 
 

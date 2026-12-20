@@ -12497,8 +12497,9 @@ def test_a_transient_error_in_the_delete_is_not_recorded_and_a_later_sweep_remov
     cache = own / review_scratch.SWEEP_CACHE
     assert not cache.exists() or review_scratch.CANNOT_DELETE_REASON not in cache.read_text(encoding="utf-8")
     # The line names where the remainder is now: the restored root when it was renamed back.
+    reason = f"cannot delete: {failed['error']}"
     warning = (
-        f"review-scratch: warning: sweep kept {_q(left)} although it is stale: cannot delete: {failed['error']}; "
+        f"review-scratch: warning: sweep kept {_q(left)} although it is stale: {_q(reason)}; "
         "not recorded, so a later sweep judges it again"
     )
     lines = err.splitlines()
@@ -12514,6 +12515,37 @@ def test_a_transient_error_in_the_delete_is_not_recorded_and_a_later_sweep_remov
     assert rc == 0, err
     assert payload["failed"] == [] and "(cached)" not in err, (payload, err)
     assert not left.exists() and sorted(os.listdir(parent)) == [own.name], (payload, err)
+
+
+def test_a_transient_delete_error_naming_a_quote_is_quoted_on_its_line(tmp_path, capsys, monkeypatch):
+    """The reason on the line for a delete stopped only by a one-off error is quoted
+    as a whole, like the cannot-delete line of a recorded root: a file name holding
+    a double quote cannot end the reason early or forge what follows it."""
+    _clock_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    name = 'f" (cached).txt'
+    make_session_root(parent, "0a1b2c3d", age_hours=200, files=(f"r01/{name}",))
+    real_unlink = os.unlink
+
+    def transient(path, *args, **kwargs):
+        if path == name and kwargs.get("dir_fd") is not None:
+            raise OSError(errno.EMFILE, os.strerror(errno.EMFILE), name)
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "unlink", transient)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == review_scratch.DELETE_FAILED, err
+    [failed] = payload["failed"]
+    reason = f"cannot delete: {failed['error']}"
+    assert '"' in reason, reason  # the quote that quoting must escape
+    [line] = [line for line in err.splitlines() if "although it is stale" in line]
+    left = Path(failed["path"]).parent.parent
+    assert line == (
+        f"review-scratch: warning: sweep kept {_q(left)} although it is stale: {_q(reason)}; "
+        "not recorded, so a later sweep judges it again"
+    ), err
+    assert f"stale: {reason};" not in err, err
 
 
 def test_a_delete_that_also_fails_for_a_lasting_reason_is_still_recorded(tmp_path, capsys, monkeypatch):
@@ -12791,8 +12823,8 @@ def test_an_aside_that_cannot_be_stated_after_its_failed_delete_is_not_recorded(
     assert not _recorded(own) and " and renamed it back to " not in err, err
     error = f"OSError: [Errno {code}] {os.strerror(code)}: 'f.txt'"
     warning = (
-        f"review-scratch: warning: sweep kept {_q(parent / left)} although it is stale: cannot delete: {error}; "
-        "not recorded, so a later sweep judges it again"
+        f"review-scratch: warning: sweep kept {_q(parent / left)} although it is stale: "
+        f"{_q(f'cannot delete: {error}')}; not recorded, so a later sweep judges it again"
     )
     assert (warning in err.splitlines()) != lasting, err
 
@@ -13447,8 +13479,8 @@ def test_a_memory_error_in_the_delete_is_reported_as_transient_and_a_later_sweep
     [failed] = payload["failed"]
     assert failed == {"path": os.path.normpath(left / listed), "error": "MemoryError: out of memory"}, payload
     assert (
-        f"review-scratch: warning: sweep kept {_q(left)} although it is stale: cannot delete: MemoryError: out of "
-        "memory; not recorded, so a later sweep judges it again"
+        f"review-scratch: warning: sweep kept {_q(left)} although it is stale: "
+        f"{_q('cannot delete: MemoryError: out of memory')}; not recorded, so a later sweep judges it again"
     ) in err.splitlines(), err
     assert not _recorded(own)
 
@@ -17171,9 +17203,13 @@ def _days(hours):
         "re-checks it after moving it aside is renamed back. "
         "Fresh contents keep it as `live after rename`; old or dated-ahead contents, or only hard-linked files, as "
         "`no-marker: not empty after rename`, unrecorded, so the next sweep judges what it holds; an unreadable "
-        "directory or a mount point as `cannot judge after rename: ...` and a tree more than 128 directories deep "
+        f"directory or a mount point as `cannot judge after rename: ...` and a tree more than "
+        f"{review_scratch.WALK_DEPTH_LIMIT} directories deep "
         "as `walk-limit after rename`, both recorded and removed by hand; an error while checking that it is "
-        "empty as `cannot judge after rename: ...`, unrecorded. "
+        "empty as `cannot judge after rename: ...`, unrecorded; and, in a round-start `begin`, a re-check "
+        "stopped by its time budget as `sweep time budget spent`, with a budget record and listed among the roots "
+        "left for the next sweep, and one stopped at its entry limit as `entry-limit after rename`, recorded, for "
+        "the `sweep` command to judge. "
         "One that gets something dated ahead before its first walk is kept as `no-marker: not empty`, unrecorded. "
         "Any root the re-check renames back names its own path, not the aside's, in the reason it is kept for.",
         "A one-off error, or a root with "
@@ -17181,7 +17217,7 @@ def _days(hours):
         "A stale root it cannot delete is kept as `sweep kept \"PATH\" ... although it is stale: \"cannot "
         "delete: ERROR (cached)\"`, to be removed by hand.",
         "One whose delete stopped only on a transient error (such as running out of descriptors or "
-        "memory) gets `... although it is stale: cannot delete: ERROR; not recorded, so a later sweep "
+        "memory) gets `... although it is stale: \"cannot delete: ERROR\"; not recorded, so a later sweep "
         "judges it again`.",
         "A half-deleted root is renamed back to its session root's name when its own marker names that "
         "session and the name is free: `sweep could not delete \"ASIDE\" and renamed it back to \"ROOT\", "
@@ -17421,6 +17457,8 @@ def test_the_changelog_drops_the_replaced_release_wording(phrase):
     "is renamed back and judged again by a later sweep.",
     "renamed back, as `live after rename` when",
     "and otherwise (old, dated ahead, or only hard-linked files)",
+    "after rename: ...`, unrecorded. One that gets",
+    "although it is stale: cannot delete: ERROR; not recorded",
 ])
 def test_the_changelog_drops_the_wording_its_rules_replaced(phrase):
     """The wording a narrower, removed or repeated rule replaced is gone."""
@@ -18329,13 +18367,18 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "old or dated-ahead entries, or only entries the walk cannot date (such as hard-linked files), as "
             "'no-marker: not empty after rename', not recorded, so the next sweep judges what it holds; a directory "
             "it cannot read that someone may search or a mount point as 'cannot judge after rename: ...' and a tree "
-            "deeper than 128 directories as 'walk-limit after rename', both recorded and removed by hand; and an "
-            "error while checking that it is empty as 'cannot judge after rename: ...', not recorded.",
+            f"deeper than {review_scratch.WALK_DEPTH_LIMIT} directories as 'walk-limit after rename', both recorded and "
+            "removed by hand; an "
+            "error while checking that it is empty as 'cannot judge after rename: ...', not recorded; and, in a "
+            "round-start begin, a re-check stopped by its time budget as 'sweep time budget spent', with a budget "
+            "record and listed among the roots left for the next sweep, and one stopped at its entry limit as "
+            "'entry-limit after rename', recorded, for the sweep command to judge.",
             "One that gets something dated ahead before its first walk is kept as 'no-marker: not empty', not "
             "recorded.",
         ], [
             "and then it is swept, unless something is in", "renamed back and not recorded)",
             "is renamed back: a fresh entry", "and anything else (old, dated ahead,",
+            "after rename: ...', not recorded. One that", "removed by hand; and an error while",
             "own time never counts", "own times never count", "no rNN directory is kept.",
             "is kept (no-evidence). A root", "instead and is swept once that is older",
             "skipped silently", "different TMPDIR values", "a heartbeat before the re-check renames it back",
