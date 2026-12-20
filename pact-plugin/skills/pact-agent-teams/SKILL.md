@@ -694,7 +694,7 @@ When the index genuinely has no room left, ROLL UP rather than compact: move one
 
 To place that pointer without guessing where the cut falls, run — one standalone command, your memory directory as its argument: `python3 "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/protocols/pact-plugin/../scripts/memory_reachability.py" '<your agent-memory directory>' --emit-edit`. It does not write to your memory files; it reports which leaves no index still points at, then prints the pointer lines together with the exact anchor line to place them under. Apply that block with `Edit`, exactly as printed. If the `Edit` reports no match, or that the file has been modified since you read it, the file changed while you were working — STOP, re-run the command, and apply the fresh block; never broaden the match or replace every occurrence to force it through.
 
-Run the limit count and the reachability command exactly as this skill gives them, with the path written in place of its placeholder and each `'` in that path written as `'\''`.
+Run the limit count and the reachability command exactly as this skill gives them, with the path written in place of its placeholder, inside the single quotes around it, and each `'` in that path written as `'\''`.
 
 If you're working without an assigned task (no HANDOFF will be collected), message the secretary directly to save significant decisions or non-obvious discoveries: `SendMessage(to="secretary", message="[{your-name}→secretary] Save: {what you learned and why it matters}", summary="Save request: {topic}")`
 

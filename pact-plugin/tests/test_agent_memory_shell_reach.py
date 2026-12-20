@@ -3,8 +3,8 @@
 Two instructions in the "Index upkeep" rule read agent memory from the shell:
 the limit count one-liner and the reachability command. The paragraph opening
 with SENTENCE_HEAD tells the agent to run both exactly as this skill gives them,
-with the path written in place of its placeholder and each single quote in it
-written as '\''. One arm pins the rule's structure: four one-line paragraphs,
+with the path written in place of its placeholder, inside the single quotes
+around it, and each single quote in it written as '\''. One arm pins the rule's structure: four one-line paragraphs,
 one blank line apart, between the PREVIOUS_HEAD and PARAGRAPH_END paragraphs,
 the fourth being that paragraph's source line whole, raw and verbatim with
 backticks kept. So a sentence added, removed or reworded in it, an inserted
@@ -43,7 +43,8 @@ PREVIOUS_HEAD = "Save concise notes to your persistent agent memory"
 # The shell-check paragraph's source line, verbatim.
 PARAGRAPH_LINE = (
     "Run the limit count and the reachability command exactly as this skill gives them"
-    ", with the path written in place of its placeholder and each `'` in that path written as `'\\''`."
+    ", with the path written in place of its placeholder, inside the single quotes around it,"
+    " and each `'` in that path written as `'\\''`."
 )
 
 
