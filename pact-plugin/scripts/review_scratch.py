@@ -67,6 +67,7 @@ TRANSIENT_ERRNOS = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EI
 NO_MARKER_REASON = "no-marker"  # no marker and no rNN directory: maybe not the helper's
 NEW_ROOT_SECONDS = 3600  # a no-marker root changed within this may be one a begin is still making
 NEW_ROOT_REASON = f"{NO_MARKER_REASON}, changed within the last {NEW_ROOT_SECONDS / 3600:g} h"
+REFILLED_REASON = f"{NO_MARKER_REASON}: not empty"  # an empty no-marker root something was put into
 EMPTY_YOUNG_TAIL = f"it is empty, so once it is unchanged for the orphan age {JUDGED_AGAIN_TAIL}"
 EMPTY_FUTURE_TAIL = "it is empty, so a later sweep removes it once those dates plus the orphan age pass"
 MARKER_MISMATCH_REASON = "marker mismatch"  # the marker names another session
@@ -463,51 +464,56 @@ by the next sweep. One whose change time is over {FUTURE_SLACK_SECONDS / 3600:g}
 'no-marker: contents dated in the future'. An empty one is dated by the later
 of its own modification and change times instead: until that is older than the
 orphan age its warning says it is empty, and then it is swept. One that holds
-something when the sweep re-checks it after moving it aside is renamed back: a
-fresh entry keeps it as 'live after rename', and anything else (old, dated
-ahead, or only entries the walk cannot date, such as hard-linked files) as
-'no-marker: not empty after rename', not recorded, so the next sweep judges
-what it holds. The no-marker, marker-mismatch, unusable-marker ('marker: ...',
-a marker that is not a regular file of yours), group/other-writable,
+something when the sweep re-checks it after moving it aside is renamed back,
+and any path its reason names is then under the root's name: a fresh entry
+keeps it as 'live after rename'; old or dated-ahead entries, or only entries
+the walk cannot date (such as hard-linked files), as 'no-marker: not empty
+after rename', not recorded, so the next sweep judges what it holds; a
+directory it cannot read that someone may search or a mount point as 'cannot
+judge after rename: ...' and a tree deeper than {WALK_DEPTH_LIMIT} directories as 'walk-limit
+after rename', both recorded and removed by hand; and an error while checking
+that it is empty as 'cannot judge after rename: ...', not recorded. One that
+gets something dated ahead before its first walk is kept as 'no-marker: not
+empty', not recorded. The no-marker, marker-mismatch, unusable-marker ('marker:
+...', a marker that is not a regular file of yours), group/other-writable,
 other-device, entry-limit, walk-limit, mount-point, unreadable-directory and
 no-evidence keeps are also recorded in .pact-review-sweep-cache in your own
-root; while the root is unchanged within
-the orphan age the next sweep reuses the record ('(cached)'), except that the
-sweep command judges an entry-limit root again, and a round-start begin then
-skips a no-marker, marker-mismatch, unusable-marker, group/other-writable or
-other-device root without the warning. A root a round-start begin's budget
-leaves after walking it is recorded too: it makes a later round-start begin
-skip that root while the record holds and visit it last once it lapses, and
-sweep itself walks it once the safety checks pass; a sweep without --dry-run
-that finishes then drops the record, while --dry-run and a sweep stopped by an
-error write no cache, so the record stays until a sweep that finishes drops it
-or it lapses at the orphan age. A root the sweep command finds live past
-{WALK_LIMIT} entries, or that holds a budget record or an earlier such record, is
-recorded (again on each such run) as 'found live by the sweep command' instead,
-dated by the newest counted entry the sweep command reaches within {WALK_ON_LIMIT}
-entries past the first fresh one, unless a directory it cannot read that
-someone may search, a mount point, a walk deeper than {WALK_DEPTH_LIMIT} directories or an
-error stops it sooner (or by the time of the sweep when that entry is dated
-ahead): a round-start begin skips it without a walk or a warning while it is
-the same directory (device and inode), whatever its own times, and that date is
-within the orphan age, and the sweep command never reuses it. A cannot-delete
-record the root holds is kept inside it, undated, and keeps the root again when
-a later sweep judges it stale. A root that turns stale sooner (its evidence
-hard-linked or removed) is left by a round-start begin until the record lapses,
-at most one orphan age after that entry; the sweep command removes it at once.
-Once another sweeper has moved that root aside, the record held inside holds
-the aside the same way at every later sweep, and an aside found live is renamed
-back with it; a round-start begin whose time budget is spent before that
-aside's walk, or stops that walk, lists it among the roots left for the next
-sweep, and one whose walk stops at the entry limit gets the entry-limit line
-that asks for the sweep command. No root or aside such a record holds is moved
-aside or deleted, whatever its walk finds. Any other record only keeps a root
-or aside; a missing or malformed one reads as no record, and a sweep without
---dry-run that finishes first removes an empty directory at that name (a
-non-empty one stays), then replaces the file with its own records, or unlinks
-the file's name when it has none; it writes nothing when another sweep of this
-session changed the file after this one read it; a change between that check
-and the write is not covered.
+root; while the root is unchanged within the orphan age the next sweep reuses
+the record ('(cached)'), except that the sweep command judges an entry-limit
+root again, and a round-start begin then skips a no-marker, marker-mismatch,
+unusable-marker, group/other-writable or other-device root without the warning.
+A root a round-start begin's budget leaves after walking it is recorded too: it
+makes a later round-start begin skip that root while the record holds and visit
+it last once it lapses, and sweep itself walks it once the safety checks pass;
+a sweep without --dry-run that finishes then drops the record, while --dry-run
+and a sweep stopped by an error write no cache, so the record stays until a
+sweep that finishes drops it or it lapses at the orphan age. A root the sweep
+command finds live past {WALK_LIMIT} entries, or that holds a budget record or an
+earlier such record, is recorded (again on each such run) as 'found live by the
+sweep command' instead, dated by the newest counted entry the sweep command
+reaches within {WALK_ON_LIMIT} entries past the first fresh one, unless a directory it
+cannot read that someone may search, a mount point, a walk deeper than {WALK_DEPTH_LIMIT}
+directories or an error stops it sooner (or by the time of the sweep when that
+entry is dated ahead): a round-start begin skips it without a walk or a warning
+while it is the same directory (device and inode), whatever its own times, and
+that date is within the orphan age, and the sweep command never reuses it. A
+cannot-delete record the root holds is kept inside it, undated, and keeps the
+root again when a later sweep judges it stale. A root that turns stale sooner
+(its evidence hard-linked or removed) is left by a round-start begin until the
+record lapses, at most one orphan age after that entry; the sweep command
+removes it at once. Once another sweeper has moved that root aside, the record
+held inside holds the aside the same way at every later sweep, and an aside
+found live is renamed back with it; a round-start begin whose time budget is
+spent before that aside's walk, or stops that walk, lists it among the roots
+left for the next sweep, and one whose walk stops at the entry limit gets the
+entry-limit line that asks for the sweep command. No root or aside such a
+record holds is moved aside or deleted, whatever its walk finds. Any other
+record only keeps a root or aside; a missing or malformed one reads as no
+record, and a sweep without --dry-run that finishes first removes an empty
+directory at that name (a non-empty one stays), then replaces the file with its
+own records, or unlinks the file's name when it has none; it writes nothing
+when another sweep of this session changed the file after this one read it; a
+change between that check and the write is not covered.
 
 An idle root is renamed aside to .pact-review-sweeping-TAG-PID-HEX, re-checked
 and deleted; a heartbeat that reaches the moved root itself before the re-check
@@ -3300,6 +3306,10 @@ class _SweepCandidate:
             verdict = "fresh" if detail == FUTURE_DETAIL else "stale"
         if verdict == "no-evidence" and not detail and self.empty_unmarked:
             verdict = "stale"  # dated by its own times in _vouch
+        if verdict == "no-evidence" and self.empty_unmarked:
+            # Something dated ahead was put into it after _vouch found it empty: no marker or
+            # round vouches for it, so the next sweep judges what it now holds.
+            return self.unjudged(REFILLED_REASON, again=True)
         if verdict == "fresh":
             return self._record_fresh(detail, facts)
         if verdict == "no-evidence":
@@ -3453,16 +3463,20 @@ class _SweepCandidate:
             elif verdict == "no-evidence":
                 why = _no_evidence_reason(detail, " after rename")
             elif verdict == "refilled":
-                why = f"{NO_MARKER_REASON}: not empty after rename"
+                why = f"{REFILLED_REASON} after rename"
             else:
                 why = "live after rename"
             if verdict == "fresh" and self.kind == "leftover" and self.found == self.tag:
                 # As on the first walk: a live leftover goes back to its session's root name.
                 restored = self.restore_root(self.new)
                 if restored is not None:
+                    detail = _rebase_path(detail, self.new_display, restored)
                     return self.skip(f"live after rename: {detail}; restored to {restored}")
             if not self.rename_back(why):
-                return True
+                return True  # still in the aside, so its details keep naming the aside
+            # Back under its name: what the details name is there now, not in the aside.
+            why = _rebase_path(why, self.new_display, self.display)
+            detail = _rebase_path(detail, self.new_display, self.display)
             if verdict == "budget":
                 # Keyed on its times after the move back: the rename and stamps changed them.
                 try:
@@ -3810,6 +3824,14 @@ def root_moved_aside_refusal(root, aside):
         f"a sweep can discard the rounds in the aside when it judges it idle, or, if no "
         f"sweep is running, rename it back to {quoted(root)} to keep this session's rounds"
     )
+
+
+def _rebase_path(text, old, new):
+    """text with each mention of path old, bare or as quoted() writes it, naming new
+    instead; only a whole path component matches, so a longer sibling name is kept."""
+    for src, dst in ((old, new), (quoted(old)[1:-1], quoted(new)[1:-1])):
+        text = re.sub(re.escape(src) + r'(?=/|"|$)', lambda _match, dst=dst: dst, text)
+    return text
 
 
 def _no_evidence_reason(detail, suffix=""):

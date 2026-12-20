@@ -6590,9 +6590,9 @@ def test_the_recheck_after_the_rename_reads_directory_times(tmp_path, capsys, cl
     assert rc == 0, err
     assert len(calls) == 2
     assert payload["swept"] == []
-    aside = re.escape(os.path.join(str(parent), review_scratch.SWEEPING_PREFIX)) + rf"0a1b2c3d-{os.getpid()}-[0-9a-f]{{8}}"
     assert [s["path"] for s in payload["skipped"]] == [str(root)], payload
-    assert re.fullmatch(f"live after rename: {aside}{re.escape(os.sep)}r02", payload["skipped"][0]["reason"]), payload
+    # Back under its name, so the detail names the round there, not in the aside.
+    assert payload["skipped"][0]["reason"] == f"live after rename: {root / 'r02'}", payload
     assert (root / "r02").is_dir() and (root / "r01" / "lane" / "f.txt").is_file()
     assert [name for name in os.listdir(parent) if name.startswith(review_scratch.SWEEPING_PREFIX)] == []
 
@@ -6990,8 +6990,9 @@ def test_a_record_one_run_writes_is_honoured_by_the_next(tmp_path, capsys, monke
 
 def test_every_record_kind_has_a_round_trip():
     """Each kind of the record-kind table has a round trip, and each reason constant
-    but NEW_ROOT_REASON (a keep that is never recorded) is the reason of one, so a
-    new kind or a new recorded reason fails here until its round trip is added."""
+    but NEW_ROOT_REASON and REFILLED_REASON (keeps that are never recorded) is the
+    reason of one, so a new kind or a new recorded reason fails here until its round
+    trip is added."""
     assert sorted(_ROUND_TRIPS) == sorted(_TABLE_KINDS)
     constants = {
         name for name in vars(review_scratch)
@@ -7001,7 +7002,7 @@ def test_every_record_kind_has_a_round_trip():
         name for name in constants
         if getattr(review_scratch, name) in {reason for reason, _ in _ROUND_TRIPS.values()}
     }
-    assert constants - covered == {"NEW_ROOT_REASON"}
+    assert constants - covered == {"NEW_ROOT_REASON", "REFILLED_REASON"}
 
 
 # The functions that take a record's reason as their reason parameter and compare it.
@@ -7437,7 +7438,11 @@ def test_a_leftover_found_live_on_the_recheck_goes_back_to_its_root_name(tmp_pat
     assert rc == 0 and payload["swept"] == [], err
     assert len(calls) == 2, calls
     reason = _reasons(payload)[aside.name]
-    assert re.fullmatch(r"live after rename: \S+/r01/new\.txt(; restored to .*)?", reason), reason
+    # The detail names the entry where the root now is: under the restored name, or the aside's own.
+    if case == "name-free":
+        assert reason == f"live after rename: {root}/r01/new.txt; restored to {root}", reason
+    else:
+        assert reason == f"live after rename: {aside}/r01/new.txt", reason
     if case == "name-free":
         assert reason.endswith(f"; restored to {root}"), reason
         assert not aside.exists() and (root / "r01" / "f.txt").is_file(), sorted(parent.iterdir())
@@ -17163,9 +17168,14 @@ def _days(hours):
         "ended.",
         "An empty root with no marker is dated by its own times instead: it is swept once they are older than "
         "the orphan age, and until then its warning says it is empty; one that holds something when the sweep "
-        "re-checks it after moving it aside is renamed back, as `live after rename` when what it holds is fresh "
-        "and otherwise (old, dated ahead, or only hard-linked files) as `no-marker: not empty after rename`, "
-        "unrecorded, so the next sweep judges what it holds.",
+        "re-checks it after moving it aside is renamed back. "
+        "Fresh contents keep it as `live after rename`; old or dated-ahead contents, or only hard-linked files, as "
+        "`no-marker: not empty after rename`, unrecorded, so the next sweep judges what it holds; an unreadable "
+        "directory or a mount point as `cannot judge after rename: ...` and a tree more than 128 directories deep "
+        "as `walk-limit after rename`, both recorded and removed by hand; an error while checking that it is "
+        "empty as `cannot judge after rename: ...`, unrecorded. "
+        "One that gets something dated ahead before its first walk is kept as `no-marker: not empty`, unrecorded. "
+        "Any root the re-check renames back names its own path, not the aside's, in the reason it is kept for.",
         "A one-off error, or a root with "
         "no marker that changed within the last hour, says instead that a later sweep judges it again.",
         "A stale root it cannot delete is kept as `sweep kept \"PATH\" ... although it is stale: \"cannot "
@@ -17409,6 +17419,8 @@ def test_the_changelog_drops_the_replaced_release_wording(phrase):
     "s time budget. What the budget leaves",
     "until then its warning says it is empty. A one-off",
     "is renamed back and judged again by a later sweep.",
+    "renamed back, as `live after rename` when",
+    "and otherwise (old, dated ahead, or only hard-linked files)",
 ])
 def test_the_changelog_drops_the_wording_its_rules_replaced(phrase):
     """The wording a narrower, removed or repeated rule replaced is gone."""
@@ -18312,12 +18324,18 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "A moved-aside leftover that an interrupted sweep left behind (.pact-review-sweeping-*) is also a candidate: it is judged and, when idle, deleted.",
             "An empty one is dated by the later of its own modification and change times instead: until that is "
             "older than the orphan age its warning says it is empty, and then it is swept.",
-            "One that holds something when the sweep re-checks it after moving it aside is renamed back: a fresh "
-            "entry keeps it as 'live after rename', and anything else (old, dated ahead, or only entries the walk "
-            "cannot date, such as hard-linked files) as 'no-marker: not empty after rename', not recorded, so the "
-            "next sweep judges what it holds.",
+            "One that holds something when the sweep re-checks it after moving it aside is renamed back, and any "
+            "path its reason names is then under the root's name: a fresh entry keeps it as 'live after rename'; "
+            "old or dated-ahead entries, or only entries the walk cannot date (such as hard-linked files), as "
+            "'no-marker: not empty after rename', not recorded, so the next sweep judges what it holds; a directory "
+            "it cannot read that someone may search or a mount point as 'cannot judge after rename: ...' and a tree "
+            "deeper than 128 directories as 'walk-limit after rename', both recorded and removed by hand; and an "
+            "error while checking that it is empty as 'cannot judge after rename: ...', not recorded.",
+            "One that gets something dated ahead before its first walk is kept as 'no-marker: not empty', not "
+            "recorded.",
         ], [
             "and then it is swept, unless something is in", "renamed back and not recorded)",
+            "is renamed back: a fresh entry", "and anything else (old, dated ahead,",
             "own time never counts", "own times never count", "no rNN directory is kept.",
             "is kept (no-evidence). A root", "instead and is swept once that is older",
             "skipped silently", "different TMPDIR values", "a heartbeat before the re-check renames it back",
@@ -18651,6 +18669,151 @@ def test_an_empty_unmarked_root_refilled_with_nothing_it_can_date_is_kept_as_ref
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0 and payload["swept"] == [], (payload, err)
     assert _reasons(payload)[root.name] == review_scratch.NO_MARKER_REASON, payload
+
+
+def test_an_empty_unmarked_root_that_receives_a_file_dated_ahead_before_its_walk_is_kept_unrecorded(
+    tmp_path, capsys, monkeypatch
+):
+    """An empty unmarked root vouched for by its own times that receives, before
+    its first walk, a file dated over the slack ahead is kept as a refill:
+    unrecorded, and never with a promise that a later sweep removes it."""
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    root = make_session_root(parent, "0a1b2c3d", marker=False, files=())
+    later = time.time() + 200 * HOUR
+    monkeypatch.setattr(review_scratch, "_now", lambda: later)
+    real_judge = review_scratch.judge_liveness_fd
+    moved = []
+
+    def a_file_dated_ahead_lands_first(fd, display, *args, **kwargs):
+        if display == str(root) and not moved:
+            ahead = root / "f.txt"
+            ahead.write_text("keep", encoding="utf-8")
+            os.utime(ahead, (later + 5 * HOUR, later + 5 * HOUR))
+            moved.append(display)
+        return real_judge(fd, display, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", a_file_dated_ahead_lands_first)
+    rc, payload, err = _sweep(capsys, parent)
+    assert moved, "the injected file never landed"
+    assert rc == 0 and payload["swept"] == [] and _asides(parent) == [], (payload, err)
+    assert (root / "f.txt").read_text(encoding="utf-8") == "keep"
+    why = f"{review_scratch.NO_MARKER_REASON}: not empty"
+    assert _reasons(payload)[root.name] == why, payload
+    assert [line for line in err.splitlines() if _q(root) in line] == [
+        f"{review_scratch.UNJUDGED_PREFIX}{_q(root)} without judging it: {why}; "
+        "not recorded, so a later sweep judges it again"
+    ], err
+    cache = parent / f"pact-review-{OWN}" / review_scratch.SWEEP_CACHE
+    records = json.loads(cache.read_text(encoding="utf-8")) if cache.exists() else {}
+    assert root.name not in records, records
+
+
+@pytest.mark.parametrize("root_kind", ["empty-unmarked", "marked"])
+@pytest.mark.parametrize("back", ["renamed-back", "name-taken"])
+def test_a_re_check_that_meets_an_unreadable_directory_names_where_it_is_now(
+    tmp_path, capsys, monkeypatch, root_kind, back
+):
+    """A root whose aside receives, before the re-check, a directory it may search
+    but not read is kept, recorded as 'cannot judge after rename', like any root.
+    Renamed back, the warning and the record name that directory under the root's
+    own name; left aside because the name was taken, they name it in the aside,
+    where it still is."""
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    if root_kind == "marked":
+        root = make_session_root(parent, "0a1b2c3d")
+    else:
+        root = make_session_root(parent, "0a1b2c3d", marker=False, files=())
+    later = time.time() + 200 * HOUR
+    monkeypatch.setattr(review_scratch, "_now", lambda: later)
+    tree = tmp_path / "tree"
+    (tree / "work" / "sub").mkdir(parents=True)
+    (tree / "work" / "f.txt").write_text("keep", encoding="utf-8")
+    real_judge = review_scratch.judge_liveness_fd
+    moved = []
+
+    def an_unreadable_directory_lands_in_the_aside(fd, display, *args, **kwargs):
+        if os.path.basename(display).startswith(review_scratch.SWEEPING_PREFIX) and not moved:
+            os.rename(tree / "work", os.path.join(display, "work"))
+            os.chmod(os.path.join(display, "work", "sub"), 0o300)
+            if back == "name-taken":
+                root.mkdir(mode=0o700)  # the session makes its root again meanwhile
+            moved.append(display)
+        return real_judge(fd, display, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", an_unreadable_directory_lands_in_the_aside)
+    try:
+        rc, payload, err = _sweep(capsys, parent)
+        assert moved, "the injected move never ran"
+        assert rc == 0 and payload["swept"] == [], (payload, err)
+        aside = moved[0]
+        if back == "renamed-back":
+            assert _asides(parent) == [] and (root / "work" / "f.txt").read_text(encoding="utf-8") == "keep"
+            why = f"cannot judge after rename: unreadable directory {_q(root / 'work' / 'sub')}"
+            assert _reasons(payload)[root.name] == why, payload
+            assert [line for line in err.splitlines() if _q(root) in line] == [
+                f"{review_scratch.UNJUDGED_PREFIX}{_q(root)} without judging it: {why}; "
+                "remove it by hand once its session is dead"
+            ], err
+            assert review_scratch.SWEEPING_PREFIX not in err, err
+            records = json.loads((parent / f"pact-review-{OWN}" / review_scratch.SWEEP_CACHE).read_text(encoding="utf-8"))
+            assert records[root.name]["reason"] == why, records
+        else:
+            assert _asides(parent) == [os.path.basename(aside)] and list(root.iterdir()) == []
+            why = f"cannot judge after rename: unreadable directory {_q(os.path.join(aside, 'work', 'sub'))}"
+            warning = f"review-scratch: warning: {why}; left as {_q(aside)} because {_q(root.name)} exists"
+            assert [line for line in err.splitlines() if "warning" in line] == [warning], err
+    finally:
+        for sub in (root / "work" / "sub", os.path.join(moved[0], "work", "sub") if moved else None):
+            if sub is not None and os.path.isdir(sub):
+                os.chmod(sub, 0o700)
+
+
+def test_an_empty_unmarked_root_refilled_with_a_fresh_entry_is_kept_live(tmp_path, capsys, monkeypatch):
+    """An empty unmarked root whose aside receives a fresh entry before the
+    re-check is kept as 'live after rename', not as a refill."""
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    root = make_session_root(parent, "0a1b2c3d", marker=False, files=())
+    later = time.time() + 200 * HOUR
+    monkeypatch.setattr(review_scratch, "_now", lambda: later)
+    tree = tmp_path / "tree"
+    (tree / "work").mkdir(parents=True)
+    fresh = tree / "work" / "f.txt"
+    fresh.write_text("keep", encoding="utf-8")
+    os.utime(fresh, (later, later))
+    real_judge = review_scratch.judge_liveness_fd
+    moved = []
+
+    def a_fresh_tree_lands_in_the_aside(fd, display, *args, **kwargs):
+        if os.path.basename(display).startswith(review_scratch.SWEEPING_PREFIX) and not moved:
+            os.rename(tree / "work", os.path.join(display, "work"))
+            moved.append(display)
+        return real_judge(fd, display, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", a_fresh_tree_lands_in_the_aside)
+    rc, payload, err = _sweep(capsys, parent)
+    assert moved, "the injected move never ran"
+    assert rc == 0 and payload["swept"] == [] and _asides(parent) == [], (payload, err)
+    assert (root / "work" / "f.txt").read_text(encoding="utf-8") == "keep"
+    assert _reasons(payload)[root.name] == f"live after rename: {root / 'work' / 'f.txt'}", payload
+
+
+
+def test_rebasing_a_detail_moves_only_whole_path_components():
+    """A detail naming the aside, bare or as quoted() writes it, names the root
+    instead once the root is back under its name; a longer sibling name that only
+    starts with the aside's is left as it is."""
+    old, new = "/p\nq/.pact-review-sweeping-0a1b2c3d-1-0011aabb", "/p\nq/pact-review-0a1b2c3d"
+    rebase = review_scratch._rebase_path
+    assert rebase(f"live after rename: {old}/r01/f.txt", old, new) == f"live after rename: {new}/r01/f.txt"
+    assert rebase(f"live after rename: {old}", old, new) == f"live after rename: {new}"
+    quoted_detail = f"cannot judge after rename: unreadable directory {_q(old + '/work')}"
+    assert rebase(quoted_detail, old, new) == f"cannot judge after rename: unreadable directory {_q(new + '/work')}"
+    assert rebase(f"cannot judge after rename: {_q(old)}: boom", old, new) == f"cannot judge after rename: {_q(new)}: boom"
+    sibling = f"live after rename: {old}0/r01"
+    assert rebase(sibling, old, new) == sibling
 
 
 def _read_cache_records(parent, records):
