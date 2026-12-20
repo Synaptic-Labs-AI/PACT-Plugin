@@ -83,7 +83,7 @@ WALK_LIMIT = 1000000  # entries a liveness walk visits before it keeps the root
 # Entries a walk that goes on past its first fresh entry to date a found-live record
 # visits after that entry; it bounds what each sweep command spends on a huge live root.
 WALK_ON_LIMIT = 100000
-WALK_DEPTH_LIMIT = 128  # directories a liveness walk, or the delete, holds open below the root (one descriptor each)
+WALK_DEPTH_LIMIT = 128  # directories a liveness walk holds open below the root (one descriptor each)
 TOUCH_EVERY_ENTRIES = 1000  # a deleting sweeper offers to re-stamp its aside this often
 SWEEP_CACHE = ".pact-review-sweep-cache"  # in the sweeper's own root; never a round
 SWEEP_CACHE_MAX_BYTES = 1 << 20
@@ -228,7 +228,10 @@ descriptors: symlinks are unlinked, never followed; a symlinked root is
 refused; a child on another device is skipped and reported, but a same-device
 bind mount, or a mount at the deletion target itself, is not detected. Inside a
 private root (no group/other bits) only a child's owner is checked. A tree
-deeper than RLIMIT_NOFILE allows reports leftovers (exit 4).
+deeper than RLIMIT_NOFILE allows (one descriptor per directory level) is kept
+and reported as a leftover (exit 4); remove it by hand. A name that holds a
+different directory when the delete lists it again fails with 'changed before
+removal', and that delete is not tried again.
 
 Exit codes: 0 ok; 1 a usage error (a malformed --session, --label or --lane, a
 value flag given more than once, a relative --root or --parent or one with a
@@ -433,7 +436,9 @@ foreign marker, no marker and no rNN directory, entry-limit over
 deep, mount-point, a directory it cannot read that someone may search,
 no-evidence) is reported as 'sweep kept "PATH" without judging it'; one
 replaced by another directory between the sweep's stat and open is skipped
-without a warning ('changed during check'). A root with no marker and no rNN
+without a warning ('changed during check'). Any other walk error, running out
+of memory included, keeps the root unrecorded ('cannot judge: ...; not
+recorded, so a later sweep judges it again'). A root with no marker and no rNN
 directory that changed within the last {NEW_ROOT_SECONDS / 3600:g} h is reported as one another
 session's begin may still be making, is not recorded, and is judged again
 by the next sweep. One whose change time is over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is kept as
@@ -1326,6 +1331,14 @@ def _failure(path, exc):
     return item
 
 
+IDENTITY_CHANGED = "changed before removal"  # a name now holds a different directory
+
+
+def _identity_changed(failures):
+    """True when a delete pass found a name holding a different directory: no retry."""
+    return any(item[1] == IDENTITY_CHANGED for item in failures)
+
+
 def _out_of_memory(path):
     """The failure for a MemoryError during the delete: transient, as ENOMEM."""
     item = _Failure((path, "MemoryError: out of memory"))
@@ -1342,19 +1355,23 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None):
     after every TOUCH_EVERY_ENTRIES entries; the sweep uses it to keep its
     aside's time current while a long delete runs, even inside one directory.
 
-    Explicit stack, not recursion: a deep round (the probe round held a
-    1500-deep tree) must not hit Python's recursion limit and leave the tree
-    undeleted. Each level streams its listing once: it unlinks every
-    non-directory as it reads it, collects the names of its subdirectories,
-    and closes the listing before it descends, so each level holds one
-    descriptor, as in the liveness walk (WALK_DEPTH_LIMIT), and memory grows
-    with subdirectories, not entries. A subdirectory is rmdir'd once its own
+    Explicit stack, not recursion, so depth never hits Python's recursion
+    limit. Each level streams its listing once: it unlinks every non-directory
+    as it reads it, collects the names of its subdirectories, and closes the
+    listing before it descends, so each level holds one descriptor and memory
+    grows with subdirectories, not entries. There is no depth cap: a tree deeper
+    than the descriptor limit allows fails with EMFILE and is kept, so end and
+    prune report it as a leftover (exit 4); the sweep only deletes a tree its walk
+    accepted (WALK_DEPTH_LIMIT levels). A subdirectory is rmdir'd once its own
     subdirectories are done; when that rmdir finds it not empty (an entry the
-    listing did not return, or one made since), it is reopened by name under
-    its parent, checked to be the same directory, and listed and cleared once
-    more before the failure is recorded; an entry made while a directory is
-    listed may or may not be returned by that listing. A MemoryError is recorded
-    as an ENOMEM failure, never raised.
+    listing did not return, or one made since), it is reopened by name under its
+    parent and listed and cleared once more before the failure is recorded. A name
+    gone by then is already gone; a different directory under it records
+    IDENTITY_CHANGED and clears nothing, and the caller then makes no second
+    try; a link or file under it records the open's failure. An entry made while
+    a directory is listed may or may not be returned by that listing. A
+    MemoryError is recorded as an ENOMEM failure for the innermost open
+    directory, never raised.
     """
     root_dev = os.fstat(fd).st_dev
     seen = [0]
@@ -1388,10 +1405,8 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None):
         """Open name under parent's fd and push its frame; record a failure instead."""
         try:
             child_fd = open_dir_at(parent["fd"], name)
-        except FileNotFoundError as exc:
-            if relisted:
-                failures.append(_failure(path, exc))  # swapped out after rmdir found it not empty
-            return  # otherwise vanished after the scan: already gone
+        except FileNotFoundError:
+            return  # vanished after the scan or before the re-list: already gone
         except OSError as exc:
             if exc.errno in (errno.ELOOP, errno.ENOTDIR) and not relisted:
                 # Swapped for a link or a file after the scan: unlink, never follow.
@@ -1412,7 +1427,7 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None):
             return
         if expected is not None and (child_st.st_dev, child_st.st_ino) != expected:
             os.close(child_fd)
-            failures.append(_Failure((path, "changed before removal")))
+            failures.append(_Failure((path, IDENTITY_CHANGED)))
             return
         if child_st.st_dev != root_dev:
             # Only a different-device child is detected here; a same-device
@@ -1470,7 +1485,8 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None):
                     else:
                         failures.append(_failure(frame["path"], exc))
             except MemoryError:
-                failures.append(_out_of_memory(frame["path"]))
+                # The innermost open directory: a child is on the stack while it is listed.
+                failures.append(_out_of_memory(stack[-1]["path"] if stack else display_path))
                 return
     finally:
         for frame in stack:
@@ -1528,6 +1544,8 @@ def safe_remove_at(parent_fd, name, display_path, warnings):
             failures.append((display_path, f"{type(exc).__name__}: {exc}"))
         if not failures:
             return []
+        if _identity_changed(failures):
+            return failures
         try:
             os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
         except FileNotFoundError:
@@ -1552,6 +1570,8 @@ def safe_remove(path, warnings):
             failures.append((path, f"{type(exc).__name__}: {exc}"))
         if not failures:
             return []
+        if _identity_changed(failures):
+            return failures
         if not is_present(path):
             return []
     return failures
@@ -1764,8 +1784,9 @@ def clear_tmp(round_path, failures, warnings, parent_fd=None, name=None):
         _clear_tmp_once(round_path, attempt_failures, warnings, parent_fd, name)
         if not attempt_failures:
             return
-        if attempt == 1:
+        if attempt == 1 or _identity_changed(attempt_failures):
             failures.extend(attempt_failures)
+            return
 
 
 def clear_lane_tmps(round_path, failures, warnings, parent_fd=None, name=None):
@@ -1775,8 +1796,9 @@ def clear_lane_tmps(round_path, failures, warnings, parent_fd=None, name=None):
         _clear_lane_tmps_once(round_path, attempt_failures, warnings, parent_fd, name)
         if not attempt_failures:
             return
-        if attempt == 1:
+        if attempt == 1 or _identity_changed(attempt_failures):
             failures.extend(attempt_failures)
+            return
 
 
 def nearest_existing(path):
@@ -2114,6 +2136,9 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
             continue
     except OSError as exc:
         return ("error", f"{quoted(current)}: {exc}")
+    except MemoryError:
+        # Transient, like any walk error: kept unrecorded, and a later sweep judges it again.
+        return ("error", f"{quoted(current)}: MemoryError: out of memory")
     finally:
         for fd, _, owned in stack:
             if owned:
@@ -2145,7 +2170,7 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
                     clear_dir_fd(fd, display, failures, warnings, touch)
             except OSError as exc:
                 failures.append(_failure(display, exc))
-            if not failures:
+            if not failures or _identity_changed(failures):
                 break
         pinned = os.fstat(fd)
     except OSError as exc:
@@ -2162,7 +2187,7 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
     except OSError as exc:
         return [_failure(display, exc)]
     if (st.st_dev, st.st_ino) != (pinned.st_dev, pinned.st_ino):
-        return [(display, "changed before removal")]
+        return [(display, IDENTITY_CHANGED)]
     try:
         os.rmdir(name, dir_fd=parent_fd)
     except OSError as exc:

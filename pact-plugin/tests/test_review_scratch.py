@@ -1267,13 +1267,71 @@ def _rmtree_iterative(path):
             os.unlink(entry.name, dir_fd=frame["fd"])
 
 
+_DEEP_END_CHILD = r"""
+import importlib.util, os, resource, sys
+script, root, session, margin = sys.argv[1:5]
+spec = importlib.util.spec_from_file_location("review_scratch", script)
+review_scratch = importlib.util.module_from_spec(spec)
+sys.modules["review_scratch"] = review_scratch
+spec.loader.exec_module(review_scratch)
+open_now = 0
+for fd in range(4096):
+    try:
+        os.fstat(fd)
+    except OSError:
+        continue
+    open_now += 1
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+limit = open_now + int(margin)
+if soft != resource.RLIM_INFINITY and soft < limit:
+    sys.exit(97)
+resource.setrlimit(resource.RLIMIT_NOFILE, (limit, hard))
+sys.exit(review_scratch.main(["end", "--root", root, "--label", "r01", "--session", session]))
+"""
+
+
+def test_end_on_a_tree_deeper_than_the_descriptor_limit_exits_4_and_keeps_it(tmp_path):
+    """end has no depth cap and holds one descriptor per level, so a round deeper than
+    the descriptor limit it runs under is not deleted: a child that only lowers its
+    limit (never raises it, as a real end does not) exits 4, reports the failure, and
+    the round is still there to remove by hand."""
+    depth = 200
+    margin = 32  # well below depth, well above what end needs besides the levels
+    root = make_root(tmp_path)
+    round_dir = make_round(root, "r01")
+    fd = os.open(round_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for _ in range(depth):
+            os.mkdir("d", dir_fd=fd)
+            child = os.open("d", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        os.close(os.open("leaf.txt", os.O_WRONLY | os.O_CREAT, 0o600, dir_fd=fd))
+    finally:
+        os.close(fd)
+    result = subprocess.run(
+        [CHILD_PYTHON, "-c", _DEEP_END_CHILD, str(SCRIPT), str(root), session_for(str(root)), str(margin)],
+        capture_output=True, text=True, timeout=120, check=False,
+    )
+    if result.returncode == 97:
+        pytest.skip("the soft open-file limit is already below the margin this arm lowers it to")
+    try:
+        assert result.returncode == review_scratch.DELETE_FAILED, result.stderr
+        assert f"[Errno {errno.EMFILE}]" in result.stderr, result.stderr
+        assert round_dir.is_dir()
+    finally:
+        _rmtree_iterative(round_dir)
+
+
 def test_deep_tree_is_deleted_iteratively(tmp_path, capsys):
     """1500 levels: a recursive walk hits the recursion limit, so this arm reds
     under one. The tree is built and cleaned with dir_fd-relative calls because a
-    1500-deep path exceeds macOS PATH_MAX; the soft RLIMIT_NOFILE is raised for
-    the run (clear_dir_fd holds one fd per level, its listing read in full before
-    it descends) and skipped with the measured hard limit where the platform will
-    not allow it."""
+    1500-deep path exceeds macOS PATH_MAX. The soft RLIMIT_NOFILE is raised for
+    the run because end holds one descriptor per level and has no depth cap, so
+    this recursion arm needs depth + 64 descriptors; a real end never raises it,
+    which test_end_on_a_tree_deeper_than_the_descriptor_limit_exits_4_and_keeps_it
+    covers. Skipped with the measured hard limit where the platform will not allow
+    the raise."""
     depth = 1500
     needed = depth + 64
     resource = pytest.importorskip("resource")
@@ -6346,6 +6404,84 @@ def test_the_record_kinds_census_matches_the_code():
     assert len(re.findall(r"self\.cache_out\[[^\]]+\]\s*=", source)) == RECORD_WRITES
 
 
+# The functions that take a record's reason as their reason parameter and compare it.
+_REASON_PARAMETER_FUNCTIONS = ("kept_unsafe", "kept_unvouched", "recorded")
+
+
+def _is_record_reason(node):
+    """x["reason"] or x.get("reason")."""
+    if isinstance(node, ast.Subscript):
+        return isinstance(node.slice, ast.Constant) and node.slice.value == "reason"
+    return (
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get"
+        and bool(node.args) and isinstance(node.args[0], ast.Constant) and node.args[0].value == "reason"
+    )
+
+
+def _reason_comparands(function):
+    """Each value a record's reason is compared with (==, !=, in, not in, startswith) in function."""
+    found = []
+    for node in ast.walk(function):
+        if isinstance(node, ast.Compare):
+            sides = [node.left, *node.comparators]
+            if any(_is_record_reason(side) for side in sides):
+                for side in sides:
+                    if not _is_record_reason(side):
+                        found.extend(side.elts if isinstance(side, (ast.Tuple, ast.List, ast.Set)) else [side])
+        elif (
+            isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "startswith" and _is_record_reason(node.func.value)
+        ):
+            found.extend(node.args)
+    return found
+
+
+def test_every_reason_a_record_is_compared_with_is_a_census_constant():
+    """No reader compares a record's reason with a value the census does not seed:
+    each comparand is a reason constant, the reason parameter of a function in
+    _REASON_PARAMETER_FUNCTIONS (whose every call passes a constant, an f-string led
+    by one, or its own reason parameter; kept_unsafe's literals are checked by the
+    census), or OVERRUN_SKIP, which a sweep result's skip item carries, not a record."""
+    tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
+    constants = {
+        name for name in vars(review_scratch)
+        if name.endswith("_REASON") or name == "MARKER_REFUSED_PREFIX"
+    }
+    functions = [node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    outside = [node for node in tree.body if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+    stray = []
+    for scope in [*functions, *outside]:
+        nested = {id(n) for f in ast.walk(scope) if f is not scope and isinstance(f, ast.FunctionDef) for n in ast.walk(f)}
+        for value in _reason_comparands(scope):
+            if id(value) in nested:
+                continue  # judged in its own function
+            if isinstance(value, ast.Name) and value.id in constants | {"OVERRUN_SKIP"}:
+                continue
+            if (
+                isinstance(value, ast.Name) and value.id == "reason"
+                and getattr(scope, "name", None) in _REASON_PARAMETER_FUNCTIONS
+            ):
+                continue
+            stray.append(f"{value.lineno}: {ast.unparse(value)}")
+    assert stray == []
+    calls = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        and node.func.attr in _REASON_PARAMETER_FUNCTIONS
+    ]
+    assert len(calls) >= 4, "the reason-parameter calls were not found"
+    unknown = []
+    for call in calls:
+        arg = call.args[0]
+        led_by_constant = (
+            isinstance(arg, ast.JoinedStr) and isinstance(arg.values[0], ast.FormattedValue)
+            and isinstance(arg.values[0].value, ast.Name) and arg.values[0].value.id in constants
+        )
+        if not (isinstance(arg, ast.Name) and arg.id in constants | {"reason"}) and not led_by_constant:
+            unknown.append(f"{call.lineno}: {ast.unparse(call)}")
+    assert unknown == []
+
+
 @pytest.mark.parametrize("run_as", ["sweep", "begin"])
 @pytest.mark.parametrize("kind", sorted(_RECORD_KINDS))
 def test_no_record_moves_or_deletes_a_live_root(tmp_path, capsys, monkeypatch, kind, run_as):
@@ -6829,6 +6965,39 @@ def _fail_fstat_of(monkeypatch, name):
 
     monkeypatch.setattr(review_scratch.os, "open", recording_open)
     monkeypatch.setattr(review_scratch.os, "fstat", failing_fstat)
+
+
+def test_a_memory_error_in_the_walk_keeps_that_root_unjudged_and_the_sweep_goes_on(tmp_path, capsys, monkeypatch):
+    """Running out of memory while walking one root is a walk error like any other: that
+    root is kept without judging it, unrecorded, with a warning, and the sweep goes on
+    to delete the next stale root."""
+    _clock_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    own = make_session_root(parent, OWN)
+    short = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
+    other = make_session_root(parent, "0b1b2c3d", age_hours=200, files=("r01/f.txt",))
+    target = os.stat(short / "r01")
+    real_scandir = os.scandir
+
+    def short_of_memory(path=".", *args, **kwargs):
+        if isinstance(path, int):
+            st = os.fstat(path)
+            if (st.st_dev, st.st_ino) == (target.st_dev, target.st_ino):
+                raise MemoryError
+        return real_scandir(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "scandir", short_of_memory)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(other)], payload
+    assert short.is_dir() and not _recorded(own), err
+    reason = f"cannot judge: {_q(short / 'r01')}: MemoryError: out of memory"
+    assert _reasons(payload)[short.name] == reason, payload
+    warning = (
+        f"{review_scratch.UNJUDGED_PREFIX}{_q(short)}{review_scratch.UNJUDGED_MARK}{reason}; "
+        "not recorded, so a later sweep judges it again"
+    )
+    assert warning in err.splitlines(), err
 
 
 def test_a_record_survives_a_root_whose_fstat_fails(tmp_path, capsys, clock, monkeypatch):
@@ -11760,6 +11929,299 @@ def test_an_entry_made_in_the_top_level_keeps_the_root_only_after_its_last_listi
     assert sorted(os.listdir(aside)) == ["late.txt"] and _recorded(own), (payload, err)
 
 
+@pytest.mark.parametrize("refusal", ["EISDIR", "EPERM"])
+def test_a_file_replaced_by_a_directory_before_its_unlink_is_deleted_as_a_directory(
+    tmp_path, capsys, monkeypatch, refusal
+):
+    """The delete unlinks each non-directory as its listing returns it; when that
+    unlink finds a directory there (EISDIR, or EPERM where unlink refuses a
+    directory), one was swapped in after the listing read the entry, and the delete
+    enters and removes it like any other, so the root is deleted, nothing recorded."""
+    _clock_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    own = make_session_root(parent, OWN)
+    source = make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("r01/f.txt",))
+    state = _delete_listing_rig(monkeypatch, source / "r01")
+    real_unlink = os.unlink
+    swapped = []
+
+    def swap_then_unlink(path, *args, **kwargs):
+        fd = kwargs.get("dir_fd")
+        if path == "f.txt" and fd is not None and not swapped:
+            swapped.append(path)
+            real_unlink("f.txt", dir_fd=fd)
+            os.mkdir("f.txt", 0o700, dir_fd=fd)
+            inner = os.open("f.txt", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+            os.close(os.open("g.txt", os.O_CREAT | os.O_WRONLY, 0o600, dir_fd=inner))
+            os.close(inner)
+            if refusal == "EPERM":
+                raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), path)
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "unlink", swap_then_unlink)
+    rc, payload, err = _sweep(capsys, parent)
+    assert swapped and (rc, state["clears"]) == (0, 2), err
+    assert payload["swept"] == [str(source)] and payload["failed"] == [] and not _recorded(own), (payload, err)
+    assert sorted(os.listdir(parent)) == [own.name]
+
+
+def test_a_not_empty_removal_reported_as_eexist_is_listed_again(tmp_path, capsys, monkeypatch):
+    """A filesystem may report a non-empty directory's removal as EEXIST rather than
+    ENOTEMPTY; the delete lists that directory again either way, so an entry made
+    after its first listing is removed within the first try."""
+    _clock_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    own = make_session_root(parent, OWN)
+    source = make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("r01/f.txt",))
+
+    def late(count, fd):
+        if count == 1:
+            os.close(os.open("late.txt", os.O_CREAT | os.O_WRONLY, 0o600, dir_fd=fd))
+
+    state = _delete_listing_rig(monkeypatch, source / "r01", after=late)
+    real_rmdir = os.rmdir
+
+    def eexist(path, *args, **kwargs):
+        try:
+            return real_rmdir(path, *args, **kwargs)
+        except OSError as exc:
+            if exc.errno == errno.ENOTEMPTY:
+                raise OSError(errno.EEXIST, os.strerror(errno.EEXIST), path) from None
+            raise
+
+    monkeypatch.setattr(review_scratch.os, "rmdir", eexist)
+    rc, payload, err = _sweep(capsys, parent)
+    assert (rc, state["listings"], state["clears"]) == (0, 2, 2), err
+    assert payload["swept"] == [str(source)] and not _recorded(own), (payload, err)
+
+
+def _open_descriptors():
+    return set(os.listdir("/dev/fd"))
+
+
+def test_a_memory_error_deep_in_the_delete_leaves_no_descriptor_open(tmp_path, capsys, monkeypatch):
+    """A MemoryError three levels down ends the delete with directories still open on
+    its stack; the delete closes every one of them before it returns, so the sweep
+    leaves no descriptor behind."""
+    _clock_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("r01/a/b/f.txt",))
+    real_unlink = os.unlink
+
+    def short_of_memory(path, *args, **kwargs):
+        if path == "f.txt" and kwargs.get("dir_fd") is not None:
+            raise MemoryError
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "unlink", short_of_memory)
+    before = _open_descriptors()
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == review_scratch.DELETE_FAILED and payload["failed"], (payload, err)
+    assert _open_descriptors() == before
+
+
+@pytest.mark.parametrize("lasting", [False, True], ids=["transient", "lasting"])
+def test_an_aside_that_cannot_be_stated_after_its_failed_delete_is_not_recorded(
+    tmp_path, capsys, monkeypatch, lasting
+):
+    """When the aside cannot be stat'd after its delete failed, nothing is recorded and
+    nothing is renamed back, and a delete stopped only by a transient error still
+    warns that a later sweep judges it again."""
+    _clock_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    own = make_session_root(parent, OWN)
+    make_session_root(parent, "0a1b2c3d", age_hours=200, marker=True, files=("r01/f.txt",))
+    code = errno.EACCES if lasting else errno.EMFILE
+    real_unlink, real_stat, deleted = os.unlink, os.stat, []
+
+    def failing(path, *args, **kwargs):
+        if path == "f.txt" and kwargs.get("dir_fd") is not None:
+            deleted.append(path)
+            raise OSError(code, os.strerror(code), path)
+        return real_unlink(path, *args, **kwargs)
+
+    def unstatable(path, *args, **kwargs):
+        if deleted and kwargs.get("dir_fd") is not None and str(path).startswith(review_scratch.SWEEPING_PREFIX):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "unlink", failing)
+    monkeypatch.setattr(review_scratch.os, "stat", unstatable)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == review_scratch.DELETE_FAILED, err
+    [left] = [name for name in os.listdir(parent) if name != own.name]
+    assert left.startswith(review_scratch.SWEEPING_PREFIX), "renamed back without a stat"
+    assert not _recorded(own) and " and renamed it back to " not in err, err
+    error = f"OSError: [Errno {code}] {os.strerror(code)}: 'f.txt'"
+    warning = (
+        f"review-scratch: warning: sweep kept {_q(parent / left)} although it is stale: cannot delete: {error}; "
+        "not recorded, so a later sweep judges it again"
+    )
+    assert (warning in err.splitlines()) != lasting, err
+
+
+def _swap_on_not_empty(monkeypatch, swap, target="r01"):
+    """On the first rmdir of target that finds it not empty, run swap(dir_fd) before
+    the error reaches the delete, so the delete's re-list meets what swap left there."""
+    real_rmdir = os.rmdir
+    done = []
+
+    def swapping(name, *args, **kwargs):
+        try:
+            return real_rmdir(name, *args, **kwargs)
+        except OSError as exc:
+            if name == target and not done and exc.errno == errno.ENOTEMPTY:
+                done.append(name)
+                swap(kwargs["dir_fd"])
+            raise
+
+    monkeypatch.setattr(review_scratch.os, "rmdir", swapping)
+    return done
+
+
+def _late_after_first(count, fd):
+    if count == 1:
+        os.close(os.open("late.txt", os.O_CREAT | os.O_WRONLY, 0o600, dir_fd=fd))
+
+
+def test_a_directory_swapped_in_before_the_re_list_survives_and_keeps_the_root(tmp_path, capsys, monkeypatch):
+    """When the delete reopens a directory its removal found not empty and finds a
+    different directory under the name (r01 renamed away, an outside directory renamed
+    in), it clears nothing there, makes no second try, and keeps the root, recorded as
+    one the sweep could not delete: the swapped-in directory and its file survive."""
+    _clock_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    own = make_session_root(parent, OWN)
+    source = make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("r01/f.txt",))
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep.txt").write_text("v", encoding="utf-8")
+    state = _delete_listing_rig(monkeypatch, source / "r01", after=_late_after_first)
+
+    def swap(dir_fd):
+        os.rename("r01", "r01-orig", src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        os.rename(str(victim), "r01", dst_dir_fd=dir_fd)
+
+    done = _swap_on_not_empty(monkeypatch, swap)
+    rc, payload, err = _sweep(capsys, parent)
+    assert done and (rc, state["clears"]) == (review_scratch.DELETE_FAILED, 1), err
+    [failed] = payload["failed"]
+    aside = Path(failed["path"]).parent
+    assert failed == {"path": str(aside / "r01"), "error": "changed before removal"}, payload
+    assert (aside / "r01" / "keep.txt").read_text(encoding="utf-8") == "v"
+    assert _recorded(own), err
+
+
+@pytest.mark.parametrize("remover", ["end", "safe_remove", "clear_tmp", "clear_lane_tmps"])
+def test_every_retrying_delete_stops_after_a_directory_changed_before_removal(tmp_path, capsys, monkeypatch, remover):
+    """Each delete that tries twice (end's and prune's round removal, the path-based
+    remove, and begin's clear of a kept round's tmp and its lanes' tmps) makes no
+    second try once a re-list found a different directory under a name: the second
+    try would clear that directory, so the swapped-in directory and its file survive."""
+    round_dir = make_round(make_root(tmp_path), "r01")
+    if remover == "clear_tmp":
+        holder = round_dir / "tmp"
+    elif remover == "clear_lane_tmps":
+        register_lane(round_dir, "backend")
+        holder = round_dir / "backend" / "tmp"
+    else:
+        holder = round_dir
+    (holder / "a").mkdir(parents=True)
+    (holder / "a" / "f.txt").write_text("x", encoding="utf-8")
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep.txt").write_text("v", encoding="utf-8")
+    _delete_listing_rig(monkeypatch, holder / "a", after=_late_after_first)
+
+    def swap(dir_fd):
+        os.rename("a", "a-orig", src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        os.rename(str(victim), "a", dst_dir_fd=dir_fd)
+
+    done = _swap_on_not_empty(monkeypatch, swap, target="a")
+    failures, warnings = [], []
+    if remover == "end":
+        rc, _out, err = run(capsys, "end", "--root", str(round_dir.parent), "--label", "r01")
+        assert rc == review_scratch.DELETE_FAILED and review_scratch.IDENTITY_CHANGED in err, err
+    elif remover == "safe_remove":
+        failures = review_scratch.safe_remove(str(round_dir), warnings)
+    else:
+        getattr(review_scratch, remover)(str(round_dir), failures, warnings)
+    assert done and (remover == "end" or (str(holder / "a"), review_scratch.IDENTITY_CHANGED) in failures), failures
+    assert (holder / "a" / "keep.txt").read_text(encoding="utf-8") == "v"
+
+
+def test_a_subdirectory_whose_descriptor_cannot_be_stated_is_a_failure_and_stays(tmp_path, monkeypatch):
+    """When the delete opens a subdirectory and cannot stat the descriptor, it closes
+    the descriptor, records the failure and leaves that subdirectory in place."""
+    top = tmp_path / "top"
+    (top / "a").mkdir(parents=True)
+    (top / "a" / "f.txt").write_text("x", encoding="utf-8")
+    _fail_fstat_of(monkeypatch, "a")
+    before = _open_descriptors()
+    fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    failures = []
+    try:
+        review_scratch.clear_dir_fd(fd, str(top), failures, [])
+    finally:
+        os.close(fd)
+    assert failures == [(str(top / "a"), f"OSError: [Errno {errno.EIO}] I/O error")]
+    assert (top / "a" / "f.txt").is_file() and _open_descriptors() == before
+
+
+def test_a_directory_gone_before_the_re_list_is_already_gone(tmp_path, capsys, monkeypatch):
+    """A directory moved out of the tree between its failed removal and the re-list is
+    already gone, as a vanished name is anywhere in the delete: nothing is recorded,
+    the first try finishes and the root is deleted, and the directory moved out is
+    left where it went."""
+    _clock_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    own = make_session_root(parent, OWN)
+    source = make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("r01/f.txt",))
+    moved = tmp_path / "moved"
+    state = _delete_listing_rig(monkeypatch, source / "r01", after=_late_after_first)
+    done = _swap_on_not_empty(monkeypatch, lambda dir_fd: os.rename("r01", str(moved), src_dir_fd=dir_fd))
+    rc, payload, err = _sweep(capsys, parent)
+    assert done and (rc, state["clears"]) == (0, 2), err
+    assert payload["swept"] == [str(source)] and payload["failed"] == [] and not _recorded(own), (payload, err)
+    assert sorted(os.listdir(moved)) == ["late.txt"] and sorted(os.listdir(parent)) == [own.name]
+
+
+@pytest.mark.parametrize("swapped_in", ["link", "file"])
+def test_a_link_or_file_under_the_name_on_the_re_list_is_a_failure_and_stays(tmp_path, monkeypatch, swapped_in):
+    """When the delete reopens a directory its removal found not empty and finds a
+    link or a file under the name, it records the open's failure and leaves the link
+    or file alone: it never follows the link, and never unlinks what it did not list."""
+    top = tmp_path / "top"
+    (top / "r01").mkdir(parents=True)
+    (top / "r01" / "f.txt").write_text("x", encoding="utf-8")
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep.txt").write_text("v", encoding="utf-8")
+    state = _delete_listing_rig(monkeypatch, top / "r01", after=_late_after_first)
+
+    def swap(dir_fd):
+        os.rename("r01", "r01-orig", src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        if swapped_in == "link":
+            os.symlink(str(victim), "r01", dir_fd=dir_fd)
+        else:
+            os.close(os.open("r01", os.O_CREAT | os.O_WRONLY, 0o600, dir_fd=dir_fd))
+
+    done = _swap_on_not_empty(monkeypatch, swap)
+    fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    failures = []
+    try:
+        review_scratch.clear_dir_fd(fd, str(top), failures, [])
+    finally:
+        os.close(fd)
+    assert done and state["listings"] == 1, state
+    # A link opened as a directory without following it fails ELOOP or ENOTDIR by platform.
+    codes = (errno.ELOOP, errno.ENOTDIR) if swapped_in == "link" else (errno.ENOTDIR,)
+    assert [item[0] for item in failures] == [str(top / "r01")] and failures[0].errno in codes, failures
+    assert (top / "r01").is_symlink() == (swapped_in == "link") and os.path.lexists(top / "r01")
+    assert (victim / "keep.txt").read_text(encoding="utf-8") == "v"
+
+
 def test_an_entry_a_listing_did_not_return_is_removed_by_the_re_list(tmp_path, capsys, monkeypatch):
     """A listing that does not return an entry leaves its directory not empty; the
     re-list removes the entry within the first try, the root is deleted, and nothing is
@@ -11777,13 +12239,18 @@ def test_an_entry_a_listing_did_not_return_is_removed_by_the_re_list(tmp_path, c
     assert sorted(os.listdir(parent)) == [own.name]
 
 
-@pytest.mark.parametrize("files", [("r01/g.txt", "f.txt"), ("r01/f.txt",)], ids=["top-level", "below"])
+@pytest.mark.parametrize(
+    ("files", "listed"),
+    [(("r01/g.txt", "f.txt"), "."), (("r01/f.txt",), "r01"), (("r01/a/f.txt",), "r01/a")],
+    ids=["top-level", "below", "two-below"],
+)
 def test_a_memory_error_in_the_delete_is_reported_as_transient_and_a_later_sweep_removes_the_root(
-    tmp_path, capsys, monkeypatch, files
+    tmp_path, capsys, monkeypatch, files, listed
 ):
     """A MemoryError while deleting does not escape the sweep: the delete reports it as an
-    ENOMEM failure, so the root is kept with the not-recorded warning, nothing is
-    recorded, and the next sweep, with memory, deletes it."""
+    ENOMEM failure naming the directory it was listing, so the root is kept with the
+    not-recorded warning, nothing is recorded, and the next sweep, with memory,
+    deletes it."""
     box = _clock_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
@@ -11802,7 +12269,7 @@ def test_a_memory_error_in_the_delete_is_reported_as_transient_and_a_later_sweep
     left = parent / left
     assert left.name.startswith(review_scratch.SWEEPING_PREFIX)
     [failed] = payload["failed"]
-    assert failed["error"] == "MemoryError: out of memory" and Path(failed["path"]).is_relative_to(left), payload
+    assert failed == {"path": os.path.normpath(left / listed), "error": "MemoryError: out of memory"}, payload
     assert (
         f"review-scratch: warning: sweep kept {_q(left)} although it is stale: cannot delete: MemoryError: out of "
         "memory; not recorded, so a later sweep judges it again"
@@ -15576,7 +16043,7 @@ def _about_the_orphan_days():
         "one left by a killed sweeper is taken over once that hour has passed.",
         "No idle age removes one kept for any other of these lasting reasons except the entry limit, so remove it "
         "by hand once its session has ended; a root kept for a one-off error is judged again by a later sweep: any "
-        "error while walking it except finding a directory it cannot read that someone may search (a lasting keep, "
+        "error while walking it, running out of memory included, except finding a directory it cannot read that someone may search (a lasting keep, "
         "as above), and EMFILE, ENFILE, ENOMEM, EINTR or EAGAIN while reading, opening or listing it "
         "before the walk; any other error there (such as EACCES or EIO) is a lasting keep.",
         "Warm reviewers are told a scratch path is valid for one round only.",
@@ -15838,11 +16305,15 @@ def _about_the_orphan_days():
         "listing once, removing every non-directory as it reads it and collecting the names of its subdirectories, and "
         "closes the listing before it enters them, so it holds one descriptor per directory level, as the walk does, "
         "and its memory grows with the number of subdirectories rather than entries; a tree the walk accepts (up to 128 "
-        "directories deep) can be deleted under the descriptor limit the walk ran under. An entry made in a directory "
-        "while the delete lists it may or may not be removed by that listing. When removing a directory finds it not "
-        "empty, the delete reopens it by name under its parent, checks it is the same directory, and lists and clears "
-        "it once more, and the whole delete is tried twice, so an entry made after one listing is removed by the next. "
-        "Below the top level, only an entry made again after each of a directory's four listings keeps the root; in "
+        "directories deep) can be deleted under the descriptor limit the walk ran under. The delete itself has no depth "
+        "limit: `end` and `prune` hold one descriptor per directory level too, so a round deeper than the descriptor "
+        "limit allows stops with `Too many open files`, is kept and reported (exit 4), and needs removing by hand. An "
+        "entry made in a directory while the delete lists it may or may not be removed by that listing. When removing a "
+        "directory finds it not empty, the delete reopens it by name under its parent and lists and clears it once "
+        "more, and the whole delete is tried twice, so an entry made after one listing is removed by the next. A name "
+        "gone by then is already gone; one that now holds a different directory (device and inode) is not cleared: the "
+        "delete fails it with `changed before removal` and makes no second try, so the root is kept as one the sweep "
+        "could not delete, and `end` and `prune` keep the round and report it (exit 4). Below the top level, only an entry made again after each of a directory's four listings keeps the root; in "
         "the top level, which is not listed again once its removal fails, one entry made after its last listing keeps "
         "it. Either way the root is then kept as one the sweep could not delete.",
     ],
@@ -15964,6 +16435,8 @@ def test_the_changelog_drops_the_replaced_release_wording(phrase):
     "when a review is left open across a long break",
     "reads each directory's whole listing before entering it",
     "running out of descriptors or memory, or an interrupted call",
+    "any error while walking it except finding",
+    "under its parent, checks it is the same directory,",
 ])
 def test_the_changelog_drops_the_wording_its_rules_replaced(phrase):
     """The wording a narrower, removed or repeated rule replaced is gone."""
@@ -16541,6 +17014,10 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "a read-only marker you own is still refreshed",
             "end and prune warn and recreate a missing or blank marker",
             "a same-device bind mount, or a mount at the deletion target itself, is not detected",
+            "A tree deeper than RLIMIT_NOFILE allows (one descriptor per directory level) is kept and reported as a "
+            "leftover (exit 4); remove it by hand.",
+            "A name that holds a different directory when the delete lists it again fails with 'changed before "
+            "removal', and that delete is not tried again.",
             "Exit codes: 0 ok; 1 a usage error (a malformed --session, --label or --lane, a value flag given more "
             "than once, a relative --root or "
             "--parent or one with a '..' component, an invalid flag, an invalid PACT_REVIEW_MIN_FREE_GB for begin, "
@@ -16555,7 +17032,7 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "disabled);",
         ], ["20 s", "1 usage or environment error", "2 safety refusal;", "non-directory, unsafe or unreadable root",
             "and a missing, unopenable or unsafe sweep parent", "session, and a missing, unopenable", "or an invalid flag or PACT_REVIEW_* value), a root",
-            "or an invalid flag or PACT_REVIEW_* value, except that"]),
+            "or an invalid flag or PACT_REVIEW_* value, except that", "allows reports leftovers (exit 4)"]),
         (["begin"], [
             f"(or PACT_REVIEW_MIN_FREE_GB; default {review_scratch.DEFAULT_MIN_FREE_GB:g})",
             "A begin with --lane that finds its round missing creates it empty and warns ('recreated it empty'): send "
@@ -16698,6 +17175,8 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "the sweep may still be running",
         ]),
         (["sweep"], [
+            "Any other walk error, running out of memory included, keeps the root unrecorded ('cannot judge: ...; not "
+            "recorded, so a later sweep judges it again').",
             "A same-device bind mount inside a root is not detected, so the sweep deletes the bound directory's "
             "contents with an idle root.",
             "whose marker names its tag or, with no marker, which holds an "
