@@ -791,11 +791,17 @@ class TestReviewScratchLifecycle:
          f"Whenever a round-start `begin` that created its round (exit 0 or 4) prints `review-scratch: warning: sweep "
          f"stopped at its {BUDGET} time budget; left for the next sweep: \"<path>\"`, `review-scratch: warning: sweep "
          "skipped roots whose walk overran an earlier begin's time budget; left for the sweep command: \"<path>\"`, or "
-         "`review-scratch: warning: sweep kept \"<path>\" without judging it: entry-limit; run the sweep command, which "
-         "has no entry limit, to judge it` (`entry-limit (cached)` once recorded), first dispatch the round's cold and warm reviewers, "
+         "`review-scratch: warning: sweep kept \"<path>\" without judging it: <reason>; run the sweep command, which "
+         "has no entry limit, to judge it` with any `<reason>` that starts with `entry-limit` (`entry-limit` or "
+         "`entry-limit after rename`, either one alone or followed by ` (cached)`), first dispatch the round's cold and "
+         "warm reviewers, "
          "each warm one after its `--lane` `begin`, then run the sweep as **Dispatch: running the sweep** defines "
          "to reclaim that root.",
          "when any round-start begin's sweep leaves a root for the sweep command"),
+        ("Dispatch: `begin` created its round",
+         "with any `<reason>` that starts with `entry-limit` (`entry-limit` or `entry-limit after rename`, either one "
+         "alone or followed by ` (cached)`)",
+         "every entry-limit reason the lead matches, the after-rename re-check's included"),
         ("Dispatch: `begin` created its round",
          "Treat a repeat of these warnings in a new session's first round, and a cannot-delete failure once per "
          "session, as expected.",
@@ -898,6 +904,10 @@ class TestReviewScratchLifecycle:
          "an absent round's aside is recorded and reported to the user, never waited for"),
         ("Dispatch: round end", "when you leave a review open across a long break",
          "the lead warns the user whenever it ends its turn to wait on the user while a round is not at its end state"),
+        ("Dispatch: `begin` created its round", "without judging it: entry-limit; run the sweep command",
+         "the entry-limit warning is quoted with a <reason> that covers every entry-limit form"),
+        ("Dispatch: `begin` created its round", "`entry-limit (cached)` once recorded",
+         "the after-rename entry-limit keeps, fresh or cached, also send the lead to the sweep"),
     ])
     def test_dispatch_substep_drops_a_replaced_clause(self, label, gone, rule):
         """The round-end paragraph carries no clause that breaks a rule still in force."""

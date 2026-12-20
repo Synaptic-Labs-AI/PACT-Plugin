@@ -12219,19 +12219,23 @@ def _peer_review_trigger(form, **fill):
     ids=["first-walk", "cached", "after-rename", "after-rename-cached"],
 )
 def test_the_peer_review_entry_limit_trigger_quotes_the_warning_begin_prints(reason):
-    """The cold-lane trigger names the entry-limit keep by a fragment of the
-    warning begin prints for every form of that keep, so a reader can match one
-    to the other from the first round start on."""
+    """The cold-lane trigger quotes the entry-limit warning with a <reason> slot
+    and names each reason form that fills it, so a reader can match every form
+    of that keep, the after-rename re-check's included, from the first round
+    start on."""
     path = "/p/pact-review-0a1b2c3d"
     warning = review_scratch.unjudged_warning(path, reason)
     assert _ENTRY_LIMIT_TRIGGER in warning, warning
-    assert warning.replace(reason, review_scratch.ENTRY_LIMIT_REASON) == _peer_review_trigger(
-        _ENTRY_LIMIT_WARNING, path=path
-    ), warning
+    assert warning == _peer_review_trigger(_ENTRY_LIMIT_WARNING, path=path, reason=reason), warning
+    assert reason.startswith(review_scratch.ENTRY_LIMIT_REASON), reason
+    stem = reason.removesuffix(" (cached)")
+    _peer_review_trigger(stem)
+    if stem != reason:
+        _peer_review_trigger(" (cached)")
 
 
 _ENTRY_LIMIT_WARNING = (
-    'review-scratch: warning: sweep kept "<path>" without judging it: entry-limit; run the sweep command, '
+    'review-scratch: warning: sweep kept "<path>" without judging it: <reason>; run the sweep command, '
     "which has no entry limit, to judge it"
 )
 
@@ -12260,9 +12264,7 @@ def test_peer_review_quotes_each_sweep_warning_that_sends_the_lead_to_the_sweep(
     sweep command: the line the helper prints (the budget and overrun lines as the
     begin tests assert them) is the quoted form with its path filled in."""
     path = "/p/pact-review-0a1b2c3d"
-    assert printed(path) == _peer_review_trigger(form, path=path)
-    if form == _ENTRY_LIMIT_WARNING:
-        _peer_review_trigger(f"{review_scratch.ENTRY_LIMIT_REASON} (cached)")
+    assert printed(path) == _peer_review_trigger(form, path=path, reason=review_scratch.ENTRY_LIMIT_REASON)
 
 
 @pytest.mark.parametrize("cached", ["", " (cached)"], ids=["fresh", "cached"])
