@@ -18,10 +18,9 @@ Summary: In a hook process, after one timeout in a directory `run_git`
          written. Three layouts also run the real
          `session_init.main()` here (one with only the worktree listing
          stalled: 11 launches and the root recovered), and one census names
-         every module that
-         can arm the note for a later test: one that can deliver a timeout
-         and runs a hook in this process, or turns the guard on without
-         emptying the note.
+         every module that can arm the note for a later test: one that names
+         a way to deliver a timeout to `run_git`, runs a hook in this process
+         or turns the guard on, and does not empty the note.
 Used by: pytest. A fake `subprocess.run` answers every git launch at once, so
          no arm waits; the child-process arms with a real wait and the arms of
          the guard itself are in tests/test_session_hooks_git_stall.py.
@@ -32,10 +31,10 @@ Used by: pytest. A fake `subprocess.run` answers every git launch at once, so
 Counter-test, measured by a source-only revert of the note (both production
 files, git_helpers.py and project_scope.py, restored from the base commit,
 these tests left in place):
-  this file alone (42 tests): 42 errors. The pre-fix helper has neither the
+  this file alone (46 tests): 46 errors. The pre-fix helper has neither the
     note nor its guard, so every arm fails in its first fixture.
-  with tests/test_session_hooks_git_stall.py in one session (68 tests):
-    17 failed, 9 passed, 42 errors.
+  with tests/test_session_hooks_git_stall.py in one session (72 tests):
+    18 failed, 8 passed, 46 errors.
 """
 
 from __future__ import annotations
@@ -318,7 +317,7 @@ def test_a_timeout_that_is_not_a_number_neither_skips_nor_records(tmp_path, monk
     """`timeout=None` gives git no limit. Such a call is launched although the
     note holds its directory, reaches git with the None, and keeps nothing."""
     here = _in(tmp_path, monkeypatch)
-    launched = _git_never_answers(monkeypatch)
+    _git_never_answers(monkeypatch)
     assert _asked_by_the_hooks(["rev-parse", "--git-dir"]) is None
     noted = {(os.path.realpath(here), "rev-parse"): 5}
     assert git_helpers._UNANSWERED == noted
@@ -516,7 +515,6 @@ def test_s2c_a_worktree_beside_its_main_checkout_blocked_only_there_stays_unknow
     and answers in the main checkout, which does not contain the worktree, so
     no root is recovered."""
     world = _world_with_a_record(tmp_path, "beside")
-    fake_git.block_worktree(world.wt)
     out, asked = _session_init_in_process(world, monkeypatch, {world.wt})
     assert asked == ["wt rev-parse --git-dir", "main rev-parse --show-toplevel",
                      "main rev-parse --git-common-dir"]
@@ -573,9 +571,15 @@ def test_a_stalled_worktree_listing_in_a_resume_leaves_the_root_recovered(tmp_pa
 # in a string: the cheap gate before the module is parsed.
 _HOOK_RUN_TEXT = re.compile(r"\brunpy\b|\brun_(?:path|module)\b")
 _RUNPY_FUNCTIONS = ("run_path", "run_module")
-# The ways a test delivers a timeout to `run_git` without a real wait.
+# The ways a test delivers a timeout to `run_git` without a real wait. The
+# first is the exception CONSTRUCTED, in any spelling: `subprocess.TimeoutExpired(...)`,
+# an alias such as `sp.TimeoutExpired(...)`, or a bare name after a
+# from-import. A module that only names it in prose, catches it, or expects
+# it from the code under test delivers nothing. Not seen: an instance
+# obtained without a construction spelled in the module, such as one
+# re-raised from a helper or the class handed to a mock as a side effect.
 _TIMEOUT_DELIVERY = [
-    re.compile("TimeoutExpired"),
+    re.compile(r"TimeoutExpired\s*\("),
     re.compile(r"""["'][\w.]*subprocess\.(?:run|Popen)["']"""),
     re.compile(r"""subprocess\s*,\s*["'](?:run|Popen)["']"""),
     re.compile(r"subprocess\.(?:run|Popen)\s*=(?!=)"),
@@ -693,10 +697,10 @@ def _runs_a_hook_in_this_process(text: str) -> bool:
 def _modules_that_can_arm_the_note(tests: Path) -> "tuple[list[str], list[str]]":
     """The modules under `tests` that run a hook in this process, and those
     that can arm the note for a later test: a module that names a way to
-    deliver a timeout to `run_git` and either runs a hook that way, or turns
-    the guard on by a patch and never empties the note. This module turns the
-    guard on itself and empties the note around each of its tests, so it is
-    not named; the seam module turns it on too and delivers no timeout."""
+    deliver a timeout to `run_git`, runs a hook that way or turns the guard
+    on by a patch, and never empties the note. This module turns the guard on
+    itself and empties the note around each of its tests, so it is not
+    named; the seam module turns it on too and delivers no timeout."""
     running, arming = [], []
     for path in sorted(tests.rglob("*.py")):
         text = path.read_text(encoding="utf-8")
@@ -704,9 +708,7 @@ def _modules_that_can_arm_the_note(tests: Path) -> "tuple[list[str], list[str]]"
             running.append(path.name)
         if not any(pattern.search(text) for pattern in _TIMEOUT_DELIVERY):
             continue
-        if path.name in running or (
-            _GUARD.search(text) and not _EMPTIES_THE_NOTE.search(text)
-        ):
+        if (path.name in running or _GUARD.search(text)) and not _EMPTIES_THE_NOTE.search(text):
             arming.append(path.name)
     return running, arming
 
@@ -714,9 +716,9 @@ def _modules_that_can_arm_the_note(tests: Path) -> "tuple[list[str], list[str]]"
 def test_no_module_that_runs_a_hook_in_this_process_can_arm_the_note():
     """A hook run in this process through runpy is a hook process to the
     guard, so a timeout delivered there arms the note for every later test
-    of the same worker. A module that runs a hook that way therefore names
-    neither the timeout exception nor a replacement of `subprocess.run`; and
-    a module that turns the guard on itself empties the note."""
+    of the same worker. A module that runs a hook that way therefore
+    constructs neither the timeout exception nor a replacement of
+    `subprocess.run`, or empties the note."""
     own = Path(__file__).read_text(encoding="utf-8")
     assert any(pattern.search(own) for pattern in _CAN_ARM_THE_NOTE)
     running, arming = _modules_that_can_arm_the_note(_TESTS)
@@ -738,6 +740,56 @@ def test_a_module_that_runs_a_hook_here_and_arms_the_note_is_reported(tmp_path, 
         encoding="utf-8",
     )
     assert _modules_that_can_arm_the_note(tmp_path) == ([planted.name], [planted.name])
+
+
+@pytest.mark.parametrize("construction", [
+    "from subprocess import TimeoutExpired\nraise TimeoutExpired(command, 5)\n",
+    "import subprocess as sp\nraise sp.TimeoutExpired(command, 5)\n",
+], ids=["from-import", "alias"])
+def test_a_timeout_constructed_under_another_name_still_arms_the_note(tmp_path, construction):
+    """The pattern binds the construction, not one path to the class: the
+    exception built under a from-import or an alias name is read like
+    `subprocess.TimeoutExpired(...)`. Bound to that dotted spelling alone,
+    this module would run a hook here and not be named."""
+    planted = tmp_path / "renamed.py"
+    planted.write_text(
+        "import runpy\n"
+        "runpy.run_path('hooks/session_init.py', run_name='__main__')\n" + construction,
+        encoding="utf-8",
+    )
+    assert _modules_that_can_arm_the_note(tmp_path) == ([planted.name], [planted.name])
+
+
+def test_a_module_that_runs_a_hook_here_and_only_names_the_timeout_is_not_arming(tmp_path):
+    """The pattern binds the construction: a module that names the exception
+    in prose, catches it, or expects it from the code under test delivers no
+    timeout, so it is not named as arming, though it still runs a hook in
+    this process."""
+    planted = tmp_path / "mentions.py"
+    planted.write_text(
+        "import runpy\n"
+        '"""What the hook prints on subprocess.TimeoutExpired."""\n'
+        "runpy.run_path('hooks/session_init.py', run_name='__main__')\n"
+        "try:\n    pass\nexcept subprocess.TimeoutExpired:\n    pass\n"
+        "with pytest.raises(subprocess.TimeoutExpired):\n    pass\n",
+        encoding="utf-8",
+    )
+    assert _modules_that_can_arm_the_note(tmp_path) == ([planted.name], [])
+
+
+def test_a_module_that_runs_a_hook_here_and_empties_the_note_is_not_arming(tmp_path):
+    """The runpy branch has the exemption the guard-patch branch has: a
+    module that runs a hook here, delivers a timeout and empties the note
+    keeps what it arms from reaching a later test, so it is not named."""
+    planted = tmp_path / "careful_hook_runner.py"
+    planted.write_text(
+        "import runpy\n"
+        "runpy.run_path('hooks/session_init.py', run_name='__main__')\n"
+        + _ONE_WAY_TO_ARM[0]
+        + "git_helpers._UNANSWERED.clear()\n",
+        encoding="utf-8",
+    )
+    assert _modules_that_can_arm_the_note(tmp_path) == ([planted.name], [])
 
 
 @pytest.mark.parametrize("body", [

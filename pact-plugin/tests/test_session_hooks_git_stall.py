@@ -24,18 +24,16 @@ Used by: pytest. Real hook scripts and real repositories; the fake git is
 Counter-test, measured by a source-only revert of the note (both production
 files, git_helpers.py and project_scope.py, restored from the base commit,
 these tests left in place):
-  this file alone (26 tests): 17 failed, 9 passed. Red: the four blocked
+  this file alone (26 tests): 18 failed, 8 passed. Red: the four blocked
     arms, which each wait three times; twelve arms of the guard, which the
-    pre-fix helper does not have; and the non-hook arm, whose script passes
-    the note's parameter, which the pre-fix helper does not take. Green: the
-    healthy and fast-refusal arms, the commit-check arm and the hooks.json
-    pin, which the fix leaves unchanged; and the stalled-listing arm, because
-    the base has no note and asks the record's two verification questions
-    too. That arm checks launches six to eight, not the total: the base makes
-    12 there and the note 11, a count this module does not pin; the in-process
-    twin in tests/test_git_unanswered_note.py pins the 11.
-  with tests/test_git_unanswered_note.py in one session (68 tests):
-    17 failed, 9 passed, 42 errors.
+    pre-fix helper does not have; the non-hook arm, whose script passes the
+    note's parameter, which the pre-fix helper does not take; and the
+    stalled-listing arm, which asserts 11 launches where the base makes 12
+    (it asks the worktree listing a second time). Green: the healthy and
+    fast-refusal arms, the commit-check arm and the hooks.json pin, which
+    the fix leaves unchanged.
+  with tests/test_git_unanswered_note.py in one session (72 tests):
+    18 failed, 8 passed, 46 errors.
 """
 
 from __future__ import annotations
@@ -234,9 +232,10 @@ def test_a_stalled_worktree_listing_waits_once_and_the_root_is_still_recovered(t
     that does not respond (the listing reads each worktree's admin records)
     while rev-parse in the same checkout answers. The listing's wait must
     not answer for rev-parse, so the record's two verification questions are
-    asked and the root is recovered, as before the note existed. With the
-    note keyed by directory alone both were skipped and the root was
-    unknown."""
+    asked and the root is recovered. The listing is asked once, its own note
+    answering the hook's later ask: 11 launches in all, where a hook without
+    the note makes 12, and one keyed by directory alone makes 9 and loses
+    the root."""
     world = fake_git.world(tmp_path, "nested")
     _run(world, "session_init", _LEAD_START, "real", project=world.wt, source="startup")
 
@@ -248,6 +247,7 @@ def test_a_stalled_worktree_listing_waits_once_and_the_root_is_still_recovered(t
     assert asked[5:8] == ["main worktree list --porcelain -z",
                           "main rev-parse --show-toplevel",
                           "main rev-parse --git-common-dir"], asked
+    assert len(asked) == 11, asked
     assert _known_root(resumed, world.project)
     assert "Session info updated in project CLAUDE.md" in _context(resumed)
 
