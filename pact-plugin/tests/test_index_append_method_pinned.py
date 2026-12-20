@@ -84,24 +84,6 @@ def _normalized(path: Path) -> str:
     return _phrase(_raw(path))
 
 
-def _lines_outside_fences(path: Path) -> list:
-    """Stripped lines of the file, excluding fenced-code-block content and
-    the fence delimiter lines themselves. A heading-shaped line inside a
-    ``` / ~~~ fence is example text, not a real section heading, and must
-    not satisfy a heading pin (a section deletion that leaves behind a
-    fenced example of its own heading would otherwise stay green)."""
-    lines = []
-    in_fence = False
-    for line in _raw(path).splitlines():
-        stripped = line.strip()
-        if stripped.startswith("```") or stripped.startswith("~~~"):
-            in_fence = not in_fence
-            continue
-        if not in_fence:
-            lines.append(stripped)
-    return lines
-
-
 # ---------------------------------------------------------------------------
 # Phrase pins — whitespace-normalized presence.
 # ---------------------------------------------------------------------------
@@ -117,6 +99,9 @@ PHRASE_PINS = [
     # What counts as a stale anchor: a non-matching anchor, or a file changed since the read.
     (SKILL, "If the Edit fails on a stale anchor (its anchor no longer matches, or the file has been "
             "modified since you read it), another instance wrote while you were working"),
+    # The reachability block's stale-anchor stop: no match, or a file modified since the read.
+    (SKILL, "If the Edit reports no match, or that the file has been modified since you read it, the file "
+            "changed while you were working — STOP, re-run the command, and apply the fresh block"),
     # The stale-anchor response: re-read, re-anchor, retry.
     (SKILL, "you were working — re-read the file from disk, re-anchor on the fresh text, and retry the Edit"),
     # The anti-fallback clause (sentence-initial capital N on this surface).
@@ -131,7 +116,8 @@ PHRASE_PINS = [
     # The one-liner form named on the lead surface.
     (ORCHESTRATOR, "a scripted read-replace-write from a shell one-liner"),
     # Stale-anchor semantics on the lead surface.
-    (ORCHESTRATOR, "If the Edit fails on a stale anchor, the file changed under you"),
+    (ORCHESTRATOR, "If the Edit fails on a stale anchor (its anchor no longer matches, or the file has been "
+                   "modified since you read it), the file changed under you"),
     # The stale-anchor response on the lead surface (the condition above
     # and the anti-fallback below leave this imperative clause unpinned
     # without it — measured: deleting it alone leaves both green).

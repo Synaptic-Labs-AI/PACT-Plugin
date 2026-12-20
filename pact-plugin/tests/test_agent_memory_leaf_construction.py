@@ -176,14 +176,14 @@ def test_predicate_flags_a_constructed_leaf(label, text):
 
 
 @pytest.mark.parametrize("label,text", _MUST_PASS)
-def test_predicate_accepts_the_generic_form(label, text):
+def test_predicate_passes_text_that_names_no_leaf(label, text):
     """The over-block guard, and the constraint that decides the pin's worth.
 
     None of these texts constructs a leaf, so this pin must pass every one of
     them. Reddening here means the pin flags text with no leaf in it.
     """
     assert constructed_leaf_count(text) == 0, (
-        f"the {label} form constructs no leaf and was flagged as a defect. "
+        f"the {label} text names no leaf and was flagged as a defect. "
         f"This is an over-block. "
-        f"Narrow the predicate; do not change this generic form to satisfy it."
+        f"Narrow the predicate; do not change this text to satisfy it."
     )

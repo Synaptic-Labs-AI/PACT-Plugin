@@ -12,11 +12,14 @@ session tracking sits under `pact-memory/` too but follows the config dir
 (`hooks/shared/pact_context.py`) and the team directories (`hooks/shared/cloud_roster.py`). A note that moved all five would send users to rewrite
 rules for paths that never moved.
 
-Each README's config-dir note line and host-requirement line are pinned whole,
-raw and verbatim with backticks kept, so a sentence added, removed or reworded
-anywhere in either line, an inserted "do not" and a backtick change each red
-them; a third arm requires the two READMEs to carry the same two lines. The
-arms that remain check the note against things outside it: the snippet, read
+In each README the block from the blank line above the note through the line
+after the host requirement is pinned as one list: blank, the note line, blank,
+the host-requirement line and blank, each whole and verbatim with backticks
+kept, then the line opening BASH_NOTE_HEAD, with no blockquote line directly
+above the block. So a sentence added, removed or reworded in either line, an
+inserted "do not", a backtick change, and a line or blockquote paragraph added
+before, between or after the two lines each red it; and since both READMEs are
+pinned to the same lines, they carry the same block. The other arms check the note against things outside it: the snippet, read
 as parsed JSON, still grants the agent-memory rules, and the note sits after
 it; the classification read from the note's backticked names (the relocation
 clause of the first sentence, ahead of its allow-rule form, and the second
@@ -51,6 +54,8 @@ CONFIG_DIR_SEGMENT = re.compile(r"~/\.claude/([A-Za-z0-9_-]+)")
 SENTENCE_BREAK = re.compile(r"(?<=\.)\s+(?=[A-Z`])")
 # The note's first sentence ends on an allow-rule form whose backticked spans are not directory names.
 ALLOW_RULE_CLAUSE = ", and in an `allow` rule"
+# The line that follows the note block, matched by its opening only.
+BASH_NOTE_HEAD = "> **Note:** Bash allow rules"
 # Each README's config-dir note line, verbatim.
 NOTE_LINE = (
     "> **Note:** If you set `CLAUDE_CONFIG_DIR`, the `agent-memory`, `teams` and `pact-sessions`"
@@ -64,7 +69,7 @@ NOTE_LINE = (
 HOST_LINE = (
     "> **Host requirement:** the host's shell must be able to reach the Claude config directory (`~/.claude`, or `$CLAUDE_CONFIG_DIR` when set), including its `agent-memory`, `teams`, `tasks` and `pact-sessions` directories, because PACT's instructions read those from the shell. "
     "Agent-memory writes use the file tools, not the shell. "
-    "On a host whose shell cannot reach it, the handoff harvest refuses and reports the error."
+    "On a host whose shell cannot reach it, the handoff harvest either refuses with an error or finds nothing to harvest."
 )
 
 
@@ -259,22 +264,27 @@ def test_note_matches_where_the_code_puts_each_path(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("readme", READMES, ids=ids)
-def test_note_line_is_exactly_the_pinned_line(readme):
-    """The whole note line, backticks kept."""
-    _, note = _blockquote(_lines(readme), NOTE_HEAD)
-    assert note == NOTE_LINE, f"{readme.name}: the config-dir note line changed:\n  found  {note!r}\n  pinned {NOTE_LINE!r}"
-
-
-@pytest.mark.parametrize("readme", READMES, ids=ids)
-def test_host_line_is_exactly_the_pinned_line(readme):
-    """The whole host-requirement line, backticks kept."""
-    _, host = _blockquote(_lines(readme), HOST_HEAD)
-    assert host == HOST_LINE, f"{readme.name}: the host requirement line changed:\n  found  {host!r}\n  pinned {HOST_LINE!r}"
-
-
-def test_both_readmes_carry_the_same_note_and_requirement():
-    texts = [[_blockquote(_lines(r), h)[1] for h in (NOTE_HEAD, HOST_HEAD)] for r in READMES]
-    assert texts[0] == texts[1], "the two READMEs' config-dir note or host requirement differ"
+def test_note_block_is_exactly_the_pinned_lines(readme):
+    """From the blank line above the note: blank, note, blank, host requirement, blank, each whole and verbatim
+    with backticks kept, then the line opening BASH_NOTE_HEAD; and no blockquote line directly above that first
+    blank. A line or paragraph added before, inside, between or after the two blockquotes reds."""
+    lines = _lines(readme)
+    at = [i for i, line in enumerate(lines) if line.startswith(NOTE_HEAD)]
+    assert len(at) == 1, f"{readme.name}: expected one line opening {NOTE_HEAD!r}, found {len(at)}"
+    first = at[0] - 1
+    pinned = ["", NOTE_LINE, "", HOST_LINE, ""]
+    found = lines[first:first + len(pinned) + 1]
+    assert len(found) == len(pinned) + 1, f"{readme.name}: the file ends inside the note block"
+    for k, want in enumerate(pinned):
+        assert found[k] == want, (
+            f"{readme.name} line {first + k + 1} differs from the pinned note block:\n"
+            f"  found  {found[k]!r}\n  pinned {want!r}")
+    assert found[-1].startswith(BASH_NOTE_HEAD), (
+        f"{readme.name} line {first + len(pinned) + 1}: expected the line opening {BASH_NOTE_HEAD!r} "
+        f"after the host requirement and one blank line, found {found[-1]!r}")
+    above = lines[first - 1]
+    assert not above.startswith(">"), (
+        f"{readme.name} line {first}: a blockquote line sits directly above the note block: {above!r}")
 
 
 _GOOD_FIRST = ("> **Note:** If you set `CLAUDE_CONFIG_DIR`, the `agent-memory`, `teams` and `pact-sessions` "
