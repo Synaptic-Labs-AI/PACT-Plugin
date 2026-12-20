@@ -230,8 +230,9 @@ bind mount, or a mount at the deletion target itself, is not detected. Inside a
 private root (no group/other bits) only a child's owner is checked. A tree
 deeper than RLIMIT_NOFILE allows (one descriptor per directory level) is kept
 and reported as a leftover (exit 4); remove it by hand. A name that holds a
-different directory when the delete lists it again fails with 'changed before
-removal', and that delete is not tried again.
+different directory when the delete lists it again, or when a second try
+reopens the target itself, fails with 'changed before removal': the directory
+is kept untouched, and no later try or pass of the same command deletes it.
 
 Exit codes: 0 ok; 1 a usage error (a malformed --session, --label or --lane, a
 value flag given more than once, a relative --root or --parent or one with a
@@ -1494,10 +1495,22 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None):
                 os.close(frame["fd"])
 
 
-def _remove_tree_at(parent_fd, name, display_path, failures, warnings):
-    """Remove name relative to an open parent descriptor; never re-resolve it."""
+def _same_as_first(seen, key, fd):
+    """True unless fd is a different directory from the one first opened under key;
+    seen maps each key to the (st_dev, st_ino) of its first open."""
+    st = os.fstat(fd)
+    return seen.setdefault(key, (st.st_dev, st.st_ino)) == (st.st_dev, st.st_ino)
+
+
+def _remove_tree_at(parent_fd, name, display_path, failures, warnings, seen):
+    """Remove name relative to an open parent descriptor; never re-resolve it.
+    A directory other than the one an earlier attempt opened under name records
+    IDENTITY_CHANGED and is left untouched."""
     fd = open_dir_at(parent_fd, name)
     try:
+        if not _same_as_first(seen, name, fd):
+            failures.append(_Failure((display_path, IDENTITY_CHANGED)))
+            return
         os.fchmod(fd, 0o700)
         clear_dir_fd(fd, display_path, failures, warnings)
     finally:
@@ -1517,6 +1530,18 @@ def rmdir_at(parent_fd, name, display_path):
     return []
 
 
+def _changed_children(failures, root_real):
+    """Names directly under root_real holding a failure recorded as IDENTITY_CHANGED,
+    so no later pass of the same command deletes them."""
+    names = set()
+    for path, message in failures:
+        if message == IDENTITY_CHANGED:
+            first = os.path.relpath(path, root_real).split(os.sep, 1)[0]
+            if first not in (os.curdir, os.pardir):
+                names.add(first)
+    return names
+
+
 def safe_remove_at(parent_fd, name, display_path, warnings):
     """Remove name inside an already-open root descriptor, retrying once; return
     [(leftover, error)] on failure.
@@ -1528,10 +1553,11 @@ def safe_remove_at(parent_fd, name, display_path, warnings):
     disk stays full.
     """
     failures = []
+    seen = {}
     for _ in range(2):
         failures = []
         try:
-            _remove_tree_at(parent_fd, name, display_path, failures, warnings)
+            _remove_tree_at(parent_fd, name, display_path, failures, warnings, seen)
         except OSError as exc:
             failures.append((display_path, f"{type(exc).__name__}: {exc}"))
         if not failures:
@@ -1551,14 +1577,16 @@ def inspect_warning(path, exc, warnings):
     warnings.append(f"review-scratch: warning: cannot inspect {quoted(path)}: {exc}")
 
 
-def _clear_tmp_once(round_path, failures, warnings, parent_fd=None, name=None):
+def _clear_tmp_once(round_path, failures, warnings, parent_fd=None, name=None, seen=None):
     """Empty <round>/tmp without removing tmp itself.
 
     lstat, not islink/isdir: those return False on EACCES, which would skip a
     mode-000 retained round's tmp silently. An inspection failure warns and
     leaves the tree alone; only a delete failure reaches the exit-4 report.
     When parent_fd/name are given the round is opened relative to that
-    descriptor, so a retargeted --root cannot redirect the clear.
+    descriptor, so a retargeted --root cannot redirect the clear. With seen, a
+    tmp other than the one an earlier attempt opened records IDENTITY_CHANGED
+    and is left untouched.
     """
     tmp = os.path.join(round_path, "tmp")
     try:
@@ -1593,6 +1621,9 @@ def _clear_tmp_once(round_path, failures, warnings, parent_fd=None, name=None):
             return
         try:
             try:
+                if seen is not None and not _same_as_first(seen, "tmp", tmp_fd):
+                    failures.append(_Failure((tmp, IDENTITY_CHANGED)))
+                    return
                 os.fchmod(tmp_fd, 0o700)
             except OSError as exc:
                 inspect_warning(tmp, exc, warnings)
@@ -1651,13 +1682,15 @@ def registered_lanes(round_fd, round_path, warnings):
     return lanes
 
 
-def _clear_lane_tmps_once(round_path, failures, warnings, parent_fd=None, name=None):
+def _clear_lane_tmps_once(round_path, failures, warnings, parent_fd=None, name=None, seen=None):
     """Empty <round>/<registered lane>/tmp for the lanes registered in the round.
 
     Only a lane with a begin-written marker is cleared, so a cold reviewer's
     clone (a direct child of the round) keeps its own tmp/; the round's own tmp
     is handled by clear_tmp. When parent_fd/name are given the round is opened
     relative to that descriptor, so a retargeted --root cannot redirect it.
+    With seen, a lane tmp other than the one an earlier attempt opened for that
+    lane records IDENTITY_CHANGED and is left untouched.
     """
     try:
         if parent_fd is None:
@@ -1725,6 +1758,11 @@ def _clear_lane_tmps_once(round_path, failures, warnings, parent_fd=None, name=N
                     continue
                 try:
                     try:
+                        if seen is not None and not _same_as_first(seen, lane, lane_tmp_fd):
+                            failures.append(
+                                _Failure((os.path.join(lane_path, "tmp"), IDENTITY_CHANGED))
+                            )
+                            continue
                         os.fchmod(lane_tmp_fd, 0o700)
                     except OSError as exc:
                         inspect_warning(
@@ -1749,9 +1787,10 @@ def _clear_lane_tmps_once(round_path, failures, warnings, parent_fd=None, name=N
 
 def clear_tmp(round_path, failures, warnings, parent_fd=None, name=None):
     """Clear a retained round's tmp, retrying once with the retry's failures replaced."""
+    seen = {}
     for attempt in range(2):
         attempt_failures = []
-        _clear_tmp_once(round_path, attempt_failures, warnings, parent_fd, name)
+        _clear_tmp_once(round_path, attempt_failures, warnings, parent_fd, name, seen=seen)
         if not attempt_failures:
             return
         if attempt == 1 or _identity_changed(attempt_failures):
@@ -1761,9 +1800,10 @@ def clear_tmp(round_path, failures, warnings, parent_fd=None, name=None):
 
 def clear_lane_tmps(round_path, failures, warnings, parent_fd=None, name=None):
     """Clear retained lane tmps, retrying once with the retry's failures replaced."""
+    seen = {}
     for attempt in range(2):
         attempt_failures = []
-        _clear_lane_tmps_once(round_path, attempt_failures, warnings, parent_fd, name)
+        _clear_lane_tmps_once(round_path, attempt_failures, warnings, parent_fd, name, seen=seen)
         if not attempt_failures:
             return
         if attempt == 1 or _identity_changed(attempt_failures):
@@ -3746,6 +3786,13 @@ def kept_line_kind(line):
     return None
 
 
+def _beneath(path, pdisp):
+    """path relative to the sweep parent (the root's name and the path inside
+    it), or path itself when it is not under the parent."""
+    rel = os.path.relpath(path, pdisp)
+    return path if rel == os.pardir or rel.startswith(os.pardir + os.sep) else rel
+
+
 def sweep_summary_line(pdisp, hours, dry_run, result):
     base = (
         f"review-scratch: sweep parent={quoted(pdisp)} orphan_hours={_hours_text(hours)} "
@@ -3762,7 +3809,7 @@ def sweep_summary_line(pdisp, hours, dry_run, result):
         for item in result["skipped"]
     ) or "-"
     failed = ";".join(
-        f"{quoted(os.path.basename(item['path']))}: {quoted(item['error'])}"
+        f"{quoted(_beneath(item['path'], pdisp))}: {quoted(item['error'])}"
         for item in result["failed"]
     ) or "-"
     return base + f"swept={swept} skipped={skipped} failed={failed}"
@@ -4007,7 +4054,11 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
     def note_removed(name, path):
         if removed is not None and name not in rounds and not _is_marker_or_cache(name):
             removed.append(path)
-    done = {os.path.basename(path) for path in pruned} | set(skipped)
+    # A round whose removal found a directory changed before removal is kept.
+    done = (
+        {os.path.basename(path) for path in pruned} | set(skipped)
+        | _changed_children(failures, root_real)
+    )
     try:
         with os.scandir(root_fd) as entries:
             names = sorted(entry.name for entry in entries if entry.name not in done)
@@ -4306,7 +4357,10 @@ def cmd_begin(args):
                         f"{exc}; pruned={label_list(pruned)}{format_failures(failures)}"
                         + "".join("\n" + line for line in exit3_sweep_lines)
                     ) from exc
+            changed = _changed_children(failures, root_real)
             for path, _, _ in extra_prunable:
+                if os.path.basename(path) in changed:
+                    continue  # its tmp clear found a directory changed before removal: kept
                 removed = safe_remove_at(
                     root_fd, os.path.basename(path), path, warnings
                 )

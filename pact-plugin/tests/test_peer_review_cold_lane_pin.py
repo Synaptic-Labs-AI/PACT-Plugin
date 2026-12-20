@@ -788,10 +788,11 @@ class TestReviewScratchLifecycle:
          "`begin`'s output.",
          "how to tell from the tool result that `begin` keeps running in the background"),
         ("Dispatch: `begin` created its round",
-         f"Whenever a round-start `begin` that created its round (exit 0 or 4) warns that its sweep stopped at its "
-         f"{BUDGET} time budget, skipped a root "
-         "whose walk overran an earlier budget, or kept a root without judging it at its entry limit "
-         "(`run the sweep command, which has no entry limit`), first dispatch the round's cold and warm reviewers, "
+         f"Whenever a round-start `begin` that created its round (exit 0 or 4) prints `review-scratch: warning: sweep "
+         f"stopped at its {BUDGET} time budget; left for the next sweep: \"<path>\"`, `review-scratch: warning: sweep "
+         "skipped roots whose walk overran an earlier begin's time budget; left for the sweep command: \"<path>\"`, or "
+         "`review-scratch: warning: sweep kept \"<path>\" without judging it: entry-limit; run the sweep command, which "
+         "has no entry limit, to judge it` (`entry-limit (cached)` once recorded), first dispatch the round's cold and warm reviewers, "
          "each warm one after its `--lane` `begin`, then run the sweep as **Dispatch: running the sweep** defines "
          "to reclaim that root.",
          "when any round-start begin's sweep leaves a root for the sweep command"),
