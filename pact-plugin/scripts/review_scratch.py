@@ -188,6 +188,15 @@ class _Parser(argparse.ArgumentParser):
         sys.exit(USAGE)
 
 
+class _StoreOnce(argparse.Action):
+    """Store a flag's value, refusing the flag given twice (argparse keeps the last)."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error(f"argument {option_string}: given more than once")
+        setattr(namespace, self.dest, values)
+
+
 HELP_MAIN = """\
 Lead-owned lifecycle for review-round scratch directories. Each subcommand's
 --help states its own rules; these hold for all of them.
@@ -207,21 +216,21 @@ private root (no group/other bits) only a child's owner is checked. A tree
 deeper than RLIMIT_NOFILE allows reports leftovers (exit 4).
 
 Exit codes: 0 ok; 1 a usage error (a malformed --session, --label or --lane, a
-relative --root or --parent or one with a '..' component, an invalid flag, an
-invalid PACT_REVIEW_MIN_FREE_GB for begin, with or without --lane, when
---min-free-gb is not given, or an invalid PACT_REVIEW_ORPHAN_HOURS for sweep
-when --orphan-hours is not given; a round-start begin with an invalid
-PACT_REVIEW_ORPHAN_HOURS skips its sweep with a warning and keeps its own exit;
-begin --lane, end and prune never read PACT_REVIEW_ORPHAN_HOURS, and end, prune
-and sweep never read PACT_REVIEW_MIN_FREE_GB), a root, round or lane begin
-cannot create (including an unreadable root), or an internal error (with a
-traceback); 2 a safety refusal, including a root of /, a wrong root name, the
-home directory, a symlinked, non-directory or unsafe root, an unreadable root
-for end and prune, a marker naming another session, and, for the sweep command,
-a missing, unopenable or unsafe sweep parent (not checked when the sweep is
-disabled); 3 free space below the threshold or unmeasurable (begin, fail
-closed); 4 a deletion failed after one retry. Reports and warnings go to
-stderr.
+--lane given more than once, a relative --root or --parent or one with a '..'
+component, an invalid flag, an invalid PACT_REVIEW_MIN_FREE_GB for begin, with
+or without --lane, when --min-free-gb is not given, or an invalid
+PACT_REVIEW_ORPHAN_HOURS for sweep when --orphan-hours is not given; a
+round-start begin with an invalid PACT_REVIEW_ORPHAN_HOURS skips its sweep with
+a warning and keeps its own exit; begin --lane, end and prune never read
+PACT_REVIEW_ORPHAN_HOURS, and end, prune and sweep never read
+PACT_REVIEW_MIN_FREE_GB), a root, round or lane begin cannot create (including
+an unreadable root), or an internal error (with a traceback); 2 a safety
+refusal, including a root of /, a wrong root name, the home directory, a
+symlinked, non-directory or unsafe root, an unreadable root for end and prune,
+a marker naming another session, and, for the sweep command, a missing,
+unopenable or unsafe sweep parent (not checked when the sweep is disabled); 3
+free space below the threshold or unmeasurable (begin, fail closed); 4 a
+deletion failed after one retry. Reports and warnings go to stderr.
 """
 
 HELP_BEGIN = f"""\
@@ -431,13 +440,17 @@ hard-linked or removed) is left by a round-start begin until the record lapses,
 at most one orphan age after that entry; the sweep command removes it at once.
 Once another sweeper has moved that root aside, the record held inside holds
 the aside the same way at every later sweep, and an aside found live is renamed
-back with it. Any other record only keeps a root or aside; a missing or
-malformed one reads as no record, and a sweep without --dry-run that finishes
-first removes an empty directory at that name (a non-empty one stays), then
-replaces the file with its own records, or unlinks the file's name when it has
-none; it writes nothing when another sweep of this session changed the file
-after this one read it; a change between that check and the write is not
-covered.
+back with it; a round-start begin whose time budget is spent before that
+aside's walk, or stops that walk, lists it among the roots left for the next
+sweep, and one whose walk stops at the entry limit gets the entry-limit line
+that asks for the sweep command. No root or aside such a record holds is moved
+aside or deleted, whatever its walk finds. Any other record only keeps a root
+or aside; a missing or malformed one reads as no record, and a sweep without
+--dry-run that finishes first removes an empty directory at that name (a
+non-empty one stays), then replaces the file with its own records, or unlinks
+the file's name when it has none; it writes nothing when another sweep of this
+session changed the file after this one read it; a change between that check
+and the write is not covered.
 
 An idle root is renamed aside to .pact-review-sweeping-TAG-PID-HEX, re-checked
 and deleted; a heartbeat that reaches the moved root itself before the re-check
@@ -529,7 +542,7 @@ def build_parser():
     begin.add_argument("--root", required=True)
     begin.add_argument("--session", required=True)
     begin.add_argument("--label", required=True)
-    begin.add_argument("--lane")
+    begin.add_argument("--lane", action=_StoreOnce)
     begin.add_argument("--keep", type=int, default=2)
     begin.add_argument("--min-free-gb", type=float)
     begin.add_argument(
@@ -2617,8 +2630,8 @@ class _SweepCandidate:
         try:
             for step in (
                 self._identity, self._vouch, self._found_live_record, self._held_record,
-                self._cached_keep, self._budget_order, self._first_walk, self._move_aside,
-                self._recheck,
+                self._cached_keep, self._budget_order, self._first_walk, self._held_guard,
+                self._move_aside, self._recheck,
             ):
                 if step():
                     return None
@@ -2981,8 +2994,9 @@ class _SweepCandidate:
             self.left.append(self.display)
             return self.skip(OVERRUN_SKIP)
         if self.out_of_time():
-            if self.undeletable is not None:
-                # A held root is not left for a later sweep, which would only keep it again.
+            if self.undeletable is not None and self.kind == "root":
+                # A held root is not left for a later sweep, which would only keep it again;
+                # a held aside is, since a later sweep renames it back once it finds it live.
                 return self.skip(
                     "not judged: time budget spent before its walk; an earlier sweep could not delete it"
                 )
@@ -3006,10 +3020,19 @@ class _SweepCandidate:
             self.fd, self.display, self.deadline, facts=facts,
             since=self.undeletable["when"] if self.undeletable is not None else None,
         )
-        if self.undeletable is not None and verdict in ("budget", "entry-limit"):
+        if (
+            self.undeletable is not None
+            and verdict in ("budget", "entry-limit")
+            # A held aside's entry-limit keep takes the line below that asks for the
+            # sweep command, which renames it back once it finds it live.
+            and not (verdict == "entry-limit" and self.kind == "leftover")
+        ):
             # A round-start begin stopped short of a verdict: the held record keeps the
             # root silently and unchanged; the root may be live, so no stale line.
             limit = "entry limit" if verdict == "entry-limit" else "time budget"
+            if verdict == "budget" and self.kind == "leftover":
+                # A later sweep renames a held aside back once it finds it live.
+                self.left.append(self.display)
             return self.skip(
                 f"not judged: walk stopped at the {limit}; an earlier sweep could not delete it"
             )
@@ -3033,12 +3056,7 @@ class _SweepCandidate:
         if verdict != "stale":
             return self.unjudged_walk(f"cannot judge: {detail}", self.fd, permanent=False)
         if self.undeletable is not None:
-            self.cache_out[self.name] = {**self.undeletable, "when": _now()}
-            reason = f"{self.undeletable['reason']} (cached)"
-            self.warnings.append(
-                undeletable_warning(self.display, reason, self.undeletable.get("root"))
-            )
-            return self.skip(reason)
+            return self._keep_held(self.undeletable)
         if self.dry_run:
             self.result["swept"].append(self.display)
             return True
@@ -3080,6 +3098,22 @@ class _SweepCandidate:
                     # Kept inside, undated, so a later stale verdict keeps the root again.
                     self.cache_out[self.name]["held"] = self.undeletable
         return self.skip(f"live: {detail}")
+
+    def _keep_held(self, held, renew=True):
+        """Keep a held root or aside with its remove-by-hand line; renew re-dates the
+        record (a stale judgement), otherwise _held_record's copy stays as it was."""
+        if renew:
+            self.cache_out[self.name] = {**held, "when": _now()}
+        reason = f"{held['reason']} (cached)"
+        self.warnings.append(undeletable_warning(self.display, reason, held.get("root")))
+        return self.skip(reason)
+
+    def _held_guard(self):
+        # Whatever the steps above decided, a root or aside an earlier sweep could not
+        # delete is never moved aside or deleted: it is kept as a stale held root is,
+        # with its record left as it was.
+        if self.undeletable is not None:
+            return self._keep_held(self.undeletable, renew=False)
 
     def _move_aside(self):
         # A leftover too is moved into a new aside named with this sweeper's PID:

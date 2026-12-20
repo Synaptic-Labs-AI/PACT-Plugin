@@ -679,6 +679,28 @@ def test_invalid_lane_is_refused(tmp_path, capsys):
     assert not (root / "r01").exists()
 
 
+@pytest.mark.parametrize("lanes", [("a",), ("a", "b"), ("a", "a")], ids=["once", "twice", "same-twice"])
+def test_begin_refuses_a_lane_given_more_than_once(tmp_path, capsys, lanes):
+    """A --lane given more than once is a usage error that names the flag, and
+    creates nothing, instead of keeping only the last value; once, it makes the lane."""
+    root = make_root(tmp_path)
+    flags = [arg for lane in lanes for arg in ("--lane", lane)]
+    session = root.name[len("pact-review-"):]
+    argv = ["begin", "--root", str(root), "--session", session, "--label", "r01", *flags, "--min-free-gb", "0"]
+    if len(lanes) == 1:
+        rc, _out, err = run(capsys, *argv)
+        assert rc == 0, err
+        assert (root / "r01" / "a").is_dir(), err
+        return
+    with pytest.raises(SystemExit) as exc:
+        review_scratch.main(argv)
+    assert exc.value.code == review_scratch.USAGE
+    captured = capsys.readouterr()
+    assert captured.err.splitlines()[0] == "review-scratch: error: argument --lane: given more than once", captured.err
+    assert captured.out == ""
+    assert not (root / "r01").exists(), sorted(p.name for p in root.iterdir())
+
+
 def test_begin_refuses_a_symlinked_tmp(tmp_path, capsys):
     root = make_root(tmp_path)
     foreign = tmp_path / "foreign-tmp"
@@ -9647,10 +9669,12 @@ def test_a_budget_spent_before_a_held_root_leaves_it_to_no_later_sweep(tmp_path,
     """A root held by an earlier sweep's cannot-delete record, reached after begin's
     budget is spent, is not named as left for the next sweep and draws no command to
     finish the sweep, since a sweep would only keep it again; a plain stale root
-    reached then is still left, alone, in that warning."""
+    reached then is still left, alone, in that warning. The held root gets no line of
+    its own and its record is not renewed."""
     parent, root, offset, _attempts = _held_root_in_real_time(tmp_path, monkeypatch, capsys)
     offset[0] = (HELD_START_HOURS + 1) * HOUR
     plain = make_session_root(parent, "0e1f2a3b", age_hours=200) if with_plain else None
+    record = _own_cache(parent)[root.name]
     calls = iter([0.0])
     monkeypatch.setattr(review_scratch, "_monotonic", lambda: next(calls, 1e9))  # deadline 20, then spent
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
@@ -9671,6 +9695,102 @@ def test_a_budget_spent_before_a_held_root_leaves_it_to_no_later_sweep(tmp_path,
     assert (
         f'{_q(root.name)}({_q("not judged: time budget spent before its walk; an earlier sweep could not delete it")})'
     ) in err, err
+    assert str(root) not in err, err  # the summary line names only the basename
+    assert _own_cache(parent).get(root.name) == record, _own_cache(parent)
+
+
+def test_a_held_root_forced_past_its_stale_keep_is_kept_by_the_delete_guard(tmp_path, capsys, monkeypatch):
+    """A root held by a cannot-delete record that reaches the move and delete steps
+    anyway (its walk's stale keep bypassed here) is kept by the guard there with the
+    held-root remove-by-hand line, and no delete is tried."""
+    parent, root, offset, attempts = _held_root_in_real_time(tmp_path, monkeypatch, capsys)
+    real_first_walk = review_scratch._SweepCandidate._first_walk
+
+    def first_walk_without_its_held_keep(self):
+        held, self.undeletable = self.undeletable, None
+        try:
+            return real_first_walk(self)
+        finally:
+            self.undeletable = held
+
+    monkeypatch.setattr(review_scratch._SweepCandidate, "_first_walk", first_walk_without_its_held_keep)
+    record = _own_cache(parent)[root.name]
+    rc, payload, err = _sweep_at(capsys, parent, offset, 25)
+    assert attempts == [], (attempts, err)
+    assert root.is_dir() and (root / "r01" / "work.txt").is_file(), err
+    assert payload["swept"] == [], payload
+    assert [line for line in err.splitlines() if "although it is stale" in line] == [_held_line(root)], err
+    assert _reasons(payload)[root.name] == f"cannot delete: {PROBE_ERROR} (cached)", payload
+    assert _own_cache(parent).get(root.name) == record, _own_cache(parent)
+
+
+@pytest.mark.parametrize("held", ["aside-from-a-root", "root"])
+def test_a_held_walk_stopped_at_the_entry_limit_is_listed_only_for_an_aside(tmp_path, capsys, monkeypatch, held):
+    """A held aside from a root whose begin walk stops at the entry limit gets the
+    entry-limit 'kept without judging it' line and the command to re-check it, since a
+    later sweep renames it back once it finds it live; a held root under its own name
+    stays silent there, since a sweep would only keep it again."""
+    if held == "root":
+        parent, path, offset, attempts = _held_root_in_real_time(tmp_path, monkeypatch, capsys)
+        offset[0] = (HELD_START_HOURS + 1) * HOUR
+    else:
+        parent, path, _own, attempts, _first, second = _from_root_sweeps(tmp_path, monkeypatch, "stale")
+        assert any(f"sweep kept {_q(path)}" in w and "so remove" in w for w in second[1]), second
+    record = _own_cache(parent)[path.name]
+    monkeypatch.setattr(review_scratch, "WALK_LIMIT", 0)
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--session", OWN, "--label", "r01",
+        "--min-free-gb", "15",
+    )
+    assert rc == review_scratch.BELOW_THRESHOLD, err
+    assert attempts == [] and path.is_dir(), err
+    assert _own_cache(parent).get(path.name) == record, _own_cache(parent)
+    line = f"{review_scratch.UNJUDGED_PREFIX}{_q(path)} without judging it: entry-limit"
+    if held == "root":
+        assert str(path) not in err, err
+        assert "to re-check them run:" not in err, err
+    else:
+        assert [entry for entry in err.splitlines() if entry.startswith(line)], err
+        assert "; to re-check them run: " in err, err
+
+
+@pytest.mark.parametrize(
+    "stage, reason",
+    [
+        ("before-walk", "sweep time budget spent"),
+        ("walk-stopped", "not judged: walk stopped at the time budget; an earlier sweep could not delete it"),
+    ],
+    ids=["before-walk", "walk-stopped"],
+)
+def test_a_budget_spent_on_a_held_aside_from_a_root_leaves_it_for_a_later_sweep(
+    tmp_path, capsys, monkeypatch, stage, reason
+):
+    """An aside held by a cannot-delete record that came from its root, whose begin's
+    budget is spent before its walk or stops that walk, is left for the next sweep with
+    the command to finish it, since a later sweep walks it first and renames it back if
+    it is live; its held record stays as it was."""
+    parent, aside, _own, attempts, _first, second = _from_root_sweeps(tmp_path, monkeypatch, "stale")
+    assert any(f"sweep kept {_q(aside)}" in w and "so remove" in w for w in second[1]), second
+    record = _own_cache(parent)[aside.name]
+    if stage == "before-walk":
+        calls = iter([0.0])
+        monkeypatch.setattr(review_scratch, "_monotonic", lambda: next(calls, 1e9))  # deadline 20, then spent
+    else:
+        _spend_budget_on_walk(monkeypatch, _monotonic_box(monkeypatch), 1)
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--session", OWN, "--label", "r01",
+        "--min-free-gb", "15",
+    )
+    assert rc == review_scratch.BELOW_THRESHOLD, err
+    assert [line + "\n" for line in err.splitlines() if "time budget; left for the next sweep:" in line] == [
+        _budget_line(aside)
+    ], err
+    assert "with 1 root(s) left; to finish it run:" in err, err
+    assert f"{_q(aside.name)}({_q(reason)})" in err, err
+    assert attempts == [] and aside.is_dir()
+    assert _own_cache(parent).get(aside.name) == record, _own_cache(parent)
 
 
 @pytest.mark.parametrize("tags", [("0a1b2c3d",), ("0a1b2c3d", "0e1f2a3b")], ids=["one-root", "two-roots"])
@@ -14788,7 +14908,8 @@ def _about_the_orphan_days():
         "file or to a directory), such as a heartbeat, reaches the moved root itself "
         "before the sweep's re-check, the re-check finds the root live and moves it back.",
         "A caller mistake is a usage error (exit 1), checked before any safety refusal: a malformed or too-long "
-        "`--session`, `--label` or `--lane` (for `begin`, `end` and `prune` as for `sweep`), and a relative "
+        "`--session`, `--label` or `--lane` (for `begin`, `end` and `prune` as for `sweep`), a `--lane` given more "
+        "than once (`argument --lane: given more than once`), and a relative "
         "`--root` or `--parent` or one with a `..` component. A root of `/`, a wrong root name, the home "
         "directory, a symlinked, non-directory or unsafe root, an unreadable root for `end` and `prune` (for "
         "`begin` it is a root it cannot create, exit 1), a marker naming another session, and a missing, "
@@ -15036,7 +15157,12 @@ def _about_the_orphan_days():
         "`skipped` line quotes its path whatever its shape, and elsewhere fixed-shape names (`rNN` rounds, `tmp`, "
         "validated lane names and marker names) print as they are. The quoted lines are the `sweep failed` lines,",
         "It does so at every later sweep too: while the record sits under the aside's name it carries `from_root`, "
-        "which the record file accepts only as `true` or `false`, and renaming the aside back drops it.",
+        "which the record file accepts only as `true` or `false`, and renaming the aside back drops it. A round-start "
+        "`begin` whose time budget is spent before that aside's walk, or stops that walk, lists it among the roots left "
+        "for the next sweep and, on an exit-3 refusal, gives the `sweep` command, since a later sweep renames it back "
+        "once it finds it live; one whose walk stops at the entry limit gets the entry-limit `sweep kept \"PATH\" without "
+        "judging it` line and, on an exit-3 refusal, the command to re-check it. No root or aside such a record holds is "
+        "moved aside or deleted, whatever its walk finds.",
         "One kept inside a `found live by the sweep command` record holds that aside as it holds the root: the sweep "
         "walks the aside first, renames it back when it finds it live (the record follows it to the root's name), and "
         "keeps it with the remove-by-hand line only when it judges it stale, within two orphan ages of the record's "
@@ -15084,7 +15210,8 @@ def _about_the_orphan_days():
         "A record under the moved-aside root's own name that has lapsed, or whose times no longer match, does not hide one "
         "either.",
         "`begin` prints one `sweep stopped at its 20 s time budget; left for the next sweep: \"PATH\", \"PATH\"` warning "
-        "naming only roots a later sweep still has work on.",
+        "naming only roots a later sweep still has work on; an aside an earlier sweep could not delete is named too, "
+        "since a later sweep renames it back once it finds it live.",
     ],
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
@@ -15770,7 +15897,8 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "a read-only marker you own is still refreshed",
             "end and prune warn and recreate a missing or blank marker",
             "a same-device bind mount, or a mount at the deletion target itself, is not detected",
-            "Exit codes: 0 ok; 1 a usage error (a malformed --session, --label or --lane, a relative --root or "
+            "Exit codes: 0 ok; 1 a usage error (a malformed --session, --label or --lane, a --lane given more than "
+            "once, a relative --root or "
             "--parent or one with a '..' component, an invalid flag, an invalid PACT_REVIEW_MIN_FREE_GB for begin, "
             "with or without --lane, when --min-free-gb is not given, or an invalid PACT_REVIEW_ORPHAN_HOURS for "
             "sweep when --orphan-hours is not given; a round-start begin with an invalid PACT_REVIEW_ORPHAN_HOURS "
@@ -15983,7 +16111,11 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "evidence hard-linked or removed) is left by a round-start begin until the record lapses, at "
             "most one orphan age after that entry; the sweep command removes it at once. Once another sweeper has moved "
             "that root aside, the record held inside holds the aside the same way at every later sweep, and an aside found live is renamed "
-            "back with it. Any other record only keeps a root or aside; a missing or malformed one reads as no record, and "
+            "back with it; a round-start begin whose time budget is spent before that aside's walk, or stops that walk, "
+            "lists it among the roots left for the next sweep, and one whose walk stops at the entry limit gets the "
+            "entry-limit line that asks for the sweep command. No root or aside such a record holds is moved aside or "
+            "deleted, whatever its walk finds. Any other record only keeps a root or aside; a missing or malformed one "
+            "reads as no record, and "
             "a sweep without --dry-run that finishes first removes an empty directory at that name (a non-empty one "
             "stays), then replaces the file with its own records, or unlinks the file's name when it has none; it "
             "writes nothing when another sweep of this session changed the file after this one read it; a change "
