@@ -1512,8 +1512,8 @@ def test_mount_point_child_is_skipped_and_reported(tmp_path, capsys, monkeypatch
     foreign_fds = set()
     foreign_dev = os.stat(round_dir).st_dev + 12345
 
-    def tracking_open(parent_fd, name):
-        fd = real_open_dir_at(parent_fd, name)
+    def tracking_open(parent_fd, name, expected=None):
+        fd = real_open_dir_at(parent_fd, name, expected)
         if name == "mnt":
             foreign_fds.add(fd)
         return fd
@@ -2247,9 +2247,9 @@ def test_symlink_entries_never_reach_open_dir_at(tmp_path, capsys, monkeypatch):
     real_open_dir_at = review_scratch.open_dir_at
     opened = []
 
-    def tracking_open_dir_at(parent_fd, name):
+    def tracking_open_dir_at(parent_fd, name, expected=None):
         opened.append(name)
-        return real_open_dir_at(parent_fd, name)
+        return real_open_dir_at(parent_fd, name, expected)
 
     monkeypatch.setattr(review_scratch, "open_dir_at", tracking_open_dir_at)
     rc, _out, err = run(capsys, "end", "--root", str(root), "--label", "r1")
@@ -6418,21 +6418,46 @@ def _is_record_reason(node):
     )
 
 
+def _match_pattern_values(pattern):
+    """The values a match/case pattern compares its subject with; a pattern that is
+    not a value, an alternative of values or a capture of one is returned itself."""
+    if isinstance(pattern, ast.MatchValue):
+        return [pattern.value]
+    if isinstance(pattern, ast.MatchOr):
+        return [value for alternative in pattern.patterns for value in _match_pattern_values(alternative)]
+    if isinstance(pattern, ast.MatchAs):
+        return [] if pattern.pattern is None else _match_pattern_values(pattern.pattern)
+    return [pattern]
+
+
 def _reason_comparands(function):
     """Each value a record's reason is compared with in function: with ==, !=, in or
-    not in, or passed to a str method called on it (startswith, endswith, find, ...).
-    A name bound to a record's reason in function (by = or :=) counts as that reason."""
+    not in, as a match/case pattern, or as an argument of a str method called on it
+    (x["reason"].endswith(...)) or given it first (str.endswith(x["reason"], ...)).
+    A name bound to a record's reason in function (by =, :=, or one position of a
+    tuple unpacking), and an and/or with a reason among its operands, count as that
+    reason."""
     aliases = set()
+
+    def bind(target, value):
+        if isinstance(target, ast.Name) and _is_record_reason(value):
+            aliases.add(target.id)
+        elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)):
+            for each_target, each_value in zip(target.elts, value.elts, strict=False):
+                bind(each_target, each_value)
+
     for node in ast.walk(function):
-        if isinstance(node, ast.Assign) and _is_record_reason(node.value):
-            aliases.update(target.id for target in node.targets if isinstance(target, ast.Name))
-        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None and _is_record_reason(node.value):
-            if isinstance(node.target, ast.Name):
-                aliases.add(node.target.id)
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                bind(target, node.value)
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+            bind(node.target, node.value)
 
     def is_reason(node):
         if isinstance(node, ast.NamedExpr):
             return _is_record_reason(node.value)
+        if isinstance(node, ast.BoolOp):  # (x.get("reason") or "") is that reason or a default
+            return any(is_reason(value) for value in node.values)
         return _is_record_reason(node) or (isinstance(node, ast.Name) and node.id in aliases)
 
     found = []
@@ -6443,8 +6468,17 @@ def _reason_comparands(function):
                 for side in sides:
                     if not is_reason(side):
                         found.extend(side.elts if isinstance(side, (ast.Tuple, ast.List, ast.Set)) else [side])
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and is_reason(node.func.value):
-            found.extend(node.args)
+        elif isinstance(node, ast.Match) and is_reason(node.subject):
+            for case in node.cases:
+                found.extend(_match_pattern_values(case.pattern))
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if is_reason(node.func.value):
+                found.extend(node.args)
+            elif (
+                isinstance(node.func.value, ast.Name) and node.func.value.id == "str"
+                and node.args and is_reason(node.args[0])
+            ):
+                found.extend(node.args[1:])
     return found
 
 
@@ -10013,6 +10047,39 @@ def test_an_exit3_after_a_failed_move_counts_the_stale_root_and_names_the_sweep_
     ), err
 
 
+def test_an_exit3_after_a_delete_stopped_only_by_a_transient_error_counts_the_root_and_names_the_sweep_command(
+    tmp_path, capsys, monkeypatch
+):
+    """A stale root whose delete stopped only on a one-off error (EMFILE here) is
+    counted in begin's exit-3 refusal as one the sweep could not delete for a passing
+    reason, which then names the sweep command that can reclaim it, and is not
+    counted among the roots to remove by hand."""
+    _clock_box(monkeypatch)
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
+    parent = sweep_parent_dir(tmp_path)
+    stale = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
+    real_unlink = os.unlink
+
+    def out_of_descriptors(path, *args, **kwargs):
+        if path == "f.txt" and kwargs.get("dir_fd") is not None:
+            raise OSError(errno.EMFILE, os.strerror(errno.EMFILE), "f.txt")
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "unlink", out_of_descriptors)
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--label", "r01", "--min-free-gb", "15"
+    )
+    assert rc == review_scratch.BELOW_THRESHOLD, err
+    assert stale.is_dir(), err
+    kept = [x for x in err.splitlines() if x.startswith(f"{review_scratch.UNJUDGED_PREFIX}{_q(stale)}")]
+    assert len(kept) == 1 and kept[0].endswith(review_scratch.JUDGED_AGAIN_TAIL), err
+    finish = f"python3 {shlex.quote(os.path.abspath(review_scratch.__file__))} sweep --session {OWN} --parent {shlex.quote(str(parent))}"
+    assert err.splitlines()[0].endswith(
+        f"; the sweep could not delete 1 stale root(s) for a passing reason; to finish it run: {finish}"
+    ), err
+    assert "by hand" not in err.splitlines()[0], err
+
+
 def test_an_exit3_after_a_budget_stop_and_a_failed_move_names_both_and_one_command(
     tmp_path, capsys, monkeypatch
 ):
@@ -12134,11 +12201,13 @@ def _late_after_first(count, fd):
         os.close(os.open("late.txt", os.O_CREAT | os.O_WRONLY, 0o600, dir_fd=fd))
 
 
-def test_a_directory_swapped_in_before_the_re_list_survives_and_keeps_the_root(tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize("mode", [None, pytest.param(0o000, marks=needs_non_root)], ids=["readable", "mode-000"])
+def test_a_directory_swapped_in_before_the_re_list_survives_and_keeps_the_root(tmp_path, capsys, monkeypatch, mode):
     """When the delete reopens a directory its removal found not empty and finds a
     different directory under the name (r01 renamed away, an outside directory renamed
     in), it clears nothing there, makes no second try, and keeps the root, recorded as
-    one the sweep could not delete: the swapped-in directory and its file survive."""
+    one the sweep could not delete: the swapped-in directory and its file survive, and
+    one that cannot be opened (mode 000) is told apart before its mode is changed."""
     _clock_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
@@ -12151,6 +12220,8 @@ def test_a_directory_swapped_in_before_the_re_list_survives_and_keeps_the_root(t
     def swap(dir_fd):
         os.rename("r01", "r01-orig", src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
         os.rename(str(victim), "r01", dst_dir_fd=dir_fd)
+        if mode is not None:
+            os.chmod("r01", mode, dir_fd=dir_fd)
 
     done = _swap_on_not_empty(monkeypatch, swap)
     rc, payload, err = _sweep(capsys, parent)
@@ -12158,6 +12229,9 @@ def test_a_directory_swapped_in_before_the_re_list_survives_and_keeps_the_root(t
     [failed] = payload["failed"]
     aside = Path(failed["path"]).parent
     assert failed == {"path": str(aside / "r01"), "error": "changed before removal"}, payload
+    kept_mode = stat.S_IMODE(os.stat(aside / "r01").st_mode)
+    os.chmod(aside / "r01", 0o700)
+    assert mode is None or kept_mode == mode
     assert (aside / "r01" / "keep.txt").read_text(encoding="utf-8") == "v"
     assert _recorded(own), err
 
@@ -12216,10 +12290,10 @@ def test_a_subdirectory_whose_descriptor_cannot_be_stated_is_a_failure_and_stays
     assert (top / "a" / "f.txt").is_file() and _open_descriptors() == before
 
 
-def _swap_target_on_first_child_failure(monkeypatch, target, victim):
+def _swap_target_on_first_child_failure(monkeypatch, target, victim, mode=None):
     """On the first rmdir of target's child "a", rename target away, rename victim in
-    under target's name, and fail that rmdir, so the delete's second attempt opens a
-    different directory under the same name."""
+    under target's name (then give it mode, when given), and fail that rmdir, so the
+    delete's second attempt opens a different directory under the same name."""
     real_rmdir = os.rmdir
     done = []
 
@@ -12228,6 +12302,8 @@ def _swap_target_on_first_child_failure(monkeypatch, target, victim):
             done.append(name)
             os.rename(target, f"{target}-orig")
             os.rename(victim, target)
+            if mode is not None:
+                os.chmod(target, mode)  # after the move: a mode-000 directory cannot change parent
             raise OSError(errno.EACCES, "Permission denied", name)
         return real_rmdir(name, *args, **kwargs)
 
@@ -12241,8 +12317,9 @@ def test_a_directory_swapped_in_at_the_deletes_own_name_between_its_attempts_is_
 ):
     """When a delete's first attempt fails and another directory is then under the
     name it was given (the round for end, the round's tmp for clear_tmp, a lane's tmp
-    for clear_lane_tmps), the second attempt clears nothing there: the name is kept,
-    recorded as changed before removal, and the swapped-in directory's file survives."""
+    for clear_lane_tmps), the second attempt changes nothing there: the name is kept,
+    recorded as changed before removal, and the swapped-in directory keeps its file
+    and its mode."""
     round_dir = make_round(make_root(tmp_path), "r01")
     if remover == "clear_tmp":
         target = round_dir / "tmp"
@@ -12256,6 +12333,7 @@ def test_a_directory_swapped_in_at_the_deletes_own_name_between_its_attempts_is_
     victim = tmp_path / "victim"
     victim.mkdir()
     (victim / "keep.txt").write_text("v", encoding="utf-8")
+    os.chmod(victim, 0o750)  # not the 0o700 a delete gives what it clears
     done = _swap_target_on_first_child_failure(monkeypatch, target, victim)
     failures, warnings = [], []
     if remover == "end":
@@ -12266,6 +12344,158 @@ def test_a_directory_swapped_in_at_the_deletes_own_name_between_its_attempts_is_
         getattr(review_scratch, remover)(str(round_dir), failures, warnings)
         assert failures == [(str(target), review_scratch.IDENTITY_CHANGED)], failures
     assert done
+    assert (target / "keep.txt").read_text(encoding="utf-8") == "v"
+    assert stat.S_IMODE(os.stat(target).st_mode) == 0o750
+
+
+def test_a_lane_tmp_swapped_between_attempts_leaves_the_other_lanes_cleared(tmp_path, monkeypatch):
+    """Each lane's tmp is compared with that lane's own first open: when one lane's
+    tmp is swapped between attempts, only that lane is kept as changed before
+    removal, and another lane's tmp is still cleared and not reported."""
+    round_dir = make_round(make_root(tmp_path), "r01")
+    register_lane(round_dir, "backend")
+    register_lane(round_dir, "frontend")
+    target = round_dir / "backend" / "tmp"
+    (target / "a").mkdir(parents=True)
+    (target / "a" / "f.txt").write_text("x", encoding="utf-8")
+    other = round_dir / "frontend" / "tmp"
+    other.mkdir(parents=True, exist_ok=True)
+    (other / "g.txt").write_text("y", encoding="utf-8")
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep.txt").write_text("v", encoding="utf-8")
+    done = _swap_target_on_first_child_failure(monkeypatch, target, victim)
+    failures, warnings = [], []
+    review_scratch.clear_lane_tmps(str(round_dir), failures, warnings)
+    assert done
+    assert failures == [(str(target), review_scratch.IDENTITY_CHANGED)], failures
+    assert (target / "keep.txt").read_text(encoding="utf-8") == "v"
+    assert os.listdir(other) == []
+
+
+@pytest.mark.parametrize("remover", ["clear_tmp", "clear_lane_tmps"])
+def test_a_round_swapped_in_between_its_tmp_clears_is_kept_with_nothing_cleared(tmp_path, monkeypatch, remover):
+    """A tmp clear that reopens its round by name on its second attempt and finds a
+    different directory there, even one holding a registered lane of its own, clears
+    nothing in it: the round is kept as changed before removal, with its mode."""
+    root = make_root(tmp_path)
+    round_dir = make_round(root, "r01")
+    if remover == "clear_tmp":
+        holder = round_dir / "tmp"
+    else:
+        register_lane(round_dir, "backend")
+        holder = round_dir / "backend" / "tmp"
+    (holder / "a").mkdir(parents=True)
+    (holder / "a" / "f.txt").write_text("x", encoding="utf-8")
+    victim = tmp_path / "victim"
+    register = victim / "tmp" if remover == "clear_tmp" else victim / "newlane" / "tmp"
+    register.mkdir(parents=True)
+    (register / "precious.txt").write_text("p", encoding="utf-8")
+    if remover == "clear_lane_tmps":
+        register_lane(victim, "newlane")  # a lane the first attempt never saw
+    os.chmod(victim, 0o750)
+    done = _swap_target_on_first_child_failure(monkeypatch, round_dir, victim)
+    failures, warnings = [], []
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        getattr(review_scratch, remover)(str(round_dir), failures, warnings, root_fd, "r01")
+    finally:
+        os.close(root_fd)
+    assert done
+    assert failures == [(str(round_dir), review_scratch.IDENTITY_CHANGED)], failures
+    kept = round_dir / ("tmp" if remover == "clear_tmp" else "newlane/tmp")
+    assert (kept / "precious.txt").read_text(encoding="utf-8") == "p"
+    assert stat.S_IMODE(os.stat(round_dir).st_mode) == 0o750
+
+
+def _swap_target_after_its_name_check(monkeypatch, target, victim, mode):
+    """Fail the first rmdir of target's child "a"; then, once the second attempt has
+    looked target's name up under its parent, rename target away, rename victim in
+    under that name and give it mode, so only the open that follows meets victim."""
+    real_rmdir, real_stat = os.rmdir, os.stat
+    failed, done = [], []
+
+    def failing(name, *args, **kwargs):
+        if name == "a" and not failed:
+            failed.append(name)
+            raise OSError(errno.EACCES, "Permission denied", name)
+        return real_rmdir(name, *args, **kwargs)
+
+    def swapping(path, *args, **kwargs):
+        result = real_stat(path, *args, **kwargs)
+        if path == target.name and kwargs.get("dir_fd") is not None and failed and not done:
+            done.append(path)
+            os.rename(target, f"{target}-orig")
+            os.rename(victim, target)
+            os.chmod(target, mode)
+        return result
+
+    monkeypatch.setattr(review_scratch.os, "rmdir", failing)
+    monkeypatch.setattr(review_scratch.os, "stat", swapping)
+    return done
+
+
+_UNOPENABLE_SWAP_SITES = {
+    # site: (the call, the directory swapped between attempts relative to the round,
+    # its mode); clear_tmp's second attempt checks the round's name before it looks
+    # tmp up by path, so "clear_tmp-round" swaps just after that check, and with a
+    # round that can be searched but not read, to reach the check at its open
+    "end-round": ("end", ".", 0o000),
+    "clear_tmp-round": ("clear_tmp", ".", 0o100),
+    "clear_tmp-round-000": ("clear_tmp", ".", 0o000),
+    "clear_tmp-tmp": ("clear_tmp", "tmp", 0o000),
+    "clear_lane_tmps-round": ("clear_lane_tmps", ".", 0o000),
+    "clear_lane_tmps-lane": ("clear_lane_tmps", "backend", 0o000),
+    "clear_lane_tmps-lane-tmp": ("clear_lane_tmps", "backend/tmp", 0o000),
+}
+
+
+@needs_non_root
+@pytest.mark.parametrize("site", sorted(_UNOPENABLE_SWAP_SITES))
+def test_an_unreadable_directory_swapped_in_at_a_reopened_name_keeps_its_mode(tmp_path, capsys, monkeypatch, site):
+    """A directory that cannot be read cannot be opened, and opening a name is
+    otherwise recovered by making it 0o700 first; at each name a second attempt
+    reopens, a swapped-in unreadable directory is told apart before that, so it is
+    kept as changed before removal with its mode unchanged."""
+    call, swapped, mode = _UNOPENABLE_SWAP_SITES[site]
+    root = make_root(tmp_path)
+    round_dir = make_round(root, "r01")
+    if call == "clear_lane_tmps":
+        register_lane(round_dir, "backend")
+        holder = round_dir / "backend" / "tmp"
+    elif call == "clear_tmp":
+        holder = round_dir / "tmp"
+    else:
+        holder = round_dir
+    (holder / "a").mkdir(parents=True)
+    (holder / "a" / "f.txt").write_text("x", encoding="utf-8")
+    target = round_dir if swapped == "." else round_dir / swapped
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep.txt").write_text("v", encoding="utf-8")
+    (victim / "tmp").mkdir()  # what the path lookup of a swapped-in round's tmp finds
+    if site == "clear_tmp-round":
+        done = _swap_target_after_its_name_check(monkeypatch, target, victim, mode)
+    else:
+        done = _swap_target_on_first_child_failure(monkeypatch, target, victim, mode=mode)
+    failures, warnings = [], []
+    try:
+        if call == "end":
+            rc, _out, err = run(capsys, "end", "--root", str(root), "--label", "r01")
+            assert rc == review_scratch.DELETE_FAILED, err
+            assert f"{_q(target)}: {_q(review_scratch.IDENTITY_CHANGED)}" in err, err
+        else:
+            root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                getattr(review_scratch, call)(str(round_dir), failures, warnings, root_fd, "r01")
+            finally:
+                os.close(root_fd)
+            assert (failures, warnings) == ([(str(target), review_scratch.IDENTITY_CHANGED)], [])
+        assert done
+        assert stat.S_IMODE(os.stat(target).st_mode) == mode
+    finally:
+        if target.exists():
+            os.chmod(target, 0o700)
     assert (target / "keep.txt").read_text(encoding="utf-8") == "v"
 
 
@@ -12317,6 +12547,18 @@ def test_begins_low_space_prune_keeps_a_round_whose_tmp_clear_found_another_dire
     assert rc == review_scratch.DELETE_FAILED, err
     assert f"{_q(target)}: {_q(review_scratch.IDENTITY_CHANGED)}" in err, err
     assert (target / "keep.txt").read_text(encoding="utf-8") == "v"
+
+
+def test_beneath_names_a_path_under_the_parent_from_it_and_any_other_path_in_full():
+    """A path under the sweep parent is named from the parent down, including a name
+    that only starts with two dots; the parent's own parent, a sibling and any other
+    path outside it are named in full."""
+    parent = "/p/parent"
+    assert review_scratch._beneath("/p/parent/pact-review-0a1b2c3d/r01/a", parent) == "pact-review-0a1b2c3d/r01/a"
+    assert review_scratch._beneath("/p/parent/..hidden", parent) == "..hidden"
+    assert review_scratch._beneath("/p", parent) == "/p"
+    assert review_scratch._beneath("/p/parent-sibling/x", parent) == "/p/parent-sibling/x"
+    assert review_scratch._beneath("/q/x", parent) == "/q/x"
 
 
 def test_the_sweep_summary_names_a_failed_path_from_the_parent_down(tmp_path, capsys, monkeypatch):
@@ -16146,7 +16388,10 @@ def _about_the_orphan_days():
         "orphan age pass; a root with no marker and no round kept for future-dated contents is counted among the "
         "roots to remove by hand, as its warning says. It counts roots kept "
         "for a passing reason (a no-marker root changed within the last hour, or a one-off error) apart from the "
-        "lasting ones and says a later sweep judges them again, without advising removal by hand. It also counts the "
+        "lasting ones and says a later sweep judges them again, without advising removal by hand. It counts the stale "
+        "roots whose delete stopped only on a transient error (such as running out of descriptors), `could not delete "
+        "N stale root(s) for a passing reason`, as work the sweep left, so it names the sweep command for them. It "
+        "also counts the "
         "stale roots an earlier sweep could not delete, `kept N stale root(s) an earlier sweep could not delete; "
         "remove them by hand (listed below)`, and names no command for them, since a sweep would keep them again. "
         "Each kept root counts once, as the kind its line names right after its quoted path, whatever its name, "
@@ -16529,11 +16774,13 @@ def _about_the_orphan_days():
         "more, and the whole delete is tried twice, so an entry made after one listing is removed by the next. A name "
         "gone by then is already gone; one that now holds a different directory (device and inode) is not cleared: the "
         "delete fails it with `changed before removal` and makes no second try, so the root is kept as one the sweep "
-        "could not delete, and `end` and `prune` keep the round and report it (exit 4). A second try that reopens its "
-        "target by name (a round being removed, or the `tmp` directory of a kept round, or of one of its lanes, that "
-        "`begin` clears) checks it the same way before changing anything in it, and no later pass of the same command "
-        "removes a round that holds such a directory: `prune --keep 0` keeps it and exits 4, and `begin`'s pruning for "
-        "free space skips it. Below the top level, only an entry made again after each of a directory's four listings "
+        "could not delete, and `end` and `prune` keep the round and report it (exit 4). A second try that reopens a "
+        "directory by name (a round being removed, or, in a kept round that `begin` clears, the round itself, its "
+        "`tmp` directory, a lane or a lane's `tmp`) checks it the same way before it changes anything, including the "
+        "change of mode that lets it open a directory it cannot read, so a refused directory keeps its contents and "
+        "its mode, even `000`; only a directory swapped in between that check and that change of mode can still have "
+        "its mode changed before it is refused. No later pass of the same command removes a round that holds such a "
+        "directory: `prune --keep 0` keeps it and exits 4, and `begin`'s pruning for free space skips it. Below the top level, only an entry made again after each of a directory's four listings "
         "keeps the root; in "
         "the top level, which is not listed again once its removal fails, one entry made after its last listing keeps "
         "it. Either way the root is then kept as one the sweep could not delete.",
@@ -17239,8 +17486,9 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "A tree deeper than RLIMIT_NOFILE allows (one descriptor per directory level) is kept and reported as a "
             "leftover (exit 4); remove it by hand.",
             "A name that holds a different directory when the delete lists it again, or when a second try reopens "
-            "the target itself, fails with 'changed before removal': the directory is kept untouched, and no later "
-            "try or pass of the same command deletes it.",
+            "it or the round or lane above it, fails with 'changed before removal' and is kept with its contents, "
+            "and with its mode unless it was swapped in during the permission repair of a directory that could not "
+            "be opened; no later try or pass of the same command deletes it.",
             "Exit codes: 0 ok; 1 a usage error (a malformed --session, --label or --lane, a value flag given more "
             "than once, a relative --root or "
             "--parent or one with a '..' component, an invalid flag, an invalid PACT_REVIEW_MIN_FREE_GB for begin, "

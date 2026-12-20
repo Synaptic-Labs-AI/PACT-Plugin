@@ -57,6 +57,7 @@ UNJUDGED_MARK = " without judging it: "
 JUDGED_AGAIN_TAIL = "a later sweep judges it again"  # ends every keep a later sweep re-judges
 ENTRY_LIMIT_TAIL = "run the sweep command, which has no entry limit, to judge it"
 STALE_RETRY_TAIL = "; the next sweep retries it"  # ends every stale root a failed move kept
+STALE_MARK = " although it is stale: "  # follows the path on a judged-stale kept root's line
 UNDELETABLE_TAIL = " by hand"  # ends every stale root an earlier sweep could not delete
 WARNING_PREFIX = "review-scratch: warning: "
 # A root left aside because its name was taken: '; left as "ASIDE" because "NAME" exists'.
@@ -231,8 +232,10 @@ private root (no group/other bits) only a child's owner is checked. A tree
 deeper than RLIMIT_NOFILE allows (one descriptor per directory level) is kept
 and reported as a leftover (exit 4); remove it by hand. A name that holds a
 different directory when the delete lists it again, or when a second try
-reopens the target itself, fails with 'changed before removal': the directory
-is kept untouched, and no later try or pass of the same command deletes it.
+reopens it or the round or lane above it, fails with 'changed before removal'
+and is kept with its contents, and with its mode unless it was swapped in
+during the permission repair of a directory that could not be opened; no later
+try or pass of the same command deletes it.
 
 Exit codes: 0 ok; 1 a usage error (a malformed --session, --label or --lane, a
 value flag given more than once, a relative --root or --parent or one with a
@@ -1300,14 +1303,23 @@ def scan_rounds(root, root_real):
     return candidates, warnings, skipped
 
 
-def open_dir_at(parent_fd, name):
+class _IdentityChanged(Exception):
+    """A name reopened by a later attempt holds a directory other than the first
+    open's. Not an OSError, so no handler for a failed open swallows it."""
+
+
+def open_dir_at(parent_fd, name, expected=None):
     """Open a directory relative to its parent, refusing a symlink leaf.
 
     A mode-000 directory cannot be opened, so recover by chmodding the name
-    first. Ownership and containment of the candidate were checked before the
-    delete started. Residual race: a name swapped for a symlink between the
-    chmod and the open could chmod the link's target; O_NOFOLLOW still keeps
-    the open and every later step from following it.
+    first. With expected, the (st_dev, st_ino) of an earlier open of this name,
+    a directory that differs raises _IdentityChanged before that chmod.
+    Ownership and containment of the candidate were checked before the delete
+    started. Residual races: a name swapped for a symlink between the chmod and
+    the open could chmod the link's target, and a directory swapped in between
+    the identity check and the chmod has its mode changed before the caller's
+    check after the open refuses it; O_NOFOLLOW still keeps the open and every
+    later step from following a link.
     """
     try:
         return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
@@ -1315,6 +1327,8 @@ def open_dir_at(parent_fd, name):
         st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
         if not stat.S_ISDIR(st.st_mode):
             raise
+        if expected is not None and (st.st_dev, st.st_ino) != expected:
+            raise _IdentityChanged(name) from None
         os.chmod(name, 0o700, dir_fd=parent_fd)
         return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
 
@@ -1405,7 +1419,10 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None):
     def enter(parent, name, path, relisted=False, expected=None):
         """Open name under parent's fd and push its frame; record a failure instead."""
         try:
-            child_fd = open_dir_at(parent["fd"], name)
+            child_fd = open_dir_at(parent["fd"], name, expected)
+        except _IdentityChanged:
+            failures.append(_Failure((path, IDENTITY_CHANGED)))
+            return
         except FileNotFoundError:
             return  # vanished after the scan or before the re-list: already gone
         except OSError as exc:
@@ -1502,15 +1519,44 @@ def _same_as_first(seen, key, fd):
     return seen.setdefault(key, (st.st_dev, st.st_ino)) == (st.st_dev, st.st_ino)
 
 
+def _reopen_dir_at(parent_fd, name, seen, key):
+    """open_dir_at for a name an attempt may open again; None when it holds a
+    directory other than the one first opened under key, found before any chmod
+    (seen maps each key to its first open's (st_dev, st_ino)). Without seen
+    there is no check."""
+    try:
+        fd = open_dir_at(parent_fd, name, None if seen is None else seen.get(key))
+    except _IdentityChanged:
+        return None
+    return _kept_if_same(fd, seen, key)
+
+
+def _kept_if_same(fd, seen, key):
+    """fd when it is the directory first opened under key (or seen is None);
+    otherwise close it and return None."""
+    if seen is None:
+        return fd
+    try:
+        same = _same_as_first(seen, key, fd)
+    except BaseException:
+        os.close(fd)
+        raise
+    if same:
+        return fd
+    os.close(fd)
+    return None
+
+
 def _remove_tree_at(parent_fd, name, display_path, failures, warnings, seen):
     """Remove name relative to an open parent descriptor; never re-resolve it.
     A directory other than the one an earlier attempt opened under name records
-    IDENTITY_CHANGED and is left untouched."""
-    fd = open_dir_at(parent_fd, name)
+    IDENTITY_CHANGED and nothing in it is removed; see open_dir_at for the one
+    window in which its mode can still change."""
+    fd = _reopen_dir_at(parent_fd, name, seen, name)
+    if fd is None:
+        failures.append(_Failure((display_path, IDENTITY_CHANGED)))
+        return
     try:
-        if not _same_as_first(seen, name, fd):
-            failures.append(_Failure((display_path, IDENTITY_CHANGED)))
-            return
         os.fchmod(fd, 0o700)
         clear_dir_fd(fd, display_path, failures, warnings)
     finally:
@@ -1589,6 +1635,23 @@ def _clear_tmp_once(round_path, failures, warnings, parent_fd=None, name=None, s
     and is left untouched.
     """
     tmp = os.path.join(round_path, "tmp")
+    expected = None if seen is None else seen.get(os.curdir)
+    if expected is not None:
+        # A retry checks the round's name first, so a round swapped in that cannot
+        # be searched (mode 000) is reported, not just warned about below.
+        try:
+            rst = (
+                os.lstat(round_path) if parent_fd is None
+                else os.stat(
+                    name if name is not None else os.path.basename(round_path),
+                    dir_fd=parent_fd, follow_symlinks=False,
+                )
+            )
+        except OSError:
+            rst = None
+        if rst is not None and (rst.st_dev, rst.st_ino) != expected:
+            failures.append(_Failure((round_path, IDENTITY_CHANGED)))
+            return
     try:
         st = os.lstat(tmp)
     except FileNotFoundError:
@@ -1603,27 +1666,30 @@ def _clear_tmp_once(round_path, failures, warnings, parent_fd=None, name=None, s
         return
     try:
         if parent_fd is None:
-            round_fd = os.open(
+            round_fd = _kept_if_same(os.open(
                 round_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-            )
+            ), seen, os.curdir)
         else:
-            round_fd = open_dir_at(parent_fd, name)
+            round_fd = _reopen_dir_at(parent_fd, name, seen, os.curdir)
     except FileNotFoundError:
         return
     except OSError as exc:
         inspect_warning(round_path, exc, warnings)
         return
+    if round_fd is None:
+        failures.append(_Failure((round_path, IDENTITY_CHANGED)))
+        return
     try:
         try:
-            tmp_fd = open_dir_at(round_fd, "tmp")
+            tmp_fd = _reopen_dir_at(round_fd, "tmp", seen, "tmp")
         except OSError as exc:
             inspect_warning(tmp, exc, warnings)
             return
+        if tmp_fd is None:
+            failures.append(_Failure((tmp, IDENTITY_CHANGED)))
+            return
         try:
             try:
-                if seen is not None and not _same_as_first(seen, "tmp", tmp_fd):
-                    failures.append(_Failure((tmp, IDENTITY_CHANGED)))
-                    return
                 os.fchmod(tmp_fd, 0o700)
             except OSError as exc:
                 inspect_warning(tmp, exc, warnings)
@@ -1694,21 +1760,24 @@ def _clear_lane_tmps_once(round_path, failures, warnings, parent_fd=None, name=N
     """
     try:
         if parent_fd is None:
-            round_fd = os.open(
+            round_fd = _kept_if_same(os.open(
                 round_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-            )
+            ), seen, os.curdir)
         else:
-            round_fd = open_dir_at(parent_fd, name)
+            round_fd = _reopen_dir_at(parent_fd, name, seen, os.curdir)
     except FileNotFoundError:
         return
     except OSError as exc:
         inspect_warning(round_path, exc, warnings)
         return
+    if round_fd is None:
+        failures.append(_Failure((round_path, IDENTITY_CHANGED)))
+        return
     try:
         for lane in registered_lanes(round_fd, round_path, warnings):
             lane_path = os.path.join(round_path, lane)
             try:
-                lane_fd = open_dir_at(round_fd, lane)
+                lane_fd = _reopen_dir_at(round_fd, lane, seen, lane)
             except FileNotFoundError:
                 continue
             except OSError as exc:
@@ -1733,6 +1802,9 @@ def _clear_lane_tmps_once(round_path, failures, warnings, parent_fd=None, name=N
                     continue
                 inspect_warning(lane_path, exc, warnings)
                 continue
+            if lane_fd is None:
+                failures.append(_Failure((lane_path, IDENTITY_CHANGED)))
+                continue
             try:
                 try:
                     lane_tmp_st = os.stat(
@@ -1752,17 +1824,17 @@ def _clear_lane_tmps_once(round_path, failures, warnings, parent_fd=None, name=N
                 if not stat.S_ISDIR(lane_tmp_st.st_mode):
                     continue
                 try:
-                    lane_tmp_fd = open_dir_at(lane_fd, "tmp")
+                    lane_tmp_fd = _reopen_dir_at(lane_fd, "tmp", seen, os.path.join(lane, "tmp"))
                 except OSError as exc:
                     inspect_warning(os.path.join(lane_path, "tmp"), exc, warnings)
                     continue
+                if lane_tmp_fd is None:
+                    failures.append(
+                        _Failure((os.path.join(lane_path, "tmp"), IDENTITY_CHANGED))
+                    )
+                    continue
                 try:
                     try:
-                        if seen is not None and not _same_as_first(seen, lane, lane_tmp_fd):
-                            failures.append(
-                                _Failure((os.path.join(lane_path, "tmp"), IDENTITY_CHANGED))
-                            )
-                            continue
                         os.fchmod(lane_tmp_fd, 0o700)
                     except OSError as exc:
                         inspect_warning(
@@ -3440,7 +3512,7 @@ class _SweepCandidate:
         if transient:
             # After the rename-back, so the line names where the remainder is now.
             self.warnings.append(
-                f"{UNJUDGED_PREFIX}{quoted(restored or self.new_display)} although it is stale: "
+                f"{UNJUDGED_PREFIX}{quoted(restored or self.new_display)}{STALE_MARK}"
                 f"{CANNOT_DELETE_REASON}: {failures[0][1]}; not recorded, so {JUDGED_AGAIN_TAIL}"
             )
 
@@ -3733,14 +3805,14 @@ def undeletable_warning(path, reason, root=None):
         if isinstance(root, str) and root != path else ""
     )
     return (
-        f"{UNJUDGED_PREFIX}{quoted(path)}{was} although it is stale: {quoted(reason)}; "
+        f"{UNJUDGED_PREFIX}{quoted(path)}{was}{STALE_MARK}{quoted(reason)}; "
         f"an earlier sweep could not delete it, so remove {quoted(path)}{UNDELETABLE_TAIL}"
     )
 
 
 def stale_kept_warning(path, reason):
     """The line for a stale root the sweep judged but could not remove this time."""
-    return f"{UNJUDGED_PREFIX}{quoted(path)} although it is stale: {reason}{STALE_RETRY_TAIL}"
+    return f"{UNJUDGED_PREFIX}{quoted(path)}{STALE_MARK}{reason}{STALE_RETRY_TAIL}"
 
 
 def _is_left_aside_line(line):
@@ -3762,7 +3834,8 @@ def _is_left_aside_line(line):
 
 
 def kept_line_kind(line):
-    """The kind of a sweep line that names a kept root: "unjudged", "stale-retry",
+    """The kind of a sweep line that names a kept root: "unjudged", "stale-transient"
+    (a stale root whose delete stopped only on transient errors), "stale-retry",
     "undeletable", "left-aside", or None for any other line.
 
     It decodes the quoted path after UNJUDGED_PREFIX and reads what follows it, so
@@ -3779,6 +3852,8 @@ def kept_line_kind(line):
         return None
     if line.startswith(UNJUDGED_MARK, end):
         return "unjudged"
+    if line.startswith(STALE_MARK, end) and line.endswith(JUDGED_AGAIN_TAIL):
+        return "stale-transient"
     if line.endswith(STALE_RETRY_TAIL):
         return "stale-retry"
     if line.endswith(UNDELETABLE_TAIL):
@@ -4436,6 +4511,11 @@ def cmd_begin(args):
                     stale_kept = kinds.count("stale-retry")
                     if stale_kept:
                         parts.append(f"kept {stale_kept} stale root(s) it could not move aside")
+                    stale_transient = kinds.count("stale-transient")
+                    if stale_transient:
+                        parts.append(
+                            f"could not delete {stale_transient} stale root(s) for a passing reason"
+                        )
                     # Not among parts: the sweep command only keeps these again.
                     undeletable = kinds.count("undeletable")
                     left_aside = kinds.count("left-aside")
