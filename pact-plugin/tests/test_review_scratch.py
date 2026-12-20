@@ -7,6 +7,7 @@ load-bearing: without them "nothing was deleted" and "the guard passed" are
 indistinguishable.
 """
 
+import argparse
 import ast
 import errno
 import json
@@ -699,6 +700,132 @@ def test_begin_refuses_a_lane_given_more_than_once(tmp_path, capsys, lanes):
     assert captured.err.splitlines()[0] == "review-scratch: error: argument --lane: given more than once", captured.err
     assert captured.out == ""
     assert not (root / "r01").exists(), sorted(p.name for p in root.iterdir())
+
+
+# Every flag that takes a value, as (subcommand, flag, its value in the base call, a second value).
+REPEATABLE_VALUE_FLAGS = [
+    ("begin", "--root", "ROOT", "ROOT"),
+    ("begin", "--session", "0a1b2c3d", "0a1b2c3d"),
+    ("begin", "--label", "r01", "r02"),
+    ("begin", "--lane", "a", "b"),
+    ("begin", "--keep", "2", "0"),
+    ("begin", "--min-free-gb", "0", "0"),
+    ("begin", "--orphan-hours", "0", "24"),
+    ("end", "--root", "ROOT", "ROOT"),
+    ("end", "--session", "0a1b2c3d", "0a1b2c3d"),
+    ("end", "--label", "r01", "r02"),
+    ("prune", "--root", "ROOT", "ROOT"),
+    ("prune", "--session", "0a1b2c3d", "0a1b2c3d"),
+    ("prune", "--keep", "5", "0"),
+    ("sweep", "--session", "0a1b2c3d", "0a1b2c3d"),
+    ("sweep", "--parent", "PARENT", "PARENT"),
+    ("sweep", "--orphan-hours", "96", "24"),
+]
+
+
+def _repeat_fixture(tmp_path):
+    """A parent holding a root with two rounds, and the tree as it stands."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", files=("r01/lane/f.txt", "r02/lane/f.txt"))
+    return parent, root, _tree(tmp_path)
+
+
+def _base_argv(command, parent, root):
+    """One valid call of COMMAND with each of its value flags given once."""
+    values = {flag: first for cmd, flag, first, _second in REPEATABLE_VALUE_FLAGS if cmd == command}
+    argv = [command]
+    for flag, value in values.items():
+        argv += [flag, {"ROOT": str(root), "PARENT": str(parent)}.get(value, value)]
+    return argv
+
+
+def _refused_repeat(capsys, argv, flag):
+    with pytest.raises(SystemExit) as exc:
+        review_scratch.main(argv)
+    assert exc.value.code == review_scratch.USAGE, argv
+    captured = capsys.readouterr()
+    assert captured.err.splitlines()[0] == f"review-scratch: error: argument {flag}: given more than once", captured.err
+    assert captured.out == ""
+
+
+def test_the_repeat_table_names_every_value_flag_of_every_subcommand():
+    """The table below covers exactly the flags that take a value, so a new one is
+    pinned too; --help and --dry-run take none."""
+    parser = review_scratch.build_parser()
+    [subparsers] = [action for action in parser._actions if isinstance(action, argparse._SubParsersAction)]
+    found = {
+        (name, option)
+        for name, sub in subparsers.choices.items()
+        for action in sub._actions
+        if action.option_strings and action.nargs != 0
+        for option in action.option_strings
+    }
+    assert found == {(cmd, flag) for cmd, flag, _first, _second in REPEATABLE_VALUE_FLAGS}
+
+
+@pytest.mark.parametrize(
+    "command, flag, second",
+    [(cmd, flag, second) for cmd, flag, _first, second in REPEATABLE_VALUE_FLAGS],
+    ids=[f"{cmd}{flag}" for cmd, flag, _first, _second in REPEATABLE_VALUE_FLAGS],
+)
+def test_every_value_flag_given_twice_is_a_usage_error_that_changes_nothing(
+    tmp_path, capsys, monkeypatch, command, flag, second
+):
+    """A value flag given twice exits 1 naming the flag, instead of keeping the last
+    value, and creates, ends, prunes or sweeps nothing."""
+    monkeypatch.chdir(tmp_path)
+    parent, root, before = _repeat_fixture(tmp_path)
+    value = {"ROOT": str(root), "PARENT": str(parent)}.get(second, second)
+    _refused_repeat(capsys, _base_argv(command, parent, root) + [flag, value], flag)
+    assert _tree(tmp_path) == before
+
+
+@pytest.mark.parametrize(
+    "command, flags, flag",
+    [
+        ("prune", ["--keep", "5", "--keep", "0"], "--keep"),
+        ("prune", ["--keep=5", "--keep=0"], "--keep"),
+        ("prune", ["--kee", "5", "--keep", "0"], "--keep"),
+        ("prune", ["--keep=5", "--ke", "0"], "--keep"),
+        ("end", ["--label", "r01", "--label", "r02"], "--label"),
+        ("end", ["--label=r01", "--lab=r02"], "--label"),
+        ("begin", ["--orphan-hours=0", "--orph", "24"], "--orphan-hours"),
+        ("sweep", ["--par", "PARENT", "--parent=PARENT"], "--parent"),
+    ],
+    ids=["prune-keep", "prune-keep-eq", "prune-keep-abbrev", "prune-keep-eq-then-abbrev", "end-label",
+         "end-label-eq-abbrev", "begin-orphan-hours-eq-abbrev", "sweep-parent-abbrev-eq"],
+)
+def test_a_repeat_in_any_form_is_refused_and_changes_nothing(tmp_path, capsys, monkeypatch, command, flags, flag):
+    """'prune --keep 5 --keep 0' keeps every round and the root, 'end --label r01
+    --label r02' ends neither round, and the = and abbreviated forms are refused the
+    same way, naming the flag in full."""
+    monkeypatch.chdir(tmp_path)
+    parent, root, before = _repeat_fixture(tmp_path)
+    argv = _base_argv(command, parent, root)
+    at = argv.index(flag)
+    del argv[at:at + 2]
+    filled = [arg.replace("PARENT", str(parent)) for arg in flags]
+    _refused_repeat(capsys, argv + filled, flag)
+    assert _tree(tmp_path) == before
+    assert (root / "r01").is_dir() and (root / "r02").is_dir()
+
+
+@pytest.mark.parametrize("command", ["begin-keep", "prune-keep"])
+def test_a_value_flag_given_once_still_works_including_one_with_a_default(tmp_path, capsys, command):
+    """One occurrence of a flag is taken as before, including begin --keep, which has a
+    default, so the repeat check counts the flags given, not the values set."""
+    parent, root, _before = _repeat_fixture(tmp_path)
+    if command == "begin-keep":
+        rc, _out, err = run(
+            capsys, "begin", "--root", str(root), "--session", "0a1b2c3d", "--label", "r03", "--keep", "1",
+            "--min-free-gb", "0", "--orphan-hours", "0",
+        )
+        assert rc == 0, err
+        assert sorted(p.name for p in root.iterdir() if p.name.startswith("r")) == ["r03"], err
+    else:
+        rc, _out, err = run(capsys, "prune", "--root", str(root), "--session", "0a1b2c3d", "--keep", "1")
+        assert rc == 0, err
+        assert sorted(p.name for p in root.iterdir() if p.name.startswith("r")) == ["r02"], err
 
 
 def test_begin_refuses_a_symlinked_tmp(tmp_path, capsys):
@@ -8842,6 +8969,26 @@ def test_a_files_change_time_alone_keeps_it_live(tmp_path, capsys, clock, monkey
     assert live.is_file()
 
 
+@pytest.mark.parametrize("kind", ["root", "leftover"])
+def test_a_searchable_directorys_change_time_alone_does_not_keep_it_live(tmp_path, capsys, clock, monkeypatch, kind):
+    """A searchable directory whose modification time is past the orphan age but whose
+    change time is within it (a chmod, a tool that restores times, or a delete that
+    stopped partway) does not keep a session root or a dead sweeper's leftover live:
+    the tree is swept."""
+    parent = sweep_parent_dir(tmp_path)
+    if kind == "root":
+        target = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    else:
+        target = _dead_leftover(monkeypatch, parent)
+        _date_subdirs(target, NOW - 200 * HOUR)
+    # Real change times read a year old against NOW, so only r01's is recent.
+    _patch_stat_for_name(monkeypatch, "r01", st_ctime=NOW - HOUR)
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(target)], payload
+    assert not target.exists()
+
+
 def test_a_dead_leftovers_delete_re_stamps_its_aside(tmp_path, capsys, monkeypatch):
     """A dead sweeper's leftover is moved into an aside named with this
     sweeper's PID before its delete, and the delete re-stamps it, so a second
@@ -9699,11 +9846,17 @@ def test_a_budget_spent_before_a_held_root_leaves_it_to_no_later_sweep(tmp_path,
     assert _own_cache(parent).get(root.name) == record, _own_cache(parent)
 
 
-def test_a_held_root_forced_past_its_stale_keep_is_kept_by_the_delete_guard(tmp_path, capsys, monkeypatch):
-    """A root held by a cannot-delete record that reaches the move and delete steps
-    anyway (its walk's stale keep bypassed here) is kept by the guard there with the
-    held-root remove-by-hand line, and no delete is tried."""
-    parent, root, offset, attempts = _held_root_in_real_time(tmp_path, monkeypatch, capsys)
+@pytest.mark.parametrize("held", ["root", "aside-from-a-root"])
+def test_a_held_root_forced_past_its_stale_keep_is_kept_by_the_delete_guard(tmp_path, capsys, monkeypatch, held):
+    """A root, or an aside whose record came from its root, held by a cannot-delete
+    record that reaches the move and delete steps anyway (its walk's stale keep
+    bypassed here) is kept by the guard there with the held-root remove-by-hand line,
+    and no delete is tried."""
+    if held == "root":
+        parent, root, offset, attempts = _held_root_in_real_time(tmp_path, monkeypatch, capsys)
+    else:
+        parent, root, _own, attempts, _first, second = _from_root_sweeps(tmp_path, monkeypatch, "stale")
+        assert any(f"sweep kept {_q(root)}" in w and "so remove" in w for w in second[1]), second
     real_first_walk = review_scratch._SweepCandidate._first_walk
 
     def first_walk_without_its_held_keep(self):
@@ -9715,11 +9868,22 @@ def test_a_held_root_forced_past_its_stale_keep_is_kept_by_the_delete_guard(tmp_
 
     monkeypatch.setattr(review_scratch._SweepCandidate, "_first_walk", first_walk_without_its_held_keep)
     record = _own_cache(parent)[root.name]
-    rc, payload, err = _sweep_at(capsys, parent, offset, 25)
+    if held == "root":
+        _rc, payload, err = _sweep_at(capsys, parent, offset, 25)
+        kept = [line for line in err.splitlines() if "although it is stale" in line]
+        assert kept == [_held_line(root)], err
+        assert (root / "r01" / "work.txt").is_file(), err
+    else:
+        warnings = []
+        payload = review_scratch.sweep_parent(str(parent), OWN, 96, False, warnings, deadline=None, left=[])
+        err = "\n".join(warnings)
+        kept = [line for line in warnings if "although it is stale" in line]
+        assert len(kept) == 1 and kept[0].startswith(f"{review_scratch.UNJUDGED_PREFIX}{_q(root)} "), warnings
+        assert kept[0].endswith(f"so remove {_q(root)} by hand"), warnings
+        assert (root / "r01" / "stuck").is_file(), err
     assert attempts == [], (attempts, err)
-    assert root.is_dir() and (root / "r01" / "work.txt").is_file(), err
+    assert root.is_dir(), err
     assert payload["swept"] == [], payload
-    assert [line for line in err.splitlines() if "although it is stale" in line] == [_held_line(root)], err
     assert _reasons(payload)[root.name] == f"cannot delete: {PROBE_ERROR} (cached)", payload
     assert _own_cache(parent).get(root.name) == record, _own_cache(parent)
 
@@ -12189,10 +12353,12 @@ def test_without_an_open_aside_the_newest_valid_record_labels_it(tmp_path, capsy
 
 
 
-@pytest.mark.parametrize("kind", ["directory", "file"])
-def test_a_change_time_alone_keeps_an_entry_live(tmp_path, kind):
-    """A directory or a single-link file whose modification time was set back still
-    counts as active by its change time, which the back-dating itself renews."""
+@pytest.mark.parametrize("kind", ["searchable-directory", "unsearchable-directory", "file"])
+def test_a_change_time_alone_keeps_an_entry_live_except_a_searchable_directory(tmp_path, kind):
+    """A single-link file or a directory no one may search whose modification time
+    was set back still counts as active by its change time, which the back-dating
+    itself renews. A directory the walk can search counts by its modification time
+    only, so a chmod or a tool that restores its times does not keep a root live."""
     root = tmp_path / "root"
     (root / "r01").mkdir(parents=True)
     old = time.time() - 200 * HOUR
@@ -12204,12 +12370,19 @@ def test_a_change_time_alone_keeps_an_entry_live(tmp_path, kind):
     else:
         target = root / "r01"
     os.utime(target, (old, old))
+    if kind == "unsearchable-directory":
+        target.chmod(0o600)
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         verdict = review_scratch.judge_liveness_fd(fd, str(root), time.time(), 1.0)
     finally:
         os.close(fd)
-    assert verdict == ("fresh", str(target)), verdict
+        (root / "r01").chmod(0o700)
+    assert os.stat(target).st_ctime > old + 100 * HOUR  # the change time is fresh in every arm
+    if kind == "searchable-directory":
+        assert verdict[0] == "stale", verdict
+    else:
+        assert verdict == ("fresh", str(target)), verdict
 
 
 
@@ -14808,7 +14981,10 @@ def test_the_changelog_states_only_single_link_files_keep_a_root_live():
     """A hardlinked file is never evidence, so the release note must not
     say any file keeps a root live."""
     entry = _changelog_entry()
-    assert "A root stays live while any single-link file in it, or any directory below it, was modified or changed" in entry
+    assert (
+        "A root stays live while any single-link file in it was modified or changed, or any directory below it was "
+        "modified, within the orphan age." in entry
+    )
     assert "any file in it" not in entry
 
 
@@ -14908,8 +15084,9 @@ def _about_the_orphan_days():
         "file or to a directory), such as a heartbeat, reaches the moved root itself "
         "before the sweep's re-check, the re-check finds the root live and moves it back.",
         "A caller mistake is a usage error (exit 1), checked before any safety refusal: a malformed or too-long "
-        "`--session`, `--label` or `--lane` (for `begin`, `end` and `prune` as for `sweep`), a `--lane` given more "
-        "than once (`argument --lane: given more than once`), and a relative "
+        "`--session`, `--label` or `--lane` (for `begin`, `end` and `prune` as for `sweep`), a flag that takes a value "
+        "given more than once, such as `prune --keep 5 --keep 0` (`argument --keep: given more than once`), where "
+        "the last value would otherwise win and remove every round, and a relative "
         "`--root` or `--parent` or one with a `..` component. A root of `/`, a wrong root name, the home "
         "directory, a symlinked, non-directory or unsafe root, an unreadable root for `end` and `prune` (for "
         "`begin` it is a root it cannot create, exit 1), a marker naming another session, and a missing, "
@@ -14918,12 +15095,16 @@ def _about_the_orphan_days():
         "and writes only to hard-linked files (such as git objects a clone shares with another checkout) do not keep "
         "it alive. A file left with one link when another root's delete removes its other name reads as changed "
         "then, so a dead root that shares a hard-linked file with a root the sweep just deleted waits one more "
-        "orphan age before a later sweep removes it; nothing live is deleted. Liveness reads the later of an entry's "
-        "modification and change times (a directory the sweep cannot "
-        "search included), a no-marker root's activity by its change time and a leftover aside's by the later of its "
-        "modification and change times, so an entry whose modification time a tool set back (`touch -d`, `cp -a`, "
-        "`rsync -a`) still counts by the change time that setting made, and creating an entry in a directory below a "
-        "session root counts too, since it changes that directory's times. The sweep's own walk changes no time it "
+        "orphan age before a later sweep removes it; nothing live is deleted. Liveness reads the later of a file's "
+        "modification and change times, a directory's modification time (the later of both for a directory the sweep "
+        "cannot search), a no-marker root's activity by its change time and a leftover aside's by the later of its "
+        "modification and change times, so a file whose modification time a tool set back (`touch -d`, `cp -a`, "
+        "`rsync -a`) still counts by the change time that setting made, and creating, removing or renaming an entry in "
+        "a directory below a session root counts too, since it changes that directory's modification time. A "
+        "directory the sweep can search is not dated by its change time: the walk sees every write below it through "
+        "its modification time and its entries, while its change time also moves with a `chmod` or a tool that "
+        "restores times, such as `systemd-tmpfiles` after it cleans `/tmp` or an earlier delete that stopped "
+        "partway, so such a pass no longer keeps a dead root live for another orphan age. The sweep's own walk changes no time it "
         "reads: it opens and reads without changing anything below the root it judges, and its renames and stamps "
         "change only that root's own times, which never count. A round an older plugin version has just created, "
         "which holds only directories, is therefore "
@@ -15051,8 +15232,8 @@ def _about_the_orphan_days():
         "session's `prune --keep 0` emptied while the sweep held it aside is not kept for good.",
         ", or another directory took the root's name meanwhile,",
         "A directory below a root that the sweep cannot read and that no one may search (no `x` permission bit) "
-        "counts as an entry dated by the later of its own modification and change times, so a stale root holding "
-        "one is removed.",
+        "counts as an entry dated by the later of its own modification and change times (the only directory whose "
+        "change time counts), so a stale root holding one is removed.",
         "One with no marker and no `rNN` directory that changed within the last hour is reported as one another "
         "session's `begin` may still be making, without the advice to remove it by hand, is not recorded, and is "
         "judged again by the next sweep.",
@@ -15210,8 +15391,9 @@ def _about_the_orphan_days():
         "A record under the moved-aside root's own name that has lapsed, or whose times no longer match, does not hide one "
         "either.",
         "`begin` prints one `sweep stopped at its 20 s time budget; left for the next sweep: \"PATH\", \"PATH\"` warning "
-        "naming only roots a later sweep still has work on; an aside an earlier sweep could not delete is named too, "
-        "since a later sweep renames it back once it finds it live.",
+        "naming only roots a later sweep still has work on; an aside held by a cannot-delete record that came from its "
+        "root is named too, since a later sweep renames it back once it finds it live, while an aside held by its own "
+        "record is kept with the remove-by-hand line and is not named.",
     ],
     ids=[
         "no-marker", "pause-refresh", "aside-unreadable", "walk-limits", "no-evidence-kept", "tmpdir",
@@ -15897,8 +16079,8 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "a read-only marker you own is still refreshed",
             "end and prune warn and recreate a missing or blank marker",
             "a same-device bind mount, or a mount at the deletion target itself, is not detected",
-            "Exit codes: 0 ok; 1 a usage error (a malformed --session, --label or --lane, a --lane given more than "
-            "once, a relative --root or "
+            "Exit codes: 0 ok; 1 a usage error (a malformed --session, --label or --lane, a value flag given more "
+            "than once, a relative --root or "
             "--parent or one with a '..' component, an invalid flag, an invalid PACT_REVIEW_MIN_FREE_GB for begin, "
             "with or without --lane, when --min-free-gb is not given, or an invalid PACT_REVIEW_ORPHAN_HOURS for "
             "sweep when --orphan-hours is not given; a round-start begin with an invalid PACT_REVIEW_ORPHAN_HOURS "
@@ -16069,9 +16251,8 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "is at the name, the aside is still deleted, with a warning that the old root's rounds are lost when a directory is at the name just "
             "before or just after the delete (the warning names a non-directory there as one instead)",
             "when the aside itself could not be removed, while its device, inode and times are unchanged",
-            "A root is idle when no single-link file and no directory below it was modified or changed (its "
-            "modification or change time) within the orphan age",
-            "the root's own time never counts, so a root of only old directories is idle",
+            "A root is idle when no single-link file below it was modified or changed (its modification or change "
+            "time) and no directory below it was modified (its modification time) within the orphan age",            "the root's own time never counts, so a root of only old directories is idle",
             f"A root holding any entry dated over {review_scratch.FUTURE_SLACK_SECONDS / 3600:g} h ahead is kept however "
             "old its other entries are, while those entries are dated ahead; when the walk finds no fresh entry and "
             "nothing below stops it sooner (such as a directory it cannot read that someone may search, which keeps "
@@ -16160,7 +16341,7 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "or remove it by hand once its session is dead. A directory below a root or an aside that the walk cannot "
             "read keeps it without judging it ('cannot judge: unreadable directory \"PATH\"'), unless it has no search (x) "
             "permission for anyone: then it counts as an entry dated by the later of its own modification and change "
-            "times. An earlier sweeper's aside is judged like a root, except that one with nothing to date is removed "
+            "times, the only directory whose change time counts. An earlier sweeper's aside is judged like a root, except that one with nothing to date is removed "
             f"and one holding a file or directory dated over {review_scratch.FUTURE_SLACK_SECONDS / 3600:g} h ahead "
             "is treated as live (renamed back like any live aside) when nothing below stops its walk sooner.",
             f"A root with no marker and no rNN directory that changed within the last "

@@ -180,6 +180,12 @@ class _Parser(argparse.ArgumentParser):
     subcommand's own example, so the caller can paste a correct invocation.
     """
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Every value flag refuses a repeat; argparse would keep the last value.
+        self.register("action", None, _StoreOnce)
+        self.register("action", "store", _StoreOnce)
+
     def error(self, message):
         sys.stderr.write(f"review-scratch: error: {message}\n")
         example = EXAMPLES.get(self.prog.rsplit(" ", 1)[-1])
@@ -189,11 +195,20 @@ class _Parser(argparse.ArgumentParser):
 
 
 class _StoreOnce(argparse.Action):
-    """Store a flag's value, refusing the flag given twice (argparse keeps the last)."""
+    """Store a flag's value, refusing the flag given twice (argparse keeps the last).
+
+    The dests stored so far in this parse are kept on the namespace, so a flag
+    with a default still takes its one occurrence.
+    """
 
     def __call__(self, parser, namespace, values, option_string=None):
-        if getattr(namespace, self.dest, None) is not None:
+        given = getattr(namespace, "_given_flags", None)
+        if given is None:
+            given = set()
+            setattr(namespace, "_given_flags", given)
+        if self.dest in given:
             parser.error(f"argument {option_string}: given more than once")
+        given.add(self.dest)
         setattr(namespace, self.dest, values)
 
 
@@ -216,9 +231,9 @@ private root (no group/other bits) only a child's owner is checked. A tree
 deeper than RLIMIT_NOFILE allows reports leftovers (exit 4).
 
 Exit codes: 0 ok; 1 a usage error (a malformed --session, --label or --lane, a
---lane given more than once, a relative --root or --parent or one with a '..'
-component, an invalid flag, an invalid PACT_REVIEW_MIN_FREE_GB for begin, with
-or without --lane, when --min-free-gb is not given, or an invalid
+value flag given more than once, a relative --root or --parent or one with a
+'..' component, an invalid flag, an invalid PACT_REVIEW_MIN_FREE_GB for begin,
+with or without --lane, when --min-free-gb is not given, or an invalid
 PACT_REVIEW_ORPHAN_HOURS for sweep when --orphan-hours is not given; a
 round-start begin with an invalid PACT_REVIEW_ORPHAN_HOURS skips its sweep with
 a warning and keeps its own exit; begin --lane, end and prune never read
@@ -373,11 +388,12 @@ is kept. A moved-aside leftover that an interrupted sweep left behind
 deleted. It reaches only entries directly under --parent.
 --session must be exactly 8 lowercase hex characters; anything else exits 1.
 
-A root is idle when no single-link file and no directory below it was modified
-or changed (its modification or change time) within the orphan age; a file with
-more than one hard link never counts, so writes only to hard-linked files (such
-as git objects a clone shares with another checkout) do not keep a root alive;
-the root's own time never counts, so a root of only old directories is idle. A
+A root is idle when no single-link file below it was modified or changed (its
+modification or change time) and no directory below it was modified (its
+modification time) within the orphan age; a file with more than one hard link
+never counts, so writes only to hard-linked files (such as git objects a clone
+shares with another checkout) do not keep a root alive; the root's own time
+never counts, so a root of only old directories is idle. A
 file left with one link when another root's delete removes its other name reads
 as changed then, so a dead root sharing a hard-linked file with a root the
 sweep just deleted waits one more orphan age. A root with nothing to date is
@@ -390,7 +406,8 @@ it once those dates plus the orphan age pass, or remove it by hand once its
 session is dead. A directory below a root or an aside that the walk cannot read
 keeps it without judging it ('cannot judge: unreadable directory "PATH"'),
 unless it has no search (x) permission for anyone: then it counts as an entry
-dated by the later of its own modification and change times. An earlier
+dated by the later of its own modification and change times, the only
+directory whose change time counts. An earlier
 sweeper's aside is judged like a root, except that one with nothing to date is
 removed and one holding a file or directory dated over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is treated as
 live (renamed back like any live aside) when nothing below stops its walk
@@ -542,7 +559,7 @@ def build_parser():
     begin.add_argument("--root", required=True)
     begin.add_argument("--session", required=True)
     begin.add_argument("--label", required=True)
-    begin.add_argument("--lane", action=_StoreOnce)
+    begin.add_argument("--lane")
     begin.add_argument("--keep", type=int, default=2)
     begin.add_argument("--min-free-gb", type=float)
     begin.add_argument(
@@ -1862,9 +1879,10 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
     What counts is in HELP_SWEEP: files and directories below the candidate.
     Each directory's entries are judged before its subdirectories, and the walk
     returns at the first fresh one unless facts' "walk_on" goes on (see
-    judge_liveness_fd). A subdirectory that cannot be read gives
-    "unreadable" when it is searchable and is otherwise dated by the later of its
-    mtime and ctime; a vanished entry is skipped. A walk that ends with no other
+    judge_liveness_fd). A file is dated by the later of its mtime and ctime, a
+    searchable subdirectory (any x bit) by its mtime, and one with no x bit by the
+    later of its mtime and ctime. A subdirectory that cannot be read gives
+    "unreadable" when it is searchable; a vanished entry is skipped. A walk that ends with no other
     verdict, found no fresh entry, and skipped one dated over 1 h ahead gives
     no-evidence with FUTURE_DETAIL, however old its other entries are. With a
     deadline (a _monotonic() value) a walk still running stops with "budget". With
@@ -1938,7 +1956,9 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
                         if st.st_dev != root_dev:
                             return ("mount-point", f"mount point at {quoted(child)}"), []
                         subdirs.append((entry.name, child, st))
-                        dated = max(st.st_mtime, st.st_ctime)  # a change counts as activity
+                        # A searchable directory is walked, so its mtime shows every change in
+                        # it; only an unsearchable one is dated by its ctime too (see below).
+                        dated = st.st_mtime if st.st_mode & 0o111 else max(st.st_mtime, st.st_ctime)
                         if dated > now + FUTURE_SLACK_SECONDS:
                             future = True
                             continue
@@ -2008,7 +2028,11 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
                 return ("unreadable", f"unreadable directory {quoted(child)}")
             # No one may search it, so nothing below it can be created or changed
             # through a path, and making it searchable again is a chmod that sets its
-            # ctime: the later of its mtime and ctime bounds every such write. Not
+            # ctime: the later of its mtime and ctime bounds every such write. This is the
+            # only directory whose ctime is read: a searchable one is walked, so its mtime
+            # and its entries show every write below it, while its ctime also moves with a
+            # chmod or a tool that restores times (systemd-tmpfiles after cleaning /tmp,
+            # or a delete of ours that stopped after its fchmod), which is no activity. Not
             # covered: a process holding a descriptor or cwd below it can still write
             # there without changing either time. Accepted because a live session would
             # have to do nothing else for the whole orphan age, with no marker heartbeat.
