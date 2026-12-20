@@ -566,25 +566,21 @@ def _states_cap(line, pattern):
 # judgement the predicate cannot make, and it lands in review as a visible
 # one-line addition rather than as a silent widening of the pattern.
 #
-# KEYED ON THE PATH AND THE EXACT PHRASE THE PREDICATE MATCHES, not on the whole
-# line. The line is exempt only when it contains the phrase AND stops stating a
-# cap once the phrase is removed, so a restatement added ANYWHERE else on the
-# line still reds, and any edit to the phrase drops the exemption and forces the
-# judgement to be re-made. A whole-line key would also exempt a restatement
-# slipped into the rest of a long paragraph; a line NUMBER would drift.
-DECLARED_NON_RESTATEMENTS = (
-    # The pointer length for one index entry, not the index ceiling.
-    ("skills/pact-agent-teams/SKILL.md", "one line of fewer than 300 characters"),
-)
+# KEYED ON THE EXACT LINE TEXT, DELIBERATELY. Edit the line and the declaration
+# stops matching, so the guard flags it again and the judgement is re-made by
+# whoever changed it. A declaration keyed on a line NUMBER would drift the
+# moment anything above it moved, and would then exempt a line nobody judged.
+#
+# EMPTY TODAY, and that is the honest state: no shipped line currently carries
+# the shape without restating the ceiling. The mechanism is asserted anyway by
+# the arm below, which drives it with a synthetic table, so an empty production
+# list cannot make the machinery vacuous.
+DECLARED_NON_RESTATEMENTS = ()
 
 
-def _is_declared(rel, line, pattern, declarations=DECLARED_NON_RESTATEMENTS):
-    """True when a declared phrase at this path is the only cap statement on the line."""
-    return any(
-        str(rel) == drel and phrase in line
-        and not _states_cap(line.replace(phrase, ""), pattern)
-        for drel, phrase in declarations
-    )
+def _is_declared(rel, line, declarations=DECLARED_NON_RESTATEMENTS):
+    """True when this exact line, at this exact path, is a declared exception."""
+    return (str(rel), line.strip()) in declarations
 
 
 def _cap_sites(pattern):
@@ -603,7 +599,7 @@ def _cap_sites(pattern):
             continue
         rel = path.relative_to(PLUGIN_ROOT)
         for lineno, line in enumerate(text.splitlines(), 1):
-            if _states_cap(line, pattern) and not _is_declared(rel, line, pattern):
+            if _states_cap(line, pattern) and not _is_declared(rel, line):
                 hits.append(f"{rel}:{lineno}")
     return hits
 
@@ -623,7 +619,7 @@ def test_cap_stated_exactly_once_in_any_spelling(axis):
         f"{SINGLE_SOURCE}. If it carries the shape WITHOUT restating the ceiling "
         f"— a per-entry limit, a measurement, an example cost — then it is not a "
         f"duplicate and the predicate cannot tell: declare it in "
-        f"DECLARED_NON_RESTATEMENTS by path and the exact phrase it matches. Do NOT widen the "
+        f"DECLARED_NON_RESTATEMENTS by path and exact text. Do NOT widen the "
         f"pattern to exclude it; that is how the alphabet rots. "
         f"A count of ZERO means the rule was deleted, or that "
         f"{SUBJECT_TOKEN!r} no longer names the index file — fix the predicate, "
@@ -1365,71 +1361,64 @@ def test_known_over_block_still_over_blocks(text):
     )
 
 
-def test_a_declaration_suppresses_exactly_its_own_phrase():
+def test_a_declaration_suppresses_exactly_its_own_line():
     """The declared-exception machinery, driven by a SYNTHETIC table.
 
-    Driven by its own table rather than the production one, so each property
-    below is asserted on inputs built to break it, whatever the production
-    table happens to hold.
+    DELIBERATELY NOT DRIVEN BY THE PRODUCTION TABLE, which is empty. An empty
+    allowlist makes every assertion about it vacuously true, so the mechanism
+    would ship unasserted and would first be exercised on the day someone
+    depended on it. Passing the table as an argument is what makes that
+    impossible.
     """
     line = "Each `MEMORY.md` entry should be one line, under 150 characters."
-    phrase = "under 150 characters"
-    table = (("agents/example.md", phrase),)
-    size = CAP_AXES["size"].pattern
+    table = (("agents/example.md", line),)
 
-    assert _states_cap(line, size), (
+    assert _states_cap(line, CAP_AXES["size"].pattern), (
         "the fixture line no longer carries the shape, so this arm would pass "
         "vacuously; pick a line the predicate still flags."
     )
-    assert _is_declared("agents/example.md", line, size, table), (
-        "a declaration did not suppress its own phrase. DECLARED_NON_RESTATEMENTS "
-        "is keyed on (path, exact phrase) — check the key shape."
+    assert _is_declared("agents/example.md", line, table), (
+        "a declaration did not suppress its own line. DECLARED_NON_RESTATEMENTS "
+        "is keyed on (path, exact stripped text) — check the key shape."
     )
-    assert not _is_declared("agents/other.md", line, size, table), (
+    assert not _is_declared("agents/other.md", line, table), (
         "a declaration suppressed the same text at a DIFFERENT path. The key "
         "must include the path, or one judgement would exempt every copy."
     )
-    assert not _is_declared(
-        "agents/example.md", line.replace("150", "160"), size, table
-    ), (
-        "a declaration suppressed an EDITED phrase. The key must be the exact "
-        "phrase, so that changing it forces the judgement to be re-made."
-    )
-    assert not _is_declared(
-        "agents/example.md",
-        line + " The `MEMORY.md` index holds 25,000 characters.",
-        size,
-        table,
-    ), (
-        "a declaration suppressed a line that restates the ceiling OUTSIDE the "
-        "declared phrase. The exemption must cover the phrase and nothing else."
+    assert not _is_declared("agents/example.md", line + " Plus more.", table), (
+        "a declaration suppressed an EDITED line. The key must be the exact "
+        "text, so that changing the line forces the judgement to be re-made."
     )
 
 
 def test_every_declaration_is_live():
-    """A declaration for a phrase that no longer exists is a rotting exemption."""
-    for rel, phrase in DECLARED_NON_RESTATEMENTS:
+    """A declaration for a line that no longer exists is a rotting exemption.
+
+    VACUOUS WHILE THE TABLE IS EMPTY, and that is stated rather than hidden.
+    It arms itself the moment a first declaration is added, which is the moment
+    it starts to matter.
+    """
+    for rel, text in DECLARED_NON_RESTATEMENTS:
         path = PLUGIN_ROOT / rel
         assert path.is_file(), (
             f"DECLARED_NON_RESTATEMENTS names {rel}, which does not exist. A "
             f"declaration outliving its file silently exempts any future line "
             f"with the same text. Delete the entry."
         )
-        lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if phrase in ln]
-        assert lines, (
-            f"DECLARED_NON_RESTATEMENTS declares a phrase that is no longer in "
-            f"{rel}: {phrase!r}. Delete the entry — the judgement it carried was "
-            f"about text that has gone."
+        lines = [
+            ln.strip() for ln in path.read_text(encoding="utf-8").splitlines()
+        ]
+        assert text in lines, (
+            f"DECLARED_NON_RESTATEMENTS declares a line that is no longer in "
+            f"{rel}: {text!r}. Delete the entry — the judgement it carried was "
+            f"about a line that has gone."
         )
         assert any(
-            _states_cap(ln, spec.pattern) and _is_declared(rel, ln, spec.pattern)
-            for ln in lines
-            for spec in CAP_AXES.values()
+            _states_cap(text, spec.pattern) for spec in CAP_AXES.values()
         ), (
-            f"DECLARED_NON_RESTATEMENTS declares {phrase!r} in {rel}, but no line "
-            f"holding it is flagged by an arm and cleared by the declaration. The "
-            f"declaration is inert: delete it, or the table will read as though "
-            f"the guard is noisier than it is."
+            f"DECLARED_NON_RESTATEMENTS declares {text!r} in {rel}, but no arm "
+            f"would flag that line anyway. The declaration is inert: delete it, "
+            f"or the table will read as though the guard is noisier than it is."
         )
 
 

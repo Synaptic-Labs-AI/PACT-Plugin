@@ -287,11 +287,10 @@ def test_host_requirement_names_the_shell_and_the_file_tools(readme):
 
 @pytest.mark.parametrize("readme", READMES, ids=ids)
 @pytest.mark.parametrize("phrase", [
-    "On a host whose shell cannot reach it, agents still add a memory pointer when the file tools show "
-    "the index has room",
-    "and otherwise keep it pending in their handoffs instead of rolling up the index;",
-    "the handoff harvest refuses and says why.",
-], ids=["pointer added only with room", "pending instead of roll-up", "harvest refuses"])
+    "On a host whose shell cannot reach it, agents keep each new memory pointer pending in their handoffs",
+    "instead of adding it to the index,",
+    "and the handoff harvest refuses and says why.",
+], ids=["pointer kept pending", "not added to the index", "harvest refuses"])
 def test_host_requirement_says_what_happens_when_the_shell_cannot_reach(readme, phrase):
     """The requirement's last sentence: without shell reach, pointers stay pending and the harvest refuses."""
     _, host = _blockquote(_lines(readme), HOST_HEAD)
