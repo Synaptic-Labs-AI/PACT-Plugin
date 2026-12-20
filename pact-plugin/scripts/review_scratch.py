@@ -83,7 +83,7 @@ WALK_LIMIT = 1000000  # entries a liveness walk visits before it keeps the root
 # Entries a walk that goes on past its first fresh entry to date a found-live record
 # visits after that entry; it bounds what each sweep command spends on a huge live root.
 WALK_ON_LIMIT = 100000
-WALK_DEPTH_LIMIT = 128  # directories a liveness walk holds open below the root (one descriptor each)
+WALK_DEPTH_LIMIT = 128  # directories a liveness walk, or the delete, holds open below the root (one descriptor each)
 TOUCH_EVERY_ENTRIES = 1000  # a deleting sweeper offers to re-stamp its aside this often
 SWEEP_CACHE = ".pact-review-sweep-cache"  # in the sweeper's own root; never a round
 SWEEP_CACHE_MAX_BYTES = 1 << 20
@@ -295,7 +295,8 @@ such root is left for a later sweep. A delete that has started always finishes,
 so the sweep can take the budget plus at most one root's delete, plus, for each
 root it does not walk, a few fixed-size metadata reads, a marker read and, when
 there is no marker, one top-level listing (for an aside an earlier delete could
-not finish, also a lookup of the entry that stopped it); the prune of this
+not finish, also a lookup of the entry that stopped it); the listing of the
+parent, the read and write of the sweep's record file, and the prune of this
 session's own rounds and the clearing of their tmp directories before it are
 not bounded by the budget. A root whose walk needs more than the budget, or
 visits more than {WALK_LIMIT} entries, is never finished by begin, only by the sweep
@@ -393,13 +394,14 @@ modification or change time) and no directory below it was modified (its
 modification time) within the orphan age; a file with more than one hard link
 never counts, so writes only to hard-linked files (such as git objects a clone
 shares with another checkout) do not keep a root alive; the root's own time
-never counts, so a root of only old directories is idle. A searchable
-directory moved straight into a root's top level, or one that a copy holding
-no single-link file or unsearchable directory (cp -a, cp -al, rsync -a,
-tar -x) makes there or writes onto at any depth, reads by its own old
-modification times: a searchable directory is dated by its modification time
-only, which the move leaves and the copy restores, and any other directory
-modification time they change is the root's, which never counts. A
+never counts, so a root of only old directories is idle. A move or copy into a
+root that adds no single-link entry or unsearchable directory, and leaves every
+directory below the root with an old modification time, is not counted, since a
+searchable directory is dated by its modification time only and the root's own
+times never count: for example, a searchable directory moved straight into the
+root's top level, or a time-preserving copy whose own top directory is the
+destination or that lands at the top level (cp -a src/. dir/,
+rsync -a src/ dir/, tar -x of an archive holding ./, cp -al). A
 file left with one link when another root's delete removes its other name reads
 as changed then, so a dead root sharing a hard-linked file with a root the
 sweep just deleted waits one more orphan age. A root with nothing to date is
@@ -514,7 +516,7 @@ warn about the entry limit again, and a root that cannot be deleted is tried
 again once per session.
 
 Not closed: what a process inside the tree writes after the re-check, or during
-it into a directory the re-check has already passed, is deleted; without
+it into a directory the re-check has already listed, can be deleted; without
 no-replace renames an empty directory made at the aside name can be replaced; a
 sweeper stuck inside one system call (a hung filesystem) stops re-stamping its
 aside, which it last stamped up to {STAMP_EVERY_SECONDS / 60:g} min earlier, so after {(LEFTOVER_ACTIVE_SECONDS - STAMP_EVERY_SECONDS) / 60:g} min stuck
@@ -1306,6 +1308,26 @@ def open_dir_at(parent_fd, name):
         return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
 
 
+class _Failure(tuple):
+    """One failed delete step, (path, message); errno is its OSError's, or None."""
+
+    errno = None
+
+
+def _failure(path, exc):
+    """The (path, message) failure for an OSError, carrying its errno."""
+    item = _Failure((path, f"{type(exc).__name__}: {exc}"))
+    item.errno = exc.errno
+    return item
+
+
+def _listing(fd):
+    """Every entry of an open directory, read in full; the scandir's own descriptor
+    is closed before this returns, so a caller holding fd holds only fd."""
+    with os.scandir(fd) as entries:
+        return list(entries)
+
+
 def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None):
     """Remove every entry of an open directory, never following a symlink.
 
@@ -1317,8 +1339,11 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None):
 
     Explicit stack, not recursion: a deep round (the probe round held a
     1500-deep tree) must not hit Python's recursion limit and leave the tree
-    undeleted. Each frame owns one open directory fd and its scandir iterator;
-    a child frame is rmdir'd when its iterator is exhausted.
+    undeleted. Each frame owns one open directory fd and its listing, read in
+    full before the walk descends, so each level holds one descriptor, as in the
+    liveness walk (WALK_DEPTH_LIMIT); a child frame is rmdir'd when its listing is
+    exhausted. An entry made after its directory was listed is not removed, so
+    that directory's rmdir fails and the tree is kept.
     """
     root_dev = os.fstat(fd).st_dev
     seen = 0
@@ -1326,7 +1351,7 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None):
         {
             "fd": fd,
             "path": display_path,
-            "entries": os.scandir(fd),
+            "entries": iter(_listing(fd)),  # an error here raises, as its callers expect
             "parent_fd": None,
             "name": None,
             "failed_before": 0,
@@ -1337,7 +1362,6 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None):
         try:
             entry = next(frame["entries"])
         except StopIteration:
-            frame["entries"].close()
             stack.pop()
             if frame["parent_fd"] is not None:
                 os.close(frame["fd"])
@@ -1347,14 +1371,7 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None):
                     except FileNotFoundError:
                         pass  # removed by someone else meanwhile: already gone
                     except OSError as exc:
-                        failures.append((frame["path"], f"{type(exc).__name__}: {exc}"))
-            continue
-        except OSError as exc:
-            failures.append((frame["path"], f"{type(exc).__name__}: {exc}"))
-            frame["entries"].close()
-            stack.pop()
-            if frame["parent_fd"] is not None:
-                os.close(frame["fd"])
+                        failures.append(_failure(frame["path"], exc))
             continue
         if frame["parent_fd"] is None and entry.name == keep:
             continue
@@ -1375,13 +1392,13 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None):
                     # Swapped for a link or a file after the scan: unlink, never follow.
                     os.unlink(entry.name, dir_fd=frame["fd"])
                 else:
-                    failures.append((entry_path, f"{type(exc).__name__}: {exc}"))
+                    failures.append(_failure(entry_path, exc))
                 continue
             try:
                 child_st = os.fstat(child_fd)
             except OSError as exc:
                 os.close(child_fd)
-                failures.append((entry_path, f"{type(exc).__name__}: {exc}"))
+                failures.append(_failure(entry_path, exc))
                 continue
             if child_st.st_dev != root_dev:
                 # Only a different-device child is detected here; a same-device
@@ -1393,10 +1410,10 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None):
                 continue
             try:
                 os.fchmod(child_fd, 0o700)  # fchmod FIRST, so a read-only tree is deletable
-                child_entries = os.scandir(child_fd)
+                child_entries = _listing(child_fd)
             except OSError as exc:
                 os.close(child_fd)
-                failures.append((entry_path, f"{type(exc).__name__}: {exc}"))
+                failures.append(_failure(entry_path, exc))
                 continue
             if touch is not None:
                 touch()
@@ -1404,7 +1421,7 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None):
                 {
                     "fd": child_fd,
                     "path": entry_path,
-                    "entries": child_entries,
+                    "entries": iter(child_entries),
                     "parent_fd": frame["fd"],
                     "name": entry.name,
                     "failed_before": len(failures),
@@ -1413,7 +1430,7 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None):
         except FileNotFoundError:
             continue  # an unlink found it already removed by someone else: already gone
         except OSError as exc:
-            failures.append((entry_path, f"{type(exc).__name__}: {exc}"))
+            failures.append(_failure(entry_path, exc))
 
 
 def _remove_tree_at(parent_fd, name, display_path, failures, warnings):
@@ -2082,12 +2099,12 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
                 if not failures:
                     clear_dir_fd(fd, display, failures, warnings, touch)
             except OSError as exc:
-                failures.append((display, f"{type(exc).__name__}: {exc}"))
+                failures.append(_failure(display, exc))
             if not failures:
                 break
         pinned = os.fstat(fd)
     except OSError as exc:
-        failures.append((display, f"{type(exc).__name__}: {exc}"))
+        failures.append(_failure(display, exc))
         pinned = None
     finally:
         os.close(fd)
@@ -2098,13 +2115,13 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
     except FileNotFoundError:
         return []
     except OSError as exc:
-        return [(display, f"{type(exc).__name__}: {exc}")]
+        return [_failure(display, exc)]
     if (st.st_dev, st.st_ino) != (pinned.st_dev, pinned.st_ino):
         return [(display, "changed before removal")]
     try:
         os.rmdir(name, dir_fd=parent_fd)
     except OSError as exc:
-        return [(display, f"{type(exc).__name__}: {exc}")]
+        return [_failure(display, exc)]
     return []
 
 
@@ -3282,7 +3299,15 @@ class _SweepCandidate:
         for path, error in failures:
             self.fail(path, error)
         # Recorded so later sweeps keep the aside, with a line saying so, instead
-        # of failing on it again at every sweep; a hit only ever keeps it.
+        # of failing on it again at every sweep; a hit only ever keeps it. A delete
+        # stopped only by transient errors (such as running out of descriptors) is
+        # not recorded: a later sweep judges it again.
+        transient = all(getattr(item, "errno", None) in TRANSIENT_ERRNOS for item in failures)
+        if transient:
+            self.warnings.append(
+                f"{UNJUDGED_PREFIX}{quoted(self.new_display)} although it is stale: "
+                f"{CANNOT_DELETE_REASON}: {failures[0][1]}; not recorded, so {JUDGED_AGAIN_TAIL}"
+            )
         try:
             ast = os.stat(self.new, dir_fd=self.parent_fd, follow_symlinks=False)
         except OSError:
@@ -3306,7 +3331,8 @@ class _SweepCandidate:
                 self.parent_fd, self.new, self.new_display, self.tag, self.fst
             )
             if restored is None:
-                self.cache_out[self.new] = record
+                if not transient:
+                    self.cache_out[self.new] = record
             else:
                 # The record moves with it (same device and inode). Later sweeps judge
                 # the root first and honour the record only when it is stale, so a
@@ -3320,7 +3346,7 @@ class _SweepCandidate:
                     rst = None
                 if rst is not None and (rst.st_dev, rst.st_ino) == (
                     self.fst.st_dev, self.fst.st_ino
-                ):
+                ) and not transient:
                     record["mtime_ns"], record["ctime_ns"] = rst.st_mtime_ns, rst.st_ctime_ns
                     self.cache_out[root_name] = record
                 # The failed entries now live under the restored root; an item
