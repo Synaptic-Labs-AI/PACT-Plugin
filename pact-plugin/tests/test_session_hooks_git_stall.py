@@ -10,9 +10,9 @@ Summary: The session hooks, each run as its own process with a `git` on PATH
          to continue, keeps asking after one slow answer.
 Used by: pytest. Real hook scripts and real repositories; the fake git is
          tests/fixtures/fake_git.py, the frames tests/fixtures/role_frames.py.
-         No resolver is patched. About 21 s of real waits: four runs of about
-         5 s (three blocked session or prompt hooks and the commit check) and
-         one of 1 s.
+         No resolver is patched. About 26 s of real waits: five runs of about
+         5 s (three blocked session or prompt hooks, the commit check and a
+         start stalled by an include FIFO) and one of 1 s.
          This module never raises git's timeout exception in this process and
          never replaces `subprocess.run`: it runs a hook script in this
          process, where the guard answers True, so either would arm the note
@@ -22,14 +22,14 @@ Used by: pytest. Real hook scripts and real repositories; the fake git is
 Counter-test, measured by a source-only revert of the note (both production
 files, git_helpers.py and project_scope.py, restored from the base commit,
 these tests left in place):
-  this file alone (23 tests): 16 failed, 7 passed. Red: the three blocked
+  this file alone (25 tests): 17 failed, 8 passed. Red: the four blocked
     arms, which each wait three times; twelve arms of the guard, which the
     pre-fix helper does not have; and the non-hook arm, whose script passes
     the note's parameter, which the pre-fix helper does not take. Green: the
     healthy and fast-refusal arms, the commit-check arm and the hooks.json
     pin, which the fix leaves unchanged.
-  with tests/test_git_unanswered_note.py in one session (55 tests):
-    16 failed, 7 passed, 32 errors.
+  with tests/test_git_unanswered_note.py in one session (59 tests):
+    17 failed, 8 passed, 34 errors.
 """
 
 from __future__ import annotations
@@ -187,6 +187,37 @@ def test_s2b_a_nested_worktree_blocked_only_there_waits_once_and_keeps_the_main_
     assert "Session info updated in project CLAUDE.md" in _context(resumed)
     assert fake_git.record(world).read_bytes() == record
     assert not (world.wt / ".claude" / "CLAUDE.md").exists()
+
+
+def test_the_real_git_stalled_by_an_include_fifo_waits_once(tmp_path):
+    """The issue's own stall shape, with the real git: `.git/config` includes
+    a FIFO, which git opens for reading and waits on. The first question
+    waits out its 5 s and the note answers the rest, so the start costs one
+    wait instead of three, and says what a blocked start always said."""
+    world = fake_git.world(tmp_path)
+    files = _files(world.project)
+    fake_git.block_include(world.project)
+
+    blocked, asked = _run(world, "session_init", _LEAD_START, "real", source="startup")
+
+    assert asked == ["main rev-parse --git-dir"]
+    assert _UNKNOWN in _context(blocked)
+    assert blocked.out["systemMessage"].endswith(_SKIPPED)
+    assert _files(world.project) == files
+    assert not list(world.home.rglob("CLAUDE.md"))
+
+
+def test_a_healthy_worktree_resume_asks_ten_questions(tmp_path):
+    """The count the release note quotes for a resume in a linked worktree
+    that has its record. Git answers every time, so nothing is waited on."""
+    world = fake_git.world(tmp_path, "nested")
+    _run(world, "session_init", _LEAD_START, "real", project=world.wt, source="startup")
+
+    resumed, asked = _run(world, "session_init", _LEAD_START, "real",
+                          project=world.wt, source="resume")
+
+    assert len(asked) == 10, asked
+    assert _known_root(resumed, world.project)
 
 
 def test_s7_an_unrecorded_leads_first_prompt_waits_once(tmp_path):

@@ -3,7 +3,9 @@ Location: pact-plugin/tests/fixtures/fake_git.py
 Summary: A `git` first on a hook child's PATH that writes each launch to a log
          before it answers: never (it outlasts the hook's timeout), a refusal
          at once, never on its first launch only, or the real git, behind one
-         slow answer when a test asks for it. The same
+         slow answer when a test asks for it. Also the two ways to stall the
+         REAL git inside a checkout (a FIFO the config includes, a FIFO in a
+         worktree's admin dir). The same
          file builds the child environment, runs a hook as its own process and
          lays out the repositories the git-stall arms start from.
 Used by: tests/test_session_hooks_git_stall.py and
@@ -158,6 +160,18 @@ def block_worktree(worktree: Path) -> Path:
     commondir.unlink()
     os.mkfifo(commondir)
     return commondir
+
+
+def block_include(project: Path) -> Path:
+    """Make the real git block on every question asked in `project`: its
+    `.git/config` gains `[include] path = <FIFO>`, which git opens for reading
+    and waits on. The issue's own stall shape. The FIFO sits beside the
+    checkout and never gets a writer; the hook's timeout kills git."""
+    fifo = project.parent / "blocking.fifo"
+    os.mkfifo(fifo)
+    with open(project / ".git" / "config", "a", encoding="utf-8") as config:
+        config.write(f"\n[include]\n\tpath = {fifo}\n")
+    return fifo
 
 
 def record(world: SimpleNamespace) -> Path:

@@ -1,8 +1,10 @@
 """
 Location: pact-plugin/hooks/shared/git_helpers.py
 Summary: Narrow subprocess wrapper for git CLI calls from PACT hooks.
-Used by: shared/project_scope.py, whose four readers that answer "unknown"
-         on None pass `skip_after_timeout=True`; git_commit_check.get_staged_files,
+Used by: shared/project_scope.py, whose four readers pass
+         `skip_after_timeout=True` because their callers answer "unknown" on
+         None (one of the four answers False, and its caller turns that into
+         could-not-run); git_commit_check.get_staged_files,
          get_staged_file_content and check_env_file_in_gitignore; and
          shared/wrap_up_record.py. None of the others passes it.
 
@@ -210,11 +212,11 @@ def run_git(
         once_per_pass: a READ that `answered_once` asks once per
              `git_results_pass`; leave False for anything that changes the
              repository.
-        skip_after_timeout: a READ whose None every caller reads as "unknown",
-             asked in a hook process. Lets a later such call in the same
-             directory be answered from the note, and lets this call's own
-             timeout be written there. Leave False for a reader that treats
-             None as anything else.
+        skip_after_timeout: a READ that answers "unknown" on None, or whose
+             callers do, asked in a hook process. Lets a later such call in
+             the same directory be answered from the note, and lets this
+             call's own timeout be written there. Leave False for a reader
+             that treats None as anything else.
 
     Outside a pass in a hook process, a call with `skip_after_timeout=True`
     asked in a directory where an earlier such call already ran out of a
@@ -222,7 +224,9 @@ def run_git(
     once, the value a timeout gives. A call without it is never answered from
     the note and never writes it. A command that starts with `--git-dir` is
     never skipped. A `timeout` that is not a number disables both: the call
-    reaches git as it is and nothing is written.
+    reaches git as it is and nothing is written. A success does not clear
+    the note. Every reader that passes `skip_after_timeout=True` uses the
+    default timeout, so no later call is shorter than a noted wait.
 
     Returns:
         CompletedProcess on success-path (regardless of returncode); None on

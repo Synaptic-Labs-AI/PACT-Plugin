@@ -3,16 +3,17 @@ Location: pact-plugin/tests/test_git_unanswered_note.py
 Summary: In a hook process, after one timeout in a directory `run_git`
          answers the later questions about that directory with None without
          launching git, for the callers that ask it (`skip_after_timeout=True`,
-         the four project_scope readers that turn None into "unknown"). A
-         question about another directory, or with a longer wait, still
-         launches. A refusal, a missing git and a timeout inside a
+         the four project_scope readers whose callers turn None into
+         "unknown"). A question about another directory, or with a longer
+         wait, still launches. A refusal, a missing git and a timeout inside a
          `git_results_pass` record nothing, a command that starts with
          `--git-dir` is never skipped, a call that does not ask for it is
          never answered from the note and never writes it, and outside a hook
          process nothing is read or written. Three layouts also run the real
          `session_init.main()` here, and one census names every module that
-         can arm the note for a later test: one that runs a hook in this
-         process, or turns the guard on, without emptying the note.
+         can arm the note for a later test: one that can deliver a timeout
+         and runs a hook in this process, or turns the guard on without
+         emptying the note.
 Used by: pytest. A fake `subprocess.run` answers every git launch at once, so
          no arm waits; the child-process arms with a real wait and the arms of
          the guard itself are in tests/test_session_hooks_git_stall.py.
@@ -23,10 +24,10 @@ Used by: pytest. A fake `subprocess.run` answers every git launch at once, so
 Counter-test, measured by a source-only revert of the note (both production
 files, git_helpers.py and project_scope.py, restored from the base commit,
 these tests left in place):
-  this file alone (32 tests): 32 errors. The pre-fix helper has neither the
+  this file alone (34 tests): 34 errors. The pre-fix helper has neither the
     note nor its guard, so every arm fails in its first fixture.
-  with tests/test_session_hooks_git_stall.py in one session (55 tests):
-    16 failed, 7 passed, 32 errors.
+  with tests/test_session_hooks_git_stall.py in one session (59 tests):
+    17 failed, 8 passed, 34 errors.
 """
 
 from __future__ import annotations
@@ -436,24 +437,41 @@ _TIMEOUT_DELIVERY = [
     re.compile(r"""subprocess\s*,\s*["'](?:run|Popen)["']"""),
     re.compile(r"subprocess\.(?:run|Popen)\s*=(?!=)"),
 ]
-# The guard, replaced by a patch: a `setattr` or `patch` call that names
-# `_hook_process`, or an assignment to it. A module that only reads the
-# guard is not named. A patch built at run time is not seen.
+# The guard, turned on by a patch. Two patches do it, each read by its
+# spelling on one line: a `setattr` or `patch` call that names
+# `_hook_process`, or an assignment to it; and a `setattr` call, or an
+# assignment, that gives the main module's `__file__` a new value (a hooks
+# path makes the process a hook one; the value itself is not read). A module
+# that only reads the guard is not named.
+# Limits, none of them in the tree today: a `setattr` call whose arguments
+# start on the next line is not seen, and a sentence that quotes a spelling
+# is taken for a patch. A patch built at run time is not seen.
 _GUARD = re.compile(
-    r"""\b(?:setattr|patch(?:\.\w+)?)\([^)\n]*_hook_process|_hook_process\s*=(?!=)"""
+    r"""\b(?:setattr|patch(?:\.\w+)?)\([^)\n]*_hook_process"""
+    r"""|_hook_process\s*=(?!=)"""
+    r"""|__main__["']\]\s*(?:,\s*["']__file__["']|\.\s*__file__\s*=(?!=))"""
 )
+# The ways a module can arm the note for a later test of its worker.
 _CAN_ARM_THE_NOTE = _TIMEOUT_DELIVERY + [_GUARD]
 # A module that empties the note itself keeps what it arms from reaching a
-# later test.
+# later test. The census goes by the presence of a `clear()` call, not its
+# use: the start-of-test check of the fixture above is the backstop that
+# names a leak when a module has the call and does not use it.
 _EMPTIES_THE_NOTE = re.compile(r"\b_UNANSWERED\s*\.\s*clear\s*\(")
-# One way of arming the note per pattern above, each matched by that pattern
-# alone: the planted modules of the per-pattern control.
+# One way of arming the note per delivery pattern, each matched by that
+# pattern alone: the planted modules of the per-pattern control.
 _ONE_WAY_TO_ARM = [
     "raise subprocess.TimeoutExpired(command, 5)\n",
     'monkeypatch.setattr("shared.git_helpers.subprocess.run", never_answers)\n',
     'monkeypatch.setattr(subprocess, "run", never_answers)\n',
     "subprocess.run = never_answers\n",
+]
+# One patch per spelling that turns the guard on, each matched by `_GUARD`
+# alone.
+_ONE_WAY_TO_TURN_THE_GUARD_ON = [
     'monkeypatch.setattr(git_helpers, "_hook_process", lambda: True)\n',
+    'monkeypatch.setattr(sys.modules["__main__"], "__file__", "hooks/session_init.py")\n',
+    'sys.modules["__main__"].__file__ = "hooks/session_init.py"\n',
 ]
 
 
@@ -525,21 +543,21 @@ def _runs_a_hook_in_this_process(text: str) -> bool:
 
 def _modules_that_can_arm_the_note(tests: Path) -> "tuple[list[str], list[str]]":
     """The modules under `tests` that run a hook in this process, and those
-    that can arm the note for a later test: a module that runs a hook that
-    way and names the timeout exception, a replacement of `subprocess.run` or
-    the guard; or one that names the guard and such a way to deliver a
-    timeout without runpy and never empties the note. This module turns the
+    that can arm the note for a later test: a module that names a way to
+    deliver a timeout to `run_git` and either runs a hook that way, or turns
+    the guard on by a patch and never empties the note. This module turns the
     guard on itself and empties the note around each of its tests, so it is
-    not named."""
+    not named; the seam module turns it on too and delivers no timeout."""
     running, arming = [], []
     for path in sorted(tests.rglob("*.py")):
         text = path.read_text(encoding="utf-8")
-        delivers = any(pattern.search(text) for pattern in _TIMEOUT_DELIVERY)
         if _runs_a_hook_in_this_process(text):
             running.append(path.name)
-            if delivers or _GUARD.search(text):
-                arming.append(path.name)
-        elif _GUARD.search(text) and delivers and not _EMPTIES_THE_NOTE.search(text):
+        if not any(pattern.search(text) for pattern in _TIMEOUT_DELIVERY):
+            continue
+        if path.name in running or (
+            _GUARD.search(text) and not _EMPTIES_THE_NOTE.search(text)
+        ):
             arming.append(path.name)
     return running, arming
 
@@ -548,8 +566,8 @@ def test_no_module_that_runs_a_hook_in_this_process_can_arm_the_note():
     """A hook run in this process through runpy is a hook process to the
     guard, so a timeout delivered there arms the note for every later test
     of the same worker. A module that runs a hook that way therefore names
-    neither the timeout exception, a replacement of `subprocess.run` nor the
-    guard; and a module that turns the guard on itself empties the note."""
+    neither the timeout exception nor a replacement of `subprocess.run`; and
+    a module that turns the guard on itself empties the note."""
     own = Path(__file__).read_text(encoding="utf-8")
     assert any(pattern.search(own) for pattern in _CAN_ARM_THE_NOTE)
     running, arming = _modules_that_can_arm_the_note(_TESTS)
@@ -557,12 +575,12 @@ def test_no_module_that_runs_a_hook_in_this_process_can_arm_the_note():
     assert arming == []
 
 
-@pytest.mark.parametrize("index", range(len(_CAN_ARM_THE_NOTE)),
-                         ids=["exception", "target-string", "target-args", "assignment", "guard"])
+@pytest.mark.parametrize("index", range(len(_TIMEOUT_DELIVERY)),
+                         ids=["exception", "target-string", "target-args", "assignment"])
 def test_a_module_that_runs_a_hook_here_and_arms_the_note_is_reported(tmp_path, index):
-    """One planted module per pattern, each naming that pattern alone. When a
-    pattern stops matching, its own planted module is no longer reported and
-    this arm fails; the other four stay green."""
+    """One planted module per delivery pattern, each naming that pattern
+    alone. When a pattern stops matching, its own planted module is no longer
+    reported and this arm fails; the other three stay green."""
     planted = tmp_path / "planted.py"
     planted.write_text(
         "import runpy\n"
@@ -588,12 +606,16 @@ def test_every_spelling_of_a_run_as_main_is_seen(tmp_path, body):
     assert _modules_that_can_arm_the_note(tmp_path) == ([planted.name], [planted.name])
 
 
-def test_a_module_that_turns_the_guard_on_without_emptying_the_note_is_named(tmp_path):
+@pytest.mark.parametrize("patch", _ONE_WAY_TO_TURN_THE_GUARD_ON,
+                         ids=["guard-function", "main-file-setattr", "main-file-assignment"])
+def test_a_module_that_turns_the_guard_on_without_emptying_the_note_is_named(tmp_path, patch):
     """No runpy: the module turns the guard on itself and delivers a
     timeout. The note it arms outlives its test, so it is named like a module
-    that runs a hook in this process."""
+    that runs a hook in this process. One arm per patch: when the census
+    stops reading a spelling, its own arm fails and the other two stay
+    green."""
     planted = tmp_path / "patched.py"
-    planted.write_text(_ONE_WAY_TO_ARM[4] + _ONE_WAY_TO_ARM[0], encoding="utf-8")
+    planted.write_text(patch + _ONE_WAY_TO_ARM[0], encoding="utf-8")
     assert _modules_that_can_arm_the_note(tmp_path) == ([], [planted.name])
 
 
@@ -602,9 +624,18 @@ def test_a_module_that_turns_the_guard_on_and_empties_the_note_is_not_named(tmp_
     so the note it arms cannot reach another test."""
     planted = tmp_path / "careful.py"
     planted.write_text(
-        _ONE_WAY_TO_ARM[4] + _ONE_WAY_TO_ARM[0] + "git_helpers._UNANSWERED.clear()\n",
+        _ONE_WAY_TO_TURN_THE_GUARD_ON[0] + _ONE_WAY_TO_ARM[0]
+        + "git_helpers._UNANSWERED.clear()\n",
         encoding="utf-8",
     )
+    assert _modules_that_can_arm_the_note(tmp_path) == ([], [])
+
+
+def test_a_module_that_turns_the_guard_on_and_delivers_no_timeout_is_not_named(tmp_path):
+    """What the seam module does: it turns the guard on to assert its answer
+    and never delivers a timeout, so nothing it does can arm the note."""
+    planted = tmp_path / "reads.py"
+    planted.write_text(_ONE_WAY_TO_TURN_THE_GUARD_ON[1], encoding="utf-8")
     assert _modules_that_can_arm_the_note(tmp_path) == ([], [])
 
 
