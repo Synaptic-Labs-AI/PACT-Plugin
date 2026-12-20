@@ -3,16 +3,18 @@ Location: pact-plugin/tests/test_session_hooks_git_stall.py
 Summary: The session hooks, each run as its own process with a `git` on PATH
          that logs every launch. A checkout whose git does not answer costs
          one wait per directory inside one hook process (it cost three and
-         four), says the same decline as before and writes nothing; healthy
-         and fast-refusing runs ask exactly what they asked before; the note
-         is off outside a hook process and on for every spelling a hook is
-         launched with; and the commit check, which reads None as permission
-         to continue, keeps asking after one slow answer.
+         four), says the same decline as before and writes nothing; a worktree
+         listing that stalls alone costs its one wait and the root is still
+         recovered; healthy and fast-refusing runs ask exactly what they asked
+         before; the note is off outside a hook process and on for every
+         spelling a hook is launched with; and the commit check, which reads
+         None as permission to continue, keeps asking after one slow answer.
 Used by: pytest. Real hook scripts and real repositories; the fake git is
          tests/fixtures/fake_git.py, the frames tests/fixtures/role_frames.py.
-         No resolver is patched. About 26 s of real waits: five runs of about
-         5 s (three blocked session or prompt hooks, the commit check and a
-         start stalled by an include FIFO) and one of 1 s.
+         No resolver is patched. About 32 s of real waits: six runs of about
+         5 s (three blocked session or prompt hooks, the commit check, a
+         start stalled by an include FIFO and a resume stalled in its worktree
+         listing) and one of 1 s.
          This module never raises git's timeout exception in this process and
          never replaces `subprocess.run`: it runs a hook script in this
          process, where the guard answers True, so either would arm the note
@@ -22,14 +24,16 @@ Used by: pytest. Real hook scripts and real repositories; the fake git is
 Counter-test, measured by a source-only revert of the note (both production
 files, git_helpers.py and project_scope.py, restored from the base commit,
 these tests left in place):
-  this file alone (25 tests): 17 failed, 8 passed. Red: the four blocked
+  this file alone (26 tests): 17 failed, 9 passed. Red: the four blocked
     arms, which each wait three times; twelve arms of the guard, which the
     pre-fix helper does not have; and the non-hook arm, whose script passes
     the note's parameter, which the pre-fix helper does not take. Green: the
     healthy and fast-refusal arms, the commit-check arm and the hooks.json
-    pin, which the fix leaves unchanged.
-  with tests/test_git_unanswered_note.py in one session (59 tests):
-    17 failed, 8 passed, 34 errors.
+    pin, which the fix leaves unchanged; and the stalled-listing arm, because
+    the base has no note and asks the record's two verification questions
+    too (12 launches there against 11 with the note; the arm counts eight).
+  with tests/test_git_unanswered_note.py in one session (66 tests):
+    17 failed, 9 passed, 40 errors.
 """
 
 from __future__ import annotations
@@ -70,12 +74,15 @@ def _context(run) -> str:
     return run.out.get("hookSpecificOutput", {}).get("additionalContext", "")
 
 
-def _run(world, hook, factory, mode, project=None, **fields):
+def _run(world, hook, factory, mode, project=None, slow="", **fields):
     """Run `hook` in `world` with the fake git answering per `mode`. Returns
     the run and the git questions asked, oldest first."""
     project = world.project if project is None else project
-    fake_git.fake_git(world.bin, world.log, mode)
+    fake_git.fake_git(world.bin, world.log, mode, slow)
     world.log.unlink(missing_ok=True)
+    # The mark of an earlier stalled launch, so that one found after the run
+    # was made by this run.
+    Path(f"{world.log}.slow").unlink(missing_ok=True)
     run = fake_git.run_hook(hook, fake_git.frame(factory, project, **fields),
                             fake_git.hook_env(world, project), project)
     # A first healthy start prints a session_resume warning on stderr, before
@@ -220,6 +227,29 @@ def test_a_healthy_worktree_resume_asks_ten_questions(tmp_path):
     assert _known_root(resumed, world.project)
 
 
+def test_a_stalled_worktree_listing_waits_once_and_the_root_is_still_recovered(tmp_path):
+    """Only the worktree listing is slow: git stalls on a linked worktree
+    that does not respond (the listing reads each worktree's admin records)
+    while rev-parse in the same checkout answers. The listing's wait must
+    not answer for rev-parse, so the record's two verification questions are
+    asked and the root is recovered, as before the note existed. With the
+    note keyed by directory alone both were skipped and the root was
+    unknown."""
+    world = fake_git.world(tmp_path, "nested")
+    _run(world, "session_init", _LEAD_START, "real", project=world.wt, source="startup")
+
+    resumed, asked = _run(world, "session_init", _LEAD_START, "real", project=world.wt,
+                          source="resume",
+                          slow=f"-C {world.project} worktree list --porcelain -z")
+
+    assert Path(f"{world.log}.slow").is_file()  # the listing is the launch that stalled
+    assert asked[5:8] == ["main worktree list --porcelain -z",
+                          "main rev-parse --show-toplevel",
+                          "main rev-parse --git-common-dir"], asked
+    assert _known_root(resumed, world.project)
+    assert "Session info updated in project CLAUDE.md" in _context(resumed)
+
+
 def test_s7_an_unrecorded_leads_first_prompt_waits_once(tmp_path):
     """No session start has run in this world: there is no context file and
     no worktree record, so the prompt gate asks three times before the fix."""
@@ -269,7 +299,7 @@ _ASK_THRICE = """\
 import json
 from shared import git_helpers
 
-ask = dict(timeout=1, skip_after_timeout=True)
+ask = dict(timeout=1, skip_after_timeout="rev-parse")
 answers = [git_helpers.run_git(["rev-parse", flag], **ask)
            for flag in ("--git-dir", "--git-dir", "--git-common-dir")]
 print(json.dumps([None if answer is None else answer.returncode for answer in answers]))

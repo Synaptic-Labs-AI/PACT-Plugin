@@ -1,15 +1,20 @@
 """
 Location: pact-plugin/tests/test_git_unanswered_note.py
 Summary: In a hook process, after one timeout in a directory `run_git`
-         answers the later questions about that directory with None without
-         launching git, for the callers that ask it (`skip_after_timeout=True`,
-         the four project_scope readers whose callers turn None into
-         "unknown"). A question about another directory, or with a longer
-         wait, still launches. A refusal, a missing git and a timeout inside a
+         answers the later questions of that directory and question family
+         with None without launching git, for the callers that ask it (a
+         `skip_after_timeout` family: project_scope's three rev-parse readers
+         and its worktree-listing reader, whose callers turn None into
+         "unknown"). A rev-parse wait also answers a worktree listing in that
+         directory; a listing's wait answers only listings, because a listing
+         can stall alone while rev-parse still answers and recovers the root.
+         A question about another directory, or with a longer wait, still
+         launches. A refusal, a missing git and a timeout inside a
          `git_results_pass` record nothing, a command that starts with
          `--git-dir` is never skipped, a call that does not ask for it is
-         never answered from the note and never writes it, and outside a hook
-         process nothing is read or written. Three layouts also run the real
+         never answered from the note and never writes it, a success does
+         not clear the note, and outside a hook process nothing is read or
+         written. Three layouts also run the real
          `session_init.main()` here, and one census names every module that
          can arm the note for a later test: one that can deliver a timeout
          and runs a hook in this process, or turns the guard on without
@@ -24,10 +29,10 @@ Used by: pytest. A fake `subprocess.run` answers every git launch at once, so
 Counter-test, measured by a source-only revert of the note (both production
 files, git_helpers.py and project_scope.py, restored from the base commit,
 these tests left in place):
-  this file alone (34 tests): 34 errors. The pre-fix helper has neither the
+  this file alone (40 tests): 40 errors. The pre-fix helper has neither the
     note nor its guard, so every arm fails in its first fixture.
-  with tests/test_session_hooks_git_stall.py in one session (59 tests):
-    17 failed, 8 passed, 34 errors.
+  with tests/test_session_hooks_git_stall.py in one session (66 tests):
+    17 failed, 9 passed, 40 errors.
 """
 
 from __future__ import annotations
@@ -52,7 +57,7 @@ _TESTS = Path(__file__).resolve().parent
 
 
 def _empty_note() -> None:
-    """Forget every directory this process waited on git in."""
+    """Forget every question this process waited on git in."""
     git_helpers._UNANSWERED.clear()
 
 
@@ -101,11 +106,18 @@ def _in(tmp_path, monkeypatch):
 
 
 def _asked_by_the_hooks(question, **options):
-    """`run_git` as the session hooks ask their questions: a read that is
-    once per pass and asks for the note (`project_scope._raw_rev_parse`)."""
+    """`run_git` as the session hooks ask their rev-parse questions: a read
+    that is once per pass and names the `rev-parse` family of the note
+    (`project_scope._raw_rev_parse`)."""
     return git_helpers.run_git(
-        question, once_per_pass=True, skip_after_timeout=True, **options
+        question, once_per_pass=True, skip_after_timeout="rev-parse", **options
     )
+
+
+def _asked_by_the_listing(question, **options):
+    """`run_git` as `project_scope._worktree_list_paths` asks: the
+    `worktree-list` family of the note."""
+    return git_helpers.run_git(question, skip_after_timeout="worktree-list", **options)
 
 
 def test_after_a_timeout_one_launch_per_directory_and_a_longer_wait_still_launches(
@@ -136,12 +148,26 @@ def test_after_a_timeout_one_launch_per_directory_and_a_longer_wait_still_launch
 
     # ... and replaces the note: the directory now holds the 30 s spent.
     assert git_helpers._UNANSWERED == {
-        os.path.realpath(here): 30, os.path.realpath(there): 5,
+        (os.path.realpath(here), "rev-parse"): 30, (os.path.realpath(there), "rev-parse"): 5,
     }
     assert _asked_by_the_hooks(["rev-parse", "--git-common-dir"], timeout=10) is None
     assert len(launched) == 3, launched  # 10 s is no longer than the 30 s spent
     assert _asked_by_the_hooks(["rev-parse", "--git-common-dir"], timeout=40) is None
     assert len(launched) == 4, launched  # a wait longer than the new record is asked
+
+    # A success does not clear the note: a call that waits longer than the
+    # 40 s noted and is answered leaves the entry, and the next call with the
+    # default wait is still skipped.
+    answered = subprocess.CompletedProcess(["git"], 0, "", "")
+    later = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: later.append(a) or answered)
+    assert _asked_by_the_hooks(["rev-parse", "--git-dir"], timeout=60) is answered
+    assert len(later) == 1, later  # launched: 60 s is longer than the 40 s noted
+    assert git_helpers._UNANSWERED == {
+        (os.path.realpath(here), "rev-parse"): 40, (os.path.realpath(there), "rev-parse"): 5,
+    }
+    assert _asked_by_the_hooks(["rev-parse", "--git-common-dir"]) is None
+    assert len(later) == 1, later  # not launched: the note still answers
 
 
 def test_an_emptied_note_lets_the_next_question_launch(tmp_path, monkeypatch):
@@ -167,9 +193,9 @@ def test_a_command_that_starts_with_git_dir_is_never_skipped(tmp_path, monkeypat
     repository = str(tmp_path / "repository")
     for named in (["--git-dir", repository, "config", "--get", "core.bare"],
                   [f"--git-dir={repository}", "config", "--get", "core.bare"]):
-        assert git_helpers.run_git(named, skip_after_timeout=True) is None
+        assert git_helpers.run_git(named, skip_after_timeout="rev-parse") is None
     assert len(launched) == 3, launched
-    assert git_helpers._UNANSWERED == {os.path.realpath(here): 5}
+    assert git_helpers._UNANSWERED == {(os.path.realpath(here), "rev-parse"): 5}
 
 
 def test_a_nonzero_exit_is_an_answer_and_never_a_reason_to_stop_asking(tmp_path, monkeypatch):
@@ -231,10 +257,10 @@ def test_the_note_is_not_read_inside_a_pass(tmp_path, monkeypatch):
 
 
 def test_a_directory_that_will_not_resolve_is_asked_every_time(tmp_path, monkeypatch):
-    """`_question` answers None for it: it is asked, never shared, and its
-    wait is kept nowhere."""
+    """The directory lookup answers None for it: it is asked, never shared,
+    and its wait is kept nowhere."""
     _in(tmp_path, monkeypatch)
-    monkeypatch.setattr(git_helpers, "_question", lambda argv, text, env, cwd: None)
+    monkeypatch.setattr(git_helpers, "_directory_and_rest", lambda argv, cwd: None)
     launched = _git_never_answers(monkeypatch)
     for question in (["rev-parse", "--git-dir"], ["rev-parse", "--git-common-dir"]):
         assert _asked_by_the_hooks(question) is None
@@ -261,14 +287,14 @@ def test_a_call_that_does_not_ask_for_the_note_is_answered_by_git(tmp_path, monk
     here = _in(tmp_path, monkeypatch)
     launched = _git_never_answers(monkeypatch)
     assert _asked_by_the_hooks(["rev-parse", "--git-dir"]) is None
-    assert git_helpers._UNANSWERED == {os.path.realpath(here): 5}
+    assert git_helpers._UNANSWERED == {(os.path.realpath(here), "rev-parse"): 5}
 
     for question in (["show", ":big.py"],
                      ["check-ignore", "-q", ".env"]):
         assert git_helpers.run_git(question) is None
     assert git_helpers.run_git(["rev-parse", "--show-toplevel"], once_per_pass=True) is None
     assert len(launched) == 4, launched
-    assert git_helpers._UNANSWERED == {os.path.realpath(here): 5}
+    assert git_helpers._UNANSWERED == {(os.path.realpath(here), "rev-parse"): 5}
 
 
 def test_a_timeout_of_a_call_that_does_not_ask_for_the_note_records_nothing(tmp_path, monkeypatch):
@@ -291,7 +317,7 @@ def test_a_timeout_that_is_not_a_number_neither_skips_nor_records(tmp_path, monk
     here = _in(tmp_path, monkeypatch)
     launched = _git_never_answers(monkeypatch)
     assert _asked_by_the_hooks(["rev-parse", "--git-dir"]) is None
-    noted = {os.path.realpath(here): 5}
+    noted = {(os.path.realpath(here), "rev-parse"): 5}
     assert git_helpers._UNANSWERED == noted
 
     waits = []
@@ -302,17 +328,18 @@ def test_a_timeout_that_is_not_a_number_neither_skips_nor_records(tmp_path, monk
 
     monkeypatch.setattr(subprocess, "run", run)
     assert git_helpers.run_git(["rev-parse", "--git-common-dir"], timeout=None,
-                               skip_after_timeout=True) is None
+                               skip_after_timeout="rev-parse") is None
     assert git_helpers.run_git(["rev-parse", "--git-common-dir"], timeout=None,
-                               skip_after_timeout=True, once_per_pass=True) is None
+                               skip_after_timeout="rev-parse", once_per_pass=True) is None
     assert waits == [None, None], waits
     assert git_helpers._UNANSWERED == noted
 
 
 def test_the_four_readers_that_ask_for_the_note_are_answered_after_one_wait(tmp_path, monkeypatch):
-    """`project_scope`'s four readers turn None into "unknown", and each asks
-    for the note. After the first has waited in a directory, the other three
-    are not asked there again."""
+    """`project_scope`'s four readers turn None into "unknown", and each names
+    a family in the note. After the first has waited in a directory, the
+    other three are not asked there again: two are of its family, and a
+    rev-parse wait also answers the worktree listing."""
     from shared import project_scope
 
     here = _in(tmp_path, monkeypatch)
@@ -322,6 +349,75 @@ def test_the_four_readers_that_ask_for_the_note_are_answered_after_one_wait(tmp_
     assert project_scope._git_dir_answers(here) is False
     assert project_scope._worktree_list_paths(here) is None
     assert launched == [["git", "-C", str(here), "rev-parse", "--show-toplevel"]], launched
+
+
+# The three readers of the rev-parse family, each asked for one answer, and
+# the answer a timeout gives through it.
+_REV_PARSE_READERS = [
+    (lambda scope, directory: scope._raw_rev_parse(directory, "--show-toplevel"), (None, False)),
+    (lambda scope, directory: scope._inside_a_git_dir(directory), None),
+    (lambda scope, directory: scope._git_dir_answers(directory), False),
+]
+
+
+@pytest.mark.parametrize("reader, answer", _REV_PARSE_READERS,
+                         ids=["raw-rev-parse", "inside-a-git-dir", "git-dir-answers"])
+def test_after_a_worktree_listing_timed_out_a_rev_parse_reader_is_still_asked(
+        tmp_path, monkeypatch, reader, answer):
+    """The other direction, at each reader that names the rev-parse family: a
+    listing can stall alone while rev-parse answers, so its wait must not
+    answer for rev-parse. Each reader is asked right after the listing's
+    wait; it is then covered by its own note, and the listing by its."""
+    from shared import project_scope
+
+    here = _in(tmp_path, monkeypatch)
+    launched = _git_never_answers(monkeypatch)
+    assert project_scope._worktree_list_paths(here) is None
+    assert reader(project_scope, here) == answer
+    assert len(launched) == 2, launched  # the listing, then this reader's question
+    assert launched[1][:4] == ["git", "-C", str(here), "rev-parse"], launched
+
+    # ... and nothing is asked a second time.
+    assert project_scope._worktree_list_paths(here) is None
+    assert reader(project_scope, here) == answer
+    assert len(launched) == 2, launched
+
+
+def test_a_worktree_listing_that_timed_out_does_not_cover_a_rev_parse_question(
+        tmp_path, monkeypatch):
+    """The note is keyed by directory and question family. A linked worktree
+    on an unresponsive mount stalls `worktree list` while `rev-parse` in the
+    same checkout answers, so a listing's wait must not silence a rev-parse
+    question that could recover the root."""
+    here = _in(tmp_path, monkeypatch)
+    launched = _git_never_answers(monkeypatch)
+    listing = ["-C", str(here), "worktree", "list", "--porcelain", "-z"]
+
+    assert _asked_by_the_listing(listing) is None
+    assert _asked_by_the_hooks(["rev-parse", "--git-dir"]) is None
+    assert len(launched) == 2, launched  # the rev-parse question is still asked
+    assert _asked_by_the_listing(listing) is None
+    assert _asked_by_the_hooks(["rev-parse", "--git-common-dir"]) is None
+    assert len(launched) == 2, launched  # each is answered by its own family's note
+    assert git_helpers._UNANSWERED == {
+        (os.path.realpath(here), "worktree-list"): 5, (os.path.realpath(here), "rev-parse"): 5,
+    }
+
+
+def test_a_rev_parse_wait_also_answers_a_worktree_listing_in_that_directory(tmp_path, monkeypatch):
+    """The one way a family covers another: a rev-parse that does not answer
+    means the repository's own git files cannot be read, so its listing would
+    not answer either. The listing is not launched, and the note still holds
+    the one entry that was written: a listing's wait is read by no other
+    family."""
+    here = _in(tmp_path, monkeypatch)
+    launched = _git_never_answers(monkeypatch)
+    listing = ["-C", str(here), "worktree", "list", "--porcelain", "-z"]
+
+    assert _asked_by_the_hooks(["rev-parse", "--git-dir"]) is None
+    assert _asked_by_the_listing(listing) is None
+    assert len(launched) == 1, launched  # the listing is answered from the rev-parse note
+    assert git_helpers._UNANSWERED == {(os.path.realpath(here), "rev-parse"): 5}
 
 
 def _session_init_in_process(world, monkeypatch, blocked, source="resume"):
@@ -445,7 +541,10 @@ _TIMEOUT_DELIVERY = [
 # that only reads the guard is not named.
 # Limits, none of them in the tree today: a `setattr` call whose arguments
 # start on the next line is not seen, and a sentence that quotes a spelling
-# is taken for a patch. A patch built at run time is not seen.
+# is taken for a patch. Two spellings of the main-file patch are not read:
+# `monkeypatch.setattr("__main__.__file__", ...)`, the target given as a
+# dotted string, and a fresh module object (`ModuleType("__main__")`)
+# installed as the main module. A patch built at run time is not seen.
 _GUARD = re.compile(
     r"""\b(?:setattr|patch(?:\.\w+)?)\([^)\n]*_hook_process"""
     r"""|_hook_process\s*=(?!=)"""
@@ -470,6 +569,7 @@ _ONE_WAY_TO_ARM = [
 # alone.
 _ONE_WAY_TO_TURN_THE_GUARD_ON = [
     'monkeypatch.setattr(git_helpers, "_hook_process", lambda: True)\n',
+    "git_helpers._hook_process = lambda: True\n",
     'monkeypatch.setattr(sys.modules["__main__"], "__file__", "hooks/session_init.py")\n',
     'sys.modules["__main__"].__file__ = "hooks/session_init.py"\n',
 ]
@@ -607,12 +707,13 @@ def test_every_spelling_of_a_run_as_main_is_seen(tmp_path, body):
 
 
 @pytest.mark.parametrize("patch", _ONE_WAY_TO_TURN_THE_GUARD_ON,
-                         ids=["guard-function", "main-file-setattr", "main-file-assignment"])
+                         ids=["guard-function", "guard-function-assignment",
+                              "main-file-setattr", "main-file-assignment"])
 def test_a_module_that_turns_the_guard_on_without_emptying_the_note_is_named(tmp_path, patch):
     """No runpy: the module turns the guard on itself and delivers a
     timeout. The note it arms outlives its test, so it is named like a module
     that runs a hook in this process. One arm per patch: when the census
-    stops reading a spelling, its own arm fails and the other two stay
+    stops reading a spelling, its own arm fails and the other three stay
     green."""
     planted = tmp_path / "patched.py"
     planted.write_text(patch + _ONE_WAY_TO_ARM[0], encoding="utf-8")

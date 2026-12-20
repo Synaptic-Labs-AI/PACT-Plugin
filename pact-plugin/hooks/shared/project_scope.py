@@ -300,7 +300,7 @@ def _git_dir_answers(directory: Path) -> bool:
             text=False,
             env=git_env_without_location(),
             once_per_pass=True,
-            skip_after_timeout=True,
+            skip_after_timeout="rev-parse",
         )
     except (OSError, ValueError):
         return False
@@ -318,7 +318,7 @@ def _inside_a_git_dir(directory: Path) -> Optional[bool]:
             text=False,
             env=git_env_without_location(),
             once_per_pass=True,
-            skip_after_timeout=True,
+            skip_after_timeout="rev-parse",
         )
     except (OSError, ValueError):
         return None
@@ -363,7 +363,7 @@ def _raw_rev_parse(directory: Path, flag: str) -> tuple[Optional[Path], bool]:
             text=False,
             env=git_env_without_location(),
             once_per_pass=True,
-            skip_after_timeout=True,
+            skip_after_timeout="rev-parse",
         )
     except (OSError, ValueError):
         # `run_git` absorbs a timeout and a missing git but NOT a bare OSError
@@ -830,8 +830,11 @@ def _worktree_list_paths(checkout: Path) -> Optional[list[str]]:
     cannot be read either, git could not answer `rev-parse` for the
     directory, so it cannot list its worktrees and the answer is None. A
     timeout, a missing git, or a question the note answers after an earlier
-    wait in this directory answers None at once: the admin records would
-    only wait on the same git again.
+    timeout in this directory, of a worktree listing or of a rev-parse,
+    answers None at once and the admin records are not tried: after a
+    listing's own timeout they would ask git again, 5 s more on a hang. They
+    stay untried when only the listing stalled and a rev-parse could still
+    answer.
     """
     try:
         result = run_git(
@@ -839,13 +842,16 @@ def _worktree_list_paths(checkout: Path) -> Optional[list[str]]:
             timeout=5,
             text=False,
             env=git_env_without_location(),
-            skip_after_timeout=True,
+            skip_after_timeout="worktree-list",
         )
         if result is None:
             # Each way `run_git` answers None here (a timeout, a missing git,
-            # a question its note covers) would repeat on the two sources
-            # below (two more rev-parse / listing calls, 5 s each on a hang),
-            # so stop here.
+            # a question its note covers) stops at this source. After a
+            # listing's own timeout the admin records below would ask git
+            # again, 5 s more on a hang: their rev-parse is another family,
+            # which the listing's wait does not cover. They are not tried
+            # even when only the listing stalled and a rev-parse could still
+            # answer.
             return None
         if result.returncode == 0:
             return [

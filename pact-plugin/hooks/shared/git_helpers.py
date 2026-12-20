@@ -1,10 +1,11 @@
 """
 Location: pact-plugin/hooks/shared/git_helpers.py
 Summary: Narrow subprocess wrapper for git CLI calls from PACT hooks.
-Used by: shared/project_scope.py, whose four readers pass
-         `skip_after_timeout=True` because their callers answer "unknown" on
-         None (one of the four answers False, and its caller turns that into
-         could-not-run); git_commit_check.get_staged_files,
+Used by: shared/project_scope.py, whose four readers name a
+         `skip_after_timeout` family (`rev-parse` for three of them,
+         `worktree-list` for the worktree listing) because their callers
+         answer "unknown" on None (one of the four answers False, and its
+         caller turns that into could-not-run); git_commit_check.get_staged_files,
          get_staged_file_content and check_env_file_in_gitignore; and
          shared/wrap_up_record.py. None of the others passes it.
 
@@ -16,7 +17,7 @@ directory that timed out for the callers that ask for it. Callers own:
 
 Fail-open contract: run_git returns None on TimeoutExpired or
 FileNotFoundError, and on a question its note covers for a caller that
-passed `skip_after_timeout=True`. All other exceptions propagate — this is NARROWER
+named a `skip_after_timeout` family. All other exceptions propagate — this is NARROWER
 than gh_helpers.run_gh's `except Exception` catch-all. See arch §8
 "two-wrapper rationale" for why the git and gh wrappers have
 deliberately different exception postures.
@@ -71,15 +72,13 @@ def git_results_pass() -> Iterator[None]:
         PASS_GIT_RESULTS.reset(token)
 
 
-def _question(
+def _directory_and_rest(
     argv: Sequence[str],
-    text: bool,
-    env: Optional[Mapping[str, str]],
     cwd: "Optional[str | os.PathLike[str]]",
-) -> Optional[tuple]:
-    """The memo key of git command `argv` run in `cwd` (this process's
-    directory when None), or None when its directory will not resolve (then
-    it is asked, never shared)."""
+) -> "Optional[tuple[str, list[str]]]":
+    """The resolved directory git command `argv` runs in (`cwd`, this
+    process's directory when None, with each leading `-C` applied) and the
+    arguments after those `-C`s, or None when the directory will not resolve."""
     rest = list(map(str, argv[1:]))
     try:
         where = os.getcwd() if cwd is None else os.fspath(cwd)
@@ -89,6 +88,22 @@ def _question(
         where = os.path.realpath(where)
     except (OSError, ValueError):
         return None
+    return where, rest
+
+
+def _question(
+    argv: Sequence[str],
+    text: bool,
+    env: Optional[Mapping[str, str]],
+    cwd: "Optional[str | os.PathLike[str]]",
+) -> Optional[tuple]:
+    """The memo key of git command `argv` run in `cwd` (this process's
+    directory when None), or None when its directory will not resolve (then
+    it is asked, never shared)."""
+    placed = _directory_and_rest(argv, cwd)
+    if placed is None:
+        return None
+    where, rest = placed
     environment = os.environ if env is None else env
     relevant = tuple(sorted(
         (name, value) for name, value in environment.items()
@@ -123,7 +138,7 @@ def answered_once(
     sets no `cwd=` runs in this process's directory and passes none here.
     Outside a pass, `run()` is called every time this function is reached;
     `run_git` answers a question its note covers before coming here, for a
-    caller that passed `skip_after_timeout=True`. Only a READ may
+    caller that named a `skip_after_timeout` family. Only a READ may
     come through here: a command that changes the repository must run each
     time it is asked."""
     memo = PASS_GIT_RESULTS.get()
@@ -172,12 +187,14 @@ def _hook_process() -> bool:
         return False
 
 
-# The directories this hook process waited on git in without an answer,
-# outside a pass: {resolved asking directory: seconds waited}. Only the
-# timeout of a call that passes `skip_after_timeout=True` writes an entry,
-# and only such a call, in a hook process and while no pass is open, is
-# answered from it.
-_UNANSWERED: "dict[str, float]" = {}
+# The questions this hook process waited on git in without an answer,
+# outside a pass: {(resolved asking directory, question family): seconds
+# waited}. Only the timeout of a call that names a family in
+# `skip_after_timeout` writes an entry, and only a later call in that
+# directory, in a hook process and while no pass is open, is answered from
+# it: a call of the same family, or a worktree listing after a rev-parse
+# wait (see `run_git`).
+_UNANSWERED: "dict[tuple[str, str], float]" = {}
 
 
 def run_git(
@@ -187,7 +204,7 @@ def run_git(
     env: Optional[Mapping[str, str]] = None,
     *,
     once_per_pass: bool = False,
-    skip_after_timeout: bool = False,
+    skip_after_timeout: str = "",
 ) -> Optional[subprocess.CompletedProcess]:
     """
     Invoke `git <args...>` with capture_output and a 5-second default timeout.
@@ -195,8 +212,9 @@ def run_git(
     Returns the CompletedProcess on any invocation that reaches git (including
     non-zero exits that the caller needs to triage on `returncode`). Returns
     None on TimeoutExpired or FileNotFoundError (fail-open), and for a skipped
-    question: a call with `skip_after_timeout=True` that an earlier wait in
-    its directory already answers (see below).
+    question: a call with a `skip_after_timeout` family that an earlier wait
+    in its directory already answers, of the same family or (for a worktree
+    listing) of a rev-parse (see below).
 
     `text=True` by default so stdout/stderr are str, not bytes. Callers that
     need raw bytes (e.g., binary git output) pass `text=False`.
@@ -212,21 +230,28 @@ def run_git(
         once_per_pass: a READ that `answered_once` asks once per
              `git_results_pass`; leave False for anything that changes the
              repository.
-        skip_after_timeout: a READ that answers "unknown" on None, or whose
-             callers do, asked in a hook process. Lets a later such call in
-             the same directory be answered from the note, and lets this
-             call's own timeout be written there. Leave False for a reader
-             that treats None as anything else.
+        skip_after_timeout: the question family of a READ that answers
+             "unknown" on None, or whose callers do, asked in a hook process
+             ("rev-parse", "worktree-list"). "" leaves the note off. Lets a
+             later call of the same family in the same directory be answered
+             from the note (a rev-parse wait also answers a worktree listing),
+             and lets this call's own timeout be written there. Leave "" for a
+             reader that treats None as anything else.
 
-    Outside a pass in a hook process, a call with `skip_after_timeout=True`
-    asked in a directory where an earlier such call already ran out of a
-    wait at least as long as `timeout` is not launched: None is returned at
-    once, the value a timeout gives. A call without it is never answered from
-    the note and never writes it. A command that starts with `--git-dir` is
-    never skipped. A `timeout` that is not a number disables both: the call
-    reaches git as it is and nothing is written. A success does not clear
-    the note. Every reader that passes `skip_after_timeout=True` uses the
-    default timeout, so no later call is shorter than a noted wait.
+    Outside a pass in a hook process, a call with a `skip_after_timeout`
+    family asked in a directory where an earlier call of the same family
+    already ran out of a wait at least as long as `timeout` is not launched:
+    None is returned at once, the value a timeout gives. One family covers
+    another, one way: a rev-parse wait also answers a later worktree listing
+    in that directory. A listing's wait answers only listings: a listing can
+    stall alone, on a linked worktree that does not respond, while rev-parse
+    in the same checkout answers, so it must not silence the rev-parse
+    questions that recover the root. A call with no family is never answered
+    from the note and never writes it. A command that starts with `--git-dir`
+    is never skipped. A `timeout` that is not a number disables both: the
+    call reaches git as it is and nothing is written. A success does not clear
+    the note. Every reader that names a family uses the default timeout, so
+    no later call is shorter than a noted wait.
 
     Returns:
         CompletedProcess on success-path (regardless of returncode); None on
@@ -243,11 +268,11 @@ def run_git(
             env=env,
         )
 
-    # The asking directory while the note applies, else None: the caller did
-    # not ask for it, the timeout is not a number, a pass is open, the process
-    # is not a hook, the command names its own repository with a leading
-    # `--git-dir`, or the asking directory does not resolve. Such a call is
-    # never answered from the note and writes nothing. Leading only:
+    # The asking directory while the note applies, else None: the caller
+    # named no family, the timeout is not a number, a pass is open, the
+    # process is not a hook, the command names its own repository with a
+    # leading `--git-dir`, or the asking directory does not resolve. Such a
+    # call is never answered from the note and writes nothing. Leading only:
     # `rev-parse --git-dir` is a flag that lets git discover.
     where = None
     if (
@@ -257,9 +282,18 @@ def run_git(
         and PASS_GIT_RESULTS.get() is None
         and not (args and str(args[0]).startswith("--git-dir"))
     ):
-        question = _question(["git", *args], text, env, None)
-        where = None if question is None else question[0]
-    if where is not None and timeout <= _UNANSWERED.get(where, 0):
+        placed = _directory_and_rest(["git", *args], None)
+        where = None if placed is None else placed[0]
+    key = None if where is None else (where, skip_after_timeout)
+    notes = [key] if key is not None else []
+    if key is not None and skip_after_timeout == "worktree-list":
+        # One family covers another, one way only: a rev-parse that does not
+        # answer means the repository's own git files cannot be read, so its
+        # listing would not answer either. A listing can stall alone, on a
+        # linked worktree that does not respond, so its wait is read by no
+        # other family.
+        notes.append((where, "rev-parse"))
+    if any(timeout <= _UNANSWERED.get(note, 0) for note in notes):
         return None
 
     try:
@@ -267,10 +301,10 @@ def run_git(
             return answered_once(["git", *args], run, text=text, env=env)
         return run()
     except subprocess.TimeoutExpired:
-        if where is not None:
+        if key is not None:
             # A launch in a noted directory needs a longer timeout, so this
             # wait always replaces the entry.
-            _UNANSWERED[where] = timeout
+            _UNANSWERED[key] = timeout
         return None
     except FileNotFoundError:
         return None
