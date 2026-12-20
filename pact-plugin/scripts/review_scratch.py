@@ -67,6 +67,8 @@ TRANSIENT_ERRNOS = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EI
 NO_MARKER_REASON = "no-marker"  # no marker and no rNN directory: maybe not the helper's
 NEW_ROOT_SECONDS = 3600  # a no-marker root changed within this may be one a begin is still making
 NEW_ROOT_REASON = f"{NO_MARKER_REASON}, changed within the last {NEW_ROOT_SECONDS / 3600:g} h"
+EMPTY_YOUNG_TAIL = f"it is empty, so once it is unchanged for the orphan age {JUDGED_AGAIN_TAIL}"
+EMPTY_FUTURE_TAIL = "it is empty, so a later sweep removes it once those dates plus the orphan age pass"
 MARKER_MISMATCH_REASON = "marker mismatch"  # the marker names another session
 MARKER_REFUSED_PREFIX = "marker: "  # the marker is not a regular file of yours
 NO_EVIDENCE_REASON = "no-evidence"  # no counted file at all: no age to judge
@@ -371,24 +373,26 @@ aside idle.
 
 HELP_PRUNE = f"""\
 Keep the newest --keep rounds under --root and remove the others. It names each
-path it could not remove once in failed=, and only while that path still
-exists (a round gone by then counts as pruned). With --keep 0 it removes every
-child it may remove (in a private root this includes a file named like a
-round) and then the root itself; a child it will not remove is reported and
-keeps the root (root=left, exit 0 unless a deletion failed). If
-the root's name is gone by the time prune removes the emptied root (another
-session's sweep moved it aside), it reports root=gone with a warning and leaves
-the emptied directory for that sweep to remove; another directory at the name
-is left alone (root=left, exit 4, 'root changed before removal'). With --keep 0
-it also names each other child it removes (not a round, the session marker, the
-sweep cache or its temporary file) on its own line after the summary line, as
-'review-scratch: prune removed PATH (not a round)'. A root that is absent
-reports kept=- pruned=- skipped=- and exits 0; when a sweep moved it aside and
-the aside's own marker names this session, a warning names every such aside:
-once no sweep is running, renaming one aside back to the root keeps its rounds
-(copy what is needed out of any other), while once a begin runs after an aside
-has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard it when it judges that aside
-idle. Prints no JSON.
+path it could not remove once in failed=, and only while that path is still in
+the root, even one a sweep has moved aside (a round gone by then counts as
+pruned). With --keep 0 it removes every child it may remove (in a private
+root this includes a file named like a round) and then the root itself; a
+child it will not remove is reported and keeps the root (root=left, exit 0
+unless a deletion failed). If the root's name is gone by the time prune
+removes the emptied root (another session's sweep moved it aside), it reports
+root=gone with a warning and leaves the emptied directory for that sweep to
+remove; a root moved aside with something still left in it reports root=gone
+too, with a warning, and names what is left as above; another directory at the
+name is left alone (root=left, exit 4, 'root changed before removal'). With
+--keep 0 it also names each other child it removes (not a round, the session
+marker, the sweep cache or its temporary file) on its own line after the
+summary line, as 'review-scratch: prune removed PATH (not a round)'. A root
+that is absent reports kept=- pruned=- skipped=- and exits 0; when a sweep
+moved it aside and the aside's own marker names this session, a warning names
+every such aside: once no sweep is running, renaming one aside back to the root
+keeps its rounds (copy what is needed out of any other), while once a begin
+runs after an aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard it
+when it judges that aside idle. Prints no JSON.
 """
 
 HELP_SWEEP = f"""\
@@ -454,10 +458,13 @@ recorded, so a later sweep judges it again'). A root with no marker and no rNN
 directory that changed within the last {NEW_ROOT_SECONDS / 3600:g} h is reported as one another
 session's begin may still be making, is not recorded, and is judged again
 by the next sweep. One whose change time is over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is kept as
-'no-marker: contents dated in the future'. The no-marker, marker-mismatch,
-unusable-marker ('marker: ...', a marker that is not a regular file of yours),
-group/other-writable, other-device, entry-limit, walk-limit, mount-point,
-unreadable-directory and no-evidence keeps are also recorded in
+'no-marker: contents dated in the future'. An empty one is dated by the later
+of its own modification and change times instead and is swept once that is
+older than the orphan age; until then its warning says it is empty. The
+no-marker, marker-mismatch, unusable-marker ('marker: ...', a marker
+that is not a regular file of yours), group/other-writable, other-device,
+entry-limit, walk-limit, mount-point, unreadable-directory
+and no-evidence keeps are also recorded in
 .pact-review-sweep-cache in your own root; while the root is unchanged within
 the orphan age the next sweep reuses the record ('(cached)'), except that the
 sweep command judges an entry-limit root again, and a round-start begin then
@@ -691,15 +698,36 @@ def path_state_at(parent_fd, name, display_path):
         raise Refusal(f"cannot inspect {quoted(display_path)}: {exc}")
 
 
-def leftovers_still_present(failures):
-    """Each failed path once (its first error), and only while it still exists."""
+def leftovers_still_present(failures, root_fd, root_real):
+    """Each failed path once (its first error), and only while it still exists
+    under the root that root_fd holds (see present_at)."""
     seen = set()
     kept = []
     for path, error in failures:
-        if path not in seen and is_present(path):
+        if path not in seen and present_at(root_fd, root_real, path):
             seen.add(path)
             kept.append((path, error))
     return kept
+
+
+def present_at(root_fd, root_real, path):
+    """True unless path, named under root_real, is gone from the directory root_fd holds.
+
+    Checked through the descriptor, not the path: a root renamed meanwhile (a sweep
+    moving it aside) makes every absolute path read gone while its entries remain.
+    The root itself, a path outside it and any error other than not-found count as
+    present (fail closed).
+    """
+    rel = os.path.relpath(path, root_real)
+    if rel == os.curdir or rel == os.pardir or rel.startswith(os.pardir + os.sep):
+        return True
+    try:
+        os.stat(rel, dir_fd=root_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def is_present(path):
@@ -2822,6 +2850,7 @@ class _SweepCandidate:
         self.found = self.cached = None
         self.stamp_failed = []
         self.undeletable = None  # a held cannot-delete record of a root renamed back, set below
+        self.empty_unmarked = False  # an empty no-marker root idle past the orphan age, set below
 
     def run(self):
         if self._classify() or self._precheck() or self._open():
@@ -2862,9 +2891,9 @@ class _SweepCandidate:
         self.result["failed"].append({"path": path, "error": error})
         return True
 
-    def unjudged(self, reason, again=False):
+    def unjudged(self, reason, again=False, tail=None):
         """Keep a root no liveness verdict was reached for, and say so on stderr."""
-        self.warnings.append(unjudged_warning(self.display, reason, again))
+        self.warnings.append(unjudged_warning(self.display, reason, again, tail))
         return self.skip(reason)
 
     def budget_record(self, entry_st):
@@ -2945,7 +2974,7 @@ class _SweepCandidate:
         )
         return restored
 
-    def unjudged_walk(self, reason, fd, permanent=True):
+    def unjudged_walk(self, reason, fd, permanent=True, tail=None):
         """unjudged() for a walk verdict; a permanent one is recorded so the next
         sweep skips the walk. A transient error (a vanished path, EMFILE) is not."""
         if not permanent:
@@ -2953,13 +2982,13 @@ class _SweepCandidate:
         try:
             cst = os.fstat(fd)
         except OSError:
-            return self.unjudged(reason)
+            return self.unjudged(reason, tail=tail)
         if self.undeletable is None:  # a held cannot-delete record outlasts a non-verdict
             self.cache_out[self.name] = {
                 "dev": cst.st_dev, "ino": cst.st_ino, "mtime_ns": cst.st_mtime_ns,
                 "ctime_ns": cst.st_ctime_ns, "reason": reason, "when": _now(),
             }
-        return self.unjudged(reason)
+        return self.unjudged(reason, tail=tail)
 
     def recorded(self, reason):
         """This root's cache record when it holds reason and still matches, else None."""
@@ -2972,7 +3001,7 @@ class _SweepCandidate:
             return cached
         return None
 
-    def kept_unvouched(self, reason):
+    def kept_unvouched(self, reason, tail=None):
         """Keep a root whose marker cannot vouch for it (none and no rNN, another
         session's, not a regular file), recorded so a round-start begin skips it
         silently while the record holds; the sweep command reports it each run."""
@@ -2981,8 +3010,8 @@ class _SweepCandidate:
             self.cache_out[self.name] = cached  # keeps its first time, so it expires at the orphan age
             reason = f"{reason} (cached)"
             # A round-start begin (the only caller with a deadline) does not repeat it.
-            return self.skip(reason) if self.deadline is not None else self.unjudged(reason)
-        return self.unjudged_walk(reason, self.fd)
+            return self.skip(reason) if self.deadline is not None else self.unjudged(reason, tail=tail)
+        return self.unjudged_walk(reason, self.fd, tail=tail)
 
     def rename_back(self, why):
         """Move the aside back to its name without replacing anything; True when
@@ -3092,6 +3121,25 @@ class _SweepCandidate:
         # A leftover's sweeper-made name is its evidence: a half-finished deletion
         # may have taken its marker and rounds, so only a root needs an rNN child.
         if self.found is None and self.kind == "root":
+            try:
+                empty = _is_empty_dir(self.fd)
+            except OSError as exc:
+                self.keep_record(self.fst)
+                return self.unjudged(
+                    f"cannot judge: {quoted(self.display)}: {exc}", again=exc.errno in TRANSIENT_ERRNOS
+                )
+            if empty:
+                # Only the root's own times can date an empty one (a begin whose marker
+                # write failed leaves one): idle past the orphan age, it is swept.
+                changed = max(self.fst.st_mtime, self.fst.st_ctime)
+                if changed > _now() + FUTURE_SLACK_SECONDS:
+                    return self.kept_unvouched(NO_MARKER_FUTURE_REASON, tail=EMPTY_FUTURE_TAIL)
+                if _now() - changed < NEW_ROOT_SECONDS:
+                    return self.unjudged(NEW_ROOT_REASON)
+                if _now() - changed < self.threshold_s:
+                    return self.kept_unvouched(NO_MARKER_REASON, tail=EMPTY_YOUNG_TAIL)
+                self.empty_unmarked = True
+                return None
             # Recorded and unchanged: skip the listing; a new rNN directory changes its times.
             if self.recorded(NO_MARKER_REASON) is not None:
                 return self.kept_unvouched(NO_MARKER_REASON)
@@ -3244,6 +3292,8 @@ class _SweepCandidate:
             # It passed the activity gate: a half-deleted aside with nothing to date is
             # dead; one holding an entry dated ahead may be live, so it counts as found live.
             verdict = "fresh" if detail == FUTURE_DETAIL else "stale"
+        if verdict == "no-evidence" and not detail and self.empty_unmarked:
+            verdict = "stale"  # dated by its own times in _vouch
         if verdict == "fresh":
             return self._record_fresh(detail, facts)
         if verdict == "no-evidence":
@@ -3652,9 +3702,7 @@ def _active_own_aside(root_real, session):
     in a parent it cannot list.
     """
     for aside, st in _own_tag_asides(root_real, session):
-        changed = max(st.st_mtime, st.st_ctime)
-        now = _now()
-        if now - changed < LEFTOVER_ACTIVE_SECONDS and changed <= now + FUTURE_SLACK_SECONDS:
+        if _leftover_active(st):
             return aside
     return None
 
@@ -3753,14 +3801,16 @@ def _no_evidence_reason(detail, suffix=""):
     return f"{reason}: {detail}" if detail else reason
 
 
-def unjudged_warning(path, reason, again=False):
+def unjudged_warning(path, reason, again=False, tail=None):
     """The line for a root the sweep kept without reaching a liveness verdict;
-    again marks a transient error, which is not recorded."""
+    again marks a transient error, which is not recorded; tail replaces the advice."""
     if again:
         return (
             f"{UNJUDGED_PREFIX}{quoted(path)}{UNJUDGED_MARK}{reason}; "
             f"not recorded, so {JUDGED_AGAIN_TAIL}"
         )
+    if tail is not None:
+        return f"{UNJUDGED_PREFIX}{quoted(path)}{UNJUDGED_MARK}{reason}; {tail}"
     if reason.startswith(ENTRY_LIMIT_REASON):
         # Only a round-start begin caps a walk's entries; the sweep command judges it.
         return (
@@ -4059,11 +4109,21 @@ def cmd_prune(args):
             root_st = os.fstat(root_fd)
         # A failed path that is gone by now (removed by the children pass's retry,
         # or by anyone else) is not a leftover.
-        failures = leftovers_still_present(failures)
+        failures = leftovers_still_present(failures, root_fd, root_real)
         pruned.extend(
             path for path, _, _ in safe_candidates[args.keep:]
-            if path not in pruned and not is_present(path)
+            if path not in pruned and not present_at(root_fd, root_real, path)
         )
+        if args.keep == 0 and not unsafe_left and not failures:
+            # The children pass kept the marker for a failure that is gone by now.
+            try:
+                os.unlink(SESSION_MARKER, dir_fd=root_fd)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                failures.append(
+                    (os.path.join(root_real, SESSION_MARKER), f"{type(exc).__name__}: {exc}")
+                )
     finally:
         os.close(root_fd)
     root_report = ""
@@ -4072,7 +4132,15 @@ def cmd_prune(args):
         if not unsafe_left and not failures and root_st is not None:
             root_failures, gone = rmdir_root(root_real, root_st)
             failures.extend(root_failures)
-        if unsafe_left or failures:
+        elif root_st is not None and not is_present(root_real):
+            gone = True
+        if gone and (unsafe_left or failures):
+            root_report = " root=gone"
+            warnings.append(
+                f"review-scratch: warning: root {quoted(root_real)} was moved aside during the prune"
+                " (another session's sweep) with what this prune left in it; that sweep judges it"
+            )
+        elif unsafe_left or failures:
             root_report = " root=left"
         elif gone:
             root_report = " root=gone"
@@ -4145,7 +4213,9 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
         names.append(SESSION_MARKER)
     for name in names:
         path = os.path.join(root_real, name)
-        if name == SESSION_MARKER and (unsafe_left or leftovers_still_present(failures)):
+        if name == SESSION_MARKER and (
+            unsafe_left or leftovers_still_present(failures, root_fd, root_real)
+        ):
             continue
         try:
             st = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
@@ -4458,7 +4528,7 @@ def cmd_begin(args):
             # The extra prune can remove a round whose tmp clear already
             # recorded a failure; a path that no longer exists is not a
             # leftover, so the failed= report must not name it.
-            failures = leftovers_still_present(failures)
+            failures = leftovers_still_present(failures, root_fd, root_real)
             try:
                 free = measure_free(root_real)
             except OSError as exc:
@@ -4661,7 +4731,8 @@ def cmd_begin(args):
             # A path that is gone is not a leftover, so the failed= report must
             # not name it.
             cleanup_failures = [
-                item for item in cleanup_failures if is_present(item[0])
+                item for item in cleanup_failures
+                if present_at(root_fd, root_real, item[0])
             ]
             failing = getattr(exc, "filename", None) or round_dir
             # The sweep already ran: its report rides on the refusal, one line each.
