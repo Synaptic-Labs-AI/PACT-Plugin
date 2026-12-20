@@ -13,9 +13,12 @@ Summary: In a hook process, after one timeout in a directory `run_git`
          `git_results_pass` record nothing, a command that starts with
          `--git-dir` is never skipped, a call that does not ask for it is
          never answered from the note and never writes it, a success does
-         not clear the note, and outside a hook process nothing is read or
+         not clear the note, a zero or negative timeout is asked where
+         nothing is noted, and outside a hook process nothing is read or
          written. Three layouts also run the real
-         `session_init.main()` here, and one census names every module that
+         `session_init.main()` here (one with only the worktree listing
+         stalled: 11 launches and the root recovered), and one census names
+         every module that
          can arm the note for a later test: one that can deliver a timeout
          and runs a hook in this process, or turns the guard on without
          emptying the note.
@@ -29,10 +32,10 @@ Used by: pytest. A fake `subprocess.run` answers every git launch at once, so
 Counter-test, measured by a source-only revert of the note (both production
 files, git_helpers.py and project_scope.py, restored from the base commit,
 these tests left in place):
-  this file alone (40 tests): 40 errors. The pre-fix helper has neither the
+  this file alone (42 tests): 42 errors. The pre-fix helper has neither the
     note nor its guard, so every arm fails in its first fixture.
-  with tests/test_session_hooks_git_stall.py in one session (66 tests):
-    17 failed, 9 passed, 40 errors.
+  with tests/test_session_hooks_git_stall.py in one session (68 tests):
+    17 failed, 9 passed, 42 errors.
 """
 
 from __future__ import annotations
@@ -420,11 +423,27 @@ def test_a_rev_parse_wait_also_answers_a_worktree_listing_in_that_directory(tmp_
     assert git_helpers._UNANSWERED == {(os.path.realpath(here), "rev-parse"): 5}
 
 
-def _session_init_in_process(world, monkeypatch, blocked, source="resume"):
+def test_a_zero_or_negative_wait_is_asked_where_nothing_is_noted(tmp_path, monkeypatch):
+    """The skip needs a positive noted wait. `0 <= 0` would answer a call with
+    a zero timeout from an empty note; it is asked, for either family, and so
+    is a call with a negative timeout."""
+    here = _in(tmp_path, monkeypatch)
+    launched = _git_never_answers(monkeypatch)
+    listing = ["-C", str(here), "worktree", "list", "--porcelain", "-z"]
+    for question, ask in ((["rev-parse", "--git-dir"], _asked_by_the_hooks),
+                          (listing, _asked_by_the_listing)):
+        assert ask(question, timeout=0) is None
+        assert ask(question, timeout=-1) is None
+    assert len(launched) == 4, launched  # every one reached git
+
+
+def _session_init_in_process(world, monkeypatch, blocked=frozenset(), source="resume",
+                             stalled=None):
     """The real `session_init.main()`, run in this process in `world.wt` with
-    the note on. Git asked in a directory of `blocked` times out at once;
-    every other command runs for real. Returns the hook's output and the git
-    questions asked, each spelled with the world's labels."""
+    the note on. Git asked in a directory of `blocked` times out at once; with
+    `stalled`, only a launch of that exact command does. Every other command
+    runs for real. Returns the hook's output and the git questions asked, each
+    spelled with the world's labels."""
     import session_init
 
     asked = []
@@ -434,7 +453,11 @@ def _session_init_in_process(world, monkeypatch, blocked, source="resume"):
         if list(command[:1]) == ["git"]:
             asked.append(list(command))
             where = Path(command[2]) if command[1] == "-C" else Path.cwd()
-            if where.resolve() in blocked:
+            if stalled is not None:
+                stalling = list(command) == stalled
+            else:
+                stalling = where.resolve() in blocked
+            if stalling:
                 raise subprocess.TimeoutExpired(command, kwargs.get("timeout", 5))
         return real_run(command, *args, **kwargs)
 
@@ -522,6 +545,30 @@ def test_a_blocked_worktree_start_without_its_record_waits_once(tmp_path, monkey
     assert not list(world.config.glob(f"pact-sessions/*/{fake_git.SESSION_ID}/worktree-identity.json"))
 
 
+def test_a_stalled_worktree_listing_in_a_resume_leaves_the_root_recovered(tmp_path, monkeypatch):
+    """The in-process twin of the seam module's stalled-listing arm, with no
+    real wait: a resume in a nested worktree with its record, where only the
+    worktree listing times out. The listing's wait does not answer for
+    rev-parse, so the record's two verification questions are asked and the
+    root is recovered. The listing is asked once, its own note answering the
+    next ask, which makes 11 launches: the count the release note quotes."""
+    world = _world_with_a_record(tmp_path, "nested")
+    listing = ["git", "-C", str(world.project), "worktree", "list", "--porcelain", "-z"]
+
+    out, asked = _session_init_in_process(world, monkeypatch, stalled=listing)
+
+    assert asked == [
+        "wt rev-parse --git-dir", "wt rev-parse --git-common-dir",
+        "main rev-parse --show-toplevel", "main rev-parse --git-common-dir",
+        "wt rev-parse --show-toplevel", "main worktree list --porcelain -z",
+        "main rev-parse --show-toplevel", "main rev-parse --git-common-dir",
+        "wt rev-parse --git-dir", "wt rev-parse --git-common-dir",
+        "wt rev-parse --show-toplevel",
+    ], asked
+    context = out["hookSpecificOutput"]["additionalContext"]
+    assert f"Project memory file: `{world.project / '.claude' / 'CLAUDE.md'}`" in context
+
+
 # Names runpy or one of its run functions anywhere in the module, in code or
 # in a string: the cheap gate before the module is parsed.
 _HOOK_RUN_TEXT = re.compile(r"\brunpy\b|\brun_(?:path|module)\b")
@@ -541,10 +588,12 @@ _TIMEOUT_DELIVERY = [
 # that only reads the guard is not named.
 # Limits, none of them in the tree today: a `setattr` call whose arguments
 # start on the next line is not seen, and a sentence that quotes a spelling
-# is taken for a patch. Two spellings of the main-file patch are not read:
+# is taken for a patch. Three spellings of the main-file patch are not read:
 # `monkeypatch.setattr("__main__.__file__", ...)`, the target given as a
-# dotted string, and a fresh module object (`ModuleType("__main__")`)
-# installed as the main module. A patch built at run time is not seen.
+# dotted string; a fresh module object (`ModuleType("__main__")`) installed as
+# the main module; and a whole-module swap,
+# `sys.modules["__main__"] = <module with a hooks __file__>`. A patch built at
+# run time is not seen.
 _GUARD = re.compile(
     r"""\b(?:setattr|patch(?:\.\w+)?)\([^)\n]*_hook_process"""
     r"""|_hook_process\s*=(?!=)"""

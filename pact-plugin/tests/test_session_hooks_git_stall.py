@@ -31,9 +31,11 @@ these tests left in place):
     healthy and fast-refusal arms, the commit-check arm and the hooks.json
     pin, which the fix leaves unchanged; and the stalled-listing arm, because
     the base has no note and asks the record's two verification questions
-    too (12 launches there against 11 with the note; the arm counts eight).
-  with tests/test_git_unanswered_note.py in one session (66 tests):
-    17 failed, 9 passed, 40 errors.
+    too. That arm checks launches six to eight, not the total: the base makes
+    12 there and the note 11, a count this module does not pin; the in-process
+    twin in tests/test_git_unanswered_note.py pins the 11.
+  with tests/test_git_unanswered_note.py in one session (68 tests):
+    17 failed, 9 passed, 42 errors.
 """
 
 from __future__ import annotations
@@ -394,11 +396,9 @@ def test_the_guard_answers_true_however_a_hook_is_launched(tmp_path, spelling):
     main = Path(out["main"]).parent
     helper = Path(out["helper"]).parent.parent
     assert main.samefile(helper), (spelling, out)
-    if spelling == "symlink":
-        # The main script keeps the spelling it was launched with and the
-        # helper is imported through its real path, so comparing the two as
-        # strings would answer False.
-        assert str(main) != str(helper), out
+    # Only `samefile` is asserted: it is all the guard needs. A `symlink`
+    # launch covers a main script spelled differently from the helper's real
+    # path; how Python spells the main script is not pinned here.
     if spelling == "relative":
         # Python records a relative spelling as an absolute `__file__`, so
         # this arm proves that one fact and nothing beyond "plain": a string

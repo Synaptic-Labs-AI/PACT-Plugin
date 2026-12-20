@@ -248,10 +248,12 @@ def run_git(
     in the same checkout answers, so it must not silence the rev-parse
     questions that recover the root. A call with no family is never answered
     from the note and never writes it. A command that starts with `--git-dir`
-    is never skipped. A `timeout` that is not a number disables both: the
-    call reaches git as it is and nothing is written. A success does not clear
-    the note. Every reader that names a family uses the default timeout, so
-    no later call is shorter than a noted wait.
+    is never skipped. A `timeout` that is zero or negative is asked unless a
+    positive wait is noted: the comparison needs a positive noted wait. A
+    `timeout` that is not a number disables both: the call reaches git as it
+    is and nothing is written. A success does not clear the note. Every reader
+    that names a family uses the default timeout, so no later call is shorter
+    than a noted wait.
 
     Returns:
         CompletedProcess on success-path (regardless of returncode); None on
@@ -293,8 +295,12 @@ def run_git(
         # linked worktree that does not respond, so its wait is read by no
         # other family.
         notes.append((where, "rev-parse"))
-    if any(timeout <= _UNANSWERED.get(note, 0) for note in notes):
-        return None
+    # A skip needs a positive noted wait: a call with a zero or negative
+    # `timeout` is asked even where nothing is noted (0 <= 0).
+    for note in notes:
+        noted = _UNANSWERED.get(note, 0)
+        if 0 < noted and timeout <= noted:
+            return None
 
     try:
         if once_per_pass:
