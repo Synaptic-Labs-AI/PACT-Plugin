@@ -231,11 +231,14 @@ bind mount, or a mount at the deletion target itself, is not detected. Inside a
 private root (no group/other bits) only a child's owner is checked. A tree
 deeper than RLIMIT_NOFILE allows (one descriptor per directory level) is kept
 and reported as a leftover (exit 4); remove it by hand. A name that holds a
-different directory when the delete lists it again, or when a second try
-reopens it or the round or lane above it, fails with 'changed before removal'
-and is kept with its contents, and with its mode unless it was swapped in
-during the permission repair of a directory that could not be opened; no later
-try or pass of the same command deletes it.
+different directory when the delete reopens it after finding it not empty, or
+when a second try reopens it by name (a round that end, prune or begin removes,
+and in a kept round that begin clears, the round, its tmp, a lane or a lane's
+tmp), fails with 'changed before removal' and is kept with its contents, and
+with its mode unless it was swapped in during the permission repair of a
+directory that could not be opened; no later try or pass of the same command
+deletes it. Below those names a second try lists each directory afresh, so a
+directory swapped in there between tries is deleted with the rest.
 
 Exit codes: 0 ok; 1 a usage error (a malformed --session, --label or --lane, a
 value flag given more than once, a relative --root or --parent or one with a
@@ -327,10 +330,13 @@ skips it without a walk, and after that visits it last; a sweep command without
 stopped by an error, writes no cache, so the record stays until a sweep that
 finishes drops it or it lapses at the orphan age). One warning lists the roots
 the budget left and another the roots skipped as recorded overruns, and an
-exit-3 refusal gives the sweep command that finishes them, as it does when the
-sweep stopped on an error other than a refused parent, for which it says what
-to fix instead; when neither happened but the sweep kept roots without judging
-them, it gives the sweep command that re-checks them instead. That command
+exit-3 refusal gives the sweep command that finishes them, as it does for a
+stale root the sweep could not move aside, for a stale root whose delete
+stopped only on a transient error (such as running out of descriptors), and
+when the sweep stopped on an error other than a refused parent, for which it
+says what to fix instead; when none of these happened but the sweep kept a root
+without judging it at its entry limit, it gives the sweep command that
+re-checks it instead. That command
 repeats --orphan-hours only when this begin was given it; otherwise the age
 comes from PACT_REVIEW_ORPHAN_HOURS, as for sweep and wrap-up. When the parent
 or the script path holds a non-printable character, it prints no runnable
@@ -1623,30 +1629,26 @@ def inspect_warning(path, exc, warnings):
     warnings.append(f"review-scratch: warning: cannot inspect {quoted(path)}: {exc}")
 
 
-def _clear_tmp_once(round_path, failures, warnings, parent_fd=None, name=None, seen=None):
+def _clear_tmp_once(round_path, failures, warnings, parent_fd, name, seen):
     """Empty <round>/tmp without removing tmp itself.
 
     lstat, not islink/isdir: those return False on EACCES, which would skip a
     mode-000 retained round's tmp silently. An inspection failure warns and
     leaves the tree alone; only a delete failure reaches the exit-4 report.
-    When parent_fd/name are given the round is opened relative to that
-    descriptor, so a retargeted --root cannot redirect the clear. With seen, a
-    tmp other than the one an earlier attempt opened records IDENTITY_CHANGED
-    and is left untouched.
+    The round is opened as name relative to parent_fd, so a retargeted --root
+    cannot redirect the clear. seen maps "." (the round) and "tmp" to the
+    (st_dev, st_ino) first opened under them: once the round has been opened,
+    its name is checked against it before anything else, and a round or tmp
+    other than the first records IDENTITY_CHANGED and is kept with its
+    contents; see open_dir_at for the window in which its mode can still change.
     """
     tmp = os.path.join(round_path, "tmp")
-    expected = None if seen is None else seen.get(os.curdir)
+    expected = seen.get(os.curdir)
     if expected is not None:
         # A retry checks the round's name first, so a round swapped in that cannot
         # be searched (mode 000) is reported, not just warned about below.
         try:
-            rst = (
-                os.lstat(round_path) if parent_fd is None
-                else os.stat(
-                    name if name is not None else os.path.basename(round_path),
-                    dir_fd=parent_fd, follow_symlinks=False,
-                )
-            )
+            rst = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
         except OSError:
             rst = None
         if rst is not None and (rst.st_dev, rst.st_ino) != expected:
@@ -1665,12 +1667,7 @@ def _clear_tmp_once(round_path, failures, warnings, parent_fd=None, name=None, s
     if not stat.S_ISDIR(st.st_mode):
         return
     try:
-        if parent_fd is None:
-            round_fd = _kept_if_same(os.open(
-                round_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-            ), seen, os.curdir)
-        else:
-            round_fd = _reopen_dir_at(parent_fd, name, seen, os.curdir)
+        round_fd = _reopen_dir_at(parent_fd, name, seen, os.curdir)
     except FileNotFoundError:
         return
     except OSError as exc:
@@ -1748,23 +1745,21 @@ def registered_lanes(round_fd, round_path, warnings):
     return lanes
 
 
-def _clear_lane_tmps_once(round_path, failures, warnings, parent_fd=None, name=None, seen=None):
+def _clear_lane_tmps_once(round_path, failures, warnings, parent_fd, name, seen):
     """Empty <round>/<registered lane>/tmp for the lanes registered in the round.
 
     Only a lane with a begin-written marker is cleared, so a cold reviewer's
     clone (a direct child of the round) keeps its own tmp/; the round's own tmp
-    is handled by clear_tmp. When parent_fd/name are given the round is opened
-    relative to that descriptor, so a retargeted --root cannot redirect it.
-    With seen, a lane tmp other than the one an earlier attempt opened for that
-    lane records IDENTITY_CHANGED and is left untouched.
+    is handled by clear_tmp. The round is opened as name relative to parent_fd,
+    so a retargeted --root cannot redirect it. seen maps "." (the round), each
+    lane and each "<lane>/tmp" to the (st_dev, st_ino) first opened under it,
+    by this pass or by clear_tmp sharing the same seen: one other than the
+    first records IDENTITY_CHANGED, checked before the permission repair of a
+    directory that cannot be opened, and is kept with its contents; see
+    open_dir_at for the window in which its mode can still change.
     """
     try:
-        if parent_fd is None:
-            round_fd = _kept_if_same(os.open(
-                round_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-            ), seen, os.curdir)
-        else:
-            round_fd = _reopen_dir_at(parent_fd, name, seen, os.curdir)
+        round_fd = _reopen_dir_at(parent_fd, name, seen, os.curdir)
     except FileNotFoundError:
         return
     except OSError as exc:
@@ -1857,9 +1852,9 @@ def _clear_lane_tmps_once(round_path, failures, warnings, parent_fd=None, name=N
         os.close(round_fd)
 
 
-def clear_tmp(round_path, failures, warnings, parent_fd=None, name=None):
-    """Clear a retained round's tmp, retrying once with the retry's failures replaced."""
-    seen = {}
+def clear_tmp(round_path, failures, warnings, parent_fd, name, seen):
+    """Clear a retained round's tmp, retrying once with the retry's failures replaced.
+    seen is the round's first-open record, shared with clear_lane_tmps."""
     for attempt in range(2):
         attempt_failures = []
         _clear_tmp_once(round_path, attempt_failures, warnings, parent_fd, name, seen=seen)
@@ -1870,9 +1865,9 @@ def clear_tmp(round_path, failures, warnings, parent_fd=None, name=None):
             return
 
 
-def clear_lane_tmps(round_path, failures, warnings, parent_fd=None, name=None):
-    """Clear retained lane tmps, retrying once with the retry's failures replaced."""
-    seen = {}
+def clear_lane_tmps(round_path, failures, warnings, parent_fd, name, seen):
+    """Clear retained lane tmps, retrying once with the retry's failures replaced.
+    seen is the round's first-open record, shared with clear_tmp."""
     for attempt in range(2):
         attempt_failures = []
         _clear_lane_tmps_once(round_path, attempt_failures, warnings, parent_fd, name, seen=seen)
@@ -2052,7 +2047,8 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
     What counts is in HELP_SWEEP: files and directories below the candidate.
     Each directory's entries are judged before its subdirectories, and the walk
     returns at the first fresh one unless facts' "walk_on" goes on (see
-    judge_liveness_fd). A file is dated by the later of its mtime and ctime, a
+    judge_liveness_fd). Freshness is judged against now; an entry is ahead
+    when it is dated over 1 h past a clock read after its stat. A file is dated by the later of its mtime and ctime, a
     searchable subdirectory (any x bit) by its mtime, and one with no x bit by the
     later of its mtime and ctime. A subdirectory that cannot be read gives
     "unreadable" when it is searchable; a vanished entry is skipped. A walk that ends with no other
@@ -2132,7 +2128,8 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
                         # A searchable directory is walked, so its mtime shows every change in
                         # it; only an unsearchable one is dated by its ctime too (see below).
                         dated = st.st_mtime if st.st_mode & 0o111 else max(st.st_mtime, st.st_ctime)
-                        if dated > now + FUTURE_SLACK_SECONDS:
+                        # A clock read after the stat, so a long walk reads no live entry as ahead.
+                        if dated > _now() + FUTURE_SLACK_SECONDS:
                             future = True
                             continue
                         counted_at(dated)
@@ -2145,7 +2142,7 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
                     if st.st_nlink > 1:
                         continue
                     dated = max(st.st_mtime, st.st_ctime)
-                    if dated > now + FUTURE_SLACK_SECONDS:
+                    if dated > _now() + FUTURE_SLACK_SECONDS:
                         future = True
                         continue
                     counted_at(dated)
@@ -4325,13 +4322,25 @@ def cmd_begin(args):
             else:
                 pruned.append(path)
         for path, _, _ in survivors:
+            # One first-open record per round for both clears, holding the round's
+            # identity from the start, so the lane clear checks the round even when
+            # the tmp clear never opened it (no tmp).
+            seen = {}
+            try:
+                rst = os.stat(os.path.basename(path), dir_fd=root_fd, follow_symlinks=False)
+            except OSError:
+                rst = None
+            if rst is not None and stat.S_ISDIR(rst.st_mode):
+                seen[os.curdir] = (rst.st_dev, rst.st_ino)
+            before = len(failures)
             try:
                 clear_tmp(
-                    path, failures, warnings, root_fd, os.path.basename(path)
+                    path, failures, warnings, root_fd, os.path.basename(path), seen
                 )
-                clear_lane_tmps(
-                    path, failures, warnings, root_fd, os.path.basename(path)
-                )
+                if (path, IDENTITY_CHANGED) not in failures[before:]:
+                    clear_lane_tmps(
+                        path, failures, warnings, root_fd, os.path.basename(path), seen
+                    )
             except OSError as exc:
                 failures.append((path, f"{type(exc).__name__}: {exc}"))
 
