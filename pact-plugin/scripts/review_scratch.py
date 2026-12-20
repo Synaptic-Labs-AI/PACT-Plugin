@@ -1505,17 +1505,6 @@ def _remove_tree_at(parent_fd, name, display_path, failures, warnings):
     os.rmdir(name, dir_fd=parent_fd)
 
 
-def _remove_tree_once(path, failures, warnings):
-    """Remove path relative to its parent's fd; never re-resolve a checked name."""
-    parent_fd = os.open(
-        os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    )
-    try:
-        _remove_tree_at(parent_fd, os.path.basename(path), path, failures, warnings)
-    finally:
-        os.close(parent_fd)
-
-
 def rmdir_at(parent_fd, name, display_path):
     """Remove an empty directory name under parent_fd; a missing one is no failure,
     and a non-empty one stays and is reported, so nothing inside it is lost."""
@@ -1529,11 +1518,14 @@ def rmdir_at(parent_fd, name, display_path):
 
 
 def safe_remove_at(parent_fd, name, display_path, warnings):
-    """safe_remove for a name inside an already-open root descriptor.
+    """Remove name inside an already-open root descriptor, retrying once; return
+    [(leftover, error)] on failure.
 
     The descriptor is the containment boundary: every retry re-opens the same
     name under the same fd, so retargeting the --root path cannot move the
-    deletion to another tree.
+    deletion to another tree. Never shutil.rmtree(ignore_errors=True): a
+    silently undeleted tree would leave the caller reporting success while the
+    disk stays full.
     """
     failures = []
     for _ in range(2):
@@ -1552,28 +1544,6 @@ def safe_remove_at(parent_fd, name, display_path, warnings):
             return []
         except OSError:
             pass
-    return failures
-
-
-def safe_remove(path, warnings):
-    """Remove path, retrying once; return [(leftover, error)] on failure.
-
-    Never shutil.rmtree(ignore_errors=True): a silently undeleted tree would
-    leave the caller reporting success while the disk stays full.
-    """
-    failures = []
-    for _ in range(2):
-        failures = []
-        try:
-            _remove_tree_once(path, failures, warnings)
-        except OSError as exc:
-            failures.append((path, f"{type(exc).__name__}: {exc}"))
-        if not failures:
-            return []
-        if _identity_changed(failures):
-            return failures
-        if not is_present(path):
-            return []
     return failures
 
 

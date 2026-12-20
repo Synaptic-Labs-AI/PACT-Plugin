@@ -12113,12 +12113,12 @@ def test_a_directory_swapped_in_before_the_re_list_survives_and_keeps_the_root(t
     assert _recorded(own), err
 
 
-@pytest.mark.parametrize("remover", ["end", "safe_remove", "clear_tmp", "clear_lane_tmps"])
+@pytest.mark.parametrize("remover", ["end", "clear_tmp", "clear_lane_tmps"])
 def test_every_retrying_delete_stops_after_a_directory_changed_before_removal(tmp_path, capsys, monkeypatch, remover):
-    """Each delete that tries twice (end's and prune's round removal, the path-based
-    remove, and begin's clear of a kept round's tmp and its lanes' tmps) makes no
-    second try once a re-list found a different directory under a name: the second
-    try would clear that directory, so the swapped-in directory and its file survive."""
+    """Each delete that tries twice (end's and prune's round removal, and begin's clear
+    of a kept round's tmp and its lanes' tmps) makes no second try once a re-list
+    found a different directory under a name: the second try would clear that
+    directory, so the swapped-in directory and its file survive."""
     round_dir = make_round(make_root(tmp_path), "r01")
     if remover == "clear_tmp":
         holder = round_dir / "tmp"
@@ -12143,8 +12143,6 @@ def test_every_retrying_delete_stops_after_a_directory_changed_before_removal(tm
     if remover == "end":
         rc, _out, err = run(capsys, "end", "--root", str(round_dir.parent), "--label", "r01")
         assert rc == review_scratch.DELETE_FAILED and review_scratch.IDENTITY_CHANGED in err, err
-    elif remover == "safe_remove":
-        failures = review_scratch.safe_remove(str(round_dir), warnings)
     else:
         getattr(review_scratch, remover)(str(round_dir), failures, warnings)
     assert done and (remover == "end" or (str(holder / "a"), review_scratch.IDENTITY_CHANGED) in failures), failures
