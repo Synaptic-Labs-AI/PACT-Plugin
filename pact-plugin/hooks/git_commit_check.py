@@ -99,6 +99,9 @@ def get_staged_files():
 
 # How long the commit check waits for `git show` to answer one staged file.
 _READ_SECONDS = 5
+# How each message of that wait begins. A block made of such lines and no
+# other is an incomplete check, not a violation.
+_INCOMPLETE = "COMMIT CHECK INCOMPLETE: staged file "
 
 
 def _could_not_read(filename):
@@ -106,7 +109,7 @@ def _could_not_read(filename):
     did not answer for it, so going on would pass it unscanned. It names the
     wait and the next step. There is no way round the block."""
     return (
-        f"COMMIT CHECK INCOMPLETE: staged file {filename} could not be read "
+        f"{_INCOMPLETE}{filename} could not be read "
         f"(git did not answer within {_READ_SECONDS} s or is not installed); "
         "its scans did not run. Retry the commit: a file git cannot read in "
         "time cannot be scanned, so the commit stays blocked"
@@ -514,13 +517,20 @@ def main():
 
         # --- Block on Security Errors ---
         if security_errors:
-            print("Error: PACT Security Violation", file=sys.stderr)
+            # A line that does not name an unreadable file is a violation. A
+            # block with none is an incomplete check and is not headed as a
+            # violation: nothing was read for the file, so nothing was found.
+            violation = any(not err.startswith(_INCOMPLETE) for err in security_errors)
+            print("Error: PACT Security Violation" if violation
+                  else "Error: PACT commit check failed", file=sys.stderr)
             print("=" * 40, file=sys.stderr)
             for err in security_errors:
                 print(f"* {err}", file=sys.stderr)
             print("=" * 40, file=sys.stderr)
             print("Please fix the issues above before committing.", file=sys.stderr)
-            print("See SACROSANCT rules in CLAUDE.md for guidance.", file=sys.stderr)
+            print("See SACROSANCT rules in CLAUDE.md for guidance." if violation
+                  else "No violation was found: each file named above could not be "
+                       "read, so its scans did not run.", file=sys.stderr)
             sys.exit(2)  # Block the tool execution
 
         print(_SUPPRESS_OUTPUT)

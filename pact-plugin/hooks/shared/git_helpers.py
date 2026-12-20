@@ -16,11 +16,11 @@ directory that timed out for the callers that ask for it. Callers own:
 - return-type shape
 
 Fail-open contract: run_git returns None on TimeoutExpired or
-FileNotFoundError, and on a question its note covers for a caller that
-named a `skip_after_timeout` family. All other exceptions propagate — this is NARROWER
-than gh_helpers.run_gh's `except Exception` catch-all. See arch §8
-"two-wrapper rationale" for why the git and gh wrappers have
-deliberately different exception postures.
+FileNotFoundError, and on a question its note covers for a caller that named a
+`skip_after_timeout` family. All other exceptions propagate — this is NARROWER
+than gh_helpers.run_gh's `except Exception` catch-all. See arch §8 "two-wrapper
+rationale" for why the git and gh wrappers have deliberately different
+exception postures.
 """
 
 from __future__ import annotations
@@ -235,21 +235,21 @@ _REGISTERED_HOOKS: "dict[str, Optional[frozenset[str]]]" = {}
 def _registered_hooks(hooks_dir: str) -> "Optional[frozenset[str]]":
     """The file names `hooks.json` in `hooks_dir` starts a hook with, from
     every command of every event and matcher, or None when the file cannot
-    be read or parsed. A frame nested too deeply to parse is one that could
-    not be, and is read the same way as a torn one."""
+    be read, parsed or walked. A frame nested too deeply is one that could
+    not be, and is read the same way as a torn one: the walk of a file that
+    parses can raise the RecursionError that reading it did not."""
     if hooks_dir not in _REGISTERED_HOOKS:
         try:
             with open(os.path.join(hooks_dir, "hooks.json"), encoding="utf-8") as source:
                 registered = json.load(source)
-        except (OSError, ValueError, RecursionError):
-            names = None
-        else:
             names = frozenset(
                 f"{match[1]}.py"
                 for match in (_HOOK_SCRIPT.fullmatch(command)
                               for command in _hook_commands(registered))
                 if match
             )
+        except (OSError, ValueError, RecursionError):
+            names = None
         _REGISTERED_HOOKS[hooks_dir] = names
     return _REGISTERED_HOOKS[hooks_dir]
 
@@ -330,20 +330,20 @@ def run_git(
     from the note and never writes it. A command with git's own `--git-dir`
     option, before the subcommand or attached as `--git-dir=<path>`, names
     its repository and is never skipped; `rev-parse --git-dir` is that
-    command's flag and is asked about the directory like any other question. The directory is the working directory, or the one
-    named by a single leading, separated `-C <dir>`: any other `-C`
-    (attached to its directory, after another argument, or a second one) has
-    no key, so the call is launched every time and writes nothing. The note
-    does not key on the environment, as the pass memo does (`_question`):
-    every reader that names a family passes `git_env_without_location()`,
-    built from this process's environment, so two calls in one process always
-    ask under one environment, and a wait noted under it answers the later
-    call under it. A `timeout` that is zero or negative is asked unless a
-    positive wait is noted: the comparison needs a positive noted wait. A
-    `timeout` that is not a number disables both: the call reaches git as it
-    is and nothing is written. A success does not clear the note. Every reader
-    that names a family uses the default timeout, so no later call is shorter
-    than a noted wait.
+    command's flag and is asked about the directory like any other question.
+    The directory is the working directory, or the one named by a single
+    leading, separated `-C <dir>`: any other `-C` (attached to its directory,
+    after another argument, or a second one) has no key, so the call is
+    launched every time and writes nothing. The note does not key on the
+    environment, as the pass memo does (`_question`): every reader that names a
+    family passes `git_env_without_location()`, built from this process's
+    environment, so two calls in one process always ask under one environment,
+    and a wait noted under it answers the later call under it. A `timeout` that
+    is zero or negative is asked unless a positive wait is noted: the
+    comparison needs a positive noted wait. A `timeout` that is not a number
+    disables both: the call reaches git as it is and nothing is written. A
+    success does not clear the note. Every reader that names a family uses the
+    default timeout, so no later call is shorter than a noted wait.
 
     Returns:
         CompletedProcess on success-path (regardless of returncode); None on

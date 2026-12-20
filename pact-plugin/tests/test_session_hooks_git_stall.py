@@ -9,11 +9,14 @@ Summary: The session hooks, each run as its own process with a `git` on PATH
          before; the note is off outside a hook process, on for every
          spelling a registered hook is launched with, and off again for a
          script that sits in the hooks directory without being registered,
-         or beside a hooks.json that cannot be read; and the commit check asks
-         every question about the other files after one slow answer, and
-         blocks, naming the file once, when a read of one staged file never
-         answers: a staged file git did not answer for is read once in one
-         run.
+         or beside a hooks.json that cannot be read or cannot be walked; the
+         guard's hooks.json cache does not carry over from one test to the
+         next; and the commit check asks every question about the other
+         files after one slow answer, and blocks, naming the file once, when
+         a read of one staged file never answers: a staged file git did not
+         answer for is read once in one run, and a block that names only
+         such files is headed as a failed commit check in which no violation
+         was found.
 Used by: pytest. Real hook scripts and real repositories; the fake git is
          tests/fixtures/fake_git.py, the frames tests/fixtures/role_frames.py.
          No resolver is patched. About 40 s of real waits: seven waits of
@@ -30,20 +33,21 @@ Used by: pytest. Real hook scripts and real repositories; the fake git is
 Counter-test, measured by a source-only revert of the note (both production
 files, git_helpers.py and project_scope.py, restored from the base commit,
 these tests left in place):
-  this file alone (35 tests): 27 failed, 8 passed. Red: the four blocked
-    arms, which each wait three times; the twelve arms of the guard that
-    answer it, the pre-fix helper having none; eight arms of the membership
-    check, which it has neither (six scratch-tree hooks.json arms, the
-    unregistered script in-process, and the unregistered script at process
-    level); the non-hook arm, whose script passes the note's parameter,
-    which the pre-fix helper does not take; the stalled-listing arm, which
-    asserts 11 launches where the base makes 12 (it asks the worktree
-    listing a second time); and the hooks.json pin, which reads hooks.json
-    with the guard's own reader, absent from the pre-fix helper. Green: the
-    healthy and fast-refusal arms and the two commit-check arms; the commit
-    check is not one of the reverted files.
-  with tests/test_git_unanswered_note.py in one session (91 tests):
-    27 failed, 8 passed, 112 errors.
+  this file alone (37 tests): 28 failed, 8 passed, 1 error. Red: the four
+    blocked arms, which each wait three times; the twelve arms of the guard
+    that answer it, the pre-fix helper having none; nine arms of the
+    membership check, which it has neither (seven scratch-tree hooks.json
+    arms, the unregistered script in-process, and the unregistered script at
+    process level); the non-hook arm, whose script passes the note's
+    parameter, which the pre-fix helper does not take; the stalled-listing
+    arm, which asserts 11 launches where the base makes 12 (it asks the
+    worktree listing a second time); and the hooks.json pin, which reads
+    hooks.json with the guard's own reader, absent from the pre-fix helper.
+    The error is the cache arm, whose fill reads a cache the pre-fix helper
+    does not keep. Green: the healthy and fast-refusal arms and the two
+    commit-check arms; the commit check is not one of the reverted files.
+  with tests/test_git_unanswered_note.py in one session (93 tests):
+    28 failed, 8 passed, 113 errors.
 """
 
 from __future__ import annotations
@@ -303,6 +307,10 @@ def test_the_commit_check_keeps_asking_after_one_slow_answer(tmp_path):
     assert "COMMIT CHECK INCOMPLETE: staged file big.py could not be read " in checked.proc.stderr
     assert "SACROSANCT VIOLATION: Potential OpenAI API key in z.py" in checked.proc.stderr
     assert "SACROSANCT VIOLATION: .env is not ignored by git." in checked.proc.stderr
+    # A violation is among the lines, so the block is headed as one.
+    assert checked.proc.stderr.splitlines()[0] == "Error: PACT Security Violation", (
+        checked.proc.stderr)
+    assert "See SACROSANCT rules in CLAUDE.md for guidance." in checked.proc.stderr
     launches = fake_git.launches(world.log, world.labels)
     assert launches.count("main show :big.py") == 1, launches  # read once, then remembered
     assert launches.count("main show :z.py") == 2, launches  # the load-bearing assertion
@@ -320,7 +328,9 @@ def test_a_staged_file_git_will_not_show_blocks_the_commit_instead_of_passing_un
     key sits in big.py alone. Read as an empty file, that let the commit
     through with the key unscanned. Now each scan that could not read the
     file names it and the commit is blocked; the other staged files are still
-    read, and the file is read once and named once."""
+    read, and the file is read once and named once. The block is headed as a
+    failed commit check, not as a security violation, and says that no
+    violation was found."""
     world = fake_git.world(tmp_path)
     # Built by pieces so this file, when it is staged, holds no key itself.
     key = 'key = "' + "sk-" + "x" * 24 + '"\n'
@@ -345,6 +355,12 @@ def test_a_staged_file_git_will_not_show_blocks_the_commit_instead_of_passing_un
     assert checked.proc.stderr.count(incomplete) == 1, checked.proc.stderr
     assert "Please fix the issues above before committing." in checked.proc.stderr
     assert "SACROSANCT VIOLATION" not in checked.proc.stderr, checked.proc.stderr
+    assert checked.proc.stderr.splitlines()[0] == "Error: PACT commit check failed", (
+        checked.proc.stderr)
+    assert ("No violation was found: each file named above could not be read, so its "
+            "scans did not run.") in checked.proc.stderr
+    assert "Security Violation" not in checked.proc.stderr, checked.proc.stderr
+    assert "SACROSANCT rules" not in checked.proc.stderr, checked.proc.stderr
     assert fake_git.launches(world.log, world.labels) == [
         "main diff --name-only --cached --diff-filter=d -z",
         "main show :a.py", "main show :big.py", "main show :z.py",
@@ -576,6 +592,13 @@ def test_a_script_in_the_hooks_directory_that_hooks_json_does_not_register_is_no
     assert git_helpers._hook_process() is True
 
 
+def _registers_then_nests(depth: int) -> str:
+    """A hooks.json that registers the script and then nests `depth` frames
+    deep: deeper than the guard's walk can follow once it is parsed."""
+    nest = '{"a":' * depth + "0" + "}" * depth
+    return _hooks_json("registered.py")[:-1] + ', "pad": ' + nest + "}"
+
+
 @pytest.mark.parametrize("hooks_json, answer", [
     (None, False),
     ("{", False),
@@ -584,8 +607,9 @@ def test_a_script_in_the_hooks_directory_that_hooks_json_does_not_register_is_no
     ('{"hooks": [{"matcher": "x", "hooks": [{"type": "command", "command": 42}, '
      '{"type": "command", "command": "python3 hooks/registered.py"}]}]}', False),
     ('{"a":' * 100_000 + "1" + "}" * 100_000, False),
+    (_registers_then_nests(sys.getrecursionlimit()), False),
 ], ids=["missing", "unparseable", "registers-another-script", "registers-the-script",
-        "other-command-shapes", "nested-too-deeply"])
+        "other-command-shapes", "nested-too-deeply", "nested-too-deeply-to-walk"])
 def test_the_guard_reads_the_hooks_json_beside_its_own_file(tmp_path, monkeypatch, hooks_json,
                                                             answer):
     """In a plugin tree the guard reads the hooks.json beside its own file. A
@@ -595,7 +619,14 @@ def test_the_guard_reads_the_hooks_json_beside_its_own_file(tmp_path, monkeypatc
     arm bounds the reading: a command of another shape than the one
     hooks.json starts hooks with, or one that is not a string, registers
     nothing. And in the tree of the last True arm, by that spelling, the
-    guard can answer True: the control for every False above."""
+    guard can answer True: the control for every False above. The last file
+    registers the script before it nests one recursion limit deep, past
+    what the walk of the parsed file can follow. That parses, and the walk
+    of it raises RecursionError, which the guard keeps to itself. Measured
+    in a test process: the walk of a file 966 frames deep ends and of one
+    967 deep raises, while the parser reads one 8000 deep; a file 500 deep
+    would be walked. The script is registered first, so False says the file
+    was not read, not that nothing in it registers the script."""
     hooks = tmp_path / "plugin" / "hooks"
     (hooks / "shared").mkdir(parents=True)
     (hooks / "registered.py").write_text("", encoding="utf-8")
@@ -605,6 +636,29 @@ def test_the_guard_reads_the_hooks_json_beside_its_own_file(tmp_path, monkeypatc
     monkeypatch.setattr(sys.modules["__main__"], "__file__", str(hooks / "registered.py"),
                         raising=False)
     assert git_helpers._hook_process() is answer
+
+
+@pytest.fixture(scope="module")
+def _hooks_json_cache_filled(tmp_path_factory) -> str:
+    """Fill the guard's hooks.json cache for one scratch tree and name that
+    tree. A fixture of the module's scope is set up before the reset of the
+    function's scope that every test gets, so that reset is all that stands
+    between this fill and the first line of the test that asks for it."""
+    hooks = tmp_path_factory.mktemp("plugin") / "hooks"
+    (hooks / "shared").mkdir(parents=True)
+    (hooks / "registered.py").write_text("", encoding="utf-8")
+    (hooks / "hooks.json").write_text(_hooks_json("registered.py"), encoding="utf-8")
+    assert git_helpers._registered_hooks(str(hooks)) == frozenset({"registered.py"})
+    return str(hooks)
+
+
+def test_the_hooks_json_cache_is_empty_at_the_start_of_every_test(_hooks_json_cache_filled):
+    """What an earlier setup left in the guard's hooks.json cache, a test
+    does not see. The reset tests/conftest.py gives every test empties that
+    cache beside the note, so a scratch tree one test cached ends with it,
+    and the order of the tests is immaterial for it too."""
+    assert _hooks_json_cache_filled not in git_helpers._REGISTERED_HOOKS
+    assert git_helpers._REGISTERED_HOOKS == {}
 
 
 def _unregistered_scripts() -> list[str]:

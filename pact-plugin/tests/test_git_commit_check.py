@@ -1280,6 +1280,13 @@ class TestTheScanDoesNotBlockItself:
 _UNSCANNED_KEY = 'key = "' + "sk-" + "x" * 24 + '"\n'
 # The same reason: one line that matches exactly one log-secret pattern.
 _LOGGED_ENV = "console." + "log(process.env.UR" + "L)"
+# What a block prints above its lines and below them: a head that says what
+# the block holds, and a pointer that fits it.
+_VIOLATION_BLOCK = ("Error: PACT Security Violation",
+                    "See SACROSANCT rules in CLAUDE.md for guidance.")
+_INCOMPLETE_BLOCK = ("Error: PACT commit check failed",
+                     "No violation was found: each file named above could not be read, "
+                     "so its scans did not run.")
 
 
 class TestUnreadableStagedFile:
@@ -1296,7 +1303,9 @@ class TestUnreadableStagedFile:
     the timeout and missing-git arms of `get_staged_file_content`, and in
     tests/test_session_hooks_git_stall.py, by the arm that runs the real
     `git_commit_check.py` behind a `show` that never answers. One arm below
-    starts one step higher, at `run_git`."""
+    starts one step higher, at `run_git`. The block these messages make is
+    headed as an incomplete check when no violation is in it; an arm pins
+    the head and the closing pointer for each of the three kinds of block."""
 
     @pytest.mark.parametrize("scan, files, next_content, found_in_next", [
         ("check_security", ["a.py", "b.py"], _LOGGED_ENV,
@@ -1413,6 +1422,37 @@ class TestUnreadableStagedFile:
         # The closing line fits an incomplete check as well as a violation.
         assert "Please fix the issues above before committing." in err, err
         assert "security issues" not in err, err
+
+    @pytest.mark.parametrize("answers, head, pointer", [
+        ({"a.py": _LOGGED_ENV}, *_VIOLATION_BLOCK),
+        ({"a.py": None}, *_INCOMPLETE_BLOCK),
+        ({"a.py": _LOGGED_ENV, "b.py": None}, *_VIOLATION_BLOCK),
+    ], ids=["violations-only", "incomplete-only", "both"])
+    def test_the_block_is_headed_by_what_it_holds(self, capsys, answers, head, pointer):
+        """A block that holds a violation is headed as one and closes with
+        the SACROSANCT pointer. One that only names files git did not answer
+        for is headed as a failed commit check and closes by saying that no
+        violation was found: nothing was read, so nothing could be. The user
+        of a slow `show` has no violation to hunt for."""
+        import git_commit_check
+
+        input_data = {"tool_input": {"command": "git commit -m 'test'"}}
+        with (
+            patch("sys.stdin", io.StringIO(json.dumps(input_data))),
+            patch("git_commit_check.get_staged_files", return_value=list(answers)),
+            patch("git_commit_check.get_staged_file_content", side_effect=answers.__getitem__),
+            patch("git_commit_check.check_env_file_in_gitignore",
+                  return_value=(True, None)),
+            pytest.raises(SystemExit) as exc,
+        ):
+            git_commit_check.main()
+
+        assert exc.value.code == 2
+        lines = capsys.readouterr().err.splitlines()
+        assert lines[0] == head, lines
+        assert lines[-2:] == ["Please fix the issues above before committing.", pointer], lines
+        named = [line for line in _VIOLATION_BLOCK + _INCOMPLETE_BLOCK if line in lines]
+        assert named == [head, pointer], lines
 
     def test_a_show_git_answers_with_a_nonzero_exit_is_still_an_empty_read(self):
         """The path is not in the index: git answered, there is nothing to
