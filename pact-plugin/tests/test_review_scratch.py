@@ -4174,6 +4174,45 @@ def test_rollback_keeps_a_genuine_lane_tmp_failure(
     )
 
 
+def test_rollback_names_a_failure_left_in_a_root_moved_aside_during_it(
+    tmp_path, capsys, monkeypatch
+):
+    """The lane rollback fails and another session's sweep moves the root aside
+    before the report: the lane tmp is still in the moved root, so the refusal
+    names it in failed= rather than dropping it as gone."""
+    root = make_root(tmp_path)
+    real = os.path.realpath(root)
+    round_dir = make_round(root, "r01")
+    lane_dir = round_dir / "cold"
+    lane_tmp = lane_dir / "tmp"
+    aside = tmp_path / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-1-ab"
+    real_remove = review_scratch.rmdir_at
+
+    def failing_both_and_move_the_root(parent_fd, name, display_path):
+        if str(display_path) in (str(lane_tmp), str(lane_dir)):
+            if not aside.exists():
+                os.rename(real, aside)
+            return [(display_path, "PermissionError: simulated")]
+        return real_remove(parent_fd, name, display_path)
+
+    def failing_marker(round_dir_arg, lane, parent_fd=None):
+        raise OSError(
+            errno.EDQUOT, "Disk quota exceeded",
+            os.path.join(round_dir_arg, review_scratch.LANE_MARKER_PREFIX + lane),
+        )
+
+    monkeypatch.setattr(review_scratch, "rmdir_at", failing_both_and_move_the_root)
+    monkeypatch.setattr(review_scratch, "write_lane_marker", failing_marker)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r01", "--lane",
+        "cold", "--min-free-gb", "0",
+    )
+    assert aside.exists(), "the injected move never ran"
+    assert rc == 1 and out == "", err
+    assert (aside / "r01" / "cold" / "tmp").is_dir()
+    assert f"failed={_q(lane_tmp)}" in err, err
+
+
 @pytest.mark.parametrize("lane", [None, "cold"], ids=["round", "lane"])
 @pytest.mark.parametrize("other_begin", [True, False], ids=["other-begin-made-it", "this-begin-made-it"])
 def test_a_failed_create_rolls_back_only_what_this_begin_made(tmp_path, capsys, clock, monkeypatch, lane, other_begin):
