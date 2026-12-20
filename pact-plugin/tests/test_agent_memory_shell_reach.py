@@ -2,7 +2,7 @@
 
 Two instructions in the "Index upkeep" rule read agent memory from the shell:
 the limit count one-liner and the reachability command. The paragraph opening
-with SENTENCE_HEAD has the agent run each exactly as given and never edit or
+with SENTENCE_HEAD has the agent run each exactly as this skill gives it and never edit or
 re-run one that failed. A failed reachability command is reported and blocks
 the roll-up. A failed count is reported and moves the index to the file tools:
 `Glob` on the platform-given directory, then one `Write` when there is no
@@ -30,13 +30,14 @@ Executable arms translate the patterns extracted from the shipped paragraph
 into Python bytes `re` (a `(?-u:...)` group matching bytes, a class outside
 it matching the UTF-8 encoding of its code points), count them on the index
 bytes under the rule's line model (a leading UTF-8 byte-order mark dropped,
-lines split on \n, a \r kept on its line, an unterminated last line counted,
+lines split on \n and, after such a mark, at each NUL byte too, as Grep
+splits them, a \r kept on its line, an unterminated last line counted,
 an empty index of no lines), and check the rule against both limits, read from
 the sentence that states them, so a prose edit changes what runs. Units are
 measured with each byte that is not valid UTF-8 charged one unit, and on valid
 UTF-8 the limit count one-liner the same skill ships must never charge more.
 Fixtures are raw bytes: invalid UTF-8, NUL, CJK, emoji, CRLF, a mid-line CR
-and a leading byte-order mark. They test PACT's rule and arithmetic, not the
+and a leading byte-order mark, with and without NUL bytes after it. They test PACT's rule and arithmetic, not the
 platform's `Grep` engine, and need no tool beyond Python; only the quoting arm
 also runs bash. The translator
 accepts only the constructs the paragraph uses and fails on any other.
@@ -58,7 +59,8 @@ from helpers import CHILD_PYTHON
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 SKILL = PLUGIN_ROOT / "skills" / "pact-agent-teams" / "SKILL.md"
 
-SENTENCE_HEAD = "Run each shell check exactly as given"
+SENTENCE_HEAD = "Run each shell check exactly as"
+SCOPED_HEAD = "Run each shell check exactly as this skill gives it,"
 COUNT_ONE_LINER = "print(len(t.encode('utf-16-le'))//2,'units',len(t.splitlines()),'lines')\""
 REACHABILITY = "scripts/memory_reachability.py"
 PARAGRAPH_END = "If you're working without an assigned task"
@@ -105,7 +107,8 @@ ROOM_HEAD = ("If Glob returns the index, decide before each append whether it ha
 # whitespace collapsed. A sentence added, removed, moved or reworded, of any case, and a clause spliced
 # inside one, each change this tuple.
 SENTENCES = (
-    "Run each shell check exactly as given, with the path written in place of its placeholder and "
+    "Run each shell check exactly as this skill gives it, with the path written in place of its "
+    "placeholder and "
     "each ' in that path written as '\\'', and never edit or re-run one that has failed.",
     "If the reachability command fails, report the command and its output in your HANDOFF and do not "
     "roll up: keep the memory in its leaf file and name the pending pointer in your HANDOFF.",
@@ -135,7 +138,7 @@ SENTENCES = (
 
 
 @pytest.mark.parametrize("phrase", [
-    "Run each shell check exactly as given, with the path written in place of its placeholder",
+    "Run each shell check exactly as this skill gives it, with the path written in place of its placeholder",
     "and each ' in that path written as '\\'',",
     "and never edit or re-run one that has failed.",
     REACH_FAILS,
@@ -221,6 +224,13 @@ def test_deviation_follows_both_shell_checks():
     deviation = text.find(SENTENCE_HEAD)
     assert -1 not in (count, reach, deviation), (count, reach, deviation)
     assert count < reach < deviation, (count, reach, deviation)
+
+
+def test_run_as_given_is_scoped_to_the_forms_this_skill_gives():
+    """Sentence 1 holds the agent to the forms this skill writes, the reachability command without
+    --emit-edit among them, so the paragraph must open with those scope words."""
+    first = _sentences(_paragraph(_text()))[0]
+    assert first.startswith(SCOPED_HEAD), f"sentence 1 lost its scope: {first!r}"
 
 
 def test_reachability_command_quotes_its_directory():
@@ -371,8 +381,11 @@ def _limits():
 
 def _lines(data):
     """The rule's line model on the index bytes: a leading UTF-8 byte-order mark dropped, as Grep
-    drops it; split on \\n; \\r stays on its line; no line after a final \\n."""
-    lines = data.removeprefix(_UTF8_BOM).split(b"\n")
+    drops it; split on \\n and, after such a mark, also at each NUL byte, as Grep then splits;
+    \\r stays on its line; no line after a final \\n."""
+    if data.startswith(_UTF8_BOM):
+        data = data[len(_UTF8_BOM):].replace(b"\x00", b"\n")
+    lines = data.split(b"\n")
     if lines[-1] == b"":
         lines.pop()
     return lines
@@ -444,8 +457,10 @@ def test_translator_refuses_constructs_outside_the_shipped_syntax(pattern):
 @pytest.mark.parametrize("data, lines", [
     (b"", 0), (b"a", 1), (b"a\n", 1), (b"a\n\n", 2), (b"a\nb", 2), (b"a\r\nb\r\n", 2),
     (_UTF8_BOM, 0), (_UTF8_BOM + b"a\n", 1), (b"\xff\x00\n\xe9", 2),
+    (_UTF8_BOM + b"a\x00b", 2), (_UTF8_BOM + b"\x00a\x00\x00\n", 4),
 ], ids=["empty", "unterminated", "terminated", "blank last line", "two, unterminated", "CRLF",
-        "byte-order mark alone", "byte-order mark then a line", "invalid bytes and NUL"])
+        "byte-order mark alone", "byte-order mark then a line", "invalid bytes and NUL",
+        "byte-order mark, then a NUL mid-line", "byte-order mark, then NULs at both ends"])
 def test_line_count_follows_the_rule_line_model(data, lines):
     """E1 line model: L counts every line of bytes, an unterminated last one included."""
     assert _counts(data, _rule())["L"] == lines
@@ -484,6 +499,26 @@ def test_translation_counts_the_shipped_patterns_in_bytes(line, matched):
     assert counts == {"L": 1, **{k: int(k in matched) for k in "abcdz"}}, counts
 
 
+# Index files measured with the host Grep tool (output_mode count, the file as path, the shipped
+# patterns): after a leading UTF-8 byte-order mark a NUL ends a line; without the mark it does not.
+_NUL_ROWS = [
+    ("byte-order mark, 120 + NUL + 200, short", _UTF8_BOM + b"a" * 120 + b"\x00" + b"b" * 200 + b"\nshort\n",
+     {"L": 3, "a": 2, "b": 1, "c": 1, "d": 0, "z": 0}),
+    ("no mark, 120 + NUL + 200, short", b"a" * 120 + b"\x00" + b"b" * 200 + b"\nshort\n",
+     {"L": 2, "a": 1, "b": 1, "c": 1, "d": 1, "z": 0}),
+    ("byte-order mark, CR then NUL", _UTF8_BOM + b"x\r\x00y", {"L": 2, "a": 0, "b": 0, "c": 0, "d": 0, "z": 0}),
+    ("byte-order mark, NULs at both ends", _UTF8_BOM + b"\x00" + b"x" * 150 + b"\x00\x00\n",
+     {"L": 4, "a": 1, "b": 1, "c": 0, "d": 0, "z": 0}),
+    ("no mark, NUL mid-line", b"a\x00b", {"L": 1, "a": 0, "b": 0, "c": 0, "d": 0, "z": 0}),
+]
+
+
+@pytest.mark.parametrize("data, host", [(d, h) for _, d, h in _NUL_ROWS], ids=[n for n, _, _ in _NUL_ROWS])
+def test_translation_splits_at_nul_after_a_byte_order_mark_as_grep_does(data, host):
+    """E1 NUL: the six counts equal the host Grep counts for these files."""
+    assert _counts(data, _rule()) == host
+
+
 def _band_weight(length, rule):
     """What one line of the given byte length adds to the rule's sum."""
     return sum(w for w, edge in zip(rule["weights"], (0, 100, 150, 200, 300)) if length >= edge)
@@ -517,6 +552,11 @@ def _sound_cases(rule):
             left -= length + 1
         rnd.shuffle(rows)
         cases.append(rnd.choice([b"", _UTF8_BOM]) + b"\n".join(rows) + b"\n")
+    for piece in (99, 149, 199, 299, 599):
+        # After a byte-order mark, Grep splits a line at each NUL: two pieces per line, near the bound.
+        centre = (unit_limit - rule["constant"]) // (2 * _band_weight(piece, rule))
+        for lines in range(centre - 3, min(line_limit + 1, centre + 3)):
+            cases.append(_UTF8_BOM + b"\n".join([b"x" * piece + b"\x00" + b"\xff" * piece] * lines) + b"\n")
     plain = [b"x", "é".encode(), "中".encode(), b" ", b"\xff", b"\xe9", b"\x00"]
     odd = [ASTRAL.encode(), "\ufeff".encode(), "\u2028".encode(), "\u2029".encode(), b"\x0b", b"\x0c",
            b"\x1c", b"\x1d", b"\x1e", "\x85".encode(), b"\r"]

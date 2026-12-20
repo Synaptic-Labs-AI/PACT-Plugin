@@ -285,6 +285,20 @@ def test_host_requirement_names_the_shell_and_the_file_tools(readme):
         assert phrase in text, f"{phrase!r} missing from: {text}"
 
 
+@pytest.mark.parametrize("readme", READMES, ids=ids)
+@pytest.mark.parametrize("phrase", [
+    "On a host whose shell cannot reach it, agents still add a memory pointer when the file tools show "
+    "the index has room",
+    "and otherwise keep it pending in their handoffs instead of rolling up the index;",
+    "the handoff harvest refuses and says why.",
+], ids=["pointer added only with room", "pending instead of roll-up", "harvest refuses"])
+def test_host_requirement_says_what_happens_when_the_shell_cannot_reach(readme, phrase):
+    """The requirement's last sentence: without shell reach, pointers stay pending and the harvest refuses."""
+    _, host = _blockquote(_lines(readme), HOST_HEAD)
+    text = _phrase(host)
+    assert phrase in text, f"{phrase!r} missing from: {text}"
+
+
 def test_both_readmes_carry_the_same_note_and_requirement():
     texts = [[_blockquote(_lines(r), h)[1] for h in (NOTE_HEAD, HOST_HEAD)] for r in READMES]
     assert texts[0] == texts[1], "the two READMEs' config-dir note or host requirement differ"
