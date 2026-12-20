@@ -11,18 +11,22 @@ Summary: In a hook process, after one timeout in a directory `run_git`
          A question about another directory, or with a longer wait, still
          launches. A refusal, a missing git and a timeout inside a
          `git_results_pass` record nothing, a command that starts with
-         `--git-dir` is never skipped, a call that does not ask for it is
-         never answered from the note and never writes it, a success does
-         not clear the note, a zero or negative timeout is asked where
-         nothing is noted, outside a hook process nothing is read or
-         written, and a helper without a file of its own is never in one.
-         Three layouts also run the real
+         `--git-dir` is never skipped, nor is one whose `-C` is attached,
+         later or doubled (it is never answered from the note and never
+         writes it), a call that does not ask for it is never answered from
+         the note and never writes it, a success does not clear the note, a
+         zero or negative timeout is asked where nothing is noted, outside a
+         hook process nothing is read or written, and a helper without a
+         file of its own is never in one. Three layouts also run the real
          `session_init.main()` here (one with only the worktree listing
          stalled: 11 launches and the root recovered; one of them again
-         through a symlinked directory), and one census names
-         every module that can arm the note for a later test: one that names
-         a way to deliver a timeout to `run_git`, runs a hook in this process
-         or turns the guard on, and does not empty the note.
+         through a symlinked directory), and one census names every module
+         that can arm the note for a later test: one that names a way to
+         deliver a timeout to `run_git`, runs a hook in this process or
+         turns the guard on, and does not empty the note. A reset in
+         tests/conftest.py empties the note before every test, so a leak
+         changes no later test whatever the order; the census is what names
+         the module that can leak.
 Used by: pytest. A fake `subprocess.run` answers every git launch at once, so
          no arm waits; the child-process arms with a real wait and the arms of
          the guard itself are in tests/test_session_hooks_git_stall.py.
@@ -33,10 +37,11 @@ Used by: pytest. A fake `subprocess.run` answers every git launch at once, so
 Counter-test, measured by a source-only revert of the note (both production
 files, git_helpers.py and project_scope.py, restored from the base commit,
 these tests left in place):
-  this file alone (48 tests): 48 errors. The pre-fix helper has neither the
-    note nor its guard, so every arm fails in its first fixture.
-  with tests/test_session_hooks_git_stall.py in one session (82 tests):
-    26 failed, 8 passed, 48 errors.
+  this file alone (52 tests): 104 errors, two for each arm: its fixture
+    turns the guard on and its teardown empties the note, and the pre-fix
+    helper has neither.
+  with tests/test_session_hooks_git_stall.py in one session (87 tests):
+    27 failed, 8 passed, 104 errors.
 """
 
 from __future__ import annotations
@@ -67,21 +72,16 @@ def _empty_note() -> None:
 
 
 @pytest.fixture(autouse=True)
-def _no_note_left_by_an_earlier_test():
-    """Runs first, before anything empties the note: the tests of this module
-    arm it as they work, and this fixture empties it after each one. A note
-    that is not empty here was left by an earlier test of this worker, from
-    this module or another. It is emptied before this test fails on it, so
-    the failure lands on this test alone and names what the note held."""
-    left = dict(git_helpers._UNANSWERED)
-    _empty_note()
-    assert not left, f"an earlier test left its note armed: {left}"
+def _empty_note_after_each_test():
+    """The tests of this module arm the note as they work; this empties it
+    after each one. What an earlier test may have left is emptied before
+    every test by tests/conftest.py, in whatever order the tests run."""
     yield
     _empty_note()
 
 
 @pytest.fixture(autouse=True)
-def _note_on(monkeypatch, _no_note_left_by_an_earlier_test):
+def _note_on(monkeypatch, _empty_note_after_each_test):
     """Turn the note on as it is in a hook process, for the test alone."""
     monkeypatch.setattr(git_helpers, "_hook_process", lambda: True)
     yield
@@ -201,6 +201,42 @@ def test_a_command_that_starts_with_git_dir_is_never_skipped(tmp_path, monkeypat
         assert git_helpers.run_git(named, skip_after_timeout="rev-parse") is None
     assert len(launched) == 3, launched
     assert git_helpers._UNANSWERED == {(os.path.realpath(here), "rev-parse"): 5}
+
+
+# A `-C` in a spelling other than the leading, separated `-C <dir>`, each
+# asking about `there`.
+_OTHER_C_SPELLINGS = {
+    "attached": lambda there: ["-C" + str(there), "rev-parse", "--git-dir"],
+    "after-another-argument": lambda there: ["--no-optional-locks", "-C", str(there),
+                                             "rev-parse", "--git-dir"],
+    "a-second-one": lambda there: ["-C", str(there), "-C", "..", "rev-parse", "--git-dir"],
+    "given-no-directory": lambda there: ["-C"],
+}
+
+
+@pytest.mark.parametrize("spelling", sorted(_OTHER_C_SPELLINGS))
+def test_a_question_asked_with_another_c_spelling_is_never_answered_from_the_note(
+        tmp_path, monkeypatch, spelling):
+    """The note keys the working directory and one leading, separated
+    `-C <dir>`. Any other `-C` has no key, so the call is launched every time
+    and writes nothing, whatever is noted. Keyed on the working directory
+    instead, the attached and the later form were answered from a note there
+    (two asks, no launch), and two switches wrote a key under a third
+    directory."""
+    here, there = tmp_path / "here", tmp_path / "there"
+    here.mkdir()
+    there.mkdir()
+    monkeypatch.chdir(here)
+    launched = _git_never_answers(monkeypatch)
+    ask = dict(once_per_pass=True, skip_after_timeout="rev-parse")
+    assert _asked_by_the_hooks(["rev-parse", "--git-dir"]) is None  # a note on the cwd
+    noted = {(os.path.realpath(here), "rev-parse"): 5}
+    assert git_helpers._UNANSWERED == noted
+
+    for _ in range(2):
+        assert git_helpers.run_git(_OTHER_C_SPELLINGS[spelling](there), **ask) is None
+    assert len(launched) == 3, launched  # the first question, then this one each time
+    assert git_helpers._UNANSWERED == noted, "nothing was written for it"
 
 
 def test_a_nonzero_exit_is_an_answer_and_never_a_reason_to_stop_asking(tmp_path, monkeypatch):
@@ -555,7 +591,9 @@ def test_the_same_resume_reached_through_a_symlinked_directory_asks_each_directo
     """The control for the resolved comparison: the same resume with the
     whole world reached through a symlinked directory. Git is asked by that
     spelling and answers by the resolved one. Compared unresolved, nothing
-    is blocked and git answers eleven times."""
+    is blocked and git answers eleven times. A symlinked temp root cannot
+    show this: pytest resolves it before handing out a path, so a TMPDIR set
+    to a symlink leaves the unresolved comparison green."""
     link = tmp_path / "link"
     link.symlink_to(tmp_path, target_is_directory=True)
     world = _world_with_a_record(link, "nested")
@@ -659,8 +697,9 @@ _TIMEOUT_DELIVERY = [
 # docstring quoting it names its module. And a timeout delivered by a
 # fixture or helper module on behalf of a module that runs a hook is not
 # seen: the helper does not run the hook and the runner does not name the
-# delivery. The start-of-test check of the fixture above is what catches
-# that leak, and only in a worker where this module sorts after it.
+# delivery. Such a leak skips no later test's question, because the reset
+# in tests/conftest.py empties the note before every test; what is missed
+# is the leaker's name.
 _GUARD = re.compile(
     r"""\b(?:setattr|patch(?:\.\w+)?)\([^)\n]*_hook_process"""
     r"""|_hook_process\s*=(?!=)"""
@@ -670,8 +709,9 @@ _GUARD = re.compile(
 _CAN_ARM_THE_NOTE = _TIMEOUT_DELIVERY + [_GUARD]
 # A module that empties the note itself keeps what it arms from reaching a
 # later test. The census goes by the presence of a `clear()` call, not its
-# use: the start-of-test check of the fixture above is the backstop that
-# names a leak when a module has the call and does not use it.
+# use. A module that has the call and does not use it still leaks; the reset
+# in tests/conftest.py keeps that leak from skipping a later test's
+# question, and the census still names the module.
 _EMPTIES_THE_NOTE = re.compile(r"\b_UNANSWERED\s*\.\s*clear\s*\(")
 # One way of arming the note per delivery pattern, each matched by that
 # pattern alone: the planted modules of the per-pattern control.

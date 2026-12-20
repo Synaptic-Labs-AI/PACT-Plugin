@@ -198,6 +198,20 @@ def _hook_process() -> bool:
     return registered is not None and os.path.basename(script) in registered
 
 
+def _asking_directory(args: Sequence[str]) -> "Optional[str]":
+    """The directory a family call is asked in, when that is one directory:
+    this process's when `args` holds no `-C`, or the one named by a single
+    leading, separated `-C <dir>`. Any other `-C` answers None: one attached
+    to its directory (`-C<dir>`), one placed after another argument, a second
+    one, or one given no directory. Such a call is keyed nowhere, so the note
+    neither answers it nor records its timeout: it is launched every time."""
+    switches = [str(arg) for arg in args if str(arg).startswith("-C")]
+    if len(switches) > 1 or (switches and (str(args[0]) != "-C" or len(args) < 2)):
+        return None
+    placed = _directory_and_rest(["git", *args], None)
+    return None if placed is None else placed[0]
+
+
 # How `hooks.json` starts every hook, by the launch shape the plugin pins.
 _HOOK_SCRIPT = re.compile(r'python3 "\$\{CLAUDE_PLUGIN_ROOT\}/hooks/([\w.-]+)\.py"')
 # What the `hooks.json` of each hooks directory registers, read once per
@@ -302,7 +316,15 @@ def run_git(
     in the same checkout answers, so it must not silence the rev-parse
     questions that recover the root. A call with no family is never answered
     from the note and never writes it. A command that starts with `--git-dir`
-    is never skipped. A `timeout` that is zero or negative is asked unless a
+    is never skipped. The directory is the working directory, or the one
+    named by a single leading, separated `-C <dir>`: any other `-C`
+    (attached to its directory, after another argument, or a second one) has
+    no key, so the call is launched every time and writes nothing. The note
+    does not key on the environment, as the pass memo does (`_question`):
+    every reader that names a family passes `git_env_without_location()`,
+    built from this process's environment, so two calls in one process always
+    ask under one environment, and a wait noted under it answers the later
+    call under it. A `timeout` that is zero or negative is asked unless a
     positive wait is noted: the comparison needs a positive noted wait. A
     `timeout` that is not a number disables both: the call reaches git as it
     is and nothing is written. A success does not clear the note. Every reader
@@ -327,7 +349,8 @@ def run_git(
     # The asking directory while the note applies, else None: the caller
     # named no family, the timeout is not a number, a pass is open, the
     # process is not a hook, the command names its own repository with a
-    # leading `--git-dir`, or the asking directory does not resolve. Such a
+    # leading `--git-dir`, the asking directory does not resolve, or the
+    # command does not name one directory (`_asking_directory`). Such a
     # call is never answered from the note and writes nothing. Leading only:
     # `rev-parse --git-dir` is a flag that lets git discover.
     where = None
@@ -338,8 +361,7 @@ def run_git(
         and PASS_GIT_RESULTS.get() is None
         and not (args and str(args[0]).startswith("--git-dir"))
     ):
-        placed = _directory_and_rest(["git", *args], None)
-        where = None if placed is None else placed[0]
+        where = _asking_directory(args)
     key = None if where is None else (where, skip_after_timeout)
     notes = [key] if key is not None else []
     if key is not None and skip_after_timeout == "worktree-list":

@@ -9,6 +9,8 @@ Tests cover:
 4. check_env_file_in_gitignore: .gitignore validation for .env entries
 5. check_hardcoded_secrets: API key patterns, Stripe keys, GitHub tokens, etc.
 6. main: stdin JSON parsing, exit codes, error/warning routing
+7. a staged file `git show` does not answer for: named by each scan that
+   reads it, blocking, one line per file (TestUnreadableStagedFile)
 """
 import io
 import json
@@ -1028,18 +1030,22 @@ class TestGitHelpers:
         assert content == ""
 
     def test_get_staged_file_content_timeout(self):
+        """A timeout is not an empty read: git did not answer, so no scan
+        read the file. The scans that ask name it and the commit is blocked
+        (TestUnreadableStagedFile)."""
         from git_commit_check import get_staged_file_content
         import subprocess
         with patch("shared.git_helpers.subprocess.run",
                    side_effect=subprocess.TimeoutExpired(cmd=["git"], timeout=5)):
             content = get_staged_file_content("missing.py")
-        assert content == ""
+        assert content is None
 
     def test_get_staged_file_content_git_not_installed(self):
+        """A missing git did not answer either: None, not an empty read."""
         from git_commit_check import get_staged_file_content
         with patch("shared.git_helpers.subprocess.run", side_effect=FileNotFoundError("git")):
             content = get_staged_file_content("missing.py")
-        assert content == ""
+        assert content is None
 
     def test_get_staged_file_content_invokes_with_timeout(self):
         """Wrapper-args invariant: timeout=5 must be passed to subprocess.run."""
@@ -1247,3 +1253,96 @@ class TestTheScanDoesNotBlockItself:
         assert any("Stripe live" in error for error in foreign_test), (
             foreign_test
         )
+
+
+# ---------------------------------------------------------------------------
+# A staged file `git show` does not answer for
+# ---------------------------------------------------------------------------
+
+# Built by pieces, as the seam module's arm builds it: this file is staged
+# too, and the hook scans its own source.
+_UNSCANNED_KEY = 'key = "' + "sk-" + "x" * 24 + '"\n'
+# The same reason: one line that matches exactly one log-secret pattern.
+_LOGGED_ENV = "console." + "log(process.env.UR" + "L)"
+
+
+class TestUnreadableStagedFile:
+    """`git show :<path>` did not answer for a staged file: that is not an
+    empty file. No scan read it, so each scan that reads it names the file
+    and goes on to the next, and the commit is blocked. A non-zero exit from
+    `show` is git's answer (the path is not in the index) and stays an empty
+    read, as before."""
+
+    @pytest.mark.parametrize("scan, files, next_content, found_in_next", [
+        ("check_security", ["a.py", "b.py"], _LOGGED_ENV,
+         "SECURITY: Potential secret exposure in log in b.py"),
+        ("check_hardcoded_secrets", ["a.py", "b.py"], _UNSCANNED_KEY,
+         "Potential OpenAI API key in b.py"),
+        ("check_frontend_credentials", ["a.jsx", "b.jsx"], "const key = VITE_API_KEY",
+         "SACROSANCT VIOLATION: Frontend credential exposure in b.jsx"),
+    ], ids=["security", "hardcoded-secrets", "frontend-credentials"])
+    def test_each_blocking_scan_names_the_file_and_reads_the_next_one(
+            self, scan, files, next_content, found_in_next):
+        import git_commit_check
+
+        with patch("git_commit_check.get_staged_file_content",
+                   side_effect=[None, next_content]):
+            errors = getattr(git_commit_check, scan)(files)
+
+        assert errors[0] == git_commit_check._could_not_read(files[0]), errors
+        assert len(errors) == 2 and found_in_next in errors[1], errors
+
+    def test_the_message_names_the_file_and_says_git_did_not_answer(self):
+        import git_commit_check
+
+        message = git_commit_check._could_not_read("big.py")
+
+        assert message == (
+            "COMMIT CHECK INCOMPLETE: staged file big.py could not be read "
+            "(git did not answer); its scans did not run"
+        )
+
+    def test_the_warning_only_scan_skips_a_file_the_credential_scan_names(self):
+        """The direct-API scan only warns, so it skips the file. It reads no
+        file the credential scan does not read, and that scan names the file
+        and blocks: for every kind of file the warning scan reads, here with
+        git not answering for it."""
+        import git_commit_check
+
+        for name in ("src/api.js", "pages/home.tsx", "ui/button.vue",
+                     "Card.svelte", "lib/a.jsx"):
+            with patch("git_commit_check.get_staged_file_content", return_value=None):
+                assert git_commit_check.check_direct_api_calls([name]) == [], name
+                named = git_commit_check.check_frontend_credentials([name])
+            assert named == [git_commit_check._could_not_read(name)], (name, named)
+
+    def test_main_blocks_and_names_each_file_once(self, capsys):
+        import git_commit_check
+
+        input_data = {"tool_input": {"command": "git commit -m 'test'"}}
+        with (
+            patch("sys.stdin", io.StringIO(json.dumps(input_data))),
+            patch("git_commit_check.get_staged_files", return_value=["a.py", "b.py"]),
+            patch("git_commit_check.get_staged_file_content", return_value=None),
+            patch("git_commit_check.check_env_file_in_gitignore",
+                  return_value=(True, None)),
+            pytest.raises(SystemExit) as exc,
+        ):
+            git_commit_check.main()
+
+        assert exc.value.code == 2
+        err = capsys.readouterr().err
+        for name in ("a.py", "b.py"):
+            # Two scans read a .py file: one line each, not two.
+            assert err.count(git_commit_check._could_not_read(name)) == 1, err
+        assert "Hook Error" not in err, err
+
+    def test_a_show_git_answers_with_a_nonzero_exit_is_still_an_empty_read(self):
+        """The path is not in the index: git answered, there is nothing to
+        scan, and the commit is not blocked for it."""
+        import git_commit_check
+
+        with patch("git_commit_check.get_staged_file_content", return_value=""):
+            assert git_commit_check.check_security(["a.py"]) == []
+            assert git_commit_check.check_hardcoded_secrets(["a.py"]) == []
+            assert git_commit_check.check_frontend_credentials(["a.jsx"]) == []

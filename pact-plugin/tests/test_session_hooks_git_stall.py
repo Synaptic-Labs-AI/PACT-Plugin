@@ -9,15 +9,16 @@ Summary: The session hooks, each run as its own process with a `git` on PATH
          before; the note is off outside a hook process, on for every
          spelling a registered hook is launched with, and off again for a
          script that sits in the hooks directory without being registered,
-         or beside a hooks.json that cannot be read; and the commit check,
-         which reads None as permission to continue, keeps asking after one
-         slow answer.
+         or beside a hooks.json that cannot be read; and the commit check
+         keeps asking after one slow answer, and blocks, naming the file,
+         when a read of one staged file never answers.
 Used by: pytest. Real hook scripts and real repositories; the fake git is
          tests/fixtures/fake_git.py, the frames tests/fixtures/role_frames.py.
-         No resolver is patched. About 35 s of real waits: six runs of about
-         5 s (three blocked session or prompt hooks, the commit check, a
-         start stalled by an include FIFO and a resume stalled in its worktree
-         listing) and three of 1 s.
+         No resolver is patched. About 45 s of real waits: eight waits of
+         about 5 s (three blocked session or prompt hooks, the commit check
+         behind one slow answer, a start stalled by an include FIFO, a resume
+         stalled in its worktree listing, and the commit check's two stalled
+         reads of one file) and three of 1 s.
          This module never raises git's timeout exception in this process and
          never replaces `subprocess.run`: it runs a hook script in this
          process, where the guard answers True, so either would arm the note
@@ -27,25 +28,26 @@ Used by: pytest. Real hook scripts and real repositories; the fake git is
 Counter-test, measured by a source-only revert of the note (both production
 files, git_helpers.py and project_scope.py, restored from the base commit,
 these tests left in place):
-  this file alone (34 tests): 26 failed, 8 passed. Red: the four blocked
+  this file alone (35 tests): 27 failed, 8 passed. Red: the four blocked
     arms, which each wait three times; the twelve arms of the guard that
     answer it, the pre-fix helper having none; eight arms of the membership
     check, which it has neither (six scratch-tree hooks.json arms, the
     unregistered script in-process, and the unregistered script at process
     level); the non-hook arm, whose script passes the note's parameter,
-    which the pre-fix helper does not take; and the stalled-listing arm,
-    which asserts 11 launches where the base makes 12 (it asks the worktree
-    listing a second time). Green: the healthy and fast-refusal arms, the
-    commit-check arm and the hooks.json pin, which the fix leaves unchanged.
-  with tests/test_git_unanswered_note.py in one session (82 tests):
-    26 failed, 8 passed, 48 errors.
+    which the pre-fix helper does not take; the stalled-listing arm, which
+    asserts 11 launches where the base makes 12 (it asks the worktree
+    listing a second time); and the hooks.json pin, which reads hooks.json
+    with the guard's own reader, absent from the pre-fix helper. Green: the
+    healthy and fast-refusal arms and the two commit-check arms; the commit
+    check is not one of the reverted files.
+  with tests/test_git_unanswered_note.py in one session (87 tests):
+    27 failed, 8 passed, 104 errors.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import re
 import runpy
 import shutil
 import subprocess
@@ -270,13 +272,15 @@ def test_s7_an_unrecorded_leads_first_prompt_waits_once(tmp_path):
 
 def test_the_commit_check_keeps_asking_after_one_slow_answer(tmp_path):
     """`git_commit_check.py` as its own process, with the real git behind one
-    slow answer: the first `show :big.py` never answers. This hook reads None
-    as permission to continue, so every question after the slow one must
-    still be asked: the staged key and the unignored .env are named and the
-    commit is blocked, as before the note existed. The load-bearing assertion
-    is that the second `show :big.py` is launched; the 8 launches are the
-    evidence that every question was asked, and a legitimate change to the
-    commit check's question count updates that figure, not the first one."""
+    slow answer: the first `show :big.py` never answers. This hook keeps
+    asking after a read that does not answer (a `show` that does not answer
+    is no longer permission to continue: the next arm), so every question
+    after the slow one is still asked: the staged key and the unignored .env
+    are named and the commit is blocked, as before the note existed. The
+    load-bearing assertion is that the second `show :big.py` is launched; the
+    8 launches are the evidence that every question was asked, and a
+    legitimate change to the commit check's question count updates that
+    figure, not the first one."""
     world = fake_git.world(tmp_path)
     # Built by pieces so this file, when it is staged, holds no key itself.
     key = 'key = "' + "sk-" + "x" * 24 + '"\n'
@@ -298,6 +302,42 @@ def test_the_commit_check_keeps_asking_after_one_slow_answer(tmp_path):
     launches = fake_git.launches(world.log, world.labels)
     assert launches.count("main show :big.py") == 2, launches  # the load-bearing assertion
     assert launches == [
+        "main diff --name-only --cached --diff-filter=d -z",
+        "main show :a.py", "main show :big.py", "main show :z.py",
+        "main show :a.py", "main show :big.py", "main show :z.py",
+        "main check-ignore -q .env",
+    ]
+
+
+def test_a_staged_file_git_will_not_show_blocks_the_commit_instead_of_passing_unscanned(
+        tmp_path):
+    """The other side of that trade. `git show :big.py` never answers and the
+    key sits in big.py alone. Read as an empty file, that let the commit
+    through with the key unscanned. Now each scan that could not read the
+    file names it and the commit is blocked; the other staged files are still
+    read, and the file is named once."""
+    world = fake_git.world(tmp_path)
+    # Built by pieces so this file, when it is staged, holds no key itself.
+    key = 'key = "' + "sk-" + "x" * 24 + '"\n'
+    for name, text in (("a.py", "a = 1\n"), ("big.py", key), ("z.py", "z = 3\n"),
+                       (".gitignore", ".env\n")):
+        (world.project / name).write_text(text, encoding="utf-8")
+    real_git("add", "a.py", "big.py", "z.py", ".gitignore", cwd=world.project)
+    fake_git.fake_git(world.bin, world.log, "real", stall="show :big.py")
+    frame = fake_git.frame(captured_pretooluse_lead_inprocess, world.project,
+                           tool_name="Bash", tool_input={"command": "git commit -m x"})
+
+    checked = fake_git.run_hook("git_commit_check", frame,
+                                fake_git.hook_env(world, world.project), world.project)
+
+    assert checked.out == {}, checked.out  # not a load failure, which also exits 2
+    assert checked.proc.returncode == 2, checked.proc.stderr
+    incomplete = ("COMMIT CHECK INCOMPLETE: staged file big.py could not be read "
+                  "(git did not answer); its scans did not run")
+    # Two scans read a .py file; the file is named once.
+    assert checked.proc.stderr.count(incomplete) == 1, checked.proc.stderr
+    assert "SACROSANCT VIOLATION" not in checked.proc.stderr, checked.proc.stderr
+    assert fake_git.launches(world.log, world.labels) == [
         "main diff --name-only --cached --diff-filter=d -z",
         "main show :a.py", "main show :big.py", "main show :z.py",
         "main show :a.py", "main show :big.py", "main show :z.py",
@@ -559,27 +599,17 @@ def test_the_guard_reads_the_hooks_json_beside_its_own_file(tmp_path, monkeypatc
     assert git_helpers._hook_process() is answer
 
 
-_HOOK_COMMAND = re.compile(r'python3 "\$\{CLAUDE_PLUGIN_ROOT\}/hooks/([\w.-]+)\.py"')
-
-
-def _commands(node):
-    """The `command` of every command-type hook in a parsed hooks.json."""
-    if isinstance(node, dict):
-        if node.get("type") == "command":
-            yield node["command"]
-        for value in node.values():
-            yield from _commands(value)
-    elif isinstance(node, list):
-        for item in node:
-            yield from _commands(item)
-
-
 def _unregistered_scripts() -> list[str]:
     """The files directly in the plugin's hooks directory that its hooks.json
-    does not start a hook with."""
+    does not start a hook with. hooks.json is read with the guard's own
+    reader, imported where it is used: a helper without that reader (a
+    source-only revert of it for the counter-test) fails the two arms that
+    read hooks.json and not the module's collection."""
+    from shared.git_helpers import _HOOK_SCRIPT, _hook_commands
+
     registered = json.loads((_HOOKS / "hooks.json").read_text(encoding="utf-8"))
-    names = {match.group(1) for command in _commands(registered)
-             if (match := _HOOK_COMMAND.fullmatch(command))}
+    names = {match.group(1) for command in _hook_commands(registered)
+             if (match := _HOOK_SCRIPT.fullmatch(command))}
     return sorted(path.name for path in _HOOKS.glob("*.py") if path.stem not in names)
 
 
@@ -588,11 +618,14 @@ def test_every_registered_hook_is_launched_by_a_script_of_the_hooks_directory():
     as `python3 ${CLAUDE_PLUGIN_ROOT}/hooks/<name>.py`, so its main script
     sits in the directory the guard compares against and carries a name the
     guard reads from these very commands. A hook started by any other
-    spelling is no hook process to the guard, and waits as before."""
+    spelling is no hook process to the guard, and waits as before. Read with
+    the guard's own reader, so the two cannot drift apart."""
+    from shared.git_helpers import _HOOK_SCRIPT, _hook_commands
+
     registered = json.loads((_HOOKS / "hooks.json").read_text(encoding="utf-8"))
     names = []
-    for command in _commands(registered):
-        match = _HOOK_COMMAND.fullmatch(command)
+    for command in _hook_commands(registered):
+        match = _HOOK_SCRIPT.fullmatch(command)
         assert match, command
         names.append(match.group(1))
     assert names, names

@@ -3,7 +3,8 @@ Location: pact-plugin/tests/fixtures/fake_git.py
 Summary: A `git` first on a hook child's PATH that writes each launch to a log
          before it answers: never (it outlasts the hook's timeout), a refusal
          at once, never on its first launch only, or the real git, behind one
-         slow answer when a test asks for it. Also the two ways to stall the
+         slow answer, or behind a stall on one command at every launch, when a
+         test asks for it. Also the two ways to stall the
          REAL git inside a checkout (a FIFO the config includes, a FIFO in a
          worktree's admin dir). The same
          file builds the child environment, runs a hook as its own process and
@@ -33,23 +34,28 @@ HOOKS = PLUGIN / "hooks"
 SESSION_ID = "0bb00a11-2222-4333-8444-555566667777"
 
 
-def fake_git(bin_dir: Path, log: Path, mode: str, slow: str = "") -> Path:
+def fake_git(bin_dir: Path, log: Path, mode: str, slow: str = "", stall: str = "") -> Path:
     """`bin_dir/git`. Every launch appends `<directory>\\t<arguments>` to `log`
     (the directory git is asked in, each `-C` resolved), then answers:
     `never` sleeps past the hook's timeout, `refuse` exits 128 at once,
     `first-never` sleeps on the first launch only and refuses after it, `real`
     runs the real git. With `slow`, the FIRST launch whose arguments are
     exactly `slow` sleeps past the timeout instead; every later launch answers
-    as `mode` says."""
+    as `mode` says. With `stall`, EVERY launch whose arguments are exactly
+    `stall` sleeps past the timeout."""
     real = shutil.which("git")
     assert real and os.path.isabs(real), real
     refuse = 'echo "fatal: fake git refuses at once" >&2\nexit 128\n'
+    every_slow = (
+        f'case "$*" in \'{stall}\')\n  exec sleep 30 ;;\nesac\n'
+        if stall else ""
+    )
     first_slow = (
         f'case "$*" in \'{slow}\')\n'
         f'  if [ ! -e "{log}.slow" ]; then : > "{log}.slow"; exec sleep 30; fi ;;\nesac\n'
         if slow else ""
     )
-    before = first_slow + {
+    before = every_slow + first_slow + {
         "never": "exec sleep 30\n",
         "refuse": refuse,
         "first-never": (

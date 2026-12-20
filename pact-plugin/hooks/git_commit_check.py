@@ -97,8 +97,21 @@ def get_staged_files():
     return records
 
 
+def _could_not_read(filename):
+    """The blocking message for a staged file no scan could read: `git show`
+    did not answer for it, so going on would pass it unscanned."""
+    return (
+        f"COMMIT CHECK INCOMPLETE: staged file {filename} could not be read "
+        "(git did not answer); its scans did not run"
+    )
+
+
 def get_staged_file_content(filename):
-    """Returns the content of a staged file. Fail-open empty string on any subprocess failure.
+    """Returns the content of a staged file; "" when git answers with a
+    non-zero exit (the path is not in the index, so there is nothing staged
+    to scan); None when git did not answer, by a timeout or a launch failure.
+    None is not an empty file: no scan read it, so each scan that reads the
+    file names it in a blocking message instead of passing it unscanned.
 
     CONTENT BYTES ARE DECODED WITH surrogateescape. `run_git`'s text=True
     raised UnicodeDecodeError on a staged BINARY file, and the caller's
@@ -106,10 +119,12 @@ def get_staged_file_content(filename):
     here is a regex over ASCII patterns, so a surrogateescape decode preserves
     each ASCII run and cannot hide a match. Skipping undecodable files instead
     would be the weaker trade: it leaves a real file unscanned in a security
-    gate.
+    gate. Reading a timeout as an empty file was that same trade.
     """
     result = run_git(["show", f":{filename}"], text=False)
-    if result is None or result.returncode != 0:
+    if result is None:
+        return None
+    if result.returncode != 0:
         return ""
     # Explicit codec, not os.fsdecode: on Windows fsdecode uses surrogatepass,
     # which raises on an invalid byte and would bring the abort back.
@@ -156,6 +171,9 @@ def check_security(staged_files):
     for f in staged_files:
         if f.endswith(code_extensions):
             content = get_staged_file_content(f)
+            if content is None:
+                errors.append(_could_not_read(f))
+                continue
             for pattern in risky_patterns:
                 if re.search(pattern, content, re.IGNORECASE):
                     errors.append(
@@ -209,6 +227,9 @@ def check_frontend_credentials(staged_files):
 
         if should_check:
             content = get_staged_file_content(f)
+            if content is None:
+                errors.append(_could_not_read(f))
+                continue
             for pattern in credential_patterns:
                 matches = re.findall(pattern, content, re.IGNORECASE)
                 if matches:
@@ -265,6 +286,10 @@ def check_direct_api_calls(staged_files):
         # Only warn for frontend files, not backend
         if is_frontend_ext and is_frontend_dir and not is_backend:
             content = get_staged_file_content(f)
+            if content is None:
+                # A warning-only scan. The credential scan reads every file
+                # this one reads and blocks when git does not answer for it.
+                continue
             for pattern, description in direct_api_patterns:
                 if re.search(pattern, content, re.IGNORECASE):
                     warnings.append(
@@ -386,6 +411,9 @@ def check_hardcoded_secrets(staged_files):
     for f in staged_files:
         if f.endswith(code_extensions):
             content = get_staged_file_content(f)
+            if content is None:
+                errors.append(_could_not_read(f))
+                continue
             for pattern, description in secret_patterns:
                 matches = re.findall(pattern, content, re.IGNORECASE)
                 if matches:
@@ -452,6 +480,10 @@ def main():
             print("-" * 30, file=sys.stderr)
             print("Review these warnings before deployment.", file=sys.stderr)
             print("", file=sys.stderr)
+
+        # Several scans read one file, and each names it when git did not
+        # answer: it is reported once.
+        security_errors = list(dict.fromkeys(security_errors))
 
         # --- Block on Security Errors ---
         if security_errors:
