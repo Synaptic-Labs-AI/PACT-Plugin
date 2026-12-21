@@ -49,6 +49,8 @@ HOST_HEAD = "> **Host requirement:**"
 FENCE = re.compile(r"^```(\w*)\s*$")
 BACKTICKED = re.compile(r"`([^`]+)`")
 CONFIG_DIR_SEGMENT = re.compile(r"~/\.claude/([A-Za-z0-9_-]+)")
+# A directory the host line names inside the config directory: a backticked bare name.
+HOST_DIRECTORY = re.compile(r"`([a-z][a-z-]*)`")
 # A sentence ends at a period followed by whitespace and an uppercase letter or a backtick, so
 # an abbreviation such as "e.g. the" stays inside its sentence and a backtick-led sentence is its own.
 SENTENCE_BREAK = re.compile(r"(?<=\.)\s+(?=[A-Z`])")
@@ -67,7 +69,7 @@ NOTE_LINE = (
 )
 # Each README's host-requirement line, verbatim.
 HOST_LINE = (
-    "> **Host requirement:** the host's shell must be able to reach the Claude config directory (`~/.claude`, or `$CLAUDE_CONFIG_DIR` when set), including its `agent-memory`, `teams`, `tasks` and `pact-sessions` directories, because PACT's instructions read those from the shell. "
+    "> **Host requirement:** the host's shell must be able to reach the Claude config directory (`~/.claude`, or `$CLAUDE_CONFIG_DIR` when set), including its `agent-memory`, `teams`, `tasks`, `pact-sessions` and `protocols` directories and, on a default install, its `plugins` directory, because PACT's instructions read those from the shell. "
     "With `CLAUDE_CONFIG_DIR` set, the shell must also reach `~/.claude/pact-memory`, where the memory database stays, and `~/.claude/pact-backlog`, where the cross-session backlog stays. "
     "Agent-memory writes use the file tools, not the shell. "
     "PACT does not support a host whose shell cannot reach these directories. "
@@ -217,8 +219,11 @@ def test_note_matches_where_the_code_puts_each_path(tmp_path, monkeypatch):
     CLAUDE_CONFIG_DIR set elsewhere, then compare with each shipped README's note."""
     from scripts.config import get_memory_dir
     from shared.paths import get_backlog_dir
+    import shared.actor_identity as actor_identity
     import shared.cloud_roster as cloud_roster
     import shared.pact_context as pact_context
+    import shared.symlinks as symlinks
+    import shared.task_utils as task_utils
     import track_files
 
     config_dir = tmp_path / "relocated-config"
@@ -257,6 +262,34 @@ def test_note_matches_where_the_code_puts_each_path(tmp_path, monkeypatch):
         f"team directories resolve to {teams}, outside CLAUDE_CONFIG_DIR={config_dir}; "
         f"the README note says teams follows the config directory")
     followed = {sessions.relative_to(config_dir).parts[0], teams.relative_to(config_dir).parts[0]}
+    tasks = task_utils.task_dir_for("probe-team")
+    assert tasks is not None and tasks.is_relative_to(config_dir), (
+        f"task directories resolve to {tasks}, outside CLAUDE_CONFIG_DIR={config_dir}; "
+        f"the host requirement says tasks follows the config directory")
+
+    # The protocols link and the plugin cache, under a scratch home so nothing is written to the real one.
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    plugin = tmp_path / "plugin"
+    (plugin / "protocols").mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
+    symlinks.setup_plugin_symlinks()
+    protocols = config_dir / "protocols" / "pact-plugin"
+    assert protocols.is_symlink() and protocols.resolve() == (plugin / "protocols").resolve(), (
+        f"setup_plugin_symlinks made no protocols link at {protocols}; "
+        f"the host requirement says protocols sits in the config directory")
+    cached = config_dir / "plugins" / "cache" / "probe" / "agents" / "pact-probe.md"
+    cached.parent.mkdir(parents=True)
+    cached.write_text("---\nname: pact-probe\n---\n", encoding="utf-8")
+    (cached.parent.parent / ".claude-plugin").mkdir()
+    (cached.parent.parent / ".claude-plugin" / "plugin.json").write_text('{"name": "PACT"}', encoding="utf-8")
+    link = tmp_path / "definitions" / "pact-probe.md"
+    link.parent.mkdir()
+    link.symlink_to(cached)
+    assert actor_identity._is_plugin_definition(link), (
+        f"a PACT definition in {config_dir / 'plugins'} is not read as plugin-owned; "
+        f"the host requirement says the plugin cache sits in the config directory")
+    # The platform, not PACT code, places agent-memory, so it has no resolver to compare.
+    host_followed = followed | {tasks.relative_to(config_dir).parts[0], "protocols", "plugins", "agent-memory"}
 
     for readme in _shipped_readmes():
         first, second, third, _ = _note_sentences(readme.read_text(encoding="utf-8").splitlines())
@@ -273,6 +306,10 @@ def test_note_matches_where_the_code_puts_each_path(tmp_path, monkeypatch):
         assert named == host_names, (
             f"{readme.name}: the host requirement names {named} under ~/.claude; the code keeps "
             f"{sorted(host_names)} there")
+        reached = set(HOST_DIRECTORY.findall(SENTENCE_BREAK.split(host[0])[0]))
+        assert reached == host_followed, (
+            f"{readme.name}: the host requirement's first sentence names {sorted(reached)} in the config directory; "
+            f"the code puts {sorted(host_followed)} there")
 
 
 @pytest.mark.parametrize("readme", READMES, ids=ids)

@@ -481,6 +481,10 @@ _TEMPLATE_ARMS = frozenset({
     "test_prose_root_gate::test_each_config_dir_definition_matches_its_reader",
     "test_prose_root_gate::test_control_scan_population_is_non_empty",
     "test_prose_root_gate::test_census_reaches_each_loaded_directory",
+    "test_prose_root_gate::test_lead_task_reads_lists_every_lead_file_that_reads_a_task",
+    "test_prose_root_gate::test_control_a_shell_form_read_in_an_unlisted_lead_file_reds",
+    "test_prose_root_gate::test_no_shipped_markdown_carries_the_cfg_compound",
+    "test_prose_root_gate::test_control_cfg_ban_population_holds_its_known_carriers",
 })
 _SKIP_REASON = "ships no 'templates'"
 # Set, in the nested child's environment, to the nested arm's own PID. A child

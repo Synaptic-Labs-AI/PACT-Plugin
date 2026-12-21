@@ -441,8 +441,10 @@ def _lead_read_problems(rel, text):
     problems = []
     if text.count(_LEAD_READ) != LEAD_TASK_READS[rel]:
         problems.append(f"{rel}: {text.count(_LEAD_READ)} reads of {_LEAD_READ}, pinned {LEAD_TASK_READS[rel]}")
-    if _SHELL_ROOT in text:
-        problems.append(f"{rel}: carries the shell form {_SHELL_ROOT}; the lead reads with {{config_dir}}")
+    # The {config_dir} definition's fallback echo is the one place the shell form belongs.
+    if _SHELL_ROOT in " ".join(text.split()).replace(_LEAD_SENTENCE, ""):
+        problems.append(f"{rel}: carries the shell form {_SHELL_ROOT} outside the {{config_dir}} definition; "
+                        f"the lead reads with {{config_dir}}")
     return problems
 
 
@@ -459,8 +461,101 @@ def test_control_a_lead_read_reverted_to_the_shell_form_reds(rel):
     assert len(_lead_read_problems(rel, reverted)) == 2, rel
 
 
-# Who reads each {config_dir} definition, and so how it says to find the root. The
-# lead has the session directory injected; a teammate does not, and runs one echo.
+# The lead-loaded surfaces: the orchestrator and every command, protocol and reference file.
+# A task-file read is a quoted path into the tasks directory, under either root form; a
+# directory named in prose is not a read.
+_LEAD_LOADED_DIRS = ("commands", "protocols", "reference")
+_TASK_READ = re.compile(r'"(?:\{config_dir\}|\$\{CLAUDE_CONFIG_DIR[^}]*\})/tasks/')
+
+
+def _lead_loaded_files():
+    for rel, text in _scanned_files():
+        if rel.endswith(".md") and (rel == "agents/pact-orchestrator.md" or rel.split("/")[0] in _LEAD_LOADED_DIRS):
+            yield rel, text
+
+
+def _task_read_carriers(files):
+    return {rel for rel, text in files if _TASK_READ.search(text)}
+
+
+def test_lead_task_reads_lists_every_lead_file_that_reads_a_task():
+    """LEAD_TASK_READS holds every lead-loaded file with a task-file read, so a read added to a lead
+    file outside it, in either root form, reds here rather than escaping the {config_dir} check."""
+    carriers = _task_read_carriers(_lead_loaded_files())
+    assert carriers == set(LEAD_TASK_READS), (
+        f"lead-loaded files with a task-file read differ from LEAD_TASK_READS: {sorted(carriers ^ set(LEAD_TASK_READS))}")
+
+
+def test_control_a_shell_form_read_in_an_unlisted_lead_file_reds():
+    files = dict(_lead_loaded_files())
+    assert "commands/wrap-up.md" in files and "commands/wrap-up.md" not in LEAD_TASK_READS
+    files["commands/wrap-up.md"] += (
+        '\ncat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{taskId}.json" | jq .metadata.handoff\n')
+    assert _task_read_carriers(files.items()) ^ set(LEAD_TASK_READS) == {"commands/wrap-up.md"}
+
+
+# The cfg= compound the shipped commands used before they read the root inline. Shipped
+# markdown: the six loaded directories, the plugin README and, in the dev checkout, the
+# repository README and the testing/ scenarios.
+CFG_FORMS = ('cfg="', "${cfg")
+
+
+def _shipped_markdown():
+    for rel, text in _scanned_files():
+        if rel.endswith(".md"):
+            yield rel, text
+    readme = PLUGIN_ROOT / "README.md"
+    if readme.is_file():
+        yield "README.md", readme.read_text(encoding="utf-8")
+    if PLUGIN_ROOT.name == "pact-plugin":
+        root = PLUGIN_ROOT.parent
+        for path in _tracked_files(root, "testing"):
+            if path.suffix == ".md":
+                yield "../" + path.relative_to(root).as_posix(), path.read_text(encoding="utf-8")
+        yield "../README.md", (root / "README.md").read_text(encoding="utf-8")
+
+
+def _cfg_hits(rel, text):
+    return [f"{rel}:{n}: {form}" for n, line in enumerate(text.splitlines(), 1) for form in CFG_FORMS if form in line]
+
+
+def test_no_shipped_markdown_carries_the_cfg_compound():
+    hits = [hit for rel, text in _shipped_markdown() for hit in _cfg_hits(rel, text)]
+    assert not hits, f"the cfg= compound is back; read the root inline as ${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}: {hits}"
+
+
+def test_control_cfg_ban_population_holds_its_known_carriers():
+    rels = {rel for rel, _ in _shipped_markdown()}
+    known = {"skills/pact-agent-teams/SKILL.md", "skills/pact-teachback/SKILL.md",
+             "skills/pact-team-registration/SKILL.md", "README.md"}
+    if PLUGIN_ROOT.name == "pact-plugin":
+        known |= {"../README.md", "../testing/scenario-memory-layer-interaction.md"}
+    assert known <= rels, sorted(known - rels)
+
+
+@pytest.mark.parametrize("line, fires", [
+    ('cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"; cat "${cfg/#\\~/$HOME}/tasks/{team_name}/{taskId}.json"', 2),
+    ('cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"', 1),
+    ('ls "${cfg}/agent-memory/"', 1),
+    ('cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{taskId}.json" | jq .metadata.handoff', 0),
+], ids=["compound", "assignment only", "expansion only", "inline root"])
+def test_control_cfg_ban_fires_on_each_form(line, fires):
+    assert len(_cfg_hits("sample.md", line)) == fires
+
+
+# The agent-teams read of a teammate's HANDOFF and teachback: one object filter, not the
+# brace-expanded path a shell turns into two arguments.
+JQ_OBJECT_SPAN = "jq '.metadata | {handoff, teachback_submit}'"
+
+
+def test_agent_teams_reads_handoff_and_teachback_with_one_object_filter():
+    text = (PLUGIN_ROOT / "skills" / "pact-agent-teams" / "SKILL.md").read_text(encoding="utf-8")
+    assert text.count(JQ_OBJECT_SPAN) == 1, (
+        f"pact-agent-teams SKILL.md no longer reads {JQ_OBJECT_SPAN!r} exactly where it did")
+
+
+# Who reads each {config_dir} definition, and so how it says to find the root: the lead takes it from
+# its session directory and falls back to the echo; a teammate runs the echo.
 CONFIG_DIR_READERS = {
     "agents/pact-orchestrator.md": "lead",
     "agents/pact-secretary.md": "teammate",
@@ -478,25 +573,50 @@ CONFIG_DIR_READERS = {
     "skills/pact-memory/SKILL.md": "teammate",
     "skills/pact-testing-strategies/SKILL.md": "teammate",
 }
-_ANCHORS = {
-    "lead": "Read it off the session directory the platform already injected into your context — it is "
-            "`{config_dir}/pact-sessions/…` — rather than shelling out for the variable.",
-    "teammate": 'Read it with one `Bash` call, `echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"`, and use the path it prints.',
+_ECHO_SENTENCE = 'Read it with one `Bash` call, `echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"`, and use the path it prints.'
+# The lead derives the root from its injected session directory and runs the echo only without one.
+_LEAD_SENTENCE = (
+    "Take it from `{session_dir}`, which is `{config_dir}/pact-sessions/<project>/<session id>`, by dropping "
+    "its last three path segments, rather than shelling out for the variable. If `{session_dir}` is unavailable, "
+    'read it with one `Bash` call, `echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"`, and use the path it prints.'
+)
+_OWN_SENTENCE = {
+    "reference/unattended-runs.md":
+        'To find it, run `echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"` in a shell and use the path it prints.',
 }
+# Methods a carrier must not use: the injected-session-directory reading and the plugin-root anchor.
+_REMOVED_METHODS = ("Read it off the session directory", "plugins/…")
+
+
+def _method(rel):
+    side = _LEAD_SENTENCE if CONFIG_DIR_READERS.get(rel) == "lead" else _ECHO_SENTENCE
+    return _OWN_SENTENCE.get(rel, side)
+
+
+_DEFINITION_HEAD = "`{config_dir}` is this session's Claude config root"
+
+
+def _paragraphs(text):
+    """Each blank-line-separated paragraph with its whitespace collapsed, as one wraps."""
+    return [" ".join(part.split()) for part in re.split(r"\n\s*\n", text)]
 
 
 def _anchor_problems(rel, text):
-    """A carrier must hold its side's anchor and not the other side's; whitespace is collapsed, as one wraps."""
-    flat = " ".join(text.split())
+    """Each {config_dir} definition paragraph holds the carrier's own sentence, and the file holds no
+    other method. Bound to the definition, so a copy of the sentence elsewhere cannot stand in for it."""
+    paragraphs = _paragraphs(text)
     side = CONFIG_DIR_READERS.get(rel)
     if side is None:
         return [f"{rel}: uses {{config_dir}} but is not classified as lead- or teammate-read"]
-    other = "teammate" if side == "lead" else "lead"
+    method = _method(rel)
+    others = [s for s in {_ECHO_SENTENCE, _LEAD_SENTENCE, *_OWN_SENTENCE.values()} if s != method] + list(_REMOVED_METHODS)
+    definitions = [p for p in paragraphs if _DEFINITION_HEAD in p]
     problems = []
-    if _ANCHORS[side] not in flat:
-        problems.append(f"{rel}: {side}-read, but its {{config_dir}} definition lacks the {side} anchor")
-    if _ANCHORS[other] in flat or "plugins/…" in flat:
-        problems.append(f"{rel}: {side}-read, but it carries the {other} anchor or the plugin-root anchor")
+    if not definitions or any(method not in p for p in definitions):
+        problems.append(f"{rel}: {side}-read, but a {{config_dir}} definition lacks {method!r}")
+    carried = [s for s in others if any(s in p for p in paragraphs)]
+    if carried:
+        problems.append(f"{rel}: {side}-read, but it carries another way to find the root: {carried}")
     return problems
 
 
@@ -510,13 +630,28 @@ def test_each_config_dir_definition_matches_its_reader():
     assert seen == set(CONFIG_DIR_READERS), sorted(seen ^ set(CONFIG_DIR_READERS))
 
 
-@pytest.mark.parametrize("rel", sorted(CONFIG_DIR_READERS))
-def test_control_a_swapped_anchor_reds(rel):
-    text = (PLUGIN_ROOT / rel).read_text(encoding="utf-8")
-    side = CONFIG_DIR_READERS[rel]
-    other = "teammate" if side == "lead" else "lead"
-    swapped = " ".join(text.split()).replace(_ANCHORS[side], _ANCHORS[other])
-    assert len(_anchor_problems(rel, swapped)) == 2, rel
+_OTHER_METHODS = {
+    "session directory": "Read it off the session directory the platform already injected into your context — it is "
+                         "`{config_dir}/pact-sessions/…` — rather than shelling out for the variable.",
+    "plugin root": "It is the folder above `plugins/…` in the plugin root.",
+    "echo sentence": _ECHO_SENTENCE,
+    "lead sentence": _LEAD_SENTENCE,
+    "unattended sentence": _OWN_SENTENCE["reference/unattended-runs.md"],
+}
+
+
+@pytest.mark.parametrize("rel, other", [
+    (rel, other) for rel in sorted(CONFIG_DIR_READERS) for other in sorted(_OTHER_METHODS)
+    if _OTHER_METHODS[other] != _method(rel)])
+def test_control_a_carrier_using_another_method_reds(rel, other):
+    swapped = "\n\n".join(p.replace(_method(rel), _OTHER_METHODS[other])
+                           for p in _paragraphs((PLUGIN_ROOT / rel).read_text(encoding="utf-8")))
+    assert len(_anchor_problems(rel, swapped)) == 2, (rel, other, _anchor_problems(rel, swapped))
+
+
+def test_control_an_unclassified_carrier_reds():
+    assert _anchor_problems("commands/new.md", _ECHO_SENTENCE) == [
+        "commands/new.md: uses {config_dir} but is not classified as lead- or teammate-read"]
 
 # --------------------------------------------------------------------------
 # Controls — every assertion shown able to fire, in all three directions
