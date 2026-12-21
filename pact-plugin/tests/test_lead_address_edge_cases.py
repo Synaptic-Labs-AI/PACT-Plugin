@@ -682,12 +682,17 @@ def _spawn_sentence_hits(plugin_root: Path) -> int:
     return hits
 
 
+# A declaration lists the placeholders side by side, in prose or a table row; a line that only
+# mentions both, such as a definition inside a checklist item, declares nothing.
+_DECLARES_TEAM_AND_SESSION = re.compile(r"`\{team_name\}`[\s,|]*`\{session_dir\}`")
+
+
 def _placeholder_carriers(plugin_root: Path) -> list[str]:
     carriers = []
     for sub in ("agents", "commands", "skills", "protocols"):
         for path in _tracked_markdown_in(plugin_root, sub):
             for line in path.read_text(encoding="utf-8").splitlines():
-                if "`{team_name}`" in line and "`{session_dir}`" in line:
+                if _DECLARES_TEAM_AND_SESSION.search(line):
                     carriers.append(path.name)
                     assert "`{lead_address}`" in line, path
     return carriers

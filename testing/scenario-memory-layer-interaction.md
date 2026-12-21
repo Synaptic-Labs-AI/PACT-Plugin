@@ -103,13 +103,13 @@ grep -c "Memory ID" CLAUDE.md  # Should be <= 3
 
 Invoke a specialist agent (e.g., backend coder) and observe whether agent persistent memory is loaded.
 
-**What happens**: When an agent with `memory: user` frontmatter is spawned, Claude Code automatically loads the head of that agent's `MEMORY.md` into its context — the first 200 lines or the first 25,000 UTF-16 code units, measured after trimming, whichever limit binds first. The platform hands the agent the absolute path, under `~/.claude/agent-memory/`; the leaf is not derived from the agent's name or type.
+**What happens**: When an agent with `memory: user` frontmatter is spawned, Claude Code automatically loads the head of that agent's `MEMORY.md` into its context — the first 200 lines or the first 25,000 UTF-16 code units, measured after trimming, whichever limit binds first. The platform hands the agent the absolute path, under `~/.claude/agent-memory/` (the `agent-memory` directory in `$CLAUDE_CONFIG_DIR` when that variable is set); the leaf is not derived from the agent's name or type.
 
 **Expected outcome**: The specialist agent has access to domain expertise from previous sessions. This is separate from and complementary to pact-memory.
 
-**Verification**: After the agent runs, check that the agent memory directory exists:
+**Verification**: After the agent runs, check that the agent memory directory exists (when `CLAUDE_CONFIG_DIR` is set, the directory is `$CLAUDE_CONFIG_DIR/agent-memory/`; the command below covers both):
 ```bash
-ls ~/.claude/agent-memory/
+ls "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/agent-memory/"
 ```
 Should contain directories for agents that have accumulated persistent memory (e.g., `pact-backend-coder/`, `pact-test-engineer/`).
 
@@ -148,7 +148,7 @@ Search pact-memory for lessons about "verification scripts"
 | pact-memory saves work | Query SQLite after task completion | New entry appears with structured fields |
 | Working Memory sync | Check CLAUDE.md after save | Section updated with latest entries, max 3 |
 | Agent memory frontmatter | `grep "memory: user" pact-plugin/agents/*.md` | All 8 agent definition files have the setting |
-| Agent memory directory | `ls ~/.claude/agent-memory/` | Directories exist after agents have run |
+| Agent memory directory | `ls "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/agent-memory/"` (`$CLAUDE_CONFIG_DIR/agent-memory/` when that variable is set) | Directories exist after agents have run |
 | Staleness detection | Check Pinned Context for markers | Old entries flagged, recent entries clean |
 | Semantic search | Search returns relevant results | Structured memories returned, ranked by relevance |
 
