@@ -377,10 +377,13 @@ HELP_PRUNE = f"""\
 Keep the newest --keep rounds under --root and remove the others. It names each
 path it could not remove once in failed=, and only while that path is still in
 the root, even one a sweep has moved aside (a round gone by then counts as
-pruned). With --keep 0 it removes every child it may remove (in a private
-root this includes a file named like a round) and then the root itself; a
-child it will not remove is reported and keeps the root (root=left, exit 0
-unless a deletion failed). If the root's name is gone by the time prune
+pruned). With --keep 0 it removes the rounds and its own files in the root
+(the session marker, the sweep record file and its temporary file, and in a
+private root a file named like a round) and then the root itself; any other
+entry keeps the root and is named in one warning, 'prune kept root ROOT: it
+holds entries that are not rounds or review-scratch files: PATH, ...', and a
+child it will not remove is reported and keeps the root (both root=left, exit
+0 unless a deletion failed). If the root's name is gone by the time prune
 removes the emptied root (another session's sweep moved it aside), it reports
 root=gone with a warning and leaves the emptied directory for that sweep to
 remove; a root moved aside with something still left in it reports root=gone
@@ -4229,14 +4232,19 @@ def _is_marker_or_cache(name):
 
 def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, warnings,
                         rounds=(), removed=None):
-    """At --keep 0, remove every remaining child of the root; the marker goes last.
+    """At --keep 0, remove the remaining children this tool makes in a root; the
+    marker goes last.
 
-    Returns True when an unsafe child was left, so the root must stay. The
-    marker is removed only when everything else went, so a failure part-way
-    through leaves the root marked. Each removed child whose name is not in
-    rounds, other than the marker and the sweep cache, is appended to removed.
+    Only round-named entries, the marker and the sweep cache (with its
+    temporary file) are removed; any other entry is left, named in one
+    warning, and keeps the root. Returns True when an unsafe child or such an
+    entry was left, so the root must stay. The marker is removed only when
+    everything else went, so a failure part-way through leaves the root
+    marked. Each removed child whose name is not in rounds, other than the
+    marker and the sweep cache, is appended to removed.
     """
     unsafe_left = bool(skipped)
+    foreign = []
 
     def note_removed(name, path):
         if removed is not None and name not in rounds and not _is_marker_or_cache(name):
@@ -4268,6 +4276,11 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
         except OSError as exc:
             failures.append((path, f"{type(exc).__name__}: {exc}"))
             continue
+        if not (ROUND_RE.fullmatch(name) or _is_marker_or_cache(name)):
+            # Not a name this tool makes in a root: a hand-made entry keeps the root.
+            foreign.append(path)
+            unsafe_left = True
+            continue
         if stat.S_ISDIR(st.st_mode):
             reason = dir_unsafe_reason(path, private_root=private)
             if reason is not None:
@@ -4287,6 +4300,11 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
             failures.append((path, f"{type(exc).__name__}: {exc}"))
         else:
             note_removed(name, path)
+    if foreign:
+        warnings.append(
+            f"review-scratch: warning: prune kept root {quoted(root_real)}: it holds entries that "
+            f"are not rounds or review-scratch files: {', '.join(quoted(path) for path in foreign)}"
+        )
     return unsafe_left
 
 

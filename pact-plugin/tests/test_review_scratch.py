@@ -2757,13 +2757,13 @@ def test_keep_0_names_a_symlink_it_could_not_remove_even_when_its_target_is_gone
     'Directory not empty') and the root is left."""
     root = make_root(tmp_path)
     (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
-    link = root / "link"
+    link = root / "r9"  # round-named: prune --keep 0 keeps a hand-made name without trying it
     os.symlink(tmp_path / "nowhere", link)
     real_unlink = os.unlink
     tried = []
 
     def link_fails(path, *args, **kwargs):
-        if path == "link" and kwargs.get("dir_fd") is not None:
+        if path == "r9" and kwargs.get("dir_fd") is not None:
             tried.append(path)
             raise PermissionError(errno.EACCES, "Permission denied", path)
         return real_unlink(path, *args, **kwargs)
@@ -5454,8 +5454,11 @@ def test_group_writable_round_is_deleted_inside_a_private_root(tmp_path, capsys,
     assert not agent_round.exists()
 
 
-def test_keep_zero_removes_the_root_with_strays_and_marker(tmp_path, capsys):
+def test_keep_zero_keeps_a_marked_root_with_strays_and_removes_its_rounds(tmp_path, capsys):
+    """A marked root is kept, with its marker, when it holds entries the tool does
+    not make; its rounds still go."""
     root = make_root(tmp_path)
+    real = os.path.realpath(root)
     (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
     make_round(root, "r01", files=("x.txt",))
     stray = root / "c7"
@@ -5464,7 +5467,67 @@ def test_keep_zero_removes_the_root_with_strays_and_marker(tmp_path, capsys):
     (root / "loose.txt").write_text("z", encoding="utf-8")
     rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
     assert rc == 0, err
-    assert "root=removed" in err
+    assert err.splitlines() == [
+        "review-scratch: prune keep=0 kept=- pruned=r01 skipped=- root=left",
+        _prune_kept_root_line(real, "c7", "loose.txt"),
+    ], err
+    assert sorted(p.name for p in root.iterdir()) == [review_scratch.SESSION_MARKER, "c7", "loose.txt"]
+    assert (stray / "y.txt").read_text(encoding="utf-8") == "y"
+
+
+def _prune_kept_root_line(real, *names):
+    """The warning prune --keep 0 prints for a root it keeps for entries it does not make."""
+    return (
+        f"review-scratch: warning: prune kept root {_q(real)}: it holds entries that are not rounds or "
+        f"review-scratch files: {', '.join(_q(os.path.join(real, name)) for name in names)}"
+    )
+
+
+def test_keep_zero_keeps_an_unmarked_root_with_hand_made_entries(tmp_path, capsys):
+    """A root with no session marker that holds a hand-made file and directory loses
+    its rounds only: the root, the marker prune writes and the other entries stay,
+    with root=left and one warning naming them; a re-run reports the same."""
+    root = make_root(tmp_path)
+    real = os.path.realpath(root)
+    make_round(root, "r01", files=("x.txt",))
+    (root / "notes").mkdir(mode=0o700)
+    (root / "notes" / "a.txt").write_text("a", encoding="utf-8")
+    (root / "b.md").write_text("b", encoding="utf-8")
+    (root / review_scratch.SWEEP_CACHE).write_text("{}", encoding="utf-8")
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    assert rc == 0, err
+    assert err.splitlines() == [
+        "review-scratch: prune keep=0 kept=- pruned=r01 skipped=- root=left",
+        f"review-scratch: warning: root had no session marker; recreated: {_q(real)}",
+        _prune_kept_root_line(real, "b.md", "notes"),
+    ], err
+    assert sorted(p.name for p in root.iterdir()) == [review_scratch.SESSION_MARKER, "b.md", "notes"]
+    assert (root / "notes" / "a.txt").read_text(encoding="utf-8") == "a"
+    assert (root / "b.md").read_text(encoding="utf-8") == "b"
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    assert rc == 0, err
+    assert err.splitlines() == [
+        "review-scratch: prune keep=0 kept=- pruned=- skipped=- root=left",
+        _prune_kept_root_line(real, "b.md", "notes"),
+    ], err
+
+
+def test_keep_zero_removes_a_root_holding_only_what_the_tool_makes(tmp_path, capsys):
+    """A root holding only rounds, its marker, the sweep record file and its
+    temporary file, and in a private root a file named like a round, is removed whole."""
+    root = make_root(tmp_path)
+    real = os.path.realpath(root)
+    (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
+    make_round(root, "r01", files=("x.txt",))
+    (root / review_scratch.SWEEP_CACHE).write_text("{}", encoding="utf-8")
+    (root / f"{review_scratch.SWEEP_CACHE}.4242.tmp").write_text("{", encoding="utf-8")
+    (root / "r05").write_text("stray", encoding="utf-8")
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    assert rc == 0, err
+    assert err.splitlines() == [
+        "review-scratch: prune keep=0 kept=- pruned=r01 skipped=- root=removed",
+        f"review-scratch: prune removed {_q(os.path.join(real, 'r05'))} (not a round)",
+    ], err
     assert not root.exists()
 
 
@@ -5600,11 +5663,12 @@ def test_a_begin_holding_a_root_the_sweep_deleted_as_an_empty_aside_refuses(tmp_
 
 
 def test_keep_zero_names_each_non_round_entry_it_removes(tmp_path, capsys):
-    """prune --keep 0 names each entry it removes that is not a round, file or
-    directory, by its full path in name order, after the unchanged summary line;
-    the rounds, the session marker, the sweep cache and a sweep's leftover cache
-    temporary file (SWEEP_CACHE.<pid>.tmp) get no such line, while another name
-    of the sweep cache's shape ending in .tmp is named like any other entry."""
+    """prune --keep 0 names each entry it removes that is not a round (a file named
+    like a round in a private root), by its full path, after the summary line; the
+    rounds, the sweep cache and a sweep's leftover cache temporary file
+    (SWEEP_CACHE.<pid>.tmp) are removed with no such line. Every other entry,
+    another name of the sweep cache's shape ending in .tmp included, is kept, with
+    the marker and the root, and named in one warning in name order."""
     root = make_root(tmp_path)
     real = os.path.realpath(root)
     (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
@@ -5625,66 +5689,77 @@ def test_keep_zero_names_each_non_round_entry_it_removes(tmp_path, capsys):
         (root / name).write_text("{", encoding="utf-8")
     rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
     assert rc == 0, err
+    kept = sorted([*lookalikes, "c7", "loose.txt"])
     assert err.splitlines() == [
-        "review-scratch: prune keep=0 kept=- pruned=r01 skipped=- root=removed",
-        *(
-            f"review-scratch: prune removed {_q(os.path.join(real, name))} (not a round)"
-            for name in sorted([*lookalikes, "c7", "loose.txt", "r7"])
-        ),
+        "review-scratch: prune keep=0 kept=- pruned=r01 skipped=- root=left",
+        f"review-scratch: prune removed {_q(os.path.join(real, 'r7'))} (not a round)",
+        _prune_kept_root_line(real, *kept),
     ]
-    assert not root.exists()
+    assert sorted(p.name for p in root.iterdir()) == sorted([review_scratch.SESSION_MARKER, *kept])
 
 
 def test_keep_zero_names_removed_entries_before_its_warnings(tmp_path, capsys):
     """The removed-entry lines come right after the summary line, before any warning."""
     root = make_root(tmp_path)
     real = os.path.realpath(root)
-    foreign = tmp_path / "foreign"
-    foreign.mkdir()
-    (root / "r5").symlink_to(foreign, target_is_directory=True)
-    (root / "loose.txt").write_text("z", encoding="utf-8")
-    os.chmod(root, 0o755)  # not private: the round-named symlink is left with a warning
+    (root / "r7").write_text("stray", encoding="utf-8")  # named like a round, removed in a private root
+    (root / "loose.txt").write_text("z", encoding="utf-8")  # a hand-made entry: kept, with a warning
     rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
     assert rc == 0, err
     lines = err.splitlines()
     assert lines[0].startswith("review-scratch: prune keep=0 ") and "root=left" in lines[0], err
-    assert lines[1] == f"review-scratch: prune removed {_q(os.path.join(real, 'loose.txt'))} (not a round)", err
+    assert lines[1] == f"review-scratch: prune removed {_q(os.path.join(real, 'r7'))} (not a round)", err
     assert len(lines) > 2 and "prune removed" not in " ".join(lines[2:]), err
+    assert lines[-1] == _prune_kept_root_line(real, "loose.txt"), err
 
 
-@pytest.mark.parametrize("failing", ["loose.txt", "c7"], ids=["unlink", "directory-remove"])
+@pytest.mark.parametrize("failing", ["r7", "r8"], ids=["first", "last"])
 def test_keep_zero_names_no_entry_it_failed_to_remove(tmp_path, capsys, monkeypatch, failing):
     """An entry whose removal fails is reported as a failure, never as removed;
-    the other entries are still named."""
+    the other entries are still named. Only a file named like a round in a private
+    root is named as removed, so both are such files."""
     root = make_root(tmp_path)
     real = os.path.realpath(root)
-    (root / "c7").mkdir(mode=0o700)
-    (root / "c7" / "y.txt").write_text("y", encoding="utf-8")
-    (root / "loose.txt").write_text("z", encoding="utf-8")
-    if failing == "loose.txt":
-        real_unlink = os.unlink
+    (root / "r7").write_text("y", encoding="utf-8")
+    (root / "r8").write_text("z", encoding="utf-8")
+    real_unlink = os.unlink
 
-        def unlink(path, *args, **kwargs):
-            if path == failing:
-                raise PermissionError(13, "Permission denied", path)
-            return real_unlink(path, *args, **kwargs)
+    def unlink(path, *args, **kwargs):
+        if path == failing:
+            raise PermissionError(13, "Permission denied", path)
+        return real_unlink(path, *args, **kwargs)
 
-        monkeypatch.setattr(review_scratch.os, "unlink", unlink)
-    else:
-        real_remove = review_scratch.safe_remove_at
-
-        def safe_remove_at(parent_fd, name, path, warnings):
-            if name == failing:
-                return [(path, "PermissionError: [Errno 13] Permission denied")]
-            return real_remove(parent_fd, name, path, warnings)
-
-        monkeypatch.setattr(review_scratch, "safe_remove_at", safe_remove_at)
+    monkeypatch.setattr(review_scratch.os, "unlink", unlink)
     rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
     assert rc == review_scratch.DELETE_FAILED, err
-    other = "c7" if failing == "loose.txt" else "loose.txt"
+    other = "r8" if failing == "r7" else "r7"
     named = [line for line in err.splitlines() if "prune removed" in line]
     assert named == [f"review-scratch: prune removed {_q(os.path.join(real, other))} (not a round)"], err
     assert (root / failing).exists()
+
+
+def test_keep_zero_names_a_tool_named_directory_it_failed_to_remove(tmp_path, capsys, monkeypatch):
+    """A directory with a tool file's name reaches the children pass, not the
+    rounds loop; a failure to remove it is named in failed= and keeps the root,
+    never reported as the root's 'Directory not empty'."""
+    real_remove = review_scratch.safe_remove_at
+    root = make_root(tmp_path)
+    cache_dir = root / review_scratch.SWEEP_CACHE
+    cache_dir.mkdir(mode=0o700)
+    (cache_dir / "x").write_text("x", encoding="utf-8")
+
+    def safe_remove_at(parent_fd, name, path, warnings):
+        if name == review_scratch.SWEEP_CACHE:
+            return [(path, "PermissionError: [Errno 13] Permission denied")]
+        return real_remove(parent_fd, name, path, warnings)
+
+    monkeypatch.setattr(review_scratch, "safe_remove_at", safe_remove_at)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    real = os.path.realpath(root)
+    assert rc == review_scratch.DELETE_FAILED, err
+    assert f"failed={_q(os.path.join(real, review_scratch.SWEEP_CACHE))}" in err and " root=left" in err, err
+    assert "Directory not empty" not in err, err
+    assert (cache_dir / "x").exists()
 
 
 def test_keep_zero_never_names_a_round_its_retry_removed(tmp_path, capsys, monkeypatch):
@@ -5692,7 +5767,7 @@ def test_keep_zero_never_names_a_round_its_retry_removed(tmp_path, capsys, monke
     removed is a round, so it gets no 'prune removed' line."""
     root = make_root(tmp_path)
     make_round(root, "r01", files=("x.txt",))
-    (root / "loose.txt").write_text("z", encoding="utf-8")
+    (root / "r7").write_text("z", encoding="utf-8")  # named like a round in a private root: removed and named
     real_remove = review_scratch.safe_remove_at
     calls = []
 
@@ -5709,7 +5784,7 @@ def test_keep_zero_never_names_a_round_its_retry_removed(tmp_path, capsys, monke
     assert not root.exists()
     real = os.path.realpath(root)
     assert [line for line in err.splitlines() if "prune removed" in line] == [
-        f"review-scratch: prune removed {_q(os.path.join(real, 'loose.txt'))} (not a round)"
+        f"review-scratch: prune removed {_q(os.path.join(real, 'r7'))} (not a round)"
     ], err
 
 
@@ -14433,7 +14508,7 @@ def _undeletable_forged(monkeypatch):
 
 @pytest.mark.parametrize(
     "site", [
-        "sweep-failed", "begin-failed", "prune-failed", "prune-removed", "lane-marker", "unreadable-dir",
+        "sweep-failed", "begin-failed", "prune-failed", "prune-kept-root", "lane-marker", "unreadable-dir",
         "error-detail", "mount-point",
     ]
 )
@@ -14485,7 +14560,7 @@ def test_a_name_holding_a_newline_cannot_forge_a_stderr_line(tmp_path, capsys, c
             _forged_dir_on_another_device(monkeypatch)
             rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
             named = Path(os.path.realpath(root)) / "r01" / FORGED
-        elif site == "prune-removed":
+        elif site == "prune-kept-root":  # a hand-made entry is named in the kept-root warning
             named = root / FORGED
             named.write_text("x", encoding="utf-8")
             rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
@@ -14503,6 +14578,7 @@ def test_a_name_holding_a_newline_cannot_forge_a_stderr_line(tmp_path, capsys, c
     expected = {
         "error-detail": f"cannot judge: {_q(named)}: [Errno {errno.EMFILE}] Too many open files",
         "mount-point": f"review-scratch: warning: skipped {_q(named)}: mount point",
+        "prune-kept-root": f"review-scratch files: {_q(named)}",
     }.get(site)
     assert expected is None or expected in err, (rc, err)
 
@@ -17380,8 +17456,19 @@ def _days(hours):
         "A `begin` that fails while creating its round removes only the directories it made that are "
         "still empty, and names any other in `failed=`, so a concurrent same-label `begin` never loses "
         "the other run's round.",
-        "`prune --keep 0` also removes the root. It reports `root=left` when it cannot, and `root=gone` "
-        "with a warning when a sweep moved the emptied root aside first.",
+        "`prune --keep 0` also removes the root. It removes only the rounds and its own files there (the "
+        "session marker, the sweep record file and its temporary file, and in a private root a file named like a "
+        "round); any other entry keeps the root, reported as `root=left` with one warning, `prune kept root "
+        "\"ROOT\": it holds entries that are not rounds or review-scratch files: \"PATH\", ...`.",
+        "It reports `root=left` when it cannot, and `root=gone` with a warning when a sweep moved the emptied "
+        "root aside first.",
+        "`prune --keep 0` now removes the whole root unless it holds entries the tool did not make, and",
+        "- Peer review and wrap-up: report the sweep's refusal of its parent directory (`sweep parent must be "
+        "owned by root or the current user and be sticky or not group/other-writable`) once per session, whatever "
+        "path it names, with its remedy (make that directory owned by you or root, and either sticky, which keeps "
+        "it usable by others, or without group and other write permission; or, if it cannot be changed, point "
+        "`TMPDIR` at a directory you own that is not group- or other-writable and start a new session), and "
+        "again only if it returns after the directory was fixed.",
         "Each other child it removes is named on its own line as `review-scratch: prune removed PATH (not "
         "a round)`.",
         "An `end` that finds its round absent still reports `absent=` and exits 0, and a `prune` that "
@@ -17444,7 +17531,8 @@ def _days(hours):
         "status-lines-stay-bare", "begin-sweep-budget", "budget-line-quoted",
         "any-sweep-error-creates-round", "well-formed-session-skip", "exit-3-bullet",
         "root-moved-aside-refusal", "begin-names-own-aside-beside-new-root", "lane-begin-recreated-round",
-        "begin-creation-failure", "prune-root-gone", "prune-names-removed", "prune-absent-names-aside",
+        "begin-creation-failure", "prune-keep-0-own-files-only", "prune-root-gone",
+        "summary-keep-0-unless-foreign", "parent-refusal-once-with-remedy", "prune-names-removed", "prune-absent-names-aside",
         "delete-changed-before-removal", "delete-time", "caller-mistake-usage", "internal-error",
         "writable-rounds-in-private-root", "label-reuse-and-open-round", "killed-begin-sweep-command",
         "moved-root-peer-review", "waiting-on-user-orphan-warning", "warm-reviewer-one-round",
@@ -17473,6 +17561,9 @@ def test_the_changelog_states_each_rule(phrase):
     "For these, remove the root by hand once its session has ended.",
     "Every warning, `refused:` and `error:` line JSON-quotes the paths it names",
     "With `--keep 0` it names each path it could not remove once",
+    "`prune --keep 0` now removes the whole root, and",
+    "and sticky or without group and other write permission)",
+    "and treat its later repeats in that session as expected",
 ])
 def test_the_changelog_drops_the_replaced_release_wording(phrase):
     """A release rule that was reworded is not stated beside its replacement."""
@@ -18290,9 +18381,11 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "a sweep may still be deleting it", "which would replace the newer root",
         ]),
         (["prune"], [
-            "With --keep 0 it removes every child it may remove",
-            "then the root itself",
-            "keeps the root (root=left, exit 0 unless a deletion failed)",
+            "With --keep 0 it removes the rounds and its own files in the root (the session marker, the sweep "
+            "record file and its temporary file, and in a private root a file named like a round) and then the "
+            "root itself; any other entry keeps the root and is named in one warning, 'prune kept root ROOT: it "
+            "holds entries that are not rounds or review-scratch files: PATH, ...', and a child it will not remove "
+            "is reported and keeps the root (both root=left, exit 0 unless a deletion failed).",
             "Keep the newest --keep rounds under --root and remove the others. It names each path it could not "
             "remove once in failed=, and only while that path is still in the root, even one a sweep has moved aside "
             "(a round gone by then counts as pruned).",
@@ -18314,6 +18407,8 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "while a begin run once the aside has been unchanged for 1 h discards them",
             "the sweep may still be running",
             "and only while that path still exists (a round gone",
+            "With --keep 0 it removes every child it may remove",
+            "keeps the root (root=left, exit 0 unless a deletion failed)",
         ]),
         (["sweep"], [
             "Any other walk error, running out of memory included, keeps the root unrecorded ('cannot judge: ...; not "

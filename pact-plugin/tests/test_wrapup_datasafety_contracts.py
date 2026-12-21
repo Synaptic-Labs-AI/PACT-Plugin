@@ -293,9 +293,19 @@ class TestStep3ReviewScratchSweep:
         assert (
             "When the sweep exits 2 with `review-scratch: refused: sweep parent must be owned by root or the "
             "current user and be sticky or not group/other-writable: \"<path>\"`, give its remedy with that "
-            "report: make that directory owned by you or root, and sticky or without group and other write "
-            "permission; if that refusal was already reported earlier in the session, do not report it again."
+            "report: make that directory owned by you or root, and either sticky (which keeps it usable by "
+            "others) or without group and other write permission; or, if you cannot change it, point `TMPDIR` "
+            "at a directory you own that is not group- or other-writable and start a new session. If this "
+            "refusal was already reported earlier in the session, whatever path it named, do not report it "
+            "again unless it returns after the user fixed the directory."
         ) in step3, "step 3 lost the remedy or the once-per-session report of the sweep's parent refusal"
+        for gone, rule in (
+            ("if that refusal was already reported earlier in the session, do not report it again.",
+             "the refusal is reported again when it returns after the user fixed the directory"),
+            ("and sticky or without group and other write permission; if",
+             "the remedy names sticky as the shared choice and offers the TMPDIR route"),
+        ):
+            assert gone not in step3, f"step 3 still says {gone!r}, against the rule that {rule}"
 
     def test_the_sweep_runs_before_the_keep_0_prune(self, step3):
         # DESIGN-INTENT: the sweep reads its cannot-delete records from this

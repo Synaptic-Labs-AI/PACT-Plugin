@@ -889,9 +889,11 @@ class TestReviewScratchLifecycle:
         ("Dispatch: `begin` created its round",
          "Whenever a round-start `begin` prints `review-scratch: warning: sweep stopped: sweep parent must be owned "
          "by root or the current user and be sticky or not group/other-writable: \"<path>\"`, report it to the user "
-         "once per session with its remedy: make that directory owned by you or root, and sticky or without group "
-         "and other write permission; treat its later repeats in that session as expected and do not report them "
-         "again.", "the once-per-session report of the sweep's parent refusal, with its remedy"),
+         "once per session, whatever path it names, with its remedy: make that directory owned by you or root, and "
+         "either sticky (which keeps it usable by others) or without group and other write permission; or, if you "
+         "cannot change it, point `TMPDIR` at a directory you own that is not group- or other-writable and start a "
+         "new session. Report it again only if it returns after the user fixed the directory; treat its other "
+         "repeats in that session as expected.", "the once-per-session report of the sweep's parent refusal, with its remedy"),
     ])
     def test_dispatch_substep_clause_present(self, label, token, lost):
         """Each rule sits in the sub-step paragraph that owns it."""
@@ -914,6 +916,10 @@ class TestReviewScratchLifecycle:
          "the entry-limit warning is quoted with a <reason> that covers every entry-limit form"),
         ("Dispatch: `begin` created its round", "`entry-limit (cached)` once recorded",
          "the after-rename entry-limit keeps, fresh or cached, also send the lead to the sweep"),
+        ("Dispatch: `begin` created its round", "and do not report them again",
+         "the parent refusal is reported again when it returns after the user fixed the directory"),
+        ("Dispatch: `begin` created its round", "and sticky or without group and other write permission; treat",
+         "the parent-refusal remedy names sticky as the shared choice and offers the TMPDIR route"),
     ])
     def test_dispatch_substep_drops_a_replaced_clause(self, label, gone, rule):
         """The round-end paragraph carries no clause that breaks a rule still in force."""

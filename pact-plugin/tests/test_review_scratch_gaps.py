@@ -448,7 +448,9 @@ def _strings_and_comments(path):
     pieces = []
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.JoinedStr):
-            pieces.append("".join(v.value for v in node.values if isinstance(v, ast.Constant)))
+            pieces.append("".join(
+                v.value for v in node.values if isinstance(v, ast.Constant) and isinstance(v.value, str)
+            ))
         elif isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
             value = node.value
             pieces.append(value.decode("utf-8", "replace") if isinstance(value, bytes) else value)
@@ -483,7 +485,7 @@ def _wrap_up_review_scratch_order():
         "prune": bullet[0].find("prune --session 3f2a9c1e"),
     }
     assert -1 not in found.values(), found
-    return sorted(found, key=found.get)
+    return sorted(found, key=found.__getitem__)
 
 
 def test_wrap_ups_sweep_keeps_a_root_an_earlier_sweep_could_not_delete(tmp_path, capsys, monkeypatch):
