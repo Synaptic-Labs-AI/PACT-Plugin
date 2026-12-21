@@ -68,7 +68,7 @@ NOTE_LINE = (
 # Each README's host-requirement line, verbatim.
 HOST_LINE = (
     "> **Host requirement:** the host's shell must be able to reach the Claude config directory (`~/.claude`, or `$CLAUDE_CONFIG_DIR` when set), including its `agent-memory`, `teams`, `tasks` and `pact-sessions` directories, because PACT's instructions read those from the shell. "
-    "With `CLAUDE_CONFIG_DIR` set, the shell must also reach `~/.claude/pact-memory`, where the memory database stays. "
+    "With `CLAUDE_CONFIG_DIR` set, the shell must also reach `~/.claude/pact-memory`, where the memory database stays, and `~/.claude/pact-backlog`, where the cross-session backlog stays. "
     "Agent-memory writes use the file tools, not the shell. "
     "PACT does not support a host whose shell cannot reach these directories."
 )
