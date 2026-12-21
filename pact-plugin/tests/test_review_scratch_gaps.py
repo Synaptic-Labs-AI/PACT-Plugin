@@ -135,13 +135,21 @@ def test_heartbeat_refuses_a_foreign_owned_marker(tmp_path, capsys, monkeypatch,
 
 
 def _patch_owner_for_path(monkeypatch, target):
-    """Report another uid for one absolute path's lstat; dir_fd-relative reads stay real."""
+    """Report another uid for one directory's lstat, by its absolute path or by its
+    name in its open parent; dir_fd-relative reads in any other directory stay real."""
     real_stat = os.stat
-    target = str(target)
+    target = Path(target)
+    parent = real_stat(target.parent)
 
     def patched(path, *args, **kwargs):
         st = real_stat(path, *args, **kwargs)
-        if kwargs.get("dir_fd") is None and os.fspath(path) == target:
+        dir_fd = kwargs.get("dir_fd")
+        if dir_fd is None:
+            named = os.fspath(path) == str(target)
+        else:
+            at = os.fstat(dir_fd)
+            named = os.fspath(path) == target.name and (at.st_dev, at.st_ino) == (parent.st_dev, parent.st_ino)
+        if named:
             return _fake_stat(st, st_uid=os.geteuid() + 1)
         return st
 

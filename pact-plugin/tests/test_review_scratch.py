@@ -95,6 +95,24 @@ def make_root(tmp_path, name="pact-review-test"):
     return root
 
 
+def _same_dir(fd, path):
+    """True when the open directory fd is the directory at path."""
+    st, at = os.fstat(fd), os.stat(path)
+    return (st.st_dev, st.st_ino) == (at.st_dev, at.st_ino)
+
+
+def _lists(path, root):
+    """True when a scandir argument (a path or an open fd) lists root."""
+    return _same_dir(path, root) if isinstance(path, int) else os.fspath(path) == str(root)
+
+
+def _names_in(path, dir_fd, target):
+    """True when a stat's path (absolute, or a name in the open directory dir_fd) names target."""
+    if dir_fd is None:
+        return os.fspath(path) == str(target)
+    return os.fspath(path) == target.name and _same_dir(dir_fd, target.parent)
+
+
 def make_round(root, label, mtime=None, files=()):
     round_dir = root / label
     round_dir.mkdir(mode=0o700)
@@ -1216,16 +1234,16 @@ def test_an_unopenable_root_is_a_usage_error(tmp_path, capsys, monkeypatch):
 def test_candidate_whose_safety_stat_fails_is_skipped_not_deleted(
     tmp_path, capsys, monkeypatch
 ):
-    """The failure is in dir_is_safe's lstat (the safety gate), not scan_rounds'
-    DirEntry.stat (covered by test_unstatable_candidate_is_skipped_and_reported).
+    """The failure is in the safety gate's lstat of the round's name in the opened
+    root, not scan_rounds' DirEntry.stat (covered by
+    test_unstatable_candidate_is_skipped_and_reported).
     """
     root = make_root(tmp_path)
     make_round(root, "r0")
-    target = str(root / "r0")
     real_stat = os.stat
 
     def fake_stat(path, *args, **kwargs):
-        if kwargs.get("follow_symlinks") is False and os.fspath(path) == target:
+        if kwargs.get("follow_symlinks") is False and _names_in(path, kwargs.get("dir_fd"), root / "r0"):
             raise OSError(5, "I/O error", path)
         return real_stat(path, *args, **kwargs)
 
@@ -1427,9 +1445,9 @@ def test_prune_reports_an_unreadable_root(tmp_path, capsys, monkeypatch):
     root = make_root(tmp_path)
     real_scandir = os.scandir
 
-    def failing_scandir(path):
-        if os.fspath(path) == str(root):
-            raise PermissionError(13, "Permission denied", path)
+    def failing_scandir(path="."):
+        if _lists(path, root):
+            raise PermissionError(13, "Permission denied", str(root))
         return real_scandir(path)
 
     monkeypatch.setattr(review_scratch.os, "scandir", failing_scandir)
@@ -2414,7 +2432,7 @@ def test_a_round_that_vanishes_before_its_stat_is_skipped_and_quoted(tmp_path, c
 
     def vanishing_scandir(path=".", *args):
         it = real_scandir(path, *args)
-        if path != str(root):
+        if not _lists(path, root):
             return it
 
         class Listing:
@@ -2427,7 +2445,7 @@ def test_a_round_that_vanishes_before_its_stat_is_skipped_and_quoted(tmp_path, c
             def __iter__(self):
                 for entry in it:
                     if entry.name == "r1":
-                        os.rmdir(entry.path)  # gone after the listing, before its stat
+                        os.rmdir(root / entry.name)  # gone after the listing, before its stat
                     yield entry
 
         return Listing()
@@ -3089,11 +3107,10 @@ def test_unsafe_report_names_a_stat_failure_not_ownership(
 ):
     root = make_root(tmp_path)
     make_round(root, "r0")
-    failed = str(root / "r0")
     real_stat = os.stat
 
     def fake_stat(path, *args, **kwargs):
-        if kwargs.get("follow_symlinks") is False and os.fspath(path) == failed:
+        if kwargs.get("follow_symlinks") is False and _names_in(path, kwargs.get("dir_fd"), root / "r0"):
             raise OSError(5, "I/O error", path)
         return real_stat(path, *args, **kwargs)
 
@@ -5231,8 +5248,9 @@ def test_the_undeletable_line_quotes_the_recorded_root_and_reason():
 
 
 def test_a_round_outside_the_root_is_skipped_and_quoted(tmp_path, capsys, monkeypatch):
-    """A round whose real path leaves the root is skipped with a warning that
-    quotes its path."""
+    """A round whose real path leaves the root is skipped by begin's scan with a
+    warning that quotes its path. (prune lists the root it opened, whose entries
+    are inside it by construction.)"""
     root = make_root(tmp_path)
     make_round(root, "r0", mtime=3_000)
     outside = make_round(root, "r1", mtime=2_000)
@@ -5240,7 +5258,7 @@ def test_a_round_outside_the_root_is_skipped_and_quoted(tmp_path, capsys, monkey
     monkeypatch.setattr(
         review_scratch, "in_root", lambda path, root_real: path != str(outside) and real_in_root(path, root_real)
     )
-    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "5")
+    rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r2", "--keep", "5")
     assert rc == 0, err
     assert f"review-scratch: warning: skipped {_q(outside)}: outside the root" in err, err
 
@@ -6129,6 +6147,43 @@ def test_keep_zero_names_no_entry_it_failed_to_remove(tmp_path, capsys, monkeypa
     assert (root / failing).exists()
 
 
+@pytest.mark.parametrize("fresh", ["readable", pytest.param("unreadable", marks=needs_non_root)])
+def test_prune_lists_the_root_it_opened_when_the_root_is_swapped_before_its_listing(
+    tmp_path, capsys, monkeypatch, fresh
+):
+    """A root moved aside and replaced by a fresh one between prune's open and its
+    listing: prune lists, checks and prunes the directory it opened, so the fresh
+    root's rounds are all kept and none of its names is removed inside the moved
+    root; a fresh root that cannot be read (mode 000) changes nothing, since no
+    check reads a round through the root's path."""
+    root = make_root(tmp_path)
+    make_round(root, "r02", mtime=2_000)
+    make_round(root, "r03", mtime=3_000)
+    moved = tmp_path / "moved-aside"
+    real_scandir, swapped = os.scandir, []
+
+    def swapping_scandir(path="."):
+        if isinstance(path, int) and not swapped and _same_dir(path, root):
+            swapped.append(path)
+            os.rename(root, moved)  # a sweep moves the root aside
+            root.mkdir(mode=0o700)  # and its session's begin makes a fresh one
+            for label, mtime in (("r07", 7_000), ("r08", 8_000), ("r09", 9_000)):
+                make_round(root, label, mtime=mtime)
+            if fresh == "unreadable":
+                os.chmod(root, 0o000)
+        return real_scandir(path)
+
+    monkeypatch.setattr(review_scratch.os, "scandir", swapping_scandir)
+    rc, out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
+    os.chmod(root, 0o700)
+    assert swapped, "prune never listed the root it opened"
+    assert rc == 0, err
+    rounds = [name for name in sorted(os.listdir(moved)) if name != review_scratch.SESSION_MARKER]
+    assert rounds == ["r03"], rounds
+    assert sorted(os.listdir(root)) == ["r07", "r08", "r09"], sorted(os.listdir(root))
+    assert "kept=r03 pruned=r02" in out + err, (out, err)
+
+
 def test_keep_zero_names_a_round_made_after_its_scan_it_failed_to_remove(tmp_path, capsys, monkeypatch):
     """A round made after prune's scan reaches the children pass, not the rounds
     loop; a failure to remove it is named in failed= and keeps the root and its
@@ -6138,8 +6193,8 @@ def test_keep_zero_names_a_round_made_after_its_scan_it_failed_to_remove(tmp_pat
     (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
     late = root / "r09"
 
-    def scan_rounds(*args):
-        found = real_scan(*args)
+    def scan_rounds(*args, **kwargs):
+        found = real_scan(*args, **kwargs)
         make_round(root, "r09", files=("x.txt",))  # a begin made it after the scan
         return found
 
@@ -6505,6 +6560,14 @@ def _kept_line(path, reason):
     )
 
 
+def _mismatch_kept_line(path, reason, marker):
+    """The line for a root kept because its marker names another session, which it names."""
+    return (
+        f"review-scratch: warning: sweep kept {_q(path)} without judging it: {reason}; "
+        f"its marker reads {_q(marker)}; remove it by hand once the session with that tag is dead\n"
+    )
+
+
 def test_sweep_skips_a_group_writable_root(tmp_path, capsys, clock):
     parent = sweep_parent_dir(tmp_path)
     loose = make_session_root(parent, "0a1b2c3d", age_hours=200)
@@ -6560,7 +6623,8 @@ def test_sweep_skips_a_marker_mismatch(tmp_path, capsys, clock):
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert _reasons(payload).get("pact-review-0a1b2c3d", "<absent>") == "marker mismatch"
-    assert _kept_line(mismatched, "marker mismatch") in err, err
+    assert _mismatch_kept_line(mismatched, "marker mismatch", "deadbeef") in err, err
+    assert "marker mismatch; remove it by hand once its session is dead" not in err, err
     assert (mismatched / "r01/lane/f.txt").is_file()
     assert not control.exists()
 
@@ -11911,6 +11975,11 @@ def test_a_root_whose_marker_is_wrong_or_not_a_file_is_cached(tmp_path, capsys, 
     make_session_root(parent, OWN)  # the record lives in your own root
     root = make_session_root(parent, "0a1b2c3d", age_hours=200)
     _set_marker(root, kind)
+    def kept_line(path, reason):
+        if kind == "names-another-session":
+            return _mismatch_kept_line(path, reason, "0e1b2c3d")
+        return _kept_line(path, reason)
+
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     reason = _reasons(payload)[root.name]
@@ -11918,12 +11987,12 @@ def test_a_root_whose_marker_is_wrong_or_not_a_file_is_cached(tmp_path, capsys, 
         assert reason == "marker mismatch", payload
     else:
         assert reason.startswith("marker: ") and "session marker" in reason, payload
-    assert _kept_line(root, reason) in err, err
+    assert kept_line(root, reason) in err, err
     assert _own_cache(parent)[root.name]["reason"] == reason
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert _reasons(payload)[root.name] == f"{reason} (cached)", payload
-    assert _kept_line(root, f"{reason} (cached)") in err, err
+    assert kept_line(root, f"{reason} (cached)") in err, err
     rc, out, err = _begin_own(capsys, parent)
     assert rc == 0, err
     assert str(root) not in err, err
@@ -13825,9 +13894,63 @@ def test_a_marker_the_delete_cannot_remove_fails_the_delete_at_the_marker(tmp_pa
     assert sorted(os.listdir(root)) == [review_scratch.SESSION_MARKER]
 
 
+def _at_the_vanished_name_decision(monkeypatch, fstat):
+    """From when remove_pinned_tree's stat of its aside's name finds it gone until
+    that call returns, answer each os.fstat of the fd it was given with
+    fstat(real_fstat, fd), which may raise; returns the list of those calls.
+    Install after any other os.stat patch."""
+    real_remove, real_stat, real_fstat = review_scratch.remove_pinned_tree, review_scratch.os.stat, os.fstat
+    pinned, calls = {}, []
+
+    def remove(parent_fd, name, fd, *args, **kwargs):
+        pinned.clear()
+        pinned.update(fd=fd, name=name, parent_fd=parent_fd, gone=False)
+        try:
+            return real_remove(parent_fd, name, fd, *args, **kwargs)
+        finally:
+            pinned.clear()  # its fd is closed, and its number may be reused
+
+    def stat(path, *args, **kwargs):
+        try:
+            return real_stat(path, *args, **kwargs)
+        except FileNotFoundError:
+            if pinned and path == pinned["name"] and kwargs.get("dir_fd") == pinned["parent_fd"]:
+                pinned["gone"] = True
+            raise
+
+    def fstat_at_the_decision(target):
+        if pinned.get("gone") and target == pinned["fd"]:
+            calls.append(target)
+            return fstat(real_fstat, target)
+        return real_fstat(target)
+
+    monkeypatch.setattr(review_scratch, "remove_pinned_tree", remove)
+    monkeypatch.setattr(review_scratch.os, "stat", stat)
+    monkeypatch.setattr(review_scratch.os, "fstat", fstat_at_the_decision)
+    return calls
+
+
+def _no_links(real_fstat, fd):
+    values = list(real_fstat(fd))
+    values[3] = 0  # st_nlink
+    return os.stat_result(values)
+
+
+def _removed_open_directory_links(tmp_path):
+    """The link count this filesystem gives an open directory once it is removed."""
+    probe = tmp_path / "nlink-probe"
+    probe.mkdir()
+    fd = os.open(probe, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.rmdir(probe)
+        return os.fstat(fd).st_nlink
+    finally:
+        os.close(fd)
+
+
 @pytest.mark.parametrize("after", [
     "taken-back", "moved-by-hand", "moved-by-hand-beside-a-fresh-root",
-    "removed-by-another-sweeper", "removed-and-a-fresh-root-at-its-inode",
+    "removed-by-another-sweeper", "removed-and-a-fresh-root-at-its-inode", "removed-on-this-filesystem",
 ])
 def test_an_aside_gone_once_its_marker_went_is_renamed_away_only_while_its_directory_exists(
     tmp_path, capsys, monkeypatch, after
@@ -13844,7 +13967,16 @@ def test_an_aside_gone_once_its_marker_went_is_renamed_away_only_while_its_direc
     filesystem that reuses a freed inode at once would): the sweep decides while it
     still holds that directory open, and warns, as for any root deleted beside a
     fresh one, that its earlier rounds are lost. The reuse is a patched stat of the
-    root name."""
+    root name. Those two removed arms read the removed directory as having no link
+    at that decision, whatever this filesystem reports; one more arm leaves that to
+    the filesystem, and runs only where a removed open directory reads 0 links."""
+    if after == "removed-on-this-filesystem":
+        links = _removed_open_directory_links(tmp_path)
+        if links != 0:
+            pytest.skip(
+                f"a removed open directory keeps {links} link(s) on this filesystem, "
+                "so a sweep here reports a removed aside as renamed away"
+            )
     _clock_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
@@ -13883,8 +14015,11 @@ def test_an_aside_gone_once_its_marker_went_is_renamed_away_only_while_its_direc
 
     monkeypatch.setattr(review_scratch.os, "unlink", unlink)
     monkeypatch.setattr(review_scratch.os, "stat", stat_reusing)
+    faked = after.startswith("removed") and after != "removed-on-this-filesystem"
+    decided = _at_the_vanished_name_decision(monkeypatch, _no_links if faked else lambda real, fd: real(fd))
     rc, payload, err = _sweep(capsys, parent)
     assert hooked, "the delete never reached the marker"
+    assert len(decided) == 1, ("the delete never decided at the vanished name", decided)
     assert rc == 0 and payload["failed"] == [], err
     # Only a removed root beside a fresh one lost its rounds.
     assert ("earlier rounds are lost" in err) is (after == "removed-and-a-fresh-root-at-its-inode"), err
@@ -13898,10 +14033,43 @@ def test_an_aside_gone_once_its_marker_went_is_renamed_away_only_while_its_direc
         kept = root if after == "taken-back" else moved
         assert sorted(os.listdir(kept)) == ["r02"]  # the marker went with the sweeper's unlink
     else:
-        assert reused == ([] if after == "removed-by-another-sweeper" else [reused[0]]), reused
+        fresh = after == "removed-and-a-fresh-root-at-its-inode"
+        assert reused == ([reused[0]] if fresh else []), reused
         assert [os.path.basename(path) for path in payload["swept"]] == [root.name], payload
         assert "sweep stopped deleting" not in err, err
-        assert root.exists() is (after != "removed-by-another-sweeper")
+        assert root.exists() is fresh
+
+
+def test_an_aside_whose_links_cannot_be_read_once_its_name_went_is_a_failed_delete(tmp_path, capsys, monkeypatch):
+    """When the aside's name is gone once its tree is emptied and the sweep cannot
+    read the link count of the directory it holds (here EIO), that delete fails:
+    exit 4 with a failed entry naming the aside, and the sweep goes on to the next
+    root, which it sweeps."""
+    _clock_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    first = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
+    later = make_session_root(parent, "0b2c3d4e", age_hours=200, files=("r01/f.txt",))
+    real_unlink, removed = os.unlink, []
+
+    def unlink(path, *args, **kwargs):
+        real_unlink(path, *args, **kwargs)
+        asides = [name for name in os.listdir(parent) if name.startswith(f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-")]
+        if path == review_scratch.SESSION_MARKER and kwargs.get("dir_fd") is not None and asides and not removed:
+            removed.append(str(parent / asides[0]))
+            os.rmdir(parent / asides[0])  # the emptied aside, removed by another sweeper
+
+    def unreadable(real_fstat, fd):
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    monkeypatch.setattr(review_scratch.os, "unlink", unlink)
+    decided = _at_the_vanished_name_decision(monkeypatch, unreadable)
+    rc, payload, err = _sweep(capsys, parent)
+    assert removed and len(decided) == 1, ("the delete never decided at the vanished name", removed, decided)
+    assert rc == review_scratch.DELETE_FAILED, err
+    assert [(item["path"], item["error"].split(":")[0]) for item in payload["failed"]] == [(removed[0], "OSError")], payload
+    assert [os.path.basename(path) for path in payload["swept"]] == [later.name], payload
+    assert not later.exists() and not first.exists()
 
 
 @pytest.mark.parametrize("depth", ["r01", "r01/a"])
@@ -19679,6 +19847,8 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "during the delete' while the directory it was deleting still exists under another name (a begin renamed "
             "it back, or it was moved), and swept once it is removed (another sweeper removed it); a filesystem that "
             "keeps a removed directory's link count above 0 makes a removed root read as renamed away too.",
+            "It reaches only entries directly under --parent. A session whose TMPDIR is another directory has its "
+            "root there, out of this sweep's reach.",
             "keeps the marker too. A directory at the marker's name is never removed either, so that delete fails "
             "too and, as no marker names a session, the aside stays; later sweeps keep it without judging it, and it "
             "has to be removed by hand.",

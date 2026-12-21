@@ -423,8 +423,9 @@ other-writable, whose marker names its tag or, with no marker, which holds an
 rNN directory; one with no marker and no rNN directory is kept unless empty
 (see below). A moved-aside leftover that an interrupted sweep left behind
 (.pact-review-sweeping-*) is also a candidate: it is judged and, when idle,
-deleted. It reaches only entries directly under --parent. --session must be
-exactly 8 lowercase hex characters; anything else exits 1.
+deleted. It reaches only entries directly under --parent. A session whose
+TMPDIR is another directory has its root there, out of this sweep's reach.
+--session must be exactly 8 lowercase hex characters; anything else exits 1.
 
 A root is idle when no single-link file below it was modified or changed (its
 modification or change time) and no directory below it was modified (its
@@ -1111,14 +1112,18 @@ def check_dir_safety_fd(fd, role, display_path):
         )
 
 
-def dir_unsafe_reason(path, private_root=False):
+def dir_unsafe_reason(path, private_root=False, dir_fd=None):
     """Return why a non-target candidate is not deletable, or None when it is.
 
     A vanished path counts as safe: there is nothing left to delete. A stat
     failure is unsafe but reported as unreadable, not as an ownership problem.
+    dir_fd stats the path's basename in that open directory instead.
     """
     try:
-        st = os.stat(path, follow_symlinks=False)
+        if dir_fd is None:
+            st = os.stat(path, follow_symlinks=False)
+        else:
+            st = os.stat(os.path.basename(path), dir_fd=dir_fd, follow_symlinks=False)
     except FileNotFoundError:
         return None
     except OSError as exc:
@@ -1359,38 +1364,40 @@ def in_root(path, root_real):
     )
 
 
-def scan_rounds(root, root_real):
+def scan_rounds(root, root_real, fd=None):
     """Round candidates newest first; mtimes captured once at scan time.
 
     Returns (candidates, warnings, skipped): candidates are (path, label,
     mtime) tuples ordered by (-mtime, -numeric label); entries that fail
     containment are returned as warnings and as skipped labels, and never
-    become candidates.
+    become candidates. fd lists that open root instead of the root path; its
+    entries are inside it by construction, so the path check is skipped.
     """
     candidates = []
     warnings = []
     skipped = []
-    with os.scandir(root) as entries:
+    with os.scandir(root if fd is None else fd) as entries:
         for entry in entries:
             if not ROUND_RE.fullmatch(entry.name):
                 continue
+            path = os.path.join(root, entry.name)
             if not entry.is_dir(follow_symlinks=False):
-                warnings.append(_not_a_directory_warning(entry.path))
+                warnings.append(_not_a_directory_warning(path))
                 skipped.append(entry.name)
                 continue
             try:
                 mtime = entry.stat(follow_symlinks=False).st_mtime
             except OSError as exc:
-                warnings.append(f"review-scratch: warning: skipped {quoted(entry.path)}: {exc}")
+                warnings.append(f"review-scratch: warning: skipped {quoted(path)}: {exc}")
                 skipped.append(entry.name)
                 continue
-            if not in_root(entry.path, root_real):
+            if fd is None and not in_root(path, root_real):
                 warnings.append(
-                    f"review-scratch: warning: skipped {quoted(entry.path)}: outside the root"
+                    f"review-scratch: warning: skipped {quoted(path)}: outside the root"
                 )
                 skipped.append(entry.name)
                 continue
-            candidates.append((entry.path, entry.name, mtime))
+            candidates.append((path, entry.name, mtime))
     candidates.sort(key=lambda item: (-item[2], -int(item[1][1:])))
     return candidates, warnings, skipped
 
@@ -3312,7 +3319,11 @@ class _SweepCandidate:
         except Refusal as exc:
             return self.kept_unvouched(f"{MARKER_REFUSED_PREFIX}{exc}")
         if self.found is not None and self.found != self.tag:
-            return self.kept_unvouched(MARKER_MISMATCH_REASON)
+            return self.kept_unvouched(
+                MARKER_MISMATCH_REASON,
+                tail=f"its marker reads {quoted(self.found)}; remove it by hand once the "
+                "session with that tag is dead",
+            )
         # A leftover's sweeper-made name is its evidence: a half-finished deletion
         # may have taken its marker and rounds, so only a root needs an rNN child.
         if self.found is None and self.kind == "root":
@@ -4323,7 +4334,7 @@ def cmd_prune(args):
         refresh_session_marker_at(root_fd, root_real, args.session, warnings)
         private = root_is_private(root_fd)
         try:
-            candidates, scan_warnings, skipped = scan_rounds(root_real, root_real)
+            candidates, scan_warnings, skipped = scan_rounds(root_real, root_real, fd=root_fd)
         except OSError as exc:
             raise Refusal(f"cannot read root {quoted(root_real)}: {exc}")
         if args.keep == 0 and private:
@@ -4340,7 +4351,7 @@ def cmd_prune(args):
         # displaces a safe one.
         safe_candidates = []
         for item in candidates:
-            reason = dir_unsafe_reason(item[0], private_root=private)
+            reason = dir_unsafe_reason(item[0], private_root=private, dir_fd=root_fd)
             if reason is None:
                 safe_candidates.append(item)
             else:
