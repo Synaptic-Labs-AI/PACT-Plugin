@@ -231,15 +231,16 @@ heartbeat keeps failing can be swept by another session as idle.
 
 Deletion. Every deletion stays inside realpath(root) and goes through pinned
 descriptors: symlinks are unlinked, never followed; a symlinked root is
-refused; the permission repair of a directory that cannot be opened changes
-the mode of the entry it checked, never a link swapped in at its name, and on
-a system with neither /proc/self/fd nor a no-follow chmod it is skipped, the
-directory kept and reported, when another user owns or can write the parent;
-a child on another device is skipped and reported, but a same-device bind
-mount, or a mount at the deletion target itself, is not detected. Inside a
-private root (no group/other bits) only a child's owner is checked. A tree
-deeper than RLIMIT_NOFILE allows (one descriptor per directory level) is kept
-and reported as a leftover (exit 4); remove it by hand. A name that holds a
+refused; the permission repair of a directory that cannot be opened never
+follows a link another user could swap in at its name: on a system with
+neither /proc/self/fd nor a no-follow chmod it is skipped, the directory kept
+and reported, when another user owns or can write the parent, and otherwise a
+plain chmod runs, which only your own processes could redirect; a child on
+another device is skipped and reported, but a same-device bind mount, or a
+mount at the deletion target itself, is not detected. Inside a private root
+(no group/other bits) only a child's owner is checked. A tree deeper than
+RLIMIT_NOFILE allows (one descriptor per directory level) is kept and reported
+as a leftover (exit 4); remove it by hand. A name that holds a
 different directory when the delete reopens it after finding it not empty, or
 when a second try reopens it by name (a round that end, prune or begin removes,
 and in a kept round that begin clears, the round, its tmp, a lane or a lane's
@@ -409,9 +410,12 @@ the emptied directory for that sweep to remove; a root moved aside with
 something still left in it reports root=gone too, with a warning, and names
 what is left as above, without the marker clause; another directory at the name
 is left alone (root=left, exit 4, 'root changed before removal'). With --keep 0
-it also names each other child it removes (not a round, the session marker, the
-sweep cache or its temporary file) on its own line after the summary line, as
-'review-scratch: prune removed PATH (not a round)'. A root that is absent
+it also names each other child it removes (a non-directory with a round's name,
+the session marker, the sweep cache or its temporary file) on its own line
+after the summary line, as 'review-scratch: prune removed PATH (not a round)'.
+A round made after prune listed the root is never removed: it is kept with
+'prune kept PATH: a round made after prune listed the root, so the root is
+kept', and the root and its marker stay (root=left). A root that is absent
 reports kept=- pruned=- skipped=- and exits 0; when a sweep moved it aside and
 the aside's own marker names this session, a warning names every such aside:
 once no sweep is running, renaming one aside back to the root keeps its rounds
@@ -1414,10 +1418,12 @@ def open_dir_at(parent_fd, name, expected=None, check=None):
     a directory that differs raises _IdentityChanged before that chmod. check,
     when given, is called just before that chmod and raises to stop it.
     Ownership and containment of the candidate were checked before the delete
-    started. The chmod never follows a link swapped in at the name: on Linux it
-    goes through an O_PATH descriptor of the very entry checked; elsewhere it is a
-    no-follow chmod, and with neither the repair is skipped (the PermissionError
-    stands) when another user could rename entries in the parent. A directory
+    started. The chmod never follows a link another user could swap in at the
+    name: on Linux it goes through an O_PATH descriptor of the very entry checked;
+    elsewhere it is a no-follow chmod; with neither, the repair is skipped (the
+    PermissionError stands) when another user owns or can write the parent, and
+    otherwise a plain chmod runs, which only the user's own processes could
+    redirect. A directory
     swapped in after the chmod is refused by the caller's check after the open;
     O_NOFOLLOW keeps the open and every later step from following a link.
     """
@@ -2837,23 +2843,39 @@ def _stuck_entry_matches(record, fd):
     return (st.st_dev, st.st_ino) == (dev, ino)
 
 
-def _lstat_beneath(dir_fd, rel):
+def _lstat_beneath(dir_fd, rel, open_flag=os.O_RDONLY):
     """lstat rel below dir_fd, following no symlink at any component.
 
     Each directory component is opened with O_NOFOLLOW from the one before, so
     a symlinked intermediate directory raises OSError instead of being followed.
+    open_flag O_PATH needs only search permission on each component.
     """
     parts = rel.split(os.sep)
     opened = []
     current = dir_fd
     try:
         for part in parts[:-1]:
-            current = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=current)
+            current = os.open(part, open_flag | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=current)
             opened.append(current)
         return os.stat(parts[-1], dir_fd=current, follow_symlinks=False)
     finally:
         for fd in opened:
             os.close(fd)
+
+
+def _state_beneath(dir_fd, rel, display_path, what="cannot inspect"):
+    """path_state for rel below dir_fd, following no component: None when absent,
+    else its lstat; any other error refuses with what, the path and the error."""
+    try:
+        if hasattr(os, "O_PATH"):  # opens each component with search permission only, as lstat needs
+            return _lstat_beneath(dir_fd, rel, os.O_PATH)
+        # shortcut: without O_PATH an intermediate symlink is followed, as lstat of the path would.
+        return os.stat(rel, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        error = OSError(exc.errno, exc.strerror, display_path)  # name the whole path, as lstat would
+        raise Refusal(f"{what} {quoted(display_path)}: {error}")
 
 
 def _record_window(record, threshold_s):
@@ -3078,6 +3100,14 @@ class _SweepCandidate:
         self.result["skipped"].append({"path": self.display, "reason": reason})
         return True
 
+    def quiet_skip(self, reason, tail=None):
+        """Skip a cached keep without a warning; the line a fresh keep prints rides on
+        the skip, for a begin that refuses with exit 3 to list and count."""
+        self.result["skipped"].append(
+            {"path": self.display, "reason": reason, "quiet": unjudged_warning(self.display, reason, False, tail)}
+        )
+        return True
+
     def fail(self, path, error):
         self.result["failed"].append({"path": path, "error": error})
         return True
@@ -3119,7 +3149,7 @@ class _SweepCandidate:
         ):
             self.cache_out[self.name] = cached  # keeps its first time, so it expires at the orphan age
             reason = f"{reason} (cached)"
-            return self.skip(reason) if self.deadline is not None else self.unjudged(reason)
+            return self.quiet_skip(reason) if self.deadline is not None else self.unjudged(reason)
         self.cache_out[self.name] = {
             "dev": entry_st.st_dev, "ino": entry_st.st_ino, "mtime_ns": entry_st.st_mtime_ns,
             "ctime_ns": entry_st.st_ctime_ns, "reason": reason, "when": _now(),
@@ -3201,7 +3231,7 @@ class _SweepCandidate:
             self.cache_out[self.name] = cached  # keeps its first time, so it expires at the orphan age
             reason = f"{reason} (cached)"
             # A round-start begin (the only caller with a deadline) does not repeat it.
-            return self.skip(reason) if self.deadline is not None else self.unjudged(reason, tail=tail)
+            return self.quiet_skip(reason, tail) if self.deadline is not None else self.unjudged(reason, tail=tail)
         return self.unjudged_walk(reason, self.fd, tail=tail)
 
     def taken_back(self):
@@ -4377,6 +4407,7 @@ def cmd_prune(args):
             candidates, scan_warnings, skipped = scan_rounds(root_real, root_fd)
         except OSError as exc:
             raise Refusal(f"cannot read root {quoted(root_real)}: {exc}")
+        listed = {label for _, label, _ in candidates} | set(skipped)
         if args.keep == 0 and private:
             # keep 0 in a private root removes a stray non-directory whatever its
             # name, so a round-like file never strands the root.
@@ -4416,7 +4447,7 @@ def cmd_prune(args):
             unsafe_left = prune_root_children(
                 root_fd, root_real, private, pruned, skipped, failures, warnings,
                 rounds={os.path.basename(path) for path, _, _ in safe_candidates},
-                removed=removed_other, foreign=foreign,
+                removed=removed_other, foreign=foreign, listed=listed,
             )
             root_st = os.fstat(root_fd)
         # A failed path that is gone by now (removed by the children pass's retry,
@@ -4518,7 +4549,7 @@ def _is_marker_or_cache(name):
 
 
 def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, warnings,
-                        rounds=(), removed=None, foreign=None):
+                        rounds=(), removed=None, foreign=None, listed=()):
     """At --keep 0, remove the remaining children this tool makes in a root; the
     marker goes last.
 
@@ -4531,7 +4562,10 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
     removed only when no unsafe child and no failure is left, so a failure
     part-way through leaves the root marked. Each removed child whose name is
     not in rounds, other than the marker and the sweep cache, is appended to
-    removed.
+    removed. A round-named directory not in rounds, or other round-named entry not
+    in listed (every name prune's listing saw), was made after that listing: it is
+    kept with a warning (an unsafe one with the unsafe warning), and keeps the root
+    and its marker.
     """
     unsafe_left = bool(skipped)
     foreign = [] if foreign is None else foreign
@@ -4589,10 +4623,18 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
                 report_unsafe(path, reason, warnings)
                 unsafe_left = True
                 continue
+            if name not in rounds:
+                warnings.append(_late_round_warning(path))
+                unsafe_left = True
+                continue
             failed = safe_remove_at(root_fd, name, path, warnings)
             failures.extend(failed)
             if not failed:
                 note_removed(name, path)
+            continue
+        if ROUND_RE.fullmatch(name) and name not in listed:
+            warnings.append(_late_round_warning(path))
+            unsafe_left = True
             continue
         try:
             os.unlink(name, dir_fd=root_fd)
@@ -4603,6 +4645,15 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
         else:
             note_removed(name, path)
     return unsafe_left
+
+
+def _late_round_warning(path):
+    """The warning for a round-named entry prune --keep 0 keeps because its listing
+    never saw it."""
+    return (
+        f"review-scratch: warning: prune kept {quoted(path)}: a round made after prune "
+        "listed the root, so the root is kept"
+    )
 
 
 def cmd_begin(args):
@@ -4713,16 +4764,22 @@ def cmd_begin(args):
             # Refuse a bad lane marker BEFORE any pruning: a refused begin must
             # destroy nothing, and write_lane_marker runs only after the prune.
             if args.lane is not None:
-                marker_path, marker_st = lane_marker_state(round_dir, args.lane)
+                marker_name = LANE_MARKER_PREFIX + args.lane
+                marker_path = os.path.join(round_dir, marker_name)
+                marker_st = _state_beneath(
+                    root_fd, os.path.join(args.label, marker_name), marker_path,
+                    "cannot verify lane marker",
+                )
                 check_lane_marker(marker_path, marker_st)
 
         # Refuse any non-directory tmp or lane BEFORE any pruning or clearing: a
         # refused begin must destroy nothing, and a plain file named tmp under the
-        # target round is as unusable as a symlink.
+        # target round is as unusable as a symlink. Judged in the root begin holds
+        # open, so a root moved aside and back across a check cannot skip it.
         for checked in (tmp_dir, lane_dir, lane_tmp):
             if checked is None:
                 continue
-            checked_state = path_state(checked)
+            checked_state = _state_beneath(root_fd, os.path.relpath(checked, root_real), checked)
             if checked_state is not None and not stat.S_ISDIR(checked_state.st_mode):
                 raise Refusal(f"scratch path must be a directory: {quoted(checked)}")
 
@@ -4862,8 +4919,11 @@ def cmd_begin(args):
         if sweep_result["swept"] or sweep_result["failed"]:
             sweep_lines.insert(0, sweep_summary)
         # A skipped sweep has no summary: it would report an age it never used.
+        # Cached keeps a round-start sweep skips silently still need a person, so a
+        # refused begin lists and counts them like fresh ones.
+        quiet_lines = [item["quiet"] for item in sweep_result["skipped"] if "quiet" in item]
         exit3_sweep_lines = (
-            ([] if sweep_skip else [sweep_summary]) + sweep_detail if sweeps else []
+            ([] if sweep_skip else [sweep_summary]) + sweep_detail + quiet_lines if sweeps else []
         )
         if root_state is None or restore_warning is not None:
             # Older asides of this session do not stop begin, but the root it made or
@@ -4970,7 +5030,7 @@ def cmd_begin(args):
                             f"skipped {len(sweep_overruns)} root(s) whose walk overran an "
                             "earlier begin's budget"
                         )
-                    kinds = [kept_line_kind(line) for line in sweep_warnings]
+                    kinds = [kept_line_kind(line) for line in sweep_warnings + quiet_lines]
                     stale_kept = kinds.count("stale-retry")
                     if stale_kept:
                         parts.append(f"kept {stale_kept} stale root(s) it could not move aside")
@@ -5009,7 +5069,7 @@ def cmd_begin(args):
                             "again, or remove them by hand"
                         )
                     kept = [
-                        line for line, kind in zip(sweep_warnings, kinds) if kind == "unjudged"
+                        line for line, kind in zip(sweep_warnings + quiet_lines, kinds) if kind == "unjudged"
                     ]
                     passing = sum(line.endswith(JUDGED_AGAIN_TAIL) for line in kept)
                     lasting = len(kept) - passing

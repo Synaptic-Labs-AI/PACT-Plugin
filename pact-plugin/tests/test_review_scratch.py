@@ -2298,54 +2298,88 @@ def _locked_dir_in(tmp_path, parent_mode=0o700):
 
 @needs_non_root
 @pytest.mark.skipif(not _HAS_PROC_FD_ROUTE, reason="the O_PATH and /proc/self/fd repair route exists only on Linux")
-@pytest.mark.parametrize("planted", ["a-link-to-another-directory", "a-file"])
-def test_the_repair_chmod_changes_the_entry_it_checked_never_one_swapped_in_at_its_name(tmp_path, planted):
+@pytest.mark.parametrize(
+    "planted", ["a-link-to-another-directory", "a-file", "a-link-before-the-descriptor-is-opened"]
+)
+def test_the_repair_chmod_changes_the_entry_it_checked_never_one_swapped_in_at_its_name(
+    tmp_path, monkeypatch, planted
+):
     """A mode-000 directory swapped away after the repair's checks, with a link to
     another directory or a file planted at its name: the repair chmod goes through
     a descriptor of the entry it checked, so that directory gets 0700, the link's
     target or the file keeps its mode, and the open after the repair fails rather
-    than entering what was planted."""
+    than entering what was planted. A link planted after the failed open but before
+    the repair opens its descriptor is not followed by that open: the repair sees a
+    link, not a directory, so the open's PermissionError stands, nothing is chmodded
+    and the moved directory keeps mode 000."""
     parent, locked, parent_fd = _locked_dir_in(tmp_path)
     moved = parent / "d-moved"
-    if planted == "a-link-to-another-directory":
-        victim = tmp_path / "victim"
-        victim.mkdir(mode=0o755)
-    else:
+    if planted == "a-file":
         victim = tmp_path / "victim-file"
         victim.write_text("x")
         os.chmod(victim, 0o644)
+    else:
+        victim = tmp_path / "victim"
+        victim.mkdir(mode=0o755)
     before = stat.S_IMODE(os.stat(victim).st_mode)
 
     def plant():
         os.rename(locked, moved)
-        if planted == "a-link-to-another-directory":
-            os.symlink(victim, locked)
-        else:
+        if planted == "a-file":
             os.link(victim, locked)  # the same file at the name, so its mode is the one a chmod changes
+        else:
+            os.symlink(victim, locked)
 
+    check = plant
+    opens_of_d = []
+    if planted == "a-link-before-the-descriptor-is-opened":
+        check = None
+        real_open = os.open
+
+        def open_planting_before_the_descriptor(path, flags, *args, **kwargs):
+            if path == "d" and kwargs.get("dir_fd") == parent_fd:
+                if opens_of_d:  # the first open of "d" failed; this one is the repair's descriptor
+                    plant()
+                opens_of_d.append(flags)
+            return real_open(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", open_planting_before_the_descriptor)
     try:
-        with pytest.raises(OSError):
-            review_scratch.open_dir_at(parent_fd, "d", check=plant)
+        with pytest.raises(PermissionError if check is None else OSError):
+            review_scratch.open_dir_at(parent_fd, "d", check=check)
     finally:
+        monkeypatch.undo()
         os.close(parent_fd)
     assert stat.S_IMODE(os.stat(victim).st_mode) == before, oct(os.stat(victim).st_mode)
-    assert stat.S_IMODE(os.lstat(moved).st_mode) == 0o700, oct(os.lstat(moved).st_mode)
+    if check is None:
+        assert len(opens_of_d) == 2 and opens_of_d[1] & os.O_PATH, opens_of_d  # the plant came before the descriptor
+        assert stat.S_IMODE(os.lstat(moved).st_mode) == 0o000, oct(os.lstat(moved).st_mode)
+        os.chmod(moved, 0o700)
+    else:
+        assert stat.S_IMODE(os.lstat(moved).st_mode) == 0o700, oct(os.lstat(moved).st_mode)
 
 
 @needs_non_root
-@pytest.mark.parametrize("parent_mode", [0o700, 0o770], ids=["private-parent", "group-writable-parent"])
+@pytest.mark.parametrize(
+    "parent_mode, foreign",
+    [(0o700, False), (0o770, False), (0o707, False), (0o700, True)],
+    ids=["private-parent", "group-writable-parent", "other-writable-parent", "another-users-parent"],
+)
 def test_without_a_no_follow_repair_the_chmod_is_skipped_only_in_a_parent_another_user_can_write(
-    tmp_path, monkeypatch, parent_mode
+    tmp_path, monkeypatch, parent_mode, foreign
 ):
     """With neither /proc/self/fd nor a no-follow chmod, the repair of a mode-000
-    directory chmods it by name only in a parent no other user can write; in a
-    group- or other-writable parent it is skipped, so the open's PermissionError
-    stands and the directory keeps mode 000."""
+    directory chmods it by name only in a parent we own that no other user can
+    write; in a group- or other-writable parent, or one another user owns, it is
+    skipped, so the open's PermissionError stands and the directory keeps mode 000."""
     monkeypatch.setattr(review_scratch, "PROC_FD_DIR", str(tmp_path / "no-proc-fd"))
     monkeypatch.setattr(os, "supports_follow_symlinks", os.supports_follow_symlinks - {os.chmod})
     parent, locked, parent_fd = _locked_dir_in(tmp_path, parent_mode)
+    if foreign:
+        uid = os.geteuid()
+        monkeypatch.setattr(os, "geteuid", lambda: uid + 1)  # stands in for a parent another user owns
     try:
-        if parent_mode & 0o022:
+        if foreign or parent_mode & 0o022:
             with pytest.raises(PermissionError):
                 review_scratch.open_dir_at(parent_fd, "d")
             assert stat.S_IMODE(os.lstat(locked).st_mode) == 0o000
@@ -2356,6 +2390,107 @@ def test_without_a_no_follow_repair_the_chmod_is_skipped_only_in_a_parent_anothe
         os.close(parent_fd)
         os.chmod(parent, 0o700)
         os.chmod(locked, 0o700)
+
+
+def test_the_repair_docstring_states_the_plain_chmod_it_keeps_in_a_parent_only_we_write():
+    """open_dir_at's docstring says the no-follow guarantee is against another user's
+    link, and names the plain chmod that still runs in a parent we own that no other
+    user can write; the wider claim it replaced is gone."""
+    text = " ".join((review_scratch.open_dir_at.__doc__ or "").split())
+    assert "The chmod never follows a link another user could swap in at the name" in text, text
+    assert (
+        "the repair is skipped (the PermissionError stands) when another user owns or can write the parent, and "
+        "otherwise a plain chmod runs, which only the user's own processes could redirect"
+    ) in text, text
+    assert "The chmod never follows a link swapped in at the name" not in text, text
+
+
+@pytest.mark.parametrize("o_path", ["with-o-path", "without-o-path"])
+@pytest.mark.parametrize(
+    "arm",
+    ["tmp-file", "tmp-link", "lane-file", "lane-link", "lane-tmp-file", "lane-marker-directory", "round-unsearchable"],
+)
+def test_begin_refuses_a_bad_target_entry_though_another_tree_stands_at_its_path_during_the_checks(
+    tmp_path, capsys, monkeypatch, arm, o_path
+):
+    """begin judges its target round's tmp, lane, lane tmp and lane marker in the root
+    it holds open, with or without O_PATH: a root moved aside, with another tree whose
+    round is clean put at its path across those checks and moved back before the
+    prune, still refuses with the same text and exit code as with no swap, and
+    prunes nothing."""
+    if o_path == "without-o-path":
+        monkeypatch.delattr(os, "O_PATH", raising=False)
+    root = make_root(tmp_path)
+    old = [make_round(root, "r01", mtime=1_000), make_round(root, "r02", mtime=2_000)]
+    target = make_round(root, "r03", mtime=3_000)
+    lane = ["--lane", "warm"] if arm.startswith("lane") else []
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    if arm == "tmp-file":
+        (target / "tmp").write_text("x", encoding="utf-8")
+    elif arm == "tmp-link":
+        os.symlink(elsewhere, target / "tmp")
+    elif arm == "lane-file":
+        (target / "warm").write_text("x", encoding="utf-8")
+    elif arm == "lane-link":
+        os.symlink(elsewhere, target / "warm")
+    elif arm == "lane-tmp-file":
+        (target / "warm").mkdir(mode=0o700)
+        (target / "warm" / "tmp").write_text("x", encoding="utf-8")
+    elif arm == "lane-marker-directory":
+        (target / (review_scratch.LANE_MARKER_PREFIX + "warm")).mkdir(mode=0o700)
+    other = tmp_path / "other"
+    other.mkdir(mode=0o700)
+    clean = make_round(other, "r03", mtime=3_000)
+    (clean / "tmp").mkdir(mode=0o700)
+    (clean / "warm" / "tmp").mkdir(mode=0o700, parents=True)
+    if arm == "round-unsearchable":
+        os.chmod(target, 0o600)
+    argv = ["begin", "--root", str(root), "--label", "r03", "--keep", "1", "--min-free-gb", "0", *lane]
+    try:
+        rc_plain, _out, err_plain = run(capsys, *argv)
+        held = tmp_path / "held"
+        swapped = []
+        real_check, real_unsafe = review_scratch.check_dir_safety, review_scratch.dir_unsafe_reason
+
+        def check_dir_safety(path, what, *args, **kwargs):
+            result = real_check(path, what, *args, **kwargs)
+            if what == "round" and not swapped:
+                os.rename(root, held)
+                os.rename(other, root)
+                swapped.append("in")
+            return result
+
+        def dir_unsafe_reason(*args, **kwargs):
+            if swapped == ["in"]:
+                os.rename(root, other)
+                os.rename(held, root)
+                swapped.append("back")
+            return real_unsafe(*args, **kwargs)
+
+        monkeypatch.setattr(review_scratch, "check_dir_safety", check_dir_safety)
+        monkeypatch.setattr(review_scratch, "dir_unsafe_reason", dir_unsafe_reason)
+        rc, _out, err = run(capsys, *argv)
+        if swapped == ["in"]:  # refused while the other tree stood at the path: put both back
+            os.rename(root, other)
+            os.rename(held, root)
+    finally:
+        os.chmod(target, 0o700)
+    real_target = os.path.join(os.path.realpath(root), "r03")
+    refusal = {
+        "tmp-file": f"scratch path must be a directory: {_q(os.path.join(real_target, 'tmp'))}",
+        "tmp-link": f"scratch path must be a directory: {_q(os.path.join(real_target, 'tmp'))}",
+        "lane-file": f"scratch path must be a directory: {_q(os.path.join(real_target, 'warm'))}",
+        "lane-link": f"scratch path must be a directory: {_q(os.path.join(real_target, 'warm'))}",
+        "lane-tmp-file": f"scratch path must be a directory: {_q(os.path.join(real_target, 'warm', 'tmp'))}",
+        "lane-marker-directory": "lane marker must be a regular file: "
+        + _q(os.path.join(real_target, review_scratch.LANE_MARKER_PREFIX + "warm")),
+        "round-unsearchable": f"cannot inspect {_q(os.path.join(real_target, 'tmp'))}: ",
+    }[arm]
+    assert rc_plain == review_scratch.REFUSED and f"review-scratch: refused: {refusal}" in err_plain, err_plain
+    assert swapped == ["in"] and (rc, err) == (rc_plain, err_plain), (swapped, err)
+    assert all(path.is_dir() for path in old), err
+    assert sorted(os.listdir(clean)) == ["tmp", "warm"]
 
 
 @needs_non_root
@@ -6594,33 +6729,47 @@ def test_end_refuses_an_unsafe_round_when_the_root_is_moved_aside_after_reading_
     assert (away / "r01" / "keep.txt").exists(), err
 
 
-def test_keep_zero_names_a_round_made_after_its_scan_it_failed_to_remove(tmp_path, capsys, monkeypatch):
-    """A round made after prune's scan reaches the children pass, not the rounds
-    loop; a failure to remove it is named in failed= and keeps the root and its
-    marker, never reported as the root's 'Directory not empty'."""
+@pytest.mark.parametrize("late_kind", ["a-round-directory", "a-file-with-a-round-name"])
+def test_keep_zero_keeps_a_round_made_after_its_listing_and_the_root(tmp_path, capsys, monkeypatch, late_kind):
+    """A round-named entry made after prune --keep 0 listed the root, a directory or,
+    in a private root, a file, is never removed or tried: it is kept with 'prune kept
+    PATH: a round made after prune listed the root, so the root is kept', the root and
+    its marker stay (root=left, exit 0), and it is never labelled '(not a round)' or
+    reported as the root's 'Directory not empty'. The rounds prune listed are removed."""
     real_remove, real_scan = review_scratch.safe_remove_at, review_scratch.scan_rounds
     root = make_root(tmp_path)
     (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
+    make_round(root, "r01", files=("old.txt",))
     late = root / "r09"
+    tried = []
 
     def scan_rounds(*args, **kwargs):
         found = real_scan(*args, **kwargs)
-        make_round(root, "r09", files=("x.txt",))  # a begin made it after the scan
+        if late_kind == "a-round-directory":
+            make_round(root, "r09", files=("x.txt",))  # a begin made it after the listing
+        else:
+            late.write_text("x", encoding="utf-8")
         return found
 
     def safe_remove_at(parent_fd, name, path, warnings):
-        if name == "r09":
-            return [(path, "PermissionError: [Errno 13] Permission denied")]
+        tried.append(name)
         return real_remove(parent_fd, name, path, warnings)
 
     monkeypatch.setattr(review_scratch, "scan_rounds", scan_rounds)
     monkeypatch.setattr(review_scratch, "safe_remove_at", safe_remove_at)
     rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
     real = os.path.realpath(root)
-    assert rc == review_scratch.DELETE_FAILED, err
-    assert f"failed={_q(os.path.join(real, 'r09'))}" in err and " root=left" in err, err
-    assert "Directory not empty" not in err, err
-    assert (late / "x.txt").exists() and (root / review_scratch.SESSION_MARKER).is_file()
+    assert rc == 0, err
+    assert (
+        f"review-scratch: warning: prune kept {_q(os.path.join(real, 'r09'))}: a round made after prune "
+        "listed the root, so the root is kept\n"
+    ) in err, err
+    assert "review-scratch: prune keep=0 kept=- pruned=r01 skipped=- root=left\n" in err, err
+    assert "(not a round)" not in err and "Directory not empty" not in err, err
+    assert "r09" not in tried, tried
+    assert late.exists() and (root / review_scratch.SESSION_MARKER).is_file()
+    assert (late / "x.txt").is_file() if late_kind == "a-round-directory" else late.is_file()
+    assert not (root / "r01").exists()
 
 
 def test_keep_zero_never_names_a_round_its_retry_removed(tmp_path, capsys, monkeypatch):
@@ -10018,6 +10167,69 @@ def test_the_free_space_hint_offers_a_re_check_for_roots_kept_without_judging(
     assert "and no idle age removes those" not in err, err
     assert kept.is_dir()
 
+
+
+@pytest.mark.parametrize(
+    "keep", ["no-marker", "marker-mismatch", "unusable-marker", "group/other-writable", "other-device"]
+)
+def test_a_second_refused_begin_lists_and_counts_the_roots_its_sweep_kept_from_its_record(
+    tmp_path, capsys, monkeypatch, keep
+):
+    """A root-start begin refused for free space twice: the first run's sweep keeps a
+    root without judging it and records it; the second run's sweep keeps it from that
+    record without a warning of its own, yet the refusal still lists it, with the same
+    line as the first run plus '(cached)', and counts it in the lasting-reason note,
+    so a root that needs removing by hand is never left out of the hint."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _path: types.SimpleNamespace(free=1))
+    parent = sweep_parent_dir(tmp_path)
+    tag = "0a1b2c3d"
+    if keep == "no-marker":
+        kept = make_session_root(parent, tag, age_hours=200, marker=False, files=("loose.txt",))
+    else:
+        kept = make_session_root(parent, tag, age_hours=200)
+    marker = kept / review_scratch.SESSION_MARKER
+    if keep == "marker-mismatch":
+        marker.write_text("cccccccc\n", encoding="utf-8")
+    elif keep == "unusable-marker":
+        marker.unlink()
+        marker.mkdir(mode=0o700)
+    elif keep == "group/other-writable":
+        os.chmod(kept, 0o770)
+    elif keep == "other-device":
+        kept_ino = os.lstat(kept).st_ino
+        real_unsafe = review_scratch._candidate_unsafe
+
+        def candidate_unsafe(st, parent_dev):
+            if st.st_ino == kept_ino:  # stands in for a root on another device than its parent
+                return real_unsafe(st, st.st_dev + 1)
+            return real_unsafe(st, parent_dev)
+
+        monkeypatch.setattr(review_scratch, "_candidate_unsafe", candidate_unsafe)
+    for path in (kept, marker):
+        if path.exists():
+            os.utime(path, (NOW - 200 * HOUR, NOW - 200 * HOUR))
+    root = parent / f"pact-review-{OWN}"
+    lines = []
+    for _ in range(2):
+        rc, out, err = run(
+            capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01", "--min-free-gb", "15"
+        )
+        assert rc == review_scratch.BELOW_THRESHOLD and out == "", err
+        assert _LASTING_HINT.format(n=1) in err, err
+        named = [line for line in err.splitlines() if line.startswith(f"{review_scratch.UNJUDGED_PREFIX}{_q(kept)} ")]
+        assert len(named) == 1, err
+        lines.append(named[0])
+    head, cut, tail = lines[0].partition("; ")
+    reason = {
+        "no-marker": review_scratch.NO_MARKER_REASON, "marker-mismatch": review_scratch.MARKER_MISMATCH_REASON,
+        "unusable-marker": review_scratch.MARKER_REFUSED_PREFIX, "group/other-writable": "group/other-writable",
+        "other-device": "other device",
+    }[keep]
+    assert head.startswith(f"{review_scratch.UNJUDGED_PREFIX}{_q(kept)} without judging it: {reason}"), lines
+    assert "(cached)" not in lines[0] and cut, lines
+    assert lines[1] == f"{head} (cached){cut}{tail}", lines
+    assert kept.is_dir()
 
 _NO_COMMAND_TAIL = " (no runnable command is printed, since the parent or the script path holds a non-printable character)"
 
@@ -19260,7 +19472,8 @@ def _days(hours):
         "A new or renamed-back root while another earlier root of the session sits aside warns `root moved aside "
         "by a sweep: an earlier root of this session is at \"ASIDE\" while \"ROOT\" holds a newer root; ...`.",
         "A `begin` that finds no root first renames the most recently used aside whose own marker names this "
-        "session (the one whose marker it refreshed last, which no sweep changes; a marker dated over 1 h ahead "
+        "session (the one whose marker it refreshed last, which no sweep changes; a marker dated over "
+        f"{review_scratch.FUTURE_SLACK_SECONDS / 3600:g} h ahead "
         "counts as used least recently) back to the root's name, so its rounds are kept, with `begin renamed \"ASIDE\", an earlier root "
         "of this session that a sweep moved aside, back to \"ROOT\"`; it makes a new root only when there is none "
         "or the rename fails, and refuses with `root moved aside by a sweep` when the rename failed because a sweep "
@@ -19326,9 +19539,10 @@ def _days(hours):
         "`changed before removal` and is kept with its contents and, even at `000`, its mode; only a "
         "directory swapped in during the permission repair of one that could not be opened can still have "
         "its mode changed, and only on a system without `/proc/self/fd`. That repair never follows a link "
-        "swapped in at the name: on Linux it changes the mode of the very entry it checked, elsewhere it uses a "
-        "no-follow chmod, and where neither exists it skips the repair, keeping the directory as a failed entry, "
-        "when another user owns or can write the parent. No later pass of the same command removes it: `prune --keep 0` keeps that "
+        "another user could swap in at the name: on Linux it changes the mode of the very entry it checked, "
+        "elsewhere it uses a no-follow chmod, and where neither exists it skips the repair, keeping the "
+        "directory as a failed entry, when another user owns or can write the parent, and otherwise runs a "
+        "plain chmod, which only your own processes could redirect. No later pass of the same command removes it: `prune --keep 0` keeps that "
         "round and exits 4, `begin`'s pruning for free space skips it, and `begin` does not clear the "
         "lanes of a round its `tmp` clear refused. Below those names a second try lists each directory "
         "afresh, so a directory swapped in there between tries is deleted with the rest.",
@@ -19367,6 +19581,8 @@ def _days(hours):
         "to another session's cleanup.",
         "The sweep removes only roots named `pact-review-<session tag>` and the asides a sweep left "
         "behind, never a directory with any other name, such as one a reviewer made beside the roots.",
+        "A round made after it listed the root is never removed: it is kept with `prune kept \"PATH\": a round "
+        "made after prune listed the root, so the root is kept`, and the root and its marker stay (`root=left`).",
     ],
     ids=[
         "sweep-candidates", "tmpdir", "orphan-hours-usage", "hardlink-liveness", "kept-without-judging-line",
@@ -19387,7 +19603,7 @@ def _days(hours):
         "delete-changed-before-removal", "delete-time", "caller-mistake-usage", "internal-error",
         "writable-rounds-in-private-root", "label-reuse-and-open-round", "killed-begin-sweep-command",
         "moved-root-peer-review", "waiting-on-user-orphan-warning", "warm-reviewer-one-round",
-        "wrapup-prune-only-waits", "pause-refresh", "why-sweep-names-only",
+        "wrapup-prune-only-waits", "pause-refresh", "why-sweep-names-only", "prune-keeps-a-late-round",
     ],
 )
 def test_the_changelog_states_each_rule(phrase):
@@ -19516,6 +19732,7 @@ def test_the_changelog_drops_the_replaced_release_wording(phrase):
     "and otherwise (old, dated ahead, or only hard-linked files)",
     "after rename: ...`, unrecorded. One that gets",
     "although it is stale: cannot delete: ERROR; not recorded",
+    "That repair never follows a link swapped in at the name",
 ])
 def test_the_changelog_drops_the_wording_its_rules_replaced(phrase):
     """The wording a narrower, removed or repeated rule replaced is gone."""
@@ -20093,9 +20310,10 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "a read-only marker you own is still refreshed",
             "end and prune warn and recreate a missing or blank marker",
             "a same-device bind mount, or a mount at the deletion target itself, is not detected",
-            "the permission repair of a directory that cannot be opened changes the mode of the entry it checked, "
-            "never a link swapped in at its name, and on a system with neither /proc/self/fd nor a no-follow chmod "
-            "it is skipped, the directory kept and reported, when another user owns or can write the parent;",
+            "the permission repair of a directory that cannot be opened never follows a link another user could "
+            "swap in at its name: on a system with neither /proc/self/fd nor a no-follow chmod it is skipped, the "
+            "directory kept and reported, when another user owns or can write the parent, and otherwise a plain "
+            "chmod runs, which only your own processes could redirect;",
             "A tree deeper than RLIMIT_NOFILE allows (one descriptor per directory level) is kept and reported as a "
             "leftover (exit 4); remove it by hand.",
             "A name that holds a different directory when the delete reopens it after finding it not empty, or when "
@@ -20119,7 +20337,8 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "sweep is disabled).",
             "Exit 3 means free space below the threshold or unmeasurable (begin, fail closed).",
             "Exit 4 means a deletion failed after one retry.",
-        ], ["Exit codes: 0 ok;", "traceback); 2 a safety refusal", "disabled); 3 ", "or the round or lane above it", "when the delete lists it again", "20 s", "1 usage or environment error", "2 safety refusal;", "non-directory, unsafe or unreadable root",
+        ], ["Exit codes: 0 ok;", "traceback); 2 a safety refusal",
+            "changes the mode of the entry it checked, never a link swapped in at its name", "disabled); 3 ", "or the round or lane above it", "when the delete lists it again", "20 s", "1 usage or environment error", "2 safety refusal;", "non-directory, unsafe or unreadable root",
             "and a missing, unopenable or unsafe sweep parent", "session, and a missing, unopenable", "or an invalid flag or PACT_REVIEW_* value), a root",
             "or an invalid flag or PACT_REVIEW_* value, except that", "allows reports leftovers (exit 4)"]),
         (["begin"], [
@@ -20270,9 +20489,11 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "Keep the newest --keep rounds under --root and remove the others. It names each path it could not "
             "remove once in failed=, and only while that path is still in the root, even one a sweep has moved aside "
             "(a round gone by then counts as pruned).",
-            "With --keep 0 it also names each other child it removes (not a round, the session marker, the sweep "
-            "cache or its temporary file) on its own line after the summary line, as 'review-scratch: prune removed "
-            "PATH (not a round)'.",
+            "With --keep 0 it also names each other child it removes (a non-directory with a round's name, the "
+            "session marker, the sweep cache or its temporary file) on its own line after the summary line, as "
+            "'review-scratch: prune removed PATH (not a round)'.",
+            "A round made after prune listed the root is never removed: it is kept with 'prune kept PATH: a round "
+            "made after prune listed the root, so the root is kept', and the root and its marker stay (root=left).",
             "If the root's name is gone by the time prune removes the emptied root (another session's sweep moved it "
             "aside), it reports root=gone with a warning and leaves the emptied directory for that sweep to remove; "
             "a root moved aside with something still left in it reports root=gone too, with a warning, and names "
@@ -20288,6 +20509,7 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
         ], [
             "recently changed such aside back",
             "(not a round, the session marker or the sweep cache)", "the root restores this session's rounds",
+            "(not a round, the session marker, the sweep cache or its temporary file)",
             "while a begin run once the aside has been unchanged for 1 h discards them",
             "the sweep may still be running",
             "and only while that path still exists (a round gone",
