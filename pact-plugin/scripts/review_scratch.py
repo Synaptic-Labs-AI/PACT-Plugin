@@ -71,6 +71,7 @@ REFILLED_REASON = f"{NO_MARKER_REASON}: not empty"  # an empty no-marker root so
 EMPTY_YOUNG_TAIL = f"it is empty, so once it is unchanged for the orphan age {JUDGED_AGAIN_TAIL}"
 EMPTY_FUTURE_TAIL = "it is empty, so a later sweep removes it once those dates plus the orphan age pass"
 MARKER_MISMATCH_REASON = "marker mismatch"  # the marker names another session
+PROC_FD_DIR = "/proc/self/fd"  # Linux: chmod an O_PATH descriptor through its entry here
 MARKER_QUOTE_MAX = 32  # characters of a mismatched marker that its kept line quotes
 MARKER_REFUSED_PREFIX = "marker: "  # the marker is not a regular file of yours
 NO_EVIDENCE_REASON = "no-evidence"  # no counted file at all: no age to judge
@@ -230,8 +231,12 @@ heartbeat keeps failing can be swept by another session as idle.
 
 Deletion. Every deletion stays inside realpath(root) and goes through pinned
 descriptors: symlinks are unlinked, never followed; a symlinked root is
-refused; a child on another device is skipped and reported, but a same-device
-bind mount, or a mount at the deletion target itself, is not detected. Inside a
+refused; the permission repair of a directory that cannot be opened changes
+the mode of the entry it checked, never a link swapped in at its name, and on
+a system with neither /proc/self/fd nor a no-follow chmod it is skipped, the
+directory kept and reported, when another user owns or can write the parent;
+a child on another device is skipped and reported, but a same-device bind
+mount, or a mount at the deletion target itself, is not detected. Inside a
 private root (no group/other bits) only a child's owner is checked. A tree
 deeper than RLIMIT_NOFILE allows (one descriptor per directory level) is kept
 and reported as a leftover (exit 4); remove it by hand. A name that holds a
@@ -239,10 +244,11 @@ different directory when the delete reopens it after finding it not empty, or
 when a second try reopens it by name (a round that end, prune or begin removes,
 and in a kept round that begin clears, the round, its tmp, a lane or a lane's
 tmp), fails with 'changed before removal' and is kept with its contents, and
-with its mode unless it was swapped in during the permission repair of a
-directory that could not be opened; no later try or pass of the same command
-deletes it. Below those names a second try lists each directory afresh, so a
-directory swapped in there between tries is deleted with the rest.
+with its mode unless, on a system without /proc/self/fd, it was swapped in
+during the permission repair of a directory that could not be opened; no
+later try or pass of the same command deletes it. Below those names a second
+try lists each directory afresh, so a directory swapped in there between tries
+is deleted with the rest.
 
 Exit codes. Exit 0 means ok. Exit 1 means a usage error (a malformed --session,
 --label or --lane, a value flag given more than once, a relative --root or
@@ -290,7 +296,8 @@ ago or dated further ahead, one not yours, group- or other-writable or on
 another device, or a parent or aside begin cannot read does not stop it. A
 begin that finds no root and no such recent aside first renames the most
 recently used aside whose own marker names this session (the one whose marker
-it refreshed last, which no sweep changes) back to the root's name, so its
+it refreshed last, which no sweep changes; a marker dated over {FUTURE_SLACK_SECONDS / 3600:g} h ahead
+counts as used least recently) back to the root's name, so its
 rounds are kept ('begin renamed ASIDE ... back to ROOT'); it makes a new root
 only when there is none or the rename fails. When begin makes a new
 root, or renames one back, while another aside whose own marker names this
@@ -1361,28 +1368,20 @@ def resolve_orphan_hours(flag_value):
     return hours
 
 
-def in_root(path, root_real):
-    """A deletable candidate: a real directory whose parent resolves to the root."""
-    return (
-        not os.path.islink(path)
-        and os.path.isdir(path)
-        and os.path.dirname(os.path.realpath(path)) == root_real
-    )
-
-
-def scan_rounds(root, root_real, fd=None):
+def scan_rounds(root, fd):
     """Round candidates newest first; mtimes captured once at scan time.
 
     Returns (candidates, warnings, skipped): candidates are (path, label,
-    mtime) tuples ordered by (-mtime, -numeric label); entries that fail
-    containment are returned as warnings and as skipped labels, and never
-    become candidates. fd lists that open root instead of the root path; its
-    entries are inside it by construction, so the path check is skipped.
+    mtime) tuples ordered by (-mtime, -numeric label); entries that are not
+    directories or cannot be read are returned as warnings and as skipped
+    labels, and never become candidates. It lists fd, the root opened at
+    root, never the path, so a root moved aside and back cannot swap the
+    names listed; paths are root joined with each name, for display.
     """
     candidates = []
     warnings = []
     skipped = []
-    with os.scandir(root if fd is None else fd) as entries:
+    with os.scandir(fd) as entries:
         for entry in entries:
             if not ROUND_RE.fullmatch(entry.name):
                 continue
@@ -1395,12 +1394,6 @@ def scan_rounds(root, root_real, fd=None):
                 mtime = entry.stat(follow_symlinks=False).st_mtime
             except OSError as exc:
                 warnings.append(f"review-scratch: warning: skipped {quoted(path)}: {exc}")
-                skipped.append(entry.name)
-                continue
-            if fd is None and not in_root(path, root_real):
-                warnings.append(
-                    f"review-scratch: warning: skipped {quoted(path)}: outside the root"
-                )
                 skipped.append(entry.name)
                 continue
             candidates.append((path, entry.name, mtime))
@@ -1421,24 +1414,47 @@ def open_dir_at(parent_fd, name, expected=None, check=None):
     a directory that differs raises _IdentityChanged before that chmod. check,
     when given, is called just before that chmod and raises to stop it.
     Ownership and containment of the candidate were checked before the delete
-    started. Residual races: a name swapped for a symlink between the chmod and
-    the open could chmod the link's target, and a directory swapped in between
-    the identity check and the chmod has its mode changed before the caller's
-    check after the open refuses it; O_NOFOLLOW still keeps the open and every
-    later step from following a link.
+    started. The chmod never follows a link swapped in at the name: on Linux it
+    goes through an O_PATH descriptor of the very entry checked; elsewhere it is a
+    no-follow chmod, and with neither the repair is skipped (the PermissionError
+    stands) when another user could rename entries in the parent. A directory
+    swapped in after the chmod is refused by the caller's check after the open;
+    O_NOFOLLOW keeps the open and every later step from following a link.
     """
     try:
         return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
     except PermissionError:
-        st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-        if not stat.S_ISDIR(st.st_mode):
-            raise
-        if expected is not None and (st.st_dev, st.st_ino) != expected:
-            raise _IdentityChanged(name) from None
-        if check is not None:
-            check()
-        os.chmod(name, 0o700, dir_fd=parent_fd)
+        if hasattr(os, "O_PATH") and os.path.isdir(PROC_FD_DIR):
+            path_fd = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent_fd)
+            try:
+                if not _check_repair(os.fstat(path_fd), expected, check, name):
+                    raise
+                os.chmod(os.path.join(PROC_FD_DIR, str(path_fd)), 0o700)
+            finally:
+                os.close(path_fd)
+        else:
+            if not _check_repair(os.stat(name, dir_fd=parent_fd, follow_symlinks=False), expected, check, name):
+                raise
+            if os.chmod in os.supports_follow_symlinks:
+                os.chmod(name, 0o700, dir_fd=parent_fd, follow_symlinks=False)
+            else:
+                parent = os.fstat(parent_fd)
+                if parent.st_uid != os.geteuid() or parent.st_mode & 0o022:
+                    raise  # a plain chmod would follow a link another user swapped in
+                os.chmod(name, 0o700, dir_fd=parent_fd)
         return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+
+
+def _check_repair(st, expected, check, name):
+    """open_dir_at's checks before its repair chmod: False for a non-directory (the
+    open's PermissionError then stands); raises for another directory or a failed check."""
+    if not stat.S_ISDIR(st.st_mode):
+        return False
+    if expected is not None and (st.st_dev, st.st_ino) != expected:
+        raise _IdentityChanged(name) from None
+    if check is not None:
+        check()
+    return True
 
 
 class _Failure(tuple):
@@ -4023,6 +4039,8 @@ def restore_own_aside(root_real, session):
     for aside, st in _own_tag_asides(root_real, session):
         found, used = _aside_marker(aside)
         if found == session:
+            if used is None or used > _now() + FUTURE_SLACK_SECONDS:
+                used = float("-inf")  # dated ahead says nothing: ranked below every real time
             asides.append((aside, used, max(st.st_mtime, st.st_ctime)))
     if not asides:
         return None
@@ -4083,7 +4101,7 @@ def _no_evidence_reason(detail, suffix=""):
 def mismatch_tail(found):
     """The advice for a root kept because its marker names another session: that
     session when the marker holds a tag, else what the marker reads, cut short."""
-    if SWEEP_TAG_RE.fullmatch(found):
+    if SESSION_RE.fullmatch(found):
         return f"its marker names session {quoted(found)}; remove it by hand once that session is dead"
     shown = quoted(found[:MARKER_QUOTE_MAX])
     if len(found) > MARKER_QUOTE_MAX:
@@ -4356,7 +4374,7 @@ def cmd_prune(args):
         refresh_session_marker_at(root_fd, root_real, args.session, warnings)
         private = root_is_private(root_fd)
         try:
-            candidates, scan_warnings, skipped = scan_rounds(root_real, root_real, fd=root_fd)
+            candidates, scan_warnings, skipped = scan_rounds(root_real, root_fd)
         except OSError as exc:
             raise Refusal(f"cannot read root {quoted(root_real)}: {exc}")
         if args.keep == 0 and private:
@@ -4659,13 +4677,14 @@ def cmd_begin(args):
         raise UsageError(f"cannot create root {quoted(root_real)}: {exc}")
     try:
         warnings = [] if restore_warning is None else [restore_warning]
-        # root_fd is the directory ensure_private_root checked, and the marker check
-        # goes through it; ensure_root_at_path refuses below, before any prune, when
-        # the path no longer names it. A scan of a root gone from its path refuses alike.
+        # root_fd is the directory ensure_private_root checked, and the marker check and
+        # the listing go through it, so a sweep moving the root aside and back cannot
+        # swap the rounds pruned; ensure_root_at_path refuses below, before any prune,
+        # when the path no longer names it.
         try:
             check_session(root_fd, root_real, args.session)
             try:
-                candidates, scan_warnings, _ = scan_rounds(root_real, root_real)
+                candidates, scan_warnings, _ = scan_rounds(root_real, root_fd)
             except OSError as exc:
                 raise Refusal(f"cannot read root {quoted(root_real)}: {exc}")
         except Refusal:
