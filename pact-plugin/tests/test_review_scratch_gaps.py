@@ -193,18 +193,21 @@ def test_sweep_never_removes_a_directory_swapped_in_before_the_rmdir(
     parent = tmp_path / "parent"
     parent.mkdir(mode=0o700)
     root = make_session_root(parent, "0a1b2c3d", files=("r01/old.txt",))
-    real_clear = review_scratch.clear_dir_fd
+    real_unlink = os.unlink
     swapped = []
 
-    def clear_then_swap(fd, display_path, failures, warnings, touch=None, keep=None, **kwargs):
-        real_clear(fd, display_path, failures, warnings, touch, keep=keep, **kwargs)
-        if keep is None and not swapped:  # after the last pass, which removes the marker
+    def unlink_then_swap(path, *args, **kwargs):
+        real_unlink(path, *args, **kwargs)
+        aside = [name for name in os.listdir(parent) if name.startswith(review_scratch.SWEEPING_PREFIX)]
+        if path == review_scratch.SESSION_MARKER and kwargs.get("dir_fd") is not None and aside and not swapped:
+            # The marker goes last, so the delete is past its last pass: swap before the final rmdir.
+            display_path = str(parent / aside[0])
             os.rename(display_path, display_path + "-pinned")
             os.mkdir(display_path, 0o700)
-            (parent / os.path.basename(display_path) / "keep.txt").write_text("k", encoding="utf-8")
+            (parent / aside[0] / "keep.txt").write_text("k", encoding="utf-8")
             swapped.append(display_path)
 
-    monkeypatch.setattr(review_scratch, "clear_dir_fd", clear_then_swap)
+    monkeypatch.setattr(review_scratch.os, "unlink", unlink_then_swap)
     rc, out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(parent))
     assert swapped, "the swap hook never ran: the arm did not reach the final rmdir"
     payload = json.loads(out)

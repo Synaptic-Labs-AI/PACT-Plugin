@@ -582,19 +582,25 @@ it into a directory the re-check has already listed, can be deleted; without
 no-replace renames an empty directory made at the aside name can be replaced. A
 deleting sweeper checks that the aside's name still holds the directory it
 judged idle each time it enters a directory, every {TOUCH_EVERY_ENTRIES} entries, before it
-removes any directory and before each entry it removes at the top level (the
-session marker included), and stops when it does not; between two checks
-nothing stops it: a sweeper suspended or frozen, or stuck inside one system
-call (a hung filesystem), stops re-stamping its aside, which it last stamped up
-to {STAMP_EVERY_SECONDS / 60:g} min earlier, so after {(LEFTOVER_ACTIVE_SECONDS - STAMP_EVERY_SECONDS) / 60:g} min stopped (sooner when the clock steps forward
+removes any directory, before each entry it removes at the top level (the
+session marker included) and before it removes a link or file found in place of
+a directory it listed, and stops when it does not; between two checks nothing
+stops it: a sweeper suspended or frozen, or stuck inside one system call (a
+hung filesystem), stops re-stamping its aside, which it last stamped up to {STAMP_EVERY_SECONDS / 60:g}
+min earlier, so after {(LEFTOVER_ACTIVE_SECONDS - STAMP_EVERY_SECONDS) / 60:g} min stopped (sooner when the clock steps forward
 meanwhile) its aside reads as idle, and a clock stepped back more than {FUTURE_SLACK_SECONDS / 3600:g} h
 while a sweeper deletes makes its aside read as dated ahead until its next
 stamp; either way a second sweeper, or a begin of that session, can rename the
 half-deleted root back to its name, and the first sweeper, once it runs again,
-deletes fewer than {TOUCH_EVERY_ENTRIES} of the files and links left in the directory it was
-listing, and no directory, before its next check stops it. A same-device bind
-mount inside a root is not detected, so the sweep deletes the bound directory's
-contents with an idle root.
+deletes either the one entry it had just checked (an empty directory, or one
+top-level entry such as the session marker) or fewer than {TOUCH_EVERY_ENTRIES} of the files and
+links left in the directory it was listing, or makes the one directory it was
+entering mode 0700, before its next check stops it. A sweeper that finds its
+aside's name free once it has emptied the tree reports the root 'renamed away
+during the delete' when its session's root name holds the directory it was
+deleting (a begin renamed it back), and swept when nothing does (another
+sweeper removed it). A same-device bind mount inside a root is not detected, so
+the sweep deletes the bound directory's contents with an idle root.
 
 Output: one JSON line {{swept, skipped, failed, dry_run}}. The stderr summary
 line JSON-quotes the parent and each name, skip reason and error. The warnings,
@@ -1432,6 +1438,7 @@ MOUNT_POINT = "mount point"  # a child on another device, which the sweep's dele
 
 
 ASIDE_MOVED = "renamed away during the delete"  # the pinned name no longer holds the directory
+ASIDE_GONE = "gone before its rmdir"  # the pinned name was free once emptied; _delete decides
 
 
 class _AsideMoved(Exception):
@@ -1462,8 +1469,9 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
 
     keep, when given, names a top-level entry the walk leaves in place.
 
-    guard, when given, is called before each rmdir and before each unlink at the
-    top level; it raises to stop the delete (the sweep's check that its aside
+    guard, when given, is called before each rmdir, before each unlink at the
+    top level, before unlinking a listed directory found swapped for a link or
+    a file, and before each subdirectory's fchmod; it raises to stop the delete (the sweep's check that its aside
     still holds the directory). mount_fails records a child on another device
     as a failure instead of only warning about it, so the caller keeps what it
     would remove last.
@@ -1532,6 +1540,8 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
         except OSError as exc:
             if exc.errno in (errno.ELOOP, errno.ENOTDIR) and not relisted:
                 # Swapped for a link or a file after the scan: unlink, never follow.
+                if guard is not None:
+                    guard()
                 try:
                     os.unlink(name, dir_fd=parent["fd"])
                 except FileNotFoundError:
@@ -1569,6 +1579,8 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
         }
         stack.append(frame)  # owned from here, so the finally below closes it
         try:
+            if guard is not None:
+                guard()  # before the fchmod: a resumed sweeper never changes a live directory's mode unchecked
             os.fchmod(child_fd, 0o700)  # fchmod FIRST, so a read-only tree is deletable
             if touch is not None:
                 touch()
@@ -2342,13 +2354,16 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
     failed delete keeps it, so the sweep can rename the remainder back. A child
     on another device counts as a failed entry ('mount point'), so it keeps it.
 
-    With touch, name must still hold the pinned directory before the delete,
-    before and after each touch, before each rmdir and each top-level unlink,
-    and before the marker pass; when it does not
+    With touch, name must still hold the pinned directory before each try,
+    before and after each touch, before each fchmod, rmdir, top-level unlink
+    and unlink of a link or file found in place of a listed directory, and
+    before the second pass and before the marker; when it does not
     (a begin renamed it back to its root while this delete was stopped), the
     delete stops and returns one ASIDE_MOVED failure; when name cannot be
     checked, it stops and returns that error after the failures that led to the
-    pass it stopped in.
+    pass it stopped in. With touch, a name found free once the tree is emptied
+    returns one ASIDE_GONE failure, for the caller to tell a begin's rename back
+    from another sweeper's rmdir.
     """
     failures = []
     pinned_id = []  # (st_dev, st_ino) of fd, set only when touch is given
@@ -2382,6 +2397,7 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
         for _ in range(2):
             previous, failures = failures, []
             try:
+                guard()  # the retry too: never a mode change on a root taken back
                 os.fchmod(fd, 0o700)
                 clear_dir_fd(
                     fd, display, failures, warnings, walk_touch, keep=SESSION_MARKER,
@@ -2389,10 +2405,19 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
                 )
                 if not failures:
                     guard()
+                    # Entries made since the first pass go first; the marker only once none failed.
                     clear_dir_fd(
-                        fd, display, failures, warnings, walk_touch, guard=walk_guard,
-                        mount_fails=True,
+                        fd, display, failures, warnings, walk_touch, keep=SESSION_MARKER,
+                        guard=walk_guard, mount_fails=True,
                     )
+                if not failures:
+                    guard()
+                    try:
+                        os.unlink(SESSION_MARKER, dir_fd=fd)
+                    except FileNotFoundError:
+                        pass
+                    except OSError as exc:
+                        failures.append(_failure(os.path.join(display, SESSION_MARKER), exc))
             except OSError as exc:
                 failures.append(_failure(display, exc))
             if not failures or _identity_changed(failures):
@@ -2414,7 +2439,7 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
     try:
         st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
     except FileNotFoundError:
-        return []
+        return [_Failure((display, ASIDE_GONE))] if pinned_id else []
     except OSError as exc:
         return [_failure(display, exc)]
     if (st.st_dev, st.st_ino) != (pinned.st_dev, pinned.st_ino):
@@ -3657,9 +3682,12 @@ class _SweepCandidate:
         failures = remove_pinned_tree(
             self.parent_fd, self.new, self.fd, self.new_display, self.warnings, touch=touch,
         )
-        if [item[1] for item in failures] == [ASIDE_MOVED]:
+        reasons = [item[1] for item in failures]
+        if reasons == [ASIDE_MOVED] or (reasons == [ASIDE_GONE] and self.taken_back()):
             # A begin took the aside back as its root while this delete was stopped.
             return self.renamed_away()
+        if reasons == [ASIDE_GONE]:
+            failures = []  # emptied, then removed by another sweeper: deleted all the same
         if failures:
             self._record_undeleted(failures)
         else:
