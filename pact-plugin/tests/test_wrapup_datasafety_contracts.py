@@ -285,6 +285,18 @@ class TestStep3ReviewScratchSweep:
             "prints — a kept root is never removed by any idle age"
         )
 
+    def test_step3_tells_a_user_who_asks_what_the_sweep_removes(self, step3):
+        # A user who asks gets the orphan age and the hard-link rule, in the
+        # step's own sentence: deleting the condition, the age or the rule reds here.
+        sentence = (
+            "If the user asks what the sweep removes, give it: other sessions' review roots with nothing "
+            f"written under them for the orphan age (the sweeping session's `--orphan-hours` or "
+            f"`PACT_REVIEW_ORPHAN_HOURS`, {ORPHAN_AGE} by default, and never under {MIN_ORPHAN_AGE} unless it is 0, "
+            "which turns the sweep off), and writes only to hard-linked files in a root (such as git objects a "
+            "clone shares with another checkout) do not keep it alive."
+        )
+        assert _folded(sentence) in _folded(step3), "step 3 lost what to tell a user who asks what the sweep removes"
+
     def test_a_refused_sweep_parent_is_reported_once_with_its_remedy(self, step3):
         # DESIGN-INTENT: a group-writable, non-sticky TMPDIR makes every wrap-up
         # sweep exit 2 on its parent; the lead gives the remedy and reports that

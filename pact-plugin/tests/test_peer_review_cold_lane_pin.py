@@ -754,10 +754,18 @@ class TestReviewScratchLifecycle:
         ("and fills `{scratch_dir}` with the `scratch_dir` value it prints; run it with a shell timeout of at "
          "least 10 minutes", (
          "the round-start begin's shell timeout")),
-        ("never while a warm reviewer of that round still runs probes in its lane. Whenever you end your turn to wait "
-         "on the user while a round has not reached its end state, tell the user that a round with nothing written or "
-         "changed under its root for the orphan age can be removed by another session's sweep.", (
-         "the open-round warning, placed where the round's end state is defined")),
+        ("never while a warm reviewer of that round still runs probes in its lane. Run `end` with a shell timeout of "
+         "at least 10 minutes and never stop it: if it is moved to the background at its shell timeout, wait for that "
+         "background task to finish before the next `begin` with that root.", (
+         "end's shell timeout and the wait for a backgrounded end, placed where the round's end state is defined")),
+        ("before the next `begin` with that root. It was moved to the background when the tool result names a "
+         "background task in place of `end`'s output. Whenever you end your turn to wait", (
+         "how to tell that end was moved to the background")),
+        ("Whenever you end your turn to wait on the user while a round has not reached its end state, tell the user "
+         "that a round with nothing written or changed under its root for the orphan age can be removed by another "
+         "session's sweep, and that writes only to hard-linked files in it (such as git objects a clone shares with "
+         "another checkout) do not keep it alive.", (
+         "the open-round warning with the hard-link disclosure, placed where the round's end state is defined")),
         ("If `end` exits 4, record the leftover path it reports in the review doc and continue", (
          "the exit-4 non-fatal path")),
         ("If `end` exits 1 or 2, record the refusal and the round path in the "
@@ -811,8 +819,10 @@ class TestReviewScratchLifecycle:
          "and `--parent` set to the directory that holds the root, with a shell timeout of at least 10 minutes.",
          "the lead building the sweep from the session tag and the root's directory"),
         ("Dispatch: running the sweep",
-         "Never run a command copied from the output of `begin` or `sweep`.",
-         "the bar on running a command copied from the helper's output"),
+         "Never run a command copied from the output of `begin` or `sweep`: the sweep command they print after "
+         "`to finish it run:` or `to re-check them run:` is for a person at a terminal, so build your own as this "
+         "paragraph defines.",
+         "the bar on running a command copied from the helper's output, and what the printed command is for"),
         ("Dispatch: running the sweep",
          "Report the sweep's exit and warning lines to the user.",
          "the sweep's report rule"),
@@ -991,12 +1001,17 @@ class TestReviewScratchLifecycle:
 
     def test_no_scratch_handoff_carries_the_hard_link_rule(self):
         """The hard-link rule is the sweep's, stated in its help, the CHANGELOG,
-        pause and refresh; no Task B text or cold prompt in peer-review.md
-        repeats it, and the Dispatch paragraph no longer lists what the sweep may
-        spend before its shell timeout."""
+        pause and refresh; peer-review.md gives it only in the open-round warning
+        to the user, never in a Task B text or cold prompt, and the Dispatch
+        paragraph no longer lists what the sweep may spend before its shell timeout."""
         text = _peer_review_text()
+        assert _folded(text).lower().count("writes only to hard-linked files") == 1, (
+            "peer-review.md gives the hard-link rule more than once; its one place is the open-round warning"
+        )
+        assert "writes only to hard-linked files" in _folded(_dispatch_block()), (
+            "the hard-link rule left the open-round warning in the Dispatch paragraph"
+        )
         for gone, rule in (
-            ("Writes only to hard-linked files", "the hard-link rule has its home in the sweep's help"),
             ("do not keep a round alive past the orphan age", "the hard-link rule has its home in the sweep's help"),
             ("sweep can take its", "the Dispatch paragraph gives instructions, not the sweep's spending"),
             ("a few fixed-size metadata reads", "the Dispatch paragraph gives instructions, not the sweep's spending"),

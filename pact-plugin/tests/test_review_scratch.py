@@ -10653,13 +10653,15 @@ def test_peer_review_tells_the_lead_what_a_begin_stopped_by_an_unexpected_error_
     sentence = (
         "Its `begin stopped before it finished` line names the rounds it pruned before the stop as "
         "`pruned=<labels>` (treat them as gone), each leftover as `failed=\"<path>\": \"<error>\"`, and each "
-        "round, `tmp`, lane or lane `tmp` directory it made as `made=`. Re-run the same `begin` once; on exit 0 or "
-        "4 continue as **Dispatch: `begin` created its round**, otherwise record the round as not started as the "
-        "\"Cold lane did not run\" line with the error named."
+        "round, `tmp`, lane or lane `tmp` directory it made as `made=`. Re-run the same `begin` once and handle the "
+        "re-run's exit as for a first `begin`: 0 or 4 as **Dispatch: `begin` created its round**, 1 or 2 as this "
+        "paragraph (a `root moved` refusal as **Dispatch: root moved**), and 3 as **Dispatch: exit 3**. On a second "
+        "exit 5, record the round as not started as the \"Cold lane did not run\" line with the error named."
     )
     assert "5 when it stopped on an unexpected error, which the message names as `stopped on an unexpected error`" in text
     assert sentence in text
     assert "re-running the same `begin` completes the rest" not in text  # a fact, now an instruction
+    assert "otherwise record the round as not started" not in text  # the re-run follows its own exit
     root = make_root(tmp_path)
 
     def boom(*_args, **_kwargs):
@@ -10719,7 +10721,8 @@ def test_prune_drops_the_failures_at_and_under_a_round_its_children_pass_keeps(t
             (r01 / "LIVE-WORK").write_text("x", encoding="utf-8")
         else:
             os.rename(r01, root.parent / "r01-listed")
-            make_round(root, "r01", files=("LIVE-WORK",))
+            # Made again with a tmp, so the stale failure under it is still present.
+            make_round(root, "r01", files=("LIVE-WORK", "tmp/LIVE-WORK"))
         return real_children(*args, **kwargs)
 
     monkeypatch.setattr(os, "rmdir", rmdir)
@@ -10734,6 +10737,7 @@ def test_prune_drops_the_failures_at_and_under_a_round_its_children_pass_keeps(t
     assert f"review-scratch: warning: prune kept {path}: {why}, so the root is kept\n" in err, err
     assert "review-scratch: prune keep=0 kept=- pruned=r02 skipped=- root=left\n" in err, err
     assert (root / "r01" / "LIVE-WORK").is_file()
+    assert change == "changed" or (root / "r01" / "tmp" / "LIVE-WORK").is_file()
 
 
 @pytest.mark.parametrize("left", ["a-failure-another-process-removed", "a-marker-it-recreated-and-removed"])
@@ -16626,6 +16630,40 @@ def test_a_link_swapped_in_for_a_listed_directory_is_kept_once_the_aside_was_ren
     assert [tuple(item) for item in failures] == [(str(aside), review_scratch.ASIDE_MOVED)], failures
     assert (root / depth).is_symlink() and target.is_dir()
 
+
+def test_a_delete_resumed_after_its_aside_was_renamed_back_keeps_most_files_of_the_directory_it_was_emptying(
+    tmp_path, monkeypatch
+):
+    """Below the top level the delete checks the aside's name before the first and
+    every GUARD_EVERY_UNLINKS-th file it removes: renamed back while the delete is
+    emptying a round, the restored root loses at most that many of its files and
+    the delete stops."""
+    every = review_scratch.GUARD_EVERY_UNLINKS
+    total = 3 * every + 8
+    assert total < review_scratch.TOUCH_EVERY_ENTRIES  # no touch's check inside the listing
+    parent_fd, name, fd, aside, root = _restored_aside(tmp_path)
+    for i in range(25, total):
+        (aside / "r01" / f"f{i:03}.txt").write_text("x", encoding="utf-8")
+    real_unlink, below = os.unlink, []
+
+    def unlink(path, *args, dir_fd=None, **kwargs):
+        result = real_unlink(path, *args, dir_fd=dir_fd, **kwargs)
+        if dir_fd is not None and dir_fd != fd:
+            below.append(path)
+            if len(below) == 5:
+                os.rename(aside, root)  # its session's begin took the root back
+        return result
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    try:
+        failures = review_scratch.remove_pinned_tree(parent_fd, name, fd, str(aside), [], touch=lambda: None)
+    finally:
+        monkeypatch.undo()
+        os.close(parent_fd)
+    assert [tuple(item) for item in failures] == [(str(aside), review_scratch.ASIDE_MOVED)], failures
+    assert len(below) == every, below
+    assert len(list((root / "r01").iterdir())) == total - every
+
 def _restored_aside(tmp_path, rounds="r01"):
     """A parent holding a session's aside (marker, a top-level file, and 25 files in
     rounds, r01 or a deeper chain such as r01/a/b/c) and that aside opened as a
@@ -21320,10 +21358,11 @@ def _days(hours):
         "\"ASIDE\": its name no longer holds the directory it judged idle, so what that directory still holds is "
         "kept where it now is`; one whose aside cannot be checked stops as a failed delete that names the error.",
         "The delete checks before each directory it removes, before each entry it removes at the top level, the "
-        "marker included, and before it removes a link or file found in place of a directory it listed, so a sweep "
+        "marker included, before it removes a link or file found in place of a directory it listed, and before the "
+        f"first and every {review_scratch.GUARD_EVERY_UNLINKS}th file it removes below the top level, so a sweep "
         "resumed after such a rename deletes either the one entry it had just checked (an empty directory, or a "
-        "top-level entry such as the marker) or some files of the one directory it was emptying, or makes the one "
-        "directory it was entering mode 0700.",
+        f"top-level entry such as the marker) or up to {review_scratch.GUARD_EVERY_UNLINKS} files of the one "
+        "directory it was emptying, or makes the one directory it was entering mode 0700.",
         "A sweep that finds the aside's name free once it has emptied the tree reports it renamed away while the "
         "directory it was deleting still exists under another name (its session's `begin` renamed it back, or it "
         "was moved), decided before the sweep lets go of that directory so a root made since cannot share its "
@@ -21394,8 +21433,10 @@ def _days(hours):
         "Peer review: give each round a label no earlier round used and use it for every `begin` of that "
         "round. Run the cold-lane `begin` with a shell timeout of at least 10 minutes, re-run it with the "
         "same label if it is killed before printing its JSON, never stop it, and wait for it before "
-        "running `end`. When a round-start `begin`'s sweep left work, run the `sweep` command after "
-        "dispatching the round's reviewers, without stopping it.",
+        "running `end`. Run `end` with a shell timeout of at least 10 minutes, never stop it, and wait for it "
+        "before the next `begin` with that root. Build every sweep command from the session tag and the root's "
+        "directory; the one `begin` prints is for a person at a terminal. When a round-start `begin`'s sweep left "
+        "work, run the `sweep` command after dispatching the round's reviewers, without stopping it.",
         "Peer review, exit 3: when the refusal names the sweep command, run the sweep (built from the "
         "session tag and the root's directory), run it once more if it did not finish, then retry the "
         "same `begin`; only when no command is named, or the retry exits 3 again, choose the free-space "
@@ -21406,10 +21447,13 @@ def _days(hours):
         "already dispatched a message to rebuild its scratch. On `end`'s aside warning, record the aside "
         "and tell the user it may still hold the round.",
         "Peer review, waiting on the user: say that a round with nothing written under its root for the "
-        "orphan age can be removed by another session's sweep.",
+        "orphan age can be removed by another session's sweep, and that writes only to hard-linked files do not "
+        "keep it alive.",
         "Warm reviewers are told a scratch path is valid for one round only.",
         "Wrap-up runs `sweep` first, with a shell timeout of at least 10 minutes, never stopping it and "
-        "running it once more if it ended without finishing. It then runs `prune --keep 0`, or `--keep 1` "
+        "running it once more if it ended without finishing. Asked what the sweep removes, it gives the orphan "
+        "age and says writes only to hard-linked files do not keep a root alive. It then runs `prune --keep 0`, "
+        "or `--keep 1` "
         "when a review round is live, never while a sweep is running.",
         "Pause and refresh: when the prune's `kept=` names a round, warn the user that a session paused "
         f"or idle for more than about {_days(review_scratch.DEFAULT_ORPHAN_HOURS)} (the default orphan "
@@ -21433,10 +21477,11 @@ def _days(hours):
         "differs), before `begin` starts to remove it is kept with `begin kept \"PATH\": it changed after begin listed the "
         "root`, and one it cannot hold open with `begin kept \"PATH\": cannot hold it open to check it is the round "
         "listed: ERROR`; neither counts as pruned or failed. One already gone counts as pruned.",
-        "- Peer review, exit 5: a `begin` that stopped on an unexpected error is re-run once; unless that re-run "
-        "exits 0 or 4 the round is not started and is recorded with the error (its `begin stopped before it "
-        "finished` line names what was pruned and left), and in a warm lane it stops the remaining warm dispatches; an `end` that did is "
-        "recorded with the error and the round path.",
+        "- Peer review, exit 5: a round-start `begin` that stopped on an unexpected error is re-run once, and the "
+        "re-run's exit is handled as for a first `begin`; only a second exit 5 leaves the round not started, "
+        "recorded with the error (its `begin stopped before it finished` line names what was pruned and left). A "
+        "warm-lane `begin` that exits 5 stops the remaining warm dispatches; an `end` that did is recorded with "
+        "the error and the round path.",
         "A sweep error prints `sweep stopped: ERROR` and `begin` still creates its round. An error message "
         "holding a character that is not printable, such as a newline, is JSON-quoted there.",
     ],
@@ -21493,6 +21538,8 @@ def test_the_changelog_states_each_rule(phrase):
     "and in a private root a file named like a round); any other entry keeps the root",
     "nor is one too large to count in seconds", "orphan age is too large to count in seconds",
     "deletes at most some files of the one directory it was emptying",
+    "or some files of the one directory it was emptying, or makes", "unless that re-run exits 0 or 4",
+    "and in a warm lane it stops the remaining warm dispatches",
     "some files of the one directory it was emptying. A sweep",
     "The delete checks before each directory it removes and before each entry it removes at the top level",
     "accepted except 0, which turns the sweep off. `--session`",

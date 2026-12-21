@@ -93,6 +93,7 @@ WALK_LIMIT = 1000000  # entries a liveness walk visits before it keeps the root
 WALK_ON_LIMIT = 100000
 WALK_DEPTH_LIMIT = 128  # directories a liveness walk holds open below the root (one descriptor each)
 TOUCH_EVERY_ENTRIES = 1000  # a deleting sweeper offers to re-stamp its aside this often
+GUARD_EVERY_UNLINKS = 64  # a deleting sweeper re-checks its aside before every 64th unlink below the top
 SWEEP_CACHE = ".pact-review-sweep-cache"  # in the sweeper's own root; never a round
 SWEEP_CACHE_MAX_BYTES = 1 << 20
 SWEEP_BUDGET_SECONDS = 20  # a round-start begin's sweep stops starting work after this
@@ -1734,7 +1735,8 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
     keep, when given, names a top-level entry the walk leaves in place.
 
     guard, when given, is called before each rmdir, before each unlink at the
-    top level, before unlinking a listed directory found swapped for a link or
+    top level, before the first and then every GUARD_EVERY_UNLINKS-th unlink
+    below it (counted across the walk), before unlinking a listed directory found swapped for a link or
     a file, and before each subdirectory's fchmod; it raises to stop the delete (the sweep's check that its aside
     still holds the directory). mount_fails records a child on another device
     as a failure instead of only warning about it, so the caller keeps what it
@@ -1764,6 +1766,7 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
     """
     root_dev = os.fstat(fd).st_dev
     seen = [0]
+    unlinked = [0]  # unlinks below the top level, for the guard's GUARD_EVERY_UNLINKS check
     stack = []
 
     def scan(frame):
@@ -1780,8 +1783,13 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
                     if not entry.is_symlink() and entry.is_dir(follow_symlinks=False):
                         names.append(entry.name)
                         continue
-                    if guard is not None and frame["parent_fd"] is None:
-                        guard()
+                    if guard is not None:
+                        if frame["parent_fd"] is None:
+                            guard()
+                        else:
+                            if unlinked[0] % GUARD_EVERY_UNLINKS == 0:
+                                guard()
+                            unlinked[0] += 1
                     os.unlink(entry.name, dir_fd=frame["fd"])  # a link is removed, never followed
                 except FileNotFoundError:
                     continue  # removed by someone else meanwhile: already gone
@@ -2660,7 +2668,8 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
 
     With touch, name must still hold the pinned directory before each try,
     before and after each touch, before each fchmod, rmdir, top-level unlink
-    and unlink of a link or file found in place of a listed directory, and
+    and unlink of a link or file found in place of a listed directory, before
+    the first and every GUARD_EVERY_UNLINKS-th unlink below the top level, and
     before the second pass and before the marker; when it does not
     (a begin renamed it back to its root while this delete was stopped), the
     delete stops and returns one ASIDE_MOVED failure; when name cannot be
@@ -2669,6 +2678,12 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
     returns one ASIDE_MOVED failure while fd's directory still has a link (a
     begin renamed it back, or it was moved), else nothing (another sweeper
     removed it); this is decided before fd is closed, so its inode is not reused.
+
+    The window left: a delete resumed after that rename removes, before a check
+    stops it, the one entry it had just checked (an empty directory, or a
+    top-level entry such as the marker) or up to GUARD_EVERY_UNLINKS files of
+    the directory it was emptying, or makes the one directory it was entering
+    mode 0700.
     """
     failures = []
     pinned_id = []  # (st_dev, st_ino) of fd, set only when touch is given
@@ -4332,7 +4347,11 @@ def restore_own_aside(root_real, session):
 
     Called only once no aside of this session is active, so no live sweeper is
     working in it; one that has walked it but not yet moved it finds its name
-    gone and skips it as vanished.
+    gone and skips it as vanished. A sweeper stopped mid-delete for over an hour
+    (a suspended host) and resumed after this rename still removes, before its
+    next aside check stops it, the one entry it had just checked or up to
+    GUARD_EVERY_UNLINKS files of the directory it was emptying, or makes the one
+    directory it was entering mode 0700 (see remove_pinned_tree).
     """
     asides = []
     for aside, st in _own_tag_asides(root_real, session):
