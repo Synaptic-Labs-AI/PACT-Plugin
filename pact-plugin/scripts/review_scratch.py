@@ -20,6 +20,7 @@ import json
 import math
 import os
 import re
+import resource
 import shlex
 import shutil
 import stat
@@ -238,9 +239,13 @@ and reported, when another user owns or can write the parent, and otherwise a
 plain chmod runs, which only your own processes could redirect; a child on
 another device is skipped and reported, but a same-device bind mount, or a
 mount at the deletion target itself, is not detected. Inside a private root
-(no group/other bits) only a child's owner is checked. A tree deeper than
-RLIMIT_NOFILE allows (one descriptor per directory level) is kept and reported
-as a leftover (exit 4); remove it by hand. A name that holds a
+(no group/other bits) only a child's owner is checked. Every removal walk holds
+one descriptor per directory level of the tree, and prune and begin also hold
+one for each round they are about to remove, at most half the soft
+RLIMIT_NOFILE, from before the first removal until that round's own removal
+opens it (to the end of the command when that open fails); a tree deeper than
+the descriptors left allow is kept and reported as a leftover (exit 4); remove
+it by hand. A name that holds a
 different directory when the delete reopens it after finding it not empty, or
 when a second try reopens it by name (a round that end, prune or begin removes,
 and in a kept round that begin clears, the round, its tmp, a lane or a lane's
@@ -311,6 +316,16 @@ begin made it is a creation failure instead (exit 1, 'cannot create root').
 A begin with --lane that finds its round missing creates it empty and warns
 ('recreated it empty'): send the rebuild message to the round's reviewers
 already dispatched.
+
+Begin removes only the rounds it listed, each checked to be the very directory
+listed (for the low-free-space prune, the one at the name when that prune
+chooses it, as the listing predates the sweep) and held open until its removal
+(see Deletion in review-scratch --help): one made again under the name, or one
+whose entries changed (its ctime differs), before begin starts to remove it is
+kept with 'begin kept PATH: it changed after begin listed the root', and one it
+cannot hold open with 'begin kept PATH: cannot hold it open to check it is the
+round listed: ERROR'; neither counts as pruned or failed. One already gone
+counts as pruned.
 
 A begin without --lane prunes this session's surplus rounds and clears the
 retained rounds' tmp directories, then sweeps the root's parent (see sweep
@@ -414,13 +429,19 @@ it also names each file named like a round it removes (only in a private root;
 elsewhere such a file keeps the root, with a 'not a directory' warning) on its
 own line after the summary line, as 'review-scratch: prune removed PATH (not a
 round)'; the session marker and the sweep record files go unnamed. prune
-removes only the very directories it listed: a round made after it listed the
-root, at a new name or at the name of a round it removed or was about to
-remove, is never removed; it is kept with 'prune kept PATH: a round made after
-prune listed the root, so the root is kept', and with --keep 0 the root and
-its marker stay (root=left). A listed round it cannot hold open to check is
-kept the same way, with 'prune kept PATH: cannot hold it open to check it is
-the round listed: ERROR'. A root that is absent
+removes only the very directories it listed. A round made after it listed the
+root, at a new name or at the name of a round it removed, is never removed; it
+is kept with 'prune kept PATH: a round made after prune listed the root, so the
+root is kept'. A listed round that changed before prune starts to remove it
+(its name removed and made again, even on the same inode, or entries added or
+removed in it: its ctime differs from the listing's) is kept with 'prune kept
+PATH: it changed after prune listed the root, so the root is kept'. In both
+cases, with --keep 0, the root and its marker stay (root=left). A listed round
+it cannot hold open to check is kept the same way, with 'prune kept PATH:
+cannot hold it open to check it is the round listed: ERROR', where ERROR is the
+open's error or, for a round past half the soft RLIMIT_NOFILE, 'N rounds are
+held open already, half the descriptor limit; a later run removes it'. A listed
+round already gone counts as pruned. A root that is absent
 reports kept=- pruned=- skipped=- and exits 0; when a sweep moved it aside and
 the aside's own marker names this session, a warning names every such aside:
 once no sweep is running, renaming one aside back to the root keeps its rounds
@@ -1377,7 +1398,7 @@ def resolve_orphan_hours(flag_value):
     return hours
 
 
-def scan_rounds(root, fd, pins=None):
+def scan_rounds(root, fd, stats=None):
     """Round candidates newest first; mtimes captured once at scan time.
 
     Returns (candidates, warnings, skipped): candidates are (path, label,
@@ -1386,7 +1407,8 @@ def scan_rounds(root, fd, pins=None):
     labels, and never become candidates. It lists fd, the root opened at
     root, never the path, so a root moved aside and back cannot swap the
     names listed; paths are root joined with each name, for display. With
-    pins, each candidate's _pin_round result is stored under its name.
+    stats, each candidate's lstat is stored under its name, for
+    remove_listed_rounds.
     """
     candidates = []
     warnings = []
@@ -1406,29 +1428,161 @@ def scan_rounds(root, fd, pins=None):
                 warnings.append(f"review-scratch: warning: skipped {quoted(path)}: {exc}")
                 skipped.append(entry.name)
                 continue
-            if pins is not None:
-                pins[entry.name] = _pin_round(fd, entry.name, entry_st)
+            if stats is not None:
+                stats[entry.name] = entry_st
             candidates.append((path, entry.name, entry_st.st_mtime))
     candidates.sort(key=lambda item: (-item[2], -int(item[1][1:])))
     return candidates, warnings, skipped
 
 
-def _pin_round(root_fd, name, listed_st):
+def _listed_identity(st):
+    """(st_dev, st_ino, st_ctime_ns) of a round's lstat: a round removed and made
+    again at its name, even on its freed inode, or one whose entries changed,
+    differs in its ctime."""
+    return st.st_dev, st.st_ino, st.st_ctime_ns
+
+
+def _pin_round(root_fd, name, listed):
     """Hold a listed round open, so its inode cannot be freed and reused by a
-    directory made at its name while prune runs: (fd, (st_dev, st_ino)), or
-    (None, why) when it cannot be held, or (None, None) when the name already
-    holds another directory than the one listed."""
-    flag = os.O_PATH if hasattr(os, "O_PATH") else os.O_RDONLY
+    directory made at its name before its removal: (fd, _listed_identity of the
+    held directory, taken after any repair), or (None, why) when it cannot be
+    held, or (None, None) when the name holds another directory than listed, or
+    one changed since (listed is _listed_identity of its lstat). Raises
+    FileNotFoundError when the name is gone."""
     try:
-        pin = os.open(name, flag | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
+        if hasattr(os, "O_PATH"):
+            pin = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
+            checked = listed
+        else:
+            # A repair's chmod changes the ctime, so the ctime is checked before the
+            # open, and the open repairs an unreadable round only once its identity
+            # matches.
+            if _listed_identity(os.stat(name, dir_fd=root_fd, follow_symlinks=False)) != listed:
+                return None, None
+            pin = open_dir_at(root_fd, name, expected=listed[:2])
+            checked = listed[:2]
+    except _IdentityChanged:
+        return None, None
+    except FileNotFoundError:
+        raise  # gone since the listing: removed, as safe_remove_at counts it
     except OSError as exc:
         return None, f"[Errno {exc.errno}] {exc.strerror}"  # the warning names the path
-    pinned = os.fstat(pin)
-    identity = (pinned.st_dev, pinned.st_ino)
-    if identity != (listed_st.st_dev, listed_st.st_ino):
+    try:
+        pinned = os.fstat(pin)
+    except OSError as exc:
+        os.close(pin)
+        return None, f"[Errno {exc.errno}] {exc.strerror}"
+    held = _listed_identity(pinned)
+    if held[: len(checked)] != checked:
         os.close(pin)
         return None, None
-    return pin, identity
+    return pin, held
+
+
+def _pin_cap():
+    """How many rounds may be held open at once: half the soft RLIMIT_NOFILE, so
+    the removal walk keeps the other half."""
+    soft, _hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    return sys.maxsize if soft == resource.RLIM_INFINITY else soft // 2
+
+
+def _release_pin(pins, label):
+    """Close label's pin, if still open."""
+    pin = pins.pop(label, None)
+    if pin is not None:
+        os.close(pin)
+
+
+def remove_listed_rounds(root_fd, items, stats, pins, command, warnings, failures, pruned):
+    """Remove the rounds in items ((path, label, mtime) from scan_rounds) so that
+    no round other than the one listed is removed. Each is compared with its
+    lstat in stats (with stats None, one taken here just before its pin) and held
+    open in pins, at most _pin_cap() at once, before any is removed; its removal
+    releases the pin as soon as its own first open has confirmed the same
+    directory. A round that cannot be held is kept with the cannot-hold warning,
+    one changed or made again since its lstat with the changed-round warning; one
+    already gone counts as pruned. Returns (listed, kept): the (st_dev, st_ino)
+    of each round tried, by label, and the labels kept. A pin no first open
+    confirmed (a failed removal) stays in pins for a retry; the caller closes
+    what is left."""
+    cap = _pin_cap()
+    held = []  # (path, label, (st_dev, st_ino), False when held, else why not, pin identity)
+    for path, label, _ in items:
+        try:
+            # Without stats, a fresh lstat taken now, right before the pin.
+            st = stats[label] if stats is not None else os.stat(
+                label, dir_fd=root_fd, follow_symlinks=False
+            )
+        except FileNotFoundError:
+            held.append((path, label, None, FileNotFoundError, None))
+            continue
+        except OSError as exc:
+            held.append((path, label, None, f"[Errno {exc.errno}] {exc.strerror}", None))
+            continue
+        listed = _listed_identity(st)
+        if len(pins) >= cap:
+            pin, why = None, f"{cap} rounds are held open already, half the descriptor limit; a later run removes it"
+        else:
+            try:
+                pin, why = _pin_round(root_fd, label, listed)
+            except FileNotFoundError:
+                pin, why = None, FileNotFoundError
+        if pin is not None:
+            pins[label] = pin
+            held.append((path, label, listed[:2], False, why))
+        else:
+            held.append((path, label, listed[:2], why, None))
+    tried = {}
+    kept = []
+    # In listing order, so the summary names the rounds as it always has.
+    for path, label, listed, unheld, pinned in held:
+        if unheld is FileNotFoundError:
+            pruned.append(path)  # removed by someone else since the listing
+            continue
+        if unheld is not False:
+            warnings.append(
+                _changed_round_warning(path, command) if unheld is None
+                else _unheld_round_warning(path, command, unheld)
+            )
+            kept.append(label)
+            continue
+        # With the pin's ctime: entries changed since it was taken keep the round too.
+        if not _holds_listed(root_fd, label, pinned):
+            _release_pin(pins, label)
+            warnings.append(_changed_round_warning(path, command))
+            kept.append(label)
+            continue
+        tried[label] = listed
+        removed = safe_remove_at(
+            root_fd, label, path, warnings, expected=listed,
+            confirmed=lambda label=label: _release_pin(pins, label),
+        )
+        if removed:
+            failures.extend(removed)
+        else:
+            pruned.append(path)
+            _release_pin(pins, label)
+    return tried, kept
+
+
+def _changed_round_warning(path, command):
+    """The warning for a listed round prune or begin keeps because, by the time it
+    held it, the name held another directory or the round had changed (in use);
+    prune's keeps the root too."""
+    tail = ", so the root is kept" if command == "prune" else ""
+    return (
+        f"review-scratch: warning: {command} kept {quoted(path)}: it changed after "
+        f"{command} listed the root{tail}"
+    )
+
+
+def _unheld_round_warning(path, command, why):
+    """The warning for a listed round prune or begin keeps because it cannot hold
+    it open to check it."""
+    return (
+        f"review-scratch: warning: {command} kept {quoted(path)}: cannot hold it open "
+        f"to check it is the round listed: {why}"
+    )
 
 
 class _IdentityChanged(Exception):
@@ -1736,16 +1890,19 @@ def _kept_if_same(fd, seen, key):
     return None
 
 
-def _remove_tree_at(parent_fd, name, display_path, failures, warnings, seen):
+def _remove_tree_at(parent_fd, name, display_path, failures, warnings, seen, confirmed=None):
     """Remove name relative to an open parent descriptor; never re-resolve it.
     A directory other than the one an earlier attempt opened under name records
     IDENTITY_CHANGED and nothing in it is removed; see open_dir_at for the one
-    window in which its mode can still change."""
+    window in which its mode can still change. confirmed, when given, runs once
+    this open has been checked, before anything in the directory is touched."""
     fd = _reopen_dir_at(parent_fd, name, seen, name)
     if fd is None:
         failures.append(_Failure((display_path, IDENTITY_CHANGED)))
         return
     try:
+        if confirmed is not None:
+            confirmed()
         os.fchmod(fd, 0o700)
         clear_dir_fd(fd, display_path, failures, warnings)
     finally:
@@ -1777,11 +1934,14 @@ def _changed_children(failures, root_real):
     return names
 
 
-def safe_remove_at(parent_fd, name, display_path, warnings, expected=None):
+def safe_remove_at(parent_fd, name, display_path, warnings, expected=None, confirmed=None):
     """Remove name inside an already-open root descriptor, retrying once; return
     [(leftover, error)] on failure. With expected, the (st_dev, st_ino) of the
     directory meant, a name holding another one fails with IDENTITY_CHANGED on
-    the first open, before anything in it is touched.
+    the first open, before anything in it is touched. confirmed, when given, runs
+    each time an attempt's first open has been checked (a caller's pin on the
+    directory is released there, before any rmdir: Darwin refuses to remove a
+    directory a descriptor holds open).
 
     The descriptor is the containment boundary: every retry re-opens the same
     name under the same fd, so retargeting the --root path cannot move the
@@ -1794,7 +1954,7 @@ def safe_remove_at(parent_fd, name, display_path, warnings, expected=None):
     for _ in range(2):
         failures = []
         try:
-            _remove_tree_at(parent_fd, name, display_path, failures, warnings, seen)
+            _remove_tree_at(parent_fd, name, display_path, failures, warnings, seen, confirmed)
         except OSError as exc:
             failures.append((display_path, f"{type(exc).__name__}: {exc}"))
         if not failures:
@@ -3660,21 +3820,21 @@ class _SweepCandidate:
         except FileNotFoundError:
             pass
         except OSError as exc:
-            return self.kept_stale(f"sweep name in use: {self.new}: {exc}")
+            return self.kept_stale(f"sweep name in use: {quoted(self.new)}: {exc}")
         else:
-            return self.kept_stale(f"sweep name in use: {self.new}")
+            return self.kept_stale(f"sweep name in use: {quoted(self.new)}")
         try:
             # No-replace where the platform has it, so an empty directory that
             # took the aside name since the check above is never replaced;
             # elsewhere check again just before the rename, as rename_back does.
             if not _rename_noreplace_at(self.name, self.new, self.parent_fd):
                 if _name_taken_at(self.parent_fd, self.new):
-                    return self.kept_stale(f"sweep name in use: {self.new}")
+                    return self.kept_stale(f"sweep name in use: {quoted(self.new)}")
                 os.rename(self.name, self.new, src_dir_fd=self.parent_fd, dst_dir_fd=self.parent_fd)
         except FileNotFoundError:
             return self.skip("vanished")  # another sweeper moved or removed it first
         except FileExistsError:
-            return self.kept_stale(f"sweep name in use: {self.new}")
+            return self.kept_stale(f"sweep name in use: {quoted(self.new)}")
         except OSError as exc:
             return self.kept_stale(f"rename failed: {exc}")
 
@@ -4426,14 +4586,15 @@ def cmd_prune(args):
         return prune_absent_root(root_real, args.session, args.keep)
     except OSError as exc:
         raise Refusal(f"cannot open root {quoted(root_real)}: {exc}")
-    pins = {}  # each listed round held open until prune ends; see _pin_round
+    pins = {}  # label: descriptor holding a round prune is about to remove; see remove_listed_rounds
     try:
         check_dir_safety_fd(root_fd, "root", root_real)
         check_session_at(root_fd, root_real, args.session)
         refresh_session_marker_at(root_fd, root_real, args.session, warnings)
         private = root_is_private(root_fd)
         try:
-            candidates, scan_warnings, skipped = scan_rounds(root_real, root_fd, pins)
+            stats = {}
+            candidates, scan_warnings, skipped = scan_rounds(root_real, root_fd, stats)
         except OSError as exc:
             raise Refusal(f"cannot read root {quoted(root_real)}: {exc}")
         if args.keep == 0 and private:
@@ -4463,32 +4624,15 @@ def cmd_prune(args):
         root_st = None
         removed_other = []
         foreign = []
-        listed = {}  # name: (st_dev, st_ino) of each round tried, as listed and held
-        for path, label, _ in safe_candidates[args.keep:]:
-            pin, held = pins.get(label, (None, None))
-            if pin is None and held is not None:
-                # Without the pin a directory made at the name could pass as this round.
-                warnings.append(
-                    f"review-scratch: warning: prune kept {quoted(path)}: cannot hold it open "
-                    f"to check it is the round listed: {held}"
-                )
-                skipped.append(label)
-                continue
-            if pin is None or not _holds_listed(root_fd, label, held):
-                warnings.append(_late_round_warning(path))
-                skipped.append(label)
-                continue
-            listed[label] = held
-            # expected makes the removal's own first open refuse another directory.
-            removed = safe_remove_at(root_fd, label, path, warnings, expected=held)
-            if removed:
-                failures.extend(removed)
-            else:
-                pruned.append(path)
+        # Only the rounds it removes are held open, and only once the kept slots are known.
+        listed, late = remove_listed_rounds(
+            root_fd, safe_candidates[args.keep:], stats, pins, "prune", warnings, failures, pruned
+        )
+        skipped.extend(late)
         if args.keep == 0:
             unsafe_left = prune_root_children(
                 root_fd, root_real, private, pruned, skipped, failures, warnings,
-                listed=listed, removed=removed_other, foreign=foreign,
+                listed=listed, removed=removed_other, foreign=foreign, pins=pins,
             )
             root_st = os.fstat(root_fd)
         # A failed path that is gone by now (removed by the children pass's retry,
@@ -4517,9 +4661,8 @@ def cmd_prune(args):
         if foreign:
             unsafe_left = True  # the root stays, with or without its marker
     finally:
-        for pin, _ in pins.values():
-            if pin is not None:
-                os.close(pin)
+        for label in list(pins):
+            _release_pin(pins, label)
         os.close(root_fd)
     root_report = ""
     if args.keep == 0:
@@ -4594,17 +4737,18 @@ def _is_marker_or_cache(name):
 
 def _holds_listed(root_fd, name, listed_id):
     """False when name under root_fd now holds an entry other than the round listed
-    as listed_id ((st_dev, st_ino)); an absent name or an error leaves it to the
-    removal, whose first open checks the same identity."""
+    as listed_id ((st_dev, st_ino), or _listed_identity, whose ctime also catches a
+    change to its entries); an absent name or an error leaves it to the removal,
+    whose first open checks the same (st_dev, st_ino)."""
     try:
         st = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
     except OSError:
         return True
-    return (st.st_dev, st.st_ino) == listed_id
+    return _listed_identity(st)[: len(listed_id)] == listed_id
 
 
 def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, warnings,
-                        listed=None, removed=None, foreign=None):
+                        listed=None, removed=None, foreign=None, pins=None):
     """At --keep 0, remove the remaining children this tool makes in a root; the
     marker goes last.
 
@@ -4617,8 +4761,9 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
     removed only when no unsafe child and no failure is left, so a failure
     part-way through leaves the root marked. listed maps each round the main pass
     tried to the (st_dev, st_ino) it listed; one it failed to remove is tried again
-    only while its name still holds that directory. A round-named directory that
-    is not such a round (a name made after the listing, a pruned name made again,
+    only while its name still holds that directory, and its pin in pins (when
+    still open) is released once that retry's first open confirms it. A
+    round-named directory that is not such a round (a name made after the listing, a pruned name made again,
     or another directory at a failed round's name) is kept with a warning (an
     unsafe one with the unsafe warning), and keeps the root and its marker. A
     round-named non-directory is removed in a private root and appended to
@@ -4683,7 +4828,10 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
                 warnings.append(_late_round_warning(path))
                 unsafe_left = True
                 continue
-            failures.extend(safe_remove_at(root_fd, name, path, warnings, expected=listed[name]))
+            failures.extend(safe_remove_at(
+                root_fd, name, path, warnings, expected=listed[name],
+                confirmed=None if pins is None else lambda: _release_pin(pins, name),
+            ))
             continue
         if ROUND_RE.fullmatch(name) and not private:
             # As a listed one: a non-directory with a round's name keeps a shared root.
@@ -4783,6 +4931,7 @@ def cmd_begin(args):
         raise UsageError(f"cannot create root {quoted(root_real)}: {exc}")
     try:
         warnings = [] if restore_warning is None else [restore_warning]
+        stats = {}  # each listed round's lstat, for remove_listed_rounds
         # root_fd is the directory ensure_private_root checked, and the marker check and
         # the listing go through it, so a sweep moving the root aside and back cannot
         # swap the rounds pruned; ensure_root_at_path refuses below, before any prune,
@@ -4790,7 +4939,7 @@ def cmd_begin(args):
         try:
             check_session(root_fd, root_real, args.session)
             try:
-                candidates, scan_warnings, _ = scan_rounds(root_real, root_fd)
+                candidates, scan_warnings, _ = scan_rounds(root_real, root_fd, stats)
             except OSError as exc:
                 raise Refusal(f"cannot read root {quoted(root_real)}: {exc}")
         except Refusal:
@@ -4860,6 +5009,7 @@ def cmd_begin(args):
     except BaseException:
         os.close(root_fd)
         raise
+    pins = {}  # label: descriptor holding a round begin is about to remove; see remove_listed_rounds
     # Every removal and every retained-tmp clear goes through this one descriptor
     # for the pinned root, held across the low-free-space extra prune and the
     # creation block, so a retarget of the --root path cannot redirect it and
@@ -4878,14 +5028,8 @@ def cmd_begin(args):
         # moves it back when its re-check sees the heartbeat; when the heartbeat
         # failed, only when the round was created before that re-check.
         ensure_root_at_path(root_fd, root_real, before_round=True)
-        for path, _, _ in doomed:
-            removed = safe_remove_at(
-                root_fd, os.path.basename(path), path, warnings
-            )
-            if removed:
-                failures.extend(removed)
-            else:
-                pruned.append(path)
+        # Only the rounds it removes are held open, and only once the kept slots are known.
+        remove_listed_rounds(root_fd, doomed, stats, pins, "begin", warnings, failures, pruned)
         for path, _, _ in survivors:
             # One first-open record per round for both clears, holding the round's
             # identity from the start, so the lane clear checks the round even when
@@ -5011,16 +5155,12 @@ def cmd_begin(args):
                         + "".join("\n" + line for line in exit3_sweep_lines)
                     ) from exc
             changed = _changed_children(failures, root_real)
-            for path, _, _ in extra_prunable:
-                if os.path.basename(path) in changed:
-                    continue  # its tmp clear found a directory changed before removal: kept
-                removed = safe_remove_at(
-                    root_fd, os.path.basename(path), path, warnings
-                )
-                if removed:
-                    failures.extend(removed)
-                else:
-                    pruned.append(path)
+            # A round whose tmp clear found a directory changed before removal is kept.
+            # No stats: the listing predates the sweep, so each is lstat-ed just before its pin.
+            remove_listed_rounds(
+                root_fd, [item for item in extra_prunable if item[1] not in changed],
+                None, pins, "begin", warnings, failures, pruned,
+            )
             # The extra prune can remove a round whose tmp clear already
             # recorded a failure; a path that no longer exists is not a
             # leftover, so the failed= report must not name it.
@@ -5246,6 +5386,8 @@ def cmd_begin(args):
         for fd in (lane_tmp_fd, lane_fd, tmp_fd, round_fd):
             if fd is not None:
                 os.close(fd)
+        for label in list(pins):
+            _release_pin(pins, label)
         os.close(root_fd)
 
     tmpdir_len = len(os.fsencode(tmp_dir))
