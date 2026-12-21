@@ -4896,7 +4896,7 @@ ABSENT_ASIDE_TAIL = (
 )
 SEVERAL_ABSENT_ASIDES_TAIL = (
     f"; a begin run after they have been unchanged for {review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h renames "
-    "the most recently changed one back itself, and a sweep can discard the others when it judges them idle"
+    "the most recently used one back itself, and a sweep can discard the others when it judges them idle"
 )
 
 
@@ -5435,7 +5435,7 @@ def _own_aside_copies(parent, source, *pids):
 
 def test_begin_renames_the_newest_own_aside_back_and_names_every_other(tmp_path, capsys, monkeypatch):
     """With three asides of this session unchanged past the hour, begin renames the
-    most recently changed one back to the root, keeping its rounds, and names the
+    most recently used one back to the root, keeping its rounds, and names the
     other two on one line as earlier roots beside it, after the line that says
     which one it renamed back."""
     monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "0")
@@ -5464,6 +5464,56 @@ def test_begin_renames_the_newest_own_aside_back_and_names_every_other(tmp_path,
     assert err.splitlines().index(_restored_line(third, root)) < err.splitlines().index(lines[0]), err
     assert lines[0].startswith(f"review-scratch: warning: {_peer_review_trigger('root moved aside by a sweep')}: "), err
     assert f"while {_q(root)} {_peer_review_trigger('holds a newer root')};" in lines[0], err
+
+
+@pytest.mark.parametrize("order", ["listed-first", "listed-last"])
+@pytest.mark.parametrize("arm", ["its-marker-decides", "a-marker-tie-goes-to-the-newer-directory"])
+def test_begin_renames_back_the_aside_whose_marker_it_refreshed_last(tmp_path, capsys, monkeypatch, arm, order):
+    """Two asides of this session, unchanged past the hour: begin renames back the one
+    whose marker it refreshed last, even when a sweeper taking over the other stamped
+    that directory newer; with the two markers equally old, the aside's own times
+    decide. The other aside is named as an earlier root beside the newer one. The
+    aside listing is forced to put the one renamed back first, then last, so the
+    order asides are listed in never decides."""
+    monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "0")
+    parent, root, first = _own_aside(tmp_path, capsys)
+    (second,) = _own_aside_copies(parent, first, "434343")
+    now = time.time()
+    if arm == "its-marker-decides":
+        # first: its marker 3 d old, its directory stamped newest (a takeover's rename and stamp)
+        times = {first: (now - 3 * 86400, now + HOUR), second: (now - 86400, now - HOUR)}
+        back, other = second, first
+    else:
+        # equal markers; second's directory is newer
+        times = {first: (now - 86400, now - 2 * HOUR), second: (now - 86400, now + HOUR)}
+        back, other = second, first
+    real_listing, listings = review_scratch._own_tag_asides, []
+
+    def listing(root_real, session):
+        asides = sorted(
+            real_listing(root_real, session),
+            key=lambda item: (os.path.basename(item[0]) == back.name) is (order == "listed-last"),
+        )
+        listings.append([os.path.basename(aside) for aside, _ in asides])
+        return asides
+
+    monkeypatch.setattr(review_scratch, "_own_tag_asides", listing)
+    for aside, (marker_time, dir_time) in times.items():
+        os.utime(aside / review_scratch.SESSION_MARKER, (marker_time, marker_time))
+        os.utime(aside, (dir_time, dir_time))
+    later = now + 3 * HOUR
+    monkeypatch.setattr(review_scratch, "_now", lambda: later)
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r02", "--min-free-gb", "0"
+    )
+    assert rc == 0, err
+    forced = [back.name, other.name] if order == "listed-first" else [other.name, back.name]
+    assert forced in listings, listings
+    assert _restored_line(back, root) in err.splitlines(), err
+    assert (root / "r01" / "work.txt").read_text(encoding="utf-8") == "434343", err
+    assert not os.path.lexists(back) and other.is_dir()
+    held = [line for line in err.splitlines() if "holds a newer root" in line]
+    assert len(held) == 1 and f"{_q(other)} while {_q(root)}" in held[0], err
 
 
 def test_begin_whose_root_was_there_names_no_old_own_aside(tmp_path, capsys, monkeypatch):
@@ -6160,28 +6210,189 @@ def test_prune_lists_the_root_it_opened_when_the_root_is_swapped_before_its_list
     make_round(root, "r02", mtime=2_000)
     make_round(root, "r03", mtime=3_000)
     moved = tmp_path / "moved-aside"
-    real_scandir, swapped = os.scandir, []
+    real_private, swapped = review_scratch.root_is_private, []
 
-    def swapping_scandir(path="."):
-        if isinstance(path, int) and not swapped and _same_dir(path, root):
-            swapped.append(path)
+    def swapping_private(root_fd):
+        # After prune's open and before its listing, whichever way the listing reads.
+        if not swapped:
+            swapped.append(root_fd)
             os.rename(root, moved)  # a sweep moves the root aside
             root.mkdir(mode=0o700)  # and its session's begin makes a fresh one
             for label, mtime in (("r07", 7_000), ("r08", 8_000), ("r09", 9_000)):
                 make_round(root, label, mtime=mtime)
             if fresh == "unreadable":
                 os.chmod(root, 0o000)
-        return real_scandir(path)
+        return real_private(root_fd)
 
-    monkeypatch.setattr(review_scratch.os, "scandir", swapping_scandir)
+    monkeypatch.setattr(review_scratch, "root_is_private", swapping_private)
     rc, out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
     os.chmod(root, 0o700)
-    assert swapped, "prune never listed the root it opened"
+    assert swapped, "prune never checked whether the root it opened is private"
     assert rc == 0, err
     rounds = [name for name in sorted(os.listdir(moved)) if name != review_scratch.SESSION_MARKER]
     assert rounds == ["r03"], rounds
     assert sorted(os.listdir(root)) == ["r07", "r08", "r09"], sorted(os.listdir(root))
     assert "kept=r03 pruned=r02" in out + err, (out, err)
+
+
+def test_prune_keep_0_keeps_an_unsafe_round_made_after_its_scan_when_the_root_is_swapped(
+    tmp_path, capsys, monkeypatch
+):
+    """A round open to group/other that appears in the opened root after prune's scan,
+    with the root's path swapped for a fresh directory before the children pass: the
+    pass checks the round through the root it opened, so the round is kept with the
+    unsafe warning rather than read as vanished and removed with its contents."""
+    root = make_root(tmp_path)
+    os.chmod(root, 0o755)  # not private, so a group/other-writable round is unsafe
+    moved = tmp_path / "moved-aside"
+    shown = _q(os.path.join(os.path.realpath(root), "r07"))
+    real_children, swapped = review_scratch.prune_root_children, []
+
+    def swapping_children(root_fd, *args, **kwargs):
+        if not swapped:
+            swapped.append(root_fd)
+            late = root / "r07"
+            late.mkdir()
+            os.chmod(late, 0o777)
+            (late / "other-users-file").write_text("x")
+            os.rename(root, moved)  # a sweep moves the root aside
+            root.mkdir(mode=0o700)  # and its session's begin makes a fresh one
+        return real_children(root_fd, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "prune_root_children", swapping_children)
+    rc, out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    assert swapped, "prune --keep 0 never ran its children pass"
+    assert (moved / "r07" / "other-users-file").exists(), (rc, out, err)
+    assert (
+        f"review-scratch: warning: skipped {shown}: "
+        "not owned by the current user or group/other-writable"
+    ) in err, err
+    assert "(not a round)" not in err, err
+    assert os.listdir(root) == [], os.listdir(root)
+
+
+def _swap_root_away_and_back(monkeypatch, root, away, at):
+    """Rename root to away on the first call to the review_scratch function named at,
+    and back when begin next checks that its path still names the root it opened."""
+    moved = []
+    real_at, real_ensure = getattr(review_scratch, at), review_scratch.ensure_root_at_path
+
+    def swapping(*args, **kwargs):
+        if not moved:
+            moved.append(at)
+            os.rename(root, away)
+        return real_at(*args, **kwargs)
+
+    def ensure(*args, **kwargs):
+        if moved and not root.exists():
+            os.rename(away, root)
+        return real_ensure(*args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, at, swapping)
+    monkeypatch.setattr(review_scratch, "ensure_root_at_path", ensure)
+    return moved
+
+
+def test_begin_keeps_an_unsafe_older_round_when_the_root_is_moved_aside_and_back_during_its_checks(
+    tmp_path, capsys, monkeypatch
+):
+    """An older round open to group/other, with the root moved aside while begin
+    judges it and back before begin checks its path: the round is judged in the
+    root begin holds open, so it is skipped with the unsafe warning, not read as
+    vanished and pruned with its contents."""
+    root = make_root(tmp_path)
+    for label in ("r01", "r02"):
+        rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", label, "--min-free-gb", "0")
+        assert rc == 0, err
+    os.chmod(root, 0o755)  # not private, so a group/other-writable round is unsafe
+    loose = root / "r01"
+    os.chmod(loose, 0o777)
+    (loose / "keep.txt").write_text("x")
+    older = os.stat(root / "r02").st_mtime - 100
+    os.utime(loose, (older, older))
+    moved = _swap_root_away_and_back(monkeypatch, root, tmp_path / "away", "dir_unsafe_reason")
+    rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r03", "--min-free-gb", "0")
+    assert moved, "begin never judged a round other than its target"
+    assert rc == 0, err
+    assert (loose / "keep.txt").exists(), err
+    assert (
+        f"review-scratch: warning: skipped {_q(os.path.join(os.path.realpath(root), 'r01'))}: "
+        "not owned by the current user or group/other-writable"
+    ) in err, err
+
+
+def test_begin_refuses_an_unsafe_target_round_when_the_root_is_moved_aside_and_back_during_its_checks(
+    tmp_path, capsys, monkeypatch
+):
+    """The target round open to group/other, with the root moved aside while begin
+    reads it and back before begin checks its path: begin reads and checks the
+    round in the root it holds open, so it refuses (exit 2) and leaves the round's
+    mode alone, rather than reading it as absent and repairing it."""
+    root = make_root(tmp_path)
+    rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r03", "--min-free-gb", "0")
+    assert rc == 0, err
+    os.chmod(root, 0o755)  # not private, so a group/other-writable round is unsafe
+    os.chmod(root / "r03", 0o777)
+    (root / "r03" / "keep.txt").write_text("x")
+    away = tmp_path / "away"
+    moved = []
+    real_state, real_state_at = review_scratch.path_state, review_scratch.path_state_at
+    real_ensure = review_scratch.ensure_root_at_path
+
+    def reading(name, call, *args):
+        if name == "r03" and not moved:
+            moved.append(name)
+            os.rename(root, away)
+        return call(*args)
+
+    monkeypatch.setattr(review_scratch, "path_state", lambda path: reading(os.path.basename(path), real_state, path))
+    monkeypatch.setattr(
+        review_scratch, "path_state_at", lambda fd, name, shown: reading(name, real_state_at, fd, name, shown)
+    )
+
+    def ensure(*args, **kwargs):
+        if moved and not root.exists():
+            os.rename(away, root)
+        return real_ensure(*args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "ensure_root_at_path", ensure)
+    rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r03", "--min-free-gb", "0")
+    assert moved, "begin never read its target round"
+    assert rc == 2, err
+    shown = _q(os.path.join(os.path.realpath(root), "r03"))
+    assert f"round must be owned by the current user with no group/other write bit: {shown}" in err, err
+    held = away if away.exists() else root
+    assert stat.S_IMODE(os.stat(held / "r03").st_mode) == 0o777, err
+    assert (held / "r03" / "keep.txt").exists(), err
+
+
+def test_end_refuses_an_unsafe_round_when_the_root_is_moved_aside_after_reading_it(tmp_path, capsys, monkeypatch):
+    """The ended round open to group/other, with the root moved aside right after end
+    reads the round: end checks the round in the root it holds open, so it refuses
+    (exit 2) and keeps it, rather than reading it as gone and removing it."""
+    root = make_root(tmp_path)
+    rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0")
+    assert rc == 0, err
+    os.chmod(root, 0o755)  # not private, so a group/other-writable round is unsafe
+    os.chmod(root / "r01", 0o777)
+    (root / "r01" / "keep.txt").write_text("x")
+    away = tmp_path / "away"
+    real_state_at, moved = review_scratch.path_state_at, []
+
+    def reading(fd, name, shown):
+        state = real_state_at(fd, name, shown)
+        if name == "r01" and not moved:
+            moved.append(name)
+            os.rename(root, away)
+        return state
+
+    monkeypatch.setattr(review_scratch, "path_state_at", reading)
+    rc, _out, err = run(capsys, "end", "--root", str(root), "--label", "r01")
+    assert moved, "end never read its round"
+    assert rc == 2, err
+    shown = _q(os.path.join(os.path.realpath(root), "r01"))
+    assert f"round must be owned by the current user with no group/other write bit: {shown}" in err, err
+    assert (away / "r01" / "keep.txt").exists(), err
 
 
 def test_keep_zero_names_a_round_made_after_its_scan_it_failed_to_remove(tmp_path, capsys, monkeypatch):
@@ -6564,7 +6775,7 @@ def _mismatch_kept_line(path, reason, marker):
     """The line for a root kept because its marker names another session, which it names."""
     return (
         f"review-scratch: warning: sweep kept {_q(path)} without judging it: {reason}; "
-        f"its marker reads {_q(marker)}; remove it by hand once the session with that tag is dead\n"
+        f"its marker names session {_q(marker)}; remove it by hand once that session is dead\n"
     )
 
 
@@ -6625,6 +6836,7 @@ def test_sweep_skips_a_marker_mismatch(tmp_path, capsys, clock):
     assert _reasons(payload).get("pact-review-0a1b2c3d", "<absent>") == "marker mismatch"
     assert _mismatch_kept_line(mismatched, "marker mismatch", "deadbeef") in err, err
     assert "marker mismatch; remove it by hand once its session is dead" not in err, err
+    assert "the session with that tag is dead" not in err, err  # the wording before the session was named
     assert (mismatched / "r01/lane/f.txt").is_file()
     assert not control.exists()
 
@@ -11996,6 +12208,64 @@ def test_a_root_whose_marker_is_wrong_or_not_a_file_is_cached(tmp_path, capsys, 
     rc, out, err = _begin_own(capsys, parent)
     assert rc == 0, err
     assert str(root) not in err, err
+    assert root.is_dir()
+
+
+@pytest.mark.parametrize(
+    ("text", "tail"),
+    [
+        pytest.param(
+            "0e1b2c3d",
+            'its marker names session "0e1b2c3d"; remove it by hand once that session is dead',
+            id="a-session-tag",
+        ),
+        pytest.param(
+            "0E1B2C3D",
+            'its marker reads "0E1B2C3D", which is not a session tag; remove it by hand once no session is using it',
+            id="uppercase-not-a-tag",
+        ),
+        pytest.param(
+            "ab\x1bcd",
+            "its marker reads " + _q("ab\x1bcd") + ", which is not a session tag; remove it by hand once no "
+            "session is using it",
+            id="control-character",
+        ),
+        pytest.param(
+            "x" * 32,
+            f"its marker reads \"{'x' * 32}\", which is not a session tag; remove it by hand once no session is "
+            "using it",
+            id="32-characters-whole",
+        ),
+        pytest.param(
+            "y" * 32 + "Z" * 100,
+            f"its marker reads \"{'y' * 32}\" (cut to its first 32 characters), which is not a session tag; "
+            "remove it by hand once no session is using it",
+            id="longer-cut-at-32",
+        ),
+    ],
+)
+def test_a_mismatched_marker_kept_line_names_its_session_or_quotes_its_text_cut_short(
+    tmp_path, capsys, clock, text, tail
+):
+    """A root kept for a marker that is not this session's: a marker holding a
+    session tag is named as that session; any other text is quoted, cut to its
+    first 32 characters with a mark, as not a session tag. The sweep command
+    writes the same line again from its record."""
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)  # the record lives in your own root
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    marker = root / review_scratch.SESSION_MARKER
+    marker.write_text(text + "\n", encoding="utf-8")
+    _age(marker, 200)
+    for suffix in ("", " (cached)"):
+        rc, payload, err = _sweep(capsys, parent)
+        assert rc == 0, err
+        assert _reasons(payload)[root.name] == f"marker mismatch{suffix}", payload
+        line = f"review-scratch: warning: sweep kept {_q(root)} without judging it: marker mismatch{suffix}; {tail}\n"
+        assert line in err, err
+        assert "the session with that tag is dead" not in err, err  # the wording before the session was named
+        assert ("which is not a session tag" in err) is (text != "0e1b2c3d"), err
+        assert ("(cut to its first" in err) is (len(text) > 32), err
     assert root.is_dir()
 
 
@@ -18755,8 +19025,9 @@ def _days(hours):
         "root` gives the error.",
         "A new or renamed-back root while another earlier root of the session sits aside warns `root moved aside "
         "by a sweep: an earlier root of this session is at \"ASIDE\" while \"ROOT\" holds a newer root; ...`.",
-        "A `begin` that finds no root first renames the most recently changed aside whose own marker names this "
-        "session back to the root's name, so its rounds are kept, with `begin renamed \"ASIDE\", an earlier root "
+        "A `begin` that finds no root first renames the most recently used aside whose own marker names this "
+        "session (the one whose marker it refreshed last, which no sweep changes) back to the root's name, so its "
+        "rounds are kept, with `begin renamed \"ASIDE\", an earlier root "
         "of this session that a sweep moved aside, back to \"ROOT\"`; it makes a new root only when there is none "
         "or the rename fails, and refuses with `root moved aside by a sweep` when the rename failed because a sweep "
         "took the aside meanwhile.",
@@ -19631,9 +19902,9 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "root's name keeps this session's rounds. An aside changed longer ago or dated further ahead, one "
             "not yours, group- or other-writable or on another device, or a parent or aside begin cannot read does "
             "not stop it. A begin that finds no root and no such recent aside first renames the most recently "
-            "changed aside whose own marker names this session back to the root's name, so its rounds are kept "
-            "('begin renamed ASIDE ... back to ROOT'); it makes a new root only when there is none or the rename "
-            "fails. When begin makes a new root, or renames one back, while another aside whose own marker names "
+            "used aside whose own marker names this session (the one whose marker it refreshed last, which no "
+            "sweep changes) back to the root's name, so its rounds are kept ('begin renamed ASIDE ... back to "
+            "ROOT'); it makes a new root only when there is none or the rename fails. When begin makes a new root, or renames one back, while another aside whose own marker names "
             "this session remains (after the sweep, when begin runs one), it warns 'root moved aside by a sweep ... "
             "holds a newer root', naming every such aside: once no sweep is running, copy what is needed out of "
             "them and never rename one over the root. A root that was not there when begin started and vanishes "
@@ -19723,7 +19994,7 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "walking on to the end", "The sweep that made it may still be running",
             "the round was missing, as when it was removed",
             "though once begin runs after that hour a sweep can discard", "When begin makes a new root while an aside",
-            "never rename one over the new root",
+            "never rename one over the new root", "renames the most recently changed aside",
         ]),
         (["end"], [
             "a part it could not remove is reported (exit 4)",
@@ -19734,12 +20005,12 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "when a newer root holds the root's name, copy what is needed out of the asides once no sweep is running "
             "and never rename one over the root.",
             f"Once an aside has been unchanged for {review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds "
-            "the root absent renames the most recently changed such aside back, and a sweep can discard any other "
+            "the root absent renames the most recently used such aside back, and a sweep can discard any other "
             "when it judges it idle.",
         ], [
             "holds this session's rounds", "when the root itself is absent and a sweep", "a warning names the aside:",
             "a sweep may still be deleting it", "which would replace the newer root",
-            "Once a begin runs after an aside has been unchanged",
+            "Once a begin runs after an aside has been unchanged", "recently changed such aside back",
         ]),
         (["prune"], [
             "With --keep 0 it removes the rounds and its own files in the root (the session marker, the sweep "
@@ -19770,8 +20041,9 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "renaming one aside back to the root keeps its "
             "rounds (copy what is needed out of any other), while once an aside has been unchanged for "
             f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds the root absent renames the most "
-            "recently changed such aside back, and a sweep can discard any other when it judges it idle.",
+            "recently used such aside back, and a sweep can discard any other when it judges it idle.",
         ], [
+            "recently changed such aside back",
             "(not a round, the session marker or the sweep cache)", "the root restores this session's rounds",
             "while a begin run once the aside has been unchanged for 1 h discards them",
             "the sweep may still be running",

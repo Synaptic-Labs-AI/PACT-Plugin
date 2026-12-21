@@ -71,6 +71,7 @@ REFILLED_REASON = f"{NO_MARKER_REASON}: not empty"  # an empty no-marker root so
 EMPTY_YOUNG_TAIL = f"it is empty, so once it is unchanged for the orphan age {JUDGED_AGAIN_TAIL}"
 EMPTY_FUTURE_TAIL = "it is empty, so a later sweep removes it once those dates plus the orphan age pass"
 MARKER_MISMATCH_REASON = "marker mismatch"  # the marker names another session
+MARKER_QUOTE_MAX = 32  # characters of a mismatched marker that its kept line quotes
 MARKER_REFUSED_PREFIX = "marker: "  # the marker is not a regular file of yours
 NO_EVIDENCE_REASON = "no-evidence"  # no counted file at all: no age to judge
 FUTURE_DETAIL = "contents dated in the future"  # a root kept for holding an entry dated over 1 h ahead
@@ -288,9 +289,10 @@ back to the root's name keeps this session's rounds. An aside changed longer
 ago or dated further ahead, one not yours, group- or other-writable or on
 another device, or a parent or aside begin cannot read does not stop it. A
 begin that finds no root and no such recent aside first renames the most
-recently changed aside whose own marker names this session back to the root's
-name, so its rounds are kept ('begin renamed ASIDE ... back to ROOT'); it makes
-a new root only when there is none or the rename fails. When begin makes a new
+recently used aside whose own marker names this session (the one whose marker
+it refreshed last, which no sweep changes) back to the root's name, so its
+rounds are kept ('begin renamed ASIDE ... back to ROOT'); it makes a new root
+only when there is none or the rename fails. When begin makes a new
 root, or renames one back, while another aside whose own marker names this
 session remains (after the sweep, when begin runs one), it warns 'root moved
 aside by a sweep ... holds a newer root', naming every such aside: once no
@@ -372,7 +374,7 @@ holds, as for prune, and what is needed is copied out of any other; when a
 newer root holds the root's name, copy what is needed out of the asides once no
 sweep is running and never rename one over the root. Once an aside has been
 unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds the root absent renames the most recently
-changed such aside back, and a sweep can discard any other when it judges it
+used such aside back, and a sweep can discard any other when it judges it
 idle.
 """
 
@@ -407,7 +409,7 @@ reports kept=- pruned=- skipped=- and exits 0; when a sweep moved it aside and
 the aside's own marker names this session, a warning names every such aside:
 once no sweep is running, renaming one aside back to the root keeps its rounds
 (copy what is needed out of any other), while once an aside has been unchanged
-for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds the root absent renames the most recently changed
+for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds the root absent renames the most recently used
 such aside back, and a sweep can discard any other when it judges it idle.
 Prints no JSON.
 """
@@ -1077,16 +1079,20 @@ def write_lane_marker(round_dir, lane, parent_fd=None):
         raise UsageError(f"cannot write lane marker {quoted(path)}: {exc}")
 
 
-def check_dir_safety(path, role, private_root=False):
+def check_dir_safety(path, role, private_root=False, dir_fd=None):
     """Refuse a root or target round another user could have tampered with.
 
     lstat, so a leaf swapped for a symlink is judged as a link (its mode has
     the group/other-write bits) instead of as its target. Inside a private root
     (private_root=True) only the owner is checked: no other user can reach a
-    child, so its group/other bits are not a tampering signal.
+    child, so its group/other bits are not a tampering signal. dir_fd stats the
+    path's basename in that open directory instead.
     """
     try:
-        st = os.stat(path, follow_symlinks=False)
+        if dir_fd is None:
+            st = os.stat(path, follow_symlinks=False)
+        else:
+            st = os.stat(os.path.basename(path), dir_fd=dir_fd, follow_symlinks=False)
     except FileNotFoundError:
         return  # Already gone: there is nothing left to guard.
     except OSError as exc:
@@ -3319,11 +3325,7 @@ class _SweepCandidate:
         except Refusal as exc:
             return self.kept_unvouched(f"{MARKER_REFUSED_PREFIX}{exc}")
         if self.found is not None and self.found != self.tag:
-            return self.kept_unvouched(
-                MARKER_MISMATCH_REASON,
-                tail=f"its marker reads {quoted(self.found)}; remove it by hand once the "
-                "session with that tag is dead",
-            )
+            return self.kept_unvouched(MARKER_MISMATCH_REASON, tail=mismatch_tail(self.found))
         # A leftover's sweeper-made name is its evidence: a half-finished deletion
         # may have taken its marker and rounds, so only a root needs an rNN child.
         if self.found is None and self.kind == "root":
@@ -3937,15 +3939,18 @@ def _active_own_aside(root_real, session):
 
 
 def _aside_marker(aside):
-    """The session an aside's own marker names, or None when it cannot be read."""
+    """(the session an aside's own marker names, the marker's mtime), or (None, None)
+    when it cannot be read. Only the session's own begin, end and prune set that
+    mtime (their heartbeat); a sweeper's stamps, renames and deletes leave it."""
     try:
         fd = os.open(aside, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError:
-        return None
+        return None, None
     try:
-        return read_session_marker_at(fd, aside, owned=True)
+        found = read_session_marker_at(fd, aside, owned=True)
+        return found, os.stat(SESSION_MARKER, dir_fd=fd, follow_symlinks=False).st_mtime
     except (OSError, Refusal):
-        return None
+        return None, None
     finally:
         os.close(fd)
 
@@ -3960,7 +3965,7 @@ def own_aside_warning(root_real, session, root_present=False):
     """
     asides = [
         aside for aside, _ in _own_tag_asides(root_real, session)
-        if _aside_marker(aside) == session
+        if _aside_marker(aside)[0] == session
     ]
     if not asides:
         return None
@@ -3983,7 +3988,7 @@ def own_aside_warning(root_real, session, root_present=False):
             f"you need back to {quoted(root_real)} to keep its rounds, copy what you need out of the "
             f"others and never rename one over {quoted(root_real)} once it exists; a begin run "
             f"after they have been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h renames the most "
-            f"recently changed one back itself, and a sweep can discard the others when it "
+            f"recently used one back itself, and a sweep can discard the others when it "
             f"judges them idle"
         )
     aside = asides[0]
@@ -4006,7 +4011,7 @@ def own_aside_warning(root_real, session, root_present=False):
 
 
 def restore_own_aside(root_real, session):
-    """Rename this session's most recently changed aside back to the absent root's
+    """Rename this session's most recently used aside back to the absent root's
     name, never replacing anything: the aside's path, or None when no aside's own
     marker names the session or the rename fails (begin then makes a fresh root).
 
@@ -4014,13 +4019,16 @@ def restore_own_aside(root_real, session):
     working in it; one that has walked it but not yet moved it finds its name
     gone and skips it as vanished.
     """
-    asides = [
-        (aside, st) for aside, st in _own_tag_asides(root_real, session)
-        if _aside_marker(aside) == session
-    ]
+    asides = []
+    for aside, st in _own_tag_asides(root_real, session):
+        found, used = _aside_marker(aside)
+        if found == session:
+            asides.append((aside, used, max(st.st_mtime, st.st_ctime)))
     if not asides:
         return None
-    aside = max(asides, key=lambda item: max(item[1].st_mtime, item[1].st_ctime))[0]
+    # Most recently used: the marker's heartbeat, which a sweeper taking the aside
+    # over does not refresh; the aside's own times break a tie.
+    aside = max(asides, key=lambda item: (item[1], item[2]))[0]
     try:
         parent_fd = os.open(os.path.dirname(root_real), os.O_RDONLY | os.O_DIRECTORY)
     except OSError:
@@ -4070,6 +4078,20 @@ def _no_evidence_reason(detail, suffix=""):
     """The keep reason for a no-evidence verdict; detail names future-dated contents."""
     reason = NO_EVIDENCE_REASON + suffix
     return f"{reason}: {detail}" if detail else reason
+
+
+def mismatch_tail(found):
+    """The advice for a root kept because its marker names another session: that
+    session when the marker holds a tag, else what the marker reads, cut short."""
+    if SWEEP_TAG_RE.fullmatch(found):
+        return f"its marker names session {quoted(found)}; remove it by hand once that session is dead"
+    shown = quoted(found[:MARKER_QUOTE_MAX])
+    if len(found) > MARKER_QUOTE_MAX:
+        shown += f" (cut to its first {MARKER_QUOTE_MAX} characters)"
+    return (
+        f"its marker reads {shown}, which is not a session tag; remove it by hand once "
+        "no session is using it"
+    )
 
 
 def unjudged_warning(path, reason, again=False, tail=None):
@@ -4296,7 +4318,7 @@ def cmd_end(args):
                         raise Refusal(
                             f"round is not a plain directory inside the root: {quoted(round_dir)}"
                         )
-                    check_dir_safety(round_dir, "round", private_root=private)
+                    check_dir_safety(round_dir, "round", private_root=private, dir_fd=root_fd)
                     failures = safe_remove_at(
                         root_fd, args.label, round_dir, warnings
                     )
@@ -4544,7 +4566,7 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
                     failures.append((path, f"{type(exc).__name__}: {exc}"))
             continue
         if stat.S_ISDIR(st.st_mode):
-            reason = dir_unsafe_reason(path, private_root=private)
+            reason = dir_unsafe_reason(path, private_root=private, dir_fd=root_fd)
             if reason is not None:
                 report_unsafe(path, reason, warnings)
                 unsafe_left = True
@@ -4662,11 +4684,13 @@ def cmd_begin(args):
         lane_dir = os.path.join(round_dir, args.lane) if args.lane is not None else None
         lane_tmp = os.path.join(lane_dir, "tmp") if lane_dir is not None else None
 
-        target_state = path_state(round_dir)
+        # The round is judged in the root begin holds open: a sweep can move the root
+        # aside and back before the check below that the path still names it.
+        target_state = path_state_at(root_fd, args.label, round_dir)
         if target_state is not None:
-            if not stat.S_ISDIR(target_state.st_mode) or not in_root(round_dir, root_real):
+            if not stat.S_ISDIR(target_state.st_mode):
                 raise Refusal(f"target round is not a plain directory inside the root: {quoted(round_dir)}")
-            check_dir_safety(round_dir, "round", private_root=private)
+            check_dir_safety(round_dir, "round", private_root=private, dir_fd=root_fd)
             # Refuse a bad lane marker BEFORE any pruning: a refused begin must
             # destroy nothing, and write_lane_marker runs only after the prune.
             if args.lane is not None:
@@ -4690,7 +4714,7 @@ def cmd_begin(args):
         # accounting keeps a tampered round from displacing a safe one.
         safe_others = []
         for item in others:
-            reason = dir_unsafe_reason(item[0], private_root=private)
+            reason = dir_unsafe_reason(item[0], private_root=private, dir_fd=root_fd)
             if reason is None:
                 safe_others.append(item)
             else:
