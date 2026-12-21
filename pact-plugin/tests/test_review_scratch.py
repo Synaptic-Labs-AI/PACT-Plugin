@@ -11,6 +11,7 @@ import argparse
 import ast
 import errno
 import functools
+import inspect
 import json
 import os
 import re
@@ -10652,10 +10653,13 @@ def test_peer_review_tells_the_lead_what_a_begin_stopped_by_an_unexpected_error_
     sentence = (
         "Its `begin stopped before it finished` line names the rounds it pruned before the stop as "
         "`pruned=<labels>` (treat them as gone), each leftover as `failed=\"<path>\": \"<error>\"`, and each "
-        "directory it made as `made=`; re-running the same `begin` completes the rest."
+        "round, `tmp`, lane or lane `tmp` directory it made as `made=`. Re-run the same `begin` once; on exit 0 or "
+        "4 continue as **Dispatch: `begin` created its round**, otherwise record the round as not started as the "
+        "\"Cold lane did not run\" line with the error named."
     )
     assert "5 when it stopped on an unexpected error, which the message names as `stopped on an unexpected error`" in text
     assert sentence in text
+    assert "re-running the same `begin` completes the rest" not in text  # a fact, now an instruction
     root = make_root(tmp_path)
 
     def boom(*_args, **_kwargs):
@@ -10666,6 +10670,299 @@ def test_peer_review_tells_the_lead_what_a_begin_stopped_by_an_unexpected_error_
     assert rc == review_scratch.INTERNAL_ERROR, err
     phrase = _peer_review_trigger("begin stopped before it finished")
     assert f"review-scratch: warning: {phrase}: pruned=-" in err.splitlines()[-2], err
+
+
+def test_begin_stopped_by_an_unexpected_error_names_the_lane_directories_it_made(tmp_path, capsys, monkeypatch):
+    """A lane begin stopped by an unexpected error after it made its round names, in
+    made=, the round, its tmp, the lane and the lane's tmp, quoted and in the order
+    it made them."""
+    root = make_root(tmp_path)
+
+    def write_lane_marker(*_args, **_kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(review_scratch, "write_lane_marker", write_lane_marker)
+    rc, out, err = run(capsys, "begin", "--root", str(root), "--label", "r09", "--lane", "cold", "--min-free-gb", "0")
+    real = os.path.realpath(root)
+    made = ", ".join(
+        _q(os.path.join(real, *parts)) for parts in (("r09",), ("r09", "tmp"), ("r09", "cold"), ("r09", "cold", "tmp"))
+    )
+    assert rc == review_scratch.INTERNAL_ERROR, err
+    assert out == "", out
+    assert err.splitlines()[-2] == f"review-scratch: warning: begin stopped before it finished: pruned=-; made={made}", err
+    assert (root / "r09" / "cold" / "tmp").is_dir()  # no rollback on an unexpected error
+
+
+@pytest.mark.parametrize("change", ["changed", "made-again"])
+def test_prune_drops_the_failures_at_and_under_a_round_its_children_pass_keeps(tmp_path, capsys, monkeypatch, change):
+    """A round whose tmp the main pass failed to remove (failed= for its tmp and for
+    the round) and which then changes, or is made again at its name, before the
+    --keep 0 children pass is kept with the changed or late warning, and every
+    failure at or under it is dropped: exit 0 with root=left and no failed=."""
+    root = make_root(tmp_path)
+    (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
+    r01 = make_round(root, "r01", mtime=1_000, files=("old.txt", "tmp/x.txt"))
+    make_round(root, "r02", mtime=2_000, files=("old.txt",))
+    real_rmdir, real_children = os.rmdir, review_scratch.prune_root_children
+    refused = []
+
+    def rmdir(path, *args, dir_fd=None, **kwargs):
+        if path == "tmp" and dir_fd is not None and len(refused) < 2:
+            refused.append(path)  # both tries of the main pass
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+        return real_rmdir(path, *args, dir_fd=dir_fd, **kwargs) if dir_fd is not None else real_rmdir(path, *args, **kwargs)
+
+    def prune_root_children(*args, **kwargs):
+        failures = inspect.signature(real_children).bind(*args, **kwargs).arguments["failures"]
+        assert {os.path.relpath(item[0], os.path.realpath(root)) for item in failures} == {"r01", os.path.join("r01", "tmp")}, failures
+        if change == "changed":
+            (r01 / "LIVE-WORK").write_text("x", encoding="utf-8")
+        else:
+            os.rename(r01, root.parent / "r01-listed")
+            make_round(root, "r01", files=("LIVE-WORK",))
+        return real_children(*args, **kwargs)
+
+    monkeypatch.setattr(os, "rmdir", rmdir)
+    monkeypatch.setattr(review_scratch, "prune_root_children", prune_root_children)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    monkeypatch.undo()
+    path = _q(os.path.join(os.path.realpath(root), "r01"))
+    why = "it changed after prune listed the root" if change == "changed" else "a round made after prune listed the root"
+    assert refused == ["tmp", "tmp"], refused
+    assert rc == 0, err
+    assert "failed=" not in err, err
+    assert f"review-scratch: warning: prune kept {path}: {why}, so the root is kept\n" in err, err
+    assert "review-scratch: prune keep=0 kept=- pruned=r02 skipped=- root=left\n" in err, err
+    assert (root / "r01" / "LIVE-WORK").is_file()
+
+
+@pytest.mark.parametrize("left", ["a-failure-another-process-removed", "a-marker-it-recreated-and-removed"])
+def test_prune_stopped_after_its_filters_reports_the_filtered_lists(tmp_path, capsys, monkeypatch, left):
+    """Once prune has dropped the failures of a path gone by then (here removed by
+    another process before the children pass) and the recreated-marker warning of
+    a marker it removed again, an unexpected error after that point reports the
+    lists as filtered: no failed= for the gone round and no recreated warning."""
+    root = make_root(tmp_path)
+    if left == "a-failure-another-process-removed":
+        (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
+    make_round(root, "r01", mtime=1_000, files=("old.txt", "tmp/x.txt"))
+    real_rmdir, real_children = os.rmdir, review_scratch.prune_root_children
+    main = [True]
+
+    def rmdir(path, *args, dir_fd=None, **kwargs):
+        if left == "a-failure-another-process-removed" and main[0] and path == "tmp" and dir_fd is not None:
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+        return real_rmdir(path, *args, dir_fd=dir_fd, **kwargs) if dir_fd is not None else real_rmdir(path, *args, **kwargs)
+
+    def prune_root_children(*args, **kwargs):
+        main[0] = False
+        if left == "a-failure-another-process-removed":
+            assert inspect.signature(real_children).bind(*args, **kwargs).arguments["failures"], "no main-pass failure"
+            shutil.rmtree(root / "r01")  # another process removed it: the children pass finds nothing to retry
+        return real_children(*args, **kwargs)
+
+    def release_pins(_pins):
+        raise RuntimeError("boom")  # after both filters, as prune lets its pins go
+
+    monkeypatch.setattr(os, "rmdir", rmdir)
+    monkeypatch.setattr(review_scratch, "prune_root_children", prune_root_children)
+    monkeypatch.setattr(review_scratch, "release_pins", release_pins)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    monkeypatch.undo()
+    assert rc == review_scratch.INTERNAL_ERROR, err
+    assert err.splitlines()[-2] == "review-scratch: warning: prune stopped before it finished: pruned=r01", err
+    assert "failed=" not in err and "recreated" not in err, err
+
+
+def test_begin_stopped_after_its_free_space_prune_reports_no_failure_for_a_round_it_removed(tmp_path, capsys, monkeypatch):
+    """A round whose tmp clear failed and that begin's free-space prune then removed
+    is no leftover, so an unexpected error after that prune reports no failed= for it."""
+    root = make_root(tmp_path)
+    r1 = make_round(root, "r1", mtime=1_000, files=("old.txt",))
+    make_round(root, "r2", mtime=2_000, files=("old.txt",))
+    real_clear = review_scratch.clear_tmp
+    measured = []
+
+    def clear_tmp(path, failures, *args, **kwargs):
+        if os.path.basename(path) == "r1":
+            failures.append((os.path.join(path, "tmp"), "PermissionError: [Errno 13] Permission denied"))
+            return None
+        return real_clear(path, failures, *args, **kwargs)
+
+    def measure_free(_path):
+        measured.append(True)
+        if len(measured) == 1:
+            return 0  # below the threshold: the free-space prune runs
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(review_scratch, "clear_tmp", clear_tmp)
+    monkeypatch.setattr(review_scratch, "measure_free", measure_free)
+    rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r3", "--keep", "4", "--min-free-gb", "100")
+    assert rc == review_scratch.INTERNAL_ERROR, err
+    assert len(measured) == 2, measured
+    assert not r1.exists(), err
+    assert err.splitlines()[-2] == "review-scratch: warning: begin stopped before it finished: pruned=r2,r1", err
+
+
+def test_prune_stopped_in_its_children_pass_keeps_the_failure_of_a_round_whose_name_extends_a_kept_one(
+    tmp_path, capsys, monkeypatch
+):
+    """Dropping the failures of a round the children pass keeps (r1) drops only that
+    round's own: r10's failure from the main pass stays, so an unexpected error at
+    r10's retry still names it in failed=."""
+    root = make_root(tmp_path)
+    (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
+    r1 = make_round(root, "r1", mtime=1_000, files=("old.txt",))
+    make_round(root, "r10", mtime=2_000, files=("old.txt",))
+    make_round(root, "r2", mtime=3_000, files=("old.txt",))
+    real_remove, real_children = review_scratch.safe_remove_at, review_scratch.prune_root_children
+    main = [True]
+
+    def safe_remove_at(parent_fd, name, display_path, warnings, expected=None, confirmed=None, listed=None):
+        if name in ("r1", "r10") and main[0]:
+            return [(display_path, "PermissionError: [Errno 13] Permission denied")]
+        if name == "r10":
+            raise RuntimeError("boom")  # its retry, after r1 was kept
+        return real_remove(parent_fd, name, display_path, warnings, expected=expected, confirmed=confirmed, listed=listed)
+
+    def prune_root_children(*args, **kwargs):
+        main[0] = False
+        (r1 / "LIVE-WORK").write_text("x", encoding="utf-8")  # r1 changed: kept by the children pass
+        return real_children(*args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "safe_remove_at", safe_remove_at)
+    monkeypatch.setattr(review_scratch, "prune_root_children", prune_root_children)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    real = os.path.realpath(root)
+    assert rc == review_scratch.INTERNAL_ERROR, err
+    assert f"review-scratch: warning: prune kept {_q(os.path.join(real, 'r1'))}: it changed after prune listed the root" in err, err
+    assert err.splitlines()[-2] == (
+        f"review-scratch: warning: prune stopped before it finished: pruned=r2; "
+        f"failed={_q(os.path.join(real, 'r10'))}: {_q('PermissionError: [Errno 13] Permission denied')}"
+    ), err
+
+
+def test_prune_lists_rounds_its_later_pass_removed_in_listing_order(tmp_path, capsys, monkeypatch):
+    """Rounds the --keep 0 later pass removes on their retry are listed in pruned=
+    in the listing's order, as if the main pass had removed them."""
+    root = make_root(tmp_path)
+    (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
+    for number in (1, 2, 3):
+        make_round(root, f"r0{number}", mtime=number * 1_000, files=("old.txt", "tmp/x.txt"))
+    real_rmdir, real_remove, real_children = os.rmdir, review_scratch.safe_remove_at, review_scratch.prune_root_children
+    main, current = [True], []
+
+    def safe_remove_at(parent_fd, name, *args, **kwargs):
+        current[:] = [name]
+        return real_remove(parent_fd, name, *args, **kwargs)
+
+    def rmdir(path, *args, dir_fd=None, **kwargs):
+        if main[0] and path == "tmp" and dir_fd is not None and current[0] in ("r01", "r02"):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+        return real_rmdir(path, *args, dir_fd=dir_fd, **kwargs) if dir_fd is not None else real_rmdir(path, *args, **kwargs)
+
+    def prune_root_children(*args, **kwargs):
+        main[0] = False
+        return real_children(*args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "safe_remove_at", safe_remove_at)
+    monkeypatch.setattr(os, "rmdir", rmdir)
+    monkeypatch.setattr(review_scratch, "prune_root_children", prune_root_children)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    monkeypatch.undo()
+    assert rc == 0, err
+    assert "review-scratch: prune keep=0 kept=- pruned=r03,r02,r01 skipped=- root=removed\n" in err, err
+    assert not root.exists()
+
+
+def test_prune_stopped_after_its_later_pass_removed_a_round_names_it_pruned_not_failed(tmp_path, capsys, monkeypatch):
+    """A round the --keep 0 later pass removes on its retry is pruned at once: an
+    unexpected error at the next round's retry names it in pruned= with no failed=
+    for it or its tmp, while the round still failing keeps its failed= entries."""
+    root = make_root(tmp_path)
+    (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
+    for number in (1, 2, 3):
+        make_round(root, f"r0{number}", mtime=number * 1_000, files=("old.txt", "tmp/x.txt"))
+    real_rmdir, real_remove = os.rmdir, review_scratch.safe_remove_at
+    main, current = [True], []
+
+    def safe_remove_at(parent_fd, name, display_path, warnings, expected=None, confirmed=None, listed=None):
+        current[:] = [name]
+        if not main[0] and name == "r02":
+            raise RuntimeError("boom")  # r02's retry, after r01's retry removed it
+        return real_remove(parent_fd, name, display_path, warnings, expected=expected, confirmed=confirmed, listed=listed)
+
+    def rmdir(path, *args, dir_fd=None, **kwargs):
+        if main[0] and path == "tmp" and dir_fd is not None and current[0] in ("r01", "r02"):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+        return real_rmdir(path, *args, dir_fd=dir_fd, **kwargs) if dir_fd is not None else real_rmdir(path, *args, **kwargs)
+
+    real_children = review_scratch.prune_root_children
+
+    def prune_root_children(*args, **kwargs):
+        main[0] = False
+        return real_children(*args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "safe_remove_at", safe_remove_at)
+    monkeypatch.setattr(os, "rmdir", rmdir)
+    monkeypatch.setattr(review_scratch, "prune_root_children", prune_root_children)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    monkeypatch.undo()
+    real = os.path.realpath(root)
+    stopped = err.splitlines()[-2]
+    assert rc == review_scratch.INTERNAL_ERROR, err
+    assert not (root / "r01").exists() and (root / "r02").is_dir()
+    assert stopped.startswith("review-scratch: warning: prune stopped before it finished: pruned=r03,r01; failed="), err
+    assert _q(os.path.join(real, "r01")) not in stopped and _q(os.path.join(real, "r01", "tmp")) not in stopped, err
+    assert f"failed={_q(os.path.join(real, 'r02'))}: " in stopped, err
+
+
+def test_begin_stopped_while_it_reports_its_sweep_still_prints_the_sweeps_warnings(tmp_path, capsys, monkeypatch):
+    """An unexpected error while begin builds its sweep report, after the sweep
+    gave warnings, still prints those warnings before the stopped line."""
+    parent = sweep_parent_dir(tmp_path)
+    root = parent / f"pact-review-{OWN}"
+    root.mkdir(mode=0o700)
+    (root / review_scratch.SESSION_MARKER).write_text(OWN + "\n", encoding="utf-8")
+
+    def sweep_parent(_parent, _session, _hours, _dry_run, warnings, result, **_kwargs):
+        warnings.append("review-scratch: warning: SWEEP-LINE")
+        return result
+
+    def sweep_failed_lines(_result):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(review_scratch, "sweep_parent", sweep_parent)
+    monkeypatch.setattr(review_scratch, "sweep_failed_lines", sweep_failed_lines)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r1", "--min-free-gb", "0"
+    )
+    assert rc == review_scratch.INTERNAL_ERROR, err
+    assert out == "", out
+    assert err.splitlines() == [
+        "review-scratch: warning: SWEEP-LINE",
+        "review-scratch: warning: begin stopped before it finished: pruned=-",
+        'review-scratch: error: begin stopped on an unexpected error: "RuntimeError: boom"',
+    ], err
+
+
+def test_prune_of_an_absent_root_stopped_by_an_unexpected_error_prints_no_summary_line(tmp_path, capsys, monkeypatch):
+    """A prune that finds its root absent looks for this session's aside before it
+    writes its summary, so an unexpected error there prints only the stopped line
+    and the error line."""
+    parent = sweep_parent_dir(tmp_path)
+    root = parent / f"pact-review-{OWN}"
+
+    def own_aside_warning(*_args, **_kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(review_scratch, "own_aside_warning", own_aside_warning)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--session", OWN, "--keep", "0")
+    assert rc == review_scratch.INTERNAL_ERROR, err
+    assert err.splitlines() == [
+        "review-scratch: warning: prune stopped before it finished: pruned=-",
+        'review-scratch: error: prune stopped on an unexpected error: "RuntimeError: boom"',
+    ], err
 
 
 @pytest.mark.parametrize("command", ["end", "sweep"])
@@ -20958,7 +21255,9 @@ def _days(hours):
         "error's own text shows a file name in Python's escaped repr, and argparse's usage errors echo the "
         "arguments as typed.",
         "Every `prune` names each path it could not remove once in `failed=`, and only while that path is "
-        "still in the root, even one a sweep moved aside; a round gone by then is listed as pruned.",
+        "still in the root, even one a sweep moved aside, except at or under a round it keeps as made or changed "
+        "after it listed the root, whose `prune kept` warning names it instead; a round gone by then is listed as "
+        "pruned.",
         "A `--keep 0` root moved aside with something still left in it also reports `root=gone`, names what "
         "is left, and exits 4 when a deletion failed.",
         "The `end` and `begin` status lines (`absent=`, `removed=`, `left=`, `root=`) print their paths "
@@ -21066,14 +21365,15 @@ def _days(hours):
         "a second try, or by `prune --keep 0`'s later pass, only as the failed try left it: one whose entries "
         "changed since (its ctime differs) is kept, with `changed before removal` at the second try and with "
         "`prune kept \"PATH\": it changed after prune listed the root, so the root is kept` at that later pass. "
-        "No later pass of the same command removes it: `prune --keep 0` keeps that "
-        "round and exits 4, `begin`'s pruning for free space skips it, and `begin` does not clear the "
+        "No later pass of the same command removes it: `prune --keep 0` keeps that round, and exits 4 when its "
+        "second try refused it and 0 with `root=left` when the later pass kept it, `begin`'s pruning for free space skips it, and `begin` does not clear the "
         "lanes of a round its `tmp` clear refused. Below those names a second try lists each directory "
         "afresh, so a directory swapped in there between tries is deleted with the rest.",
         "Every removal walk holds one descriptor per directory level, and `prune` and `begin` also hold one for "
         "each round they are about to remove, at most half the soft `RLIMIT_NOFILE`, from before the first removal "
-        "until the round is gone or the command ends (on a system without `O_PATH`, until that round's own "
-        "removal opens it, or to the end of the command when that open finds another directory). A round one of "
+        "until the round is gone or, for `prune`, the command ends (`begin` closes them after each removal pass; on "
+        "a system without `O_PATH`, until that round's own removal opens it, or until then when that open finds "
+        "another directory). A round one of "
         "them made readable to hold it open and then keeps before it starts to remove it gets its mode back; one "
         "kept after a failed removal try keeps mode `0700`. A round deeper "
         "than the descriptors left allow stops with `Too many open files`, is kept and reported (exit 4), and needs "
@@ -21085,7 +21385,10 @@ def _days(hours):
         "An unexpected error in any command exits 5 with one last line, `review-scratch: error: COMMAND stopped "
         "on an unexpected error: \"TYPE: MESSAGE\"`, and no traceback; before it, `begin` and `prune` print their "
         "warnings and `COMMAND stopped before it finished: pruned=LABELS` with any `failed=` and, for `begin`, "
-        "`made=` entries, and a re-run completes the rest.",
+        "`made=` entries (each round, `tmp`, lane or lane `tmp` directory it made; a root it made stays, as on any "
+        "refusal), and a re-run completes the rest. That line names a round `prune --keep 0`'s later pass removed "
+        "as pruned, with no `failed=` for it, and `begin`'s carries the warnings its sweep gave before the stop; a "
+        "`prune` that finds its root absent prints no summary line before it.",
         "Inside a private root, `begin`, `end` and `prune` no longer refuse or skip a round that is "
         "group- or other-writable.",
         "Peer review: give each round a label no earlier round used and use it for every `begin` of that "
@@ -21130,8 +21433,9 @@ def _days(hours):
         "differs), before `begin` starts to remove it is kept with `begin kept \"PATH\": it changed after begin listed the "
         "root`, and one it cannot hold open with `begin kept \"PATH\": cannot hold it open to check it is the round "
         "listed: ERROR`; neither counts as pruned or failed. One already gone counts as pruned.",
-        "- Peer review, exit 5: a `begin` that stopped on an unexpected error is a round not started, recorded "
-        "with the error (its `begin stopped before it finished` line names what was pruned and left), and in a warm lane it stops the remaining warm dispatches; an `end` that did is "
+        "- Peer review, exit 5: a `begin` that stopped on an unexpected error is re-run once; unless that re-run "
+        "exits 0 or 4 the round is not started and is recorded with the error (its `begin stopped before it "
+        "finished` line names what was pruned and left), and in a warm lane it stops the remaining warm dispatches; an `end` that did is "
         "recorded with the error and the round path.",
         "A sweep error prints `sweep stopped: ERROR` and `begin` still creates its round. An error message "
         "holding a character that is not printable, such as a newline, is JSON-quoted there.",
@@ -21298,6 +21602,9 @@ def test_the_changelog_drops_the_replaced_release_wording(phrase):
     "before `begin` held it open is kept",
     "An internal error exits 1 with a traceback.", "to the end of the command when that open fails",
     "and then keeps gets its mode back", "removal opens it). A round", "and no traceback.",
+    "keeps that round and exits 4, `begin`", "even one a sweep moved aside; a round gone",
+    "until the round is gone or the command ends (on a system", "`made=` entries, and a re-run",
+    "is a round not started, recorded", "or to the end of the command when that open finds another directory",
     "recorded with the error, and in a warm lane",
     "low-free-space prune checks each round against the directory at its name",
 ])
@@ -21883,8 +22190,9 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "chmod runs, which only your own processes could redirect;",
             "Every removal walk holds one descriptor per directory level of the tree, and prune and begin also hold "
             "one for each round they are about to remove, at most half the soft RLIMIT_NOFILE, from before the first "
-            "removal until the round is gone or the command ends (without O_PATH, until that round's own removal "
-            "opens it, or to the end of the command when that open finds another directory); a tree deeper than the descriptors left allow is kept and reported as a leftover (exit 4); remove it by "
+            "removal until the round is gone or, for prune, the command ends (begin closes them after each removal "
+            "pass; without O_PATH, until that round's own removal opens it, or until then when that open finds "
+            "another directory); a tree deeper than the descriptors left allow is kept and reported as a leftover (exit 4); remove it by "
             "hand.",
             "A name that holds a different directory when the delete reopens it after finding it not empty, or when "
             "a second try reopens it by name (a round that end, prune or begin removes, and in a kept round that "
@@ -21913,9 +22221,11 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "Exit 4 means a deletion failed after one retry. Exit 5 means the command stopped on an unexpected "
             "error, shown as one last line, 'review-scratch: error: COMMAND stopped on an unexpected error: "
             "\"TYPE: MESSAGE\"'; before it, begin and prune print their warnings and 'COMMAND stopped before it "
-            "finished: pruned=LABELS', with failed= for each leftover and, for begin, made= for each directory it "
-            "made, naming what was done before the stop; a re-run completes the rest. Reports and warnings go to stderr.",
-        ], ["Exit codes: 0 ok;", "removal opens it);", "\"TYPE: MESSAGE\"'. Reports", "traceback); 2 a safety refusal", "or an internal error (with a traceback)",
+            "finished: pruned=LABELS', with failed= for each leftover and, for begin, made= for each round, tmp, lane "
+            "or lane tmp directory it made (a root it made stays, as on any refusal), naming what was done before the "
+            "stop; a re-run completes the rest. Reports and warnings go to stderr.",
+        ], ["Exit codes: 0 ok;", "removal opens it);", "made= for each directory it made",
+            "or the command ends (without O_PATH", "or to the end of the command when that open finds", "\"TYPE: MESSAGE\"'. Reports", "traceback); 2 a safety refusal", "or an internal error (with a traceback)",
             "to the end of the command when that open fails",
             "A tree deeper than RLIMIT_NOFILE allows (one descriptor per directory level)",
             "changes the mode of the entry it checked, never a link swapped in at its name", "disabled); 3 ", "or the round or lane above it", "when the delete lists it again", "20 s", "1 usage or environment error", "2 safety refusal;", "non-directory, unsafe or unreadable root",
@@ -22081,7 +22391,8 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "the session marker's name makes prune refuse (exit 2).",
             "Keep the newest --keep rounds under --root and remove the others. It names each path it could not "
             "remove once in failed=, and only while that path is still in the root, even one a sweep has moved aside "
-            "(a round gone by then counts as pruned).",
+            "(a round gone by then counts as pruned), except at or under a round it keeps as made or changed after it "
+            "listed the root, whose warning names it instead.",
             "With --keep 0 it also names each file named like a round it removes (only in a private root; elsewhere "
             "such a file keeps the root, with a 'not a directory' warning) on its own line after the summary line, as "
             "'review-scratch: prune removed PATH (not a round)'; the session marker and the sweep record files go "

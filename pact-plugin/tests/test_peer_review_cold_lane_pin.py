@@ -2871,3 +2871,26 @@ def test_the_documented_failed_shape_is_what_the_helper_prints():
             '"<error>"', json.dumps(error, ensure_ascii=False))
         assert "<" not in filled, f"{form!r} keeps a placeholder outside quotes"
         assert printed == "; " + filled, (printed, form)
+
+
+def _peer_review_paragraph(marker: str) -> str:
+    """The blank-line-delimited paragraph of peer-review.md holding marker, folded."""
+    text = _peer_review_text()
+    hits = [block for block in text.split("\n\n") if marker in block]
+    assert len(hits) == 1, f"peer-review.md has {len(hits)} paragraphs holding {marker!r}"
+    return _folded(hits[0])
+
+
+@pytest.mark.parametrize("marker, clause", [
+    ("**Review scratch: refusals.**",
+     "if the re-run still fails, or on exit 3 or 5, stop the remaining warm dispatches and record the refusal "
+     "in the review doc — do not dispatch that reviewer or any later warm reviewer of the round,"),
+    ("If `end` exits 4,",
+     ". if `end` exits 5, record the error and the round path in the review doc and continue."),
+], ids=["warm-begin-exit-3-or-5-stops-the-warm-dispatches", "end-exit-5-is-recorded-and-the-round-goes-on"])
+def test_peer_review_says_what_the_lead_does_on_a_warm_begin_or_end_exit_5(marker, clause):
+    """A warm lane's begin that exits 3 or 5 stops the remaining warm dispatches,
+    and an end that exits 5 is recorded with the round path while the round goes on:
+    each rule is bound from its sentence start through its action, so deleting the
+    exit code, inverting the action or negating it reds here."""
+    assert _folded(clause) in _peer_review_paragraph(marker), clause
