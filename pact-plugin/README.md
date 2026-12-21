@@ -1,6 +1,6 @@
 # PACT — Orchestration Harness for Claude Code
 
-> **Version**: 4.9.9
+> **Version**: 4.9.10
 
 Turn a single Claude Code session into a managed team of specialist AI agents that prepare, design, build, and test your code systematically.
 
@@ -44,6 +44,10 @@ Then add `~/.claude/teams` and `~/.claude/pact-sessions` to your `additionalDire
   }
 }
 ```
+
+> **Note:** If you set `CLAUDE_CONFIG_DIR`, the `agent-memory`, `teams` and `pact-sessions` entries above mean those directories inside `$CLAUDE_CONFIG_DIR`, so write those entries with that directory in place of `~/.claude`, and in an `allow` rule start an absolute path with `//`, as in `Write(//opt/claude/agent-memory/**)`. The `pact-memory` and `pact-telegram` rules keep `~/.claude` either way, because PACT's memory database and Telegram config live under your home directory by default, and `CLAUDE_CONFIG_DIR` does not move them. PACT's hooks also keep session tracking in `pact-memory/session-tracking` inside the config directory, which needs no permission rule. With `CLAUDE_CONFIG_DIR` set, the global settings file is `$CLAUDE_CONFIG_DIR/settings.json`.
+
+> **Host requirement:** the host's shell must be able to reach the Claude config directory (`~/.claude`, or `$CLAUDE_CONFIG_DIR` when set), including its `agent-memory`, `teams`, `tasks`, `pact-sessions` and `protocols` directories and, on a default install, its `plugins` directory, because PACT's instructions read those from the shell. With `CLAUDE_CONFIG_DIR` set, the shell must also reach `~/.claude/pact-memory`, where the memory database stays, and `~/.claude/pact-backlog`, where the cross-session backlog stays. Agent-memory writes use the file tools, not the shell. PACT does not support a host whose shell cannot reach these directories. `CLAUDE_CONFIG_DIR` must be an absolute path, because PACT's shell commands do not expand a leading `~` in it.
 
 > **Note:** Bash allow rules are intentionally omitted — they are [fragile](https://docs.anthropic.com/en/docs/claude-code/settings#permission-settings) for commands with arguments. When agents run `mkdir` or `rm` in `~/.claude/` paths, select **"Yes, and always allow from this project"** to add the rule automatically.
 

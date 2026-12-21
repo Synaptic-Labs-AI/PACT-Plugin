@@ -18,7 +18,7 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
-## v4.9.9: sweep dead sessions' review scratch, let prune remove the whole root
+## v4.9.10: sweep dead sessions' review scratch, let prune remove the whole root
 
 ### Summary
 
@@ -72,6 +72,33 @@ Review roots left behind by sessions that ended without wrap-up are now removed 
 ### Why
 
 On one host, the roots of three ended sessions held 9.3 GB: the rounds, and the clones reviewers made inside those rounds, of sessions that never reached wrap-up. The sweep removes only roots named `pact-review-<session tag>` and the asides a sweep left behind, never a directory with any other name, such as one a reviewer made beside the roots.
+
+## v4.9.9: agent memory on relocated or sandboxed config directories
+
+### Summary
+
+PACT's setup notes now say which paths follow a Claude config directory moved with `CLAUDE_CONFIG_DIR`, and make shell access to that directory a host requirement. A host whose shell cannot reach those directories is not supported. Guidance for a shell check that fails on such a host, and a file-tools fallback, are not included; both are tracked in issue #1767. PACT never builds the agent-memory path itself (the platform hands each agent its directory), so the change is documentation and instruction hardening, with no new setting or environment variable.
+
+### What landed
+
+- Both READMEs, permission snippet: it keeps its literal `~/.claude` paths so it still copy-pastes. A note beside it says that with `CLAUDE_CONFIG_DIR` set, the `agent-memory`, `teams` and `pact-sessions` entries mean those directories inside `$CLAUDE_CONFIG_DIR`, and an `allow` rule starts that absolute path with `//`, as in `Write(//opt/claude/agent-memory/**)`. The `pact-memory` and `pact-telegram` rules keep `~/.claude`, because `CLAUDE_CONFIG_DIR` does not move them. Session tracking needs no rule, and the settings file is `$CLAUDE_CONFIG_DIR/settings.json`.
+- Both READMEs, host requirement: the host's shell must reach the Claude config directory (`agent-memory`, `teams`, `tasks`, `pact-sessions`, `protocols` and, on a default install, `plugins`), which PACT's instructions read from the shell, and, with `CLAUDE_CONFIG_DIR` set, `~/.claude/pact-memory` (the memory database) and `~/.claude/pact-backlog` (the cross-session backlog); agent-memory writes use the file tools. A host whose shell cannot reach these directories is not supported. `CLAUDE_CONFIG_DIR` must be an absolute path, because PACT's shell commands do not expand a leading `~` in it.
+- Config-directory paths in commands: the lead's task-file reads in the orchestrator, `orchestrate` and the protocols use `{config_dir}`, defined near its first use. Lead definitions take it from `{session_dir}` minus its last three path segments, falling back to one `echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"` when `{session_dir}` is unavailable; teammate-read definitions run that `echo`, and the unattended-runs reference tells a person to run it in a shell. The agent-teams skill's example of the lead's raw read now uses `jq '.metadata | {handoff, teachback_submit}'`, which runs.
+- Agent-teams skill, shell checks: the limit-count command takes the single-quoted absolute path of the `MEMORY.md` index in the agent's memory directory; the reachability command single-quotes its directory argument. The agent runs both exactly as given, with only the path filled in, inside the single quotes around its placeholder, and each `'` written as `'\''`. Nothing more is said about a check that fails; guidance for one on a sandboxed host and the file-tools fallback are tracked in issue #1767.
+- Agent-teams skill and orchestrator, stale anchor: a stale anchor now also covers an append `Edit` refused because the file was modified since it was read; either way the agent re-reads the file and retries the `Edit`. The orchestrator's own index rule defines a stale anchor the same way, and the skill's reachability-command step treats a modified-since-read refusal like a no-match: stop, re-run the command, re-read the file from disk, and apply the fresh block.
+- Handoff-harvest skill, ledger read: an `awk` error, or an extract with no `## team=` header line for the secretary's own team after the `Grep` header count returned `1`, is no longer read as an empty processed set. The secretary refuses and reports to the team-lead, quoting the `awk` error or stating that the extract had no header line. Before, that case read as nothing processed yet and could re-save every HANDOFF.
+- `tests/test_agent_memory_leaf_construction.py`: its docstring and failure message no longer recommend the `~/.claude/agent-memory/` spelling, which the prose-root gate bans in the same files; they now point at "the agent-memory directory the platform gave you". The pass rows for a mention with no leaf are kept and relabelled, and the over-block test, now `test_predicate_passes_text_that_names_no_leaf`, says the text names no leaf and is not to be changed to satisfy it; no assertion changed.
+- `tests/test_readme_config_dir_note.py` (new), both READMEs: the block from the blank above the note to the blank after the host-requirement line verbatim, then the line opening "> **Note:** Bash allow rules", with no blockquote line directly above; the snippet's agent-memory rules, then the note, with no fence or heading between; the note's two classifications, disjoint and together every snippet directory once. A code arm checks each path, resolved with `CLAUDE_CONFIG_DIR` relocated, against that classification and the host requirement's `~/.claude` directories.
+- `tests/test_agent_memory_shell_reach.py` (new), the Index upkeep rule: four one-line paragraphs, blank-separated, directly between the "Save concise notes" and "If you're working without an assigned task" paragraphs, the fourth the shell-check sentence verbatim, after both commands; none of "exits non-zero", "do not append to or roll up" or "missing from the index", nor "pending" with "pointer" in one sentence; the reachability command quoting its directory; the limit count, on the absolute index path, run in bash on a path with a quote.
+- `tests/test_harvest_ledger_read_contract.py`: four Step 8 arms that read the skill file for the refusal on an `awk` error or on an extract with no header line after a count of `1`; two bind it to "processed set: refuse and report", one checks that it sits in the count-of-one branch, and one that it comes before "Otherwise, append.", with no append ahead of it in that branch. The real-ripgrep arm now calls `rg` by name, which its skipif guarantees is on PATH.
+- `tests/test_index_append_method_pinned.py`: a phrase pin for what a stale anchor is (its anchor no longer matches, or the file has been modified since you read it); the orchestrator's stale-anchor pin carries that modified-since-read case, and the reachability paragraph is pinned whole as its raw source line, stop and re-read step included; the re-read-and-retry pins on both surfaces and the satellite-check pin start at the word ahead of their clause; an unused helper was deleted.
+- `tests/test_prose_root_gate.py`: a control proving the gate flags the agent-memory root and that no allowlist entry licenses it; pins on each lead file's count of `"{config_dir}/tasks/` reads with no `${CLAUDE_CONFIG_DIR` there, and on each `{config_dir}` carrier's reader, lead or teammate, and its matching definition, with controls per file.
+- `tests/test_acceptance_stall_census.py`, `tests/test_acceptance_stall_gate.py`: the lead's documented task-file read is `cat "{config_dir}/tasks/..."`, and the gate tests read it with an absolute root in place of `{config_dir}`.
+- `testing/scenario-memory-layer-interaction.md`: the three manual steps that name `~/.claude/agent-memory/` now say what the path is under `CLAUDE_CONFIG_DIR`, and the `ls` commands use `"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/agent-memory/"`.
+
+### Why
+
+A host reported that PACT hardcodes `~/.claude/agent-memory` and that a sandboxed shell cannot reach it. No PACT hook or script builds that path, so there was nothing for a new variable to configure; what was missing was a statement of which paths follow `CLAUDE_CONFIG_DIR`, the shell-access requirement, and a harvest ledger read that refuses and reports the error instead of reprocessing.
 
 ## v4.9.8: stable reason for a handoff emit with no session context
 

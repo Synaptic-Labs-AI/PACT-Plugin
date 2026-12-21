@@ -20051,8 +20051,8 @@ def test_the_finish_command_keeps_the_age_begin_used_when_the_environment_names_
     assert idle.is_dir()
 
 
-def _changelog_entry(version="4.9.9"):
-    """The v4.9.9 CHANGELOG section, whitespace-collapsed. The version is literal,
+def _changelog_entry(version="4.9.10"):
+    """The v4.9.10 CHANGELOG section, whitespace-collapsed. The version is literal,
     not read from plugin.json, so a later release's bump leaves these pins on the
     notes they were written for."""
     text = (Path(__file__).resolve().parents[2] / "CHANGELOG.md").read_text(encoding="utf-8")
@@ -20478,7 +20478,7 @@ def test_the_changelog_drops_the_wording_its_rules_replaced(phrase):
 
 def test_no_instruction_or_release_note_says_the_sweep_deletes_nothing_in_this_sessions_root():
     """The sweep replaces and removes its own record and temporary files in this
-    session's own root, so no command file and no v4.9.9 note may say it deletes
+    session's own root, so no command file and no v4.9.10 note may say it deletes
     nothing there; the rule is that it never deletes a round there."""
     phrases = ("never deletes anything in this session's own root", "deletes nothing in this session's own root")
     commands = sorted((Path(__file__).resolve().parents[1] / "commands").glob("*.md"))

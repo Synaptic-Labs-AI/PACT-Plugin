@@ -40,10 +40,9 @@ You can also set it permanently in `{config_dir}/settings.json`:
 ```
 
 `{config_dir}` is this session's Claude config root — the value of
-`$CLAUDE_CONFIG_DIR` when set and non-empty, otherwise `$HOME/.claude`. Read it
-off an absolute path the platform already injected into your context — your
-plugin root is `{config_dir}/plugins/…` — rather than shelling out for the
-variable. Substitute it before running any command; never assume `~/.claude`.
+`$CLAUDE_CONFIG_DIR` when set and non-empty, otherwise `$HOME/.claude`. To find
+it, run `echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"` in a shell and use the path
+it prints. Substitute it before running any command; never assume `~/.claude`.
 
 ### The second channel: a job finishing into an empty room
 

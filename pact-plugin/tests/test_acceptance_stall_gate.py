@@ -2524,7 +2524,8 @@ def _work_delivered(seam: Seam, number: int = 5) -> str:
 
 
 def _documented(task_id: str, field: str = "handoff") -> dict:
-    path = "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" + f"/tasks/{TEAM}/{task_id}.json"
+    # The documented read with {config_dir} substituted by an absolute root.
+    path = f"/config-root/tasks/{TEAM}/{task_id}.json"
     return _cat(path, f".metadata.{field}")
 
 
@@ -3832,7 +3833,7 @@ def test_reads_are_never_counted_or_denied(seam, stopped):
         "owner": "team-lead", "metadata": {},
     })
     before = seam.seed_stopped() if stopped else None
-    documented = "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" + f"/tasks/{TEAM}/101.json"
+    documented = f"/config-root/tasks/{TEAM}/101.json"
     reads = [
         ("Read", {"file_path": str(seam.tasks_dir / "101.json")}),
         ("Read", {"file_path": str(seam.tasks_dir / "301.json")}),
