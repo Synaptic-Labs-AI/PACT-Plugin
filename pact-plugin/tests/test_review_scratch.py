@@ -1518,10 +1518,10 @@ def test_keep_zero_reports_a_recreated_marker_only_when_the_marker_stays(tmp_pat
     if case == "round-left":
         real_remove = review_scratch.safe_remove_at
 
-        def fail_r1(parent_fd, name, display_path, warnings):
+        def fail_r1(parent_fd, name, display_path, warnings, expected=None):
             if name == "r1":
                 return [(display_path, "PermissionError: simulated")]
-            return real_remove(parent_fd, name, display_path, warnings)
+            return real_remove(parent_fd, name, display_path, warnings, expected=expected)
 
         monkeypatch.setattr(review_scratch, "safe_remove_at", fail_r1)
     real = os.path.realpath(root)
@@ -2408,7 +2408,10 @@ def test_the_repair_docstring_states_the_plain_chmod_it_keeps_in_a_parent_only_w
 @pytest.mark.parametrize("o_path", ["with-o-path", "without-o-path"])
 @pytest.mark.parametrize(
     "arm",
-    ["tmp-file", "tmp-link", "lane-file", "lane-link", "lane-tmp-file", "lane-marker-directory", "round-unsearchable"],
+    [
+        "tmp-file", "tmp-link", "lane-file", "lane-link", "lane-tmp-file", "lane-marker-directory",
+        "round-unsearchable", "lane-round-unsearchable",
+    ],
 )
 def test_begin_refuses_a_bad_target_entry_though_another_tree_stands_at_its_path_during_the_checks(
     tmp_path, capsys, monkeypatch, arm, o_path
@@ -2418,6 +2421,8 @@ def test_begin_refuses_a_bad_target_entry_though_another_tree_stands_at_its_path
     round is clean put at its path across those checks and moved back before the
     prune, still refuses with the same text and exit code as with no swap, and
     prunes nothing."""
+    if arm.endswith("round-unsearchable") and os.geteuid() == 0:
+        pytest.skip("root bypasses directory permissions")
     if o_path == "without-o-path":
         monkeypatch.delattr(os, "O_PATH", raising=False)
     root = make_root(tmp_path)
@@ -2444,7 +2449,7 @@ def test_begin_refuses_a_bad_target_entry_though_another_tree_stands_at_its_path
     clean = make_round(other, "r03", mtime=3_000)
     (clean / "tmp").mkdir(mode=0o700)
     (clean / "warm" / "tmp").mkdir(mode=0o700, parents=True)
-    if arm == "round-unsearchable":
+    if arm.endswith("round-unsearchable"):
         os.chmod(target, 0o600)
     argv = ["begin", "--root", str(root), "--label", "r03", "--keep", "1", "--min-free-gb", "0", *lane]
     try:
@@ -2485,9 +2490,15 @@ def test_begin_refuses_a_bad_target_entry_though_another_tree_stands_at_its_path
         "lane-tmp-file": f"scratch path must be a directory: {_q(os.path.join(real_target, 'warm', 'tmp'))}",
         "lane-marker-directory": "lane marker must be a regular file: "
         + _q(os.path.join(real_target, review_scratch.LANE_MARKER_PREFIX + "warm")),
-        "round-unsearchable": f"cannot inspect {_q(os.path.join(real_target, 'tmp'))}: ",
-    }[arm]
-    assert rc_plain == review_scratch.REFUSED and f"review-scratch: refused: {refusal}" in err_plain, err_plain
+    }.get(arm)
+    if arm.endswith("round-unsearchable"):
+        # The error names the whole path, as an lstat of that path would.
+        what, entry = (
+            ("cannot verify lane marker", os.path.join(real_target, review_scratch.LANE_MARKER_PREFIX + "warm"))
+            if arm.startswith("lane") else ("cannot inspect", os.path.join(real_target, "tmp"))
+        )
+        refusal = f"{what} {_q(entry)}: [Errno {errno.EACCES}] {os.strerror(errno.EACCES)}: {entry!r}"
+    assert rc_plain == review_scratch.REFUSED and f"review-scratch: refused: {refusal}\n" in err_plain, err_plain
     assert swapped == ["in"] and (rc, err) == (rc_plain, err_plain), (swapped, err)
     assert all(path.is_dir() for path in old), err
     assert sorted(os.listdir(clean)) == ["tmp", "warm"]
@@ -2853,12 +2864,12 @@ def test_keep_0_reports_a_round_only_while_it_is_left(tmp_path, capsys, monkeypa
     real_remove = review_scratch.safe_remove_at
     calls = []
 
-    def flaky(parent_fd, name, display_path, warnings):
+    def flaky(parent_fd, name, display_path, warnings, expected=None):
         if str(display_path) == str(r01):
             calls.append(name)
             if len(calls) <= failures:
                 return [(display_path, "PermissionError: simulated")]
-        return real_remove(parent_fd, name, display_path, warnings)
+        return real_remove(parent_fd, name, display_path, warnings, expected=expected)
 
     monkeypatch.setattr(review_scratch, "safe_remove_at", flaky)
     rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
@@ -2886,13 +2897,13 @@ def test_keep_1_reports_a_failed_round_only_while_it_is_left(tmp_path, capsys, m
     real_remove = review_scratch.safe_remove_at
     calls = []
 
-    def failing(parent_fd, name, display_path, warnings):
+    def failing(parent_fd, name, display_path, warnings, expected=None):
         if str(display_path) == str(r01):
             calls.append(name)
             if vanishes:
-                real_remove(parent_fd, name, display_path, warnings)
+                real_remove(parent_fd, name, display_path, warnings, expected=expected)
             return [(display_path, "PermissionError: simulated")]
-        return real_remove(parent_fd, name, display_path, warnings)
+        return real_remove(parent_fd, name, display_path, warnings, expected=expected)
 
     monkeypatch.setattr(review_scratch, "safe_remove_at", failing)
     rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
@@ -2918,11 +2929,11 @@ def test_keep_1_never_lists_a_kept_round_removed_during_the_prune_as_pruned(tmp_
     real_remove = review_scratch.safe_remove_at
     calls = []
 
-    def remove_and_drop_the_kept_round(parent_fd, name, display_path, warnings):
+    def remove_and_drop_the_kept_round(parent_fd, name, display_path, warnings, expected=None):
         calls.append(name)
         if r03.exists():
             shutil.rmtree(r03)
-        return real_remove(parent_fd, name, display_path, warnings)
+        return real_remove(parent_fd, name, display_path, warnings, expected=expected)
 
     monkeypatch.setattr(review_scratch, "safe_remove_at", remove_and_drop_the_kept_round)
     rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
@@ -2952,9 +2963,9 @@ def test_a_round_left_in_a_root_moved_aside_during_the_prune_is_reported(
     (elsewhere / "keep.txt").write_text("keep", encoding="utf-8")
     real_remove = review_scratch.safe_remove_at
 
-    def fail_r01_and_move_the_root(parent_fd, name, display_path, warnings):
+    def fail_r01_and_move_the_root(parent_fd, name, display_path, warnings, expected=None):
         if name != "r01":
-            return real_remove(parent_fd, name, display_path, warnings)
+            return real_remove(parent_fd, name, display_path, warnings, expected=expected)
         if not aside.exists():
             os.rename(real, aside)
             if symlink:
@@ -2997,9 +3008,9 @@ def test_keep_0_removes_the_root_once_a_failed_round_is_gone_by_the_report(tmp_p
     real_children = review_scratch.prune_root_children
     calls = []
 
-    def fail_r01(parent_fd, name, display_path, warnings):
+    def fail_r01(parent_fd, name, display_path, warnings, expected=None):
         if name != "r01":
-            return real_remove(parent_fd, name, display_path, warnings)
+            return real_remove(parent_fd, name, display_path, warnings, expected=expected)
         calls.append(name)
         return [(display_path, "PermissionError: simulated")]
 
@@ -3029,9 +3040,9 @@ def test_begins_low_space_prune_names_a_round_left_in_a_root_moved_aside(tmp_pat
     aside = tmp_path / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-424242-0badc0de"
     real_remove = review_scratch.safe_remove_at
 
-    def fail_r0_and_move_the_root(parent_fd, name, display_path, warnings):
+    def fail_r0_and_move_the_root(parent_fd, name, display_path, warnings, expected=None):
         if name != "r0":
-            return real_remove(parent_fd, name, display_path, warnings)
+            return real_remove(parent_fd, name, display_path, warnings, expected=expected)
         if not aside.exists():
             os.rename(real, aside)
         return [(display_path, "PermissionError: simulated")]
@@ -3058,11 +3069,11 @@ def test_a_failed_round_that_cannot_be_read_is_never_listed_as_pruned(tmp_path, 
     real_stat = os.stat
     failed = []
 
-    def fail_r01(parent_fd, name, display_path, warnings):
+    def fail_r01(parent_fd, name, display_path, warnings, expected=None):
         if name == "r01":
             failed.append(name)
             return [(display_path, "PermissionError: simulated")]
-        return real_remove(parent_fd, name, display_path, warnings)
+        return real_remove(parent_fd, name, display_path, warnings, expected=expected)
 
     def unreadable_once_failed(path, *args, **kwargs):
         if failed and path == "r01" and kwargs.get("dir_fd") is not None:
@@ -3117,9 +3128,9 @@ def test_keep_0_names_the_marker_when_its_last_removal_fails(tmp_path, capsys, m
     real_unlink = os.unlink
     late = []
 
-    def fail_r01(parent_fd, name, display_path, warnings):
+    def fail_r01(parent_fd, name, display_path, warnings, expected=None):
         if name != "r01":
-            return real_remove(parent_fd, name, display_path, warnings)
+            return real_remove(parent_fd, name, display_path, warnings, expected=expected)
         return [(display_path, "PermissionError: simulated")]
 
     def children_then_r01_goes(*args, **kwargs):
@@ -3966,9 +3977,9 @@ def test_begin_extra_prune_reuses_the_doomed_round_descriptor(
     real_remove_at = review_scratch.safe_remove_at
     real_close = os.close
 
-    def recording_remove_at(parent_fd, name, display_path, warnings):
+    def recording_remove_at(parent_fd, name, display_path, warnings, expected=None):
         seen.append((parent_fd, name, len(events)))
-        return real_remove_at(parent_fd, name, display_path, warnings)
+        return real_remove_at(parent_fd, name, display_path, warnings, expected=expected)
 
     def recording_close(fd):
         events.append(("close", fd))
@@ -6174,8 +6185,8 @@ def test_keep_zero_leaves_out_the_marker_clause_for_a_kept_root_a_sweep_moved_as
     aside = tmp_path / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-424242-0badc0de"
     real_remove = review_scratch.safe_remove_at
 
-    def remove_then_move_the_root(parent_fd, name, display_path, warnings):
-        failures = real_remove(parent_fd, name, display_path, warnings)
+    def remove_then_move_the_root(parent_fd, name, display_path, warnings, expected=None):
+        failures = real_remove(parent_fd, name, display_path, warnings, expected=expected)
         if name == "r01":
             os.rename(real, aside)
         return failures
@@ -6729,13 +6740,13 @@ def test_end_refuses_an_unsafe_round_when_the_root_is_moved_aside_after_reading_
     assert (away / "r01" / "keep.txt").exists(), err
 
 
-@pytest.mark.parametrize("late_kind", ["a-round-directory", "a-file-with-a-round-name"])
+@pytest.mark.parametrize("late_kind", ["a-round-directory"])
 def test_keep_zero_keeps_a_round_made_after_its_listing_and_the_root(tmp_path, capsys, monkeypatch, late_kind):
-    """A round-named entry made after prune --keep 0 listed the root, a directory or,
-    in a private root, a file, is never removed or tried: it is kept with 'prune kept
-    PATH: a round made after prune listed the root, so the root is kept', the root and
-    its marker stay (root=left, exit 0), and it is never labelled '(not a round)' or
-    reported as the root's 'Directory not empty'. The rounds prune listed are removed."""
+    """A round directory made after prune --keep 0 listed the root is never removed or
+    tried: it is kept with 'prune kept PATH: a round made after prune listed the root,
+    so the root is kept', the root and its marker stay (root=left, exit 0), and it is
+    never labelled '(not a round)' or reported as the root's 'Directory not empty'.
+    The rounds prune listed are removed. A late non-directory is the next test's."""
     real_remove, real_scan = review_scratch.safe_remove_at, review_scratch.scan_rounds
     root = make_root(tmp_path)
     (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
@@ -6751,9 +6762,9 @@ def test_keep_zero_keeps_a_round_made_after_its_listing_and_the_root(tmp_path, c
             late.write_text("x", encoding="utf-8")
         return found
 
-    def safe_remove_at(parent_fd, name, path, warnings):
+    def safe_remove_at(parent_fd, name, path, warnings, expected=None):
         tried.append(name)
-        return real_remove(parent_fd, name, path, warnings)
+        return real_remove(parent_fd, name, path, warnings, expected=expected)
 
     monkeypatch.setattr(review_scratch, "scan_rounds", scan_rounds)
     monkeypatch.setattr(review_scratch, "safe_remove_at", safe_remove_at)
@@ -6772,6 +6783,287 @@ def test_keep_zero_keeps_a_round_made_after_its_listing_and_the_root(tmp_path, c
     assert not (root / "r01").exists()
 
 
+@pytest.mark.parametrize("when", ["after-the-listing", "a-pruned-name-made-again"])
+@pytest.mark.parametrize("kind", ["a-file", "a-symlink"])
+@pytest.mark.parametrize("root_kind", ["private", "shared"])
+def test_keep_zero_treats_a_late_round_named_non_directory_as_a_stray_never_as_a_late_round(
+    tmp_path, capsys, monkeypatch, when, kind, root_kind
+):
+    """A non-directory with a round's name that appears after prune --keep 0 listed the
+    root, at a new name or at a pruned round's name before the children pass, is a
+    stray, never a late round: in a private root it is removed and named
+    'prune removed "PATH" (not a round)' and the root goes (root=removed); in a 0755
+    root it is kept with the not-a-directory warning, and the root and its marker stay
+    (root=left). Exit 0 either way."""
+    root = make_root(tmp_path)
+    (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
+    make_round(root, "r01", files=("old.txt",))
+    if root_kind == "shared":
+        os.chmod(root, 0o755)
+    name = "r09" if when == "after-the-listing" else "r01"
+    late = root / name
+
+    def plant():
+        if kind == "a-file":
+            late.write_text("x", encoding="utf-8")
+        else:
+            os.symlink(tmp_path, late)
+
+    hook, real = (
+        ("scan_rounds", review_scratch.scan_rounds) if when == "after-the-listing"
+        else ("prune_root_children", review_scratch.prune_root_children)
+    )
+
+    def planting(*args, **kwargs):
+        if hook == "scan_rounds":
+            found = real(*args, **kwargs)
+            plant()
+            return found
+        plant()  # the main pass removed r01; this is made at its name before the children pass
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, hook, planting)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    path = os.path.join(os.path.realpath(root), name)
+    assert rc == 0, err
+    assert "a round made after prune listed the root" not in err, err
+    if root_kind == "private":
+        assert f"review-scratch: prune removed {_q(path)} (not a round)\n" in err, err
+        assert " root=removed" in err and not root.exists(), err
+    else:
+        assert f"review-scratch: warning: skipped {_q(path)}: not a directory\n" in err, err
+        assert " root=left" in err and "(not a round)" not in err, err
+        assert os.path.lexists(late) and (root / review_scratch.SESSION_MARKER).is_file()
+
+
+@pytest.mark.parametrize(
+    "arm",
+    [
+        "keep-0-made-again-before-the-main-pass", "keep-1-made-again-before-the-main-pass",
+        "keep-0-made-again-before-the-children-pass", "swapped-between-its-check-and-its-open",
+        "swapped-between-its-check-and-its-open-at-mode-000", "cannot-hold-it-open",
+        "keep-0-made-again-before-the-main-pass-at-the-freed-inode",
+        "keep-1-made-again-before-the-main-pass-at-the-freed-inode",
+        "keep-0-made-again-before-the-children-pass-at-the-freed-inode",
+        "swapped-between-the-children-pass-check-and-its-open",
+        "keep-0-made-again-before-the-children-pass-read-as-the-listed-round",
+    ],
+)
+def test_prune_never_removes_a_round_made_again_under_a_listed_name(tmp_path, capsys, monkeypatch, arm):
+    """prune removes only the very directories it listed. Each listed round is held
+    open from the listing, so its inode cannot be freed and reused: a round deleted
+    and made again at a listed name before the main pass, or at a pruned name before
+    the children pass, is kept with the late-round warning and its work survives,
+    and the marker stays. One swapped in after the check, before the removal opens
+    it, fails as 'changed before removal' on that first open, with its contents and
+    mode untouched, in the main pass and in the children pass's retry. A listed round
+    that cannot be held open is kept with 'cannot hold it open to check it is the
+    round listed'. The -at-the-freed-inode arms make the filesystem hand a freed
+    inode number to the directory made again, as ext4 does and tmpfs does not, so
+    a listing that let its round go is caught on any filesystem. The
+    -read-as-the-listed-round arm makes the children pass's own stat of a pruned
+    name made again report the listed (st_dev, st_ino), held or not: that name is
+    still kept, because prune never removes a name it already pruned."""
+    root = make_root(tmp_path)
+    (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
+    r01 = make_round(root, "r01", mtime=1_000, files=("old.txt",))
+    make_round(root, "r02", mtime=2_000, files=("old.txt",))
+    keep = "1" if arm.startswith("keep-1") else "0"
+    reuse = arm.endswith("-at-the-freed-inode")
+    reads_listed = arm.endswith("-read-as-the-listed-round")
+    arm = arm.removesuffix("-at-the-freed-inode").removesuffix("-read-as-the-listed-round")
+    children_pass = []
+    listed_id = (os.lstat(r01).st_dev, os.lstat(r01).st_ino)
+    real_stat, real_lstat, real_fstat = os.stat, os.lstat, os.fstat
+    given = {}  # a new directory's real (st_dev, st_ino) -> the freed number handed to it
+
+    class Renumbered:
+        def __init__(self, st, identity=None):
+            self._st = st
+            self.st_dev, self.st_ino = identity or given[(st.st_dev, st.st_ino)]
+
+        def __getattr__(self, name):
+            return getattr(self._st, name)
+
+    def renumbered(real):
+        def call(*args, **kwargs):
+            st = real(*args, **kwargs)
+            return Renumbered(st) if (st.st_dev, st.st_ino) in given else st
+        return call
+
+    def stat_reading_r01_as_listed(name, *args, **kwargs):
+        st = real_stat(name, *args, **kwargs)
+        if children_pass and name == "r01" and kwargs.get("dir_fd") is not None:
+            return Renumbered(st, listed_id)  # only os.stat: the removal's own fstat stays real
+        return st
+
+    def listed_inode_still_open():
+        for fd in os.listdir("/proc/self/fd"):
+            try:
+                st = real_stat(f"/proc/self/fd/{fd}")
+            except OSError:
+                continue
+            if (st.st_dev, st.st_ino) == listed_id:
+                return True
+        return False
+
+    real_scan = review_scratch.scan_rounds
+    real_children, real_holds = review_scratch.prune_root_children, review_scratch._holds_listed
+
+    def remake():
+        if r01.exists():
+            shutil.rmtree(r01)
+        make_round(root, "r01", files=("LIVE-WORK",))  # a begin made it again at the name
+        if reuse and not listed_inode_still_open():
+            # Nothing holds the listed inode, so a filesystem may give its number to this one.
+            new = real_lstat(r01)
+            given[(new.st_dev, new.st_ino)] = listed_id
+
+    def scan_rounds(*args, **kwargs):
+        found = real_scan(*args, **kwargs)
+        if arm.endswith("before-the-main-pass"):
+            remake()
+        return found
+
+    def prune_root_children(*args, **kwargs):
+        if arm.endswith("before-the-children-pass"):
+            assert not r01.exists()  # the main pass removed it
+            remake()
+        children_pass.append(True)
+        return real_children(*args, **kwargs)
+
+    real_remove = review_scratch.safe_remove_at
+    tries, retried = [], []
+
+    def safe_remove_at(parent_fd, name, display_path, warnings, expected=None):
+        tries.append(name)
+        if arm == "swapped-between-the-children-pass-check-and-its-open" and name == "r01":
+            if tries.count("r01") == 1:
+                return [(display_path, "OSError: [Errno 16] Device or resource busy")]  # left for the retry
+            os.rename(r01, root.parent / "r01-listed")  # after the children pass checked it
+            make_round(root, "r01", files=("LIVE-WORK",))
+            retried.extend(real_remove(parent_fd, name, display_path, warnings, expected=expected))
+            return retried
+        return real_remove(parent_fd, name, display_path, warnings, expected=expected)
+
+    def holds_listed(root_fd, name, listed_id):
+        held = real_holds(root_fd, name, listed_id)
+        if arm.startswith("swapped-between-its-check") and name == "r01" and held:
+            os.rename(r01, root.parent / "r01-listed")
+            make_round(root, "r01", files=("LIVE-WORK",))
+            if arm.endswith("mode-000"):
+                os.chmod(r01, 0o000)
+        return held
+
+    real_open = os.open
+
+    def open_failing_the_pin(path, flags, *args, **kwargs):
+        if arm == "cannot-hold-it-open" and path == "r01" and flags & getattr(os, "O_PATH", 0):
+            raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "scan_rounds", scan_rounds)
+    monkeypatch.setattr(review_scratch, "prune_root_children", prune_root_children)
+    monkeypatch.setattr(review_scratch, "_holds_listed", holds_listed)
+    monkeypatch.setattr(os, "open", open_failing_the_pin)
+    monkeypatch.setattr(review_scratch, "safe_remove_at", safe_remove_at)
+    if reads_listed:
+        monkeypatch.setattr(os, "stat", stat_reading_r01_as_listed)
+    if reuse:
+        if not os.path.isdir("/proc/self/fd"):
+            pytest.skip("needs /proc/self/fd to see whether the listed inode is still held")
+        for fn, real in (("stat", real_stat), ("lstat", real_lstat), ("fstat", real_fstat)):
+            monkeypatch.setattr(os, fn, renumbered(real))
+    try:
+        rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", keep)
+    finally:
+        monkeypatch.undo()
+        mode = stat.S_IMODE(os.lstat(r01).st_mode) if r01.exists() else None
+        if r01.exists():
+            os.chmod(r01, 0o700)
+    path = _q(os.path.join(os.path.realpath(root), "r01"))
+    late = f"review-scratch: warning: prune kept {path}: a round made after prune listed the root, so the root is kept\n"
+    summary = {
+        "keep-0-made-again-before-the-main-pass": "prune keep=0 kept=- pruned=r02 skipped=r01 root=left",
+        "keep-1-made-again-before-the-main-pass": "prune keep=1 kept=r02 pruned=- skipped=r01",
+        "keep-0-made-again-before-the-children-pass": "prune keep=0 kept=- pruned=r02,r01 skipped=- root=left",
+        "cannot-hold-it-open": "prune keep=0 kept=- pruned=r02 skipped=r01 root=left",
+    }.get(arm)
+    if arm == "cannot-hold-it-open":
+        assert rc == 0, err
+        assert (
+            f"review-scratch: warning: prune kept {path}: cannot hold it open to check it is the round listed: "
+            f"[Errno {errno.EMFILE}] {os.strerror(errno.EMFILE)}\n"
+        ) in err, err
+        assert late not in err and (r01 / "old.txt").is_file(), err
+    elif arm.startswith("swapped"):
+        assert rc == review_scratch.DELETE_FAILED, err
+        assert f"failed={path}: " in err and late not in err, err
+        if "children-pass" in arm:
+            # The report names the main pass's error; the retry's own result is this.
+            assert tries.count("r01") == 2 and retried == [(os.path.join(os.path.realpath(root), "r01"),
+                                                             review_scratch.IDENTITY_CHANGED)], (tries, retried)
+            assert (root.parent / "r01-listed" / "old.txt").is_file()
+        else:
+            assert tries.count("r01") == 1 and "changed before removal" in err, (tries, err)
+        assert mode == (0o000 if arm.endswith("mode-000") else 0o700), oct(mode or 0)
+    else:
+        assert rc == 0 and late in err, err
+    if summary is not None:
+        assert f"review-scratch: {summary}\n" in err, err
+    assert (r01 / "LIVE-WORK").is_file() or arm == "cannot-hold-it-open", err
+    if keep == "0":
+        assert (root / review_scratch.SESSION_MARKER).is_file(), err
+    assert not (root / "r02").exists() or keep == "1"
+    assert not given, "the listed round was let go, so its inode number was free to hand out again"
+
+
+@pytest.mark.parametrize("keep", ["0", "1"])
+def test_prune_holds_each_listed_round_open_until_its_removal_and_then_closes_it(tmp_path, capsys, monkeypatch, keep):
+    """Each listed round is held open from its listing through its removal, so its
+    inode cannot be freed and handed to a directory made at its name: at every
+    removal of a listed round, the descriptor prune took at the listing is still
+    open and is that round (the very (st_dev, st_ino) the removal is told to
+    expect). Every such descriptor is closed when prune ends. This holds on any
+    filesystem, whether or not it reuses inode numbers."""
+    root = make_root(tmp_path)
+    (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
+    make_round(root, "r01", mtime=1_000, files=("old.txt",))
+    make_round(root, "r02", mtime=2_000, files=("old.txt",))
+    real_pin, real_remove, real_close = review_scratch._pin_round, review_scratch.safe_remove_at, os.close
+    held, checked, closed = {}, [], []
+
+    def pin_round(root_fd, name, listed_st):
+        pin, identity = real_pin(root_fd, name, listed_st)
+        held[name] = (pin, (listed_st.st_dev, listed_st.st_ino))
+        return pin, identity
+
+    def safe_remove_at(parent_fd, name, display_path, warnings, expected=None):
+        if name in held:
+            pin, listed_id = held[name]
+            assert expected == listed_id, (name, expected, listed_id)
+            pinned = os.fstat(pin)  # EBADF here: the round was let go before its removal
+            assert (pinned.st_dev, pinned.st_ino) == listed_id, name
+            checked.append(name)
+        return real_remove(parent_fd, name, display_path, warnings, expected=expected)
+
+    def close(fd):
+        closed.append(fd)
+        return real_close(fd)
+
+    monkeypatch.setattr(review_scratch, "_pin_round", pin_round)
+    monkeypatch.setattr(review_scratch, "safe_remove_at", safe_remove_at)
+    monkeypatch.setattr(os, "close", close)
+    try:
+        rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", keep)
+    finally:
+        monkeypatch.undo()
+    assert rc == 0, err
+    assert sorted(checked) == (["r01", "r02"] if keep == "0" else ["r01"]), (checked, err)
+    assert sorted(held) == ["r01", "r02"], held
+    assert all(pin in closed for pin, _ in held.values()), (held, closed)
+
+
 def test_keep_zero_never_names_a_round_its_retry_removed(tmp_path, capsys, monkeypatch):
     """A round the main loop failed to remove and the children pass then
     removed is a round, so it gets no 'prune removed' line."""
@@ -6781,11 +7073,11 @@ def test_keep_zero_never_names_a_round_its_retry_removed(tmp_path, capsys, monke
     real_remove = review_scratch.safe_remove_at
     calls = []
 
-    def safe_remove_at(parent_fd, name, path, warnings):
+    def safe_remove_at(parent_fd, name, path, warnings, expected=None):
         calls.append(name)
         if calls.count("r01") == 1 and name == "r01":
             return [(path, "PermissionError: [Errno 13] Permission denied")]
-        return real_remove(parent_fd, name, path, warnings)
+        return real_remove(parent_fd, name, path, warnings, expected=expected)
 
     monkeypatch.setattr(review_scratch, "safe_remove_at", safe_remove_at)
     rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
@@ -19526,8 +19818,9 @@ def _days(hours):
         "it usable by others, or without group and other write permission; or, if it cannot be changed, point "
         "`TMPDIR` at a directory you own that is not group- or other-writable and start a new session), and "
         "again only if it returns after the directory was fixed.",
-        "Each other child it removes is named on its own line as `review-scratch: prune removed PATH (not "
-        "a round)`.",
+        "Each file named like a round it removes (only in a private root) is named on its own line as "
+        "`review-scratch: prune removed \"PATH\" (not a round)`; the session marker and the sweep record files go "
+        "unnamed, and in any other root such a file keeps the root with a `not a directory` warning.",
         "An `end` that finds its round absent still reports `absent=` and exits 0, and a `prune` that "
         "finds its root absent still reports `kept=- pruned=- skipped=-` and exits 0. When a sweep moved "
         "this session's root aside, both add a `root moved aside by a sweep` warning that names the aside "
@@ -19581,8 +19874,12 @@ def _days(hours):
         "to another session's cleanup.",
         "The sweep removes only roots named `pact-review-<session tag>` and the asides a sweep left "
         "behind, never a directory with any other name, such as one a reviewer made beside the roots.",
-        "A round made after it listed the root is never removed: it is kept with `prune kept \"PATH\": a round "
-        "made after prune listed the root, so the root is kept`, and the root and its marker stay (`root=left`).",
+        "Every `prune` removes only the very directories it listed: a round made after it listed the root, at a "
+        "new name or at the name of a round it removed or was about to remove, is never removed; it is kept with "
+        "`prune kept \"PATH\": a round made after prune listed the root, so the root is kept`, and with "
+        "`--keep 0` the root and its marker stay (`root=left`).",
+        "A listed round it cannot hold open to check is kept the same way, with `prune kept \"PATH\": cannot hold "
+        "it open to check it is the round listed: ERROR`.",
     ],
     ids=[
         "sweep-candidates", "tmpdir", "orphan-hours-usage", "hardlink-liveness", "kept-without-judging-line",
@@ -19604,6 +19901,7 @@ def _days(hours):
         "writable-rounds-in-private-root", "label-reuse-and-open-round", "killed-begin-sweep-command",
         "moved-root-peer-review", "waiting-on-user-orphan-warning", "warm-reviewer-one-round",
         "wrapup-prune-only-waits", "pause-refresh", "why-sweep-names-only", "prune-keeps-a-late-round",
+        "prune-cannot-hold-a-listed-round",
     ],
 )
 def test_the_changelog_states_each_rule(phrase):
@@ -19733,6 +20031,9 @@ def test_the_changelog_drops_the_replaced_release_wording(phrase):
     "after rename: ...`, unrecorded. One that gets",
     "although it is stale: cannot delete: ERROR; not recorded",
     "That repair never follows a link swapped in at the name",
+    "Each other child it removes is named on its own line",
+    "prune removed PATH (not a round)",
+    "A round made after it listed the root is never removed: it is kept",
 ])
 def test_the_changelog_drops_the_wording_its_rules_replaced(phrase):
     """The wording a narrower, removed or repeated rule replaced is gone."""
@@ -20489,11 +20790,16 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "Keep the newest --keep rounds under --root and remove the others. It names each path it could not "
             "remove once in failed=, and only while that path is still in the root, even one a sweep has moved aside "
             "(a round gone by then counts as pruned).",
-            "With --keep 0 it also names each other child it removes (a non-directory with a round's name, the "
-            "session marker, the sweep cache or its temporary file) on its own line after the summary line, as "
-            "'review-scratch: prune removed PATH (not a round)'.",
-            "A round made after prune listed the root is never removed: it is kept with 'prune kept PATH: a round "
-            "made after prune listed the root, so the root is kept', and the root and its marker stay (root=left).",
+            "With --keep 0 it also names each file named like a round it removes (only in a private root; elsewhere "
+            "such a file keeps the root, with a 'not a directory' warning) on its own line after the summary line, as "
+            "'review-scratch: prune removed PATH (not a round)'; the session marker and the sweep record files go "
+            "unnamed.",
+            "prune removes only the very directories it listed: a round made after it listed the root, at a new name "
+            "or at the name of a round it removed or was about to remove, is never removed; it is kept with 'prune "
+            "kept PATH: a round made after prune listed the root, so the root is kept', and with --keep 0 the root and "
+            "its marker stay (root=left).",
+            "A listed round it cannot hold open to check is kept the same way, with 'prune kept PATH: cannot hold it "
+            "open to check it is the round listed: ERROR'.",
             "If the root's name is gone by the time prune removes the emptied root (another session's sweep moved it "
             "aside), it reports root=gone with a warning and leaves the emptied directory for that sweep to remove; "
             "a root moved aside with something still left in it reports root=gone too, with a warning, and names "
@@ -20510,6 +20816,8 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "recently changed such aside back",
             "(not a round, the session marker or the sweep cache)", "the root restores this session's rounds",
             "(not a round, the session marker, the sweep cache or its temporary file)",
+            "names each other child it removes",
+            "A round made after prune listed the root is never removed: it is kept with",
             "while a begin run once the aside has been unchanged for 1 h discards them",
             "the sweep may still be running",
             "and only while that path still exists (a round gone",
