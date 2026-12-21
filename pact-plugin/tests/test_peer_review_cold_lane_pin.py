@@ -844,9 +844,9 @@ class TestReviewScratchLifecycle:
          "the cold wait for a named aside before that re-run"),
         ("Dispatch: aside still there",
          "If that path is still there after 10 minutes, the re-run cannot proceed: tell the user the "
-         "aside path, that `begin` proceeds once the aside has been unchanged for 1 hour and that its sweep can then "
-         "discard the rounds in the aside once it judges the aside idle, and that if no sweep is running, renaming "
-         "the aside back to the root's name keeps them.",
+         "aside path, that `begin` proceeds once the aside has been unchanged for 1 hour and then renames it back "
+         "to the root's name, keeping its rounds unless a sweep has discarded the aside first, and that if no sweep "
+         "is running, renaming the aside back to the root's name keeps them.",
          "what to tell the user when the aside stays"),
         ("Dispatch: aside still there",
          "Then record the round as not started as **Dispatch: `begin` refused** says: the \"Cold lane did not run\" "
@@ -1094,12 +1094,20 @@ class TestReviewScratchLifecycle:
         )
 
     def test_the_moved_root_advice_names_what_each_route_does_to_the_rounds(self):
-        """Both moved-root aside instructions say that a sweep can discard the aside's
-        rounds once it judges the aside idle and that the rename-back keeps them; the
-        wording that said the begin itself discards them is gone."""
+        """Both moved-root aside instructions say that the begin renames the aside back
+        once it has been unchanged for the hour, keeping its rounds unless a sweep
+        discarded it first, and that the rename-back keeps them; the wording that said
+        the begin itself discards them, or that a sweep then discards them, is gone."""
         text = " ".join(_peer_review_text().split())
-        assert text.count("discard the rounds in the aside once it judges the aside idle") == 2
+        assert text.count(
+            "then renames it back to the root's name, keeping its rounds unless a sweep has discarded the aside first"
+        ) == 2
         assert text.count("renaming the aside back to the root's name keeps them") == 2
+        for gone in (
+            "discard the rounds in the aside once it judges the aside idle",
+            "a `begin` with `--lane` does not sweep but a later sweep can discard",
+        ):
+            assert _folded(gone) not in _folded(text), f"peer-review.md still says: {gone}"
         assert _folded("this `begin` discards the rounds in the aside") not in _folded(text), (
             "peer-review.md says the begin discards the aside's rounds; a sweep does, once it judges the aside idle"
         )
@@ -1227,9 +1235,9 @@ class TestReviewScratchLifecycle:
          "the recreated warning on the re-run covered by root moved")),
         ("Review scratch: aside still there",
          "If the path is still there after 10 minutes, treat it as a re-run that still fails and tell the user the "
-         "aside path, that `begin` proceeds once the aside has been unchanged for 1 hour, that a `begin` with "
-         "`--lane` does not sweep but a later sweep can discard the rounds in the aside once it judges the aside "
-         "idle, and that if no sweep is running, renaming the aside back to the root's name keeps them.",
+         "aside path, that `begin` proceeds once the aside has been unchanged for 1 hour and then renames it back "
+         "to the root's name, keeping its rounds unless a sweep has discarded the aside first, and that if no sweep "
+         "is running, renaming the aside back to the root's name keeps them.",
          "what to tell the user when the aside stays"),
         ("Review scratch: round recreated", "When a warm-lane `begin` warns that it `recreated it empty`", (
          "the trigger for the recreated-round recovery")),

@@ -283,18 +283,20 @@ create the round ... re-run begin'. A begin that finds no root while the parent
 holds an aside of this session's tag that changed within the last
 {LEFTOVER_ACTIVE_SECONDS / 3600:g} h and is dated at most {FUTURE_SLACK_SECONDS / 3600:g} h ahead refuses too, with 'root moved aside by a
 sweep', naming the aside, and creates nothing. Re-run begin once that path is
-gone or has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, though once begin runs after that hour a
-sweep can discard the rounds in the aside when it judges it idle; if no sweep
-is running, renaming the aside back to the root's name keeps this session's
-rounds. An aside changed longer ago or dated further ahead, one not yours,
-group- or other-writable or on another device, or a parent or aside begin
-cannot read does not stop it. When begin makes a new root while an aside whose
-own marker names this session remains (after the sweep, when begin runs one),
-it warns 'root moved aside by a sweep ... holds a newer root', naming every
-such aside: once no sweep is running, copy what is needed out of them and never
-rename one over the new root. A root that was not there when begin started and
-vanishes right after begin made it is a creation failure instead (exit 1,
-'cannot create root').
+gone or has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h; if no sweep is running, renaming the aside
+back to the root's name keeps this session's rounds. An aside changed longer
+ago or dated further ahead, one not yours, group- or other-writable or on
+another device, or a parent or aside begin cannot read does not stop it. A
+begin that finds no root and no such recent aside first renames the most
+recently changed aside whose own marker names this session back to the root's
+name, so its rounds are kept ('begin renamed ASIDE ... back to ROOT'); it makes
+a new root only when there is none or the rename fails. When begin makes a new
+root, or renames one back, while another aside whose own marker names this
+session remains (after the sweep, when begin runs one), it warns 'root moved
+aside by a sweep ... holds a newer root', naming every such aside: once no
+sweep is running, copy what is needed out of them and never rename one over the
+root. A root that was not there when begin started and vanishes right after
+begin made it is a creation failure instead (exit 1, 'cannot create root').
 
 A begin with --lane that finds its round missing creates it empty and warns
 ('recreated it empty'): send the rebuild message to the round's reviewers
@@ -368,36 +370,42 @@ this session, a warning names every such aside. When the root is absent,
 renaming one aside back to the root once no sweep is running keeps what it
 holds, as for prune, and what is needed is copied out of any other; when a
 newer root holds the root's name, copy what is needed out of the asides once no
-sweep is running and never rename one over the root. Once a begin runs after an
-aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard it when it judges that
-aside idle.
+sweep is running and never rename one over the root. Once an aside has been
+unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds the root absent renames the most recently
+changed such aside back, and a sweep can discard any other when it judges it
+idle.
 """
 
 HELP_PRUNE = f"""\
 Keep the newest --keep rounds under --root and remove the others. It names each
 path it could not remove once in failed=, and only while that path is still in
 the root, even one a sweep has moved aside (a round gone by then counts as
-pruned). With --keep 0 it removes the rounds and its own files in the root
-(the session marker, the sweep record file and its temporary file, and in a
-private root a file named like a round) and then the root itself; any other
-entry keeps the root and is named in one warning, 'prune kept root ROOT: it
-holds entries that are not rounds or review-scratch files: PATH, ...', and a
-child it will not remove is reported and keeps the root (both root=left, exit
-0 unless a deletion failed). If the root's name is gone by the time prune
-removes the emptied root (another session's sweep moved it aside), it reports
-root=gone with a warning and leaves the emptied directory for that sweep to
-remove; a root moved aside with something still left in it reports root=gone
-too, with a warning, and names what is left as above; another directory at the
-name is left alone (root=left, exit 4, 'root changed before removal'). With
---keep 0 it also names each other child it removes (not a round, the session
-marker, the sweep cache or its temporary file) on its own line after the
-summary line, as 'review-scratch: prune removed PATH (not a round)'. A root
-that is absent reports kept=- pruned=- skipped=- and exits 0; when a sweep
-moved it aside and the aside's own marker names this session, a warning names
-every such aside: once no sweep is running, renaming one aside back to the root
-keeps its rounds (copy what is needed out of any other), while once a begin
-runs after an aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard it
-when it judges that aside idle. Prints no JSON.
+pruned). With --keep 0 it removes the rounds and its own files in the root (the
+session marker, the sweep record file and its temporary file, an empty
+directory at one of those names, and in a private root a file named like a
+round) and then the root itself. Any other entry, a non-empty directory at one
+of those names included, keeps the root and is named in one warning, 'prune
+kept root ROOT: it holds entries that are not rounds or review-scratch files:
+PATH, ...'; when nothing else keeps the root, prune also removes the session
+marker, so a later sweep keeps the root as no-marker, and the warning adds 'it
+removed the session marker, so a later sweep keeps the root'. A child it will
+not remove is reported and keeps the root and its marker. Both report
+root=left, exit 0 unless a deletion failed. If the root's name is gone by the
+time prune removes the emptied root (another session's sweep moved it aside),
+it reports root=gone with a warning and leaves the emptied directory for that
+sweep to remove; a root moved aside with something still left in it reports
+root=gone too, with a warning, and names what is left as above; another
+directory at the name is left alone (root=left, exit 4, 'root changed before
+removal'). With --keep 0 it also names each other child it removes (not a
+round, the session marker, the sweep cache or its temporary file) on its own
+line after the summary line, as 'review-scratch: prune removed PATH (not a
+round)'. A root that is absent reports kept=- pruned=- skipped=- and exits 0;
+when a sweep moved it aside and the aside's own marker names this session, a
+warning names every such aside: once no sweep is running, renaming one aside
+back to the root keeps its rounds (copy what is needed out of any other), while
+once an aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds the root absent
+renames the most recently changed such aside back, and a sweep can discard any
+other when it judges it idle. Prints no JSON.
 """
 
 HELP_SWEEP = f"""\
@@ -3791,9 +3799,10 @@ def own_aside_warning(root_real, session, root_present=False):
             f"session are at {listed} while {quoted(root_real)} is absent; the sweeps may still be "
             f"running, or may have died or failed; once no sweep is running, rename the one "
             f"you need back to {quoted(root_real)} to keep its rounds, copy what you need out of the "
-            f"others and never rename one over {quoted(root_real)} once it exists; once a begin runs "
-            f"after an aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep "
-            f"can discard it when it judges that aside idle"
+            f"others and never rename one over {quoted(root_real)} once it exists; a begin run "
+            f"after they have been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h renames the most "
+            f"recently changed one back itself, and a sweep can discard the others when it "
+            f"judges them idle"
         )
     aside = asides[0]
     if root_present:
@@ -3808,10 +3817,43 @@ def own_aside_warning(root_real, session, root_present=False):
     return (
         f"review-scratch: warning: root moved aside by a sweep: {quoted(root_real)} is at {quoted(aside)}; "
         f"the sweep may still be running, or may have died or failed; once no sweep is "
-        f"running, rename it back to {quoted(root_real)} to keep this session's rounds; once a "
-        f"begin runs after the aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep "
-        f"can discard them when it judges the aside idle"
+        f"running, rename it back to {quoted(root_real)} to keep this session's rounds; a begin "
+        f"run after the aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h renames it "
+        f"back itself, unless a sweep has discarded it first"
     )
+
+
+def restore_own_aside(root_real, session):
+    """Rename this session's most recently changed aside back to the absent root's
+    name, never replacing anything: the aside's path, or None when no aside's own
+    marker names the session or the rename fails (begin then makes a fresh root).
+
+    Called only once no aside of this session is active, so no live sweeper is
+    working in it; one that has walked it but not yet moved it finds its name
+    gone and skips it as vanished.
+    """
+    asides = [
+        (aside, st) for aside, st in _own_tag_asides(root_real, session)
+        if _aside_marker(aside) == session
+    ]
+    if not asides:
+        return None
+    aside = max(asides, key=lambda item: max(item[1].st_mtime, item[1].st_ctime))[0]
+    try:
+        parent_fd = os.open(os.path.dirname(root_real), os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return None
+    name, target = os.path.basename(aside), os.path.basename(root_real)
+    try:
+        if not _rename_noreplace_at(name, target, parent_fd):
+            if _name_taken_at(parent_fd, target):
+                return None
+            os.rename(name, target, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+    except OSError:
+        return None
+    finally:
+        os.close(parent_fd)
+    return aside
 
 
 def prune_absent_root(root_real, session, keep):
@@ -3828,9 +3870,9 @@ def root_moved_aside_refusal(root, aside):
     return (
         f"root moved aside by a sweep: {quoted(root)} is at {quoted(aside)}; the sweep may still be "
         f"running, or may have died or failed; re-run begin once that path is gone or "
-        f"has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, though once begin runs after that hour "
-        f"a sweep can discard the rounds in the aside when it judges it idle, or, if no "
-        f"sweep is running, rename it back to {quoted(root)} to keep this session's rounds"
+        f"has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, when begin renames it back to "
+        f"{quoted(root)} to keep this session's rounds unless a sweep has discarded it first, "
+        f"or, if no sweep is running, rename it back to {quoted(root)} yourself"
     )
 
 
@@ -4139,6 +4181,7 @@ def cmd_prune(args):
         unsafe_left = False
         root_st = None
         removed_other = []
+        foreign = []
         for path, _, _ in safe_candidates[args.keep:]:
             removed = safe_remove_at(
                 root_fd, os.path.basename(path), path, warnings
@@ -4151,7 +4194,7 @@ def cmd_prune(args):
             unsafe_left = prune_root_children(
                 root_fd, root_real, private, pruned, skipped, failures, warnings,
                 rounds={os.path.basename(path) for path, _, _ in safe_candidates},
-                removed=removed_other,
+                removed=removed_other, foreign=foreign,
             )
             root_st = os.fstat(root_fd)
         # A failed path that is gone by now (removed by the children pass's retry,
@@ -4171,6 +4214,19 @@ def cmd_prune(args):
                 failures.append(
                     (os.path.join(root_real, SESSION_MARKER), f"{type(exc).__name__}: {exc}")
                 )
+        if foreign:
+            unmarked = not _name_taken_at(root_fd, SESSION_MARKER)
+            warnings.append(
+                f"review-scratch: warning: prune kept root {quoted(root_real)}: it holds entries "
+                "that are not rounds or review-scratch files: "
+                + ", ".join(quoted(path) for path in foreign)
+                + (
+                    "; it removed the session marker, so a later sweep keeps the root; "
+                    "remove it by hand once those entries are no longer needed"
+                    if unmarked else ""
+                )
+            )
+            unsafe_left = True  # the root stays, with or without its marker
     finally:
         os.close(root_fd)
     root_report = ""
@@ -4231,20 +4287,23 @@ def _is_marker_or_cache(name):
 
 
 def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, warnings,
-                        rounds=(), removed=None):
+                        rounds=(), removed=None, foreign=None):
     """At --keep 0, remove the remaining children this tool makes in a root; the
     marker goes last.
 
     Only round-named entries, the marker and the sweep cache (with its
-    temporary file) are removed; any other entry is left, named in one
-    warning, and keeps the root. Returns True when an unsafe child or such an
-    entry was left, so the root must stay. The marker is removed only when
-    everything else went, so a failure part-way through leaves the root
-    marked. Each removed child whose name is not in rounds, other than the
-    marker and the sweep cache, is appended to removed.
+    temporary file) are removed, and at the marker and cache names a directory
+    only when it is empty. Any other entry, and a non-empty directory at those
+    names, is left and appended to foreign; it keeps the root but not the
+    marker, so a later sweep keeps the root as no-marker. Returns True when an
+    unsafe child was left, so the root and its marker must stay. The marker is
+    removed only when no unsafe child and no failure is left, so a failure
+    part-way through leaves the root marked. Each removed child whose name is
+    not in rounds, other than the marker and the sweep cache, is appended to
+    removed.
     """
     unsafe_left = bool(skipped)
-    foreign = []
+    foreign = [] if foreign is None else foreign
 
     def note_removed(name, path):
         if removed is not None and name not in rounds and not _is_marker_or_cache(name):
@@ -4279,7 +4338,19 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
         if not (ROUND_RE.fullmatch(name) or _is_marker_or_cache(name)):
             # Not a name this tool makes in a root: a hand-made entry keeps the root.
             foreign.append(path)
-            unsafe_left = True
+            continue
+        if stat.S_ISDIR(st.st_mode) and _is_marker_or_cache(name):
+            # The tool makes only files at these names: an empty directory goes, a
+            # non-empty one is hand-made and kept.
+            try:
+                os.rmdir(name, dir_fd=root_fd)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
+                    foreign.append(path)
+                else:
+                    failures.append((path, f"{type(exc).__name__}: {exc}"))
             continue
         if stat.S_ISDIR(st.st_mode):
             reason = dir_unsafe_reason(path, private_root=private)
@@ -4300,11 +4371,6 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
             failures.append((path, f"{type(exc).__name__}: {exc}"))
         else:
             note_removed(name, path)
-    if foreign:
-        warnings.append(
-            f"review-scratch: warning: prune kept root {quoted(root_real)}: it holds entries that "
-            f"are not rounds or review-scratch files: {', '.join(quoted(path) for path in foreign)}"
-        )
     return unsafe_left
 
 
@@ -4337,6 +4403,7 @@ def cmd_begin(args):
     root_real = os.path.realpath(root)
 
     root_state = path_state(root_real)
+    restore_warning = None
     if root_state is not None:
         if not stat.S_ISDIR(root_state.st_mode):
             raise Refusal(f"root exists and is not a directory: {quoted(root_real)}")
@@ -4346,6 +4413,18 @@ def cmd_begin(args):
         aside = _active_own_aside(root_real, args.session)
         if aside is not None:
             raise Refusal(root_moved_aside_refusal(root_real, aside))
+        # A dead sweeper's aside of this root goes back first, so its rounds are kept.
+        restored = restore_own_aside(root_real, args.session)
+        if restored is not None:
+            restore_warning = (
+                f"review-scratch: warning: begin renamed {quoted(restored)}, an earlier root of "
+                f"this session that a sweep moved aside, back to {quoted(root_real)}"
+            )
+            root_state = path_state(root_real)
+            if root_state is not None:
+                if not stat.S_ISDIR(root_state.st_mode):
+                    raise Refusal(f"root exists and is not a directory: {quoted(root_real)}")
+                check_dir_safety(root_real, "root")
     # Same relaxation as end/prune, judged on the root as found (ensure_private_root
     # then tightens it): inside a private root only a child's owner counts. A root
     # found open to group or other is not private on this run, so children made
@@ -4361,7 +4440,7 @@ def cmd_begin(args):
     except OSError as exc:
         raise UsageError(f"cannot create root {quoted(root_real)}: {exc}")
     try:
-        warnings = []
+        warnings = [] if restore_warning is None else [restore_warning]
         # root_fd is the directory ensure_private_root checked, and the marker check
         # goes through it; ensure_root_at_path refuses below, before any prune, when
         # the path no longer names it. A scan of a root gone from its path refuses alike.
@@ -4547,9 +4626,10 @@ def cmd_begin(args):
         exit3_sweep_lines = (
             ([] if sweep_skip else [sweep_summary]) + sweep_detail if sweeps else []
         )
-        if root_state is None:
-            # Older asides of this session do not stop begin, but the root it made takes
-            # their name; named after the sweep, which may have removed some of them.
+        if root_state is None or restore_warning is not None:
+            # Older asides of this session do not stop begin, but the root it made or
+            # renamed back takes their name; named after the sweep, which may have
+            # removed some of them.
             aside_warning = own_aside_warning(root_real, args.session, root_present=True)
             if aside_warning is not None:
                 warnings.append(aside_warning)
