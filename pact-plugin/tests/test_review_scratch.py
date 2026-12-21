@@ -1542,8 +1542,8 @@ def test_mount_point_child_is_skipped_and_reported(tmp_path, capsys, monkeypatch
     foreign_fds = set()
     foreign_dev = os.stat(round_dir).st_dev + 12345
 
-    def tracking_open(parent_fd, name, expected=None):
-        fd = real_open_dir_at(parent_fd, name, expected)
+    def tracking_open(parent_fd, name, expected=None, check=None):
+        fd = real_open_dir_at(parent_fd, name, expected, check)
         if name == "mnt":
             foreign_fds.add(fd)
         return fd
@@ -2277,9 +2277,9 @@ def test_symlink_entries_never_reach_open_dir_at(tmp_path, capsys, monkeypatch):
     real_open_dir_at = review_scratch.open_dir_at
     opened = []
 
-    def tracking_open_dir_at(parent_fd, name, expected=None):
+    def tracking_open_dir_at(parent_fd, name, expected=None, check=None):
         opened.append(name)
-        return real_open_dir_at(parent_fd, name, expected)
+        return real_open_dir_at(parent_fd, name, expected, check)
 
     monkeypatch.setattr(review_scratch, "open_dir_at", tracking_open_dir_at)
     rc, _out, err = run(capsys, "end", "--root", str(root), "--label", "r1")
@@ -13592,8 +13592,8 @@ def test_a_mount_inside_a_root_the_sweep_deletes_is_a_failed_entry_that_keeps_th
         deleting.append(None)
         return REAL_REMOVE_PINNED_TREE(*args, **kwargs)
 
-    def tracking_open(parent_fd, name, expected=None):
-        fd = real_open_dir_at(parent_fd, name, expected)
+    def tracking_open(parent_fd, name, expected=None, check=None):
+        fd = real_open_dir_at(parent_fd, name, expected, check)
         if deleting and name == "mnt":
             foreign_fds.add(fd)
         return fd
@@ -13764,8 +13764,8 @@ def test_a_mount_made_between_the_passes_fails_the_delete_and_keeps_the_marker(t
         if len(passes) == 1:
             os.mkdir(os.path.join(display_path, "mnt"), 0o700)  # mounted after the first pass listed the top level
 
-    def tracking_open(parent_fd, child, expected=None):
-        child_fd = real_open_dir_at(parent_fd, child, expected)
+    def tracking_open(parent_fd, child, expected=None, check=None):
+        child_fd = real_open_dir_at(parent_fd, child, expected, check)
         if child == "mnt":
             foreign_fds.add(child_fd)
         return child_fd
@@ -13795,52 +13795,113 @@ def test_a_mount_made_between_the_passes_fails_the_delete_and_keeps_the_marker(t
     assert [name for name in os.listdir(parent) if name.startswith(review_scratch.SWEEPING_PREFIX)] == []
 
 
-@pytest.mark.parametrize("after", ["taken-back", "removed-by-another-sweeper"])
-def test_an_aside_gone_once_its_marker_went_is_renamed_away_only_when_its_root_holds_it(
-    tmp_path, capsys, monkeypatch, after
-):
-    """A sweeper stopped between its last check and its unlink of the session marker
-    unlinks that marker after its session's begin has renamed the aside back and
-    written a round, then finds the aside's name free: it reports the root
-    'renamed away during the delete' with the 'sweep stopped deleting' warning, not
-    swept, and the root keeps the round. When nothing holds the directory instead
-    (another sweeper removed the emptied aside), the root is swept."""
+def test_a_marker_the_delete_cannot_remove_fails_the_delete_at_the_marker(tmp_path, capsys, monkeypatch):
+    """The delete removes the session marker last; when that unlink fails with an
+    error other than 'not found' (here EACCES, at both tries), the sweep exits 4
+    with the failure at the marker's path, renames the aside back to its root, and
+    records the marker, by its device and inode, as the entry it could not remove."""
     _clock_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
     root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
-    real_unlink, hooked = os.unlink, []
+    real_unlink, refused = os.unlink, []
+
+    def unlink(path, *args, **kwargs):
+        if path == review_scratch.SESSION_MARKER and kwargs.get("dir_fd") is not None:
+            refused.append(path)
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "unlink", unlink)
+    rc, payload, err = _sweep(capsys, parent)
+    assert refused, "the delete never reached the marker"
+    assert rc == review_scratch.DELETE_FAILED, err
+    assert [(os.path.relpath(item["path"], parent), item["error"].split(":")[0]) for item in payload["failed"]] == [
+        (os.path.join(root.name, review_scratch.SESSION_MARKER), "PermissionError")
+    ], payload
+    marker = os.lstat(root / review_scratch.SESSION_MARKER)
+    record = _own_cache(parent)[root.name]
+    assert record["entry"] == {"path": review_scratch.SESSION_MARKER, "dev": marker.st_dev, "ino": marker.st_ino}, record
+    assert sorted(os.listdir(root)) == [review_scratch.SESSION_MARKER]
+
+
+@pytest.mark.parametrize("after", [
+    "taken-back", "moved-by-hand", "moved-by-hand-beside-a-fresh-root",
+    "removed-by-another-sweeper", "removed-and-a-fresh-root-at-its-inode",
+])
+def test_an_aside_gone_once_its_marker_went_is_renamed_away_only_while_its_directory_exists(
+    tmp_path, capsys, monkeypatch, after
+):
+    """A sweeper stopped between its last check and its unlink of the session marker
+    unlinks that marker and then finds the aside's name free. While the directory it
+    was deleting still exists under another name (its session's begin renamed it
+    back and wrote a round, or after that someone moved the root by hand, a fresh
+    root made at the root name or not), it reports the root 'renamed away during
+    the delete' with the 'sweep stopped deleting' warning, not swept, and no
+    'earlier rounds are lost' warning; the directory keeps the round. Once another
+    sweeper has removed the emptied aside, the root is swept, even when a fresh
+    root at the root name reports the removed directory's device and inode (as a
+    filesystem that reuses a freed inode at once would): the sweep decides while it
+    still holds that directory open, and warns, as for any root deleted beside a
+    fresh one, that its earlier rounds are lost. The reuse is a patched stat of the
+    root name."""
+    _clock_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
+    moved = parent / f"{root.name}-moved"
+    real_unlink, real_stat, hooked, reused = os.unlink, os.stat, [], []
 
     def unlink(path, *args, **kwargs):
         dir_fd = kwargs.get("dir_fd")
         asides = [name for name in os.listdir(parent) if name.startswith(review_scratch.SWEEPING_PREFIX)]
         marker = path == review_scratch.SESSION_MARKER and dir_fd is not None and asides and not hooked
-        if marker and after == "taken-back":
+        if marker and not after.startswith("removed"):
             hooked.append(str(parent / asides[0]))
             os.rename(parent / asides[0], root)  # the begin's rename back, after the sweeper's last check
             (root / "r02").mkdir(mode=0o700)
+            if after != "taken-back":
+                os.rename(root, moved)  # then moved away by hand
+                if after == "moved-by-hand-beside-a-fresh-root":
+                    root.mkdir(mode=0o700)
         real_unlink(path, *args, **kwargs)
-        if marker and after == "removed-by-another-sweeper":
+        if marker and after.startswith("removed"):
             hooked.append(str(parent / asides[0]))
+            gone = real_stat(parent / asides[0])
             os.rmdir(parent / asides[0])  # the emptied aside, removed by another sweeper
+            if after == "removed-and-a-fresh-root-at-its-inode":
+                root.mkdir(mode=0o700)
+                reused.append((gone.st_dev, gone.st_ino))
+
+    def stat_reusing(path, *args, **kwargs):
+        result = real_stat(path, *args, **kwargs)
+        if reused and os.path.basename(os.fspath(path)) == root.name:
+            values = list(result)
+            values[2], values[1] = reused[0]  # st_dev, st_ino of the removed aside
+            return os.stat_result(values)
+        return result
 
     monkeypatch.setattr(review_scratch.os, "unlink", unlink)
+    monkeypatch.setattr(review_scratch.os, "stat", stat_reusing)
     rc, payload, err = _sweep(capsys, parent)
     assert hooked, "the delete never reached the marker"
     assert rc == 0 and payload["failed"] == [], err
-    if after == "taken-back":
+    # Only a removed root beside a fresh one lost its rounds.
+    assert ("earlier rounds are lost" in err) is (after == "removed-and-a-fresh-root-at-its-inode"), err
+    if not after.startswith("removed"):
         assert _reasons(payload)[root.name] == review_scratch.ASIDE_MOVED, payload
         assert payload["swept"] == [], payload
         assert (
             f"review-scratch: warning: sweep stopped deleting {_q(hooked[0])}: its name no longer holds the "
             "directory it judged idle, so what that directory still holds is kept where it now is"
         ) in err.splitlines(), err
-        assert "earlier rounds are lost" not in err, err
-        assert sorted(os.listdir(root)) == ["r02"]  # the marker went with the sweeper's unlink
+        kept = root if after == "taken-back" else moved
+        assert sorted(os.listdir(kept)) == ["r02"]  # the marker went with the sweeper's unlink
     else:
+        assert reused == ([] if after == "removed-by-another-sweeper" else [reused[0]]), reused
         assert [os.path.basename(path) for path in payload["swept"]] == [root.name], payload
         assert "sweep stopped deleting" not in err, err
-        assert not root.exists()
+        assert root.exists() is (after != "removed-by-another-sweeper")
 
 
 @pytest.mark.parametrize("depth", ["r01", "r01/a"])
@@ -13856,13 +13917,13 @@ def test_a_link_swapped_in_for_a_listed_directory_is_kept_once_the_aside_was_ren
     target.mkdir()
     real_open_dir_at, swapped = review_scratch.open_dir_at, []
 
-    def open_swapped(dir_fd, child, expected=None):
+    def open_swapped(dir_fd, child, expected=None, check=None):
         if child == os.path.basename(depth) and not swapped:
             os.rename(aside, root)
             os.rename(root / depth, root / f"{depth}-real")
             os.symlink(target, root / depth)
             swapped.append(None)
-        return real_open_dir_at(dir_fd, child, expected)
+        return real_open_dir_at(dir_fd, child, expected, check)
 
     monkeypatch.setattr(review_scratch, "open_dir_at", open_swapped)
     try:
@@ -13895,6 +13956,8 @@ def _restored_aside(tmp_path, rounds="r01"):
     "before-the-delete", "another-directory-at-the-name", "before-the-marker-pass", "between-two-offers",
     "between-two-top-level-entries", "within-a-deep-chain", "before-an-empty-marker-pass",
     "between-two-marker-pass-entries", "before-the-marker", "before-entering-a-directory", "between-two-tries",
+    pytest.param("before-a-marker-pass-meeting-an-unopenable-round", marks=needs_non_root),
+    pytest.param("before-entering-an-unopenable-directory", marks=needs_non_root),
 ])
 def test_a_delete_stops_at_each_check_once_its_aside_was_renamed_back(tmp_path, monkeypatch, case):
     """The sweep's delete checks that the aside's name still holds the directory it
@@ -13916,7 +13979,11 @@ def test_a_delete_stops_at_each_check_once_its_aside_was_renamed_back(tmp_path, 
     marker is kept. The begin's round made between the passes keeps its file and
     its mode. The delete checks before it makes a directory it enters, or the
     aside itself at a second try, mode 0700: renamed back before r01 is entered,
-    r01 keeps its own mode; renamed back between two tries, the root does."""
+    r01 keeps its own mode; renamed back between two tries, the root does; renamed
+    back between the passes beside a round it cannot open (mode 000), the second
+    pass never starts and that round keeps mode 000; renamed back before it enters
+    a directory it cannot open (mode 000), that directory keeps mode 000 and all
+    its files."""
     monkeypatch.setattr(review_scratch, "TOUCH_EVERY_ENTRIES", 1000 if case == "within-a-deep-chain" else 10)
     parent_fd, name, fd, aside, root = _restored_aside(tmp_path, "r01/a/b/c" if case == "within-a-deep-chain" else "r01")
     if case == "between-two-top-level-entries":
@@ -13927,6 +13994,8 @@ def test_a_delete_stops_at_each_check_once_its_aside_was_renamed_back(tmp_path, 
         (aside / review_scratch.SESSION_MARKER).unlink()
     if case == "before-entering-a-directory":
         os.chmod(aside / "r01", 0o750)  # r01's own mode, which the delete must not change
+    if case == "before-entering-an-unopenable-directory":
+        os.chmod(aside / "r01", 0o000)  # opening it would need a chmod first
     moved, offers_after, refused = [], [], []
 
     def rename_back():
@@ -13955,7 +14024,10 @@ def test_a_delete_stops_at_each_check_once_its_aside_was_renamed_back(tmp_path, 
 
         monkeypatch.setattr(review_scratch, "clear_dir_fd", clear_then_add)
         monkeypatch.setattr(review_scratch.os, "unlink", unlink_then_rename_back)
-    elif case in ("before-the-marker-pass", "before-an-empty-marker-pass", "before-the-marker"):
+    elif case in (
+        "before-the-marker-pass", "before-an-empty-marker-pass", "before-the-marker",
+        "before-a-marker-pass-meeting-an-unopenable-round",
+    ):
         real_clear, calls = review_scratch.clear_dir_fd, []
 
         def clear_then_rename_back(*args, **kwargs):
@@ -13967,6 +14039,9 @@ def test_a_delete_stops_at_each_check_once_its_aside_was_renamed_back(tmp_path, 
                     (root / "r02").mkdir(mode=0o700)  # the begin's new round
                     (root / "r02" / "notes.txt").write_text("n", encoding="utf-8")
                     os.chmod(root / "r02", 0o750)  # its own mode, which the delete must not change
+                if case == "before-a-marker-pass-meeting-an-unopenable-round":
+                    (root / "r02").mkdir(mode=0o700)
+                    os.chmod(root / "r02", 0o000)  # opening it would need a chmod first
 
         monkeypatch.setattr(review_scratch, "clear_dir_fd", clear_then_rename_back)
     elif case == "between-two-tries":
@@ -13991,7 +14066,7 @@ def test_a_delete_stops_at_each_check_once_its_aside_was_renamed_back(tmp_path, 
         unlinked = []
         after = {
             "between-two-offers": 3, "between-two-top-level-entries": 1, "within-a-deep-chain": 5,
-            "before-entering-a-directory": 1,
+            "before-entering-a-directory": 1, "before-entering-an-unopenable-directory": 1,
         }[case]
 
         def unlink_then_rename_back(path, *args, **kwargs):
@@ -14012,6 +14087,13 @@ def test_a_delete_stops_at_each_check_once_its_aside_was_renamed_back(tmp_path, 
         os.close(parent_fd)
     assert [tuple(item) for item in failures] == [(str(aside), review_scratch.ASIDE_MOVED)], failures
     assert offers_after == [], "an offer ran once the name no longer held the directory"
+    unopenable = {
+        "before-a-marker-pass-meeting-an-unopenable-round": "r02", "before-entering-an-unopenable-directory": "r01",
+    }.get(case)
+    if unopenable is not None:
+        mode = stat.S_IMODE(os.lstat(root / unopenable).st_mode)
+        os.chmod(root / unopenable, 0o700)  # so tmp_path can be removed
+        assert mode == 0o000, oct(mode)
     left = sorted(os.listdir(root))
     if case == "before-the-delete":
         assert left == [review_scratch.SESSION_MARKER, "notes.txt", "r01"], left
@@ -14026,6 +14108,11 @@ def test_a_delete_stops_at_each_check_once_its_aside_was_renamed_back(tmp_path, 
         assert stat.S_IMODE(os.lstat(root / "r02").st_mode) == 0o750
     elif case == "before-the-marker":
         assert left == [review_scratch.SESSION_MARKER], left
+    elif case == "before-a-marker-pass-meeting-an-unopenable-round":
+        assert left == [review_scratch.SESSION_MARKER, "r02"], left
+    elif case == "before-entering-an-unopenable-directory":
+        assert left == [review_scratch.SESSION_MARKER, "r01"], left
+        assert len(os.listdir(root / "r01")) == 25
     elif case == "before-entering-a-directory":
         # notes.txt, the only top-level file, went; r01 was next, and is untouched.
         assert left == [review_scratch.SESSION_MARKER, "r01"], left
@@ -18533,12 +18620,17 @@ def _days(hours):
         "resumed after such a rename deletes either the one entry it had just checked (an empty directory, or a "
         "top-level entry such as the marker) or some files of the one directory it was emptying, or makes the one "
         "directory it was entering mode 0700.",
-        "A sweep that finds the aside's name free once it has emptied the tree reports it renamed away when its "
-        "session's root name holds the directory it was deleting, and swept when nothing does (another sweeper "
-        "removed it after it was emptied).",
+        "A sweep that finds the aside's name free once it has emptied the tree reports it renamed away while the "
+        "directory it was deleting still exists under another name (its session's `begin` renamed it back, or it "
+        "was moved), decided before the sweep lets go of that directory so a root made since cannot share its "
+        "inode, and swept once it is removed (another sweeper removed it after it was emptied); on a filesystem "
+        "that keeps a removed directory's link count above 0, a removed root reads as renamed away too.",
         "A re-check that finds the aside taken back the same way reports the same, not a failed rename back.",
         "A directory on another device inside the root is a failed entry (`mount point`), so the marker stays and "
         "the aside is renamed back like any failed delete.",
+        "A directory at the marker's name is never removed either: that delete fails, the aside stays where it is "
+        "because no marker names its session, later sweeps keep it without judging it, and it has to be removed by "
+        "hand.",
         "It reports `root=left` when it cannot, and `root=gone` with a warning when a sweep moved the emptied "
         "root aside first.",
         "`prune --keep 0` now removes the whole root unless it holds entries the tool did not make, and",
@@ -18614,7 +18706,7 @@ def _days(hours):
         "prune-marker-directory-refused", "sweep-stops-a-delete-renamed-away",
         "delete-checks-each-directory-and-top-level-entry", "aside-gone-renamed-away-or-swept",
         "re-check-taken-back-reports-the-same",
-        "mount-point-is-a-failed-entry", "prune-root-gone",
+        "mount-point-is-a-failed-entry", "marker-name-directory-kept-by-hand", "prune-root-gone",
         "summary-keep-0-unless-foreign", "parent-refusal-once-with-remedy", "prune-names-removed", "prune-absent-names-aside",
         "delete-changed-before-removal", "delete-time", "caller-mistake-usage", "internal-error",
         "writable-rounds-in-private-root", "label-reuse-and-open-round", "killed-begin-sweep-command",
@@ -18657,6 +18749,8 @@ def test_the_changelog_states_each_rule(phrase):
     "it makes a new root only when there is none or the rename fails. A new",
     "an empty directory at one of those names", "a non-empty directory at one of those names included",
     "so a later sweep keeps the root; remove it by hand",
+    "reports it renamed away when its session's root name holds the directory it was deleting",
+    "and swept when nothing does (another sweeper removed it after it was emptied)",
 ])
 def test_the_changelog_drops_the_replaced_release_wording(phrase):
     """A release rule that was reworded is not stated beside its replacement."""
@@ -19582,8 +19676,12 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             f"fewer than {review_scratch.TOUCH_EVERY_ENTRIES} of the files and links left in the directory it was "
             "listing, or makes the one directory it was entering mode 0700, before its next check stops it.",
             "A sweeper that finds its aside's name free once it has emptied the tree reports the root 'renamed away "
-            "during the delete' when its session's root name holds the directory it was deleting (a begin renamed it "
-            "back), and swept when nothing does (another sweeper removed it).",
+            "during the delete' while the directory it was deleting still exists under another name (a begin renamed "
+            "it back, or it was moved), and swept once it is removed (another sweeper removed it); a filesystem that "
+            "keeps a removed directory's link count above 0 makes a removed root read as renamed away too.",
+            "keeps the marker too. A directory at the marker's name is never removed either, so that delete fails "
+            "too and, as no marker names a session, the aside stays; later sweeps keep it without judging it, and it "
+            "has to be removed by hand.",
             "A root a round-start begin's budget leaves after walking it is recorded too: it makes a later "
             "round-start begin skip that root "
             "while the record holds and visit it last once it lapses, and sweep itself walks it once the safety checks "
@@ -19742,7 +19840,9 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "and that directory if it empties it", "entries and before it removes the session marker",
             "and no directory, before its next check stops it",
             "the directory it was listing, before its next check stops it",
-            "before it removes any directory and before each entry it removes at the top level"]),
+            "before it removes any directory and before each entry it removes at the top level",
+            "when its session's root name holds the directory it was deleting",
+            "and swept when nothing does (another sweeper removed it)"]),
     ],
     ids=["main", "begin", "end", "prune", "sweep"],
 )

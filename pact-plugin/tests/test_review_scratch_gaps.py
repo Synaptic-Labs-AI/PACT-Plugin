@@ -6,15 +6,12 @@ heartbeat's foreign-owner refusal, the private-root owner check, and the
 identity re-check before a swept root's final rmdir.
 """
 
-import ast
 import ctypes
 import errno
-import io
 import json
 import os
 import tempfile
 import time
-import tokenize
 import types
 from pathlib import Path
 
@@ -441,41 +438,27 @@ def test_a_non_hex_begin_skips_the_sweep_and_keeps_its_own_root(tmp_path, capsys
     assert (root / "r01" / "tmp").is_dir()
 
 
-def _strings_and_comments(path):
-    """The literal text of a module, each piece kept apart by a NUL, which folding
-    leaves in place: every str or bytes constant as the parser reads it (adjacent
-    literals joined, escapes decoded), every f-string's literal parts joined with its
-    replacement fields dropped, and every run of consecutive comment lines without
-    its '#'."""
-    source = path.read_text(encoding="utf-8")
-    pieces = []
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.JoinedStr):
-            pieces.append("".join(
-                v.value for v in node.values if isinstance(v, ast.Constant) and isinstance(v.value, str)
-            ))
-        elif isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
-            value = node.value
-            pieces.append(value.decode("utf-8", "replace") if isinstance(value, bytes) else value)
-    run = []
-    for tok in tokenize.generate_tokens(io.StringIO(source).readline):
-        if tok.type == tokenize.COMMENT:
-            run.append(tok.string.lstrip("#"))
-        elif tok.type not in (tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT) and run:
-            pieces.append(" ".join(run))
-            run = []
-    if run:
-        pieces.append(" ".join(run))
-    return "\0".join(pieces)
-
-
-def test_the_non_hex_skip_no_longer_gives_the_own_root_reason():
+@pytest.mark.parametrize("outcome", ["warning", "exit-3-hint"])
+def test_the_non_hex_skip_no_longer_gives_the_own_root_reason(tmp_path, capsys, monkeypatch, clock, outcome):
     """validate_root ties the root's name to its session, so a non-hex session's own
-    root can never be mistaken for another's. No string or f-string literal of
-    review_scratch.py, read as the parser reads it, and no run of consecutive comment
-    lines claims it."""
-    text = _strings_and_comments(Path(review_scratch.__file__))
-    assert "cannot recognise this session's own root" not in " ".join(text.split()).casefold()
+    root can never be mistaken for another's. Every line a non-hex begin prints about
+    its skipped sweep, its warning and an exit-3 hint alike, gives the sweep command's
+    8-hex --session as the reason, and none claims the sweep cannot recognise this
+    session's own root."""
+    hint = outcome == "exit-3-hint"
+    if hint:
+        monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700)
+    rc, out, err = run(
+        capsys, "begin", "--root", str(parent / "pact-review-aaaaaaaa-6fce"), "--session", "aaaaaaaa-6fce",
+        "--label", "r01", "--min-free-gb", "15" if hint else "0",
+    )
+    assert rc == (review_scratch.BELOW_THRESHOLD if hint else 0), err
+    skips = [line for line in err.splitlines() if "sweep skipped" in line or "the sweep did not run" in line]
+    assert len(skips) == (2 if hint else 1), err
+    assert all("8 lowercase hex characters" in line for line in skips), skips
+    assert "own root" not in " ".join((out + err).split()).casefold(), (out, err)
 
 
 def _wrap_up_review_scratch_order():

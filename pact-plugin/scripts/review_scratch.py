@@ -552,7 +552,10 @@ pact-review-TAG when its own marker names TAG, the run is not --dry-run and
 that name is free. The delete removes the aside's marker last, once everything
 else is gone, so an aside whose delete fails keeps it; a directory on another
 device inside it is an entry the delete does not remove ('mount point'), so it
-keeps the marker too. Such an aside exits 4; when its own marker still names
+keeps the marker too. A directory at the marker's name is never removed either,
+so that delete fails too and, as no marker names a session, the aside stays;
+later sweeps keep it without judging it, and it has to be removed by hand.
+Such an aside exits 4; when its own marker still names
 TAG and pact-review-TAG is free it is renamed back to that name, with a
 warning; otherwise it stays aside. When only transient errors (such as running
 out of descriptors or memory) stopped the delete, nothing is recorded ('not
@@ -597,10 +600,12 @@ top-level entry such as the session marker) or fewer than {TOUCH_EVERY_ENTRIES} 
 links left in the directory it was listing, or makes the one directory it was
 entering mode 0700, before its next check stops it. A sweeper that finds its
 aside's name free once it has emptied the tree reports the root 'renamed away
-during the delete' when its session's root name holds the directory it was
-deleting (a begin renamed it back), and swept when nothing does (another
-sweeper removed it). A same-device bind mount inside a root is not detected, so
-the sweep deletes the bound directory's contents with an idle root.
+during the delete' while the directory it was deleting still exists under
+another name (a begin renamed it back, or it was moved), and swept once it is
+removed (another sweeper removed it); a filesystem that keeps a removed
+directory's link count above 0 makes a removed root read as renamed away too. A
+same-device bind mount inside a root is not detected, so the sweep deletes the
+bound directory's contents with an idle root.
 
 Output: one JSON line {{swept, skipped, failed, dry_run}}. The stderr summary
 line JSON-quotes the parent and each name, skip reason and error. The warnings,
@@ -1395,12 +1400,13 @@ class _IdentityChanged(Exception):
     open's. Not an OSError, so no handler for a failed open swallows it."""
 
 
-def open_dir_at(parent_fd, name, expected=None):
+def open_dir_at(parent_fd, name, expected=None, check=None):
     """Open a directory relative to its parent, refusing a symlink leaf.
 
     A mode-000 directory cannot be opened, so recover by chmodding the name
     first. With expected, the (st_dev, st_ino) of an earlier open of this name,
-    a directory that differs raises _IdentityChanged before that chmod.
+    a directory that differs raises _IdentityChanged before that chmod. check,
+    when given, is called just before that chmod and raises to stop it.
     Ownership and containment of the candidate were checked before the delete
     started. Residual races: a name swapped for a symlink between the chmod and
     the open could chmod the link's target, and a directory swapped in between
@@ -1416,6 +1422,8 @@ def open_dir_at(parent_fd, name, expected=None):
             raise
         if expected is not None and (st.st_dev, st.st_ino) != expected:
             raise _IdentityChanged(name) from None
+        if check is not None:
+            check()
         os.chmod(name, 0o700, dir_fd=parent_fd)
         return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
 
@@ -1438,7 +1446,6 @@ MOUNT_POINT = "mount point"  # a child on another device, which the sweep's dele
 
 
 ASIDE_MOVED = "renamed away during the delete"  # the pinned name no longer holds the directory
-ASIDE_GONE = "gone before its rmdir"  # the pinned name was free once emptied; _delete decides
 
 
 class _AsideMoved(Exception):
@@ -1531,7 +1538,7 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
     def enter(parent, name, path, relisted=False, expected=None):
         """Open name under parent's fd and push its frame; record a failure instead."""
         try:
-            child_fd = open_dir_at(parent["fd"], name, expected)
+            child_fd = open_dir_at(parent["fd"], name, expected, check=guard)
         except _IdentityChanged:
             failures.append(_Failure((path, IDENTITY_CHANGED)))
             return
@@ -2362,8 +2369,9 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
     delete stops and returns one ASIDE_MOVED failure; when name cannot be
     checked, it stops and returns that error after the failures that led to the
     pass it stopped in. With touch, a name found free once the tree is emptied
-    returns one ASIDE_GONE failure, for the caller to tell a begin's rename back
-    from another sweeper's rmdir.
+    returns one ASIDE_MOVED failure while fd's directory still has a link (a
+    begin renamed it back, or it was moved), else nothing (another sweeper
+    removed it); this is decided before fd is closed, so its inode is not reused.
     """
     failures = []
     pinned_id = []  # (st_dev, st_ino) of fd, set only when touch is given
@@ -2390,58 +2398,65 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
     walk_guard = None if touch is None else guard
     previous = []  # the failed first pass, when the retry stops at a check
     try:
-        if touch is not None:
-            first = os.fstat(fd)
-            pinned_id.append((first.st_dev, first.st_ino))
-            guard()
-        for _ in range(2):
-            previous, failures = failures, []
-            try:
-                guard()  # the retry too: never a mode change on a root taken back
-                os.fchmod(fd, 0o700)
-                clear_dir_fd(
-                    fd, display, failures, warnings, walk_touch, keep=SESSION_MARKER,
-                    guard=walk_guard, mount_fails=True,
-                )
-                if not failures:
-                    guard()
-                    # Entries made since the first pass go first; the marker only once none failed.
+        try:
+            if touch is not None:
+                first = os.fstat(fd)
+                pinned_id.append((first.st_dev, first.st_ino))
+                guard()
+            for _ in range(2):
+                previous, failures = failures, []
+                try:
+                    guard()  # the retry too: never a mode change on a root taken back
+                    os.fchmod(fd, 0o700)
                     clear_dir_fd(
                         fd, display, failures, warnings, walk_touch, keep=SESSION_MARKER,
                         guard=walk_guard, mount_fails=True,
                     )
-                if not failures:
-                    guard()
-                    try:
-                        os.unlink(SESSION_MARKER, dir_fd=fd)
-                    except FileNotFoundError:
-                        pass
-                    except OSError as exc:
-                        failures.append(_failure(os.path.join(display, SESSION_MARKER), exc))
+                    if not failures:
+                        guard()
+                        # Entries made since the first pass go first; the marker only once none failed.
+                        clear_dir_fd(
+                            fd, display, failures, warnings, walk_touch, keep=SESSION_MARKER,
+                            guard=walk_guard, mount_fails=True,
+                        )
+                    if not failures:
+                        guard()
+                        try:
+                            os.unlink(SESSION_MARKER, dir_fd=fd)
+                        except FileNotFoundError:
+                            pass
+                        except OSError as exc:
+                            failures.append(_failure(os.path.join(display, SESSION_MARKER), exc))
+                except OSError as exc:
+                    failures.append(_failure(display, exc))
+                if not failures or _identity_changed(failures):
+                    break
+            pinned = os.fstat(fd)
+        except OSError as exc:
+            failures.append(_failure(display, exc))
+            pinned = None
+        except _AsideMoved as moved:
+            if moved.error is None:
+                failures = [_Failure((display, ASIDE_MOVED))]
+            else:
+                failures = (failures or previous) + [_failure(display, moved.error)]
+            pinned = None
+        if failures or pinned is None:
+            return failures
+        try:
+            st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            if not pinned_id:
+                return []
+            try:
+                held = os.fstat(fd).st_nlink > 0
             except OSError as exc:
-                failures.append(_failure(display, exc))
-            if not failures or _identity_changed(failures):
-                break
-        pinned = os.fstat(fd)
-    except OSError as exc:
-        failures.append(_failure(display, exc))
-        pinned = None
-    except _AsideMoved as moved:
-        if moved.error is None:
-            failures = [_Failure((display, ASIDE_MOVED))]
-        else:
-            failures = (failures or previous) + [_failure(display, moved.error)]
-        pinned = None
+                return [_failure(display, exc)]
+            return [_Failure((display, ASIDE_MOVED))] if held else []
+        except OSError as exc:
+            return [_failure(display, exc)]
     finally:
         os.close(fd)
-    if failures or pinned is None:
-        return failures
-    try:
-        st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-    except FileNotFoundError:
-        return [_Failure((display, ASIDE_GONE))] if pinned_id else []
-    except OSError as exc:
-        return [_failure(display, exc)]
     if (st.st_dev, st.st_ino) != (pinned.st_dev, pinned.st_ino):
         return [(display, IDENTITY_CHANGED)]
     try:
@@ -3682,12 +3697,9 @@ class _SweepCandidate:
         failures = remove_pinned_tree(
             self.parent_fd, self.new, self.fd, self.new_display, self.warnings, touch=touch,
         )
-        reasons = [item[1] for item in failures]
-        if reasons == [ASIDE_MOVED] or (reasons == [ASIDE_GONE] and self.taken_back()):
-            # A begin took the aside back as its root while this delete was stopped.
+        if [item[1] for item in failures] == [ASIDE_MOVED]:
+            # A begin took the aside back as its root, or it was moved, while this delete was stopped.
             return self.renamed_away()
-        if reasons == [ASIDE_GONE]:
-            failures = []  # emptied, then removed by another sweeper: deleted all the same
         if failures:
             self._record_undeleted(failures)
         else:
