@@ -2863,7 +2863,7 @@ def test_the_documented_failed_shape_is_what_the_helper_prints():
     path holding a space, a newline and a non-ASCII character and an error holding a
     quote, is exactly what format_failures prints."""
     forms = re.findall(r"`(failed=[^`]*)`", _peer_review_text())
-    assert len(forms) == 2, forms
+    assert len(forms) == 3, forms
     path, error = "/tmp/pact-review-3f2a9c1e/r01 cópy\nnext", 'OSError: [Errno 16] "busy"'
     printed = review_scratch.format_failures([(path, error)])
     for form in forms:

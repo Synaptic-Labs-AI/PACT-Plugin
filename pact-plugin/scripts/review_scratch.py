@@ -244,21 +244,22 @@ bits) only a child's owner is checked. Every removal walk holds one descriptor
 per directory level of the tree, and prune and begin also hold one for each
 round they are about to remove, at most half the soft RLIMIT_NOFILE, from
 before the first removal until the round is gone or the command ends (without
-O_PATH, until that round's own removal opens it); a tree deeper than the
-descriptors left allow is kept and reported as a leftover (exit 4); remove it
-by hand. A name that holds a different directory when the delete reopens it
-after finding it not empty, or when a second try reopens it by name (a round
-that end, prune or begin removes, and in a kept round that begin clears, the
-round, its tmp, a lane or a lane's tmp), fails with 'changed before removal'
-and is kept with its contents, and with its mode unless, on a system without
-/proc/self/fd, it was swapped in during the permission repair of a directory
-that could not be opened; no later try or pass of the same command deletes it.
-A round prune or begin listed is taken by a second try, or by prune's later
-pass, only as the failed try left it: one whose entries changed since (its
-ctime differs) is kept, with 'changed before removal' at a second try and with
-'prune kept PATH: it changed after prune listed the root' at that later pass.
-Below those names a second try lists each directory afresh, so a directory
-swapped in there between tries is deleted with the rest.
+O_PATH, until that round's own removal opens it, or to the end of the command
+when that open finds another directory); a tree deeper than the descriptors
+left allow is kept and reported as a leftover (exit 4); remove it by hand. A
+name that holds a different directory when the delete reopens it after finding
+it not empty, or when a second try reopens it by name (a round that end, prune
+or begin removes, and in a kept round that begin clears, the round, its tmp, a
+lane or a lane's tmp), fails with 'changed before removal' and is kept with its
+contents, and with its mode unless, on a system without /proc/self/fd, it was
+swapped in during the permission repair of a directory that could not be
+opened; no later try or pass of the same command deletes it. A round prune or
+begin listed is taken by a second try, or by prune's later pass, only as the
+failed try left it: one whose entries changed since (its ctime differs) is
+kept, with 'changed before removal' at a second try and with 'prune kept PATH:
+it changed after prune listed the root' at that later pass. Below those names a
+second try lists each directory afresh, so a directory swapped in there between
+tries is deleted with the rest.
 
 Exit codes. Exit 0 means ok. Exit 1 means a usage error (a malformed --session,
 --label or --lane, a value flag given more than once, a relative --root or
@@ -278,7 +279,11 @@ checked when the sweep is disabled). Exit 3 means free space below the
 threshold or unmeasurable (begin, fail closed). Exit 4 means a deletion failed
 after one retry. Exit 5 means the command stopped on an unexpected error, shown
 as one last line, 'review-scratch: error: COMMAND stopped on an unexpected
-error: "TYPE: MESSAGE"'. Reports and warnings go to stderr.
+error: "TYPE: MESSAGE"'; before it, begin and prune print their warnings and
+'COMMAND stopped before it finished: pruned=LABELS', with failed= for each
+leftover and, for begin, made= for each directory it made, naming what was done
+before the stop; a re-run completes the rest. Reports and warnings go to
+stderr.
 """
 
 HELP_BEGIN = f"""\
@@ -1522,6 +1527,13 @@ def _release_pin(pins, label, kept=False):
         os.close(pin)
 
 
+def release_pins(pins):
+    """Close every pin still held; each is a round kept, so its mode comes back
+    (without O_PATH, a pin still held is a round never removed)."""
+    for label in list(pins):
+        _release_pin(pins, label, kept=True)
+
+
 def _pin_releaser(pins, label):
     """The confirmed callback for a listed round's removal. Without O_PATH the pin
     is a readable descriptor, which Darwin's rmdir refuses (EBUSY), so it is released
@@ -1973,6 +1985,15 @@ def _changed_children(failures, root_real):
             if first not in (os.curdir, os.pardir):
                 names.add(first)
     return names
+
+
+def _drop_failures_under(failures, root_real, name):
+    """Drop the failures at or under root_real's child name: a round reported as
+    kept (late or changed) is not also a failed one."""
+    failures[:] = [
+        item for item in failures
+        if os.path.relpath(item[0], root_real).split(os.sep, 1)[0] != name
+    ]
 
 
 def safe_remove_at(parent_fd, name, display_path, warnings, expected=None, confirmed=None, listed=None):
@@ -4628,7 +4649,8 @@ def cmd_end(args):
     return DELETE_FAILED if failures else OK
 
 
-def cmd_prune(args):
+def cmd_prune(args, progress=None):
+    progress = _Progress() if progress is None else progress
     validate_keep(args.keep)  # usage errors (exit 1) before any safety refusal
     root = validate_root(args.root, args.session)
     root_real = os.path.realpath(root)
@@ -4638,7 +4660,7 @@ def cmd_prune(args):
     if not stat.S_ISDIR(root_state.st_mode):
         raise Refusal(f"root exists and is not a directory: {quoted(root_real)}")
     check_dir_safety(root_real, "root")
-    warnings = []
+    warnings = progress.warnings
     try:
         root_fd = os.open(root_real, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except FileNotFoundError:
@@ -4677,8 +4699,8 @@ def cmd_prune(args):
                 report_unsafe(item[0], reason, warnings)
                 skipped.append(item[1])
         kept = safe_candidates[: args.keep]
-        pruned = []
-        failures = []
+        pruned = progress.pruned
+        failures = progress.failures
         unsafe_left = False
         root_st = None
         removed_other = []
@@ -4696,7 +4718,7 @@ def cmd_prune(args):
             root_st = os.fstat(root_fd)
         # A failed path that is gone by now (removed by the children pass's retry,
         # or by anyone else) is not a leftover.
-        failures = leftovers_still_present(failures, root_fd, root_real)
+        failures[:] = leftovers_still_present(failures, root_fd, root_real)
         pruned.extend(
             path for path, label, _ in safe_candidates[args.keep:]
             if label in listed and path not in pruned and not present_at(root_fd, root_real, path)
@@ -4716,12 +4738,11 @@ def cmd_prune(args):
             # A marker this run wrote and then removed again (with the root or
             # alone) is no recreation.
             recreated = marker_recreated_warning(root_real)
-            warnings = [item for item in warnings if item != recreated]
+            warnings[:] = [item for item in warnings if item != recreated]
         if foreign:
             unsafe_left = True  # the root stays, with or without its marker
     finally:
-        for label in list(pins):
-            _release_pin(pins, label, kept=True)  # without O_PATH, a pin still held is a round never removed
+        release_pins(pins)
         os.close(root_fd)
     root_report = ""
     if args.keep == 0:
@@ -4886,10 +4907,12 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
                 or (st.st_dev, st.st_ino) != listed[name][:2]
             ):
                 warnings.append(_late_round_warning(path))
+                _drop_failures_under(failures, root_real, name)
                 unsafe_left = True
                 continue
             if _listed_identity(st)[: len(listed[name])] != listed[name]:
                 warnings.append(_changed_round_warning(path, "prune"))
+                _drop_failures_under(failures, root_real, name)
                 unsafe_left = True
                 continue
             retry_failures = safe_remove_at(
@@ -4926,7 +4949,8 @@ def _late_round_warning(path):
     )
 
 
-def cmd_begin(args):
+def cmd_begin(args, progress=None):
+    progress = _Progress() if progress is None else progress
     threshold_gb = resolve_min_free_gb(args.min_free_gb)
     # Only the round-start begin (no --lane) sweeps, so the cost is paid once per round
     # and a lane begin never reads the orphan age.
@@ -4997,7 +5021,9 @@ def cmd_begin(args):
     except OSError as exc:
         raise UsageError(f"cannot create root {quoted(root_real)}: {exc}")
     try:
-        warnings = [] if restore_warning is None else [restore_warning]
+        warnings = progress.warnings
+        if restore_warning is not None:
+            warnings.append(restore_warning)
         stats = {}  # each listed round's lstat, for remove_listed_rounds
         # root_fd is the directory ensure_private_root checked, and the marker check and
         # the listing go through it, so a sweep moving the root aside and back cannot
@@ -5054,8 +5080,8 @@ def cmd_begin(args):
             if checked_state is not None and not stat.S_ISDIR(checked_state.st_mode):
                 raise Refusal(f"scratch path must be a directory: {quoted(checked)}")
 
-        pruned = []
-        failures = []
+        pruned = progress.pruned
+        failures = progress.failures
         others = [item for item in candidates if item[0] != round_dir]
         # Unsafe candidates are skipped and reported; excluding them from the slot
         # accounting keeps a tampered round from displacing a safe one.
@@ -5097,6 +5123,7 @@ def cmd_begin(args):
         ensure_root_at_path(root_fd, root_real, before_round=True)
         # Only the rounds it removes are held open, and only once the kept slots are known.
         remove_listed_rounds(root_fd, doomed, stats, pins, "begin", warnings, failures, pruned)
+        release_pins(pins)  # begin never retries a removal
         for path, _, _ in survivors:
             # One first-open record per round for both clears, holding the round's
             # identity from the start, so the lane clear checks the round even when
@@ -5184,6 +5211,7 @@ def cmd_begin(args):
         sweep_lines = list(sweep_detail)
         if sweep_result["swept"] or sweep_result["failed"]:
             sweep_lines.insert(0, sweep_summary)
+        progress.sweep_lines = sweep_lines
         # A skipped sweep has no summary: it would report an age it never used.
         # Cached keeps a round-start sweep skips silently still need a person, so a
         # refused begin lists and counts them like fresh ones.
@@ -5229,10 +5257,11 @@ def cmd_begin(args):
                 root_fd, [item for item in extra_prunable if item[1] not in changed],
                 stats, pins, "begin", warnings, failures, pruned,
             )
+            release_pins(pins)
             # The extra prune can remove a round whose tmp clear already
             # recorded a failure; a path that no longer exists is not a
             # leftover, so the failed= report must not name it.
-            failures = leftovers_still_present(failures, root_fd, root_real)
+            failures[:] = leftovers_still_present(failures, root_fd, root_real)
             try:
                 free = measure_free(root_real)
             except OSError as exc:
@@ -5378,10 +5407,18 @@ def cmd_begin(args):
             ) from exc
         try:
             round_fd, created_round = ensure_private_child(root_fd, args.label, round_dir)
+            if created_round:
+                progress.made.append(round_dir)
             tmp_fd, created_tmp = ensure_private_child(round_fd, "tmp", tmp_dir)
+            if created_tmp:
+                progress.made.append(tmp_dir)
             if lane_dir is not None:
                 lane_fd, created_lane = ensure_private_child(round_fd, args.lane, lane_dir)
+                if created_lane:
+                    progress.made.append(lane_dir)
                 lane_tmp_fd, created_lane_tmp = ensure_private_child(lane_fd, "tmp", lane_tmp)
+                if created_lane_tmp:
+                    progress.made.append(lane_tmp)
             # A sweep that moved the root aside since the check above would delete what
             # was just made with it; the rollback below removes it and begin refuses.
             ensure_root_at_path(root_fd, root_real, creating=True)
@@ -5458,8 +5495,7 @@ def cmd_begin(args):
         for fd in (lane_tmp_fd, lane_fd, tmp_fd, round_fd):
             if fd is not None:
                 os.close(fd)
-        for label in list(pins):
-            _release_pin(pins, label, kept=True)  # without O_PATH, a pin still held is a round never removed
+        release_pins(pins)
         os.close(root_fd)
 
     tmpdir_len = len(os.fsencode(tmp_dir))
@@ -5512,16 +5548,40 @@ def cmd_begin(args):
     return DELETE_FAILED if failures else OK
 
 
+class _Progress:
+    """What begin or prune has done so far, kept current by the command, for the
+    report main writes when the command stops on an unexpected error (exit 5)."""
+
+    def __init__(self):
+        self.warnings = []
+        self.sweep_lines = []
+        self.pruned = []
+        self.failures = []
+        self.made = []  # directories this begin created, in order
+
+    def stopped_lines(self, command):
+        """The warnings so far and one line naming what was pruned, left and made."""
+        line = (
+            f"review-scratch: warning: {command} stopped before it finished: "
+            f"pruned={label_list(self.pruned)}{format_failures(self.failures)}"
+        )
+        made = [path for path in self.made if os.path.lexists(path)]
+        if made:
+            line += "; made=" + ", ".join(quoted(path) for path in made)
+        return [*self.warnings, *self.sweep_lines, line]
+
+
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    progress = _Progress()
     try:
         if args.command == "begin":
-            return cmd_begin(args)
+            return cmd_begin(args, progress)
         if args.command == "end":
             return cmd_end(args)
         if args.command == "sweep":
             return cmd_sweep(args)
-        return cmd_prune(args)
+        return cmd_prune(args, progress)
     except Refusal as exc:
         sys.stderr.write(f"review-scratch: refused: {exc}\n")
         return REFUSED
@@ -5529,6 +5589,9 @@ def main(argv=None):
         sys.stderr.write(f"review-scratch: error: {exc}\n")
         return USAGE
     except Exception as exc:
+        if args.command in ("begin", "prune"):
+            for line in progress.stopped_lines(args.command):
+                sys.stderr.write(line + "\n")
         error = quoted(f"{type(exc).__name__}: {exc}")
         sys.stderr.write(f"review-scratch: error: {args.command} stopped on an unexpected error: {error}\n")
         return INTERNAL_ERROR
