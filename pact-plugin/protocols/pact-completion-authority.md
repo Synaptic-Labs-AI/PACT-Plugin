@@ -65,7 +65,7 @@ The canonical predicate `is_self_complete_exempt(task, team_name)` in `shared/in
 |---|---|---|
 | imPACT termination | `metadata.terminated == true` | You force-complete an unrecoverable agent's task via `TaskStop` + `TaskUpdate(status="completed", metadata={"terminated": true, "reason": "..."})`. See [imPACT.md](../commands/imPACT.md). The `terminated` marker is recognized directly by audit/inspection; `is_self_complete_exempt` does NOT cover this surface (the team-lead writes status=completed directly). |
 
-**`TaskGet` metadata-blindness reminder**: `TaskGet` does NOT surface metadata. `{config_dir}` is this session's Claude config root — the value of `$CLAUDE_CONFIG_DIR` when set and non-empty, otherwise `$HOME/.claude`. Read it off an absolute path the platform already injected into your context — your plugin root is `{config_dir}/plugins/…` — rather than shelling out for the variable. Substitute it before running any command; never assume `~/.claude`. Read directly (the `{team_name}` path segment is the realigned team name — `pact-session-context.json`, `team_name` field):
+**`TaskGet` metadata-blindness reminder**: `TaskGet` does NOT surface metadata. `{config_dir}` is this session's Claude config root — the value of `$CLAUDE_CONFIG_DIR` when set and non-empty, otherwise `$HOME/.claude`. Read it off the session directory the platform already injected into your context — it is `{config_dir}/pact-sessions/…` — rather than shelling out for the variable. Substitute it before running any command; never assume `~/.claude`. Read directly (the `{team_name}` path segment is the realigned team name — `pact-session-context.json`, `team_name` field):
 
 ```
 cat "{config_dir}/tasks/{team_name}/{taskId}.json" | jq .metadata.handoff

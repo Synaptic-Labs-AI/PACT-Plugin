@@ -421,6 +421,103 @@ def test_config_dir_is_defined_where_it_is_used():
     )
 
 
+
+# The lead's task-file reads, counted per file. Each is written with {config_dir},
+# never the shell form, so a read reverted to the shell form reds here.
+LEAD_TASK_READS = {
+    "agents/pact-orchestrator.md": 3,
+    "commands/orchestrate.md": 1,
+    "protocols/pact-completion-authority.md": 3,
+    "protocols/pact-protocols.md": 6,
+    "protocols/pact-scope-contract.md": 1,
+    "protocols/pact-scope-phases.md": 1,
+    "protocols/pact-state-recovery.md": 1,
+}
+_LEAD_READ = '"{config_dir}/tasks/'
+_SHELL_ROOT = "${CLAUDE_CONFIG_DIR"
+
+
+def _lead_read_problems(rel, text):
+    problems = []
+    if text.count(_LEAD_READ) != LEAD_TASK_READS[rel]:
+        problems.append(f"{rel}: {text.count(_LEAD_READ)} reads of {_LEAD_READ}, pinned {LEAD_TASK_READS[rel]}")
+    if _SHELL_ROOT in text:
+        problems.append(f"{rel}: carries the shell form {_SHELL_ROOT}; the lead reads with {{config_dir}}")
+    return problems
+
+
+def test_lead_task_reads_use_config_dir():
+    problems = [p for rel in LEAD_TASK_READS
+                for p in _lead_read_problems(rel, (PLUGIN_ROOT / rel).read_text(encoding="utf-8"))]
+    assert not problems, problems
+
+
+@pytest.mark.parametrize("rel", sorted(LEAD_TASK_READS))
+def test_control_a_lead_read_reverted_to_the_shell_form_reds(rel):
+    text = (PLUGIN_ROOT / rel).read_text(encoding="utf-8")
+    reverted = text.replace(_LEAD_READ, '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/', 1)
+    assert len(_lead_read_problems(rel, reverted)) == 2, rel
+
+
+# Who reads each {config_dir} definition, and so how it says to find the root. The
+# lead has the session directory injected; a teammate does not, and runs one echo.
+CONFIG_DIR_READERS = {
+    "agents/pact-orchestrator.md": "lead",
+    "agents/pact-secretary.md": "teammate",
+    "commands/bootstrap.md": "lead",
+    "commands/orchestrate.md": "lead",
+    "commands/refresh.md": "lead",
+    "commands/wrap-up.md": "lead",
+    "protocols/pact-completion-authority.md": "lead",
+    "protocols/pact-protocols.md": "lead",
+    "protocols/pact-scope-contract.md": "lead",
+    "protocols/pact-scope-phases.md": "lead",
+    "protocols/pact-state-recovery.md": "lead",
+    "reference/unattended-runs.md": "lead",
+    "skills/pact-handoff-harvest/SKILL.md": "teammate",
+    "skills/pact-memory/SKILL.md": "teammate",
+    "skills/pact-testing-strategies/SKILL.md": "teammate",
+}
+_ANCHORS = {
+    "lead": "Read it off the session directory the platform already injected into your context — it is "
+            "`{config_dir}/pact-sessions/…` — rather than shelling out for the variable.",
+    "teammate": 'Read it with one `Bash` call, `echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"`, and use the path it prints.',
+}
+
+
+def _anchor_problems(rel, text):
+    """A carrier must hold its side's anchor and not the other side's; whitespace is collapsed, as one wraps."""
+    flat = " ".join(text.split())
+    side = CONFIG_DIR_READERS.get(rel)
+    if side is None:
+        return [f"{rel}: uses {{config_dir}} but is not classified as lead- or teammate-read"]
+    other = "teammate" if side == "lead" else "lead"
+    problems = []
+    if _ANCHORS[side] not in flat:
+        problems.append(f"{rel}: {side}-read, but its {{config_dir}} definition lacks the {side} anchor")
+    if _ANCHORS[other] in flat or "plugins/…" in flat:
+        problems.append(f"{rel}: {side}-read, but it carries the {other} anchor or the plugin-root anchor")
+    return problems
+
+
+def test_each_config_dir_definition_matches_its_reader():
+    seen, problems = set(), []
+    for rel, text in _scanned_files():
+        if rel.endswith(".md") and "{config_dir}" in text:
+            seen.add(rel)
+            problems += _anchor_problems(rel, text)
+    assert not problems, problems
+    assert seen == set(CONFIG_DIR_READERS), sorted(seen ^ set(CONFIG_DIR_READERS))
+
+
+@pytest.mark.parametrize("rel", sorted(CONFIG_DIR_READERS))
+def test_control_a_swapped_anchor_reds(rel):
+    text = (PLUGIN_ROOT / rel).read_text(encoding="utf-8")
+    side = CONFIG_DIR_READERS[rel]
+    other = "teammate" if side == "lead" else "lead"
+    swapped = " ".join(text.split()).replace(_ANCHORS[side], _ANCHORS[other])
+    assert len(_anchor_problems(rel, swapped)) == 2, rel
+
 # --------------------------------------------------------------------------
 # Controls — every assertion shown able to fire, in all three directions
 

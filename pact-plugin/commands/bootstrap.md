@@ -95,7 +95,7 @@ report does not run, say so and carry on — never run `repair` here.
 
 Command files use `{team_name}`, `{session_dir}`, `{plugin_root}`, `{lead_address}`, `{config_dir}`, and `{team_config_path}` as literal brace-wrapped placeholders. **Substitution is manual textual replacement** performed by the orchestrator before invoking shell commands — there is no template engine.
 
-`{config_dir}` is this session's Claude config root — the value of `$CLAUDE_CONFIG_DIR` when set and non-empty, otherwise `$HOME/.claude`. Read it off an absolute path the platform already injected into your context — your plugin root is `{config_dir}/plugins/…` — rather than shelling out for the variable. Substitute it before running any command; never assume `~/.claude`. It is env-derived, so it has no CLAUDE.md line and no context-JSON key in the table below.
+`{config_dir}` is this session's Claude config root — the value of `$CLAUDE_CONFIG_DIR` when set and non-empty, otherwise `$HOME/.claude`. Read it off the session directory the platform already injected into your context — it is `{config_dir}/pact-sessions/…` — rather than shelling out for the variable. Substitute it before running any command; never assume `~/.claude`. It is env-derived, so it has no CLAUDE.md line and no context-JSON key in the table below.
 
 `{team_config_path}` is the team config path from the orchestrator persona's §2, built from `{config_dir}` and `{team_name}`. It exists only when a team config exists; when none does, drop every sentence that uses it. It is derived, so it has no CLAUDE.md line and no context-JSON key.
 

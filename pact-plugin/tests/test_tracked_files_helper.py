@@ -478,6 +478,7 @@ _TEMPLATE_ARMS = frozenset({
     "test_prose_root_gate::test_arm2_finds_no_unallowlisted_home_join",
     "test_prose_root_gate::test_arm3_finds_no_bare_config_root",
     "test_prose_root_gate::test_config_dir_is_defined_where_it_is_used",
+    "test_prose_root_gate::test_each_config_dir_definition_matches_its_reader",
     "test_prose_root_gate::test_control_scan_population_is_non_empty",
     "test_prose_root_gate::test_census_reaches_each_loaded_directory",
 })
