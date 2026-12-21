@@ -8276,6 +8276,8 @@ def test_a_round_start_begin_keeps_and_records_a_root_past_the_entry_limit(tmp_p
     assert rc == 0, err
     kept = f"{review_scratch.UNJUDGED_PREFIX}{_q(big)} without judging it: entry-limit; "
     assert kept + "run the sweep command, which has no entry limit, to judge it" in err, err
+    [line] = [x for x in err.splitlines() if x.startswith(kept)]
+    assert _peer_review_entry_limit_reason(line, big) == review_scratch.ENTRY_LIMIT_REASON
     assert _own_cache(parent)[big.name]["reason"] == "entry-limit"
     rc, _out, err = run(
         capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--session", OWN, "--label", "r02",
@@ -8283,6 +8285,8 @@ def test_a_round_start_begin_keeps_and_records_a_root_past_the_entry_limit(tmp_p
     )
     assert rc == 0, err
     assert f"{review_scratch.UNJUDGED_PREFIX}{_q(big)} without judging it: entry-limit (cached)" in err, err
+    [line] = [x for x in err.splitlines() if x.startswith(f"{review_scratch.UNJUDGED_PREFIX}{_q(big)}")]
+    assert _peer_review_entry_limit_reason(line, big) == f"{review_scratch.ENTRY_LIMIT_REASON} (cached)"
     assert big.is_dir()
 
 
@@ -11594,6 +11598,8 @@ def test_the_re_check_after_rename_caches_only_lasting_reasons(
     assert len(calls) == 2 and root.is_dir()
     assert f"{review_scratch.UNJUDGED_PREFIX}{_q(root)} {line}" in err.splitlines(), err
     assert (own / review_scratch.SWEEP_CACHE).exists() is cached
+    if verdict[0] == review_scratch.ENTRY_LIMIT_REASON:
+        _peer_review_entry_limit_reason(f"{review_scratch.UNJUDGED_PREFIX}{_q(root)} {line}", root)
 
 
 def test_a_lasting_keep_whose_record_cannot_be_written_still_advises_removal_by_hand(
@@ -12208,16 +12214,17 @@ def _peer_review_trigger(form, **fill):
     return form
 
 
-@pytest.mark.parametrize(
-    "reason",
-    [
-        review_scratch.ENTRY_LIMIT_REASON,  # a first walk
-        f"{review_scratch.ENTRY_LIMIT_REASON} (cached)",  # a later begin reusing the record
-        f"{review_scratch.ENTRY_LIMIT_REASON} after rename",  # the re-check after the move aside
-        f"{review_scratch.ENTRY_LIMIT_REASON} after rename (cached)",
-    ],
-    ids=["first-walk", "cached", "after-rename", "after-rename-cached"],
-)
+# The entry-limit reasons a round-start begin prints; the begin test below checks
+# that these are the ones the code prints.
+_ENTRY_LIMIT_REASONS = {
+    "first-walk": review_scratch.ENTRY_LIMIT_REASON,
+    "cached": f"{review_scratch.ENTRY_LIMIT_REASON} (cached)",  # a later begin reusing the record
+    "after-rename": f"{review_scratch.ENTRY_LIMIT_REASON} after rename",  # the re-check after the move aside
+    "after-rename-cached": f"{review_scratch.ENTRY_LIMIT_REASON} after rename (cached)",
+}
+
+
+@pytest.mark.parametrize("reason", list(_ENTRY_LIMIT_REASONS.values()), ids=list(_ENTRY_LIMIT_REASONS))
 def test_the_peer_review_entry_limit_trigger_quotes_the_warning_begin_prints(reason):
     """The cold-lane trigger quotes the entry-limit warning with a <reason> slot
     and names each reason form that fills it, so a reader can match every form
@@ -12238,6 +12245,62 @@ _ENTRY_LIMIT_WARNING = (
     'review-scratch: warning: sweep kept "<path>" without judging it: <reason>; run the sweep command, '
     "which has no entry limit, to judge it"
 )
+
+
+def _peer_review_entry_limit_reason(line, root):
+    """The reason in an entry-limit line the helper printed for root, checked
+    against peer-review.md:213: the line is the quoted warning with that reason,
+    the reason starts with entry-limit, and peer-review.md names the reason's
+    stem and, for a cached one, ' (cached)' in backticks."""
+    head = f"{review_scratch.UNJUDGED_PREFIX}{_q(root)}{review_scratch.UNJUDGED_MARK}"
+    tail = f"; {review_scratch.ENTRY_LIMIT_TAIL}"
+    assert line.startswith(head) and line.endswith(tail), line
+    reason = line[len(head):-len(tail)]
+    assert reason.startswith(review_scratch.ENTRY_LIMIT_REASON), reason
+    assert line == _peer_review_trigger(_ENTRY_LIMIT_WARNING, path=str(root), reason=reason), line
+    stem = reason.removesuffix(" (cached)")
+    _peer_review_trigger(stem)
+    if stem != reason:
+        _peer_review_trigger(" (cached)")
+    return reason
+
+
+def test_every_entry_limit_reason_a_round_start_begin_prints_is_one_peer_review_names(
+    tmp_path, capsys, clock, monkeypatch
+):
+    """Each entry-limit keep two round-start begins print, from a first walk and a
+    re-check after the move aside and then from their records, is the warning
+    peer-review.md quotes with a reason it names, and together they are the
+    reasons of the trigger tests above: a renamed or added reason reds here even
+    when the tests that assert the printed line are updated to match."""
+    monkeypatch.setattr(review_scratch, "WALK_LIMIT", 4)  # past what big holds, short of moved
+    parent = sweep_parent_dir(tmp_path)
+    big = _big_root(parent)
+    moved = make_session_root(parent, "0b1b2c3d", age_hours=200)
+    real_judge = review_scratch.judge_liveness_fd
+
+    def re_check_stops_at_the_limit(fd, display, *args, **kwargs):
+        name = os.path.basename(display)
+        if name.startswith(review_scratch.SWEEPING_PREFIX) and "0b1b2c3d" in name:
+            return (review_scratch.ENTRY_LIMIT_REASON, "X")
+        return real_judge(fd, display, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", re_check_stops_at_the_limit)
+    seen = []
+    for label in ("r01", "r02"):
+        rc, _out, err = run(
+            capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--session", OWN, "--label", label,
+            "--min-free-gb", "0",
+        )
+        assert rc == 0, err
+        for root in (big, moved):
+            [line] = [x for x in err.splitlines() if x.startswith(f"{review_scratch.UNJUDGED_PREFIX}{_q(root)}")]
+            seen.append(_peer_review_entry_limit_reason(line, root))
+    assert seen == [
+        _ENTRY_LIMIT_REASONS["first-walk"], _ENTRY_LIMIT_REASONS["after-rename"],
+        _ENTRY_LIMIT_REASONS["cached"], _ENTRY_LIMIT_REASONS["after-rename-cached"],
+    ], seen
+    assert big.is_dir() and moved.is_dir()
 
 
 @pytest.mark.parametrize(
