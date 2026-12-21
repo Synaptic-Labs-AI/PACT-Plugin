@@ -70,7 +70,8 @@ HOST_LINE = (
     "> **Host requirement:** the host's shell must be able to reach the Claude config directory (`~/.claude`, or `$CLAUDE_CONFIG_DIR` when set), including its `agent-memory`, `teams`, `tasks` and `pact-sessions` directories, because PACT's instructions read those from the shell. "
     "With `CLAUDE_CONFIG_DIR` set, the shell must also reach `~/.claude/pact-memory`, where the memory database stays, and `~/.claude/pact-backlog`, where the cross-session backlog stays. "
     "Agent-memory writes use the file tools, not the shell. "
-    "PACT does not support a host whose shell cannot reach these directories."
+    "PACT does not support a host whose shell cannot reach these directories. "
+    "`CLAUDE_CONFIG_DIR` must be an absolute path, because PACT's shell commands do not expand a leading `~` in it."
 )
 
 
@@ -215,6 +216,7 @@ def test_note_matches_where_the_code_puts_each_path(tmp_path, monkeypatch):
     """The note's classification is a claim about the resolvers. Resolve each with
     CLAUDE_CONFIG_DIR set elsewhere, then compare with each shipped README's note."""
     from scripts.config import get_memory_dir
+    from shared.paths import get_backlog_dir
     import shared.cloud_roster as cloud_roster
     import shared.pact_context as pact_context
     import track_files
@@ -237,6 +239,10 @@ def test_note_matches_where_the_code_puts_each_path(tmp_path, monkeypatch):
     moved = [f"{what} at {path}" for what, path in pinned.items() if not path.is_relative_to(home_root)]
     assert not moved, f"no longer home-pinned in code: {moved}; the README note says they keep ~/.claude"
     pinned_names = {path.relative_to(home_root).parts[0] for path in pinned.values()}
+    backlog = get_backlog_dir()
+    assert backlog.is_relative_to(home_root), (
+        f"the backlog resolves to {backlog}, outside {home_root}; the host requirement says it stays under ~/.claude")
+    host_names = {get_memory_dir().relative_to(home_root).parts[0], backlog.relative_to(home_root).parts[0]}
 
     tracking = track_files.get_tracking_dir()
     assert tracking.is_relative_to(config_dir), (
@@ -262,6 +268,11 @@ def test_note_matches_where_the_code_puts_each_path(tmp_path, monkeypatch):
             f"{sorted(pinned_names)} there")
         assert _names(third) == {tracking.relative_to(config_dir).as_posix()}, (
             f"{readme.name}: {sorted(_names(third))}")
+        host = [line for line in readme.read_text(encoding="utf-8").splitlines() if line.startswith(HOST_HEAD)]
+        named = set(CONFIG_DIR_SEGMENT.findall(host[0])) if len(host) == 1 else None
+        assert named == host_names, (
+            f"{readme.name}: the host requirement names {named} under ~/.claude; the code keeps "
+            f"{sorted(host_names)} there")
 
 
 @pytest.mark.parametrize("readme", READMES, ids=ids)

@@ -109,7 +109,7 @@ Invoke a specialist agent (e.g., backend coder) and observe whether agent persis
 
 **Verification**: After the agent runs, check that the agent memory directory exists (when `CLAUDE_CONFIG_DIR` is set, the directory is `$CLAUDE_CONFIG_DIR/agent-memory/`; the command below covers both):
 ```bash
-cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"; ls "${cfg/#\~/$HOME}/agent-memory/"
+ls "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/agent-memory/"
 ```
 Should contain directories for agents that have accumulated persistent memory (e.g., `pact-backend-coder/`, `pact-test-engineer/`).
 
@@ -148,7 +148,7 @@ Search pact-memory for lessons about "verification scripts"
 | pact-memory saves work | Query SQLite after task completion | New entry appears with structured fields |
 | Working Memory sync | Check CLAUDE.md after save | Section updated with latest entries, max 3 |
 | Agent memory frontmatter | `grep "memory: user" pact-plugin/agents/*.md` | All 8 agent definition files have the setting |
-| Agent memory directory | `cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"; ls "${cfg/#\~/$HOME}/agent-memory/"` (`$CLAUDE_CONFIG_DIR/agent-memory/` when that variable is set) | Directories exist after agents have run |
+| Agent memory directory | `ls "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/agent-memory/"` (`$CLAUDE_CONFIG_DIR/agent-memory/` when that variable is set) | Directories exist after agents have run |
 | Staleness detection | Check Pinned Context for markers | Old entries flagged, recent entries clean |
 | Semantic search | Search returns relevant results | Structured memories returned, ranked by relevance |
 

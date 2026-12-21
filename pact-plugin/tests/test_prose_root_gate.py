@@ -60,7 +60,7 @@ SELF_EXCLUDED_FILES = frozenset({"tests/test_prose_root_gate.py"})
 
 # ⚠️ THE `(?=/)` LOOKAHEAD IS LOAD-BEARING — DO NOT "FIX" IT.
 # It is the only reason this arm stays quiet on the migration's OWN output.
-# The prescribed shell form is `cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"; ... "${cfg/#\~/$HOME}/..."`,
+# The prescribed shell form is `"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/..."`,
 # where `$HOME/.claude` is followed by `}` and not `/`. Broadening to
 # `(?=[/}])`, or dropping the lookahead, REDS ON CORRECTLY MIGRATED CODE — but
 # NOT on the same text, and the distinction is the point:
@@ -227,7 +227,7 @@ def test_arm1_allowlist_is_exact_in_both_directions():
         "LLM-facing prose hardcodes the Claude config root. Agents follow prose "
         "literally, so each of these misdirects a non-default-root install. "
         f"Migrate to `{{config_dir}}` (narrative) or "
-        '`cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"; ... "${cfg/#\\~/$HOME}/..."` (shell), or add an '
+        '`"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/..."` (shell), or add an '
         f"allowlist entry WITH a justification. found>declared: {over}"
     )
 

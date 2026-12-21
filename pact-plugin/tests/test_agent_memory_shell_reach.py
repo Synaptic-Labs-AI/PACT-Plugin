@@ -14,8 +14,8 @@ each red it.
 The rule names no outcome for a check that exits non-zero. One arm reads the
 whole Index upkeep rule, from RULE_HEAD to the next paragraph's opening, and
 reds if the removed routing ("exits non-zero", "do not append to or roll up",
-"missing from the index", "pending") comes back anywhere in it, in any case and
-as a whole word or phrase. The other arms
+"missing from the index") comes back anywhere in it, in any case and as a whole
+word or phrase, or if one of its sentences pairs "pending" with "pointer". The other arms
 check text outside the pinned line: both commands precede the paragraph, the
 reachability command single-quotes its directory placeholder, the limit count
 takes the absolute index path, and the limit count, filled by the paragraph's
@@ -97,15 +97,38 @@ def test_index_upkeep_rule_is_exactly_four_paragraphs():
         f"line {start + 7}: the shell-check paragraph changed:\n  found  {rule[6]!r}\n  pinned {PARAGRAPH_LINE!r}")
 
 
-@pytest.mark.parametrize("token", ["exits non-zero", "do not append to or roll up", "missing from the index", "pending"])
+@pytest.mark.parametrize("token", ["exits non-zero", "do not append to or roll up", "missing from the index"])
 def test_index_upkeep_rule_names_no_failed_check_routing(token):
     """The failed-check rule is cut: no paragraph of the Index upkeep rule routes a non-zero exit, stops appends
-    or roll-ups, or names a leaf as missing from the index or pending. Each token matches in any case and as a
-    whole word or phrase, so "Pending" reds and "depending" does not."""
+    or roll-ups, or names a leaf as missing from the index. Each token matches in any case and as a whole word
+    or phrase."""
     match = re.search(rf"(?<!\w){re.escape(token)}(?!\w)", _index_upkeep_rule(_text()), re.IGNORECASE)
     assert match is None, f"{match and match.group(0)!r}: failed-check routing is back in the Index upkeep rule"
 
 
+
+def _pending_pointer_sentences(text):
+    """The sentences that pair "pending" with "pointer", whole words, any case and order."""
+    return [s for s in re.split(r"(?<=[.!?])\s+", text)
+            if re.search(r"(?<!\w)pending(?!\w)", s, re.IGNORECASE)
+            and re.search(r"(?<!\w)pointers?(?!\w)", s, re.IGNORECASE)]
+
+
+def test_index_upkeep_rule_names_no_pending_pointer():
+    """The removed wording called an unindexed memory's pointer pending. No sentence of the Index upkeep rule may
+    pair the two words again; "pending" in a sentence with no pointer, as in "a pending edit", passes."""
+    back = _pending_pointer_sentences(_index_upkeep_rule(_text()))
+    assert not back, f"{back!r}: a pending pointer is back in the Index upkeep rule"
+
+
+@pytest.mark.parametrize("text, hits", [
+    ("Keep it in its leaf file and name each pending pointer in your HANDOFF.", 1),
+    ("The pointer stays Pending. A pending edit is fine.", 1),
+    ("Leave a pointer to it. A pending edit is fine.", 0),
+    ("Depending on the pointer, re-run it.", 0),
+])
+def test_control_pending_pointer_sentences(text, hits):
+    assert len(_pending_pointer_sentences(text)) == hits, text
 def test_paragraph_follows_both_shell_checks():
     """'the limit count and the reachability command' only resolves when both commands precede the paragraph."""
     text = _text()
