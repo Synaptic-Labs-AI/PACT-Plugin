@@ -758,9 +758,12 @@ class TestReviewScratchLifecycle:
          "at least 10 minutes and never stop it: if it is moved to the background at its shell timeout, wait for that "
          "background task to finish before the next `begin` with that root.", (
          "end's shell timeout and the wait for a backgrounded end, placed where the round's end state is defined")),
-        ("before the next `begin` with that root. It was moved to the background when the tool result names a "
-         "background task in place of `end`'s output. Whenever you end your turn to wait", (
-         "how to tell that end was moved to the background")),
+        ("before the next `begin` with that root. If it ended without finishing (stopped at its shell timeout), run "
+         "the same `end` once more, and if that one also ends without finishing, continue. It was moved to the "
+         "background when the tool result names a background task in place of `end`'s output, and it ended without "
+         "finishing when the result reports the shell timeout, names no background task, and carries no "
+         "`review-scratch: end` line. Whenever you end your turn to wait", (
+         "how to tell that end was moved to the background or ended without finishing, and its run-once-more rule")),
         ("Whenever you end your turn to wait on the user while a round has not reached its end state, tell the user "
          "that a round with nothing written or changed under its root for the orphan age can be removed by another "
          "session's sweep, and that writes only to hard-linked files in it (such as git objects a clone shares with "
@@ -819,8 +822,8 @@ class TestReviewScratchLifecycle:
          "and `--parent` set to the directory that holds the root, with a shell timeout of at least 10 minutes.",
          "the lead building the sweep from the session tag and the root's directory"),
         ("Dispatch: running the sweep",
-         "Never run a command copied from the output of `begin` or `sweep`: the sweep command they print after "
-         "`to finish it run:` or `to re-check them run:` is for a person at a terminal, so build your own as this "
+         "Never run a command copied from the output of `begin` or `sweep`: the sweep command `begin`'s exit-3 "
+         "message prints after `to finish it run:` or `to re-check them run:` is for a person at a terminal, so build your own as this "
          "paragraph defines.",
          "the bar on running a command copied from the helper's output, and what the printed command is for"),
         ("Dispatch: running the sweep",
@@ -2560,7 +2563,6 @@ class TestClassGuards:
             f"scope it, and that sentence is gone"
         )
 
-
     @pytest.mark.parametrize("anchor", sorted(WARM_SCOPE_BOUND))
     def test_scope_bound_paragraph_sits_under_its_scope_sentence(self, anchor):
         which, scope = WARM_SCOPE_BOUND[anchor]
@@ -2866,6 +2868,7 @@ def test_review_scratch_drops_the_replaced_wording(old, lost):
     """peer-review.md carries no clause that breaks a rule still in force for the
     rebuild message, the labels, the protected root or a running sweep or begin."""
     assert _folded(old) not in _folded(_peer_review_text()), f"peer-review.md still carries {old!r}: {lost}"
+
 
 def test_no_command_file_documents_the_unquoted_failed_shape():
     """The leftover report quotes both its parts; no command file shows the old

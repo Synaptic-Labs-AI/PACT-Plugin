@@ -480,8 +480,9 @@ rNN directory; one with no marker and no rNN directory is kept unless empty
 (see below). A moved-aside leftover that an interrupted sweep left behind
 (.pact-review-sweeping-*) is also a candidate: it is judged and, when idle,
 deleted. It reaches only entries directly under --parent. A session whose
-TMPDIR is another directory has its root there, out of this sweep's reach.
---session must be exactly 8 lowercase hex characters; anything else exits 1.
+TMPDIR is another directory has its root there, out of this sweep's reach, so
+its leftovers stay until a session using that TMPDIR sweeps. --session must be
+exactly 8 lowercase hex characters; anything else exits 1.
 
 A root is idle when no single-link file below it was modified or changed (its
 modification or change time) and no directory below it was modified (its
@@ -639,29 +640,30 @@ cannot be deleted is tried again once per session.
 
 Not closed: what a process inside the tree writes after the re-check, or during
 it into a directory the re-check has already listed, can be deleted; without
-no-replace renames an empty directory made at the aside name, or at the root's
-name just before a rename back, can be replaced. A deleting sweeper checks that
-the aside's name still holds the directory it judged idle each time it enters a
-directory, every {TOUCH_EVERY_ENTRIES} entries, before it removes any directory, before each
-entry it removes at the top level (the session marker included), before the
-first and every {GUARD_EVERY_UNLINKS}th file or link it removes below the top level and before it
-removes a link or file found in place of a directory it listed, and stops when
-it does not; between two checks nothing stops it: a sweeper suspended or
-frozen, or stuck inside one system call (a hung filesystem), stops re-stamping
-its aside, which it last stamped up to {STAMP_EVERY_SECONDS / 60:g} min earlier, so after {(LEFTOVER_ACTIVE_SECONDS - STAMP_EVERY_SECONDS) / 60:g} min stopped
-(sooner when the clock steps forward meanwhile) its aside reads as idle, and a
-clock stepped back more than {FUTURE_SLACK_SECONDS / 3600:g} h while a sweeper deletes makes its aside read
-as dated ahead until its next stamp; either way a second sweeper, or a begin of
-that session, can rename the half-deleted root back to its name, and the first
-sweeper, once it runs again, deletes either the one entry it had just checked
-(an empty directory, or one top-level entry such as the session marker) or up
-to {GUARD_EVERY_UNLINKS} of the files and links left in the directory it was listing, or makes the
-one directory it was entering mode 0700, before its next check stops it. A
-sweeper that finds its aside's name free once it has emptied the tree reports
-the root 'renamed away during the delete' while the directory it was deleting
-still exists under another name (a begin renamed it back, or it was moved), and
-swept once it is removed (another sweeper removed it); a filesystem that keeps
-a removed directory's link count above 0 makes a removed root read as renamed
+no-replace renames (none on the system, or the filesystem refuses them) an
+empty directory made at the aside name, or at the root's name just before a
+rename back, can be replaced. A deleting sweeper checks that the aside's name
+still holds the directory it judged idle each time it enters a directory, every
+{TOUCH_EVERY_ENTRIES} entries, before it removes any directory, before each entry it removes at
+the top level (the session marker included), before the first and every {GUARD_EVERY_UNLINKS}th
+file or link it removes below the top level and before it removes a link or
+file found in place of a directory it listed, and stops when it does not;
+between two checks nothing stops it: a sweeper suspended or frozen, or stuck
+inside one system call (a hung filesystem), stops re-stamping its aside, which
+it last stamped up to {STAMP_EVERY_SECONDS / 60:g} min earlier, so after {(LEFTOVER_ACTIVE_SECONDS - STAMP_EVERY_SECONDS) / 60:g} min stopped (sooner when the
+clock steps forward meanwhile) its aside reads as idle, and a clock stepped
+back more than {FUTURE_SLACK_SECONDS / 3600:g} h while a sweeper deletes makes its aside read as dated ahead
+until its next stamp; either way a second sweeper, or a begin of that session,
+can rename the half-deleted root back to its name, and the first sweeper, once
+it runs again, deletes either the one entry it had just checked (an empty
+directory, or one top-level entry such as the session marker) or up to {GUARD_EVERY_UNLINKS} of
+the files and links left in the directory it was listing, or makes the one
+directory it was entering mode 0700, before its next check stops it. A sweeper
+that finds its aside's name free once it has emptied the tree reports the root
+'renamed away during the delete' while the directory it was deleting still
+exists under another name (a begin renamed it back, or it was moved), and swept
+once it is removed (another sweeper removed it); a filesystem that keeps a
+removed directory's link count above 0 makes a removed root read as renamed
 away too. A same-device bind mount inside a root is not detected, so the sweep
 deletes the bound directory's contents with an idle root.
 
@@ -2875,8 +2877,12 @@ def _name_taken_at(dir_fd, name):
 
 
 def _restore_undeleted_aside(parent_fd, aside, aside_display, tag, fst):
-    """Rename an aside whose delete failed back to pact-review-TAG, never replacing
-    anything at that name (where no native no-replace rename exists (renameat2 on Linux, renameatx_np on macOS) it checks that name and then renames, so an empty directory made there between the two is replaced); the restored path, or None when it stays aside.
+    """Rename an aside whose delete failed back to pact-review-TAG, never
+    replacing anything at that name (where no native no-replace rename exists
+    (renameat2 on Linux, renameatx_np on macOS), or the filesystem refuses it
+    (ENOSYS, EINVAL, ENOTSUP or EOPNOTSUPP), it checks that name and then
+    renames, so an empty directory made there between the two is replaced); the
+    restored path, or None when it stays aside.
 
     Only when its own marker still names TAG (the rule a live leftover's rename
     back follows): a remainder without one would no longer be a sweep candidate
@@ -3453,10 +3459,14 @@ class _SweepCandidate:
                 )
 
     def restore_root(self, source=None):
-        """Rename a live leftover aside (at source, by default its own name) back
-        to its session root's name, never replacing anything at that name
-        (where no native no-replace rename exists (renameat2 on Linux, renameatx_np on macOS) it checks that name and then renames, so an empty directory made there between the two is replaced); the restored path, or None when the name is taken or the rename
-        fails (the aside is then kept as it is)."""
+        """Rename a live leftover aside (at source, by default its own name)
+        back to its session root's name, never replacing anything at that name
+        (where no native no-replace rename exists (renameat2 on Linux,
+        renameatx_np on macOS), or the filesystem refuses it (ENOSYS, EINVAL,
+        ENOTSUP or EOPNOTSUPP), it checks that name and then renames, so an
+        empty directory made there between the two is replaced); the restored
+        path, or None when the name is taken or the rename fails (the aside is
+        then kept as it is)."""
         source = self.name if source is None else source
         target = ROOT_PREFIX + self.tag
         try:
@@ -4343,9 +4353,12 @@ def own_aside_warning(root_real, session, root_present=False):
 
 def restore_own_aside(root_real, session):
     """Rename this session's most recently used aside back to the absent root's
-    name, never replacing anything at that name (where no native no-replace rename exists (renameat2 on Linux, renameatx_np on macOS) it checks that name and then renames, so an empty directory made there between the two is replaced): the aside's path, or None
-    when no aside's own marker names the session or the rename fails (begin then
-    makes a fresh root).
+    name, never replacing anything at that name (where no native no-replace
+    rename exists (renameat2 on Linux, renameatx_np on macOS), or the
+    filesystem refuses it (ENOSYS, EINVAL, ENOTSUP or EOPNOTSUPP), it checks
+    that name and then renames, so an empty directory made there between the
+    two is replaced): the aside's path, or None when no aside's own marker
+    names the session or the rename fails (begin then makes a fresh root).
 
     Called only once no aside of this session is active, so no live sweeper is
     working in it; one that has walked it but not yet moved it finds its name
