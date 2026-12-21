@@ -712,8 +712,8 @@ class TestReviewScratchLifecycle:
          "(free space below the threshold or unmeasurable) without creating a "
          "usable round and prints no JSON", (
          "the begin failure contract — no usable round and no JSON on 1/2/3")),
-        ("do not dispatch into the round", "the no-dispatch consequence"),
-        ("surface the refusal to the user", "the surfacing duty"),
+        ("usable round and prints no JSON: do not dispatch into the round and surface the refusal to the user.", (
+         "the no-dispatch consequence and the surfacing duty of an exit 1, 2 or 3")),
         ("Exit 1 or 2 also covers a creation failure after the retention "
          "prune: its message names the rounds already pruned as "
          "`pruned=<labels>`, so treat them as gone before re-running", (
@@ -1001,22 +1001,25 @@ class TestReviewScratchLifecycle:
 
     def test_no_scratch_handoff_carries_the_hard_link_rule(self):
         """The hard-link rule is the sweep's, stated in its help, the CHANGELOG,
-        pause and refresh; peer-review.md gives it only in the open-round warning
-        to the user, never in a Task B text or cold prompt, and the Dispatch
+        pause and refresh; no Task B text or cold prompt in peer-review.md
+        repeats it (the lead's own warning to the user may), and the Dispatch
         paragraph no longer lists what the sweep may spend before its shell timeout."""
         text = _peer_review_text()
-        assert _folded(text).lower().count("writes only to hard-linked files") == 1, (
-            "peer-review.md gives the hard-link rule more than once; its one place is the open-round warning"
-        )
-        assert "writes only to hard-linked files" in _folded(_dispatch_block()), (
-            "the hard-link rule left the open-round warning in the Dispatch paragraph"
-        )
-        for gone, rule in (
-            ("do not keep a round alive past the orphan age", "the hard-link rule has its home in the sweep's help"),
-            ("sweep can take its", "the Dispatch paragraph gives instructions, not the sweep's spending"),
-            ("a few fixed-size metadata reads", "the Dispatch paragraph gives instructions, not the sweep's spending"),
-        ):
-            assert _folded(gone) not in _folded(text), f"peer-review.md carries {gone!r}; {rule}"
+        handoffs = {
+            "the Task B template": _region(text, "SCRATCH: your scratch path is", "peer-review.md"),
+            "the Task B description step": _region(
+                text, "- Task B's `description` carries the review mission", "peer-review.md"),
+            "the cold prompt": _prompt(),
+        }
+        for where, handoff in handoffs.items():
+            for gone in ("Writes only to hard-linked files", "do not keep a round alive past the orphan age"):
+                assert _folded(gone).lower() not in _folded(handoff).lower(), (
+                    f"{where} carries {gone!r}; the hard-link rule has its home in the sweep's help"
+                )
+        for gone in ("sweep can take its", "a few fixed-size metadata reads"):
+            assert _folded(gone) not in _folded(text), (
+                f"peer-review.md carries {gone!r}; the Dispatch paragraph gives instructions, not the sweep's spending"
+            )
 
     def test_script_named_only_in_the_dispatch_paragraph(self):
         """Absence arm: the script has one home. A copy in a lifecycle step

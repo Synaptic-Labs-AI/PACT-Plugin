@@ -2352,23 +2352,23 @@ def test_the_repair_chmod_changes_the_entry_it_checked_never_one_swapped_in_at_i
 
     check = plant
     opens_of_d = []
-    if planted == "a-link-before-the-descriptor-is-opened":
-        check = None
-        real_open = os.open
-
-        def open_planting_before_the_descriptor(path, flags, *args, **kwargs):
-            if path == "d" and kwargs.get("dir_fd") == parent_fd:
-                if opens_of_d:  # the first open of "d" failed; this one is the repair's descriptor
-                    plant()
-                opens_of_d.append(flags)
-            return real_open(path, flags, *args, **kwargs)
-
-        monkeypatch.setattr(os, "open", open_planting_before_the_descriptor)
     try:
-        with pytest.raises(PermissionError if check is None else OSError):
-            review_scratch.open_dir_at(parent_fd, "d", check=check)
+        with monkeypatch.context() as mp:
+            if planted == "a-link-before-the-descriptor-is-opened":
+                check = None
+                real_open = os.open
+
+                def open_planting_before_the_descriptor(path, flags, *args, **kwargs):
+                    if path == "d" and kwargs.get("dir_fd") == parent_fd:
+                        if opens_of_d:  # the first open of "d" failed; this one is the repair's descriptor
+                            plant()
+                        opens_of_d.append(flags)
+                    return real_open(path, flags, *args, **kwargs)
+
+                mp.setattr(os, "open", open_planting_before_the_descriptor)
+            with pytest.raises(PermissionError if check is None else OSError):
+                review_scratch.open_dir_at(parent_fd, "d", check=check)
     finally:
-        monkeypatch.undo()
         os.close(parent_fd)
     assert stat.S_IMODE(os.stat(victim).st_mode) == before, oct(os.stat(victim).st_mode)
     if check is None:
@@ -5065,7 +5065,8 @@ def test_an_orphan_age_too_large_to_count_in_seconds_exits_1(tmp_path, capsys, m
     [
         ("nan", "orphan age must be a finite number >= 0 hours: nan"),
         ("inf", "orphan age must be a finite number >= 0 hours: inf"),
-        ("-1", "orphan age must be a finite number >= 0 hours: -1.0"),
+        ("-1", "orphan age must be a finite number >= 0 hours: -1"),
+        ("-0.5", "orphan age must be a finite number >= 0 hours: -0.5"),
         ("12", "orphan age must be 0 (disabled) or at least 24 hours: 12"),
         ("23.99999", "orphan age must be 0 (disabled) or at least 24 hours: 23.99999"),  # never rounded to 24
         ("1e308", "orphan age is too large: twice it in seconds must be a finite number: 1e+308"),
@@ -6941,6 +6942,8 @@ def test_prune_never_removes_a_round_made_again_under_a_listed_name(tmp_path, ca
     -read-as-the-listed-round arm makes the children pass's own stat of a pruned
     name made again report the listed (st_dev, st_ino), held or not: that name is
     still kept, because prune never removes a name it already pruned."""
+    if arm == "cannot-hold-it-open" and not hasattr(os, "O_PATH"):
+        pytest.skip("needs O_PATH: this arm fails the pin's own O_PATH open")
     root = make_root(tmp_path)
     (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
     r01 = make_round(root, "r01", mtime=1_000, files=("old.txt",))
@@ -7056,23 +7059,23 @@ def test_prune_never_removes_a_round_made_again_under_a_listed_name(tmp_path, ca
             raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
         return real_open(path, flags, *args, **kwargs)
 
-    monkeypatch.setattr(review_scratch, "scan_rounds", scan_rounds)
-    monkeypatch.setattr(review_scratch, "_pin_round", pin_round)
-    monkeypatch.setattr(review_scratch, "prune_root_children", prune_root_children)
-    monkeypatch.setattr(review_scratch, "_holds_listed", holds_listed)
-    monkeypatch.setattr(os, "open", open_failing_the_pin)
-    monkeypatch.setattr(review_scratch, "safe_remove_at", safe_remove_at)
-    if reads_listed:
-        monkeypatch.setattr(os, "stat", stat_reading_r01_as_listed)
-    if reuse:
-        if not os.path.isdir("/proc/self/fd"):
-            pytest.skip("needs /proc/self/fd to see whether the listed inode is still held")
-        for fn, real in (("stat", real_stat), ("lstat", real_lstat), ("fstat", real_fstat)):
-            monkeypatch.setattr(os, fn, renumbered(real))
     try:
-        rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", keep)
+        with monkeypatch.context() as mp:
+            mp.setattr(review_scratch, "scan_rounds", scan_rounds)
+            mp.setattr(review_scratch, "_pin_round", pin_round)
+            mp.setattr(review_scratch, "prune_root_children", prune_root_children)
+            mp.setattr(review_scratch, "_holds_listed", holds_listed)
+            mp.setattr(os, "open", open_failing_the_pin)
+            mp.setattr(review_scratch, "safe_remove_at", safe_remove_at)
+            if reads_listed:
+                mp.setattr(os, "stat", stat_reading_r01_as_listed)
+            if reuse:
+                if not os.path.isdir("/proc/self/fd"):
+                    pytest.skip("needs /proc/self/fd to see whether the listed inode is still held")
+                for fn, real in (("stat", real_stat), ("lstat", real_lstat), ("fstat", real_fstat)):
+                    mp.setattr(os, fn, renumbered(real))
+            rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", keep)
     finally:
-        monkeypatch.undo()
         mode = stat.S_IMODE(os.lstat(r01).st_mode) if r01.exists() else None
         if r01.exists():
             os.chmod(r01, 0o700)
@@ -7145,6 +7148,8 @@ def test_prune_holds_each_doomed_round_open_from_its_pin_until_its_removal_may_l
     (root / "r01" / "sub").mkdir()
     (root / "r01" / "sub" / "deep.txt").write_text("x", encoding="utf-8")
     os.utime(root / "r01", (1_000, 1_000))  # still the oldest round
+    if o_path and not hasattr(os, "O_PATH"):
+        pytest.skip("needs O_PATH")
     if not o_path:
         monkeypatch.delattr(os, "O_PATH", raising=False)
     real_pin, real_remove = review_scratch._pin_round, review_scratch.safe_remove_at
@@ -7213,15 +7218,13 @@ def test_prune_holds_each_doomed_round_open_from_its_pin_until_its_removal_may_l
                 opened.append(path)
         return real_open(path, flags, *args, **kwargs)
 
-    monkeypatch.setattr(review_scratch, "_pin_round", pin_round)
-    monkeypatch.setattr(review_scratch, "safe_remove_at", safe_remove_at)
-    monkeypatch.setattr(os, "close", close)
-    monkeypatch.setattr(os, "rmdir", rmdir)
-    monkeypatch.setattr(os, "open", open_)
-    try:
+    with monkeypatch.context() as mp:
+        mp.setattr(review_scratch, "_pin_round", pin_round)
+        mp.setattr(review_scratch, "safe_remove_at", safe_remove_at)
+        mp.setattr(os, "close", close)
+        mp.setattr(os, "rmdir", rmdir)
+        mp.setattr(os, "open", open_)
         rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", keep)
-    finally:
-        monkeypatch.undo()
     doomed = ["r01", "r02"] if keep == "0" else ["r01"]
     assert rc == 0, err
     assert sorted(held) == doomed, held  # a kept round is never pinned
@@ -7336,6 +7339,8 @@ def test_prune_retries_a_failed_round_only_while_it_is_the_directory_its_failed_
     it is is retried and removed, and the root with it (exit 0)."""
     if not os.path.isdir("/proc/self/fd"):
         pytest.skip("needs /proc/self/fd to see whether the listed inode is still held")
+    if o_path and not hasattr(os, "O_PATH"):
+        pytest.skip("needs O_PATH")
     root = make_root(tmp_path)
     (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
     r01 = make_round(root, "r01", mtime=1_000, files=("old.txt",))
@@ -7395,14 +7400,12 @@ def test_prune_retries_a_failed_round_only_while_it_is_the_directory_its_failed_
                 given[(new.st_dev, new.st_ino)] = listed_id
         return real_children(*args, **kwargs)
 
-    monkeypatch.setattr(os, "rmdir", rmdir)
-    monkeypatch.setattr(review_scratch, "prune_root_children", prune_root_children)
-    for fn, real in (("stat", real_stat), ("lstat", real_lstat), ("fstat", real_fstat)):
-        monkeypatch.setattr(os, fn, renumbered(real))
-    try:
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "rmdir", rmdir)
+        mp.setattr(review_scratch, "prune_root_children", prune_root_children)
+        for fn, real in (("stat", real_stat), ("lstat", real_lstat), ("fstat", real_fstat)):
+            mp.setattr(os, fn, renumbered(real))
         rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
-    finally:
-        monkeypatch.undo()
     path = _q(os.path.join(os.path.realpath(root), "r01"))
     late = f"review-scratch: warning: prune kept {path}: a round made after prune listed the root, so the root is kept\n"
     changed = f"review-scratch: warning: prune kept {path}: it changed after prune listed the root, so the root is kept\n"
@@ -7453,11 +7456,11 @@ def test_prune_keeps_a_round_written_to_between_the_two_tries_of_its_removal(tmp
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
         return real_rmdir(path, *args, dir_fd=dir_fd, **kwargs) if dir_fd is not None else real_rmdir(path, *args, **kwargs)
 
-    monkeypatch.setattr(os, "rmdir", rmdir)
     try:
-        rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "rmdir", rmdir)
+            rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
     finally:
-        monkeypatch.undo()
         left = stat.S_IMODE(os.lstat(r01).st_mode) if r01.exists() else None
         if r01.exists():
             os.chmod(r01, 0o700)
@@ -7517,11 +7520,11 @@ def test_begin_without_o_path_gives_a_round_it_never_removed_its_mode_back_as_it
             return [(display_path, "PermissionError: [Errno 13] Permission denied")]  # before any open
         return real_remove(parent_fd, name, display_path, warnings, expected=expected, confirmed=confirmed, listed=listed)
 
-    monkeypatch.setattr(review_scratch, "safe_remove_at", safe_remove_at)
     try:
-        rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r4", "--keep", "2", "--min-free-gb", "0")
+        with monkeypatch.context() as mp:
+            mp.setattr(review_scratch, "safe_remove_at", safe_remove_at)
+            rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r4", "--keep", "2", "--min-free-gb", "0")
     finally:
-        monkeypatch.undo()
         left = stat.S_IMODE(os.lstat(r1).st_mode)
         os.chmod(r1, 0o700)
     assert repaired == [0o700], repaired  # its pin's open repaired it
@@ -7556,12 +7559,12 @@ def test_prune_without_o_path_gives_a_round_its_mode_back_when_its_pin_cannot_be
             raise OSError(errno.EIO, os.strerror(errno.EIO))
         return real_fstat(fd)
 
-    monkeypatch.setattr(review_scratch, "open_dir_at", open_dir_at)
-    monkeypatch.setattr(os, "fstat", fstat)
     try:
-        rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
+        with monkeypatch.context() as mp:
+            mp.setattr(review_scratch, "open_dir_at", open_dir_at)
+            mp.setattr(os, "fstat", fstat)
+            rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
     finally:
-        monkeypatch.undo()
         left = stat.S_IMODE(os.lstat(r01).st_mode)
         os.chmod(r01, 0o700)
     path = _q(os.path.join(os.path.realpath(root), "r01"))
@@ -7600,11 +7603,11 @@ def test_prune_without_o_path_keeps_a_round_written_to_between_its_pins_check_an
                 os.chmod(r01, 0o000)
         return real_open(path, flags, *args, **kwargs)
 
-    monkeypatch.setattr(os, "open", open_)
     try:
-        rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "open", open_)
+            rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
     finally:
-        monkeypatch.undo()
         left = stat.S_IMODE(os.lstat(r01).st_mode) if r01.exists() else None
         if r01.exists():
             os.chmod(r01, 0o700)
@@ -7678,6 +7681,8 @@ def test_prune_removes_its_rounds_where_rmdir_refuses_a_directory_a_process_hold
     Modelled through /proc/self/fd and /proc/self/fdinfo."""
     if not os.path.isdir("/proc/self/fd"):
         pytest.skip("needs /proc/self/fd to model a directory held open")
+    if o_path and not hasattr(os, "O_PATH"):
+        pytest.skip("needs O_PATH")
     root = make_root(tmp_path)
     (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
     for label, mtime in (("r01", 1_000), ("r02", 2_000)):
@@ -7720,12 +7725,12 @@ def test_prune_removes_its_rounds_where_rmdir_refuses_a_directory_a_process_hold
             return [(display_path, "PermissionError: [Errno 13] Permission denied")]  # left for the retry
         return real_remove(parent_fd, name, display_path, warnings, expected=expected, confirmed=confirmed, listed=listed)
 
-    if not o_path:
-        monkeypatch.delattr(os, "O_PATH", raising=False)
-    monkeypatch.setattr(os, "rmdir", rmdir)
-    monkeypatch.setattr(review_scratch, "safe_remove_at", safe_remove_at)
-    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        if not o_path:
+            mp.delattr(os, "O_PATH", raising=False)
+        mp.setattr(os, "rmdir", rmdir)
+        mp.setattr(review_scratch, "safe_remove_at", safe_remove_at)
+        rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
     assert rc == 0, err
     assert busy == [], busy
     assert sorted(set(held_by_o_path)) == (["r01", "r02"] if o_path else []), held_by_o_path
@@ -7789,14 +7794,14 @@ def test_prune_without_o_path_repairs_a_mode_000_round_only_once_it_is_the_round
             os.chmod(r01, 0o000)
         return found
 
-    monkeypatch.delattr(os, "O_PATH", raising=False)
-    monkeypatch.setattr(review_scratch, "scan_rounds", scan_rounds)
-    monkeypatch.setattr(review_scratch, "_holds_listed", holds_listed)
-    monkeypatch.setattr(review_scratch, "safe_remove_at", safe_remove_at)
     try:
-        rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", keep)
+        with monkeypatch.context() as mp:
+            mp.delattr(os, "O_PATH", raising=False)
+            mp.setattr(review_scratch, "scan_rounds", scan_rounds)
+            mp.setattr(review_scratch, "_holds_listed", holds_listed)
+            mp.setattr(review_scratch, "safe_remove_at", safe_remove_at)
+            rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", keep)
     finally:
-        monkeypatch.undo()
         mode = stat.S_IMODE(os.lstat(locked).st_mode) if locked.exists() else None
         if locked.exists():
             os.chmod(locked, 0o700)
@@ -8593,9 +8598,9 @@ def test_sweep_leftovers_follow_the_liveness_rule(tmp_path, capsys, clock, monke
     assert reasons[fresh.name].startswith("live: ")
 
 
-def test_sweep_skips_a_leftover_whose_sweeper_is_alive(tmp_path, capsys, clock):
-    """os.getpid() is alive by definition, so its stale leftover changed within the
-    last hour is not touched."""
+def test_sweep_skips_a_leftover_changed_within_the_hour(tmp_path, capsys, clock):
+    """A stale leftover that changed within the last hour reads as a running
+    sweeper's and is not touched; the PID in its name is never read."""
     parent = sweep_parent_dir(tmp_path)
     running = _make_leftover(parent, "0a1b2c3d", os.getpid(), 200)
     _age(running, 0.5)
@@ -9567,7 +9572,7 @@ def test_a_cannot_delete_record_survives_a_sweeper_running_skip(tmp_path, capsys
     parent = sweep_parent_dir(tmp_path)
     aside = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-{os.getpid()}-{LEFTOVER_SUFFIX}"
     (aside / "r01").mkdir(mode=0o700, parents=True)
-    os.utime(aside, (NOW, NOW))  # changed within the active window, and this PID is alive
+    os.utime(aside, (NOW, NOW))  # changed within the active window; the PID in its name is never read
     record = _cannot_delete_record(aside)
     if case == "lapsed":
         record["when"] = NOW - 97 * HOUR  # past the 96 h orphan age
@@ -9607,7 +9612,7 @@ def test_a_named_record_that_no_longer_holds_does_not_hide_a_dev_ino_one(tmp_pat
     parent = sweep_parent_dir(tmp_path)
     aside = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-{os.getpid()}-{LEFTOVER_SUFFIX}"
     (aside / "r01").mkdir(mode=0o700, parents=True)
-    os.utime(aside, (NOW, NOW))  # changed within the active window, and this PID is alive
+    os.utime(aside, (NOW, NOW))  # changed within the active window; the PID in its name is never read
     named = _cannot_delete_record(aside)
     named["reason"] = f"{review_scratch.CANNOT_DELETE_REASON}: named"
     if case == "lapsed":
@@ -10010,19 +10015,26 @@ def test_a_record_is_dropped_for_a_root_whose_marker_is_refused(tmp_path, capsys
 
 
 def test_a_file_that_vanishes_before_its_unlink_counts_as_gone(tmp_path, monkeypatch):
-    """A file whose directory open failed (ENOTDIR) and which
-    another process removed before the unlink is already gone, not a failure."""
+    """A listed directory swapped for a file after the scan (its open fails with
+    ENOTDIR) and which another process removed before the unlink is already gone,
+    not a failure."""
     victim = tmp_path / "victim"
     victim.mkdir(mode=0o700)
-    (victim / "f.txt").write_text("x", encoding="utf-8")
+    (victim / "d").mkdir(mode=0o700)
     real_open = review_scratch.open_dir_at
+    swapped = []
 
-    def open_then_lose(dir_fd, name):
-        try:
-            return real_open(dir_fd, name)
-        except NotADirectoryError:
-            os.unlink(name, dir_fd=dir_fd)  # another process removes it now
-            raise
+    def open_then_lose(dir_fd, name, expected=None, check=None):
+        if name == "d" and not swapped:
+            os.rmdir(name, dir_fd=dir_fd)
+            os.close(os.open(name, os.O_WRONLY | os.O_CREAT, 0o600, dir_fd=dir_fd))  # a file at the listed name
+            swapped.append(name)
+            try:
+                return real_open(dir_fd, name, expected, check)
+            except NotADirectoryError:
+                os.unlink(name, dir_fd=dir_fd)  # another process removes it now
+                raise
+        return real_open(dir_fd, name, expected, check)
 
     monkeypatch.setattr(review_scratch, "open_dir_at", open_then_lose)
     fd = os.open(victim, os.O_RDONLY | os.O_DIRECTORY)
@@ -10031,6 +10043,7 @@ def test_a_file_that_vanishes_before_its_unlink_counts_as_gone(tmp_path, monkeyp
         review_scratch.clear_dir_fd(fd, str(victim), failures, warnings)
     finally:
         os.close(fd)
+    assert swapped == ["d"], "the walk never opened the listed directory"
     assert failures == []
     assert os.listdir(victim) == []
 
@@ -10725,10 +10738,10 @@ def test_prune_drops_the_failures_at_and_under_a_round_its_children_pass_keeps(t
             make_round(root, "r01", files=("LIVE-WORK", "tmp/LIVE-WORK"))
         return real_children(*args, **kwargs)
 
-    monkeypatch.setattr(os, "rmdir", rmdir)
-    monkeypatch.setattr(review_scratch, "prune_root_children", prune_root_children)
-    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "rmdir", rmdir)
+        mp.setattr(review_scratch, "prune_root_children", prune_root_children)
+        rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
     path = _q(os.path.join(os.path.realpath(root), "r01"))
     why = "it changed after prune listed the root" if change == "changed" else "a round made after prune listed the root"
     assert refused == ["tmp", "tmp"], refused
@@ -10768,11 +10781,11 @@ def test_prune_stopped_after_its_filters_reports_the_filtered_lists(tmp_path, ca
     def release_pins(_pins):
         raise RuntimeError("boom")  # after both filters, as prune lets its pins go
 
-    monkeypatch.setattr(os, "rmdir", rmdir)
-    monkeypatch.setattr(review_scratch, "prune_root_children", prune_root_children)
-    monkeypatch.setattr(review_scratch, "release_pins", release_pins)
-    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "rmdir", rmdir)
+        mp.setattr(review_scratch, "prune_root_children", prune_root_children)
+        mp.setattr(review_scratch, "release_pins", release_pins)
+        rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
     assert rc == review_scratch.INTERNAL_ERROR, err
     assert err.splitlines()[-2] == "review-scratch: warning: prune stopped before it finished: pruned=r01", err
     assert "failed=" not in err and "recreated" not in err, err
@@ -10869,11 +10882,11 @@ def test_prune_lists_rounds_its_later_pass_removed_in_listing_order(tmp_path, ca
         main[0] = False
         return real_children(*args, **kwargs)
 
-    monkeypatch.setattr(review_scratch, "safe_remove_at", safe_remove_at)
-    monkeypatch.setattr(os, "rmdir", rmdir)
-    monkeypatch.setattr(review_scratch, "prune_root_children", prune_root_children)
-    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(review_scratch, "safe_remove_at", safe_remove_at)
+        mp.setattr(os, "rmdir", rmdir)
+        mp.setattr(review_scratch, "prune_root_children", prune_root_children)
+        rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
     assert rc == 0, err
     assert "review-scratch: prune keep=0 kept=- pruned=r03,r02,r01 skipped=- root=removed\n" in err, err
     assert not root.exists()
@@ -10907,11 +10920,11 @@ def test_prune_stopped_after_its_later_pass_removed_a_round_names_it_pruned_not_
         main[0] = False
         return real_children(*args, **kwargs)
 
-    monkeypatch.setattr(review_scratch, "safe_remove_at", safe_remove_at)
-    monkeypatch.setattr(os, "rmdir", rmdir)
-    monkeypatch.setattr(review_scratch, "prune_root_children", prune_root_children)
-    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(review_scratch, "safe_remove_at", safe_remove_at)
+        mp.setattr(os, "rmdir", rmdir)
+        mp.setattr(review_scratch, "prune_root_children", prune_root_children)
+        rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
     real = os.path.realpath(root)
     stopped = err.splitlines()[-2]
     assert rc == review_scratch.INTERNAL_ERROR, err
@@ -11145,7 +11158,8 @@ def test_keep_zero_in_a_private_root_removes_round_named_files(tmp_path, capsys)
 
 
 def test_a_reused_pid_does_not_keep_an_old_leftover(tmp_path, capsys, clock):
-    """A live PID keeps a leftover only while it changed within the hour."""
+    """A leftover named with this process's PID is kept only while it changed within
+    the hour: the PID in its name is never read."""
     parent = sweep_parent_dir(tmp_path)
     old = _make_leftover(parent, "0a1b2c3d", os.getpid(), 200)
     _age(old, 2)
@@ -12570,17 +12584,17 @@ def test_an_unsearchable_directory_changed_within_the_orphan_age_keeps_the_root(
         # Every change time is real, so the chmod's stands apart only on a short orphan age.
         parent = sweep_parent_dir(tmp_path)
         root = make_session_root(parent, "0a1b2c3d", files=("r01/old.txt", "r01/sub/f.txt"))
-        time.sleep(1.5)
+        time.sleep(0.05)  # change times cannot be set, so the chmod's must come later on the real clock
         sub = root / "r01" / "sub"
         older = [p for p in root.rglob("*")] + [root]
         os.chmod(sub, 0o000)  # its change time is now the newest in the root
         # Judge from the chmod's own change time, so a stall before the judge cannot age it out.
-        now = os.stat(sub).st_ctime + 0.5
+        now = os.stat(sub).st_ctime + 0.002
         newest_other = max(max(p.stat().st_mtime, p.stat().st_ctime) for p in older if p != sub and sub not in p.parents)
-        assert newest_other < now - 1.0, (newest_other, now)
+        assert newest_other < now - 0.02, (newest_other, now)
         fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            verdict = review_scratch.judge_liveness_fd(fd, str(root), now, 1.0)
+            verdict = review_scratch.judge_liveness_fd(fd, str(root), now, 0.02)
         finally:
             os.close(fd)
             os.chmod(sub, 0o700)
@@ -14203,24 +14217,22 @@ def test_a_mount_point_is_reported_and_cached(tmp_path, capsys, clock, monkeypat
 
 
 def test_a_root_with_no_counted_file_is_reported_and_cached(tmp_path, capsys, clock):
-    """A root with no counted file is kept, reported as
-    no-evidence, and cached; its skipped reason stays no-evidence."""
+    """A root with no counted file (its only file, the marker, is hard-linked) is
+    kept, reported as no-evidence, and cached; its skipped reason stays no-evidence."""
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
-    root = make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=())
-    (root / "r01" / "empty").mkdir(mode=0o700, parents=True)
-    _date_subdirs(root, NOW + AHEAD)  # directories too far ahead to date it
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=())
+    os.link(root / review_scratch.SESSION_MARKER, tmp_path / "marker-link")  # a multi-link file never counts
+    reason = review_scratch.NO_EVIDENCE_REASON
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert root.is_dir()
-    assert _reasons(payload)[root.name] == FUTURE_REASON  # its directories are dated ahead
-    assert f"{review_scratch.UNJUDGED_PREFIX}{_q(root)} without judging it: {FUTURE_REASON}; " in err, err
-    rc, _payload, err = _sweep(capsys, parent)
+    assert _reasons(payload)[root.name] == reason, payload
+    assert f"{review_scratch.UNJUDGED_PREFIX}{_q(root)} without judging it: {reason}; remove it by hand once its session is dead\n" in err, err
+    rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
-    assert (
-        f"{_q(root)} without judging it: {FUTURE_REASON} (cached); remove it by hand once its session is dead, "
-        "or a later sweep removes it once those dates plus the orphan age pass\n"
-    ) in err, err
+    assert _reasons(payload)[root.name] == f"{reason} (cached)", payload
+    assert f"{_q(root)} without judging it: {reason} (cached); remove it by hand once its session is dead\n" in err, err
 
 def _old_root_with_a_file_dated_ahead(parent, tag="0a1b2c3d"):
     """A marked root whose marker and round file are 200 h old, plus one
@@ -14977,8 +14989,6 @@ def _walk_with_ticking_clock(monkeypatch, root, call, step=10):
     """Judge ROOT directly with a touch that records the clock, the clock moving
     STEP seconds at each os.CALL ("stat" or "open"); return (verdict, touches, end)."""
     box = [0.0]
-    monkeypatch.setattr(review_scratch, "_monotonic", lambda: box[0])
-    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)  # the walk's own clock reads
     real = getattr(os, call)
 
     def ticking(*args, **kwargs):
@@ -14987,14 +14997,16 @@ def _walk_with_ticking_clock(monkeypatch, root, call, step=10):
 
     touches = []
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-    monkeypatch.setattr(review_scratch.os, call, ticking)
     try:
-        verdict = review_scratch.judge_liveness_fd(
-            fd, str(root), NOW, 96 * HOUR, None, entry_cap=False,
-            touch=lambda: touches.append(box[0]),
-        )
+        with monkeypatch.context() as mp:
+            mp.setattr(review_scratch, "_monotonic", lambda: box[0])
+            mp.setattr(review_scratch, "_now", lambda: NOW)  # the walk's own clock reads
+            mp.setattr(review_scratch.os, call, ticking)
+            verdict = review_scratch.judge_liveness_fd(
+                fd, str(root), NOW, 96 * HOUR, None, entry_cap=False,
+                touch=lambda: touches.append(box[0]),
+            )
     finally:
-        monkeypatch.undo()
         os.close(fd)
     return verdict, touches, box[0]
 
@@ -16654,11 +16666,11 @@ def test_a_delete_resumed_after_its_aside_was_renamed_back_keeps_most_files_of_t
                 os.rename(aside, root)  # its session's begin took the root back
         return result
 
-    monkeypatch.setattr(os, "unlink", unlink)
     try:
-        failures = review_scratch.remove_pinned_tree(parent_fd, name, fd, str(aside), [], touch=lambda: None)
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "unlink", unlink)
+            failures = review_scratch.remove_pinned_tree(parent_fd, name, fd, str(aside), [], touch=lambda: None)
     finally:
-        monkeypatch.undo()
         os.close(parent_fd)
     assert [tuple(item) for item in failures] == [(str(aside), review_scratch.ASIDE_MOVED)], failures
     assert len(below) == every, below
@@ -17951,6 +17963,12 @@ def test_a_walk_without_a_verdict_keeps_a_held_record(tmp_path, capsys, monkeypa
 
     monkeypatch.setattr(review_scratch, "judge_liveness_fd", no_verdict)
     rc, payload, err = _sweep_at(capsys, parent, offset, 25)
+    kept = {
+        "budget": "not judged: walk stopped at the time budget; an earlier sweep could not delete it",
+        "unreadable": f"cannot judge: {root}: probe",
+    }[verdict]
+    assert rc == 0 and payload["failed"] == [] and payload["swept"] == [], err
+    assert _reasons(payload)[root.name] == kept, payload
     assert attempts == [], err
     monkeypatch.setattr(review_scratch, "judge_liveness_fd", real_judge)
     rc, payload, err = _sweep_at(capsys, parent, offset, 26)
@@ -18051,23 +18069,23 @@ def test_a_held_root_renamed_aside_by_another_sweeper_keeps_its_nested_record(tm
     sweep finds it by device and inode under the leftover name and keeps the stuck
     entry with the remove-by-hand line, without trying the delete again. The owner's
     evidence is written at the clock's now and later removed, never back-dated."""
-    parent, root, offset, attempts = _held_root_in_real_time(tmp_path, monkeypatch, capsys)
-    rc, _payload, err = _sweep_at(capsys, parent, offset, 25)
-    assert rc == 0 and _held_line(root) in err.splitlines(), err
-    offset[0] = (HELD_START_HOURS + 26) * HOUR
-    fresh = root / "r02"
-    fresh.mkdir()
-    (fresh / "w.txt").write_text("x", encoding="utf-8")
-    now = review_scratch._now()
-    os.utime(fresh / "w.txt", (now, now))  # written at the clock's now
-    monkeypatch.setattr(review_scratch, "WALK_LIMIT", 0)
-    rc, payload, err = _sweep_at(capsys, parent, offset, 27)
-    assert rc == 0 and _reasons(payload)[root.name].startswith("live: "), err
-    assert _own_cache(parent)[root.name]["reason"] == review_scratch.LIVE_REASON
-    assert _own_cache(parent)[root.name]["held"]["reason"].startswith(review_scratch.CANNOT_DELETE_REASON)
-    os.unlink(fresh / "w.txt")
-    os.rmdir(fresh)  # the owner's evidence is gone, so only r01's older date counts
-    monkeypatch.undo()  # WALK_LIMIT and the rest back; the clock and delete are patched again below
+    with monkeypatch.context() as mp:  # WALK_LIMIT and the rest go back at its end; the clock and delete are patched again below
+        parent, root, offset, attempts = _held_root_in_real_time(tmp_path, mp, capsys)
+        rc, _payload, err = _sweep_at(capsys, parent, offset, 25)
+        assert rc == 0 and _held_line(root) in err.splitlines(), err
+        offset[0] = (HELD_START_HOURS + 26) * HOUR
+        fresh = root / "r02"
+        fresh.mkdir()
+        (fresh / "w.txt").write_text("x", encoding="utf-8")
+        now = review_scratch._now()
+        os.utime(fresh / "w.txt", (now, now))  # written at the clock's now
+        mp.setattr(review_scratch, "WALK_LIMIT", 0)
+        rc, payload, err = _sweep_at(capsys, parent, offset, 27)
+        assert rc == 0 and _reasons(payload)[root.name].startswith("live: "), err
+        assert _own_cache(parent)[root.name]["reason"] == review_scratch.LIVE_REASON
+        assert _own_cache(parent)[root.name]["held"]["reason"].startswith(review_scratch.CANNOT_DELETE_REASON)
+        os.unlink(fresh / "w.txt")
+        os.rmdir(fresh)  # the owner's evidence is gone, so only r01's older date counts
     monkeypatch.setattr(review_scratch, "_now", lambda: time.time() + offset[0])
     attempts.clear()
 
@@ -18514,8 +18532,7 @@ def test_a_change_time_alone_keeps_an_entry_live_except_a_searchable_directory(t
     (root / "r01").mkdir(parents=True)
     old = time.time() - 200 * HOUR
     if kind == "file":
-        os.utime(root / "r01", (old, old))
-        time.sleep(1.5)  # r01's change time falls outside the 1 s window below
+        os.utime(root / "r01", (old, old))  # a searchable directory counts by this time alone
         target = root / "f.txt"
         target.write_text("x", encoding="utf-8")
     else:
@@ -19949,13 +19966,18 @@ def test_a_walk_inside_one_large_directory_stops_at_the_time_budget(tmp_path, ca
     root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=tuple(f"f{i:03d}.txt" for i in range(300)))
     real_judge = review_scratch.judge_liveness_fd
 
+    verdicts = []
+
     def judge(*args, **kwargs):
         clock[0] = review_scratch.SWEEP_BUDGET_SECONDS  # spent once this walk has started
-        return real_judge(*args, **kwargs)
+        verdicts.append(real_judge(*args, **kwargs))
+        return verdicts[-1]
 
     monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge)
     rc, out, err = _begin_own(capsys, parent)
     assert rc == 0, err
+    # The walk itself stops at the budget, inside the flat directory.
+    assert [(verdict[0], os.path.dirname(verdict[1])) for verdict in verdicts] == [("budget", str(root))], verdicts
     assert json.loads(out)["swept"] == []
     assert len(list(root.iterdir())) == 301 and _asides(parent) == []
     assert _budget_line(root) in err
@@ -20035,7 +20057,8 @@ def test_an_exit3_begin_names_the_roots_it_skipped_as_recorded_overruns(tmp_path
         f"to finish it run: {finish}\n"
     ) in err, err
     assert _overrun_line(big) in err
-    assert (_budget_line(other) in err) is also_ran_out
+    budget_lines = [line for line in err.splitlines(keepends=True) if "time budget; left for the next sweep:" in line]
+    assert budget_lines == ([_budget_line(other)] if also_ran_out else []), err
     assert big.is_dir()
 
 
@@ -20066,7 +20089,7 @@ def test_an_exit3_begin_with_roots_left_and_unjudged_prints_only_the_finish_comm
 
 
 def _live_leftover(monkeypatch, parent, marker: str | None = "0a1b2c3d"):
-    """An aside a killed sweeper (dead PID 424242) left holding a live root."""
+    """An aside a killed sweeper (PID 424242 in its name, never read) left holding a live root."""
     aside = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-424242-0badc0de"
     (aside / "r01").mkdir(mode=0o700, parents=True)
     if marker is not None:
@@ -20406,13 +20429,13 @@ def test_begin_closes_its_root_descriptor_on_an_early_refusal(tmp_path, capsys, 
         closed.append(fd)
         return real_close(fd)
 
-    monkeypatch.setattr(review_scratch, "ensure_private_root", ensure)
-    monkeypatch.setattr(review_scratch.os, "close", close)
-    rc, out, err = run(
-        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01",
-        "--min-free-gb", "0", "--orphan-hours", "0",
-    )
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(review_scratch, "ensure_private_root", ensure)
+        mp.setattr(review_scratch.os, "close", close)
+        rc, out, err = run(
+            capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01",
+            "--min-free-gb", "0", "--orphan-hours", "0",
+        )
     assert (rc, out) == (review_scratch.REFUSED, ""), err
     assert len(opened) == 1, err
     assert opened[0] in closed, f"begin leaked its root descriptor {opened[0]}: closed {closed}"
@@ -20471,7 +20494,7 @@ def test_begin_refuses_a_root_moved_during_its_own_sweep(tmp_path, capsys, monke
         "--min-free-gb", "0", "--orphan-hours", "0",
     )
     assert rc == 0, err
-    # A live sweeper's aside (this PID, just changed): the sweep skips it and never renames it back.
+    # A running sweeper's aside (just changed; the PID in its name is never read): the sweep skips it and never renames it back.
     aside = parent / f"{review_scratch.SWEEPING_PREFIX}{OWN}-{os.getpid()}-0badc0de"
     real_sweep = review_scratch.sweep_parent
 
@@ -22532,8 +22555,9 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "such remains, not only a live session's root.",
             "A deleting sweeper checks that the aside's name still holds the directory it judged idle each time it "
             f"enters a directory, every {review_scratch.TOUCH_EVERY_ENTRIES} entries, before it removes any directory, "
-            "before each entry it removes at the top level (the session marker included) and before it removes a link "
-            "or file found in place of a directory it listed, and stops when it does not; "
+            "before each entry it removes at the top level (the session marker included), before the first and every "
+            f"{review_scratch.GUARD_EVERY_UNLINKS}th file or link it removes below the top level and before it removes a "
+            "link or file found in place of a directory it listed, and stops when it does not; "
             "between two checks nothing stops it: a sweeper suspended or frozen, "
             "or stuck inside one system call (a hung filesystem), stops re-stamping its aside, which it last stamped "
             f"up to {review_scratch.STAMP_EVERY_SECONDS / 60:g} min earlier, so after "
@@ -22543,7 +22567,7 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "dated ahead until its next stamp; either way a second sweeper, or a begin of that session, can rename "
             "the half-deleted root back to its name, and the first sweeper, once it runs again, deletes either the one "
             "entry it had just checked (an empty directory, or one top-level entry such as the session marker) or "
-            f"fewer than {review_scratch.TOUCH_EVERY_ENTRIES} of the files and links left in the directory it was "
+            f"up to {review_scratch.GUARD_EVERY_UNLINKS} of the files and links left in the directory it was "
             "listing, or makes the one directory it was entering mode 0700, before its next check stops it.",
             "A sweeper that finds its aside's name free once it has emptied the tree reports the root 'renamed away "
             "during the delete' while the directory it was deleting still exists under another name (a begin renamed "
@@ -22714,7 +22738,8 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "the directory it was listing, before its next check stops it",
             "before it removes any directory and before each entry it removes at the top level",
             "when its session's root name holds the directory it was deleting",
-            "and swept when nothing does (another sweeper removed it)"]),
+            "and swept when nothing does (another sweeper removed it)",
+            f"fewer than {review_scratch.TOUCH_EVERY_ENTRIES} of the files and links left"]),
     ],
     ids=["main", "begin", "end", "prune", "sweep"],
 )
@@ -23050,6 +23075,7 @@ def test_an_empty_unmarked_root_that_receives_a_file_dated_ahead_before_its_walk
     assert root.name not in records, records
 
 
+@needs_non_root
 @pytest.mark.parametrize("root_kind", ["empty-unmarked", "marked"])
 @pytest.mark.parametrize("back", ["renamed-back", "name-taken"])
 def test_a_re_check_that_meets_an_unreadable_directory_names_where_it_is_now(
@@ -23213,3 +23239,4 @@ def test_a_sweep_reading_a_malformed_held_record_runs_on(tmp_path, capsys, clock
     rc, payload, err = _sweep(capsys, parent, "--orphan-hours", "24")
     assert rc == 0 and payload["failed"] == [], err
     assert "sweep stopped" not in err and "(cached)" not in err, err
+

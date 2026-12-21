@@ -173,6 +173,10 @@ def test_end_refuses_a_foreign_owned_round_inside_a_private_root(tmp_path, capsy
     session = root.name[len(review_scratch.ROOT_PREFIX):]
     rc, _out, err = run(capsys, "end", "--root", str(root), "--label", "r01", "--session", session)
     assert rc == review_scratch.REFUSED, err
+    # The private root's own owner check refused, not the shared-root check or another refusal.
+    assert err == (
+        f"review-scratch: refused: round must be owned by the current user: {json.dumps(os.path.realpath(round_dir))}\n"
+    ), err
     assert (round_dir / "f.txt").is_file()
 
 
