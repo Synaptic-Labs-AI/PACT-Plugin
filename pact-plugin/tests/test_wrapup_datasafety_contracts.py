@@ -285,6 +285,18 @@ class TestStep3ReviewScratchSweep:
             "prints — a kept root is never removed by any idle age"
         )
 
+    def test_a_refused_sweep_parent_is_reported_once_with_its_remedy(self, step3):
+        # DESIGN-INTENT: a group-writable, non-sticky TMPDIR makes every wrap-up
+        # sweep exit 2 on its parent; the lead gives the remedy and reports that
+        # refusal once per session. test_review_scratch ties the quoted line to
+        # the line the sweep prints.
+        assert (
+            "When the sweep exits 2 with `review-scratch: refused: sweep parent must be owned by root or the "
+            "current user and be sticky or not group/other-writable: \"<path>\"`, give its remedy with that "
+            "report: make that directory owned by you or root, and sticky or without group and other write "
+            "permission; if that refusal was already reported earlier in the session, do not report it again."
+        ) in step3, "step 3 lost the remedy or the once-per-session report of the sweep's parent refusal"
+
     def test_the_sweep_runs_before_the_keep_0_prune(self, step3):
         # DESIGN-INTENT: the sweep reads its cannot-delete records from this
         # session's own root, which prune --keep 0 removes; pruning first would

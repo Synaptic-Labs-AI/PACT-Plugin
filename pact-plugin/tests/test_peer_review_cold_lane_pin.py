@@ -886,6 +886,12 @@ class TestReviewScratchLifecycle:
          "If `end` reports `absent=` without that warning for a round you began and did not end, check the label "
          "and the root, record it in the review doc and tell the user the round is most likely gone to another "
          "session's sweep after it sat idle past the orphan age.", "the absent-round disclosure without an aside"),
+        ("Dispatch: `begin` created its round",
+         "Whenever a round-start `begin` prints `review-scratch: warning: sweep stopped: sweep parent must be owned "
+         "by root or the current user and be sticky or not group/other-writable: \"<path>\"`, report it to the user "
+         "once per session with its remedy: make that directory owned by you or root, and sticky or without group "
+         "and other write permission; treat its later repeats in that session as expected and do not report them "
+         "again.", "the once-per-session report of the sweep's parent refusal, with its remedy"),
     ])
     def test_dispatch_substep_clause_present(self, label, token, lost):
         """Each rule sits in the sub-step paragraph that owns it."""

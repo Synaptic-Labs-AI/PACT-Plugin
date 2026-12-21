@@ -12249,7 +12249,8 @@ _ENTRY_LIMIT_WARNING = (
 
 def _peer_review_entry_limit_reason(line, root):
     """The reason in an entry-limit line the helper printed for root, checked
-    against peer-review.md:213: the line is the quoted warning with that reason,
+    against peer-review.md's "Dispatch: `begin` created its round" paragraph: the
+    line is the quoted warning with that reason,
     the reason starts with entry-limit, and peer-review.md names the reason's
     stem and, for a cached one, ' (cached)' in backticks."""
     head = f"{review_scratch.UNJUDGED_PREFIX}{_q(root)}{review_scratch.UNJUDGED_MARK}"
@@ -12277,15 +12278,19 @@ def test_every_entry_limit_reason_a_round_start_begin_prints_is_one_peer_review_
     parent = sweep_parent_dir(tmp_path)
     big = _big_root(parent)
     moved = make_session_root(parent, "0b1b2c3d", age_hours=200)
-    real_judge = review_scratch.judge_liveness_fd
+    real_recheck = review_scratch._SweepCandidate._recheck
 
-    def re_check_stops_at_the_limit(fd, display, *args, **kwargs):
-        name = os.path.basename(display)
-        if name.startswith(review_scratch.SWEEPING_PREFIX) and "0b1b2c3d" in name:
-            return (review_scratch.ENTRY_LIMIT_REASON, "X")
-        return real_judge(fd, display, *args, **kwargs)
+    def refill_then_recheck(self):
+        # Refill moved's aside past the entry limit with old entries, so the real
+        # capped re-check walk stops there.
+        if self.name == moved.name:
+            for i in range(review_scratch.WALK_LIMIT + 1):
+                entry = parent / self.new / f"refill{i}.txt"
+                entry.write_text("x")
+                os.utime(entry, (NOW - 200 * 3600, NOW - 200 * 3600))
+        return real_recheck(self)
 
-    monkeypatch.setattr(review_scratch, "judge_liveness_fd", re_check_stops_at_the_limit)
+    monkeypatch.setattr(review_scratch._SweepCandidate, "_recheck", refill_then_recheck)
     seen = []
     for label in ("r01", "r02"):
         rc, _out, err = run(
@@ -12328,6 +12333,39 @@ def test_peer_review_quotes_each_sweep_warning_that_sends_the_lead_to_the_sweep(
     begin tests assert them) is the quoted form with its path filled in."""
     path = "/p/pact-review-0a1b2c3d"
     assert printed(path) == _peer_review_trigger(form, path=path, reason=review_scratch.ENTRY_LIMIT_REASON)
+
+
+def _wrap_up_trigger(form, **fill):
+    """_peer_review_trigger for a phrase wrap-up.md quotes."""
+    wrap_up = Path(__file__).resolve().parents[1] / "commands" / "wrap-up.md"
+    assert f"`{form}`" in wrap_up.read_text(encoding="utf-8"), form
+    for name, value in fill.items():
+        form = form.replace(f"<{name}>", value)
+    return form
+
+
+_PARENT_REFUSAL = (
+    'sweep parent must be owned by root or the current user and be sticky or not group/other-writable: "<path>"'
+)
+
+
+def test_the_parent_refusal_lines_are_the_ones_peer_review_and_wrap_up_quote(tmp_path, capsys, clock):
+    """A group-writable, non-sticky sweep parent makes a round-start begin warn
+    and the sweep command exit 2; each line is the one peer-review.md and
+    wrap-up.md quote for the lead to report once with its remedy."""
+    parent = sweep_parent_dir(tmp_path)
+    parent.chmod(0o775)
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--session", OWN, "--label", "r01",
+        "--min-free-gb", "0",
+    )
+    assert rc == 0, err
+    warning = _peer_review_trigger(f"review-scratch: warning: sweep stopped: {_PARENT_REFUSAL}", path=str(parent))
+    assert [x for x in err.splitlines() if "sweep parent must" in x] == [warning], err
+    rc, _out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(parent))
+    assert rc == 2, err
+    refused = _wrap_up_trigger(f"review-scratch: refused: {_PARENT_REFUSAL}", path=str(parent))
+    assert [x for x in err.splitlines() if "sweep parent must" in x] == [refused], err
 
 
 @pytest.mark.parametrize("cached", ["", " (cached)"], ids=["fresh", "cached"])
