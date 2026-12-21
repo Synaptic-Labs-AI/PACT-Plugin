@@ -1808,7 +1808,7 @@ Output:
   status: completed  # Non-happy-path uses completed with metadata (e.g., {"stalled": true} or {"blocked": true}) per task lifecycle conventions
 ```
 
-> **State persistence**: Input fields are stored in per-scope sub-task metadata during ATOMIZE and read on entry from the task file — `TaskGet` does NOT surface task metadata, so read the raw JSON: `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{taskId}.json" | jq .metadata.<key>`. The `{team_name}` segment is the realigned team name — read it from `pact-session-context.json` (`team_name` field).
+> **State persistence**: Input fields are stored in per-scope sub-task metadata during ATOMIZE and read on entry from the task file — `TaskGet` does NOT surface task metadata, so read the raw JSON: `cat "{config_dir}/tasks/{team_name}/{taskId}.json" | jq .metadata.<key>`. The `{team_name}` segment is the realigned team name — read it from `pact-session-context.json` (`team_name` field). `{config_dir}` is this session's Claude config root — the value of `$CLAUDE_CONFIG_DIR` when set and non-empty, otherwise `$HOME/.claude`. Read it off an absolute path the platform already injected into your context — your plugin root is `{config_dir}/plugins/…` — rather than shelling out for the variable. Substitute it before running any command; never assume `~/.claude`.
 
 #### Current Executor: rePACT
 
@@ -1906,7 +1906,7 @@ This phase dispatches sub-scopes for independent execution. Each sub-scope runs 
 
 This phase verifies that independently-developed sub-scopes are compatible before comprehensive testing.
 
-**Recover scope state**: Read each sub-scope's `scope_contract` and `worktree_path` from its task file — `TaskGet` does NOT surface task metadata: `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{taskId}.json" | jq .metadata.<key>`. The `{team_name}` segment is the realigned team name — read it from `pact-session-context.json` (`team_name` field). If that file cannot be read (task store drained), recover from the session journal instead: run `python3 "{plugin_root}/hooks/shared/session_journal.py" read --session-dir "{session_dir}" --type task_metadata_snapshot` (prints a JSON array), filter to events whose `task_id` matches the scope task, take the latest-`ts` event, and read `scope_contract` / `worktree_path` from its `metadata` (honor `_truncated` / `_dropped_keys` markers if present).
+**Recover scope state**: Read each sub-scope's `scope_contract` and `worktree_path` from its task file — `TaskGet` does NOT surface task metadata: `cat "{config_dir}/tasks/{team_name}/{taskId}.json" | jq .metadata.<key>`. The `{team_name}` segment is the realigned team name — read it from `pact-session-context.json` (`team_name` field). `{config_dir}` is this session's Claude config root — the value of `$CLAUDE_CONFIG_DIR` when set and non-empty, otherwise `$HOME/.claude`. Read it off an absolute path the platform already injected into your context — your plugin root is `{config_dir}/plugins/…` — rather than shelling out for the variable. Substitute it before running any command; never assume `~/.claude`. If that file cannot be read (task store drained), recover from the session journal instead: run `python3 "{plugin_root}/hooks/shared/session_journal.py" read --session-dir "{session_dir}" --type task_metadata_snapshot` (prints a JSON array), filter to events whose `task_id` matches the scope task, take the latest-`ts` event, and read `scope_contract` / `worktree_path` from its `metadata` (honor `_truncated` / `_dropped_keys` markers if present).
 
 **Merge sub-scope branches**: Before running contract verification, merge each sub-scope's work back:
 1. For each completed sub-scope, merge its suffix branch to the feature branch
@@ -2200,10 +2200,10 @@ The canonical predicate `is_self_complete_exempt(task, team_name)` in `shared/in
 |---|---|---|
 | imPACT termination | `metadata.terminated == true` | You force-complete an unrecoverable agent's task via `TaskStop` + `TaskUpdate(status="completed", metadata={"terminated": true, "reason": "..."})`. See [imPACT.md](../commands/imPACT.md). The `terminated` marker is recognized directly by audit/inspection; `is_self_complete_exempt` does NOT cover this surface (the team-lead writes status=completed directly). |
 
-**`TaskGet` metadata-blindness reminder**: `TaskGet` does NOT surface metadata. Read directly (the `{team_name}` path segment is the realigned team name — `pact-session-context.json`, `team_name` field):
+**`TaskGet` metadata-blindness reminder**: `TaskGet` does NOT surface metadata. `{config_dir}` is this session's Claude config root — the value of `$CLAUDE_CONFIG_DIR` when set and non-empty, otherwise `$HOME/.claude`. Read it off an absolute path the platform already injected into your context — your plugin root is `{config_dir}/plugins/…` — rather than shelling out for the variable. Substitute it before running any command; never assume `~/.claude`. Read directly (the `{team_name}` path segment is the realigned team name — `pact-session-context.json`, `team_name` field):
 
 ```
-cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{taskId}.json" | jq .metadata.handoff
+cat "{config_dir}/tasks/{team_name}/{taskId}.json" | jq .metadata.handoff
 ```
 
 Accept or reject on the payload carried by the teammate's notify `SendMessage` — its arrival is demonstrable; it is the wake. The raw metadata read is a DEFERRED audit: run it at your next turn boundary, before acting on that teammate's next submission. A disk copy that is missing or diverges from the message copy is a data-integrity finding — record it per the Read-Trigger Precondition's deferred-audit point and, when the disk copy is absent, repair it by re-writing the payload to metadata from the message copy while it is still in your context, in one `TaskUpdate` with the finding, after your decision on that task has landed: a repair written while the teachback is still pending changes the submission and is a counted call. It is never a basis for rejecting a submission you have already acted on.
@@ -2303,7 +2303,7 @@ Both tasks are created at dispatch time; the teammate receives both in their ini
 Decide from the `metadata.teachback_submit` payload the teammate's notify `SendMessage` carries. The raw read below is the deferred audit: run it after the accept-or-reject pair. Read first only when the payload is no longer in your context; the acceptance-stall gate does not count `Read` or the command below (the `{team_name}` path segment is the realigned team name — `pact-session-context.json`, `team_name` field):
 
 ```
-cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{A_id}.json" | jq .metadata.teachback_submit
+cat "{config_dir}/tasks/{team_name}/{A_id}.json" | jq .metadata.teachback_submit
 ```
 
 ### Read-Trigger Precondition
@@ -2311,7 +2311,7 @@ cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{A_id}.json" | jq .me
 Before the raw JSON read above is load-bearing, you MUST wait for teammate's wake-signal `SendMessage`. The 4-point rule:
 
 1. **Wake-signal `SendMessage` is the load-bearing content-arrival signal.** The teammate's notify `SendMessage` (sent immediately after their `metadata.teachback_submit` write per [pact-teachback Step 2](../skills/pact-teachback/SKILL.md)) is the only durable signal that the metadata write has landed on disk. Acting on a raw JSON read before that `SendMessage` arrives risks reading empty or stale metadata mid-write.
-2. **Raw read MUST follow `SendMessage` receipt, not precede it.** The ordering is: teammate writes `metadata.teachback_submit` → teammate sends notify `SendMessage` → platform poller delivers between-tool-call → your turn opens with the `SendMessage` in context → you decide from the payload it carries and make the accept-or-reject pair → THEN you read `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{A_id}.json" | jq .metadata.teachback_submit`. Reversing this order produces false-empty reads that have historically triggered false-positive rejection cycles.
+2. **Raw read MUST follow `SendMessage` receipt, not precede it.** The ordering is: teammate writes `metadata.teachback_submit` → teammate sends notify `SendMessage` → platform poller delivers between-tool-call → your turn opens with the `SendMessage` in context → you decide from the payload it carries and make the accept-or-reject pair → THEN you read `cat "{config_dir}/tasks/{team_name}/{A_id}.json" | jq .metadata.teachback_submit`. Reversing this order produces false-empty reads that have historically triggered false-positive rejection cycles.
 3. **Mitigation for residual race.** If your raw read returns empty `{}`, the metadata write may still be in flight on the platform side. The payload the `SendMessage` carried stays the basis of your decision and the raw read is audit-only. Before you treat an empty read as a missing disk copy under point 4, re-read after a brief 1-2s delay and treat empty as authoritative only if both reads agree. Do NOT reject a teachback or HANDOFF on an empty raw read.
 4. **Deferred audit — disk vs message.** After acting on a message-carried payload, compare it field-by-field against a fresh raw read of the task metadata at your next turn boundary, BEFORE acting on that teammate's next submission. A disk copy that is missing or diverges from the message copy is a data-integrity finding regardless of origin (the divergence can be a failed disk write OR sender-side composition drift — the channel is faithful, the composer is fallible): record `metadata.integrity_finding` on the affected task and surface it; never reject an already-acted-on submission for it, and never re-attempt it with a hook — the message copy has no durable on-disk home (the inbox drains on delivery), so no later-turn hook can read the message bytes. `metadata.integrity_finding` is advisory by design — no automated reader consumes it; you record the divergence and act on it. When the disk copy is absent, repair it by re-writing the payload to metadata from the message copy while it is still in your context; write the finding and the repair in one `TaskUpdate`, after your decision on that task has landed.
 
@@ -2578,9 +2578,11 @@ Events are JSONL entries with common fields `v` (schema version), `type`, and `t
 
 1. Read session journal for current session → full event history survives
 2. `TaskList` → task summaries (status, blocking, ownership)
-3. The task file on disk (`cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{taskId}.json" | jq .metadata.<key>`; the `{team_name}` segment is the realigned team name — `pact-session-context.json`, `team_name` field) → metadata if task files still exist; `TaskGet` does NOT surface it
+3. The task file on disk (`cat "{config_dir}/tasks/{team_name}/{taskId}.json" | jq .metadata.<key>`; the `{team_name}` segment is the realigned team name — `pact-session-context.json`, `team_name` field) → metadata if task files still exist; `TaskGet` does NOT surface it
 4. Journal is authoritative when task metadata is unavailable
 5. If the journal's latest `team_realigned` event names a `from` store whose in-flight tasks you have not re-created, run the team-split recovery below from its step 3. Skip tasks already re-created: their description cites the old id.
+
+`{config_dir}` is this session's Claude config root — the value of `$CLAUDE_CONFIG_DIR` when set and non-empty, otherwise `$HOME/.claude`. Read it off an absolute path the platform already injected into your context — your plugin root is `{config_dir}/plugins/…` — rather than shelling out for the variable. Substitute it before running any command; never assume `~/.claude`.
 
 **In-flight work detection** (via `check_resume_state`, on a new or resumed session when no paused or refreshed prompt surfaced):
 
@@ -2603,8 +2605,6 @@ The journal survives crashes because:
 - **JSONL format** — each line is self-contained; one malformed line doesn't affect others
 - **Fail-open reads** — `read_events()` silently skips malformed lines
 - **Session-scoped storage** — the journal lives in `{config_dir}/pact-sessions/`, not `{config_dir}/teams/`, so team teardown does not remove it
-
-`{config_dir}` is this session's Claude config root — the value of `$CLAUDE_CONFIG_DIR` when set and non-empty, otherwise `$HOME/.claude`. Read it off an absolute path the platform already injected into your context — your plugin root is `{config_dir}/plugins/…` — rather than shelling out for the variable. Substitute it before running any command; never assume `~/.claude`.
 
 The wrap-up command harvests journal events to pact-memory before session close. The session directory, journal included, is removed 30 days after the newest modification time of the directory or of an entry directly inside it, or 180 days after that time when the journal records a `session_paused` or `session_refreshed` event. A directory past its limit is kept while its journal holds an `agent_handoff` event recorded after its last `session_consolidated` event. The current session's directory is never removed.
 

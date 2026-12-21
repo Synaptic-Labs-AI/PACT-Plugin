@@ -969,19 +969,23 @@ def test_peer_review_checks_the_review_doc_before_creating_it():
     assert -1 < check < error < record < create, (check, error, record, create)
 
 
+# The fallback's one Bash call: it prints the config root with a leading ~ expanded.
+_BOOT_CONFIG_DIR = 'cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"; echo "${cfg/#\\~/$HOME}"'
+
+
 def test_bootstrap_checks_the_plugin_link_before_using_it():
     para = _anchored("commands/bootstrap.md", "Last-resort fallback for {plugin_root}")[0]
     check = _plain(para).find("check the plugin's protocols link with Glob")
     get = _plain(para).find(
         "No injected path carries <config dir> in this case, so read it with one Bash call,"
-        ' echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}", and use the path it prints.')
+        ' ' + _BOOT_CONFIG_DIR + ', and use the path it prints.')
     use = _plain(para).find("If Glob returns the file, use")
     stop = _plain(para).find("On zero matches or a Glob error, stop and report")
     assert -1 < get < check < use < stop, (get, check, use, stop)
     # The plugin root it hands on is the printed absolute path, never a $ form.
     assert "$" not in _plain(para)[use:], _plain(para)[use:]
-    # The Glob path is written out absolute: the only ~ in the paragraph is the one that forbids it.
-    assert _plain(para).count("~") == 1, _plain(para)
+    # The Glob path is written out absolute: outside the command that expands it, the only ~ in the paragraph is the one that forbids it.
+    assert _plain(para).replace(_BOOT_CONFIG_DIR, "").count("~") == 1, _plain(para)
 
 
 CONVENTION_HEADING = "Probing for Files That May Not Exist"

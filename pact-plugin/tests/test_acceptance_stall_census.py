@@ -904,7 +904,7 @@ PROGRAMS = frozenset({
     "sh", "sleep", "sort", "stat", "tail", "tee", "test", "tmux", "touch", "tr",
     "true", "uv", "wc", "which", "xargs",
 })
-_TASK_FILE = '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/'
+_TASK_FILE = '"{config_dir}/tasks/'
 SHELL_COMMANDS = {
     "CA": {
         "git diff": "read",

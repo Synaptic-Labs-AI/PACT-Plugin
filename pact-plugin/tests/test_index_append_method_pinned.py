@@ -99,9 +99,6 @@ PHRASE_PINS = [
     # What counts as a stale anchor: a non-matching anchor, or a file changed since the read.
     (SKILL, "If the Edit fails on a stale anchor (its anchor no longer matches, or the file has been "
             "modified since you read it), another instance wrote while you were working"),
-    # The reachability block's stale-anchor stop: no match, or a file modified since the read; re-read before reapplying.
-    (SKILL, "If the Edit reports no match, or that the file has been modified since you read it, the file "
-            "changed while you were working — STOP, re-run the command, re-read the file from disk, and apply the fresh block"),
     # The stale-anchor response: re-read, re-anchor, retry.
     (SKILL, "you were working — re-read the file from disk, re-anchor on the fresh text, and retry the Edit"),
     # The anti-fallback clause (sentence-initial capital N on this surface).
@@ -212,3 +209,14 @@ def test_retired_scope_phrase_absent(doc_path: Path, retired: str):
 # restored ALONGSIDE the new clauses (co-existence); a bare clause
 # deletion flips the presence pins itself.
 # ---------------------------------------------------------------------------
+
+# The reachability paragraph's source line, whole and raw: its command and its
+# stale-anchor stop (no match, or a file modified since the read; re-read before
+# reapplying). A phrase pin would accept a sentence inserted around the phrase.
+REACHABILITY_LINE = "To place that pointer without guessing where the cut falls, run — one standalone command, your memory directory as its argument: `cfg=\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}\"; python3 \"${cfg/#\\~/$HOME}/protocols/pact-plugin/../scripts/memory_reachability.py\" '<your agent-memory directory>' --emit-edit`. It does not write to your memory files; it reports which leaves no index still points at, then prints the pointer lines together with the exact anchor line to place them under. Apply that block with `Edit`, exactly as printed. If the `Edit` reports no match, or that the file has been modified since you read it, the file changed while you were working — STOP, re-run the command, re-read the file from disk, and apply the fresh block; never broaden the match or replace every occurrence to force it through."
+
+
+def test_reachability_paragraph_line_is_pinned_whole():
+    head = "To place that pointer without guessing where the cut falls"
+    hits = [line for line in _raw(SKILL).splitlines() if line.startswith(head)]
+    assert hits == [REACHABILITY_LINE], hits
