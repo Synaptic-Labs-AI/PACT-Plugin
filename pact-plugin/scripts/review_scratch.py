@@ -415,16 +415,16 @@ Prints no JSON.
 HELP_SWEEP = f"""\
 Remove other sessions' review roots under --parent idle past the orphan age ({DEFAULT_ORPHAN_HOURS:g}
 h; set by --orphan-hours or PACT_REVIEW_ORPHAN_HOURS, 0 disables, other values
-below {MIN_ORPHAN_HOURS:g} or too large to count in seconds exit 1). A disabled sweep checks the
---parent argument (a relative or '..' path exits 1) but never opens the parent,
-so a missing or unsafe parent is not refused. A candidate is a same-device
-pact-review-<8 hex> directory you own, not group- or other-writable, whose
-marker names its tag or, with no marker, which holds an rNN directory; one with
-no marker and no rNN directory is kept unless empty (see below). A moved-aside
-leftover that an interrupted sweep left behind (.pact-review-sweeping-*) is
-also a candidate: it is judged and, when idle, deleted. It reaches only entries
-directly under --parent. --session must be exactly 8 lowercase hex characters;
-anything else exits 1.
+below {MIN_ORPHAN_HOURS:g} or so large that twice it in seconds is not a finite number exit 1). A
+disabled sweep checks the --parent argument (a relative or '..' path exits 1)
+but never opens the parent, so a missing or unsafe parent is not refused. A
+candidate is a same-device pact-review-<8 hex> directory you own, not group- or
+other-writable, whose marker names its tag or, with no marker, which holds an
+rNN directory; one with no marker and no rNN directory is kept unless empty
+(see below). A moved-aside leftover that an interrupted sweep left behind
+(.pact-review-sweeping-*) is also a candidate: it is judged and, when idle,
+deleted. It reaches only entries directly under --parent. --session must be
+exactly 8 lowercase hex characters; anything else exits 1.
 
 A root is idle when no single-link file below it was modified or changed (its
 modification or change time) and no directory below it was modified (its
@@ -550,38 +550,40 @@ reason ('cannot delete: ... (cached)') instead. One dated more than {FUTURE_SLAC
 is judged instead, with a warning naming it. One found live is renamed back to
 pact-review-TAG when its own marker names TAG, the run is not --dry-run and
 that name is free. The delete removes the aside's marker last, once everything
-else is gone, so an aside whose delete fails keeps it. Such an aside exits 4;
-when its own marker still names TAG and pact-review-TAG is free it is renamed
-back to that name, with a warning; otherwise it stays aside. When only
-transient errors (such as running out of descriptors or memory) stopped the
-delete, nothing is recorded ('not recorded, so a later sweep judges it again')
-and a later sweep judges it again. Otherwise, either way, it is kept while the
-entry it could not remove remains or, when the aside itself could not be
-removed, while its device, inode and times are unchanged. A root
-renamed back is walked first and kept so only when it is judged stale; a
-round-start begin whose time budget is spent before its walk, or whose walk
-stops at its entry limit or time budget, keeps it with no line at all, without
-renewing the record, listing it among the roots left for a later sweep or
-asking for the sweep command. Those walks count only changes made after the
-record's date; the record holds for two orphan ages, and each sweep that judges
-it stale renews it: a dead root stays kept, with the remove-by-hand line at
-each sweep, until the entry it could not remove is removed or replaced (one
-fixed in place stays held until it is removed), its times change (when the
-aside itself could not be removed), or no sweep judges it stale within two
-orphan ages of the record's date. That record is written only when you have
-your own root (pact-review-SESSION under --parent), so without one every sweep
-exits 4 on it again, and an aside's record lapses at the orphan age. All of the
-sweep's records live in that root, so they last only for the session that wrote
-them: wrap-up removes them with the root, so a new session's first round can
-warn about the entry limit again, and a root that cannot be deleted is tried
-again once per session.
+else is gone, so an aside whose delete fails keeps it; a directory on another
+device inside it is an entry the delete does not remove ('mount point'), so it
+keeps the marker too. Such an aside exits 4; when its own marker still names
+TAG and pact-review-TAG is free it is renamed back to that name, with a
+warning; otherwise it stays aside. When only transient errors (such as running
+out of descriptors or memory) stopped the delete, nothing is recorded ('not
+recorded, so a later sweep judges it again') and a later sweep judges it again.
+Otherwise, either way, it is kept while the entry it could not remove remains
+or, when the aside itself could not be removed, while its device, inode and
+times are unchanged. A root renamed back is walked first and kept so only when
+it is judged stale; a round-start begin whose time budget is spent before its
+walk, or whose walk stops at its entry limit or time budget, keeps it with no
+line at all, without renewing the record, listing it among the roots left for a
+later sweep or asking for the sweep command. Those walks count only changes
+made after the record's date; the record holds for two orphan ages, and each
+sweep that judges it stale renews it: a dead root stays kept, with the
+remove-by-hand line at each sweep, until the entry it could not remove is
+removed or replaced (one fixed in place stays held until it is removed), its
+times change (when the aside itself could not be removed), or no sweep judges
+it stale within two orphan ages of the record's date. That record is written
+only when you have your own root (pact-review-SESSION under --parent), so
+without one every sweep exits 4 on it again, and an aside's record lapses at
+the orphan age. All of the sweep's records live in that root, so they last only
+for the session that wrote them: wrap-up removes them with the root, so a new
+session's first round can warn about the entry limit again, and a root that
+cannot be deleted is tried again once per session.
 
 Not closed: what a process inside the tree writes after the re-check, or during
 it into a directory the re-check has already listed, can be deleted; without
 no-replace renames an empty directory made at the aside name can be replaced. A
 deleting sweeper checks that the aside's name still holds the directory it
-judged idle each time it enters a directory, every {TOUCH_EVERY_ENTRIES} entries and before it
-removes the session marker, and stops when it does not; between two checks
+judged idle each time it enters a directory, every {TOUCH_EVERY_ENTRIES} entries, before it
+removes any directory and before each entry it removes at the top level (the
+session marker included), and stops when it does not; between two checks
 nothing stops it: a sweeper suspended or frozen, or stuck inside one system
 call (a hung filesystem), stops re-stamping its aside, which it last stamped up
 to {STAMP_EVERY_SECONDS / 60:g} min earlier, so after {(LEFTOVER_ACTIVE_SECONDS - STAMP_EVERY_SECONDS) / 60:g} min stopped (sooner when the clock steps forward
@@ -589,10 +591,10 @@ meanwhile) its aside reads as idle, and a clock stepped back more than {FUTURE_S
 while a sweeper deletes makes its aside read as dated ahead until its next
 stamp; either way a second sweeper, or a begin of that session, can rename the
 half-deleted root back to its name, and the first sweeper, once it runs again,
-deletes the rest of the directory it was listing (fewer than {TOUCH_EVERY_ENTRIES} entries, and
-that directory if it empties it) before its next check stops it. A same-device
-bind mount inside a root is not detected, so the sweep deletes the bound
-directory's contents with an idle root.
+deletes fewer than {TOUCH_EVERY_ENTRIES} of the files and links left in the directory it was
+listing, and no directory, before its next check stops it. A same-device bind
+mount inside a root is not detected, so the sweep deletes the bound directory's
+contents with an idle root.
 
 Output: one JSON line {{swept, skipped, failed, dry_run}}. The stderr summary
 line JSON-quotes the parent and each name, skip reason and error. The warnings,
@@ -1331,7 +1333,8 @@ def resolve_orphan_hours(flag_value):
         )
     if not math.isfinite(hours * 7200):  # a root's record holds for two orphan ages, in seconds
         raise UsageError(
-            f"orphan age is too large to count in seconds: {_hours_text(hours)}{source}"
+            "orphan age is too large: twice it in seconds must be a finite number: "
+            f"{_hours_text(hours)}{source}"
         )
     return hours
 
@@ -1425,6 +1428,7 @@ def _failure(path, exc):
 
 
 IDENTITY_CHANGED = "changed before removal"  # a name now holds a different directory
+MOUNT_POINT = "mount point"  # a child on another device, which the sweep's delete never enters
 
 
 ASIDE_MOVED = "renamed away during the delete"  # the pinned name no longer holds the directory
@@ -1452,10 +1456,17 @@ def _out_of_memory(path):
     return item
 
 
-def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None):
+def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, guard=None,
+                 mount_fails=False):
     """Remove every entry of an open directory, never following a symlink.
 
     keep, when given, names a top-level entry the walk leaves in place.
+
+    guard, when given, is called before each rmdir and before each unlink at the
+    top level; it raises to stop the delete (the sweep's check that its aside
+    still holds the directory). mount_fails records a child on another device
+    as a failure instead of only warning about it, so the caller keeps what it
+    would remove last.
 
     touch, when given, is called each time the walk enters a subdirectory and
     after every TOUCH_EVERY_ENTRIES entries; the sweep uses it to keep its
@@ -1497,6 +1508,8 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None):
                     if not entry.is_symlink() and entry.is_dir(follow_symlinks=False):
                         names.append(entry.name)
                         continue
+                    if guard is not None and frame["parent_fd"] is None:
+                        guard()
                     os.unlink(entry.name, dir_fd=frame["fd"])  # a link is removed, never followed
                 except FileNotFoundError:
                     continue  # removed by someone else meanwhile: already gone
@@ -1542,6 +1555,9 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None):
             # Only a different-device child is detected here; a same-device
             # bind mount, or a mount at the target itself, is not.
             os.close(child_fd)
+            if mount_fails:
+                failures.append(_Failure((path, MOUNT_POINT)))
+                return
             message = f"review-scratch: warning: skipped {quoted(path)}: mount point"
             if message not in warnings:
                 warnings.append(message)
@@ -1583,6 +1599,8 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None):
                 os.close(frame["fd"])
                 if len(failures) != frame["failed_before"]:
                     continue
+                if guard is not None:
+                    guard()
                 try:
                     os.rmdir(frame["name"], dir_fd=frame["parent_fd"])
                 except FileNotFoundError:
@@ -2321,10 +2339,12 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
     clear_dir_fd.
 
     The session marker goes last, and only once everything else is gone: a
-    failed delete keeps it, so the sweep can rename the remainder back.
+    failed delete keeps it, so the sweep can rename the remainder back. A child
+    on another device counts as a failed entry ('mount point'), so it keeps it.
 
     With touch, name must still hold the pinned directory before the delete,
-    before and after each touch, and before the marker goes; when it does not
+    before and after each touch, before each rmdir and each top-level unlink,
+    and before the marker pass; when it does not
     (a begin renamed it back to its root while this delete was stopped), the
     delete stops and returns one ASIDE_MOVED failure; when name cannot be
     checked, it stops and returns that error after the failures that led to the
@@ -2352,6 +2372,7 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
         guard()
 
     walk_touch = None if touch is None else guarded_touch
+    walk_guard = None if touch is None else guard
     previous = []  # the failed first pass, when the retry stops at a check
     try:
         if touch is not None:
@@ -2362,10 +2383,16 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
             previous, failures = failures, []
             try:
                 os.fchmod(fd, 0o700)
-                clear_dir_fd(fd, display, failures, warnings, walk_touch, keep=SESSION_MARKER)
+                clear_dir_fd(
+                    fd, display, failures, warnings, walk_touch, keep=SESSION_MARKER,
+                    guard=walk_guard, mount_fails=True,
+                )
                 if not failures:
                     guard()
-                    clear_dir_fd(fd, display, failures, warnings, walk_touch)
+                    clear_dir_fd(
+                        fd, display, failures, warnings, walk_touch, guard=walk_guard,
+                        mount_fails=True,
+                    )
             except OSError as exc:
                 failures.append(_failure(display, exc))
             if not failures or _identity_changed(failures):
@@ -3108,6 +3135,30 @@ class _SweepCandidate:
             return self.skip(reason) if self.deadline is not None else self.unjudged(reason, tail=tail)
         return self.unjudged_walk(reason, self.fd, tail=tail)
 
+    def taken_back(self):
+        """True when the aside's name is free and its session root's name, or the
+        candidate's own name, holds the directory this sweep pinned (a begin took
+        it back while this sweep held it)."""
+        if _entry_at(self.parent_fd, self.new) is not None:
+            return False
+        for name in (ROOT_PREFIX + self.tag, self.name):
+            try:
+                st = os.stat(name, dir_fd=self.parent_fd, follow_symlinks=False)
+            except OSError:
+                continue
+            if (st.st_dev, st.st_ino) == (self.fst.st_dev, self.fst.st_ino):
+                return True
+        return False
+
+    def renamed_away(self):
+        """Report an aside taken back under another name while this sweep held it."""
+        self.warnings.append(
+            f"{WARNING_PREFIX}sweep stopped deleting {quoted(self.new_display)}: its name no "
+            "longer holds the directory it judged idle, so what that directory still holds "
+            "is kept where it now is"
+        )
+        return self.skip(ASIDE_MOVED)
+
     def rename_back(self, why):
         """Move the aside back to its name without replacing anything; True when
         done, else the outcome is already recorded (warned skip or failure)."""
@@ -3122,15 +3173,24 @@ class _SweepCandidate:
             # Native no-replace makes the existence check atomic; elsewhere check, then rename.
             if not _rename_noreplace_at(self.new, self.name, self.parent_fd):
                 if _name_taken_at(self.parent_fd, self.name):
+                    if self.taken_back():
+                        self.renamed_away()
+                        return False
                     self.warnings.append(taken_warning)
                     self.skip(taken)
                     return False
                 os.rename(self.new, self.name, src_dir_fd=self.parent_fd, dst_dir_fd=self.parent_fd)
         except FileExistsError:
+            if self.taken_back():
+                self.renamed_away()
+                return False
             self.warnings.append(taken_warning)
             self.skip(taken)
             return False
         except OSError as exc:
+            if isinstance(exc, FileNotFoundError) and self.taken_back():
+                self.renamed_away()
+                return False
             self.fail(self.display, f"rename back failed, left as {self.pdisp}/{self.new}: {exc}")
             return False
         return True
@@ -3599,12 +3659,7 @@ class _SweepCandidate:
         )
         if [item[1] for item in failures] == [ASIDE_MOVED]:
             # A begin took the aside back as its root while this delete was stopped.
-            self.warnings.append(
-                f"{WARNING_PREFIX}sweep stopped deleting {quoted(self.new_display)}: its name no "
-                "longer holds the directory it judged idle, so what that directory still holds "
-                "is kept where it now is"
-            )
-            return self.skip(ASIDE_MOVED)
+            return self.renamed_away()
         if failures:
             self._record_undeleted(failures)
         else:
