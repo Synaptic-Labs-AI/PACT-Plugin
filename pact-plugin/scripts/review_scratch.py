@@ -609,9 +609,10 @@ for the next sweep, and one stopped at its entry limit as 'entry-limit after
 rename', recorded, for the sweep command to judge. One that gets something
 dated ahead before its first walk is kept as 'no-marker: not empty', not
 recorded. The no-marker, marker-mismatch, unusable-marker ('marker: ...', a
-marker that is not a regular file of yours), group/other-writable,
-other-device, mounted-root, entry-limit, walk-limit, mount-point,
-unreadable-directory and no-evidence keeps are also recorded in
+marker that is not a regular file of yours, or one it cannot read for a lasting
+error; a one-off error opening it is judged again, not recorded),
+group/other-writable, other-device, mounted-root, entry-limit, walk-limit,
+mount-point, unreadable-directory and no-evidence keeps are also recorded in
 .pact-review-sweep-cache in your own root; while the root is unchanged within
 the orphan age the next sweep reuses the record ('(cached)'), except that an
 unreadable-directory record lapses once that directory changes (as when its
@@ -928,7 +929,9 @@ def read_session_marker_at(root_fd, root_display, owned=False):
     except FileNotFoundError:
         return None
     except OSError as exc:
-        raise Refusal(f"cannot read session marker {quoted(display)}: {exc}")
+        refusal = Refusal(f"cannot read session marker {quoted(display)}: {_error_text(exc)}")
+        setattr(refusal, "errno", exc.errno)  # the sweep judges a root again after a one-off errno here
+        raise refusal from exc
     try:
         try:
             st = os.fstat(fd)
@@ -1768,11 +1771,6 @@ def _error_text(exc):
     return f"{exc}{LIMIT_HINT}" if exc.errno in LIMIT_ERRNOS else f"{exc}"
 
 
-class _LastingMountError(OSError):
-    """A mount id that can never be read here (/proc/self/fdinfo is a symlink or not
-    a directory): kept with the by-hand advice, never judged again."""
-
-
 def _failure(path, exc):
     """The (path, message) failure for an OSError, carrying its errno."""
     item = _Failure((path, f"{type(exc).__name__}: {_error_text(exc)}"))
@@ -2016,26 +2014,25 @@ def _mount_id(fd):
     file has no well-formed mnt_id line. Any other failure to read it, such as
     running out of descriptors, raises its OSError, so the caller keeps the
     directory on that error and never takes it for the same mount; a
-    /proc/self/fdinfo that is a symlink or not a directory raises
-    _LastingMountError, a lasting keep."""
+    /proc/self/fdinfo that is a symlink or not a directory, checked before the
+    read, raises an OSError marked lasting (never judged again)."""
+    try:
+        mode = os.lstat("/proc/self/fdinfo").st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return None  # no /proc/self/fdinfo and no link there: only st_dev is compared
+    except OSError as exc:
+        raise OSError(exc.errno, f"cannot check its mount: {exc.strerror}") from exc
+    if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
+        what = "is a symlink" if stat.S_ISLNK(mode) else "is not a directory"
+        lasting = OSError(f"cannot check its mount: /proc/self/fdinfo {what}")
+        setattr(lasting, "lasting", True)  # read by _judged_again
+        raise lasting
     try:
         with open(f"/proc/self/fdinfo/{fd}", "rb") as info:
             data = info.read(4096)
     except OSError as exc:
-        failed = exc
-        if exc.errno in (errno.ENOENT, errno.ENOTDIR):
-            try:
-                mode = os.lstat("/proc/self/fdinfo").st_mode
-            except (FileNotFoundError, NotADirectoryError):
-                return None  # no /proc/self/fdinfo and no link there: only st_dev is compared
-            except OSError as stat_exc:
-                failed = stat_exc  # cannot tell whether it exists: kept on this errno
-            else:
-                if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
-                    what = "is a symlink" if stat.S_ISLNK(mode) else "is not a directory"
-                    raise _LastingMountError(f"cannot check its mount: /proc/self/fdinfo {what}") from exc
         # Never a mount it saw: the caller keeps the directory on this errno.
-        raise OSError(failed.errno, f"cannot check its mount: {failed.strerror}") from exc
+        raise OSError(exc.errno, f"cannot check its mount: {exc.strerror}") from exc
     for line in data.splitlines():
         if line.startswith(b"mnt_id:"):
             try:
@@ -2234,7 +2231,7 @@ def safe_remove_at(parent_fd, name, display_path, warnings, expected=None, confi
 
 
 def inspect_warning(path, exc, warnings):
-    warnings.append(f"review-scratch: warning: cannot inspect {quoted(path)}: {exc}")
+    warnings.append(f"review-scratch: warning: cannot inspect {quoted(path)}: {_error_text(exc)}")
 
 
 def _clear_tmp_once(round_path, failures, warnings, parent_fd, name, seen):
@@ -2668,7 +2665,7 @@ def _judged_again(exc):
     """True for an errno a later sweep judges again rather than keeping for good: a
     transient one, or a race with a change to the tree (WALK_RACE_ERRNOS). The walk
     and the sweep's mount check of a root or aside share this rule."""
-    if isinstance(exc, _LastingMountError):
+    if getattr(exc, "lasting", False):  # set where the error cannot clear by itself
         return False
     return exc.errno in TRANSIENT_ERRNOS or exc.errno in WALK_RACE_ERRNOS
 
@@ -3969,6 +3966,8 @@ class _SweepCandidate:
         try:
             self.found = read_session_marker_at(self.fd, self.display, owned=True)
         except Refusal as exc:
+            if getattr(exc, "errno", None) in TRANSIENT_ERRNOS:  # a one-off open error: judged again
+                return self.kept_on_error(f"{MARKER_REFUSED_PREFIX}{exc}", True, self.fst)
             return self.kept_unvouched(f"{MARKER_REFUSED_PREFIX}{exc}")
         if self.found is not None and self.found != self.tag:
             return self.kept_unvouched(
@@ -4401,6 +4400,10 @@ class _SweepCandidate:
         # stopped only by transient errors (such as running out of descriptors) is
         # not recorded: a later sweep judges it again.
         transient = all(getattr(item, "errno", None) in TRANSIENT_ERRNOS for item in failures)
+        # The record quotes a failure that lasts, never a one-off beside its by-hand advice.
+        first = next(
+            (item for item in failures if getattr(item, "errno", None) not in TRANSIENT_ERRNOS), failures[0]
+        )
         restored = None
         try:
             ast = os.stat(self.new, dir_fd=self.parent_fd, follow_symlinks=False)
@@ -4410,10 +4413,10 @@ class _SweepCandidate:
             record = {
                 "dev": ast.st_dev, "ino": ast.st_ino, "mtime_ns": ast.st_mtime_ns,
                 "ctime_ns": ast.st_ctime_ns,
-                "reason": f"{CANNOT_DELETE_REASON}: {failures[0][1]}", "when": _now(),
+                "reason": f"{CANNOT_DELETE_REASON}: {first[1]}", "when": _now(),
                 "root": os.path.join(self.pdisp, ROOT_PREFIX + self.tag),
             }
-            rel = os.path.relpath(failures[0][0], self.new_display)
+            rel = os.path.relpath(first[0], self.new_display)
             if rel != os.curdir and not (rel == os.pardir or rel.startswith(os.pardir + os.sep)):
                 try:
                     est = _lstat_beneath(self.parent_fd, os.path.join(self.new, rel))
@@ -5854,7 +5857,7 @@ def cmd_begin(args, progress=None):
                     return None
                 except OSError as reopen_error:
                     cleanup_failures.append(
-                        (display, f"{type(reopen_error).__name__}: {reopen_error}")
+                        (display, f"{type(reopen_error).__name__}: {_error_text(reopen_error)}")
                     )
                     return None
 
