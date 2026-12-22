@@ -801,8 +801,9 @@ class TestReviewScratchLifecycle:
          "how to tell from the tool result that `begin` keeps running in the background"),
         ("Dispatch: `begin` created its round",
          f"Whenever a round-start `begin` that created its round (exit 0 or 4) prints `review-scratch: warning: sweep "
-         f"stopped at its {BUDGET} time budget; left for the next sweep: \"<path>\"`, `review-scratch: warning: sweep "
-         "skipped roots whose walk overran an earlier begin's time budget; left for the sweep command: \"<path>\"`, or "
+         f"stopped at its {BUDGET} time budget; left for the next sweep: \"<path>\", \"<path>\", ...`, `review-scratch: "
+         "warning: sweep skipped roots whose walk overran an earlier begin's time budget; left for the sweep command: "
+         "\"<path>\", \"<path>\", ...`, or "
          "`review-scratch: warning: sweep kept \"<path>\" without judging it: <reason>; run the sweep command, which "
          "has no entry limit, to judge it` with any `<reason>` that starts with `entry-limit` (`entry-limit` or "
          "`entry-limit after rename`, either one alone or followed by ` (cached)`), first dispatch the round's cold and "
@@ -815,10 +816,23 @@ class TestReviewScratchLifecycle:
          "alone or followed by ` (cached)`)",
          "every entry-limit reason the lead matches, the after-rename re-check's included"),
         ("Dispatch: `begin` created its round",
-         "Report each of these warnings, and each cannot-delete failure, to the user the first time in the session it "
-         "names a given path; treat its repeats for that path in that session as expected and do not report them, "
-         "and report it again in a new session.",
-         "to report each warning the first time it names a path in a session, and not its repeats"),
+         "Report each of these warnings to the user the first time in the session it names a given path: the "
+         "time-budget and skipped-roots warnings each list every root left, so report such a line whenever it names a "
+         "path not yet reported in the session, naming the new paths.",
+         "to report each warning the first time it names a path, a list line whenever it names a new one"),
+        ("Dispatch: `begin` created its round",
+         "The same rule covers `review-scratch: warning: sweep kept \"<path>\" although it is stale: \"cannot delete: "
+         "<error> (cached)\"; an earlier sweep could not delete it, so remove \"<path>\" by hand` (an aside's line "
+         "adds ` (the session root it came from: \"<root>\")` after its first path), keyed on the path it says to remove.",
+         "the cached cannot-delete warning under the same first-report rule, keyed on the path to remove"),
+        ("Dispatch: `begin` created its round",
+         "Treat the repeats of a path already reported in the session as expected and do not report them, and report "
+         "them again in a new session.",
+         "to treat a reported path's repeats as expected, and report them again in a new session"),
+        ("Dispatch: `begin` created its round",
+         "Report every `review-scratch: warning: sweep failed \"<path>\": \"<error>\"` line `begin` prints, every "
+         "time, rename-back failures (`rename back failed, left as <path>: <error>`) included.",
+         "to report every sweep failed line every time, rename-back failures included"),
         ("Dispatch: running the sweep",
          "Build each sweep this section calls for yourself: the same script's `sweep` with the same `--session` tag "
          "and `--parent` set to the directory that holds the root, with a shell timeout of at least 10 minutes.",

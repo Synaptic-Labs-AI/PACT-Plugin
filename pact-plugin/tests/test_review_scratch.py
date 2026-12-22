@@ -2443,6 +2443,13 @@ def test_the_guard_interval_comment_counts_from_the_first_unlink():
     ), line
 
 
+def test_the_rename_back_aside_comment_names_the_root_parent_case():
+    """The comment on rename_back's aside path says why it is joined, not slashed:
+    under the parent / it reads /name, not //name."""
+    [line] = [x for x in SCRIPT.read_text(encoding="utf-8").splitlines() if x.strip().startswith("aside = os.path.join(self.pdisp, self.new)")]
+    assert line.partition("#")[2].strip() == '"/name", not "//name", under the parent "/"', line
+
+
 def test_the_recreated_marker_docstring_names_the_blank_marker():
     """marker_recreated_warning's docstring says the warning covers a root with no
     marker and one whose marker is blank, as the 'no usable session marker' text does."""
@@ -7593,8 +7600,13 @@ def test_begin_without_o_path_gives_a_round_it_never_removed_its_mode_back_as_it
     make_round(root, "r3", mtime=3_000, files=("old.txt",))
     os.chmod(r1, 0o000)
     monkeypatch.delattr(os, "O_PATH", raising=False)
-    real_remove = review_scratch.safe_remove_at
-    repaired = []
+    real_remove, real_ensure = review_scratch.safe_remove_at, review_scratch.ensure_private_child
+    repaired, at_round = [], []
+
+    def ensure_private_child(parent_fd, name, display_path):
+        if name == "r4":  # the round is made after the prune: r1's mode by then
+            at_round.append(stat.S_IMODE(os.lstat(r1).st_mode))
+        return real_ensure(parent_fd, name, display_path)
 
     def safe_remove_at(parent_fd, name, display_path, warnings, expected=None, confirmed=None, listed=None):
         if name == "r1":
@@ -7607,6 +7619,7 @@ def test_begin_without_o_path_gives_a_round_it_never_removed_its_mode_back_as_it
     try:
         with monkeypatch.context() as mp:
             mp.setattr(review_scratch, "safe_remove_at", safe_remove_at)
+            mp.setattr(review_scratch, "ensure_private_child", ensure_private_child)
             rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r4", "--keep", "2", "--min-free-gb", "0")
     finally:
         left = stat.S_IMODE(os.lstat(r1).st_mode)
@@ -7614,6 +7627,7 @@ def test_begin_without_o_path_gives_a_round_it_never_removed_its_mode_back_as_it
     assert repaired == [0o700], repaired  # its pin's open repaired it
     assert rc == (review_scratch.DELETE_FAILED if removal == "fails" else review_scratch.INTERNAL_ERROR), err
     assert left == 0o000, oct(left)
+    assert at_round == ([0o000] if removal == "fails" else []), at_round  # exit 4: back to 000 before the round
     assert (r1 / "old.txt").is_file()
 
 
@@ -14913,9 +14927,12 @@ def test_begins_sweep_moves_no_stale_root_aside_once_its_budget_is_spent(tmp_pat
 def test_the_re_check_after_rename_caches_only_lasting_reasons(
     tmp_path, capsys, clock, monkeypatch, verdict, line, cached
 ):
-    """The re-check after the rename caches no-evidence and a mount
-    point, never a transient error; the root is moved back either way. Each
-    line ends with its advice: a recorded keep says to remove it by hand, a
+    """The re-check after the rename caches its lasting keeps (no-evidence, with or
+    without contents dated ahead, a mount point, an unreadable directory and the
+    entry limit), never a transient error; the root is moved back either way. Each
+    line ends with its advice: a recorded keep says to remove it by hand, or for
+    contents dated ahead also that a later sweep removes it once those dates plus
+    the orphan age pass, an entry-limit keep says to run the sweep command, and a
     one-off error says a later sweep judges it again."""
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
@@ -15499,6 +15516,12 @@ def test_a_failed_move_back_is_a_failure_naming_where_it_was_left(tmp_path, caps
         f"rename back failed, left as {parent}/{calls[0][1]}: "
     ), payload
     assert (parent / calls[0][1]).is_dir()
+    error = _peer_review_trigger(
+        "rename back failed, left as <path>: <error>", path=f"{parent}/{calls[0][1]}",
+        error=f"[Errno {errno.EIO}] Input/output error: {root.name!r}",
+    )
+    failed = _peer_review_trigger('review-scratch: warning: sweep failed "<path>": "<error>"')  # the form peer-review.md quotes
+    assert failed.replace('"<path>"', _q(root)).replace('"<error>"', _q(error)) in err.splitlines(), err
 
 
 @pytest.mark.parametrize("case", ["name-taken", "rename-back-failed"])
@@ -15698,17 +15721,20 @@ def test_every_entry_limit_reason_a_round_start_begin_prints_is_one_peer_review_
     assert big.is_dir() and moved.is_dir()
 
 
+_PATH_LIST = '"<path>", "<path>", ...'
+
+
 @pytest.mark.parametrize(
     ("form", "printed"),
     [
         (
-            'review-scratch: warning: sweep stopped at its 20 s time budget; left for the next sweep: "<path>"',
-            lambda path: _budget_line(path).removesuffix("\n"),
+            f"review-scratch: warning: sweep stopped at its 20 s time budget; left for the next sweep: {_PATH_LIST}",
+            lambda *paths: _budget_line(*paths).removesuffix("\n"),
         ),
         (
             "review-scratch: warning: sweep skipped roots whose walk overran an earlier begin's time budget; "
-            'left for the sweep command: "<path>"',
-            lambda path: _overrun_line(path).removesuffix("\n"),
+            f"left for the sweep command: {_PATH_LIST}",
+            lambda *paths: _overrun_line(*paths).removesuffix("\n"),
         ),
         (
             _ENTRY_LIMIT_WARNING,
@@ -15720,9 +15746,39 @@ def test_every_entry_limit_reason_a_round_start_begin_prints_is_one_peer_review_
 def test_peer_review_quotes_each_sweep_warning_that_sends_the_lead_to_the_sweep(form, printed):
     """peer-review.md quotes, verbatim, each warning after which the lead runs the
     sweep command: the line the helper prints (the budget and overrun lines as the
-    begin tests assert them) is the quoted form with its path filled in."""
-    path = "/p/pact-review-0a1b2c3d"
-    assert printed(path) == _peer_review_trigger(form, path=path, reason=review_scratch.ENTRY_LIMIT_REASON)
+    begin tests assert them) is the quoted form with its path filled in, and a
+    budget or overrun line, which lists every root left, is the form with each of
+    one, two or three roots in the list it quotes as '"<path>", "<path>", ...'."""
+    paths = ["/p/pact-review-0a1b2c3d", "/p/pact-review-0b0b0b0b", "/p/pact-review-0c0c0c0c"]
+    if _PATH_LIST not in form:
+        assert printed(paths[0]) == _peer_review_trigger(form, path=paths[0], reason=review_scratch.ENTRY_LIMIT_REASON)
+        return
+    head = _peer_review_trigger(form).removesuffix(_PATH_LIST)
+    for count in (1, 2, 3):
+        assert printed(*paths[:count]) == head + ", ".join(_q(p) for p in paths[:count])
+
+
+_UNDELETABLE_FORM = (
+    'review-scratch: warning: sweep kept "<path>" although it is stale: "cannot delete: <error> (cached)"; '
+    'an earlier sweep could not delete it, so remove "<path>" by hand'
+)
+_CAME_FROM_FORM = ' (the session root it came from: "<root>")'
+
+
+@pytest.mark.parametrize("aside", [False, True], ids=["root", "aside"])
+def test_peer_review_quotes_the_cached_cannot_delete_line(aside):
+    """peer-review.md quotes the cached cannot-delete warning the lead reports once per
+    path, and the form an aside's line takes with the session root it came from after
+    its first path; each is the line undeletable_warning prints, filled in."""
+    path = "/p/.pact-review-sweeping-0a1b2c3d-1-0badc0de" if aside else "/p/pact-review-0a1b2c3d"
+    root = "/p/pact-review-0a1b2c3d"
+    error = "PermissionError: [Errno 13] Permission denied"
+    expected = _peer_review_trigger(_UNDELETABLE_FORM, path=path, error=error)
+    if aside:
+        first = f'sweep kept "{path}"'
+        expected = expected.replace(first, first + _peer_review_trigger(_CAME_FROM_FORM, root=root), 1)
+    printed = review_scratch.undeletable_warning(path, f"cannot delete: {error} (cached)", root=root)
+    assert printed == expected, printed
 
 
 def _wrap_up_trigger(form, **fill):
@@ -15758,13 +15814,21 @@ def test_the_parent_refusal_lines_are_the_ones_peer_review_and_wrap_up_quote(tmp
     assert [x for x in err.splitlines() if "sweep parent must" in x] == [refused], err
 
 
+def _keep_reasons_but_the_entry_limit():
+    """Every *_REASON constant of the script but ENTRY_LIMIT_REASON, alone and with
+    the re-check's ' after rename', so a reason constant added later is covered at once."""
+    names = sorted(
+        name for name in vars(review_scratch)
+        if name.endswith("_REASON") and name != "ENTRY_LIMIT_REASON" and isinstance(getattr(review_scratch, name), str)
+    )
+    return [getattr(review_scratch, name) + after for name in names for after in ("", " after rename")]
+
+
 @pytest.mark.parametrize("cached", ["", " (cached)"], ids=["fresh", "cached"])
 @pytest.mark.parametrize(
     "reason",
     [
-        review_scratch.NO_MARKER_REASON,
-        review_scratch.MARKER_MISMATCH_REASON,
-        review_scratch.NO_EVIDENCE_REASON,
+        *_keep_reasons_but_the_entry_limit(),
         review_scratch._no_evidence_reason(review_scratch.FUTURE_DETAIL),
         "walk-limit",
         "walk-limit after rename",
@@ -15776,11 +15840,11 @@ def test_the_parent_refusal_lines_are_the_ones_peer_review_and_wrap_up_quote(tmp
     ],
 )
 def test_no_other_unjudged_keep_matches_the_entry_limit_trigger(reason, cached):
-    """Only an entry-limit keep sends the cold lane to the sweep command. The reasons
-    are typed here in the shape the sweep prints (paths quoted as quoted() quotes
-    them, and the walk's own detail text, 'mount point at' and 'unreadable
-    directory'); they are not read from the sweep, so a keep reason added there is
-    not covered until it is listed here."""
+    """Only an entry-limit keep sends the cold lane to the sweep command. Every
+    reason constant of the script but ENTRY_LIMIT_REASON is read from it, alone and
+    after a rename, so a new one is covered at once; the reasons built from the walk's
+    detail text ('walk-limit', 'mount point at', 'unreadable directory' and an error)
+    have no constant and are typed here in the shape the sweep prints them."""
     warning = review_scratch.unjudged_warning("/p/pact-review-0a1b2c3d", reason + cached)
     assert warning.startswith(review_scratch.UNJUDGED_PREFIX), warning
     assert _ENTRY_LIMIT_TRIGGER not in warning, warning
@@ -21864,9 +21928,13 @@ def _days(hours):
         "A root left aside, because its name was taken or the rename back failed, is named in the sweep's reason "
         "and failure lines as the aside's path under `--parent`, so under the parent `/` it reads `/NAME`, not "
         "`//NAME`.",
-        "Peer review: report each time-budget, skipped-roots and entry-limit warning of a round-start `begin`, and "
-        "each cannot-delete failure, the first time in a session it names a given path, and not its repeats for that "
-        "path in that session.",
+        "Peer review: report a round-start `begin`'s time-budget, skipped-roots, entry-limit and cached cannot-delete "
+        "warnings (`sweep kept \"PATH\" although it is stale: \"cannot delete: ERROR (cached)\"; an earlier sweep could not "
+        "delete it, so remove \"PATH\" by hand`, keyed on the path it says to remove) the first time in a session they "
+        "name a given path.",
+        "The time-budget and skipped-roots warnings each list every root left, so such a line is reported whenever "
+        "it names a path not yet reported, with the new paths; repeats of paths already reported in that session are not.",
+        "Every `sweep failed \"PATH\": \"ERROR\"` line, rename-back failures included, is reported every time.",
     ],
     ids=[
         "sweep-candidates", "tmpdir", "orphan-hours-usage", "hardlink-liveness", "kept-without-judging-line",
@@ -21891,6 +21959,7 @@ def _days(hours):
         "prune-cannot-hold-a-listed-round", "begin-keeps-a-late-round", "peer-review-exit-5",
         "sweep-stopped-quotes-a-non-printable-message", "rename-back-without-no-replace",
         "aside-named-once-slashed-under-root-parent", "peer-review-first-report-per-path",
+        "peer-review-list-lines-report-new-paths", "peer-review-sweep-failed-every-time",
     ],
 )
 def test_the_changelog_states_each_rule(phrase):
