@@ -459,23 +459,24 @@ def _stale_parent(tmp_path):
 
 
 def test_sweep_refuses_a_session_that_is_not_8_hex(tmp_path, capsys, clock):
-    """A loose tag such as aaaaaaaa-6fce would drop the own-session skip."""
-    parent = tmp_path / "parent"
-    parent.mkdir(mode=0o700)
-    own = make_session_root(parent, "aaaaaaaa", files=("r01/old.txt",))
+    """A loose tag such as aaaaaaaa-6fce would drop the own-session skip; the refusal
+    comes before any walk, so a stale foreign root a sweep would delete is kept."""
+    parent, stale = _stale_parent(tmp_path)
     rc, out, err = run(capsys, "sweep", "--session", "aaaaaaaa-6fce", "--parent", str(parent))
     assert rc == review_scratch.USAGE, err
     assert "exactly 8 lowercase hex" in err
-    assert own.is_dir()
+    assert (stale / "r01" / "old.txt").is_file()
 
 
-def test_a_non_hex_begin_skips_the_sweep_and_keeps_its_own_root(tmp_path, capsys, clock):
+def test_a_non_hex_begin_skips_the_sweep_and_keeps_every_stale_root(tmp_path, capsys, clock):
     """Begin accepts a tag sweep refuses; the sweep command that finishes what a
     round-start sweep leaves takes only an 8-hex --session, so begin skips the sweep
-    with a warning and keeps its own exit. A stale foreign root is kept too."""
+    with a warning and keeps its own exit. The stale root of the 8-hex tag its own
+    tag starts with (pact-review-aaaaaaaa, not its own root) and a stale foreign root
+    are both kept."""
     parent = tmp_path / "parent"
     parent.mkdir(mode=0o700)
-    own = make_session_root(parent, "aaaaaaaa", files=("r01/old.txt",))
+    prefix_root = make_session_root(parent, "aaaaaaaa", files=("r01/old.txt",))
     other = make_session_root(parent, "0a1b2c3d", files=("r01/old.txt",))
     root = parent / "pact-review-aaaaaaaa-6fce"
     rc, out, err = run(
@@ -489,7 +490,7 @@ def test_a_non_hex_begin_skips_the_sweep_and_keeps_its_own_root(tmp_path, capsys
         "could finish what this sweep leaves\n"
     ) in err
     assert json.loads(out)["swept"] == []
-    assert own.is_dir() and other.is_dir()
+    assert prefix_root.is_dir() and other.is_dir()
     assert (root / "r01" / "tmp").is_dir()
 
 
@@ -1270,7 +1271,9 @@ def _run_to_exit(capsys, *argv):
 
 
 @pytest.mark.parametrize("source", ["flag", "env"])
-@pytest.mark.parametrize("value", ["1e-400", "-1e-400", "5e-999", "0.0001e-400"])
+@pytest.mark.parametrize("value", [
+    "1e-400", "-1e-400", "5e-999", "0.0001e-400", "\u0661e-400", "\uff11e-400", "\u0660.\u0661e-400",
+])
 def test_an_orphan_age_that_underflows_to_zero_is_refused_not_a_disabled_sweep(
     tmp_path, capsys, monkeypatch, source, value
 ):
@@ -1290,10 +1293,13 @@ def test_an_orphan_age_that_underflows_to_zero_is_refused_not_a_disabled_sweep(
 
 
 @pytest.mark.parametrize("source", ["flag", "env"])
-@pytest.mark.parametrize("value", ["0", "0.0", "-0", "0e5", ".0", "00"])
-def test_an_orphan_age_written_as_zero_still_disables_the_sweep(tmp_path, capsys, monkeypatch, source, value):
-    parent = tmp_path / "parent"
-    parent.mkdir(mode=0o700)
+@pytest.mark.parametrize("value", ["0", "0.0", "-0", "0e5", ".0", "00", "\u0660", "\uff10e5"])
+def test_an_orphan_age_written_as_zero_still_disables_the_sweep(
+    tmp_path, capsys, monkeypatch, clock, source, value
+):
+    """A zero as written, in any digit form float() reads, turns the sweep off: a
+    stale foreign root it would otherwise delete is kept."""
+    parent, stale = _stale_parent(tmp_path)
     argv = ["sweep", "--session", OWN, "--parent", str(parent)]
     if source == "flag":
         argv.append(f"--orphan-hours={value}")
@@ -1302,6 +1308,7 @@ def test_an_orphan_age_written_as_zero_still_disables_the_sweep(tmp_path, capsys
     rc, _out, err = _run_to_exit(capsys, *argv)
     assert rc == 0, err
     assert "orphan_hours=0" in err
+    assert (stale / "r01" / "old.txt").is_file()
 
 
 def test_a_begin_with_an_underflowing_orphan_age_is_refused(tmp_path, capsys):

@@ -2983,10 +2983,19 @@ def _peer_review_paragraph(marker: str) -> str:
      "in the review doc — do not dispatch that reviewer or any later warm reviewer of the round,"),
     ("If `end` exits 4,",
      ". if `end` exits 5, record the error and the round path in the review doc and continue."),
-], ids=["warm-begin-exit-3-or-5-stops-the-warm-dispatches", "end-exit-5-is-recorded-and-the-round-goes-on"])
-def test_peer_review_says_what_the_lead_does_on_a_warm_begin_or_end_exit_5(marker, clause):
+    ("**Dispatch: `begin` refused.**",
+     "`begin` exits 5 when it stopped on an unexpected error, which the message names as "
+     "`stopped on an unexpected error`: it prints no json either, so do not dispatch into the round and "
+     "surface the error to the user."),
+], ids=[
+    "warm-begin-exit-3-or-5-stops-the-warm-dispatches", "end-exit-5-is-recorded-and-the-round-goes-on",
+    "cold-begin-exit-5-is-not-dispatched-into-and-is-surfaced",
+])
+def test_peer_review_says_what_the_lead_does_on_a_begin_or_end_exit_5(marker, clause):
     """A warm lane's begin that exits 3 or 5 stops the remaining warm dispatches,
-    and an end that exits 5 is recorded with the round path while the round goes on:
+    an end that exits 5 is recorded with the round path while the round goes on, and
+    the cold lane's begin that exits 5 prints no JSON, is not dispatched into, and is
+    surfaced to the user:
     each rule is bound from its sentence start through its action, so deleting the
     exit code, inverting the action or negating it reds here."""
     assert _folded(clause) in _peer_review_paragraph(marker), clause

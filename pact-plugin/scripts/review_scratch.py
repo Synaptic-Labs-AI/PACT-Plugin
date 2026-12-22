@@ -1563,9 +1563,14 @@ def _below_minimum_hours(text):
 
 
 def _underflowed(text, value):
-    """A value whose float is 0 though its written digits are not all zero (1e-400):
-    only a zero as written disables the sweep."""
-    return value == 0 and re.search(r"[1-9]", re.split(r"[eE]", text, maxsplit=1)[0]) is not None
+    """A value whose float is 0 though its written mantissa is not zero (1e-400, in
+    any digit form float() reads): only a zero as written disables the sweep."""
+    if value != 0:
+        return False
+    try:
+        return float(re.split(r"[eE]", text, maxsplit=1)[0]) != 0
+    except ValueError:
+        return True  # an unreadable mantissa is no zero as written
 
 
 def orphan_hours_arg(text):
@@ -5663,7 +5668,7 @@ def cmd_begin(args, progress=None):
             try:
                 check_round_fd = open_dir_at(root_fd, args.label)
             except OSError as exc:
-                raise Refusal(f"cannot inspect lane directory with no marker {quoted(lane_dir)}: {_error_text(exc)}")
+                raise LaneRefusal(f"cannot inspect lane directory with no marker {quoted(lane_dir)}: {_error_text(exc)}")
             try:
                 check_unmarked_lane(check_round_fd, args.lane, lane_dir)
             finally:
