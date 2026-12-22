@@ -192,7 +192,7 @@ def test_end_refuses_a_foreign_owned_round_inside_a_private_root(tmp_path, capsy
     assert rc == review_scratch.REFUSED, err
     # The private root's own owner check refused, not the shared-root check or another refusal.
     assert err == (
-        f"review-scratch: refused: round must be owned by the current user: {json.dumps(os.path.realpath(round_dir))}\n"
+        f"review-scratch: refused: round must be owned by the current user: {_q(os.path.realpath(round_dir))}\n"
     ), err
     assert (round_dir / "f.txt").is_file()
 
@@ -208,7 +208,7 @@ def test_prune_keeps_a_foreign_owned_round_inside_a_private_root(tmp_path, capsy
     assert rc == 0, err
     # The private root's own owner check, not the shared-root one ("... or group/other-writable").
     assert (
-        f"review-scratch: warning: skipped {json.dumps(os.path.realpath(round_dir))}: not owned by the current user\n"
+        f"review-scratch: warning: skipped {_q(os.path.realpath(round_dir))}: not owned by the current user\n"
     ) in err, err
     assert (round_dir / "f.txt").is_file()
     assert root.is_dir()
@@ -542,7 +542,7 @@ def test_wrap_ups_sweep_keeps_a_root_an_earlier_sweep_could_not_delete(tmp_path,
     parent = tmp_path / "parent"
     parent.mkdir(mode=0o700)
     own = make_session_root(parent, OWN, files=("r01/live.txt",), age_hours=0)
-    make_session_root(parent, "0a1b2c3d", files=("r01/f.txt",))
+    stuck = make_session_root(parent, "0a1b2c3d", files=("r01/f.txt",))
     real_unlink = os.unlink
 
     def undeletable(path, *args, **kwargs):
@@ -568,6 +568,7 @@ def test_wrap_ups_sweep_keeps_a_root_an_earlier_sweep_could_not_delete(tmp_path,
     assert 'although it is stale: "cannot delete: ' in err and '(cached)";' in err, err
     assert results["prune"][0] == 0, results["prune"][2]
     assert not own.exists()
+    assert (stuck / "r01" / "f.txt").is_file(), "the root the sweep could not delete was removed"
 
 
 def test_a_disabled_non_hex_begin_says_nothing_about_the_sweep(tmp_path, capsys, clock):
@@ -1461,3 +1462,23 @@ def test_begin_names_a_root_by_what_its_create_met(tmp_path, capsys, monkeypatch
     assert out == ""
     verb = "open" if race else "create"
     assert f"review-scratch: error: cannot {verb} root {_q(real)}: [Errno 13] Permission denied" in err, err
+
+
+def test_begin_counts_kept_rounds_through_the_root_it_holds(lane_root, capsys, monkeypatch):
+    """kept= is judged through the root descriptor begin holds, not the root's path:
+    a root renamed after begin's last at-path check still holds its rounds, so they
+    are counted though the absolute paths now name nothing."""
+    real_confirm, moved = review_scratch.confirm_registered_lane, []
+
+    def confirm_then_move(*args, **kwargs):
+        real_confirm(*args, **kwargs)
+        lane_root.rename(lane_root.with_name(lane_root.name + "-moved"))  # just before the count
+        moved.append(True)
+
+    monkeypatch.setattr(review_scratch, "confirm_registered_lane", confirm_then_move)
+    _rc, _out, err = _lane_begin(capsys, lane_root, "sec-x", keep="5")
+    assert moved, "the rename never ran: the begin did not reach its marker check"
+    assert not (lane_root / "r00").exists()
+    lines = [line for line in err.splitlines() if line.startswith("review-scratch: begin r01 ")]
+    assert len(lines) == 1, err
+    assert " kept=2 pruned=0 " in lines[0], err

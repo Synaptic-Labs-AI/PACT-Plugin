@@ -788,15 +788,25 @@ REPEATABLE_VALUE_FLAGS = [
 
 
 def _repeat_fixture(tmp_path):
-    """A parent holding a root with two rounds, and the tree as it stands."""
+    """A parent holding a root with two rounds and another session's stale root,
+    and the tree as it stands."""
     parent = sweep_parent_dir(tmp_path)
     root = make_session_root(parent, "0a1b2c3d", files=("r01/lane/f.txt", "r02/lane/f.txt"))
+    make_session_root(parent, "0b1b2c3d", age_hours=200, files=("r01/f.txt",))  # what the sweep removes
     return parent, root, _tree(tmp_path)
 
 
-def _base_argv(command, parent, root):
-    """One valid call of COMMAND with each of its value flags given once."""
+# begin --lane refuses --orphan-hours, so a begin call carries one or the other.
+_LANE_ONLY, _ROUND_START_ONLY = {"--lane"}, {"--orphan-hours", "--keep"}
+
+
+def _base_argv(command, parent, root, flag=None):
+    """One valid call of COMMAND with each of its value flags given once: for begin,
+    a lane begin when flag is --lane, else a round-start begin."""
     values = {flag: first for cmd, flag, first, _second in REPEATABLE_VALUE_FLAGS if cmd == command}
+    if command == "begin":
+        for dropped in _ROUND_START_ONLY if flag in _LANE_ONLY else _LANE_ONLY:
+            del values[dropped]
     argv = [command]
     for flag, value in values.items():
         argv += [flag, {"ROOT": str(root), "PARENT": str(parent)}.get(value, value)]
@@ -840,8 +850,23 @@ def test_every_value_flag_given_twice_is_a_usage_error_that_changes_nothing(
     monkeypatch.chdir(tmp_path)
     parent, root, before = _repeat_fixture(tmp_path)
     value = {"ROOT": str(root), "PARENT": str(parent)}.get(second, second)
-    _refused_repeat(capsys, _base_argv(command, parent, root) + [flag, value], flag)
+    _refused_repeat(capsys, _base_argv(command, parent, root, flag) + [flag, value], flag)
     assert _tree(tmp_path) == before
+
+
+@pytest.mark.parametrize(
+    "command, flag",
+    [(cmd, flag) for cmd, flag, _first, _second in REPEATABLE_VALUE_FLAGS],
+    ids=[f"{cmd}{flag}" for cmd, flag, _first, _second in REPEATABLE_VALUE_FLAGS],
+)
+def test_each_repeat_base_call_succeeds_and_changes_the_tree(tmp_path, capsys, monkeypatch, command, flag):
+    """Each base call the repeat tests extend exits 0 on its own and changes the tree,
+    so an unchanged tree after its repeated form shows the repeat was refused."""
+    monkeypatch.chdir(tmp_path)
+    parent, root, before = _repeat_fixture(tmp_path)
+    rc, _out, err = run(capsys, *_base_argv(command, parent, root, flag))
+    assert rc == 0, err
+    assert _tree(tmp_path) != before, err
 
 
 @pytest.mark.parametrize(
@@ -865,7 +890,7 @@ def test_a_repeat_in_any_form_is_refused_and_changes_nothing(tmp_path, capsys, m
     same way, naming the flag in full."""
     monkeypatch.chdir(tmp_path)
     parent, root, before = _repeat_fixture(tmp_path)
-    argv = _base_argv(command, parent, root)
+    argv = _base_argv(command, parent, root, flag)
     at = argv.index(flag)
     del argv[at:at + 2]
     filled = [arg.replace("PARENT", str(parent)) for arg in flags]
@@ -7891,6 +7916,8 @@ def test_prune_at_a_low_descriptor_limit_removes_what_half_the_limit_holds_and_k
     for n in range(1, 61):
         make_round(root, f"r{n}", mtime=1_000 + n)
     _soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard != resource.RLIM_INFINITY and hard < 64:
+        pytest.skip(f"the hard descriptor limit {hard} is below the 64 this test sets")
 
     def limit():
         resource.setrlimit(resource.RLIMIT_NOFILE, (64, hard))
@@ -10060,8 +10087,8 @@ def test_sweep_leftovers_follow_the_liveness_rule(tmp_path, capsys, clock, monke
 
 def test_sweep_skips_a_leftover_changed_within_the_hour(tmp_path, capsys, clock):
     """A stale leftover that changed within the last hour reads as a running
-    sweeper's and is not touched; the PID in its name is never read: it names
-    no running process, and the leftover still reads as a running sweeper's."""
+    sweeper's and is not touched, whether or not the PID in its name is running:
+    here it names no process, and the leftover still reads as a running sweeper's."""
     parent = sweep_parent_dir(tmp_path)
     no_process = 2**22 + 1  # above Linux's largest pid_max (2**22) and macOS's (99998)
     running = _make_leftover(parent, "0a1b2c3d", no_process, 200)
@@ -11274,8 +11301,8 @@ def test_a_no_marker_record_does_not_keep_a_root_that_now_has_a_marker(tmp_path,
     """A no-marker record, plain or future-dated, only quiets the no-marker
     branch. A root that now has its marker and a round is judged by its walk,
     even while the record's stamps still match, so a stale root is swept, never
-    kept with advice to remove a live root by hand; a begin's sweep, with its
-    deadline, judges it too."""
+    kept with advice to remove a live root by hand; sweep_parent called with a
+    deadline, as a round-start begin calls it, judges it too."""
     parent = sweep_parent_dir(tmp_path)
     root = make_session_root(parent, "0a1b2c3d", age_hours=200)
     _write_own_cache(parent, {root.name: _record_for(root, reason)})
@@ -11311,11 +11338,19 @@ def test_a_recorded_no_marker_root_is_not_listed_again(tmp_path, capsys, clock, 
         listed.append(fd)
         return real(fd)
 
+    real_empty, emptiness = review_scratch._is_empty_dir, []
+
+    def counted_empty(fd):
+        emptiness.append(fd)
+        return real_empty(fd)
+
     monkeypatch.setattr(review_scratch, "_has_round_dir", counted)
+    monkeypatch.setattr(review_scratch, "_is_empty_dir", counted_empty)
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert _reasons(payload)[root.name] == ("no-marker (cached)" if recorded else "no-marker"), payload
     assert len(listed) == (0 if recorded else 1), listed
+    assert len(emptiness) == 1, emptiness  # the emptiness check runs, recorded or not
 
 
 def _cannot_delete_record(aside):
@@ -17586,8 +17621,9 @@ def test_every_entry_limit_reason_a_round_start_begin_prints_is_one_peer_review_
     """Each entry-limit keep two round-start begins print, from a first walk and a
     re-check after the move aside and then from their records, is the warning
     peer-review.md quotes with a reason it names, and together they are the
-    reasons of the trigger tests above: a renamed or added reason reds here even
-    when the tests that assert the printed line are updated to match."""
+    reasons of the trigger tests above: a reason renamed in the script reds here
+    until peer-review.md names it, even when the tests that assert the printed
+    line follow the constant."""
     monkeypatch.setattr(review_scratch, "WALK_LIMIT", 4)  # big's entries are past it, moved's are within it
     parent = sweep_parent_dir(tmp_path)
     big = _big_root(parent)
@@ -17797,11 +17833,13 @@ def test_a_tree_deeper_than_the_depth_limit_is_kept_as_walk_limit_and_cached(
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
     deep = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/d/d/d/f.txt",))
-    shallow = make_session_root(parent, "0b1b2c3d", age_hours=200, files=("r01/d/f.txt",))
+    shallow = make_session_root(parent, "0b1b2c3d", age_hours=200, files=("r01/d/f.txt",))  # at the limit
+    just_over = make_session_root(parent, "0c1b2c3d", age_hours=200, files=("r01/d/d/f.txt",))  # one past it
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert payload["swept"] == [str(shallow)]
     assert _reasons(payload)[deep.name] == "walk-limit"
+    assert _reasons(payload)[just_over.name] == "walk-limit", payload
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert _reasons(payload)[deep.name] == "walk-limit (cached)"
@@ -18388,7 +18426,9 @@ def test_a_delete_whose_aside_cannot_be_checked_stops_as_a_failed_delete(tmp_pat
     assert payload["failed"] == expected, payload
     assert payload["swept"] == [] and "stopped deleting" not in err, err
     if not earlier:
-        left_in_r01 = 25 if case == "on-entry" else 17
+        # The first later check comes at the TOUCH_EVERY_ENTRIES-th entry the delete counts, two of
+        # which come before r01's files, so that many less two of those files are gone.
+        left_in_r01 = 25 if case == "on-entry" else 25 - (review_scratch.TOUCH_EVERY_ENTRIES - 2)
         assert len(os.listdir(aside / "r01")) == left_in_r01, sorted(os.listdir(aside / "r01"))
 
 
@@ -19127,7 +19167,7 @@ def test_a_delete_stops_at_each_check_once_its_aside_was_renamed_back(tmp_path, 
         if moved:
             offers_after.append(None)
         elif case == "during-an-offer" and len(os.listdir(aside / "r01")) < 25:
-            rename_back()  # an offer on r01's 8th entry (the 10th the delete counts), not the one made on entering it
+            rename_back()  # the offer at the TOUCH_EVERY_ENTRIES-th entry counted, inside r01, not the one on entering it
 
     try:
         failures = review_scratch.remove_pinned_tree(parent_fd, name, fd, str(aside), [], touch=touch)
@@ -19181,10 +19221,10 @@ def test_a_delete_stops_at_each_check_once_its_aside_was_renamed_back(tmp_path, 
         assert left[0] == review_scratch.SESSION_MARKER and len(left) == 3, left
         assert set(left[1:]) < {"late0.txt", "late1.txt", "late2.txt"}, left
     elif case in ("between-two-offers", "during-an-offer"):
-        # notes.txt and 7 of r01's files went before the check at (or, during-an-offer, just after) the offer on its
-        # 8th entry, the 10th the delete counts with notes.txt and r01.
+        # notes.txt and TOUCH_EVERY_ENTRIES - 3 of r01's files went before the check at (or, during-an-offer, just
+        # after) the offer on the TOUCH_EVERY_ENTRIES-th entry the delete counts, with notes.txt and r01.
         assert left == [review_scratch.SESSION_MARKER, "r01"], left
-        assert len(os.listdir(root / "r01")) == 18
+        assert len(os.listdir(root / "r01")) == 25 - (review_scratch.TOUCH_EVERY_ENTRIES - 3)
     elif case == "between-two-top-level-entries":
         assert len(left) == 3 and left[0] == review_scratch.SESSION_MARKER and left[2] == "r01", left
         assert left[1] in ("notes.txt", "notes2.txt") and len(os.listdir(root / "r01")) == 25, left
@@ -23382,14 +23422,15 @@ def test_a_root_remade_after_the_move_is_kept_and_the_lost_rounds_are_warned(
     else:
         moved = _dead_leftover(parent)
     real_judge = review_scratch.judge_liveness_fd
-    calls = []
+    calls, made = [], []
+    fresh = parent / f"pact-review-{tag}"
 
     def judge(*args, **kwargs):
         calls.append(args[1])
         if len(calls) == 2 and case != "no-fresh-root":  # the re-check after the rename
-            fresh = parent / f"pact-review-{tag}"
             fresh.mkdir(mode=0o700)
             (fresh / review_scratch.SESSION_MARKER).write_text(tag + "\n", encoding="utf-8")
+            made.append(os.stat(fresh).st_ino)
         return real_judge(*args, **kwargs)
 
     monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge)
@@ -23408,6 +23449,8 @@ def test_a_root_remade_after_the_move_is_kept_and_the_lost_rounds_are_warned(
         assert rc == review_scratch.DELETE_FAILED, err
         assert warned == [], err
         assert "fresh root" not in err, err  # nor any reworded copy of the warning
+        # The fresh root survives as it was made, beside the aside the delete left.
+        assert os.stat(fresh).st_ino == made[0] and os.listdir(fresh) == [review_scratch.SESSION_MARKER], err
         return
     assert rc == 0, err
     assert payload["swept"] == [str(moved)], payload
@@ -25937,10 +25980,11 @@ def test_a_re_check_that_meets_an_unreadable_directory_names_where_it_is_now(
     tmp_path, capsys, monkeypatch, root_kind, back
 ):
     """A root whose aside receives, before the re-check, a directory it may search
-    but not read is kept, recorded as 'cannot judge after rename', like any root.
-    Renamed back, the warning and the record name that directory under the root's
-    own name; left aside because the name was taken, they name it in the aside,
-    where it still is."""
+    but not read is kept as 'cannot judge after rename'. Renamed back, it is
+    recorded like any root, and the warning and the record name that directory
+    under the root's own name. Left aside because the name was taken, the warning
+    and the skip reason name it in the aside, where it still is, and nothing is
+    recorded: the next sweep judges that aside afresh."""
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
     if root_kind == "marked":
@@ -25986,6 +26030,8 @@ def test_a_re_check_that_meets_an_unreadable_directory_names_where_it_is_now(
             why = f"cannot judge after rename: unreadable directory {_q(os.path.join(aside, 'work', 'sub'))}"
             warning = f"review-scratch: warning: {why}; left as {_q(aside)} because {_q(root.name)} exists"
             assert [line for line in err.splitlines() if "warning" in line] == [warning], err
+            assert _reasons(payload)[root.name] == f"{why}; left as {aside} because {root.name} exists", payload
+            assert not (parent / f"pact-review-{OWN}" / review_scratch.SWEEP_CACHE).exists(), "the left aside was recorded"
     finally:
         for sub in (root / "work" / "sub", os.path.join(moved[0], "work", "sub") if moved else None):
             if sub is not None and os.path.isdir(sub):
