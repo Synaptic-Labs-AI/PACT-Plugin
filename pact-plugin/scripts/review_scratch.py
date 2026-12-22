@@ -139,9 +139,9 @@ OVERRUN_SKIP = "walk overran an earlier begin's time budget (cached)"
 #                                                                skips), _first_walk (walk on,
 #                                                                re-dated), _held_record
 # cannot delete, with    dev+ino, then the       one age under   _cached_record (dev+ino
-#   a stuck entry        entry's dev+ino         an aside's      lookup), _precheck,
-#                        (_stuck_entry_matches)  name; two under _cached_keep, _held_record,
-#                                                a root's name   _first_walk (renewed when
+#   a stuck entry        entry's dev+ino+ctime   an aside's      lookup), _precheck,
+#                        (_stuck_entry_matches;  name; two under _cached_keep, _held_record,
+#                        ctime when stored)      a root's name   _first_walk (renewed when
 #                                                or from_root    judged stale)
 # cannot delete, no      all four stamps         as above        as above
 #   stuck entry
@@ -680,24 +680,26 @@ warning; otherwise it stays aside. When only transient errors (such as running
 out of descriptors or memory) stopped the delete, nothing is recorded ('not
 recorded, so a later sweep judges it again') and a later sweep judges it again.
 Otherwise, either way, it is kept while the entry it could not remove remains
-or, when the aside itself could not be removed, while its device, inode and
-times are unchanged. A root renamed back is walked first and kept so only when
-it is judged stale; a round-start begin whose time budget is spent before its
-walk, or whose walk stops at its entry limit or time budget, keeps it with no
-line at all, without renewing the record, listing it among the roots left for a
-later sweep or asking for the sweep command. Those walks count only changes
-made after the record's date; the record holds for two orphan ages, and each
-sweep that judges it stale renews it: a dead root stays kept, with the
-remove-by-hand line at each sweep, until the entry it could not remove is
-removed or replaced (one fixed in place stays held until it is removed), its
-times change (when the aside itself could not be removed), or no sweep judges
-it stale within two orphan ages of the record's date. That record is written
-only when you have your own root (pact-review-SESSION under --parent), so
-without one every sweep exits 4 on it again, and an aside's record lapses at
-the orphan age. All of the sweep's records live in that root, so they last only
-for the session that wrote them: wrap-up removes them with the root, so a new
-session's first round can warn about the entry limit again, and a root that
-cannot be deleted is tried again once per session.
+unchanged (the same device, inode and change time) or, when the aside itself
+could not be removed, while its device, inode and times are unchanged. A root
+renamed back is walked first and kept so only when it is judged stale; a
+round-start begin whose time budget is spent before its walk, or whose walk
+stops at its entry limit or time budget, keeps it with no line at all, without
+renewing the record, listing it among the roots left for a later sweep or
+asking for the sweep command. Those walks count only changes made after the
+record's date; the record holds for two orphan ages, and each sweep that judges
+it stale renews it: a dead root stays kept, with the remove-by-hand line at
+each sweep, until the entry it could not remove is removed, replaced or changed
+(one fixed in place, as by a chmod, changes its change time, so the next sweep
+judges the root again), its times change (when the aside itself could not be
+removed), or no sweep judges it stale within two orphan ages of the record's
+date. That record is written only when you have your own root
+(pact-review-SESSION under --parent), so without one every sweep exits 4 on it
+again, and an aside's record lapses at the orphan age. All of the sweep's
+records live in that root, so they last only for the session that wrote them:
+wrap-up removes them with the root, so a new session's first round can warn
+about the entry limit again, and a root that cannot be deleted is tried again
+once per session.
 
 Not closed: what a process inside the tree writes after the re-check, or during
 it into a directory the re-check has already listed, can be deleted; without
@@ -1560,13 +1562,13 @@ def _pin_round(root_fd, name, listed):
     except FileNotFoundError:
         raise  # gone since the listing: removed, as safe_remove_at counts it
     except OSError as exc:
-        return None, f"[Errno {exc.errno}] {exc.strerror}", None  # the warning names the path
+        return None, _error_text(OSError(exc.errno, exc.strerror)), None  # the warning names the path
     try:
         pinned = os.fstat(pin)
     except OSError as exc:
         _restore_mode(pin, mode)
         os.close(pin)
-        return None, f"[Errno {exc.errno}] {exc.strerror}", None
+        return None, _error_text(OSError(exc.errno, exc.strerror)), None
     held = _listed_identity(pinned)
     if held[: len(checked)] != checked:
         os.close(pin)  # another directory than the one repaired: its mode is not this one's
@@ -3318,12 +3320,14 @@ def _valid_when(when):
 
 
 def _valid_entry(entry):
-    """A stuck entry: a relative path inside the aside and its int device and inode."""
+    """A stuck entry: a relative path inside the aside, its int device and inode and,
+    when stored, its int change time."""
     if not (
         isinstance(entry, dict)
         and isinstance(entry.get("path"), str)
         and type(entry.get("dev")) is int
         and type(entry.get("ino")) is int
+        and ("ctime_ns" not in entry or type(entry["ctime_ns"]) is int)
     ):
         return False
     path = entry["path"]
@@ -3388,7 +3392,9 @@ def _stuck_entry_matches(record, fd):
     The aside's own device and inode can be reused by a new directory once it is
     gone; the entry the delete could not remove pins the match to that aside. A
     record with no entry (the aside itself would not go) is matched by its four
-    stamps in _sweep_cache_hit instead.
+    stamps in _sweep_cache_hit instead. Its change time, where stored, must match
+    too, so an entry re-made on a reused inode does not inherit the record; one
+    stored without it matches on device and inode alone.
     """
     entry = record.get("entry")
     if entry is None:
@@ -3397,6 +3403,8 @@ def _stuck_entry_matches(record, fd):
         rel, dev, ino = entry["path"], entry["dev"], entry["ino"]
         st = _lstat_beneath(fd, rel)
     except (OSError, TypeError, KeyError, ValueError):
+        return False
+    if "ctime_ns" in entry and st.st_ctime_ns != entry["ctime_ns"]:
         return False
     return (st.st_dev, st.st_ino) == (dev, ino)
 
@@ -4443,7 +4451,9 @@ class _SweepCandidate:
                 except OSError:
                     est = None
                 if est is not None:
-                    record["entry"] = {"path": rel, "dev": est.st_dev, "ino": est.st_ino}
+                    record["entry"] = {
+                        "path": rel, "dev": est.st_dev, "ino": est.st_ino, "ctime_ns": est.st_ctime_ns,
+                    }
             restored = _restore_undeleted_aside(
                 self.parent_fd, self.new, self.new_display, self.tag, self.fst
             )
