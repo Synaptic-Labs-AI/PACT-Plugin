@@ -3030,6 +3030,11 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
     returns one ASIDE_MOVED failure while fd's directory still has a link (a
     begin renamed it back, or it was moved), else nothing (another sweeper
     removed it); this is decided before fd is closed, so its inode is not reused.
+    A name found holding another directory at the final check, once the tree is
+    emptied and the marker gone, returns one IDENTITY_CHANGED failure (exit 4), not
+    ASIDE_MOVED: nothing of the judged directory is left to keep where it now is,
+    and the directory now at the name was never judged, so it is kept and named as
+    a failed delete, as for any delete whose emptied directory's name was taken.
 
     The window left: a delete resumed after that rename removes, before a check
     stops it, the one entry it had just checked (an empty directory, or a
@@ -3122,7 +3127,7 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
     finally:
         os.close(fd)
     if (st.st_dev, st.st_ino) != (pinned.st_dev, pinned.st_ino):
-        return [(display, IDENTITY_CHANGED)]
+        return [_Failure((display, IDENTITY_CHANGED))]
     try:
         os.rmdir(name, dir_fd=parent_fd)
     except OSError as exc:
@@ -5597,7 +5602,9 @@ def cmd_begin(args, progress=None):
     except RootVanished:
         raise Refusal(root_moved_refusal(root_real))
     except OSError as exc:
-        raise UsageError(f"cannot create root {quoted(root_real)}: {_error_text(exc)}")
+        # Still exit 1, as documented; only a root begin found is named as one it could not open.
+        verb = "create" if root_state is None else "open"
+        raise UsageError(f"cannot {verb} root {quoted(root_real)}: {_error_text(exc)}")
     try:
         warnings = progress.warnings
         if restore_warning is not None:
@@ -5716,8 +5723,10 @@ def cmd_begin(args, progress=None):
         # failed, only when the round was created before that re-check.
         ensure_root_at_path(root_fd, root_real, before_round=True)
         # Only the rounds it removes are held open, and only once the kept slots are known.
-        remove_listed_rounds(root_fd, doomed, stats, pins, "begin", warnings, failures, pruned)
+        _, cap_kept = remove_listed_rounds(root_fd, doomed, stats, pins, "begin", warnings, failures, pruned)
         release_pins(pins)  # begin never retries a removal
+        # A round the cap chose but kept as changed or unheld stays, like a survivor.
+        retained = list(survivors) + [item for item in doomed if item[1] in cap_kept]
         for path, _, _ in survivors:
             # One first-open record per round for both clears, holding the round's
             # identity from the start, so the lane clear checks the round even when
@@ -6098,6 +6107,11 @@ def cmd_begin(args, progress=None):
             if isinstance(exc, Refusal):
                 raise Refusal(message) from exc
             raise UsageError(message) from exc
+        # kept= counts the listed safe rounds still in the root (whichever prune left
+        # them) plus this round, judged through the root begin holds; an unsafe round
+        # skipped by the accounting is not counted.
+        kept_rounds = [path for path, _, _ in retained if present_at(root_fd, root_real, path)]
+        kept_rounds.append(round_dir)
     finally:
         for fd in (lane_tmp_fd, lane_fd, tmp_fd, round_fd):
             if fd is not None:
@@ -6107,10 +6121,6 @@ def cmd_begin(args, progress=None):
 
     tmpdir_len = len(os.fsencode(tmp_dir))
     lane_tmp_len = len(os.fsencode(lane_tmp)) if lane_tmp is not None else None
-    # kept= counts the rounds the cap actually retains (the survivors plus this
-    # round); an unsafe round skipped by the accounting is not kept by the cap.
-    kept_rounds = [path for path, _, _ in survivors if is_present(path)]
-    kept_rounds.append(round_dir)
     payload = {
         "root": root_real,
         "round_dir": round_dir,
