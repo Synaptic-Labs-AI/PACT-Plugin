@@ -2689,11 +2689,11 @@ def test_tmpdir_default_boundary_is_100_bytes(capsys):
             errors.append(f"{candidate!r}: {exc}")
     if base is None:
         pytest.skip(f"no temp directory short enough for a 100-byte path: {'; '.join(errors)}")
-    assert os.path.realpath(str(base)) == str(base), (
-        "the boundary base must already be resolved, or the script's realpath "
-        "measurement will not match the constructed byte length"
-    )
-    try:
+    try:  # from here on, the base is removed whatever fails
+        assert os.path.realpath(str(base)) == str(base), (
+            "the boundary base must already be resolved, or the script's realpath "
+            "measurement will not match the constructed byte length"
+        )
         base_len = len(os.fsencode(str(base)))
         for target, should_warn in ((100, False), (101, True)):
             pad_len = target - base_len - len(name) - len("/r01/tmp") - 2
@@ -7105,7 +7105,8 @@ def _skip_unless_the_native_rename_works(tmp_path, why):
 
 
 def _past_a_ctime_tick():
-    """Wait until the change-time clock of the test's temp filesystem has moved past
+    """Wait until the change-time clock of tempfile's temp directory (which
+    _isolate_temp_dirs points at the test's tmp_path) has moved past
     the moment of the call, so a directory changed or made again after an earlier
     stat carries a ctime that stat did not, whatever the clock's grain (whole
     seconds included). It polls a probe file's ctime, at most 2.5 s, and fails when
@@ -9077,9 +9078,9 @@ def _hint_sites():
     are), and an error kept in a local (error = exc) is followed through the rest of
     its function, as is one rebuilt from it (error = OSError(exc.errno, ...)). A
     message held in a local is read from that local's assignments in the same scope.
-    Bare is the name itself, str(name), or its errno or strerror in the text; any
-    other text built there that shows the name bare is reported too, as kind
-    'other'. Hinted is _error_text of the name or of an error rebuilt from it.
+    Bare is the name itself, str(name), or its errno or strerror formatted into the
+    text, by an f-string field, +, % or .format(); any other text built there that
+    shows the name bare is reported too, as kind 'other'. Hinted is _error_text of the name or of an error rebuilt from it.
     An alias may also be one name of a tuple unpacked from a tuple (residue, error =
     False, exc), and a message's text is read for its hint with the values of each
     local it names, one level deep (what = f"...{_error_text(error)}";
@@ -9109,6 +9110,27 @@ def _hint_sites():
         if isinstance(value, ast.Attribute) and value.attr in ("errno", "strerror"):
             value = value.value
         return isinstance(value, ast.Name) and value.id == name
+
+    def formatted(node):
+        """Each value node formats into a text: an f-string field, str()'s argument,
+        an operand of +, the right side of % (each item of a tuple), or an argument
+        of .format()."""
+        if isinstance(node, ast.FormattedValue):
+            yield node.value
+        elif isinstance(node, ast.Call) and getattr(node.func, "id", None) == "str" and node.args:
+            yield node.args[0]
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            yield from (node.left, node.right)
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+            yield from (node.right.elts if isinstance(node.right, ast.Tuple) else [node.right])
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format":
+            yield from [*node.args, *(keyword.value for keyword in node.keywords)]
+
+    def is_text(node):
+        """node builds a text here: an f-string, a + or % expression, or a .format() call."""
+        return isinstance(node, (ast.JoinedStr, ast.BinOp)) or (
+            isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format"
+        )
 
     def uses(node, name):
         return any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(node))
@@ -9197,7 +9219,7 @@ def _hint_sites():
         followed maps each local the text names to its assigned values, read one
         level deep (a message holding a local built from the error elsewhere)."""
         used = list(ast.walk(text))
-        if not any(isinstance(v, (ast.JoinedStr, ast.BinOp)) for v in used):
+        if not any(is_text(v) for v in used):
             return  # not a text built here
         # A followed local counts toward the hint only: what it shows bare is judged at
         # its own text, which may hold a non-OSError (str(exc) of a LaneRefusal).
@@ -9206,13 +9228,7 @@ def _hint_sites():
             if isinstance(v, ast.Name) and v.id != name:
                 for value in followed.get(v.id, []):
                     hint_used += ast.walk(value)
-        bare = any(
-            isinstance(v, ast.FormattedValue) and shows(v.value, name) for v in used
-        ) or any(
-            isinstance(v, ast.Call) and getattr(v.func, "id", None) == "str"
-            and v.args and getattr(v.args[0], "id", None) == name
-            for v in used
-        )
+        bare = any(shows(value, name) for v in used for value in formatted(v))
         hinted = any(
             isinstance(v, ast.Call) and getattr(v.func, "id", None) == "_error_text"
             and v.args and uses(v.args[0], name)
@@ -9232,8 +9248,8 @@ def _hint_sites():
         }
         for statement in body:
             for node in ast.walk(statement):
-                if isinstance(node, ast.JoinedStr) and id(node) not in rebuilt and any(
-                    isinstance(v, ast.FormattedValue) and shows(v.value, name) for v in node.values
+                if isinstance(node, ast.expr) and is_text(node) and id(node) not in rebuilt and any(
+                    shows(value, name) for v in ast.walk(node) for value in formatted(v)
                 ):
                     sites.setdefault(node.lineno, ("other", True, False))
         function = enclosing.get(id(body[0])) if body else None
@@ -9264,7 +9280,7 @@ def _hint_sites():
                         named = {v.id for v in ast.walk(expression) if isinstance(v, ast.Name)}
                         for local in named & set(carriers):
                             for value in carriers[local]:
-                                if isinstance(value, (ast.JoinedStr, ast.BinOp)):
+                                if is_text(value):
                                     judge(value, name, kind, {})
     return sites
 
@@ -14328,14 +14344,30 @@ def test_an_error_reading_the_open_root_is_refused_not_raised(tmp_path, capsys, 
 
 
 @pytest.mark.parametrize("parent_name", ["open", "missing"])
-def test_a_disabled_sweep_never_opens_the_parent(tmp_path, capsys, parent_name):
+def test_a_disabled_sweep_never_opens_the_parent(tmp_path, capsys, monkeypatch, parent_name):
     """--orphan-hours 0 does nothing, so a parent the gate
-    would refuse (group/other-writable and not sticky, or missing) is not read."""
+    would refuse (group/other-writable and not sticky, or missing) is not read:
+    neither open_sweep_parent nor any os.open of the parent runs."""
     parent = tmp_path / parent_name
     if parent_name == "open":
         parent.mkdir()
         os.chmod(parent, 0o777)
+    opened = []
+    real_open, real_open_parent = os.open, review_scratch.open_sweep_parent
+
+    def recording_open(path, *args, **kwargs):
+        if os.path.realpath(os.fspath(path)) == os.path.realpath(parent):
+            opened.append(path)
+        return real_open(path, *args, **kwargs)
+
+    def recording_open_parent(path, *args, **kwargs):
+        opened.append(path)
+        return real_open_parent(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "open", recording_open)
+    monkeypatch.setattr(review_scratch, "open_sweep_parent", recording_open_parent)
     rc, payload, err = _sweep(capsys, parent, "--orphan-hours", "0")
+    assert opened == [], opened
     assert rc == 0, err
     assert payload == {"swept": [], "skipped": [], "failed": [], "dry_run": False}
     assert err.splitlines() == [
@@ -14366,7 +14398,22 @@ def test_a_disabled_sweep_still_checks_its_parent_argument(tmp_path, capsys, mon
     else:
         monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "0")
         age = ()
+    opened = []
+    real_open, real_open_parent = os.open, review_scratch.open_sweep_parent
+
+    def recording_open(path, *args, **kwargs):
+        if os.path.realpath(os.fspath(path)) == os.path.realpath(parent):
+            opened.append(path)
+        return real_open(path, *args, **kwargs)
+
+    def recording_open_parent(path, *args, **kwargs):
+        opened.append(path)
+        return real_open_parent(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "open", recording_open)
+    monkeypatch.setattr(review_scratch, "open_sweep_parent", recording_open_parent)
     rc, payload, err = _sweep(capsys, parent, *age)
+    assert opened == [], opened  # never opened, whether rejected or disabled
     if parent_name == "valid":
         assert rc == 0, err
         assert payload == {"swept": [], "skipped": [], "failed": [], "dry_run": False}
@@ -14381,17 +14428,25 @@ def test_a_disabled_sweep_still_checks_its_parent_argument(tmp_path, capsys, mon
         assert payload == {}
 
 
-def test_a_disabled_begin_sweep_says_nothing_about_a_refusable_parent(tmp_path, capsys):
+def test_a_disabled_begin_sweep_says_nothing_about_a_refusable_parent(tmp_path, capsys, monkeypatch):
     """Begin --orphan-hours 0 under a parent the sweep gate
-    would refuse prints no sweep warning."""
+    would refuse prints no sweep warning and never opens the parent."""
     parent = tmp_path / "open"
     parent.mkdir()
     os.chmod(parent, 0o777)
     root = parent / f"pact-review-{OWN}"
+    real_open_parent, opened = review_scratch.open_sweep_parent, []
+
+    def recording_open_parent(path, *args, **kwargs):
+        opened.append(path)
+        return real_open_parent(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "open_sweep_parent", recording_open_parent)
     rc, _out, err = run(
         capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0",
         "--orphan-hours", "0",
     )
+    assert opened == [], opened
     assert rc == 0, err
     lines = [line for line in err.splitlines() if not line.startswith("review-scratch: warning: TMPDIR path is ")]
     assert len(lines) == 1 and lines[0].startswith("review-scratch: begin r01 "), err  # no sweep line of any kind
@@ -14499,7 +14554,8 @@ def test_an_unreadable_directory_someone_may_search_keeps_the_root_unjudged(tmp_
         assert payload["swept"] == [], payload
         assert _reasons(payload)[root.name] == f"cannot judge: unreadable directory {_q(sub)}"
     finally:
-        os.chmod(sub, 0o700)
+        if os.path.lexists(sub):  # a failing sweep may have removed it
+            os.chmod(sub, 0o700)
     assert (root / "r01" / "old.txt").is_file()
 
 
@@ -14522,7 +14578,8 @@ def test_an_unsearchable_directory_dated_ahead_keeps_the_root_as_dated_in_the_fu
         assert payload["swept"] == [], payload
         assert _reasons(payload)[root.name] == FUTURE_REASON, payload
     finally:
-        os.chmod(sub, 0o700)
+        if os.path.lexists(sub):  # a failing sweep may have removed it
+            os.chmod(sub, 0o700)
     assert (root / "r01" / "old.txt").is_file()
 
 
@@ -14559,7 +14616,8 @@ def test_an_unsearchable_directory_changed_within_the_orphan_age_keeps_the_root(
             verdict = review_scratch.judge_liveness_fd(fd, str(root), now, 0.02)
         finally:
             os.close(fd)
-            os.chmod(sub, 0o700)
+            if os.path.lexists(sub):
+                os.chmod(sub, 0o700)
         assert verdict == ("fresh", str(sub)), verdict
         return
     now = NOW
@@ -14579,7 +14637,8 @@ def test_an_unsearchable_directory_changed_within_the_orphan_age_keeps_the_root(
         assert payload["swept"] == [], payload
         assert _reasons(payload)[root.name] == f"live: {sub}", payload
     finally:
-        os.chmod(sub, 0o700)
+        if os.path.lexists(sub):  # a failing sweep may have removed it
+            os.chmod(sub, 0o700)
     assert (root / "r01" / "old.txt").is_file()
 
 
@@ -15395,12 +15454,18 @@ def test_an_unchanged_sweep_cache_is_not_rewritten(tmp_path, capsys, clock, monk
     assert cache.read_bytes() == content
 
 
-def test_a_failing_aside_stamp_warns_once(tmp_path, capsys, clock, monkeypatch):
-    """A refresh that fails is warned about once per aside, not per directory."""
-    real_utime = os.utime
+def test_a_failing_aside_stamp_warns_once(tmp_path, capsys, monkeypatch):
+    """A refresh that fails is warned about once per aside, not per directory: the
+    clock moves a stamp interval on at each failed refresh and every entry offers
+    one, so the delete tries again at each directory."""
+    box = _now_box(monkeypatch)
+    monkeypatch.setattr(review_scratch, "TOUCH_EVERY_ENTRIES", 1)
+    real_utime, tried = os.utime, []
 
     def failing_utime(path, *args, **kwargs):
         if isinstance(path, int):
+            tried.append(path)
+            box[0] += int(review_scratch.STAMP_EVERY_SECONDS)  # so the next offer stamps again
             raise OSError(errno.EPERM, "Operation not permitted")
         return real_utime(path, *args, **kwargs)
 
@@ -15409,6 +15474,7 @@ def test_a_failing_aside_stamp_warns_once(tmp_path, capsys, clock, monkeypatch):
     make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/a/f.txt", "r01/b/f.txt"))
     rc, _payload, err = _sweep(capsys, parent)
     assert rc == 0, err
+    assert len(tried) >= 3, tried  # refreshes at the move aside and at more than one directory
     assert err.count("cannot refresh the sweep aside's time") == 1, err
 
 
@@ -18242,7 +18308,8 @@ def test_an_aside_that_cannot_be_stated_after_its_failed_delete_is_not_recorded(
     [left] = [name for name in os.listdir(parent) if name != own.name]
     assert left.startswith(review_scratch.SWEEPING_PREFIX), "renamed back without a stat"
     assert not _recorded(own) and " and renamed it back to " not in err, err
-    error = f"OSError: {_shown(OSError(code, os.strerror(code), 'f.txt'))}"
+    raised = OSError(code, os.strerror(code), "f.txt")  # EACCES becomes a PermissionError
+    error = f"{type(raised).__name__}: {_shown(raised)}"
     warning = (
         f"review-scratch: warning: sweep kept {_q(parent / left)} although it is stale: "
         f"{_q(f'cannot delete: {error}')}; not recorded, so a later sweep judges it again"
@@ -21726,8 +21793,9 @@ def _owned_by_another_user(path, monkeypatch):
     monkeypatch.setattr(review_scratch.os, "fstat", foreign_cache)
 
 
-def _unusable_cache(own, kind, monkeypatch):
+def _unusable_cache(own, kind, monkeypatch, body=_VALID_CACHE_BODY):
     """Put at the cache name an entry the read rejects; returns a snapshot of it.
+    An oversized or foreign-owned file holds BODY, valid records on their own.
 
     The foreign owner is simulated: os.fstat reports another uid for the cache
     file's inode, which only gets the entry past the read."""
@@ -21738,10 +21806,10 @@ def _unusable_cache(own, kind, monkeypatch):
         path.write_bytes(b"[" * 200_000)
     elif kind == "oversized":
         # Past the read's limit, which still leaves room for the records a sweep writes.
-        path.write_bytes(_VALID_CACHE_BODY + b" " * 8192)
+        path.write_bytes(body + b" " * 8192)
         monkeypatch.setattr(review_scratch, "SWEEP_CACHE_MAX_BYTES", 4096)
     elif kind == "foreign-owner":
-        path.write_bytes(_VALID_CACHE_BODY)
+        path.write_bytes(body)
         _owned_by_another_user(path, monkeypatch)
     elif kind == "symlink":
         target = own / "elsewhere.json"
@@ -21768,14 +21836,21 @@ def test_a_finished_sweep_replaces_a_cache_it_could_not_use(tmp_path, capsys, cl
     sweep without --dry-run that finishes: with its own records when it has
     some, or by unlinking the name when it has none, so later runs stop reading
     it. A dry run and a sweep stopped by an error leave it as it was. The
-    foreign owner is simulated through os.fstat."""
+    foreign owner is simulated through os.fstat. An oversized or foreign-owned
+    file holds the record an earlier sweep wrote for the kept root, so a read
+    that used it would report that root as cached."""
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
     kept = parent / "pact-review-0a1b2c3d"
+    path = own / review_scratch.SWEEP_CACHE
+    body = _VALID_CACHE_BODY
     if ending != "finished-without-records":
         make_session_root(parent, "0a1b2c3d", marker=False, files=("loose.txt",))  # recorded as no-marker
-    before = _unusable_cache(own, kind, monkeypatch)
-    path = own / review_scratch.SWEEP_CACHE
+        _sweep(capsys, parent)
+        body = path.read_bytes()  # holds kept's record, matching it as it now is
+        assert set(json.loads(body)) == {kept.name}, body
+        path.unlink()
+    before = _unusable_cache(own, kind, monkeypatch, body)
     extra = ("--dry-run",) if ending == "dry-run" else ()
     if ending == "stopped-by-an-error":
         later = make_session_root(parent, "0b1b2c3d", age_hours=200)
@@ -21787,11 +21862,13 @@ def test_a_finished_sweep_replaces_a_cache_it_could_not_use(tmp_path, capsys, cl
             return real(parent_fd, pdisp, name, *args, **kwargs)
 
         monkeypatch.setattr(review_scratch, "_sweep_one", raise_on_later)
-    rc, _payload, err = _sweep(capsys, parent, *extra)
+    rc, payload, err = _sweep(capsys, parent, *extra)
     if ending == "stopped-by-an-error":
         assert rc == review_scratch.REFUSED, err
     else:
         assert rc == 0, err
+    if ending in ("finished-with-records", "dry-run"):  # judged afresh, not from the unusable record
+        assert not _reasons(payload)[kept.name].endswith("(cached)"), payload
     if ending == "finished-with-records":
         assert not path.is_symlink() and path.is_file()
         assert set(json.loads(path.read_text(encoding="utf-8"))) == {kept.name}
@@ -23308,6 +23385,7 @@ def test_a_root_remade_after_the_move_is_kept_and_the_lost_rounds_are_warned(
     if case == "delete-failed":
         assert rc == review_scratch.DELETE_FAILED, err
         assert warned == [], err
+        assert "fresh root" not in err, err  # nor any reworded copy of the warning
         return
     assert rc == 0, err
     assert payload["swept"] == [str(moved)], payload
@@ -23637,6 +23715,7 @@ def test_a_sweep_judges_afresh_a_root_whose_cannot_delete_record_has_a_malformed
         os.utime(fresh, (box[0] - HOUR, box[0] - HOUR))
     rc, payload, err = _sweep(capsys, parent)
     if contents == "int-control":
+        assert rc == 0, err
         assert payload["swept"] == [] and aside.is_dir(), (payload, err)
         assert _reasons(payload)[aside_name].endswith("(cached)"), payload
         return
@@ -24019,28 +24098,30 @@ _RACE_NAMES_MD = ", ".join(f"`{errno.errorcode[code]}`" for code in _RACE_CODES)
         "inode, and swept once it is removed (another sweeper removed it after it was emptied); on a filesystem "
         "that keeps a removed directory's link count above 0, a removed root reads as renamed away too.",
         "A re-check that finds the aside taken back the same way reports the same, not a failed rename back.",
-        "A directory on another device inside the root, or on Linux one on another mount (a same-device bind "
-        "mount, found by comparing mount ids from `/proc/self/fdinfo`, at both the walk and the delete), is a "
-        "failed entry (`mount point`), so the marker stays and the aside is renamed back like any failed "
-        "delete; a walk that meets one keeps the root without judging it, as `cannot judge: mount point at "
-        "\"PATH\"`. A round that `end`, `prune` or `begin` removes and that is itself on another device than "
-        "its root, or on Linux on another mount, fails with `mount point` and is kept with nothing in it "
-        "touched; a sweep keeps such a root or aside before renaming it. `begin` likewise does not clear a "
-        "kept round's `tmp` or a registered lane's `tmp` on another device than the root, or on Linux on "
-        "another mount (a mount at the round, the lane or that `tmp`): it reports `failed=\"PATH\": \"mount "
-        "point\"` and exits 4, with nothing in it touched. A mount id that cannot be read for any reason but a "
-        "missing `/proc/self/fdinfo` or a file with no well-formed `mnt_id` line (such as running out of "
-        "descriptors) is an error for that directory, never the same mount: the directory is kept and "
-        "reported with that error as `[Errno N] cannot check its mount: ...`, never as `mount point` (a "
-        f"one-off error such as that, or a race errno ({_RACE_NAMES_MD}), is judged "
-        "again by a later sweep, both in the walk and when the sweep checks a root's or aside's own mount; "
-        "any other is a lasting keep in both), and a root's id that could not be read is read again at the "
-        "next directory rather than taken as unknown. A `/proc/self/fdinfo` that is a symlink (dangling "
-        "included) or not a directory, checked before the read so a live link to a directory counts too, is a "
-        "lasting keep, `cannot check its mount: /proc/self/fdinfo is a "
-        "symlink` (or `is not a directory`), with no errno. Without `/proc`, or off Linux, a same-device bind mount "
-        "inside or at a root is still not detected, and the sweep deletes the bound directory's contents with "
-        "an idle root.",
+        "A directory on another device inside the root, or on Linux one on another mount (a same-device "
+        "bind mount, found by comparing mount ids from `/proc/self/fdinfo`, at both the walk and the "
+        "delete), is a failed entry (`mount point`), so the marker stays and the aside is renamed back like "
+        "any failed delete; a walk that meets one keeps the root without judging it, as `cannot judge: "
+        "mount point at \"PATH\"`. A round that `end`, `prune` or `begin` removes and that is itself on "
+        "another device than its root, or on Linux on another mount, fails with `mount point` and is kept "
+        "with nothing in it touched; a sweep keeps such a root or aside before renaming it. `begin` "
+        "likewise does not clear a kept round's `tmp` or a registered lane's `tmp` on another device than "
+        "the root, or on Linux on another mount (a mount at the round, the lane or that `tmp`): it reports "
+        "`failed=\"PATH\": \"mount point\"` and exits 4, with nothing in it touched. A mount id that cannot be "
+        "read for any reason but a missing `/proc/self/fdinfo` or a file with no well-formed `mnt_id` line "
+        "(such as running out of descriptors) is an error for that directory, never the same mount: the "
+        "directory is kept and reported with that error as `[Errno N] cannot check its mount: ...`, never "
+        "as `mount point`; `end` and `prune` report it as a `failed=` entry and exit 4, while `begin`, "
+        "which only leaves a `tmp` it cannot check uncleared, reports it as a `review-scratch: warning: "
+        "cannot inspect \"PATH\": ...` line and still exits 0, by design (a one-off error such as that, or a "
+        "race errno (`ENOENT`, `ENOTDIR`, `ELOOP`, `ESTALE`), is judged again by a later sweep, both in the "
+        "walk and when the sweep checks a root's or aside's own mount; any other is a lasting keep in "
+        "both), and a root's id that could not be read is read again at the next directory rather than "
+        "taken as unknown. A `/proc/self/fdinfo` that is a symlink (dangling included) or not a directory, "
+        "checked before the read so a live link to a directory counts too, is a lasting keep, `cannot check "
+        "its mount: /proc/self/fdinfo is a symlink` (or `is not a directory`), with no errno. Without "
+        "`/proc`, or off Linux, a same-device bind mount inside or at a root is still not detected, and the "
+        "sweep deletes the bound directory's contents with an idle root.",
         "A directory at the marker's name is never removed either: that delete fails, the aside stays where it is "
         "because no marker names its session, later sweeps keep it without judging it, and it has to be removed by "
         "hand.",

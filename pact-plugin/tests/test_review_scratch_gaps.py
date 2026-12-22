@@ -850,7 +850,7 @@ def lane_root(tmp_path, capsys):
     root = tmp_path / "pact-review-3f2a9c1e"
     for label in ("r00", "r01"):
         rc, _out, err = _lane_begin(capsys, root, label=label)
-        assert rc == 0, err
+        assert rc == review_scratch.OK, err
     return root
 
 
@@ -862,13 +862,13 @@ def test_begin_lane_refuses_a_lane_directory_with_no_marker(lane_root, capsys):
     (lane / "tmp" / "f").write_text("keep")
     (lane / "f2").write_text("keep")
     rc, out, err = _lane_begin(capsys, lane_root, "sec-x", keep="1")
-    assert rc == 2, err
+    assert rc == review_scratch.REFUSED, err
     assert out == ""
     assert (lane_root / "r00").is_dir(), "the refused begin pruned a round"
     assert f"review-scratch: refused: {UNMARKED}{_q(lane)}; begin left it in place and cleared nothing in it" in err
     assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
     rc, _out, err = _lane_begin(capsys, lane_root, label="r02")
-    assert rc == 0, err
+    assert rc == review_scratch.OK, err
     assert (lane / "tmp" / "f").read_text() == "keep"
     assert (lane / "f2").read_text() == "keep"
 
@@ -891,7 +891,7 @@ def test_begin_lane_refuses_an_unmarked_lane_holding_more_than_an_empty_tmp(lane
         (lane / "tmp").mkdir()
         (lane / "other").mkdir()
     rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
-    assert rc == 2, err
+    assert rc == review_scratch.REFUSED, err
     assert f"review-scratch: refused: {UNMARKED}{_q(lane)}" in err
     assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
     assert RESIDUE_WARNING not in err
@@ -906,7 +906,7 @@ def test_begin_lane_registers_a_stopped_lane_begins_residue_with_a_warning(lane_
     if with_tmp:
         (lane / "tmp").mkdir()
     rc, out, err = _lane_begin(capsys, lane_root, "sec-x", keep="1")
-    assert rc == 0, err
+    assert rc == review_scratch.OK, err
     assert not (lane_root / "r00").exists(), "the control: this lane begin prunes r00"
     assert json.loads(out)["lane"] == str(lane)
     assert (lane_root / "r01" / ".pact-review-lane-sec-x").is_file()
@@ -915,20 +915,43 @@ def test_begin_lane_registers_a_stopped_lane_begins_residue_with_a_warning(lane_
 
 def test_begin_lane_rerun_with_its_marker_present_succeeds_without_a_warning(lane_root, capsys):
     rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
-    assert rc == 0, err
+    assert rc == review_scratch.OK, err
     (lane_root / "r01" / "sec-x" / "tmp" / "f").write_text("work")
     rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
-    assert rc == 0, err
+    assert rc == review_scratch.OK, err
     assert UNMARKED not in err and RESIDUE_WARNING not in err
 
 
 def test_begin_lane_that_recreates_its_round_registers_the_lane(tmp_path, capsys):
     root = tmp_path / "pact-review-3f2a9c1e"
     rc, _out, err = _lane_begin(capsys, root, "sec-x")
-    assert rc == 0, err
+    assert rc == review_scratch.OK, err
     assert "this --lane begin recreated it empty" in err
     assert (root / "r01" / ".pact-review-lane-sec-x").is_file()
     assert UNMARKED not in err and RESIDUE_WARNING not in err
+
+
+def test_a_lane_rewritten_after_its_root_is_recreated_is_refused_and_ended_with_the_round(tmp_path, capsys):
+    """The root-moved case peer-review.md covers: the root is gone, the cold begin
+    recreates it, and a warm reviewer writing into its lane makes the lane again with
+    no marker; the lane re-run refuses it, clearing nothing, and end still removes it."""
+    root = tmp_path / "pact-review-3f2a9c1e"
+    for lane in (None, "sec-x"):
+        rc, _out, err = _lane_begin(capsys, root, lane)
+        assert rc == review_scratch.OK, err
+    root.rename(tmp_path / "gone")
+    rc, _out, err = _lane_begin(capsys, root)
+    assert rc == review_scratch.OK, err
+    lane = root / "r01" / "sec-x"
+    lane.mkdir()
+    (lane / "notes.md").write_text("keep")
+    rc, _out, err = _lane_begin(capsys, root, "sec-x")
+    assert rc == review_scratch.REFUSED, err
+    assert f"review-scratch: refused: {UNMARKED}{_q(lane)}" in err
+    assert (lane / "notes.md").read_text() == "keep"
+    rc, _out, err = run(capsys, "end", "--root", str(root), "--session", "3f2a9c1e", "--label", "r01")
+    assert rc == review_scratch.OK, err
+    assert not (root / "r01").exists()
 
 
 def test_begin_lane_rerun_after_a_rolled_back_marker_write_succeeds(lane_root, capsys, monkeypatch):
@@ -939,11 +962,11 @@ def test_begin_lane_rerun_after_a_rolled_back_marker_write_succeeds(lane_root, c
 
     monkeypatch.setattr(review_scratch, "write_lane_marker", failing)
     rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
-    assert rc == 1, err
+    assert rc == review_scratch.USAGE, err
     assert not (lane_root / "r01" / "sec-x").exists()
     monkeypatch.setattr(review_scratch, "write_lane_marker", real)
     rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
-    assert rc == 0, err
+    assert rc == review_scratch.OK, err
     assert (lane_root / "r01" / ".pact-review-lane-sec-x").is_file()
     assert UNMARKED not in err and RESIDUE_WARNING not in err
 
@@ -962,7 +985,7 @@ def test_begin_lane_refuses_a_lane_directory_made_after_its_check(lane_root, cap
 
     monkeypatch.setattr(review_scratch, "ensure_private_child", racing)
     rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
-    assert rc == 2, err
+    assert rc == review_scratch.REFUSED, err
     assert UNMARKED in err
     assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
     assert (lane / "f2").read_text() == "keep"
@@ -985,7 +1008,7 @@ def test_begin_lane_warns_of_residue_only_once_its_marker_is_written(lane_root, 
     lane = lane_root / "r01" / "sec-x"
     lane.mkdir()
     rc, _out, err = _lane_begin(capsys, lane_root, "sec-x", min_free="1000000")
-    assert rc == 3, err
+    assert rc == review_scratch.BELOW_THRESHOLD, err
     assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
     assert RESIDUE_WARNING not in err
 
@@ -1003,7 +1026,7 @@ def test_begin_lane_warns_of_residue_adopted_after_its_pre_prune_check(lane_root
 
     monkeypatch.setattr(review_scratch, "ensure_private_child", racing)
     rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
-    assert rc == 0, err
+    assert rc == review_scratch.OK, err
     assert (lane_root / "r01" / ".pact-review-lane-sec-x").is_file()
     assert f"review-scratch: warning: lane {_q(lane)} {RESIDUE_WARNING}" in err
 
@@ -1022,7 +1045,7 @@ def test_begin_lane_refuses_a_lane_filled_just_before_its_marker(lane_root, caps
 
     monkeypatch.setattr(review_scratch, "write_lane_marker", filling)
     rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
-    assert rc == 2, err
+    assert rc == review_scratch.REFUSED, err
     assert f"{_q(lane)} {CHANGED} (it gained content); begin removed its own marker and left the lane in place" in err
     assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
     assert (lane / "clone.txt").read_text() == "keep"
@@ -1036,31 +1059,30 @@ def test_begin_lane_never_removes_another_begins_marker(lane_root, capsys, monke
     exit 0 and its lane, now unregistered, so a later begin clears nothing in it."""
     lane = lane_root / "r01" / "sec-x"
     real = review_scratch.write_lane_marker
-    calls, b_rc = [], []
+    created_by, b_rc = [], []
 
     def concurrent(*args, **kwargs):
-        calls.append(None)
+        # Recorded, not asserted here: an assert raised inside begin reads as exit 5.
         created = real(*args, **kwargs)
-        if len(calls) == 1:
-            assert created is True
+        created_by.append(created)
+        if len(created_by) == 1:
             b_rc.append(review_scratch.main([
                 "begin", "--root", str(lane_root), "--session", "3f2a9c1e", "--label", "r01",
                 "--min-free-gb", "0", "--keep", "5", "--lane", "sec-x",
             ]))
             (lane / "tmp" / "work").write_text("B's reviewer")
-        else:
-            assert created is False, "B found A's marker"
         return created
 
     monkeypatch.setattr(review_scratch, "write_lane_marker", concurrent)
     rc, _out, err = _lane_begin(capsys, lane_root, "sec-x", keep="5")
-    assert b_rc == [0], err
-    assert rc == 2, err
+    assert created_by == [True, False], "A creates the marker, then B finds it"
+    assert b_rc == [review_scratch.OK], err
+    assert rc == review_scratch.REFUSED, err
     assert CHANGED in err
     assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
     monkeypatch.setattr(review_scratch, "write_lane_marker", real)
     rc, _out, err = _lane_begin(capsys, lane_root, label="r02", keep="5")
-    assert rc == 0, err
+    assert rc == review_scratch.OK, err
     assert (lane / "tmp" / "work").read_text() == "B's reviewer"
 
 
@@ -1072,33 +1094,51 @@ def test_begin_lane_refuses_an_unmarked_lane_it_cannot_inspect(lane_root, capsys
     os.chmod(lane / "tmp", 0o000)
     try:
         rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
-        assert rc == 2, err
+        assert rc == review_scratch.REFUSED, err
         assert f"review-scratch: refused: {CANNOT_INSPECT}{_q(lane)}: " in err
         assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
         rc, _out, err = _lane_begin(capsys, lane_root, label="r02")
-        assert rc == 0, err
+        assert rc == review_scratch.OK, err
     finally:
         os.chmod(lane / "tmp", 0o700)
     assert (lane / "tmp" / "f").read_text() == "keep"
 
 
-def test_begin_lane_refuses_when_the_round_cannot_be_opened_for_the_lane_check(lane_root, capsys, monkeypatch):
-    lane = lane_root / "r01" / "sec-x"
+@pytest.mark.parametrize("arm", ["round", "lane"])
+def test_begin_lane_names_the_path_it_could_not_open_for_the_lane_check(lane_root, capsys, monkeypatch, arm):
+    """An unrepaired EACCES opening the round for the unmarked-lane check refuses as
+    the round's own path, not the lane's; one inspecting the lane stays the lane's."""
+    round_dir, lane = lane_root / "r01", lane_root / "r01" / "sec-x"
     lane.mkdir()
-    real = review_scratch.open_dir_at
     failed = []
+    if arm == "round":
+        real = review_scratch.open_dir_at
 
-    def refusing(parent_fd, name, *args, **kwargs):
-        if name == "r01" and not failed:
-            failed.append(None)
-            raise PermissionError(errno.EACCES, "Permission denied", name)
-        return real(parent_fd, name, *args, **kwargs)
+        def refusing(parent_fd, name, *args, **kwargs):
+            if name == "r01" and not failed:
+                failed.append(None)
+                raise PermissionError(errno.EACCES, "Permission denied", name)
+            return real(parent_fd, name, *args, **kwargs)
 
-    monkeypatch.setattr(review_scratch, "open_dir_at", refusing)
+        monkeypatch.setattr(review_scratch, "open_dir_at", refusing)
+        head = f"review-scratch: refused: cannot open round directory {_q(round_dir)}: [Errno 13] Permission denied"
+    else:
+        real_residue = review_scratch.unmarked_lane_is_residue
+
+        def refusing_residue(round_fd, name):
+            if not failed:
+                failed.append(None)
+                raise PermissionError(errno.EACCES, "Permission denied", name)
+            return real_residue(round_fd, name)
+
+        monkeypatch.setattr(review_scratch, "unmarked_lane_is_residue", refusing_residue)
+        head = f"review-scratch: refused: {CANNOT_INSPECT}{_q(lane)}: [Errno 13] Permission denied"
     rc, _out, err = _lane_begin(capsys, lane_root, "sec-x", keep="1")
     assert failed == [None]
-    assert rc == 2, err
-    assert f"review-scratch: refused: {CANNOT_INSPECT}{_q(lane)}: [Errno 13] Permission denied" in err
+    assert rc == review_scratch.REFUSED, err
+    line = _refusal_line(err)
+    assert line.startswith(head), line
+    assert (CANNOT_INSPECT in line) is (arm == "lane"), line
     assert (lane_root / "r00").is_dir(), "the refused begin pruned a round"
     assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
 
@@ -1132,7 +1172,7 @@ def test_a_marker_that_cannot_be_checked_counts_as_present(lane_root, capsys, mo
         monkeypatch.setattr(review_scratch.os, "stat", real_stat)
         os.close(round_fd)
     rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
-    assert rc == 2, err
+    assert rc == review_scratch.REFUSED, err
     assert CHANGED in err and UNMARKED not in err
     assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
     assert (lane / "f2").read_text() == "keep"
@@ -1200,7 +1240,7 @@ def test_a_lane_refusal_inside_begins_create_names_only_the_lane(lane_root, caps
         monkeypatch.setattr(review_scratch, "write_lane_marker", fill_lane)
         head = f"review-scratch: refused: lane directory {_q(lane)} {CHANGED} (it gained content); "
     rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
-    assert rc == 2, err
+    assert rc == review_scratch.REFUSED, err
     line = _refusal_line(err)
     assert line.startswith(head), line
     assert "; pruned=" in line, line
@@ -1227,7 +1267,7 @@ def test_begin_lane_refuses_a_lane_it_cannot_inspect_after_its_marker(lane_root,
         rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
     finally:
         os.chmod(lane / "tmp", 0o700)
-    assert rc == 2, err
+    assert rc == review_scratch.REFUSED, err
     assert f"lane directory {_q(lane)} {CHANGED} (cannot inspect it: [Errno 13] Permission denied" in err
     assert "begin removed its own marker and left the lane in place" in err
     assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
@@ -1252,7 +1292,7 @@ def test_begin_lane_says_to_remove_its_marker_by_hand_when_it_cannot(lane_root, 
     monkeypatch.setattr(review_scratch, "write_lane_marker", filling)
     monkeypatch.setattr(review_scratch.os, "unlink", stuck)
     rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
-    assert rc == 2, err
+    assert rc == review_scratch.REFUSED, err
     assert (
         f"lane directory {_q(lane)} {CHANGED} (it gained content); begin could not remove its own marker "
         f"([Errno 1] Operation not permitted: {marker!r}), so remove it by hand and left the lane in place"
@@ -1270,10 +1310,14 @@ def _run_to_exit(capsys, *argv):
         return exc.code, captured.out, captured.err
 
 
+LONG_ZEROS = "0." + "0" * 400  # a mantissa this long underflows to 0 by itself
+
+
 @pytest.mark.parametrize("source", ["flag", "env"])
 @pytest.mark.parametrize("value", [
     "1e-400", "-1e-400", "5e-999", "0.0001e-400", "\u0661e-400", "\uff11e-400", "\u0660.\u0661e-400",
-])
+    LONG_ZEROS + "1", LONG_ZEROS + "1e5",
+], ids=lambda value: value if len(value) < 40 else f"long-zero-decimal{value[402:]}")
 def test_an_orphan_age_that_underflows_to_zero_is_refused_not_a_disabled_sweep(
     tmp_path, capsys, monkeypatch, source, value
 ):
@@ -1293,7 +1337,9 @@ def test_an_orphan_age_that_underflows_to_zero_is_refused_not_a_disabled_sweep(
 
 
 @pytest.mark.parametrize("source", ["flag", "env"])
-@pytest.mark.parametrize("value", ["0", "0.0", "-0", "0e5", ".0", "00", "\u0660", "\uff10e5"])
+@pytest.mark.parametrize("value", [
+    "0", "0.0", "-0", "0e5", ".0", "00", "\u0660", "\uff10e5", LONG_ZEROS, LONG_ZEROS + "e5",
+], ids=lambda value: value if len(value) < 40 else f"long-zero{value[402:]}")
 def test_an_orphan_age_written_as_zero_still_disables_the_sweep(
     tmp_path, capsys, monkeypatch, clock, source, value
 ):
@@ -1306,7 +1352,7 @@ def test_an_orphan_age_written_as_zero_still_disables_the_sweep(
     else:
         monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", value)
     rc, _out, err = _run_to_exit(capsys, *argv)
-    assert rc == 0, err
+    assert rc == review_scratch.OK, err
     assert "orphan_hours=0" in err
     assert (stale / "r01" / "old.txt").is_file()
 
@@ -1318,6 +1364,20 @@ def test_a_begin_with_an_underflowing_orphan_age_is_refused(tmp_path, capsys):
     )
     assert rc == review_scratch.USAGE, err
     assert not (tmp_path / "pact-review-3f2a9c1e").exists()
+
+
+def test_root_moved_stops_a_reviewer_whose_lane_rerun_finds_its_lane_unmarked():
+    """After a root moved, a dispatched warm reviewer can recreate its lane by writing
+    into it before the lead's --lane re-run, which then refuses it as unmarked; the
+    lead stops that reviewer and redispatches it next round, the other dispatches go on."""
+    text = " ".join((COMMANDS / "peer-review.md").read_text(encoding="utf-8").split())
+    assert (
+        "A `--lane` re-run here that refuses with `lane directory exists without its marker` means that "
+        "reviewer recreated its lane by writing into it: stop that reviewer with `TaskStop` instead of sending "
+        "it the rebuild message, record the refusal and its lane path in the review doc, and dispatch that "
+        "reviewer again in the next round, so no reviewer goes on working in a lane no marker registers; the "
+        "remaining warm dispatches go ahead."
+    ) in text
 
 
 def test_the_refusal_route_reads_the_refused_path_not_failed_entries():

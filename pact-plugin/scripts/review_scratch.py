@@ -26,6 +26,7 @@ import shutil
 import stat
 import sys
 import time
+import unicodedata
 
 OK = 0
 USAGE = 1
@@ -1563,14 +1564,12 @@ def _below_minimum_hours(text):
 
 
 def _underflowed(text, value):
-    """A value whose float is 0 though its written mantissa is not zero (1e-400, in
-    any digit form float() reads): only a zero as written disables the sweep."""
-    if value != 0:
-        return False
-    try:
-        return float(re.split(r"[eE]", text, maxsplit=1)[0]) != 0
-    except ValueError:
-        return True  # an unreadable mantissa is no zero as written
+    """A value whose float is 0 though a digit of its written mantissa is not zero
+    (1e-400, or 0. and 400 zeros and a 1, in any digit form float() reads): only a
+    zero as written disables the sweep. The digits are read one by one, since a
+    long mantissa underflows to 0 by itself."""
+    mantissa = re.split(r"[eE]", text, maxsplit=1)[0]
+    return value == 0 and any(unicodedata.decimal(char, 0) for char in mantissa)
 
 
 def orphan_hours_arg(text):
@@ -5668,7 +5667,8 @@ def cmd_begin(args, progress=None):
             try:
                 check_round_fd = open_dir_at(root_fd, args.label)
             except OSError as exc:
-                raise LaneRefusal(f"cannot inspect lane directory with no marker {quoted(lane_dir)}: {_error_text(exc)}")
+                # Opening the round is the round's own path, not the lane's.
+                raise Refusal(f"cannot open round directory {quoted(round_dir)}: {_error_text(exc)}")
             try:
                 check_unmarked_lane(check_round_fd, args.lane, lane_dir)
             finally:

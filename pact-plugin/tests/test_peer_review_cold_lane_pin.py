@@ -101,6 +101,9 @@ import review_scratch  # pyright: ignore[reportMissingImports]  # conftest adds 
 
 # The prose states the round-start budget; derived, so a changed constant reds the pins.
 BUDGET = f"{review_scratch.SWEEP_BUDGET_SECONDS:g} s"
+# And how long an aside must stay unchanged before begin takes it back ("1 hour").
+_LEFTOVER_HOURS = review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600
+LEFTOVER_AGE = f"{_LEFTOVER_HOURS:g} hour" + ("" if _LEFTOVER_HOURS == 1 else "s")
 
 PLUGIN_ROOT = Path(__file__).parent.parent
 PEER_REVIEW = PLUGIN_ROOT / "commands" / "peer-review.md"
@@ -866,7 +869,7 @@ class TestReviewScratchLifecycle:
          "the cold wait for a named aside before that re-run"),
         ("Dispatch: aside still there",
          "If that path is still there after 10 minutes, the re-run cannot proceed: tell the user the "
-         "aside path, that `begin` proceeds once the aside has been unchanged for 1 hour and then renames it back "
+         f"aside path, that `begin` proceeds once the aside has been unchanged for {LEFTOVER_AGE} and then renames it back "
          "to the root's name, keeping its rounds unless a sweep has discarded the aside first, and that if no sweep "
          "is running, renaming the aside back to the root's name keeps them.",
          "what to tell the user when the aside stays"),
@@ -953,8 +956,9 @@ class TestReviewScratchLifecycle:
         )
 
     def test_no_instruction_runs_a_command_named_in_the_helper_output(self):
-        """The lead builds every sweep itself; no command file tells it to run a
-        command the exit-3 message or a warning line names."""
+        """The lead builds every sweep itself: none of the three phrasings that once
+        told it to run a command the exit-3 message or a warning line names returns in
+        any command file. Only a word-for-word return (after folding) is caught."""
         for path in sorted(PEER_REVIEW.parent.glob("*.md")):
             flat = _folded(path.read_text(encoding="utf-8"))
             for gone in ("run that command", "the command the message names", "names a `sweep` command"):
@@ -1162,10 +1166,12 @@ class TestReviewScratchLifecycle:
         discarded it first, and that the rename-back keeps them; the wording that said
         the begin itself discards them, or that a sweep then discards them, is gone."""
         text = " ".join(_peer_review_text().split())
-        assert text.count(
-            "then renames it back to the root's name, keeping its rounds unless a sweep has discarded the aside first"
-        ) == 2
-        assert text.count("renaming the aside back to the root's name keeps them") == 2
+        for phrase in (
+            "then renames it back to the root's name, keeping its rounds unless a sweep has discarded the aside first",
+            "renaming the aside back to the root's name keeps them",
+        ):
+            found = text.count(phrase)
+            assert found == 2, f"peer-review.md states {phrase!r} {found} times, not once in each moved-root aside step"
         for gone in (
             "discard the rounds in the aside once it judges the aside idle",
             "a `begin` with `--lane` does not sweep but a later sweep can discard",
@@ -1302,7 +1308,7 @@ class TestReviewScratchLifecycle:
          "the recreated warning on the re-run covered by root moved")),
         ("Review scratch: aside still there",
          "If the path is still there after 10 minutes, treat it as a re-run that still fails and tell the user the "
-         "aside path, that `begin` proceeds once the aside has been unchanged for 1 hour and then renames it back "
+         f"aside path, that `begin` proceeds once the aside has been unchanged for {LEFTOVER_AGE} and then renames it back "
          "to the root's name, keeping its rounds unless a sweep has discarded the aside first, and that if no sweep "
          "is running, renaming the aside back to the root's name keeps them.",
          "what to tell the user when the aside stays"),
