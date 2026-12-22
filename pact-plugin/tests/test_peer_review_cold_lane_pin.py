@@ -980,6 +980,18 @@ class TestReviewScratchLifecycle:
                     "instructions and the CHANGELOG keeps the reasons"
                 )
 
+    @pytest.mark.parametrize("subject, rule", [
+        ("the cold reviewer deletes", "the cold reviewer deletes nothing"),
+        ("spawn return", "`end` never runs at spawn return"),
+    ])
+    def test_the_round_end_rule_is_stated_once(self, subject, rule):
+        """A second sentence on the same subject could contradict the pinned rule."""
+        round_end = _folded(_substep(_dispatch_block(), "Dispatch: round end"))
+        assert round_end.count(subject) == 1, (
+            f"the **Dispatch: round end.** paragraph says {subject!r} more than once or not at all; "
+            f"it states once that {rule}"
+        )
+
     def test_the_no_improvised_scratch_bar_ends_the_exit_3_paragraph(self):
         """The no-improvised-scratch bar is the paragraph's last clause, so nothing
         appended after it can narrow or reverse it."""
@@ -1000,8 +1012,8 @@ class TestReviewScratchLifecycle:
         )
 
     def test_dispatch_drops_the_exit_wording_main_shipped(self):
-        """The Dispatch paragraph's exit list and exit-3 retry carry no wording that
-        breaks a rule still in force.
+        """peer-review.md carries none of the Dispatch paragraph's old exit-list and
+        exit-3 retry wording, which breaks a rule still in force, anywhere.
         Only a word-for-word return of the old wording (after folding) is caught."""
         for old, rule in (
             ("2 (a refused root, session or label)", "a malformed session or label exits 1, never 2"),
@@ -1010,8 +1022,8 @@ class TestReviewScratchLifecycle:
             ("before choosing the retry. Either retry the same `begin`",
              "on exit 3 the sweep the message names runs before any retry or override"),
         ):
-            assert _folded(old) not in _folded(_dispatch_block()), (
-                f"the Dispatch paragraph carries {old!r}, against the rule that {rule}"
+            assert _folded(old) not in _folded(_peer_review_text()), (
+                f"peer-review.md carries {old!r}, against the rule that {rule}"
             )
 
     def test_the_lane_name_mistake_is_not_called_a_refusal(self):

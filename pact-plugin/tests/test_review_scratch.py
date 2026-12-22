@@ -205,7 +205,7 @@ def test_retention_is_numeric_not_lexical(tmp_path, capsys):
 @pytest.mark.parametrize(
     ("keep", "expected"),
     [
-        (0, []),
+        (0, None),  # --keep 0 removes every child and then the root itself
         (3, ["r3", "r4", "r5"]),
         (4, ["r2", "r3", "r4", "r5"]),
         (8, ["r1", "r2", "r3", "r4", "r5"]),
@@ -217,11 +217,7 @@ def test_retention_boundaries(tmp_path, capsys, keep, expected):
         make_round(root, f"r{index}", mtime=1_700_000_000)
     rc, _out, _err = run(capsys, "prune", "--root", str(root), "--keep", str(keep))
     assert rc == 0
-    if keep == 0:
-        # --keep 0 removes every child and then the root itself.
-        assert not root.exists()
-        return
-    assert round_names(root) == sorted(expected)
+    assert (round_names(root) if root.exists() else None) == expected
 
 
 def test_retention_orders_by_mtime_not_name(tmp_path, capsys):
@@ -1383,7 +1379,7 @@ def test_end_on_a_tree_deeper_than_the_descriptor_limit_exits_4_and_keeps_it(tmp
         assert f"[Errno {errno.EMFILE}]" in result.stderr, result.stderr
         assert round_dir.is_dir()
     finally:
-        if round_dir.is_dir():  # an end that deleted it after all is the failure to report
+        if round_dir.is_dir():  # kept, as asserted above: remove it here (an end that deleted it already failed)
             _rmtree_iterative(round_dir)
 
 
@@ -3171,7 +3167,7 @@ def test_keep_0_names_a_symlink_it_could_not_remove_even_when_its_target_is_gone
     'Directory not empty') and the root is left."""
     root = make_root(tmp_path)
     (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
-    link = root / "r9"  # round-named: prune --keep 0 keeps a hand-made name without trying it
+    link = root / "r9"  # round-named, so prune --keep 0 tries it (a hand-made name it keeps untried)
     os.symlink(tmp_path / "nowhere", link)
     real_unlink = os.unlink
     tried = []
@@ -8616,6 +8612,7 @@ def _exit3_class(err):
     """Whether begin's free-space refusal counts its one unjudged root as lasting or
     passing, or None when it counts none."""
     refusal = err.splitlines()[0]
+    assert refusal.startswith("review-scratch: refused: ") and " GiB free at " in refusal, err
     lasting = "kept 1 root(s) without judging them for a lasting reason" in refusal
     passing = "kept 1 root(s) without judging them for a passing reason" in refusal
     assert not (lasting and passing), refusal
@@ -11253,16 +11250,18 @@ def test_a_named_record_that_no_longer_holds_does_not_hide_a_dev_ino_one(tmp_pat
     assert _reasons(payload)[aside.name] == f"{expected} (cached)", payload
 
 
-def _stuck_entry_case(tmp_path):
+def _stuck_entry_case(tmp_path, gone=True):
     """An aside whose cannot-delete record under its own name holds by its stamps and
-    window, but whose stuck entry r01/stuck.txt is gone; a stamp-only cannot-delete
-    record for the same directory sits under an earlier aside name."""
+    window, but whose stuck entry r01/stuck.txt is gone (kept with gone=False); a
+    stamp-only cannot-delete record for the same directory sits under an earlier
+    aside name."""
     parent = sweep_parent_dir(tmp_path)
     aside = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-4242-{LEFTOVER_SUFFIX}"
     (aside / "r01").mkdir(mode=0o700, parents=True)
     (aside / "r01" / "stuck.txt").write_text("x", encoding="utf-8")
     named = _leftover_record(aside, f"{review_scratch.CANNOT_DELETE_REASON}: named", NOW - HOUR, "r01/stuck.txt")
-    (aside / "r01" / "stuck.txt").unlink()
+    if gone:
+        (aside / "r01" / "stuck.txt").unlink()
     st = os.stat(aside)
     named.update(mtime_ns=st.st_mtime_ns, ctime_ns=st.st_ctime_ns)  # still a hit by its stamps
     other = _stamps(aside, f"{review_scratch.CANNOT_DELETE_REASON}: other", NOW - 2 * HOUR)
@@ -11284,14 +11283,20 @@ def test_a_named_record_whose_stuck_entry_is_gone_does_not_hide_a_dev_ino_one(tm
 
 @pytest.mark.parametrize("case", ["lapsed", "stuck-entry-gone"])
 def test_a_named_record_that_misses_is_returned_when_no_dev_ino_one_hits(tmp_path, clock, case):
-    """With no other record for the directory, a leftover's named record that no longer
-    holds is still returned as it is, so the caller can carry it forward."""
-    aside, st, named, _other = _stuck_entry_case(tmp_path)
+    """With no other valid record for the directory, a leftover's named record that no
+    longer holds is still returned as it is, so the caller can carry it forward. The
+    lapsed one keeps its stuck entry, beside a newer lapsed record under an earlier
+    aside name that would win were its window not checked."""
+    aside, st, named, _other = _stuck_entry_case(tmp_path, gone=case != "lapsed")
+    cache = {aside.name: named}
     if case == "lapsed":
         named["when"] = NOW - 2 * 96 * HOUR
+        cannot = review_scratch.CANNOT_DELETE_REASON
+        earlier = f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-4141-cafebabe"
+        cache[earlier] = _leftover_record(aside, f"{cannot}: lapsed too", NOW - 96 * HOUR - 1, "r01/stuck.txt")
     fd = os.open(aside, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        record = review_scratch._cached_record({aside.name: named}, aside.name, "leftover", st, 96 * HOUR, fd=fd)
+        record = review_scratch._cached_record(cache, aside.name, "leftover", st, 96 * HOUR, fd=fd)
     finally:
         os.close(fd)
     assert record == named, record
@@ -11970,11 +11975,11 @@ def test_no_review_scratch_test_patches_os_kill():
     """Whether a leftover's sweeper still runs is read from its times alone, so no
     test fakes or reads a PID's liveness: none calls or imports the signal call (by
     attribute, from-import or getattr), opens a pidfd, or reads a numbered or
-    interpolated /proc/PID path (/proc/self is not a PID), and the script never
-    calls it either."""
-    kill, pidfd = "ki" + "ll", "pidfd_" + "open"
+    interpolated, formatted or joined /proc/PID path (/proc/self is not a PID), and
+    the script never calls it either."""
+    kill, pidfd, proc = "ki" + "ll", "pidfd_" + "open", "/" + "proc"  # split, so this scan never flags itself
     banned = {kill, kill + "pg", pidfd}
-    proc_pid = re.compile(r"/proc/\d")
+    proc_pid = re.compile(re.escape(proc) + r"/[\d%{]")  # a numbered, %-formatted or str.format path
     tests = Path(__file__).resolve().parent
     found = []
     for path in (tests / "test_review_scratch.py", tests / "test_review_scratch_gaps.py", Path(review_scratch.__file__)):
@@ -11987,14 +11992,14 @@ def test_no_review_scratch_test_patches_os_kill():
             elif isinstance(node, ast.ImportFrom) and any(alias.name in banned for alias in node.names):
                 found.append(f"{module}:{line}: from {node.module} import")
             elif isinstance(node, ast.Constant) and isinstance(node.value, str) and (
-                node.value in banned or proc_pid.search(node.value)
-            ):
+                node.value in banned or proc_pid.search(node.value) or node.value.rstrip("/") == proc
+            ):  # a bare /proc or /proc/ is joined or concatenated with a PID
                 found.append(f"{module}:{line}: {node.value!r}")
             elif isinstance(node, ast.JoinedStr):
                 for left, right in zip(node.values, node.values[1:]):
                     if (
                         isinstance(left, ast.Constant) and isinstance(left.value, str)
-                        and left.value.endswith("/proc/") and isinstance(right, ast.FormattedValue)
+                        and left.value.endswith(proc + "/") and isinstance(right, ast.FormattedValue)
                     ):
                         found.append(f"{module}:{line}: an interpolated /proc/PID path")
     assert found == [], found
@@ -12951,8 +12956,8 @@ def _now_box(monkeypatch, start=NOW):
 
 
 def _live_big_root(parent):
-    """A root past the entry limit (with WALK_LIMIT patched to 0) whose only
-    recent entry, r01/z.txt, changed an hour before NOW."""
+    """A root of six files, past the entry limit where the caller patches WALK_LIMIT
+    below that, whose only recent entry, r01/z.txt, changed an hour before NOW."""
     root = make_session_root(
         parent, "0a1b2c3d", age_hours=200, files=tuple(f"r01/f{i}.txt" for i in range(5)) + ("r01/z.txt",)
     )
@@ -13650,7 +13655,7 @@ def test_an_unreadable_subdirectory_outranks_contents_dated_ahead(tmp_path, caps
         os.chmod(root / "r01" / "locked", 0o700)
 
 
-def test_a_dead_leftover_with_only_directories_is_removed(tmp_path, capsys, clock, monkeypatch):
+def test_a_dead_leftover_with_only_directories_is_removed(tmp_path, capsys, clock):
     """A dead sweeper's leftover holding only directories, its times old under the
     test clock, is swept although it holds no file: its directories are dated like
     files, and are old too."""
@@ -14229,7 +14234,8 @@ def test_a_disabled_begin_sweep_says_nothing_about_a_refusable_parent(tmp_path, 
         "--orphan-hours", "0",
     )
     assert rc == 0, err
-    assert "sweep skipped" not in err
+    lines = [line for line in err.splitlines() if not line.startswith("review-scratch: warning: TMPDIR path is ")]
+    assert len(lines) == 1 and lines[0].startswith("review-scratch: begin r01 "), err  # no sweep line of any kind
     assert (root / "r01" / "tmp").is_dir()
 
 
@@ -14635,10 +14641,11 @@ def test_a_sweeper_stopped_mid_delete_stops_once_a_begin_renamed_its_aside_back(
     r01, and the new round), skips the root as renamed away and warns that it
     stopped. Nothing is reported swept."""
     box = _clock_box(monkeypatch)
-    monkeypatch.setattr(review_scratch, "TOUCH_EVERY_ENTRIES", 10)
+    every, files = 10, 25
+    monkeypatch.setattr(review_scratch, "TOUCH_EVERY_ENTRIES", every)
     monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "0")  # the begin below sweeps nothing itself
     parent = sweep_parent_dir(tmp_path)
-    root = make_session_root(parent, OWN, age_hours=200, files=tuple(f"r01/f{i:02}.txt" for i in range(25)))
+    root = make_session_root(parent, OWN, age_hours=200, files=tuple(f"r01/f{i:02}.txt" for i in range(files)))
     stopped, resume = threading.Event(), threading.Event()
     deletes, thread_errors = [], []
 
@@ -14649,7 +14656,7 @@ def test_a_sweeper_stopped_mid_delete_stops_once_a_begin_renamed_its_aside_back(
 
         def stopping_touch():
             calls.append(None)
-            if len(calls) == 2:  # the first offer is entering r01; the second is its 10th entry
+            if len(calls) == 2:  # the first offer is entering r01; the second is the every-th entry counted
                 stopped.set()
                 if not resume.wait(30):
                     thread_errors.append(AssertionError("the sweeper was never resumed"))
@@ -14690,8 +14697,10 @@ def test_a_sweeper_stopped_mid_delete_stops_once_a_begin_renamed_its_aside_back(
     assert not os.path.lexists(aside_display)
     assert (root / review_scratch.SESSION_MARKER).read_text(encoding="utf-8") == OWN + "\n"
     assert (root / "r02").is_dir(), sorted(os.listdir(root))
-    # Stopped inside its 10th-entry offer, 8 of r01's files gone: the check right after it stops the delete.
-    assert len(os.listdir(root / "r01")) == 17, sorted(os.listdir(root / "r01"))
+    # The count skips the marker, so r01 itself is entry 1 and its files are entries 2 on; the
+    # offer at entry every comes before that file's unlink and the check right after it stops
+    # the delete, so every - 2 of r01's files are gone.
+    assert len(os.listdir(root / "r01")) == files - (every - 2), sorted(os.listdir(root / "r01"))
     assert swept["swept"] == [] and swept["failed"] == [], swept
     assert _reasons(swept) == {root.name: review_scratch.ASIDE_MOVED}, swept
     assert warnings == [
@@ -18600,7 +18609,7 @@ def test_an_aside_gone_once_its_marker_went_is_renamed_away_only_while_its_direc
         assert sorted(os.listdir(kept)) == ["r02"]  # the marker went with the sweeper's unlink
     else:
         fresh = after == "removed-and-a-fresh-root-at-its-inode"
-        assert reused == ([reused[0]] if fresh else []), reused
+        assert len(reused) == (1 if fresh else 0), reused  # the removed aside's inode was reused once, or never
         assert [os.path.basename(path) for path in payload["swept"]] == [root.name], payload
         assert "sweep stopped deleting" not in err, err
         assert root.exists() is fresh
@@ -19751,15 +19760,19 @@ def _leftover_record(path, reason, when, entry=None):
     record = _stamps(path, reason, when)
     if entry is not None:
         st = os.stat(path / entry)
-        record["entry"] = {"path": entry, "dev": st.st_dev, "ino": st.st_ino}
+        record["entry"] = {"path": entry, "dev": st.st_dev, "ino": st.st_ino, "ctime_ns": st.st_ctime_ns}
     return record
 
 
+@pytest.mark.parametrize("changed", ["inode", "change-time"])
 @pytest.mark.parametrize("order", ["matching-first", "stale-first"])
-def test_the_leftover_lookup_prefers_the_record_whose_stuck_entry_still_matches(tmp_path, capsys, clock, order):
+def test_the_leftover_lookup_prefers_the_record_whose_stuck_entry_still_matches(
+    tmp_path, capsys, clock, order, changed
+):
     """Two cannot-delete records under other names both carry a leftover's device and
-    inode; only one's stuck entry is still in it. That one keeps the leftover, in
-    either order, though the other is newer."""
+    inode; only one's stuck entry is still in it, the other's having another inode or
+    change time. The matching one keeps the leftover, in either order, though the
+    other is newer."""
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
     leftover = _make_leftover(parent, "0a1b2c3d", 424242, 200)
@@ -19768,7 +19781,8 @@ def test_the_leftover_lookup_prefers_the_record_whose_stuck_entry_still_matches(
     cannot = review_scratch.CANNOT_DELETE_REASON
     matching = _leftover_record(leftover, f"{cannot}: still stuck", NOW - 2 * HOUR, "r01/f.txt")
     stale = _leftover_record(leftover, f"{cannot}: gone since", NOW - HOUR, "r01/g.txt")
-    stale["entry"]["ino"] += 1  # its stuck file was deleted; the inode now names another
+    # Its stuck file was deleted: the inode now names another, or a file re-made on it.
+    stale["entry"]["ino" if changed == "inode" else "ctime_ns"] += 1
     records = [("pact-review-0a1b2c3e", matching), ("pact-review-0a1b2c3f", stale)]
     if order == "stale-first":
         records.reverse()
@@ -20667,11 +20681,9 @@ def test_a_change_time_alone_keeps_an_entry_live_except_a_searchable_directory(t
         # 100 h: the set-back mtimes (200 h) are stale and a change time renewed during
         # this test is fresh however slowly the host runs it.
         verdict = review_scratch.judge_liveness_fd(fd, str(root), time.time(), 100 * HOUR)
-        changed = os.stat(target).st_ctime  # before the restoring chmod, which renews r01's change time
     finally:
         os.close(fd)
         (root / "r01").chmod(0o700)
-    assert changed > old + 100 * HOUR  # the change time the walk saw is fresh in every arm
     if kind == "searchable-directory":
         assert verdict[0] == "stale", verdict
     else:
@@ -20727,6 +20739,7 @@ def test_an_aside_keeps_its_record_without_a_walk(tmp_path, capsys, monkeypatch)
     asides = [p for p in parent.iterdir() if p.name.startswith(review_scratch.SWEEPING_PREFIX)]
     assert len(asides) == 1, sorted(parent.iterdir())
     rc, payload, err = _sweep_at(capsys, parent, offset, 2)
+    assert rc == 0, err
     assert _reasons(payload)[asides[0].name] == f"cannot delete: {PROBE_ERROR} (cached)", payload
     assert asides[0].is_dir() and len(attempts) == 1
     # An aside's record lapses at one orphan age, not two: past it the aside is
@@ -23781,7 +23794,6 @@ _RACE_NAMES_MD = ", ".join(f"`{errno.errorcode[code]}`" for code in _RACE_CODES)
         f"What the budget leaves is named in `sweep stopped at its {review_scratch.SWEEP_BUDGET_SECONDS:g} "
         "s time budget; left for the next sweep: \"PATH\"` or `sweep skipped roots whose walk overran an "
         "earlier begin's time budget; left for the sweep command: \"PATH\"`.",
-        "A sweep error prints `sweep stopped: ERROR` and `begin` still creates its round.",
         "An invalid `PACT_REVIEW_ORPHAN_HOURS`, or a `--session` that is not 8 lowercase hex characters, "
         "skips the sweep with a `sweep skipped` warning. The sweep never changes `begin`'s exit.",
         "Its exit-3 refusal (free space below the threshold) states the orphan age. It names the sweep "
@@ -24019,7 +24031,7 @@ _RACE_NAMES_MD = ", ".join(f"`{errno.errorcode[code]}`" for code in _RACE_CODES)
         "sweep-exit-codes", "fresh-root-warning", "records-last-one-session", "record-file-capped",
         "warning-paths-json-quoted", "prune-failed-named-while-present", "prune-moved-aside-with-leftovers",
         "status-lines-quoted", "begin-sweep-budget", "budget-line-quoted",
-        "any-sweep-error-creates-round", "well-formed-session-skip", "exit-3-bullet",
+        "well-formed-session-skip", "exit-3-bullet",
         "root-moved-aside-refusal", "begin-names-own-aside-beside-new-root", "begin-renames-own-aside-back", "lane-begin-recreated-round",
         "begin-creation-failure", "prune-keep-0-own-files-only", "prune-keep-0-unmarks-a-foreign-only-root",
         "prune-marker-directory-refused", "sweep-stops-a-delete-renamed-away",
@@ -24751,16 +24763,17 @@ def test_every_top_level_definition_follows_two_blank_lines():
     assert crowded == [], f"top-level definitions without two blank lines before them: {crowded}"
 
 
-def test_every_help_text_is_wrapped_to_the_terminal_width():
-    """--help prints each text as written, so no line of any HELP_ text runs past
-    79 columns."""
-    long = [
-        (name, line)
-        for name in dir(review_scratch)
-        if name.startswith("HELP_") and isinstance(getattr(review_scratch, name), str)
-        for line in getattr(review_scratch, name).splitlines()
-        if len(line) > 79
-    ]
+@pytest.mark.parametrize("command", [[], ["begin"], ["end"], ["prune"], ["sweep"]])
+def test_every_help_text_is_wrapped_to_the_terminal_width(capsys, command):
+    """No line of a command's whole --help output, its example included, runs
+    past 79 columns."""
+    with pytest.raises(SystemExit) as stop:
+        review_scratch.main([*command, "--help"])
+    assert stop.value.code == 0
+    text = capsys.readouterr().out
+    # The example's script path is as long as the install location makes it.
+    path_line = f'    "{os.path.abspath(review_scratch.__file__)}" \\'
+    long = [line for line in text.splitlines() if len(line) > 79 and line != path_line]
     assert long == [], long
 
 

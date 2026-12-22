@@ -191,14 +191,17 @@ class UsageError(Exception):
 
 
 def _examples():
-    """Paste-executable examples, one per subcommand (the whole CLI in --help)."""
+    """Paste-executable examples, one per subcommand (the whole CLI in --help),
+    split with shell line continuations so each line fits 79 columns but the
+    script's own path, whose length the install location sets."""
     script = os.path.abspath(__file__)
     root = '"${TMPDIR:-/tmp}/pact-review-3f2a9c1e"'
+    head = f'python3 \\\n    "{script}" \\\n    '
     return {
-        "begin": f'python3 "{script}" begin --root {root} --session 3f2a9c1e --label r01',
-        "end": f'python3 "{script}" end --root {root} --session 3f2a9c1e --label r01',
-        "prune": f'python3 "{script}" prune --root {root} --session 3f2a9c1e --keep 1',
-        "sweep": f'python3 "{script}" sweep --session 3f2a9c1e --parent "${{TMPDIR:-/tmp}}"',
+        "begin": f"{head}begin --root {root} \\\n    --session 3f2a9c1e --label r01",
+        "end": f"{head}end --root {root} \\\n    --session 3f2a9c1e --label r01",
+        "prune": f"{head}prune --root {root} \\\n    --session 3f2a9c1e --keep 1",
+        "sweep": f'{head}sweep --session 3f2a9c1e --parent "${{TMPDIR:-/tmp}}"',
     }
 
 
@@ -5612,7 +5615,7 @@ def cmd_begin(args, progress=None):
             # What a round-start sweep leaves (the budget's roots, overrun records, entry-limit
             # keeps) is finished by the sweep command, which takes only an 8-hex --session.
             sweep_warnings.append(
-                f"review-scratch: warning: sweep skipped: --session {args.session!r} is not "
+                f"review-scratch: warning: sweep skipped: --session {quoted(args.session)} is not "
                 "8 lowercase hex characters, which the sweep command requires, so no sweep "
                 "command could finish what this sweep leaves"
             )

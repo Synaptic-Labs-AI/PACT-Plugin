@@ -171,7 +171,7 @@ def test_private_root_owner_check_refuses_a_foreign_child(tmp_path, monkeypatch)
     child = tmp_path / "r01"
     child.mkdir(mode=0o700)
     _patch_owner_for_path(monkeypatch, child)
-    with pytest.raises(review_scratch.Refusal, match="must be owned by the current user"):
+    with pytest.raises(review_scratch.Refusal, match=r"^round must be owned by the current user: "):
         review_scratch.check_dir_safety(str(child), "round", private_root=True)
 
 
@@ -442,12 +442,10 @@ def test_task_b_template_and_list_carry_the_one_round_rule():
     assert len(carries) == 1 and ONE_ROUND in carries[0]
 
 
-def _stale_parent(tmp_path, marker=True):
+def _stale_parent(tmp_path):
     parent = tmp_path / "parent"
     parent.mkdir(mode=0o700)
     root = make_session_root(parent, "0a1b2c3d", files=("r01/old.txt", "r01/sub/old.txt"))
-    if not marker:
-        (root / review_scratch.SESSION_MARKER).unlink()
     return parent, root
 
 
@@ -477,7 +475,7 @@ def test_a_non_hex_begin_skips_the_sweep_and_keeps_its_own_root(tmp_path, capsys
     )
     assert rc == 0, err
     assert (
-        "review-scratch: warning: sweep skipped: --session 'aaaaaaaa-6fce' is not 8 "
+        "review-scratch: warning: sweep skipped: --session \"aaaaaaaa-6fce\" is not 8 "
         "lowercase hex characters, which the sweep command requires, so no sweep command "
         "could finish what this sweep leaves\n"
     ) in err
