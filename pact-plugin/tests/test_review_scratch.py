@@ -4984,6 +4984,7 @@ def _isolate_temp_dirs(tmp_path, monkeypatch):
     monkeypatch.setenv("TMPDIR", str(tmp_path))
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     monkeypatch.delenv("PACT_REVIEW_ORPHAN_HOURS", raising=False)
+    monkeypatch.delenv("PACT_REVIEW_MIN_FREE_GB", raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -6607,9 +6608,14 @@ def test_prune_lists_the_root_it_opened_when_the_root_is_swapped_before_its_list
     make_round(root, "r02", mtime=2_000)
     make_round(root, "r03", mtime=3_000)
     moved = tmp_path / "moved-aside"
-    real_private, swapped = review_scratch.root_is_private, []
+    real_private, real_scan, swapped, calls = review_scratch.root_is_private, review_scratch.scan_rounds, [], []
+
+    def scan_rounds(*args, **kwargs):
+        calls.append("scan_rounds")
+        return real_scan(*args, **kwargs)
 
     def swapping_private(root_fd):
+        calls.append("root_is_private")
         # After prune's open and before its listing, whichever way the listing reads.
         if not swapped:
             swapped.append(root_fd)
@@ -6622,9 +6628,11 @@ def test_prune_lists_the_root_it_opened_when_the_root_is_swapped_before_its_list
         return real_private(root_fd)
 
     monkeypatch.setattr(review_scratch, "root_is_private", swapping_private)
+    monkeypatch.setattr(review_scratch, "scan_rounds", scan_rounds)
     rc, out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
     os.chmod(root, 0o700)
     assert swapped, "prune never checked whether the root it opened is private"
+    assert calls[:2] == ["root_is_private", "scan_rounds"], calls  # the swap lands before the listing
     assert rc == 0, err
     rounds = [name for name in sorted(os.listdir(moved)) if name != review_scratch.SESSION_MARKER]
     assert rounds == ["r03"], rounds
@@ -7310,7 +7318,7 @@ def test_prune_never_removes_a_round_made_again_under_a_listed_name(tmp_path, ca
     if keep == "0":
         assert (root / review_scratch.SESSION_MARKER).is_file(), err
     assert not (root / "r02").exists() or keep == "1"
-    if arm == "keep-0-made-again-after-its-pin":
+    if arm == "keep-0-made-again-after-its-pin" and reuse:  # without reuse nothing fills given
         assert not given, "the pinned round was let go, so its inode number was free to hand out again"
     elif reuse:
         assert given, "no freed inode number was handed to the round made again"
@@ -12819,8 +12827,8 @@ def test_the_free_space_hint_offers_a_re_check_for_roots_kept_without_judging(
     """A root the sweep kept at its entry limit gets the command that re-checks
     it, repeating --orphan-hours only when begin was given it; a no-marker root
     changed over an hour ago keeps the lasting-reason note but gets no re-check
-    command, since a re-check would only keep it again. The note exempts roots
-    kept for contents dated in the future."""
+    command, since a re-check would only keep it again. A root kept for contents
+    dated in the future counts toward the lasting-reason note too."""
     monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _path: types.SimpleNamespace(free=1))
     parent = sweep_parent_dir(tmp_path)
@@ -14273,10 +14281,16 @@ def test_a_dry_run_never_writes_the_sweep_cache(tmp_path, capsys, clock, monkeyp
 
 def test_an_unsafe_own_root_gets_no_sweep_cache(tmp_path, capsys, clock, monkeypatch):
     """The cache lives only in an own root that passes the candidate safety check."""
-    parent, own, _stale, _walked = _cache_fixture(tmp_path, monkeypatch)
+    parent, own, stale, _walked = _cache_fixture(tmp_path, monkeypatch)
     os.chmod(own, 0o770)
-    rc, _payload, err = _sweep(capsys, parent)
+    rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
+    reason = _reasons(payload).get(stale.name, "")
+    assert reason.startswith("walk-limit"), payload  # the sweep reached the stale root, not only the own one
+    assert any(
+        line.startswith(f"{review_scratch.UNJUDGED_PREFIX}{_q(stale)} without judging it: {reason}")
+        for line in err.splitlines()
+    ), err
     assert not (own / review_scratch.SWEEP_CACHE).exists()
 
 
@@ -14297,10 +14311,15 @@ def test_an_unchanged_sweep_cache_is_not_rewritten(tmp_path, capsys, clock, monk
     parent, own, _stale, _walked = _cache_fixture(tmp_path, monkeypatch)
     rc, _payload, err = _sweep(capsys, parent)
     assert rc == 0, err
-    before = (own / review_scratch.SWEEP_CACHE).stat().st_ino
+    cache = own / review_scratch.SWEEP_CACHE
+    content = cache.read_bytes()
+    os.utime(cache, ns=(1_000_000_000, 1_000_000_000))  # an old stamp, so any write in place shows
+    before = cache.stat()
     rc, _payload, err = _sweep(capsys, parent)
     assert rc == 0, err
-    assert (own / review_scratch.SWEEP_CACHE).stat().st_ino == before, "an unchanged cache was rewritten"
+    after = cache.stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns), "an unchanged cache was rewritten"
+    assert cache.read_bytes() == content
 
 
 def test_a_failing_aside_stamp_warns_once(tmp_path, capsys, clock, monkeypatch):
@@ -15346,7 +15365,7 @@ def _set_marker(root, kind):
 
 
 @pytest.mark.parametrize("kind", ["names-another-session", "symlink", "directory", "fifo"])
-def test_a_root_whose_marker_is_wrong_or_not_a_file_is_cached(tmp_path, capsys, clock, kind):
+def test_a_root_whose_marker_is_wrong_or_not_a_file_is_cached(tmp_path, capsys, clock, monkeypatch, kind):
     """A root whose marker names another session, or is not a regular file, is
     recorded like the other roots kept unjudged: the sweep command reports it
     as cached, and a round-start begin skips it without a warning line."""
@@ -15372,9 +15391,17 @@ def test_a_root_whose_marker_is_wrong_or_not_a_file_is_cached(tmp_path, capsys, 
     assert rc == 0, err
     assert _reasons(payload)[root.name] == f"{reason} (cached)", payload
     assert kept_line(root, f"{reason} (cached)") in err, err
+    real_judge, walked = review_scratch.judge_liveness_fd, []
+
+    def recording_judge(fd, display, *args, **kwargs):
+        walked.append(display)
+        return real_judge(fd, display, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", recording_judge)
     rc, out, err = _begin_own(capsys, parent)
     assert rc == 0, err
     assert str(root) not in err, err
+    assert all(root.name not in os.fspath(display) for display in walked), walked  # skipped by its record, not walked
     assert root.is_dir()
 
 
@@ -15958,12 +15985,13 @@ def test_a_walk_into_many_empty_directories_still_touches(tmp_path, monkeypatch)
 
 
 def test_the_walk_touches_once_per_interval_counted_from_the_last_touch(tmp_path, monkeypatch):
-    """With an entry check every 256 s of clock, touch fires at the first check at
+    """With an entry check every CLOCK_EVERY_ENTRIES s of clock, touch fires at the first check at
     least STAMP_EVERY_SECONDS after the previous touch (or the walk's start), and
     never between: the interval is a throttle, and each touch restarts it."""
     root = tmp_path / "root"
     (root / "r01").mkdir(mode=0o700, parents=True)
-    for i in range(256 * 12):
+    check = review_scratch.CLOCK_EVERY_ENTRIES
+    for i in range(check * 12):
         (root / "r01" / f"f{i}").write_text("x", encoding="utf-8")
     for path in root.rglob("*"):
         os.utime(path, (NOW - 200 * HOUR, NOW - 200 * HOUR))
@@ -15972,7 +16000,7 @@ def test_the_walk_touches_once_per_interval_counted_from_the_last_touch(tmp_path
     every = review_scratch.STAMP_EVERY_SECONDS
     gaps = [later - earlier for earlier, later in zip([0.0, *touches], touches)]
     assert len(touches) >= 2, touches
-    assert all(every <= gap < every + 256 for gap in gaps), gaps
+    assert all(every <= gap < every + check for gap in gaps), gaps
 
 
 @pytest.mark.parametrize("kind", ["root", "leftover"])
@@ -18661,6 +18689,8 @@ def test_an_aside_whose_delete_fails_is_renamed_back_when_its_name_is_free(tmp_p
                 os.utime(root, (box[0], box[0]))  # just now, on the test's clock
             if case == "marker-gone":
                 for aside in parent.glob(f"{review_scratch.SWEEPING_PREFIX}{tag}-*"):
+                    if not (aside / marker).exists():
+                        continue  # removed at the first try; a retry reaches the EACCES below
                     real_unlink(aside / marker)  # removed by hand while the delete ran
                     os.utime(aside, (box[0], box[0]))  # the removal dates the aside now, on the test's clock
             raise PermissionError(errno.EACCES, "Permission denied", path)
@@ -18674,6 +18704,7 @@ def test_an_aside_whose_delete_fails_is_renamed_back_when_its_name_is_free(tmp_p
     monkeypatch.setattr(review_scratch.os, "unlink", real_unlink)
     assert rc == review_scratch.DELETE_FAILED, err
     assert payload["swept"] == [] and payload["failed"], payload
+    assert all(item["error"].startswith("PermissionError") for item in payload["failed"]), payload
     asides = sorted(p for p in parent.iterdir() if p.name.startswith(review_scratch.SWEEPING_PREFIX))
     restored = re.escape(f"{parent}/{review_scratch.SWEEPING_PREFIX}{tag}-{os.getpid()}-") + "[0-9a-f]{8}"
     line = (
@@ -21179,9 +21210,16 @@ def test_the_budget_line_names_only_the_roots_with_work_left(tmp_path, capsys, m
     assert all(path.is_dir() for path in (stopped, unreached, no_marker, mismatch))
 
 
-def test_a_walk_inside_one_large_directory_stops_at_the_time_budget(tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize("cadence", ["every-256", "past-the-entries"])
+def test_a_walk_inside_one_large_directory_stops_at_the_time_budget(tmp_path, capsys, monkeypatch, cadence):
     """A root of one flat directory gives the walk no subdirectory to
-    check the budget before, so the check every 256 entries must stop it."""
+    check the budget before, so the check every CLOCK_EVERY_ENTRIES entries must
+    stop it; with that cadence past the directory's 300 entries, the walk
+    finishes it unchecked."""
+    if cadence == "past-the-entries":
+        monkeypatch.setattr(review_scratch, "CLOCK_EVERY_ENTRIES", 1000)
+    else:
+        assert review_scratch.CLOCK_EVERY_ENTRIES < 300
     monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
     clock = _monotonic_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
@@ -21198,6 +21236,9 @@ def test_a_walk_inside_one_large_directory_stops_at_the_time_budget(tmp_path, ca
     monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge)
     rc, out, err = _begin_own(capsys, parent)
     assert rc == 0, err
+    if cadence == "past-the-entries":
+        assert verdicts and verdicts[0][0] != "budget", verdicts  # no entry check came within the walk
+        return
     # The walk itself stops at the budget, inside the flat directory.
     assert [(verdict[0], os.path.dirname(verdict[1])) for verdict in verdicts] == [("budget", str(root))], verdicts
     assert json.loads(out)["swept"] == []
@@ -22690,10 +22731,12 @@ def _days(hours):
         "missing `/proc/self/fdinfo` or a file with no well-formed `mnt_id` line (such as running out of "
         "descriptors) is an error for that directory, never the same mount: the directory is kept and "
         "reported with that error as `[Errno N] cannot check its mount: ...`, never as `mount point` (a "
-        "one-off error such as that is judged again by a later sweep; any other is a lasting keep), and a "
-        "root's id that could not be read is read again at the next directory rather than taken as unknown. "
-        "Without `/proc`, or off Linux, a same-device bind mount inside or at a root is still not detected, "
-        "and the sweep deletes the bound directory's contents with an idle root.",
+        "one-off error such as that, or a race errno (`ENOENT`, `ENOTDIR`, `ELOOP`, `ESTALE`), is judged "
+        "again by a later sweep, both in the walk and when the sweep checks a root's or aside's own mount; "
+        "any other is a lasting keep in both), and a root's id that could not be read is read again at the "
+        "next directory rather than taken as unknown. Without `/proc`, or off Linux, a same-device bind mount "
+        "inside or at a root is still not detected, and the sweep deletes the bound directory's contents with "
+        "an idle root.",
         "A directory at the marker's name is never removed either: that delete fails, the aside stays where it is "
         "because no marker names its session, later sweeps keep it without judging it, and it has to be removed by "
         "hand.",
@@ -23638,13 +23681,14 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "later pass. Below those "
             "names a second try lists each directory afresh, so a directory swapped in there between tries is "
             "deleted with the rest.",
-            "Exit codes. Exit 0 means ok. Exit 1 means a usage error (a malformed --session, --label or "
-            "--lane, a value flag given more than once, a relative --root or --parent or one with a '..' "
-            "component, an invalid flag, an invalid PACT_REVIEW_MIN_FREE_GB for begin, with or without --lane, "
-            "when --min-free-gb is not given, or an invalid PACT_REVIEW_ORPHAN_HOURS for sweep when "
-            "--orphan-hours is not given), a root, round or lane begin cannot create (including a root it "
-            "cannot open, such as an unreadable one; a root it opens but cannot list is exit 2, 'cannot read "
-            "root').",
+            "Exit codes. Exit 0 means ok. Exit 1 means a usage error (a malformed --session, --label or --lane, a "
+            "value flag given more than once, a relative --root or --parent or one with a '..' component, an "
+            "invalid flag, an invalid PACT_REVIEW_MIN_FREE_GB for begin, with or without --lane, when "
+            "--min-free-gb is not given, or an invalid PACT_REVIEW_ORPHAN_HOURS for sweep when --orphan-hours is "
+            "not given), a root, round or lane begin cannot create (including a root it cannot open, such as an "
+            "unreadable one; a root it opens but cannot list is exit 2, 'cannot read root', which begin, making "
+            "the root 0o700 as it opens it, reaches only through a race or a denial outside ordinary permissions "
+            "(a security module such as SELinux, or a FUSE or network filesystem refusing the listing).",
             "A round-start begin with an invalid PACT_REVIEW_ORPHAN_HOURS skips its sweep with a warning and keeps "
             "its own exit; begin --lane, end and prune never read PACT_REVIEW_ORPHAN_HOURS, and end, prune and sweep "
             "never read PACT_REVIEW_MIN_FREE_GB.",
@@ -24159,8 +24203,7 @@ def test_an_unmarked_root_with_no_round_is_swept_only_when_it_is_empty(tmp_path,
     assert rc == 0, err
     if hours == 0:
         assert payload["swept"] == [] and root.is_dir(), payload
-        if case == "empty-just-made":
-            assert _reasons(payload)[root.name] == review_scratch.NEW_ROOT_REASON, payload
+        assert _reasons(payload)[root.name] == review_scratch.NEW_ROOT_REASON, payload
         return
     if case == "empty-past-the-age":
         assert payload["swept"] == [str(root)], payload
@@ -24761,28 +24804,51 @@ def test_a_mount_id_is_read_only_from_a_well_formed_fdinfo_line(monkeypatch, dat
     assert review_scratch._mount_id(0) == expected
 
 
-@pytest.mark.parametrize("error, fdinfo_dir, unknown", [
-    (errno.ENOENT, False, True), (errno.ENOTDIR, False, True),
-    (errno.ENOENT, True, False), (errno.EMFILE, True, False), (errno.EACCES, True, False), (errno.EIO, True, False),
-    (errno.EMFILE, False, False),
-], ids=["no-fdinfo", "no-fdinfo-notdir", "fd-gone", "emfile", "eacces", "eio", "emfile-without-fdinfo"])
-def test_a_mount_id_that_cannot_be_read_is_unknown_only_where_fdinfo_is_absent(monkeypatch, error, fdinfo_dir, unknown):
-    """A missing /proc/self/fdinfo makes the mount id unknown (None, the device check
-    alone); any other failure to read it, running out of descriptors included,
-    raises its errno with 'cannot check its mount', so no caller takes the
-    directory for the same mount."""
+@pytest.mark.parametrize("error, fdinfo, raised", [
+    (errno.ENOENT, "absent", None), (errno.ENOTDIR, "absent", None), (errno.ENOENT, "a-component-not-a-dir", None),
+    (errno.ENOENT, "a-file", None),
+    (errno.ENOENT, "dir", errno.ENOENT), (errno.EMFILE, "dir", errno.EMFILE), (errno.EACCES, "dir", errno.EACCES),
+    (errno.EIO, "dir", errno.EIO), (errno.EMFILE, "absent", errno.EMFILE),
+    (errno.ENOENT, "stat-eacces", errno.EACCES), (errno.ENOENT, "stat-eio", errno.EIO),
+], ids=[
+    "no-fdinfo", "no-fdinfo-notdir", "fdinfo-under-a-file", "fdinfo-a-file", "fd-gone", "emfile", "eacces", "eio",
+    "emfile-without-fdinfo", "fdinfo-stat-eacces", "fdinfo-stat-eio",
+])
+def test_a_mount_id_that_cannot_be_read_is_unknown_only_where_fdinfo_is_absent(monkeypatch, error, fdinfo, raised):
+    """A missing /proc/self/fdinfo (its stat finds nothing, a non-directory on the way,
+    or a non-directory) makes the mount id unknown (None, the device check alone);
+    any other failure to read it, running out of descriptors included, raises its
+    errno with 'cannot check its mount', and so does a stat of /proc/self/fdinfo
+    that fails otherwise, with the stat's errno: no caller takes the directory for
+    the same mount."""
     def fail(*_a, **_k):
         raise OSError(error, os.strerror(error))
 
-    real_isdir = os.path.isdir
+    real_stat = os.stat
+
+    def stat_fdinfo(path, *args, **kwargs):
+        if path != "/proc/self/fdinfo":
+            return real_stat(path, *args, **kwargs)
+        if fdinfo == "dir":
+            return real_stat(os.path.dirname(os.path.abspath(__file__)))
+        if fdinfo == "a-file":
+            return real_stat(os.path.abspath(__file__))
+        code = {
+            "absent": errno.ENOENT, "a-component-not-a-dir": errno.ENOTDIR,
+            "stat-eacces": errno.EACCES, "stat-eio": errno.EIO,
+        }[fdinfo]
+        raise {errno.ENOENT: FileNotFoundError, errno.ENOTDIR: NotADirectoryError}.get(code, OSError)(
+            code, os.strerror(code)
+        )
+
     monkeypatch.setattr(review_scratch, "open", fail, raising=False)
-    monkeypatch.setattr(os.path, "isdir", lambda p: fdinfo_dir if p == "/proc/self/fdinfo" else real_isdir(p))
-    if unknown:
+    monkeypatch.setattr(os, "stat", stat_fdinfo)
+    if raised is None:
         assert review_scratch._mount_id(0) is None
     else:
-        with pytest.raises(OSError) as raised:
+        with pytest.raises(OSError) as caught:
             review_scratch._mount_id(0)
-        assert (raised.value.errno, raised.value.strerror) == (error, f"cannot check its mount: {os.strerror(error)}")
+        assert (caught.value.errno, caught.value.strerror) == (raised, f"cannot check its mount: {os.strerror(raised)}")
 
 
 def _fake_mount_ids(monkeypatch, ids):
@@ -24936,13 +25002,15 @@ def test_a_round_or_tmp_whose_mount_cannot_be_checked_is_kept_with_that_error(tm
 
 
 @pytest.mark.parametrize("where", ["root", "child"])
-@pytest.mark.parametrize("code", [errno.EMFILE, errno.EACCES, errno.EIO], ids=["emfile", "eacces", "eio"])
+@pytest.mark.parametrize(
+    "code", [errno.EMFILE, errno.ENOENT, errno.ESTALE, errno.EACCES, errno.EIO], ids=["emfile", "enoent", "estale", "eacces", "eio"]
+)
 def test_a_sweep_keeps_a_root_whose_mount_it_cannot_check_with_that_errno(tmp_path, capsys, clock, monkeypatch, where, code):
     """A mount id the sweep cannot read, at the root (its identity check) or at a
     directory its walk enters, keeps the root without judging it, as 'cannot judge'
     with the errno and 'cannot check its mount', never as a mount point: a one-off
-    error (running out of descriptors) is judged again by a later sweep, any other
-    keeps the root with the remove-by-hand advice."""
+    error (running out of descriptors) or a race errno (ENOENT, ESTALE) is judged
+    again by a later sweep, any other keeps the root with the remove-by-hand advice."""
     if not os.path.isdir("/proc/self/fdinfo"):
         pytest.skip("needs /proc/self/fdinfo for a mount id read to fail")
     parent = sweep_parent_dir(tmp_path)
@@ -24954,8 +25022,8 @@ def test_a_sweep_keeps_a_root_whose_mount_it_cannot_check_with_that_errno(tmp_pa
     reason = f"cannot judge: {_q(target)}: [Errno {code}] cannot check its mount: {os.strerror(code)}"
     assert rc == 0 and _reasons(payload).get(root.name) == reason, (payload, err)
     tail = (
-        "not recorded, so a later sweep judges it again" if code == errno.EMFILE
-        else _PERSISTENT_TAIL
+        "not recorded, so a later sweep judges it again" if code in (errno.EMFILE, errno.ENOENT, errno.ESTALE)
+        else _PERSISTENT_TAIL  # a transient or race errno is judged again, at the root's check as in the walk
     )
     assert f"{review_scratch.UNJUDGED_PREFIX}{_q(root)} without judging it: {reason}; {tail}" in err, err
     assert "mount point" not in err, err

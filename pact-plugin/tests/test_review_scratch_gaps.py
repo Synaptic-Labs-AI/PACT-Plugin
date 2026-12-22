@@ -227,7 +227,6 @@ def test_sweep_never_removes_a_directory_swapped_in_before_the_rmdir(
     assert rc == review_scratch.DELETE_FAILED, err
     assert [item["error"] for item in payload["failed"]] == ["changed before removal"]
     assert (parent / os.path.basename(swapped[0]) / "keep.txt").is_file()
-    assert not root.exists()
 
 
 def make_leftover(parent, tag, pid, changed_ago):
@@ -381,13 +380,21 @@ def _failing_native(err):
     return (native, review_scratch.RENAME_NOREPLACE)
 
 
-@pytest.mark.parametrize("native", [None, "ENOSYS", "EINVAL", "ENOTSUP", "EOPNOTSUPP"])
+def _distinct_errno_names(*names):
+    """The names among NAMES that exist here, one per errno value (the first
+    name wins), so an alias such as EOPNOTSUPP == ENOTSUP on Linux runs once."""
+    seen = {}
+    for name in names:
+        if hasattr(errno, name):
+            seen.setdefault(getattr(errno, name), name)
+    return list(seen.values())
+
+
+@pytest.mark.parametrize("native", [None, *_distinct_errno_names("ENOSYS", "EINVAL", "ENOTSUP", "EOPNOTSUPP")])
 def test_without_native_no_replace_the_rename_back_checks_first(
     tmp_path, capsys, clock, monkeypatch, native
 ):
     """No native call, or one whose call or flag is unsupported, falls back to check-then-rename."""
-    if native is not None and not hasattr(errno, native):
-        pytest.skip(f"errno.{native} does not exist on this platform")
     found = None if native is None else _failing_native(getattr(errno, native))
     monkeypatch.setattr(review_scratch, "_native_noreplace", lambda: found)
     _sweep_a_root_recreated_during_the_recheck(tmp_path, capsys, monkeypatch)

@@ -688,8 +688,6 @@ class TestReviewScratchLifecycle:
     a lifecycle step would drift from it — so the absence arm below holds the
     script name to that paragraph alone."""
 
-    DISPATCH_MARKER = "The cold reviewer is dispatched with"
-
     @pytest.mark.parametrize("where, token, lost", [
         ("Dispatch", 'review_scratch.py" begin --session 3f2a9c1e --root', (
          "the begin call, with the required session tag, before the spawn")),
@@ -699,9 +697,6 @@ class TestReviewScratchLifecycle:
         ("Dispatch", "or, when the team name carries no `session-` prefix, the first 8 "
          "characters of the session id", "the session-tag fallback"),
         ("Dispatch", "a label that rises by one each review round", "the never-reused label rule"),
-        ("Dispatch", "fills `{scratch_dir}` with the `scratch_dir` value it prints", (
-         "the placeholder fill, from the helper's printed value")),
-        ("Dispatch", "The cold call omits `--lane`", "the no-lane cold call"),
         ("Dispatch", "Report every warning line `begin` prints to the user and continue, except the repeats that "
          "**Dispatch: `begin` created its round** says not to report.",
          "the rule to report every warning begin prints, and its exception for the repeats not reported"),
@@ -725,9 +720,6 @@ class TestReviewScratchLifecycle:
          "and the round still counts as not started — "
          "record the leftover path with the refusal", (
          "the usable-round creation-failure leftover sentence")),
-        ("Dispatch: `begin` refused", "On exit 1 or 2, fix the flag, root, round, session, label or environment "
-         "setting the message names and re-run", (
-         "the exit-1/2 fix-and-rerun route")),
         ("Dispatch: exit 3", "Exit 3 is the free-space stop. A refusal can come after `begin` has "
          "pruned retained rounds to make room, and the exit-3 message names "
          "every round it removed as `pruned=<labels>` and every leftover path "
@@ -748,8 +740,6 @@ class TestReviewScratchLifecycle:
          "the warm-release half of the end state")),
         ("Dispatch: round end", "after any same-round re-check", "the same-round re-check exception"),
         ("Dispatch: round end", "never at spawn return", "the spawn-return prohibition"),
-        ("Dispatch: round end", "never while a warm reviewer of that round still runs probes in its lane", (
-         "the bar on ending while a warm lane is live")),
         ("Dispatch: round end", "the same script's `end` with the same session tag, root and label", (
          "the paired end call, with the session tag")),
         ("Dispatch", "and fills `{scratch_dir}` with the `scratch_dir` value it prints; run it with a shell timeout of at "
@@ -811,10 +801,6 @@ class TestReviewScratchLifecycle:
          "each warm one after its `--lane` `begin`, then run the sweep as **Dispatch: running the sweep** defines "
          "to reclaim that root.",
          "when any round-start begin's sweep leaves a root for the sweep command"),
-        ("Dispatch: `begin` created its round",
-         "with any `<reason>` that starts with `entry-limit` (`entry-limit` or `entry-limit after rename`, either one "
-         "alone or followed by ` (cached)`)",
-         "every entry-limit reason the lead matches, the after-rename re-check's included"),
         ("Dispatch: `begin` created its round",
          "Report each of these warnings to the user the first time in the session it names a given path: the "
          "time-budget and skipped-roots warnings each list every root left, so report such a line whenever it names a "

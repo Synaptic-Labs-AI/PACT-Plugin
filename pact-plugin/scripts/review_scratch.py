@@ -113,6 +113,7 @@ WALK_LIMIT = 1000000  # entries a liveness walk visits before it keeps the root
 WALK_ON_LIMIT = 100000
 WALK_DEPTH_LIMIT = 128  # directories a liveness walk holds open below the root (one descriptor each)
 TOUCH_EVERY_ENTRIES = 1000  # a deleting sweeper offers to re-stamp its aside this often
+CLOCK_EVERY_ENTRIES = 256  # a walk checks its time budget and offers to re-stamp this often
 GUARD_EVERY_UNLINKS = 64  # a deleting sweeper re-checks its aside before its first unlink below the top, then after every 64
 SWEEP_CACHE = ".pact-review-sweep-cache"  # in the sweeper's own root; never a round
 SWEEP_CACHE_MAX_BYTES = 1 << 20
@@ -304,24 +305,26 @@ PACT_REVIEW_MIN_FREE_GB for begin, with or without --lane, when --min-free-gb
 is not given, or an invalid PACT_REVIEW_ORPHAN_HOURS for sweep when
 --orphan-hours is not given), a root, round or lane begin cannot create
 (including a root it cannot open, such as an unreadable one; a root it opens
-but cannot list is exit 2, 'cannot read root'). A
-round-start begin with an invalid PACT_REVIEW_ORPHAN_HOURS skips its sweep with
-a warning and keeps its own exit; begin --lane, end and prune never read
-PACT_REVIEW_ORPHAN_HOURS, and end, prune and sweep never read
-PACT_REVIEW_MIN_FREE_GB. Exit 2 means a safety refusal, including a root of /,
-a wrong root name, the home directory, a symlinked, non-directory or unsafe
-root, an unreadable root for end and prune, a marker naming another session,
-and, for the sweep command, a missing, unopenable or unsafe sweep parent (not
-checked when the sweep is disabled). Exit 3 means free space below the
-threshold or unmeasurable (begin, fail closed). Exit 4 means a deletion failed
-after one retry. Exit 5 means the command stopped on an unexpected error, shown
-as one last line, 'review-scratch: error: COMMAND stopped on an unexpected
-error: "TYPE: MESSAGE"'; before it, begin and prune print their warnings and
-'COMMAND stopped before it finished: pruned=LABELS', with failed= for each
-leftover and, for begin, made= for each round, tmp, lane or lane tmp directory
-it made (a root it made stays, as on any refusal), naming what was done before
-the stop; a re-run completes the rest. Reports and warnings go to stderr.
-"""
+but cannot list is exit 2, 'cannot read root', which begin, making the root
+0o700 as it opens it, reaches only through a race or a denial outside ordinary
+permissions (a security module such as SELinux, or a FUSE or network filesystem
+refusing the listing). A round-start begin with an invalid
+PACT_REVIEW_ORPHAN_HOURS skips its sweep with a warning and keeps its own exit;
+begin --lane, end and prune never read PACT_REVIEW_ORPHAN_HOURS, and end, prune
+and sweep never read PACT_REVIEW_MIN_FREE_GB. Exit 2 means a safety refusal,
+including a root of /, a wrong root name, the home directory, a symlinked,
+non-directory or unsafe root, an unreadable root for end and prune, a marker
+naming another session, and, for the sweep command, a missing, unopenable or
+unsafe sweep parent (not checked when the sweep is disabled). Exit 3 means free
+space below the threshold or unmeasurable (begin, fail closed). Exit 4 means a
+deletion failed after one retry. Exit 5 means the command stopped on an
+unexpected error, shown as one last line, 'review-scratch: error: COMMAND
+stopped on an unexpected error: "TYPE: MESSAGE"'; before it, begin and prune
+print their warnings and 'COMMAND stopped before it finished: pruned=LABELS',
+with failed= for each leftover and, for begin, made= for each round, tmp, lane
+or lane tmp directory it made (a root it made stays, as on any refusal), naming
+what was done before the stop; a re-run completes the rest. Reports and
+warnings go to stderr. """
 
 HELP_BEGIN = f"""\
 Create round --label (and, with --lane, that lane) under --root, remove the
@@ -1999,10 +2002,17 @@ def _mount_id(fd):
         with open(f"/proc/self/fdinfo/{fd}", "rb") as info:
             data = info.read(4096)
     except OSError as exc:
-        if exc.errno in (errno.ENOENT, errno.ENOTDIR) and not os.path.isdir("/proc/self/fdinfo"):
-            return None
+        failed = exc
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+            try:
+                if not stat.S_ISDIR(os.stat("/proc/self/fdinfo").st_mode):
+                    return None
+            except (FileNotFoundError, NotADirectoryError):
+                return None  # no /proc/self/fdinfo: only st_dev is compared
+            except OSError as stat_exc:
+                failed = stat_exc  # cannot tell whether it exists: kept on this errno
         # Never a mount it saw: the caller keeps the directory on this errno.
-        raise OSError(exc.errno, f"cannot check its mount: {exc.strerror}") from exc
+        raise OSError(failed.errno, f"cannot check its mount: {failed.strerror}") from exc
     for line in data.splitlines():
         if line.startswith(b"mnt_id:"):
             try:
@@ -2628,9 +2638,14 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None,
 def _error_verdict(exc):
     """The walk verdict for an OSError: "error" (judged again) for a transient or
     race errno, "persistent-error" (the by-hand advice, lasting) for any other."""
-    if exc.errno in TRANSIENT_ERRNOS or exc.errno in WALK_RACE_ERRNOS:
-        return "error"
-    return "persistent-error"
+    return "error" if _judged_again(exc) else "persistent-error"
+
+
+def _judged_again(exc):
+    """True for an errno a later sweep judges again rather than keeping for good: a
+    transient one, or a race with a change to the tree (WALK_RACE_ERRNOS). The walk
+    and the sweep's mount check of a root or aside share this rule."""
+    return exc.errno in TRANSIENT_ERRNOS or exc.errno in WALK_RACE_ERRNOS
 
 
 def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, facts):
@@ -2707,7 +2722,7 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
                         return facts["first"], []
                     if entry_cap and visited > WALK_LIMIT:
                         return ("entry-limit", child), []
-                    if visited % 256 == 0:
+                    if visited % CLOCK_EVERY_ENTRIES == 0:
                         if out_of_time():
                             return ("budget", child), []
                         maybe_touch()
@@ -3920,7 +3935,7 @@ class _SweepCandidate:
             other_mount = _other_mount(self.fd, self.parent_fd, [MOUNT_UNREAD])
         except OSError as exc:
             return self.kept_on_error(
-                f"cannot judge: {quoted(self.display)}: {exc}", exc.errno in TRANSIENT_ERRNOS, self.fst
+                f"cannot judge: {quoted(self.display)}: {exc}", _judged_again(exc), self.fst
             )
         if other_mount:
             return self.kept_unsafe(MOUNT_ROOT_REASON, self.fst)  # a same-device mount at the root or aside itself
