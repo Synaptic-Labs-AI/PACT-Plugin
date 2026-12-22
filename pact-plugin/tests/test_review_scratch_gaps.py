@@ -325,7 +325,9 @@ def test_a_second_sweeper_leaves_a_live_sweepers_aside_alone(tmp_path, capsys, c
         if not second and name.startswith(review_scratch.SWEEPING_PREFIX):
             # Flag first: an inner sweeper that judges this aside must reach the real walk.
             second.append((name, None))
-            second[0] = (name, review_scratch.sweep_parent(str(parent), "22222222", 96, False, []))
+            second[0] = (name, review_scratch.sweep_parent(
+                str(parent), "22222222", review_scratch.DEFAULT_ORPHAN_HOURS, False, []
+            ))
         return real_judge(fd, display, now, threshold_s, deadline, **kwargs)
 
     monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge_with_a_concurrent_sweep)
@@ -573,7 +575,7 @@ def test_a_disabled_non_hex_begin_says_nothing_about_the_sweep(tmp_path, capsys,
     with a non-8-hex tag prints no sweep line at all, the tag warning included."""
     parent = tmp_path / "parent"
     parent.mkdir(mode=0o700)
-    own = make_session_root(parent, "aaaaaaaa", files=("r01/old.txt",))
+    other_root = make_session_root(parent, "aaaaaaaa", files=("r01/old.txt",))
     root = parent / "pact-review-aaaaaaaa-6fce"
     rc, out, err = run(
         capsys, "begin", "--root", str(root), "--session", "aaaaaaaa-6fce",
@@ -582,7 +584,7 @@ def test_a_disabled_non_hex_begin_says_nothing_about_the_sweep(tmp_path, capsys,
     assert rc == 0, err
     assert [line for line in err.splitlines() if "sweep" in line] == [], err
     assert json.loads(out)["swept"] == []
-    assert own.is_dir()
+    assert other_root.is_dir()
 
 
 def test_a_non_hex_begin_gets_no_pasteable_sweep_command(tmp_path, capsys, monkeypatch):
@@ -1210,7 +1212,10 @@ def test_open_dir_at_reports_a_no_follow_chmod_cpython_refuses_as_the_denial(tmp
     real_chmod = os.chmod
     monkeypatch.setattr(review_scratch, "PROC_FD_DIR", str(tmp_path / "no-proc"))
 
-    def refusing_chmod(*_args, **_kwargs):
+    calls = []
+
+    def refusing_chmod(*args, **kwargs):
+        calls.append((args, kwargs))
         raise refusal
 
     monkeypatch.setattr(review_scratch.os, "chmod", refusing_chmod)
@@ -1222,6 +1227,9 @@ def test_open_dir_at_reports_a_no_follow_chmod_cpython_refuses_as_the_denial(tmp
     finally:
         os.close(parent_fd)
         real_chmod(tmp_path / "locked", 0o700)
+    # The PermissionError is the repair's, not the first open's: the no-follow chmod ran once.
+    assert len(calls) == 1, calls
+    assert calls[0][1].get("follow_symlinks") is False, calls
 
 
 def _refusal_line(err):
@@ -1407,3 +1415,49 @@ def test_the_refusal_route_reads_the_refused_path_not_failed_entries():
         "end the round at that end state. Judge this by the path the refusal itself refuses, never by a "
         "leftover it lists from a rolled-back `begin`."
     ) in text
+
+
+def test_begin_counts_a_cap_round_whose_removal_failed_in_kept(lane_root, capsys, monkeypatch):
+    """A round the --keep cap chose whose removal failed is still in the root: it is
+    reported in failed= (exit 4) and counted in kept=, like every listed round left."""
+    real_remove = review_scratch.safe_remove_at
+    stuck = lane_root / "r00"
+
+    def failing(root_fd, label, path, *args, **kwargs):
+        if label == "r00":
+            return [review_scratch._Failure((path, "OSError: [Errno 5] Input/output error"))]
+        return real_remove(root_fd, label, path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "safe_remove_at", failing)
+    rc, _out, err = _lane_begin(capsys, lane_root, label="r02", keep="2")
+    assert rc == review_scratch.DELETE_FAILED, err
+    assert stuck.is_dir()
+    assert f"failed={_q(stuck)}" in err, err
+    assert " kept=3 pruned=0 " in err, err
+
+
+@pytest.mark.parametrize("race", [False, True], ids=["made-by-begin", "made-by-another-first"])
+def test_begin_names_a_root_by_what_its_create_met(tmp_path, capsys, monkeypatch, race):
+    """A root absent at begin's look but made by someone else before begin's mkdir is
+    one begin found, so its failed open reads 'cannot open root'; one begin made
+    itself reads 'cannot create root'. Exit 1 either way."""
+    root = tmp_path / "pact-review-3f2a9c1e"
+    real = os.path.realpath(tmp_path) + "/pact-review-3f2a9c1e"
+    real_mkdir = review_scratch.os.mkdir
+
+    def mkdir(path, *args, **kwargs):
+        if os.fspath(path) == real and race:
+            real_mkdir(path, *args, **kwargs)  # another session wins the race
+            raise FileExistsError(errno.EEXIST, "File exists", path)
+        return real_mkdir(path, *args, **kwargs)
+
+    def denied(path, *args, **kwargs):
+        raise PermissionError(errno.EACCES, "Permission denied", path)
+
+    monkeypatch.setattr(review_scratch.os, "mkdir", mkdir)
+    monkeypatch.setattr(review_scratch, "_fchmod_private_dir", denied)
+    rc, out, err = _lane_begin(capsys, root)
+    assert rc == review_scratch.USAGE, err
+    assert out == ""
+    verb = "open" if race else "create"
+    assert f"review-scratch: error: cannot {verb} root {_q(real)}: [Errno 13] Permission denied" in err, err

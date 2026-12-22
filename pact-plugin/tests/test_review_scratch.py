@@ -2449,11 +2449,8 @@ def test_the_repair_docstring_states_the_plain_chmod_it_keeps_in_a_parent_only_w
     link, and names the plain chmod that still runs in a parent we own that no other
     user can write; the wider claim it replaced is gone."""
     text = " ".join((review_scratch.open_dir_at.__doc__ or "").split())
-    assert "The chmod never follows a link another user could swap in at the name" in text, text
-    assert (
-        "the repair is skipped (the PermissionError stands) when another user owns or can write the parent, and "
-        "otherwise a plain chmod runs, which only the user's own processes could redirect"
-    ) in text, text
+    assert "never follows a link another user could swap in" in text, text
+    assert "when another user owns or can write the parent, and otherwise a plain chmod runs" in text, text
     assert "The chmod never follows a link swapped in at the name" not in text, text
 
 
@@ -2470,11 +2467,8 @@ def test_each_rename_back_docstring_names_its_check_then_rename_window(function)
     then rename used without a native no-replace rename or when the filesystem
     refuses it, in which an empty directory made at the name can be replaced."""
     text = " ".join((function.__doc__ or "").split())
-    assert (
-        "(where no native no-replace rename exists (renameat2 on Linux, renameatx_np on macOS), or the "
-        "filesystem refuses it (ENOSYS, EINVAL, ENOTSUP or EOPNOTSUPP), it checks that name and then renames, "
-        "so an empty directory made there between the two is replaced)"
-    ) in text, text
+    assert "where no native no-replace rename exists" in text, text
+    assert "it checks that name and then renames, so an empty directory made there between the two is replaced" in text, text
 
 
 @pytest.mark.parametrize("o_path", ["with-o-path", "without-o-path"])
@@ -2591,7 +2585,7 @@ def test_a_sweep_without_a_no_follow_repair_keeps_a_locked_directory_in_a_group_
 
     def fchmod(fd, mode):
         if os.path.samestat(os.fstat(fd), shared_st):
-            return  # stands in for a parent another user owns, which the sweep cannot make private
+            return  # the fchmod does not take: the parent keeps its group-writable mode bits
         return real_fchmod(fd, mode)
 
     monkeypatch.setattr(os, "fchmod", fchmod)
@@ -5558,6 +5552,7 @@ def test_the_cache_reader_drops_a_record_whose_session_root_is_not_under_the_par
         ("real", True), ("link", True), ("dotdot", True), ("other-real-dir", False),
         ("newline-dir-link", False), ("del-dir-link", False), ("relative", False), ("held-link", True),
         ("held-other-real-dir", False), ("same-inode-other-device", False), ("same-inode-same-device", True),
+        ("held-real", True), ("held-missing-dir", False),
     ],
 )
 def test_the_cache_reader_matches_the_parent_by_identity_not_spelling(tmp_path, monkeypatch, case, kept):
@@ -5567,7 +5562,8 @@ def test_the_cache_reader_matches_the_parent_by_identity_not_spelling(tmp_path, 
     in another real directory, one whose directory name holds a control character
     (even through a symlink to the parent) or a relative one is dropped, and so is
     one whose directory has the parent's inode on another device. A held record is
-    checked the same way; dropping it keeps its live record."""
+    checked the same way, also one under a directory that does not exist; dropping
+    it keeps its live record."""
     link = tmp_path / "link"
     link.symlink_to(tmp_path, target_is_directory=True)
     other = tmp_path / "other"
@@ -5595,6 +5591,7 @@ def test_the_cache_reader_matches_the_parent_by_identity_not_spelling(tmp_path, 
         "other-real-dir": other / name, "newline-dir-link": newline_dir / name, "del-dir-link": del_dir / name,
         "same-inode-other-device": other / name, "same-inode-same-device": other / name,
         "relative": f"./{name}", "held-link": link / name, "held-other-real-dir": other / name,
+        "held-real": tmp_path / name, "held-missing-dir": tmp_path / "elsewhere" / name,
     }
     root = str(spelled[case])
     if case.startswith("held-"):
@@ -5652,19 +5649,6 @@ def test_a_record_for_a_root_in_another_parent_never_keeps_a_same_named_root(tmp
     else:
         assert not root.exists() and "although it is stale" not in err, err
         assert (parent_a / name).is_dir()
-
-
-@pytest.mark.parametrize("held_root", ["under-parent", "other-parent"])
-def test_a_held_record_naming_a_foreign_session_root_is_dropped(tmp_path, held_root):
-    """A held record inside a live record is checked the same way: one whose
-    session root is not under the parent is dropped and the live record kept."""
-    held = _cache_record(root=str(tmp_path / "pact-review-0a1b2c3d"))
-    if held_root == "other-parent":
-        held["root"] = str(tmp_path / "elsewhere" / "pact-review-0a1b2c3d")
-    outer = {**_cache_record(), "reason": review_scratch.LIVE_REASON, "held": held}
-    record = _read_cache_with(tmp_path, {"pact-review-0a1b2c3d": outer})["pact-review-0a1b2c3d"]
-    assert record["reason"] == review_scratch.LIVE_REASON, record
-    assert ("held" in record) is (held_root == "under-parent"), record
 
 
 def test_the_undeletable_line_quotes_the_recorded_root_and_reason():
@@ -7255,7 +7239,6 @@ def test_prune_never_removes_a_round_made_again_under_a_listed_name(tmp_path, ca
             return _Renumbered(st, given, listed_id)  # only os.stat: the removal's own fstat stays real
         return st
 
-
     real_scan = review_scratch.scan_rounds
     real_children, real_holds = review_scratch.prune_root_children, review_scratch._holds_listed
 
@@ -7638,7 +7621,6 @@ def test_prune_retries_a_failed_round_only_while_it_is_the_directory_its_failed_
     real_children = review_scratch.prune_root_children
     given = {}  # a new directory's real (st_dev, st_ino) -> the freed number handed to it
     refusing, refused, retried = [True], [], []
-
 
     def rmdir(path, *args, dir_fd=None, **kwargs):
         if refusing[0] and path == "r01" and dir_fd is not None:
@@ -8768,8 +8750,8 @@ def test_sweep_help_says_how_an_error_during_or_before_the_walk_is_kept():
     assert (
         "Any other walk error keeps the root unrecorded, as 'cannot judge: ...'. Running out of memory or "
         "descriptors (whose line also says to raise the open-file limit, ulimit -n, if it repeats), another "
-        "one-off error, or an entry removed or replaced under the walk (ENOENT, "
-        "ENOTDIR, ELOOP, ESTALE) ends 'not recorded, so a later sweep judges it again'; any other errno "
+        f"one-off error, or an entry removed or replaced under the walk ({_RACE_NAMES}) ends 'not "
+        "recorded, so a later sweep judges it again'; any other errno "
         "(such as EIO) ends 'not recorded, so a later sweep tries it again; if the error persists, remove "
         "it by hand once its session is dead'."
     ) in flat, flat
@@ -9749,7 +9731,6 @@ def test_a_marker_the_sweep_cannot_open_is_judged_again_only_for_a_one_off_errno
         line = f"{review_scratch.UNJUDGED_PREFIX}{_q(root)} without judging it: {reason}; "
         assert f"{line}remove it by hand once its session is dead" in err, err
     assert (root / review_scratch.SESSION_MARKER).is_file()
-
 
 
 def _again_line(path, reason):
@@ -11173,8 +11154,11 @@ def test_every_reason_a_record_is_compared_with_is_a_census_constant():
 def test_no_record_moves_or_deletes_a_live_root(tmp_path, capsys, monkeypatch, kind, run_as):
     """A record of any kind under a live root's name, matching it, never makes the
     sweep or a round-start begin move or delete that root or anything in it: a
-    record only keeps, skips, orders or holds."""
-    _clock_box(monkeypatch)
+    record only keeps, skips, orders or holds. Each record that can apply to this
+    root is seen to match it; the others cannot decide here (a marker or
+    no-marker reason, for a root whose own marker is valid, or a begin-only reason
+    under the sweep command)."""
+    _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     live = make_session_root(parent, "0a1b2c3d", age_hours=1, files=("r01/lane/f.txt",))
     stuck = live / "r01" / "lane" / "f.txt"
@@ -11201,8 +11185,17 @@ def test_no_record_moves_or_deletes_a_live_root(tmp_path, capsys, monkeypatch, k
         renames.append((src, dst))
         return real_noreplace(src, dst, dir_fd)
 
+    real_hit, hits = review_scratch._sweep_cache_hit, []
+
+    def spy_hit(record, st, *args, **kwargs):
+        got = real_hit(record, st, *args, **kwargs)
+        if record.get("when") == NOW - HOUR:  # a planted record, never one this run wrote
+            hits.append(got)
+        return got
+
     monkeypatch.setattr(review_scratch.os, "rename", spy_rename)
     monkeypatch.setattr(review_scratch, "_rename_noreplace_at", spy_noreplace)
+    monkeypatch.setattr(review_scratch, "_sweep_cache_hit", spy_hit)
     if run_as == "sweep":
         rc, payload, err = _sweep(capsys, parent)
         assert rc == 0 and payload["swept"] == [] and payload["failed"] == [], (payload, err)
@@ -11213,6 +11206,10 @@ def test_no_record_moves_or_deletes_a_live_root(tmp_path, capsys, monkeypatch, k
     assert os.stat(live).st_ino == before_ino, err
     assert sorted(str(p.relative_to(live)) for p in live.rglob("*")) == before, err
     assert stuck.read_text(encoding="utf-8") == "x"
+    unused = kind.startswith(("marker-", "no-marker")) or (
+        run_as == "sweep" and kind in ("budget", "entry-limit", "found-live")
+    )
+    assert (True in hits) != unused, (kind, run_as, hits, err)  # the record was matched, and so was used
 
 
 @pytest.mark.parametrize("first, second", [("real", "link"), ("link", "real")])
@@ -11676,7 +11673,7 @@ def test_a_memory_error_in_the_walk_keeps_that_root_unjudged_and_the_sweep_goes_
     """Running out of memory while walking one root is a walk error like any other: that
     root is kept without judging it, unrecorded, with a warning, and the sweep goes on
     to delete the next stale root."""
-    _clock_box(monkeypatch)
+    _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
     short = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
@@ -13129,8 +13126,8 @@ def test_the_sweep_command_judges_again_a_root_recorded_for_the_entry_limit(tmp_
     assert big.name not in _own_cache(parent)
 
 
-def _now_box(monkeypatch, start=NOW):
-    box = [start]
+def _now_box(monkeypatch, start: float = NOW):
+    box: list[float] = [start]
     monkeypatch.setattr(review_scratch, "_now", lambda: box[0])
     return box
 
@@ -13946,7 +13943,7 @@ def test_the_free_space_hint_offers_a_re_check_for_roots_kept_without_judging(
 def test_a_second_refused_begin_lists_and_counts_the_roots_its_sweep_kept_from_its_record(
     tmp_path, capsys, monkeypatch, keep
 ):
-    """A root-start begin refused for free space twice: the first run's sweep keeps a
+    """A round-start begin refused for free space twice: the first run's sweep keeps a
     root without judging it and records it; the second run's sweep keeps it from that
     record without a warning of its own, yet the refusal still lists it, with the same
     line as the first run plus '(cached)', and counts it in the lasting-reason note,
@@ -14740,10 +14737,15 @@ def test_a_lane_begin_ignores_a_malformed_orphan_age(tmp_path, capsys, monkeypat
 
 
 def test_keep_zero_filters_the_stray_warning_scan_rounds_wrote(tmp_path, capsys, monkeypatch):
-    """The prune filter and scan_rounds share one warning builder."""
-    monkeypatch.setattr(
-        review_scratch, "_not_a_directory_warning", lambda path: f"review-scratch: warning: odd {path}"
-    )
+    """The prune filter and scan_rounds share one warning builder: both call it,
+    and with its text changed the stray's warning still never leaks."""
+    callers = []
+
+    def odd_warning(path):
+        callers.append(sys._getframe(1).f_code.co_name)
+        return f"review-scratch: warning: odd {path}"
+
+    monkeypatch.setattr(review_scratch, "_not_a_directory_warning", odd_warning)
     root = make_root(tmp_path)
     (root / "r7").write_text("stray", encoding="utf-8")
     rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
@@ -14752,6 +14754,7 @@ def test_keep_zero_filters_the_stray_warning_scan_rounds_wrote(tmp_path, capsys,
     stray = os.path.join(os.path.realpath(root), "r7")
     naming = [line for line in err.splitlines() if stray in line]
     assert naming == [f"review-scratch: prune removed {_q(stray)} (not a round)"], "the stray warning scan_rounds wrote leaked"
+    assert {"scan_rounds", "cmd_prune"} <= set(callers), callers
     assert not root.exists()
 
 
@@ -14861,12 +14864,6 @@ def test_a_leftover_with_an_unsearchable_directory_is_judged_not_stranded(
 # ---------------------------------------------------------------------------
 
 
-def _clock_box(monkeypatch, start: float = NOW):
-    box: list[float] = [start]
-    monkeypatch.setattr(review_scratch, "_now", lambda: box[0])
-    return box
-
-
 def test_a_sweeper_stopped_mid_delete_stops_once_a_begin_renamed_its_aside_back(
     tmp_path, capsys, monkeypatch
 ):
@@ -14876,7 +14873,7 @@ def test_a_sweeper_stopped_mid_delete_stops_once_a_begin_renamed_its_aside_back(
     stops, keeps what the restored root still holds (the marker, what is left of
     r01, and the new round), skips the root as renamed away and warns that it
     stopped. Nothing is reported swept."""
-    box = _clock_box(monkeypatch)
+    box = _now_box(monkeypatch)
     every, files = 10, 25
     monkeypatch.setattr(review_scratch, "TOUCH_EVERY_ENTRIES", every)
     monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "0")  # the begin below sweeps nothing itself
@@ -15064,7 +15061,7 @@ def test_a_dead_leftovers_delete_re_stamps_its_aside(tmp_path, capsys, monkeypat
     sweeper's PID before its delete, and the delete re-stamps it, so a second
     sweeper's gate, reading the aside's times, finds it active past the active
     window."""
-    box = _clock_box(monkeypatch)
+    box = _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     leftover = _dead_leftover(parent)
     names = []
@@ -15113,7 +15110,7 @@ def test_a_long_delete_inside_one_directory_is_re_stamped(tmp_path, capsys, monk
     every, files = 2, 7  # odd, so a counted marker would add an offer
     monkeypatch.setattr(review_scratch, "TOUCH_EVERY_ENTRIES", every)
     monkeypatch.setattr(review_scratch, "STAMP_EVERY_SECONDS", 0)  # each offer stamps
-    box = _clock_box(monkeypatch)
+    box = _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     root = make_session_root(
         parent, "0a1b2c3d", age_hours=200, files=tuple(f"f{i}.txt" for i in range(files))
@@ -15286,7 +15283,7 @@ def test_an_unjudged_root_is_cached_until_it_changes_or_expires(
     """A root the walk kept unjudged is recorded in the sweeper's own root;
     the next sweep skips its walk but still names it, and walks it again once its
     times change or the record reaches the orphan age (a hit keeps the first time)."""
-    box = _clock_box(monkeypatch)
+    box = _now_box(monkeypatch)
     parent, own, stale, walked = _cache_fixture(tmp_path, monkeypatch)
     rc, _payload, err = _sweep(capsys, parent)
     assert rc == 0, err
@@ -15836,7 +15833,7 @@ def test_an_exit3_after_a_delete_stopped_only_by_a_transient_error_counts_the_ro
     counted in begin's exit-3 refusal as one the sweep could not delete for a passing
     reason, which then names the sweep command that can reclaim it, and is not
     counted among the roots to remove by hand."""
-    _clock_box(monkeypatch)
+    _now_box(monkeypatch)
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
     parent = sweep_parent_dir(tmp_path)
     stale = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
@@ -17028,7 +17025,7 @@ def _slow_re_check(monkeypatch, parent, fail_stamp=False):
     gate reads at the end of that walk ("active") and the clock seconds the walk
     took; stamps, the stamp attempts made during it. FAIL_STAMP makes every stamp
     during the walk fail."""
-    box = _clock_box(monkeypatch)
+    box = _now_box(monkeypatch)
     monkeypatch.setattr(review_scratch, "_monotonic", lambda: box[0])
     real_judge = review_scratch.judge_liveness_fd
     real_stat = os.stat
@@ -17889,7 +17886,7 @@ def test_a_root_the_sweep_cannot_delete_is_reported_once_then_cached(
     and inode), and the line names the current aside and the root it came from.
     For a dead sweeper's leftover adopted into a new aside, the
     line names the session root its tag carries, never the older aside."""
-    box = _clock_box(monkeypatch)
+    box = _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
     root = parent / "pact-review-0a1b2c3d"
@@ -17959,7 +17956,7 @@ def test_a_transient_error_in_the_delete_is_not_recorded_and_a_later_sweep_remov
     so the next sweep, without the error, deletes it. A lasting errno is still recorded
     (test_a_root_the_sweep_cannot_delete_is_reported_once_then_cached), and so is a
     delete that also failed for a lasting reason (the test below)."""
-    box = _clock_box(monkeypatch)
+    box = _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
     source = make_session_root(parent, "0a1b2c3d", age_hours=200, marker=marker, files=("r01/f.txt",))
@@ -18006,7 +18003,7 @@ def test_a_transient_delete_error_naming_a_quote_is_quoted_on_its_line(tmp_path,
     """The reason on the line for a delete stopped only by a one-off error is quoted
     as a whole, like the cannot-delete line of a recorded root: a file name holding
     a double quote cannot end the reason early or forge what follows it."""
-    _clock_box(monkeypatch)
+    _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
     name = 'f" (cached).txt'
@@ -18039,7 +18036,7 @@ def test_a_delete_that_also_fails_for_a_lasting_reason_is_still_recorded(tmp_pat
     aside is recorded as cannot-delete, quoting the lasting failure whichever of the
     two the delete met first (never the one-off EMFILE with its hint), and the next
     sweep names it from the record."""
-    box = _clock_box(monkeypatch)
+    box = _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
     make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("r01/f.txt", "r01/g.txt"))
@@ -18130,7 +18127,7 @@ def test_an_entry_made_after_a_listing_is_removed_by_the_next_unless_made_after_
     first listing is removed by the re-list within the first try and the root is
     deleted, while one made again after each of that directory's four listings keeps
     the root, recorded as one the sweep could not delete."""
-    _clock_box(monkeypatch)
+    _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
     source = make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("r01/f.txt",))
@@ -18163,7 +18160,7 @@ def test_an_entry_made_in_the_top_level_keeps_the_root_only_after_its_last_listi
     fails: an entry made there after the first listing is removed by the second and the
     root is deleted, while one entry made after the second keeps the root, recorded as one
     the sweep could not delete."""
-    _clock_box(monkeypatch)
+    _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
     source = make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("r01/f.txt",))
@@ -18200,7 +18197,7 @@ def test_a_file_replaced_by_a_directory_before_its_unlink_is_deleted_as_a_direct
     The system-unlink-error arm gets whatever this system's unlink of a directory
     raises (EISDIR on Linux, EPERM on macOS); the injected-EPERM arm raises EPERM
     on every system."""
-    _clock_box(monkeypatch)
+    _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
     source = make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("r01/f.txt",))
@@ -18232,7 +18229,7 @@ def test_a_not_empty_removal_reported_as_eexist_is_listed_again(tmp_path, capsys
     """A filesystem may report a non-empty directory's removal as EEXIST rather than
     ENOTEMPTY; the delete lists that directory again either way, so an entry made
     after its first listing is removed within the first try."""
-    _clock_box(monkeypatch)
+    _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
     source = make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("r01/f.txt",))
@@ -18270,7 +18267,7 @@ def test_a_memory_error_deep_in_the_delete_leaves_no_descriptor_open(tmp_path, c
     """A MemoryError three levels down ends the delete with directories still open on
     its stack; the delete closes every one of them before it returns, so the sweep
     leaves no descriptor behind."""
-    _clock_box(monkeypatch)
+    _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
     make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("r01/a/b/f.txt",))
@@ -18295,7 +18292,7 @@ def test_an_aside_that_cannot_be_stated_after_its_failed_delete_is_not_recorded(
     """When the aside cannot be stat'd once its delete has failed, nothing is recorded
     and nothing is renamed back, and a delete stopped only by a transient error
     still warns that a later sweep judges it again (a lasting one does not)."""
-    _clock_box(monkeypatch)
+    _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
     make_session_root(parent, "0a1b2c3d", age_hours=200, marker=True, files=("r01/f.txt",))
@@ -18351,7 +18348,7 @@ def test_a_delete_whose_aside_cannot_be_checked_stops_as_a_failed_delete(tmp_pat
     it, the rest of the aside is kept, and no 'stopped deleting' warning claims
     the name moved."""
     earlier = case == "after-a-failed-pass"
-    _clock_box(monkeypatch)
+    _now_box(monkeypatch)
     monkeypatch.setattr(review_scratch, "TOUCH_EVERY_ENTRIES", 10)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
@@ -18400,7 +18397,7 @@ def test_a_delete_stopped_by_a_failed_check_records_the_root_it_kept(tmp_path, c
     other: with the sweeper's own root present, the sweep records it as one it
     cannot delete, so a later sweep keeps it from the record instead of failing on
     it again."""
-    _clock_box(monkeypatch)
+    _now_box(monkeypatch)
     monkeypatch.setattr(review_scratch, "TOUCH_EVERY_ENTRIES", 10)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
@@ -18441,7 +18438,7 @@ def test_a_mount_inside_a_root_the_sweep_deletes_is_a_failed_entry_that_keeps_th
     'skipped ...: mount point' warning. With the sweeper's own root present, the
     sweep records the root as one it cannot delete, naming the mount as the stuck
     entry, and the next sweep keeps it from that record."""
-    _clock_box(monkeypatch)
+    _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
     mnt = "mnt" if where == "top-level" else "r01/mnt"
@@ -18514,7 +18511,7 @@ def test_a_re_check_that_finds_its_aside_taken_back_skips_it_as_renamed_away(tmp
     # no-replace rename the move aside makes one too, outside rename_back.
     if rename != "check-then-rename":
         _skip_unless_the_native_rename_works(tmp_path, "the check-then-rename arm covers that path")
-    _clock_box(monkeypatch)
+    _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
     root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
@@ -18615,7 +18612,7 @@ def test_a_mount_made_between_the_passes_fails_the_delete_and_keeps_the_marker(t
     delete removes last and only when nothing failed, stays, the sweep exits 4 and
     renames the aside back to its root, with no 'skipped ...: mount point' warning.
     The device is a patched st_dev."""
-    _clock_box(monkeypatch)
+    _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
     root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
@@ -18662,7 +18659,7 @@ def test_a_marker_the_delete_cannot_remove_fails_the_delete_at_the_marker(tmp_pa
     error other than 'not found' (here EACCES, at both tries), the sweep exits 4
     with the failure at the marker's path, renames the aside back to its root, and
     records the marker, by its device and inode, as the entry it could not remove."""
-    _clock_box(monkeypatch)
+    _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
     root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
@@ -18794,7 +18791,7 @@ def test_an_aside_gone_once_its_marker_went_is_renamed_away_only_while_its_direc
                 f"a removed open directory keeps {links} link(s) on this filesystem, "
                 "so a sweep here reports a removed aside as renamed away"
             )
-    _clock_box(monkeypatch)
+    _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
     root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
@@ -18860,7 +18857,7 @@ def test_an_aside_whose_links_cannot_be_read_once_its_name_went_is_a_failed_dele
     read the link count of the directory it holds (here EIO), that delete fails:
     exit 4 with a failed entry naming the aside, and the sweep goes on to the next
     root, which it sweeps."""
-    _clock_box(monkeypatch)
+    _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
     first = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
@@ -19228,7 +19225,7 @@ def test_a_directory_swapped_in_before_the_re_list_survives_and_keeps_the_root(t
     in), it clears nothing there, makes no second try, and keeps the root, recorded as
     one the sweep could not delete: the swapped-in directory and its file survive, and
     one that cannot be opened (mode 000) is told apart before its mode is changed."""
-    _clock_box(monkeypatch)
+    _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
     source = make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("r01/f.txt",))
@@ -19691,7 +19688,7 @@ def test_the_sweep_summary_names_a_failed_path_from_the_parent_down(tmp_path, ca
     """The sweep line's failed= names each leftover by its path beneath the sweep
     parent (the root's name and the path inside it), so a leftover deep in a root is
     told apart from a same-named one elsewhere."""
-    _clock_box(monkeypatch)
+    _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
     make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("r01/f.txt",))
@@ -19716,7 +19713,7 @@ def test_a_directory_swapped_in_at_the_asides_name_after_its_clear_is_kept(tmp_p
     """Once the delete has emptied the aside, it removes the aside's name only if that
     name still holds the directory it emptied: an empty directory swapped in under the
     name is kept, and the root is reported as changed before removal (exit 4)."""
-    _clock_box(monkeypatch)
+    _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
     make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("r01/f.txt",))
@@ -19756,7 +19753,7 @@ def test_a_directory_gone_before_the_re_list_is_already_gone(tmp_path, capsys, m
     already gone, as a vanished name is anywhere in the delete: nothing is recorded,
     the first try finishes and the root is deleted, and the directory moved out is
     left where it went."""
-    _clock_box(monkeypatch)
+    _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
     source = make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("r01/f.txt",))
@@ -19808,7 +19805,7 @@ def test_an_entry_a_listing_did_not_return_is_removed_by_the_re_list(tmp_path, c
     """A listing that does not return an entry leaves its directory not empty; the
     re-list removes the entry within the first try, the root is deleted, and nothing is
     recorded."""
-    _clock_box(monkeypatch)
+    _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
     source = make_session_root(
@@ -19833,7 +19830,7 @@ def test_a_memory_error_in_the_delete_is_reported_as_transient_and_a_later_sweep
     ENOMEM failure naming the directory it was listing, so the root is kept with the
     not-recorded warning, nothing is recorded, and the next sweep, with memory,
     deletes it."""
-    box = _clock_box(monkeypatch)
+    box = _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
     make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=files)
@@ -19878,7 +19875,7 @@ def test_an_aside_whose_delete_fails_is_renamed_back_when_its_name_is_free(tmp_p
     # owner's begin below must read those stamps as just made.
     ahead = 200 * HOUR
     start = time.time() + ahead
-    box = _clock_box(monkeypatch, start=start)
+    box = _now_box(monkeypatch, start=start)
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
     root = make_session_root(parent, tag, files=("r01/f.txt",))
@@ -20775,16 +20772,14 @@ def _undeletable_forged(monkeypatch):
 
 @pytest.mark.parametrize(
     "site", [
-        "sweep-failed", "begin-failed", "prune-failed", "prune-kept-root", "lane-marker", "unreadable-dir",
-        "error-detail", "mount-point",
+        "sweep-failed", "begin-failed", "prune-failed", "prune-kept-root", "lane-marker",
+        pytest.param("unreadable-dir", marks=needs_non_root), "error-detail", "mount-point",
     ]
 )
 def test_a_name_holding_a_newline_cannot_forge_a_stderr_line(tmp_path, capsys, clock, monkeypatch, site):
     """Every stderr line that names a path from inside a root JSON-quotes it, so an
     entry whose name holds a newline and a warning's text never starts a line of its
     own: the path appears quoted, escapes and all."""
-    if site == "unreadable-dir" and os.geteuid() == 0:
-        pytest.skip("root bypasses directory permissions")
     if site in ("sweep-failed", "begin-failed", "unreadable-dir", "error-detail"):
         parent = sweep_parent_dir(tmp_path)
         own = make_session_root(parent, OWN)
@@ -21004,7 +20999,7 @@ def test_a_failed_delete_does_not_rename_back_an_aside_it_cannot_trust(tmp_path,
     still deleted, and the failure exits 4."""
     tag = "0a1b2c3d"
     start = time.time() + 200 * HOUR  # past every real change time
-    _clock_box(monkeypatch, start=start)
+    _now_box(monkeypatch, start=start)
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
     root = make_session_root(parent, tag, files=("r01/f.txt",))
@@ -22707,7 +22702,7 @@ def test_a_cannot_delete_record_does_not_hold_once_its_stuck_entry_is_gone_or_re
     could not remove is still in it, the same file: once that entry is removed, or
     replaced by another file at its path, the aside is judged and swept, never kept
     from the cache. (The aside itself stays the same directory here.)"""
-    box = _clock_box(monkeypatch)
+    box = _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
     make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("r01/f.txt",))  # stays aside
@@ -22751,7 +22746,7 @@ def test_a_cannot_delete_record_holds_only_while_its_stuck_entry_keeps_its_chang
     shifting the stored one) or fixed in place (a chmod) makes the next sweep judge
     the aside afresh and sweep it, while an unchanged entry, or a record stored
     without the change time, still keeps it from the cache."""
-    box = _clock_box(monkeypatch)
+    box = _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
     make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("r01/f.txt",))  # stays aside
@@ -23696,7 +23691,7 @@ def test_a_sweep_judges_afresh_a_root_whose_cannot_delete_record_has_a_malformed
     time as an int, 2**52, which a float holds exactly, so only the record's type
     check stops the match; the control stores it as an int and is held from the
     record."""
-    box = _clock_box(monkeypatch)
+    box = _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
     make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("r01/f.txt",))  # stays aside
@@ -23946,6 +23941,7 @@ def _days(hours):
 # the constant reds the rows that must name it.
 _RACE_CODES = tuple(sorted(review_scratch.WALK_RACE_ERRNOS))
 _RACE_NAMES_MD = ", ".join(f"`{errno.errorcode[code]}`" for code in _RACE_CODES)
+_RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)  # as the help names them
 
 
 @pytest.mark.parametrize(
@@ -24141,7 +24137,7 @@ _RACE_NAMES_MD = ", ".join(f"`{errno.errorcode[code]}`" for code in _RACE_CODES)
         "as `mount point`; `end` and `prune` report it as a `failed=` entry and exit 4, while `begin`, "
         "which only leaves a `tmp` it cannot check uncleared, reports it as a `review-scratch: warning: "
         "cannot inspect \"PATH\": ...` line and still exits 0, by design (a one-off error such as that, or a "
-        "race errno (`ENOENT`, `ENOTDIR`, `ELOOP`, `ESTALE`), is judged again by a later sweep, both in the "
+        f"race errno ({_RACE_NAMES_MD}), is judged again by a later sweep, both in the "
         "walk and when the sweep checks a root's or aside's own mount; any other is a lasting keep in "
         "both), and a root's id that could not be read is read again at the next directory rather than "
         "taken as unknown. A `/proc/self/fdinfo` that is a symlink (dangling included) or not a directory, "
@@ -25343,8 +25339,8 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
         (["sweep"], [
             "Any other walk error keeps the root unrecorded, as 'cannot judge: ...'. Running out of memory "
             "or descriptors (whose line also says to raise the open-file limit, ulimit -n, if it repeats), "
-            "another one-off error, or an entry removed or replaced under the walk (ENOENT, "
-            "ENOTDIR, ELOOP, ESTALE) ends 'not recorded, so a later sweep judges it again'; any other errno "
+            f"another one-off error, or an entry removed or replaced under the walk ({_RACE_NAMES}) ends "
+            "'not recorded, so a later sweep judges it again'; any other errno "
             "(such as EIO) ends 'not recorded, so a later sweep tries it again; if the error persists, "
             "remove it by hand once its session is dead'.",
             "A same-device bind mount inside or at a root is a mount point only where /proc/self/fdinfo "

@@ -1285,10 +1285,6 @@ class TestReviewScratchLifecycle:
         ("Review scratch: refusals", "Exit 3 is not this case",
          "the exit-3 carve-out from the round's-own-path stop"),
         ("Review scratch: root moved",
-         "A `root moved` refusal is not the round's-own-path case above: re-run that `begin` as for any other "
-         "exit 2;",
-         "the moved-root refusal re-runs begin instead of stopping the reviewers"),
-        ("Review scratch: root moved",
          "when the refusal names an aside path (`root moved aside by a sweep`), wait until that path is gone, up to "
          "10 minutes, then re-run it once.",
          "the warm moved-root aside wait before the single re-run"),

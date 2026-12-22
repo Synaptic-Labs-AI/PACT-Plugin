@@ -280,6 +280,13 @@ class TestStep3ReviewScratchSweep:
             "step 3 no longer prunes after the sweep"
         )
         assert (
+            '`prune --session 3f2a9c1e --root "${TMPDIR:-/tmp}/pact-review-3f2a9c1e" --keep 0`, with the same '
+            "tag in place of `3f2a9c1e`. That"
+        ) in step3, (
+            "step 3 no longer says the prune after the sweep takes the sweep's session tag in place of "
+            "the example one"
+        )
+        assert (
             "report a non-zero exit and every warning line the sweep prints, and "
             "continue the session"
         ) in step3, (

@@ -70,6 +70,7 @@ TRANSIENT_ERRNOS = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EI
 # An entry removed or replaced while the walk reaches it (a live session at work), so
 # a walk stopped by one is judged again, like a transient errno.
 WALK_RACE_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ESTALE})
+WALK_RACE_NAMES = ", ".join(errno.errorcode[code] for code in sorted(WALK_RACE_ERRNOS))  # for the help
 # Ends an unrecorded keep for any other errno; not JUDGED_AGAIN_TAIL, so exit 3 counts it as lasting.
 PERSISTENT_ERROR_TAIL = (
     "not recorded, so a later sweep tries it again; if the error persists, remove it by hand once "
@@ -597,7 +598,7 @@ directory between the sweep's stat and open is skipped without a warning
 ('changed during check'). Any other walk error keeps the root unrecorded, as
 'cannot judge: ...'. Running out of memory or descriptors (whose line also says
 to raise the open-file limit, ulimit -n, if it repeats), another one-off error,
-or an entry removed or replaced under the walk (ENOENT, ENOTDIR, ELOOP, ESTALE)
+or an entry removed or replaced under the walk ({WALK_RACE_NAMES})
 ends 'not recorded, so a later sweep judges it again'; any other errno (such as
 EIO) ends 'not recorded, so a later sweep tries it again; if the error
 persists, remove it by hand once its session is dead'. Either way, a root
@@ -1428,7 +1429,9 @@ def _ensure_private_dir(path, seen=None):
     not the one seen (another session's sweep moved or removed it, and maybe
     another directory took the name); a path made in that case is removed again
     when empty. Any other failure, including a parent that vanished before path
-    was made or a path this call made that is gone at the open, stays OSError.
+    was made or a path this call made that is gone at the open, stays OSError;
+    one raised after the mkdir carries found_existing, True when path was
+    already there (this call did not make it).
     """
     if seen is not None and not os.path.lexists(path):
         raise RootVanished(errno.ENOENT, os.strerror(errno.ENOENT), path)
@@ -1465,9 +1468,11 @@ def _ensure_private_dir(path, seen=None):
         return _fchmod_private_dir(path, expect=seen)
     except RootVanished:
         raise
-    except FileNotFoundError as exc:
-        if not created and not os.path.lexists(path):
+    except OSError as exc:
+        if isinstance(exc, FileNotFoundError) and not created and not os.path.lexists(path):
             raise RootVanished(*exc.args) from exc
+        # What this attempt met, for the caller's message: a path it did not make was there.
+        setattr(exc, "found_existing", not created)
         raise
 
 
@@ -3030,11 +3035,12 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
     returns one ASIDE_MOVED failure while fd's directory still has a link (a
     begin renamed it back, or it was moved), else nothing (another sweeper
     removed it); this is decided before fd is closed, so its inode is not reused.
-    A name found holding another directory at the final check, once the tree is
-    emptied and the marker gone, returns one IDENTITY_CHANGED failure (exit 4), not
-    ASIDE_MOVED: nothing of the judged directory is left to keep where it now is,
-    and the directory now at the name was never judged, so it is kept and named as
-    a failed delete, as for any delete whose emptied directory's name was taken.
+    A name found holding any other entry (a directory, file or link) at the final
+    check, once the tree is emptied and the marker gone, returns one
+    IDENTITY_CHANGED failure (exit 4), not ASIDE_MOVED: nothing of the judged
+    directory is left to keep where it now is, and the entry now at the name was
+    never judged, so it is kept and named as a failed delete, as for any delete
+    whose emptied directory's name was taken.
 
     The window left: a delete resumed after that rename removes, before a check
     stops it, the one entry it had just checked (an empty directory, or a
@@ -5602,8 +5608,8 @@ def cmd_begin(args, progress=None):
     except RootVanished:
         raise Refusal(root_moved_refusal(root_real))
     except OSError as exc:
-        # Still exit 1, as documented; only a root begin found is named as one it could not open.
-        verb = "create" if root_state is None else "open"
+        # Still exit 1, as documented; a root the attempt found (not made) is one it could not open.
+        verb = "open" if getattr(exc, "found_existing", False) else "create"
         raise UsageError(f"cannot {verb} root {quoted(root_real)}: {_error_text(exc)}")
     try:
         warnings = progress.warnings
@@ -5723,10 +5729,8 @@ def cmd_begin(args, progress=None):
         # failed, only when the round was created before that re-check.
         ensure_root_at_path(root_fd, root_real, before_round=True)
         # Only the rounds it removes are held open, and only once the kept slots are known.
-        _, cap_kept = remove_listed_rounds(root_fd, doomed, stats, pins, "begin", warnings, failures, pruned)
+        remove_listed_rounds(root_fd, doomed, stats, pins, "begin", warnings, failures, pruned)
         release_pins(pins)  # begin never retries a removal
-        # A round the cap chose but kept as changed or unheld stays, like a survivor.
-        retained = list(survivors) + [item for item in doomed if item[1] in cap_kept]
         for path, _, _ in survivors:
             # One first-open record per round for both clears, holding the round's
             # identity from the start, so the lane clear checks the round even when
@@ -6107,10 +6111,11 @@ def cmd_begin(args, progress=None):
             if isinstance(exc, Refusal):
                 raise Refusal(message) from exc
             raise UsageError(message) from exc
-        # kept= counts the listed safe rounds still in the root (whichever prune left
-        # them) plus this round, judged through the root begin holds; an unsafe round
-        # skipped by the accounting is not counted.
-        kept_rounds = [path for path, _, _ in retained if present_at(root_fd, root_real, path)]
+        # kept= counts the listed safe rounds still in the root, whichever prune chose
+        # them and however their removal went (kept as changed, or failed and also in
+        # failed=), plus this round, judged through the root begin holds; an unsafe
+        # round skipped by the accounting is not counted.
+        kept_rounds = [path for path, _, _ in safe_others if present_at(root_fd, root_real, path)]
         kept_rounds.append(round_dir)
     finally:
         for fd in (lane_tmp_fd, lane_fd, tmp_fd, round_fd):
