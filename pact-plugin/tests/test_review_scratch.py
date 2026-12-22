@@ -8793,6 +8793,8 @@ def _record_table_read_by(first_cell):
     for line in lines[start + 1:]:
         if not line.startswith("#"):
             break
+        if len(line) < 3:
+            continue  # a bare '#' line holds no cell
         if line[2] != " " and cells:
             rows.append((cells, reads))
             cells, reads = [], []
@@ -11975,8 +11977,9 @@ def test_no_review_scratch_test_patches_os_kill():
     proc_pid = re.compile(r"/proc/\d")
     tests = Path(__file__).resolve().parent
     found = []
-    for module in ("test_review_scratch.py", "test_review_scratch_gaps.py"):
-        tree = ast.parse((tests / module).read_text(encoding="utf-8"))
+    for path in (tests / "test_review_scratch.py", tests / "test_review_scratch_gaps.py", Path(review_scratch.__file__)):
+        module = path.name
+        tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             line = getattr(node, "lineno", 0)
             if isinstance(node, ast.Attribute) and node.attr in banned:
@@ -11995,8 +11998,6 @@ def test_no_review_scratch_test_patches_os_kill():
                     ):
                         found.append(f"{module}:{line}: an interpolated /proc/PID path")
     assert found == [], found
-    script = Path(review_scratch.__file__).read_text(encoding="utf-8")
-    assert f"os.{kill}" not in script and pidfd not in script
 
 
 def test_leftover_owner_mode_gate_runs_before_the_activity_check(tmp_path, capsys, clock, monkeypatch):
@@ -20666,10 +20667,11 @@ def test_a_change_time_alone_keeps_an_entry_live_except_a_searchable_directory(t
         # 100 h: the set-back mtimes (200 h) are stale and a change time renewed during
         # this test is fresh however slowly the host runs it.
         verdict = review_scratch.judge_liveness_fd(fd, str(root), time.time(), 100 * HOUR)
+        changed = os.stat(target).st_ctime  # before the restoring chmod, which renews r01's change time
     finally:
         os.close(fd)
         (root / "r01").chmod(0o700)
-    assert os.stat(target).st_ctime > old + 100 * HOUR  # the change time is fresh in every arm
+    assert changed > old + 100 * HOUR  # the change time the walk saw is fresh in every arm
     if kind == "searchable-directory":
         assert verdict[0] == "stale", verdict
     else:
@@ -26022,8 +26024,8 @@ def test_a_mount_id_that_cannot_be_read_is_unknown_only_where_fdinfo_is_absent(
     def fail(*_a, **_k):
         raise OSError(error, os.strerror(error))
 
-    if error is None and not os.path.isdir("/proc/self/fdinfo"):
-        pytest.skip("needs /proc/self/fdinfo for a read to succeed")
+    if raised == "read" and not os.path.isdir("/proc/self/fdinfo"):
+        pytest.skip("needs /proc/self/fdinfo for a read to succeed")  # the lasting cases fake its lstat
     fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         with monkeypatch.context() as mp:
@@ -26240,9 +26242,8 @@ def test_a_sweep_keeps_a_root_by_hand_where_fdinfo_is_a_file_or_a_symlink(
     directory whose reads succeed), the sweep keeps the root without judging it at
     the root's own mount check, before any read, naming what fdinfo is, with the
     remove-by-hand advice: never as a mount point, and never as an error a later
-    sweep judges again."""
-    if not os.path.isdir("/proc/self/fdinfo"):
-        pytest.skip("needs /proc/self/fdinfo for a mount id read")
+    sweep judges again. The faked lstat raises before any read, so no real /proc is
+    needed."""
     parent = sweep_parent_dir(tmp_path)
     root = make_session_root(parent, "0a1b2c3d", age_hours=200)
     target = root

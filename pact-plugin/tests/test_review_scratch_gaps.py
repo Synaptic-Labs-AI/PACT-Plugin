@@ -1,9 +1,16 @@
 """Arms for review_scratch.py branches no other test covered.
 
 Each arm pins one deletion- or refusal-deciding branch so that breaking the
-branch reds the arm: the future-slack edge of the sweep's liveness rule, the
-heartbeat's foreign-owner refusal, the private-root owner check, and the
-identity re-check before a swept root's final rmdir.
+branch reds the arm: the future-slack edge of the sweep's liveness rule; the
+heartbeat's foreign-owner refusal and its rewrite of a whitespace-only marker;
+the private-root owner check (end and prune included); the identity re-check
+before a swept root's final rmdir; a leftover's active window (its age, a recent
+change time, a second sweeper leaving a live aside alone, and a running delete
+re-stamping its aside); the rename back never replacing a re-created root, with
+and without a native no-replace rename; the session-tag check (a non-hex sweep or
+begin); the exit-3 lines naming a disabled sweep and the roots kept without
+judging; wrap-up's sweep keeping a root an earlier sweep could not delete; and
+the usage and task-template text these depend on.
 """
 
 import ctypes
@@ -774,7 +781,11 @@ class _OrderedListing:
 @pytest.mark.parametrize("order", ["natural", "reversed", "marker-first", "marker-last"])
 def test_a_running_delete_keeps_its_aside_active(tmp_path, capsys, monkeypatch, order):
     """The deleting sweeper re-stamps the aside at each directory it enters, so a
-    delete that outlives LEFTOVER_ACTIVE_SECONDS still reads as active.
+    delete that outlives LEFTOVER_ACTIVE_SECONDS still reads as active. The aside is
+    stat'ed at the unlink of the first file of r01/a and r01/b and again at the
+    second's: the clock passes the active window at the first, after its directory
+    was stamped, so that stat reads stale, and only a stamp at the directory entered
+    after it makes the second read active.
 
     Each listing order is forced, so the arm does not depend on the filesystem's
     own order. Only unlinks inside r01/a and r01/b are judged: in some orders the
@@ -804,5 +815,6 @@ def test_a_running_delete_keeps_its_aside_active(tmp_path, capsys, monkeypatch, 
         )
     rc, out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(parent))
     assert rc == 0, err
-    assert len(seen) >= 2, "the delete never reached a second file"
+    assert len(seen) == 2, "the delete did not reach both files"
+    assert not review_scratch._leftover_active(seen[0]), "the first stat already read a stamp past the window"
     assert review_scratch._leftover_active(seen[-1]), "the aside looked abandoned mid-delete"

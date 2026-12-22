@@ -726,14 +726,13 @@ class TestReviewScratchLifecycle:
          "as `failed=\"<path>\": \"<error>\"`, with both the path and the error JSON-quoted, so treat "
          "those rounds as gone before the retry", (
          "the exit-3 prune disclosure, its reporting, and the pruned rounds treated as gone")),
-        ("Dispatch: exit 3", "never improvise a scratch path outside the root", (
-         "the no-improvised-scratch bar")),
         ("Dispatch: `begin` created its round", "`begin` exits 4 only when a deletion failed while beginning the round: "
          "the round IS created and its JSON is valid", (
          "the exit-4 usable-round contract")),
         ("Dispatch: `begin` created its round", "dispatch and continue with the leftover path recorded", (
          "the exit-4 dispatch-and-record consequence")),
-        ("Dispatch: round end", "The cold reviewer deletes nothing", "the cold reviewer's delete bar"),
+        ("Dispatch: round end", "**Dispatch: round end.** The cold reviewer deletes nothing. The round's scratch end state is", (
+         "the cold reviewer's delete bar")),
         ("Dispatch: round end", "The round's scratch end state is the only moment the lead runs the same script's `end`", (
          "the whole-round delete timing")),
         ("Dispatch: round end", 'a valid cold report or the "Cold lane did not run" line', (
@@ -741,7 +740,8 @@ class TestReviewScratchLifecycle:
         ("Dispatch: round end", "every warm reviewer of that round has been accepted or stopped", (
          "the warm-release half of the end state")),
         ("Dispatch: round end", "after any same-round re-check", "the same-round re-check exception"),
-        ("Dispatch: round end", "never at spawn return", "the spawn-return prohibition"),
+        ("Dispatch: round end", "after any same-round re-check; never at spawn return, because the same-round re-check "
+         "resumes against the clone inside `{scratch_dir}`, and never while", "the spawn-return prohibition"),
         ("Dispatch: round end", "the same script's `end` with the same session tag, root and label", (
          "the paired end call, with the session tag")),
         ("Dispatch", "and fills `{scratch_dir}` with the `scratch_dir` value it prints; run it with a shell timeout of at "
@@ -980,9 +980,21 @@ class TestReviewScratchLifecycle:
                     "instructions and the CHANGELOG keeps the reasons"
                 )
 
-    def test_dispatch_states_the_records_rule_as_an_instruction(self):
-        """The one-session records rule is an instruction, not a description.
-        Only a word-for-word return of the old wording (after folding) is caught."""
+    def test_the_no_improvised_scratch_bar_ends_the_exit_3_paragraph(self):
+        """The no-improvised-scratch bar is the paragraph's last clause, so nothing
+        appended after it can narrow or reverse it."""
+        exit3 = " ".join(_substep(_dispatch_block(), "Dispatch: exit 3").split())
+        assert exit3.endswith(
+            'or record the "Cold lane did not run" line and stop the round; never improvise a scratch path outside the root.'
+        ), (
+            "the **Dispatch: exit 3.** paragraph no longer ends on its no-improvised-scratch bar"
+        )
+
+    def test_dispatch_drops_the_descriptive_records_sentence(self):
+        """The one-session records rule is stated as an instruction, which
+        test_dispatch_substep_clause_present pins; this checks only that the old
+        descriptive sentence is gone. Only a word-for-word return of it (after
+        folding) is caught."""
         assert _folded("The sweep's records last only for the session that wrote them") not in _folded(_dispatch_block()), (
             "the Dispatch paragraph describes the one-session records rule; it states it as an instruction"
         )
@@ -1159,81 +1171,83 @@ class TestReviewScratchLifecycle:
         assert dispatch.index("first dispatch the round's cold and warm reviewers") < sweep
 
     def test_warm_review_scratch_paragraph_present(self):
+        """Each rule sits in the Review scratch sub-step paragraph that owns it."""
         region = _review_scratch_block()
-        for token, lost in (
-            ("--lane", "the per-reviewer lane argument"),
-            ("lowercased with underscores replaced by dashes", (
+        for label, token, lost in (
+            ("Review scratch", "the lead runs the review-scratch helper's `begin` with the round's session tag, root "
+             "and label, `--lane` set to the reviewer's name", "the per-reviewer lane argument"),
+            ("Review scratch", "lowercased with underscores replaced by dashes", (
              "the lane slug derivation")),
-            ("the lane must match `[a-z0-9][a-z0-9-]*` and must not be `tmp`, which "
+            ("Review scratch", "the lane must match `[a-z0-9][a-z0-9-]*` and must not be `tmp`, which "
              "is reserved for the round's own temp directory", (
              "the lane shape and the reserved-tmp rule")),
-            ("when the slug fails that shape or is reserved use `lane-1`, "
+            ("Review scratch", "when the slug fails that shape or is reserved use `lane-1`, "
              "`lane-2`, … in dispatch order instead", "the lane slug fallback"),
-            ("a lane name with a bad shape or the reserved spelling is a usage error "
+            ("Review scratch", "a lane name with a bad shape or the reserved spelling is a usage error "
              "(exit 1), a naming problem to fix with that fallback, not a safety "
              "failure to stop the round for", "the lane-name naming carve-out"),
-            ("An exit-4 warm-lane `begin` is usable: dispatch that reviewer and "
+            ("Review scratch", "An exit-4 warm-lane `begin` is usable: dispatch that reviewer and "
              "record the leftover path it reports", "the warm exit-4 usable case"),
-            ("On exit 1 or 2, fix the lane flag or path and re-run that `begin` "
+            ("Review scratch: refusals", "On exit 1 or 2, fix the lane flag or path and re-run that `begin` "
              "once", "the warm exit-1/2 fix-and-retry rule"),
-            ("stop the remaining warm dispatches and record the refusal in the "
+            ("Review scratch: refusals", "stop the remaining warm dispatches and record the refusal in the "
              "review doc", "the mid-round stop-and-record rule"),
-            ("leave the reviewers already dispatched to reach their own end state", (
+            ("Review scratch: refusals", "leave the reviewers already dispatched to reach their own end state", (
              "the live-lane disposition")),
-            ("the round's scratch end state then covers every warm reviewer "
+            ("Review scratch: refusals", "the round's scratch end state then covers every warm reviewer "
              "actually dispatched", "the mid-round end-state definition"),
-            ("stop the reviewers already running with `TaskStop` first and end "
+            ("Review scratch: refusals", "stop the reviewers already running with `TaskStop` first and end "
              "the round at that end state", "the round-path refusal recovery"),
-            ("A `root moved` refusal is not the round's-own-path case above: re-run "
+            ("Review scratch: root moved", "A `root moved` refusal is not the round's-own-path case above: re-run "
              "that `begin` as for any other exit 2;", (
              "the moved-root refusal re-runs begin instead of stopping the reviewers")),
-            ("Exit 3 is not this case: its free-space message names the root, "
+            ("Review scratch: refusals", "Exit 3 is not this case: its free-space message names the root, "
              "but it keeps the exit-3 disposition above, so the reviewers "
              "already dispatched run to their own end state", (
              "the exit-3-is-not-the-round-path-refusal clarification")),
-            ("An `end` that refuses for the same path removes nothing:", (
+            ("Review scratch: refusals", "An `end` that refuses for the same path removes nothing:", (
              "the end-fallback lead-in")),
-            ("fix what the refusal names — make an unsafe path private and "
+            ("Review scratch: refusals", "fix what the refusal names — make an unsafe path private and "
              "owned by the current user — and retry `end` once; if it still "
              "exits 2, or the refusal is a session marker mismatch that a "
              "permission change cannot fix, record the refusal and the round "
              "path in the review doc and continue, leaving the round on disk "
              "named in that record", "the end recovery fallback"),
-            ("A mid-round refusal is never the round-not-started case", (
+            ("Review scratch: refusals", "A mid-round refusal is never the round-not-started case", (
              "the mid-round versus not-started distinction")),
-            ("When the cold `begin` used an explicit `--min-free-gb` (or the "
+            ("Review scratch: refusals", "When the cold `begin` used an explicit `--min-free-gb` (or the "
              "round was started under `PACT_REVIEW_MIN_FREE_GB`), carry the "
              "same threshold to every warm-lane `begin` for the round; without "
              "one, the default threshold applies and exit 3 stops the remaining "
              "warm dispatches as described above", (
              "the warm-lane free-space threshold carry rule")),
-            ("The reviewer writes probe copies and clones under that lane "
+            ("Review scratch: lane paths", "The reviewer writes probe copies and clones under that lane "
              "directory", "the reviewer's write-location rule"),
-            ("A later `begin` clears a retained round's `tmp/` and, only for a "
+            ("Review scratch: lane paths", "A later `begin` clears a retained round's `tmp/` and, only for a "
              "lane registered by its `.pact-review-lane-<lane>` marker, that "
              "lane's `tmp/`; a direct child with no marker — the cold "
              "reviewer's clone — is never cleared", (
              "the lane registry and retained-round clearing rule")),
-            ("The lead passes `<scratch_dir>/<lane>`, the `lane` path `begin` "
+            ("Review scratch: lane paths", "The lead passes `<scratch_dir>/<lane>`, the `lane` path `begin` "
              "prints, in the reviewer's Task B description as its scratch path", (
              "the lane path handoff into Task B")),
-            ("set `TMPDIR` to the `lane_tmp` path `begin` prints", (
+            ("Review scratch: lane paths", "set `TMPDIR` to the `lane_tmp` path `begin` prints", (
              "the per-lane TMPDIR handoff")),
-            ("for every test and lint command and never to pass `--basetemp`", (
+            ("Review scratch: lane paths", "for every test and lint command and never to pass `--basetemp`", (
              "the per-lane TMPDIR rule and basetemp bar")),
-            ("a child of the round directory", "the lane's place in the round"),
-            ("For a reviewer reused by `SendMessage` in a verify-only re-review, "
+            ("Review scratch: lane paths", "a child of the round directory", "the lane's place in the round"),
+            ("Review scratch: lane paths", "For a reviewer reused by `SendMessage` in a verify-only re-review, "
              "the lead runs `begin` again under the new round's session tag, "
              "root and label with that reviewer's lane", (
              "the reused-reviewer lead actor and lane")),
-            ("because `SendMessage` is not a dispatch", (
+            ("Review scratch: lane paths", "because `SendMessage` is not a dispatch", (
              "why the reused reviewer needs a new begin")),
-            ("never creates a review directory at the scratchpad root", (
+            ("Review scratch: lane paths", "never creates a review directory at the scratchpad root", (
              "the bar on scratchpad-root review directories")),
-            ("The round's scratch end state, defined in **Dispatch: round end**, removes "
+            ("Review scratch: lane paths", "The round's scratch end state, defined in **Dispatch: round end**, removes "
              "every lane with the round.", "the lane's whole-round removal timing"),
         ):
-            assert token in region, f"the warm **Review scratch.** paragraph lost {lost}"
+            assert token in _substep(region, label), f"the warm **{label}.** paragraph lost {lost}"
 
     @pytest.mark.parametrize("label, token, lost", [
         ("Review scratch",
