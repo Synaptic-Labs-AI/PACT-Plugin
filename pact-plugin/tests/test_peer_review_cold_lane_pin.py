@@ -92,7 +92,6 @@ maintenance: the rows are exact substrings, so a punctuation-only edit inside a
 pinned span (a semicolon replaced by a period, say) reds a row even though the
 meaning is unchanged, and the row must be updated with the prose.
 """
-import json
 import re
 from pathlib import Path
 
@@ -729,7 +728,7 @@ class TestReviewScratchLifecycle:
         ("Dispatch: `begin` created its round", "`begin` exits 4 only when a deletion failed while beginning the round: "
          "the round IS created and its JSON is valid", (
          "the exit-4 usable-round contract")),
-        ("Dispatch: `begin` created its round", "dispatch and continue with the leftover path recorded", (
+        ("Dispatch: `begin` created its round", "the round IS created and its JSON is valid, so dispatch and continue with the leftover path recorded", (
          "the exit-4 dispatch-and-record consequence")),
         ("Dispatch: round end", "**Dispatch: round end.** The cold reviewer deletes nothing. The round's scratch end state is", (
          "the cold reviewer's delete bar")),
@@ -1186,7 +1185,8 @@ class TestReviewScratchLifecycle:
         """Each rule sits in the Review scratch sub-step paragraph that owns it."""
         region = _review_scratch_block()
         for label, token, lost in (
-            ("Review scratch", "the lead runs the review-scratch helper's `begin` with the round's session tag, root "
+            ("Review scratch", "Before dispatching a warm reviewer, the lead runs the review-scratch helper's `begin` with "
+             "the round's session tag, root "
              "and label, `--lane` set to the reviewer's name", "the per-reviewer lane argument"),
             ("Review scratch", "lowercased with underscores replaced by dashes", (
              "the lane slug derivation")),
@@ -1204,11 +1204,12 @@ class TestReviewScratchLifecycle:
              "once", "the warm exit-1/2 fix-and-retry rule"),
             ("Review scratch: refusals", "stop the remaining warm dispatches and record the refusal in the "
              "review doc", "the mid-round stop-and-record rule"),
-            ("Review scratch: refusals", "leave the reviewers already dispatched to reach their own end state", (
+            ("Review scratch: refusals", "— do not dispatch that reviewer or any later warm reviewer of the round, "
+             "and leave the reviewers already dispatched to reach their own end state", (
              "the live-lane disposition")),
             ("Review scratch: refusals", "the round's scratch end state then covers every warm reviewer "
              "actually dispatched", "the mid-round end-state definition"),
-            ("Review scratch: refusals", "stop the reviewers already running with `TaskStop` first and end "
+            ("Review scratch: refusals", "rather than the lane's, stop the reviewers already running with `TaskStop` first and end "
              "the round at that end state", "the round-path refusal recovery"),
             ("Review scratch: root moved", "A `root moved` refusal is not the round's-own-path case above: re-run "
              "that `begin` as for any other exit 2;", (
@@ -1219,7 +1220,7 @@ class TestReviewScratchLifecycle:
              "the exit-3-is-not-the-round-path-refusal clarification")),
             ("Review scratch: refusals", "An `end` that refuses for the same path removes nothing:", (
              "the end-fallback lead-in")),
-            ("Review scratch: refusals", "fix what the refusal names — make an unsafe path private and "
+            ("Review scratch: refusals", "removes nothing: fix what the refusal names — make an unsafe path private and "
              "owned by the current user — and retry `end` once; if it still "
              "exits 2, or the refusal is a session marker mismatch that a "
              "permission change cannot fix, record the refusal and the round "
@@ -1243,7 +1244,7 @@ class TestReviewScratchLifecycle:
             ("Review scratch: lane paths", "The lead passes `<scratch_dir>/<lane>`, the `lane` path `begin` "
              "prints, in the reviewer's Task B description as its scratch path", (
              "the lane path handoff into Task B")),
-            ("Review scratch: lane paths", "set `TMPDIR` to the `lane_tmp` path `begin` prints", (
+            ("Review scratch: lane paths", "together with the rule to set `TMPDIR` to the `lane_tmp` path `begin` prints", (
              "the per-lane TMPDIR handoff")),
             ("Review scratch: lane paths", "for every test and lint command and never to pass `--basetemp`", (
              "the per-lane TMPDIR rule and basetemp bar")),
@@ -1307,10 +1308,12 @@ class TestReviewScratchLifecycle:
         ("Review scratch: round recreated", "When a warm-lane `begin` warns that it `recreated it empty`", (
          "the trigger for the recreated-round recovery")),
         ("Review scratch: round recreated",
-         "re-run `begin` with the same label and `--lane` for every other warm reviewer of the round already "
+         "`recreated it empty`, re-run `begin` with the same label and `--lane` for every other warm reviewer of the "
+         "round already "
          "dispatched", "the lane re-run for the other dispatched warm reviewers"),
         ("Review scratch: round recreated",
-         "send every reviewer already dispatched the rebuild message, each as **Review scratch: root moved** defines",
+         "dispatched and send every reviewer already dispatched the rebuild message, each as **Review scratch: root "
+         "moved** defines",
          "the rebuild message to every dispatched reviewer"),
         ("Review scratch: round recreated", "then dispatch this reviewer.", (
          "dispatching the reviewer whose begin recreated the round")),
@@ -2954,8 +2957,8 @@ def test_the_documented_failed_shape_is_what_the_helper_prints():
     path, error = "/tmp/pact-review-3f2a9c1e/r01 cópy\nnext", 'OSError: [Errno 16] "busy"'
     printed = review_scratch.format_failures([(path, error)])
     for form in forms:
-        filled = form.replace('"<path>"', json.dumps(path, ensure_ascii=False)).replace(
-            '"<error>"', json.dumps(error, ensure_ascii=False))
+        filled = form.replace('"<path>"', review_scratch.quoted(path)).replace(
+            '"<error>"', review_scratch.quoted(error))
         assert "<" not in filled, f"{form!r} keeps a placeholder outside quotes"
         assert printed == "; " + filled, (printed, form)
 

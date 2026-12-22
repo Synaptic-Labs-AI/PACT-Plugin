@@ -310,8 +310,8 @@ is not given, or an invalid PACT_REVIEW_ORPHAN_HOURS for sweep when
 (including a root it cannot open, such as an unreadable one; a root it opens
 but cannot list is exit 2, 'cannot read root', which begin, making the root
 0o700 as it opens it, reaches only through a race or a denial outside ordinary
-permissions (a security module such as SELinux, or a FUSE or network filesystem
-refusing the listing). A round-start begin with an invalid
+permissions, such as a security module like SELinux or a FUSE or network
+filesystem refusing the listing). A round-start begin with an invalid
 PACT_REVIEW_ORPHAN_HOURS skips its sweep with a warning and keeps its own exit;
 begin --lane, end and prune never read PACT_REVIEW_ORPHAN_HOURS, and end, prune
 and sweep never read PACT_REVIEW_MIN_FREE_GB. Exit 2 means a safety refusal,

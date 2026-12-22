@@ -321,8 +321,8 @@ class TestStep3ReviewScratchSweep:
             ("and sticky or without group and other write permission; if",
              "the remedy names sticky as the shared choice and offers the TMPDIR route"),
         ):
-            # This absence check catches only a word-for-word return of the old wording.
-            assert gone not in step3, f"step 3 still says {gone!r}, against the rule that {rule}"
+            # This absence check catches only the old wording, in any case or line wrap.
+            assert _folded(gone) not in _folded(step3), f"step 3 still says {gone!r}, against the rule that {rule}"
 
     def test_the_sweep_runs_before_the_keep_0_prune(self, step3):
         # DESIGN-INTENT: the sweep reads its cannot-delete records from this

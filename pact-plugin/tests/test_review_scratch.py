@@ -115,6 +115,19 @@ def make_root(tmp_path, name="pact-review-test"):
     return root
 
 
+def _budget_spent_at_once(monkeypatch):
+    """Begin's sweep budget is spent before its first check, whatever order
+    _monotonic is read in: the clock stands still and the deadline begin passes
+    is moved before it. The sweep command, which passes none, runs unbounded."""
+    monkeypatch.setattr(review_scratch, "_monotonic", lambda: 1e9)
+    real = review_scratch.sweep_parent
+
+    def sweep_parent(*args, deadline=None, **kwargs):
+        return real(*args, deadline=None if deadline is None else 0.0, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "sweep_parent", sweep_parent)
+
+
 def _same_dir(fd, path):
     """True when the open directory fd is the directory at path."""
     st, at = os.fstat(fd), os.stat(path)
@@ -3139,7 +3152,7 @@ def test_a_failed_round_that_cannot_be_read_is_never_listed_as_pruned(tmp_path, 
     make_round(root, "r02", mtime=2_000)
     real_remove = review_scratch.safe_remove_at
     real_stat = os.stat
-    failed = []
+    failed, denied = [], []
 
     def fail_r01(parent_fd, name, display_path, warnings, expected=None, confirmed=None, listed=None):
         if name == "r01":
@@ -3149,6 +3162,7 @@ def test_a_failed_round_that_cannot_be_read_is_never_listed_as_pruned(tmp_path, 
 
     def unreadable_once_failed(path, *args, **kwargs):
         if failed and path == "r01" and kwargs.get("dir_fd") is not None:
+            denied.append(path)
             raise PermissionError(errno.EACCES, "Permission denied", path)
         return real_stat(path, *args, **kwargs)
 
@@ -3156,6 +3170,7 @@ def test_a_failed_round_that_cannot_be_read_is_never_listed_as_pruned(tmp_path, 
     monkeypatch.setattr(review_scratch.os, "stat", unreadable_once_failed)
     rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
     assert failed == ["r01"], failed
+    assert denied, "the presence check never read r01 through the root"
     assert rc == review_scratch.DELETE_FAILED, err
     assert f"failed={_q(r01)}" in err and " pruned=- " in err, err
     assert r01.is_dir()
@@ -3603,8 +3618,7 @@ def test_exit3_manual_sweep_quotes_the_parent_path(tmp_path, capsys, monkeypatch
     )
     # The command is printed only when the sweep left a root: here its budget runs out.
     monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
-    calls = iter([0.0])
-    monkeypatch.setattr(review_scratch, "_monotonic", lambda: next(calls, 1e9))
+    _budget_spent_at_once(monkeypatch)
     make_session_root(parent, "22222222", age_hours=200)
     rc, out, err = run(
         capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "15"
@@ -7542,7 +7556,7 @@ def test_prune_keeps_a_failed_round_replaced_before_its_retry_with_the_late_warn
     assert (root / review_scratch.SESSION_MARKER).is_file() and " root=left" in err, err
 
 
-@pytest.mark.parametrize("arm", ["made-again-at-the-freed-inode", "partly-cleared"])
+@pytest.mark.parametrize("arm", ["made-again-at-the-freed-inode", "cleared-and-left-as-it-is"])
 @pytest.mark.parametrize("o_path", [True, False], ids=["with-o-path", "without-o-path"])
 def test_prune_retries_a_failed_round_only_while_it_is_the_directory_its_failed_removal_left(
     tmp_path, capsys, monkeypatch, o_path, arm
@@ -7556,8 +7570,8 @@ def test_prune_retries_a_failed_round_only_while_it_is_the_directory_its_failed_
     main pass's failure is dropped (no failed=, exit 0): with O_PATH the pin still holds the listed inode, so
     the new round has another number and gets the late-round warning; without
     O_PATH the pin was let go at the first open, so it has the listed number and
-    gets 'it changed after prune listed the root'. A partly cleared round left as
-    it is is retried and removed, and the root with it (exit 0)."""
+    gets 'it changed after prune listed the root'. A round its failed removal
+    cleared, left as it is, is retried and removed, and the root with it (exit 0)."""
     if not os.path.isdir("/proc/self/fd"):
         pytest.skip("needs /proc/self/fd to see whether the listed inode is still held")
     if o_path and not hasattr(os, "O_PATH"):
@@ -7617,7 +7631,7 @@ def test_prune_retries_a_failed_round_only_while_it_is_the_directory_its_failed_
     late = f"review-scratch: warning: prune kept {path}: a round made after prune listed the root, so the root is kept\n"
     changed = f"review-scratch: warning: prune kept {path}: it changed after prune listed the root, so the root is kept\n"
     assert refused == ["r01", "r01"], refused
-    if arm == "partly-cleared":
+    if arm == "cleared-and-left-as-it-is":
         assert rc == 0, err
         assert retried == ["r01"], retried
         assert late not in err and changed not in err, err
@@ -8207,10 +8221,11 @@ def test_keep_one_names_no_entry_as_removed(tmp_path, capsys):
     make_round(root, "r01", mtime=1_000)
     make_round(root, "r02", mtime=2_000)
     (root / "loose.txt").write_text("z", encoding="utf-8")
+    (root / "r7").write_text("z", encoding="utf-8")  # round-named: --keep 0 would remove and name it
     rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
     assert rc == 0, err
     assert "prune removed" not in err, err
-    assert (root / "loose.txt").is_file()
+    assert (root / "loose.txt").is_file() and (root / "r7").is_file()
 
 
 def test_keep_zero_leaves_a_root_holding_an_unsafe_child(tmp_path, capsys):
@@ -8221,7 +8236,8 @@ def test_keep_zero_leaves_a_root_holding_an_unsafe_child(tmp_path, capsys):
     os.chmod(root, 0o755)  # not private: a round-named non-directory is left alone
     rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
     assert rc == 0
-    assert "root=left" in err
+    assert " skipped=r5 root=left\n" in err, err
+    assert f"review-scratch: warning: skipped {_q(os.path.join(os.path.realpath(root), 'r5'))}: not a directory\n" in err, err
     assert (root / "r5").is_symlink()
     assert (root / review_scratch.SESSION_MARKER).is_file()
 
@@ -14873,20 +14889,32 @@ def test_a_second_sweeper_leaves_a_dead_leftover_being_deleted(tmp_path, capsys,
 
 def test_a_long_delete_inside_one_directory_is_re_stamped(tmp_path, capsys, monkeypatch):
     """With no subdirectory to enter, the delete still re-stamps the aside
-    every TOUCH_EVERY_ENTRIES entries."""
-    monkeypatch.setattr(review_scratch, "TOUCH_EVERY_ENTRIES", 2)
+    every TOUCH_EVERY_ENTRIES entries, at each of them."""
+    every, files = 2, 6
+    monkeypatch.setattr(review_scratch, "TOUCH_EVERY_ENTRIES", every)
+    monkeypatch.setattr(review_scratch, "STAMP_EVERY_SECONDS", 0)  # each offer stamps
     box = _clock_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     root = make_session_root(
-        parent, "0a1b2c3d", age_hours=200, files=tuple(f"f{i}.txt" for i in range(6))
+        parent, "0a1b2c3d", age_hours=200, files=tuple(f"f{i}.txt" for i in range(files))
     )
     seen = _aside_stats_during_delete(monkeypatch, parent, box)
+    real_stamp = review_scratch._SweepCandidate.stamp
+    stamps = []
+
+    def stamp(self, fd):
+        stamps.append(box[0])
+        return real_stamp(self, fd)
+
+    monkeypatch.setattr(review_scratch._SweepCandidate, "stamp", stamp)
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert payload["swept"] == [str(root)]
     assert any(review_scratch._leftover_active(st) for st in seen[1:]), (
         "a flat delete past the active window was never re-stamped"
     )
+    # The marker is never counted, so the files are entries 1 to files: an offer at each every-th.
+    assert stamps.count(NOW + 2 * HOUR) == files // every, stamps
 
 
 def _stamps_during_delete(monkeypatch, parent, dirs, step=0.0):
@@ -15474,8 +15502,7 @@ def test_the_exit3_hint_runs_as_printed(tmp_path, capsys, clock, monkeypatch):
     parent = sweep_parent_dir(tmp_path)
     root = parent / f"pact-review-{OWN}"
     # The command is printed only when the sweep left a root: here its budget runs out.
-    calls = iter([0.0])
-    monkeypatch.setattr(review_scratch, "_monotonic", lambda: next(calls, 1e9))
+    _budget_spent_at_once(monkeypatch)
     stale = make_session_root(parent, "0a1b2c3d", age_hours=200)
     rc, _out, err = run(
         capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "15",
@@ -15723,8 +15750,7 @@ def test_a_budget_spent_before_a_held_root_leaves_it_to_no_later_sweep(tmp_path,
     offset[0] = (HELD_START_HOURS + 1) * HOUR
     plain = make_session_root(parent, "0e1f2a3b", age_hours=200) if with_plain else None
     record = _own_cache(parent)[root.name]
-    calls = iter([0.0])
-    monkeypatch.setattr(review_scratch, "_monotonic", lambda: next(calls, 1e9))  # deadline 20, then spent
+    _budget_spent_at_once(monkeypatch)
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
     rc, _out, err = run(
         capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--label", "r01",
@@ -15840,8 +15866,7 @@ def test_a_budget_spent_on_a_held_aside_from_a_root_leaves_it_for_a_later_sweep(
     assert any(f"sweep kept {_q(aside)}" in w and "so remove" in w for w in second[1]), second
     record = _own_cache(parent)[aside.name]
     if stage == "before-walk":
-        calls = iter([0.0])
-        monkeypatch.setattr(review_scratch, "_monotonic", lambda: next(calls, 1e9))  # deadline 20, then spent
+        _budget_spent_at_once(monkeypatch)
     else:
         _spend_budget_on_walk(monkeypatch, _monotonic_box(monkeypatch), 1)
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
@@ -22229,8 +22254,7 @@ def test_an_exit3_begin_whose_sweep_ran_out_of_time_says_how_to_finish_it(tmp_pa
     """A free-space refusal after a budget-stopped sweep gives the
     command that finishes the sweep, not the shorter-idle-age one."""
     monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
-    calls = iter([0.0])
-    monkeypatch.setattr(review_scratch, "_monotonic", lambda: next(calls, 1e9))  # deadline 20, then spent
+    _budget_spent_at_once(monkeypatch)
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
     parent = sweep_parent_dir(tmp_path)
     root = make_session_root(parent, "0a1b2c3d", age_hours=200)
@@ -22296,8 +22320,7 @@ def test_an_exit3_begin_with_roots_left_and_unjudged_prints_only_the_finish_comm
     without judging it, the refusal prints one command, the one that finishes
     the sweep; the re-check command would only repeat it."""
     monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
-    calls = iter([0.0])
-    monkeypatch.setattr(review_scratch, "_monotonic", lambda: next(calls, 1e9))  # budget spent at once
+    _budget_spent_at_once(monkeypatch)
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
     parent = sweep_parent_dir(tmp_path)
     # The no-marker check comes before the budget check, so this root is kept unjudged.
@@ -22338,7 +22361,11 @@ def test_a_live_aside_a_killed_sweeper_left_is_renamed_back_to_its_root(tmp_path
     monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
     done = []
     if not native:
-        monkeypatch.setattr(review_scratch, "_rename_noreplace_at", lambda *_a: False)
+        def unsupported(*_a):
+            done.append(False)  # the native call is offered, says it cannot, and the check-then-rename runs
+            return False
+
+        monkeypatch.setattr(review_scratch, "_rename_noreplace_at", unsupported)
     else:
         _skip_unless_the_native_rename_works(tmp_path, "the rename back takes the check-then-rename path")
         real_rename = review_scratch._rename_noreplace_at
@@ -22357,7 +22384,7 @@ def test_a_live_aside_a_killed_sweeper_left_is_renamed_back_to_its_root(tmp_path
     assert f"review-scratch: warning: sweep found {_q(aside)} live and renamed it back to {_q(root)}\n" in err
     assert _reasons(payload)[aside.name].endswith(f"; restored to {root}")
     assert payload["swept"] == []
-    assert done == ([True] if native else []), done  # the native call made the rename back
+    assert done == [native], done  # the native call made the rename back, or declined it
 
 
 @pytest.mark.parametrize("case", ["name-taken", "name-taken-fallback", "dry-run", "no-marker"])
@@ -23586,8 +23613,7 @@ def test_the_finish_hint_repeats_only_a_given_orphan_age(tmp_path, capsys, monke
     the command takes its age from PACT_REVIEW_ORPHAN_HOURS, as sweep and
     wrap-up do. The refusal still states the age begin used."""
     monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
-    calls = iter([0.0])
-    monkeypatch.setattr(review_scratch, "_monotonic", lambda: next(calls, 1e9))  # deadline 20, then spent
+    _budget_spent_at_once(monkeypatch)
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
     monkeypatch.delenv("PACT_REVIEW_ORPHAN_HOURS", raising=False)
     extra = []
@@ -23615,8 +23641,7 @@ def test_the_finish_command_keeps_the_age_begin_used_when_the_environment_names_
     a root idle 30 h, which begin left unjudged when its budget ran out, is judged
     live and kept."""
     monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
-    calls = iter([0.0])
-    monkeypatch.setattr(review_scratch, "_monotonic", lambda: next(calls, 1e9))  # budget spent at once
+    _budget_spent_at_once(monkeypatch)
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
     monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "24")
     parent = sweep_parent_dir(tmp_path)
@@ -24646,17 +24671,20 @@ def test_a_cache_holding_a_malformed_entry_is_rewritten_when_its_records_are_unc
 
 def test_a_cache_already_holding_exactly_its_records_is_not_rewritten(tmp_path, capsys, clock):
     """A record file whose content is already what this sweep would write is
-    left as it is: the same inode, not a replacement."""
+    left as it is: the same inode, not a replacement, and not written again in place."""
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
     make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("loose.txt",))
     rc, _payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     cache = parent / f"pact-review-{OWN}" / review_scratch.SWEEP_CACHE
-    before = cache.stat().st_ino
+    st, content = cache.stat(), cache.read_bytes()
+    _past_a_ctime_tick()  # a rewrite in place would now carry a later mtime
     rc, _payload, err = _sweep(capsys, parent)
     assert rc == 0, err
-    assert cache.stat().st_ino == before
+    after = cache.stat()
+    assert (after.st_ino, after.st_mtime_ns, after.st_size) == (st.st_ino, st.st_mtime_ns, st.st_size), (st, after)
+    assert cache.read_bytes() == content
 
 
 def test_an_unsafe_root_that_changed_since_its_record_warns_again(tmp_path, capsys, clock):
@@ -24764,9 +24792,11 @@ def test_every_top_level_definition_follows_two_blank_lines():
 
 
 @pytest.mark.parametrize("command", [[], ["begin"], ["end"], ["prune"], ["sweep"]])
-def test_every_help_text_is_wrapped_to_the_terminal_width(capsys, command):
+def test_every_help_text_is_wrapped_to_the_terminal_width(capsys, monkeypatch, command):
     """No line of a command's whole --help output, its example included, runs
     past 79 columns."""
+    # argparse sizes its usage and subcommand lines from COLUMNS.
+    monkeypatch.setenv("COLUMNS", "80")
     with pytest.raises(SystemExit) as stop:
         review_scratch.main([*command, "--help"])
     assert stop.value.code == 0
@@ -24835,8 +24865,8 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "--min-free-gb is not given, or an invalid PACT_REVIEW_ORPHAN_HOURS for sweep when --orphan-hours is "
             "not given), a root, round or lane begin cannot create (including a root it cannot open, such as an "
             "unreadable one; a root it opens but cannot list is exit 2, 'cannot read root', which begin, making "
-            "the root 0o700 as it opens it, reaches only through a race or a denial outside ordinary permissions "
-            "(a security module such as SELinux, or a FUSE or network filesystem refusing the listing).",
+            "the root 0o700 as it opens it, reaches only through a race or a denial outside ordinary permissions, "
+            "such as a security module like SELinux or a FUSE or network filesystem refusing the listing).",
             "A round-start begin with an invalid PACT_REVIEW_ORPHAN_HOURS skips its sweep with a warning and keeps "
             "its own exit; begin --lane, end and prune never read PACT_REVIEW_ORPHAN_HOURS, and end, prune and sweep "
             "never read PACT_REVIEW_MIN_FREE_GB.",
