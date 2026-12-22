@@ -68,7 +68,7 @@ LEFT_ASIDE_MARK, LEFT_ASIDE_JOIN, LEFT_ASIDE_TAIL = "; left as ", " because ", "
 TRANSIENT_ERRNOS = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EINTR, errno.EAGAIN})
 # An entry removed or replaced while the walk reaches it (a live session at work), so
 # a walk stopped by one is judged again, like a transient errno.
-WALK_RACE_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ELOOP})
+WALK_RACE_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ESTALE})
 # Ends an unrecorded keep for any other errno; not JUDGED_AGAIN_TAIL, so exit 3 counts it as lasting.
 PERSISTENT_ERROR_TAIL = (
     "not recorded, so a later sweep tries it again; if the error persists, remove it by hand once "
@@ -99,6 +99,7 @@ NO_EVIDENCE_REASON = "no-evidence"  # no counted file at all: no age to judge
 FUTURE_DETAIL = "contents dated in the future"  # a root kept for holding an entry dated over 1 h ahead
 NO_MARKER_FUTURE_REASON = f"{NO_MARKER_REASON}: {FUTURE_DETAIL}"  # a no-marker root changed over 1 h ahead
 CANNOT_DELETE_REASON = "cannot delete"  # a stale aside whose delete failed
+MOUNT_ROOT_REASON = "mount point"  # a root or aside on another mount than the parent (Linux mount ids)
 # The PID only names the sweeper for a reader; whether one still runs is read from
 # the aside's times (_leftover_active). The random suffix keeps two sweepers from
 # ever targeting one name.
@@ -156,7 +157,8 @@ OVERRUN_SKIP = "walk overran an earlier begin's time budget (cached)"
 #   mismatch, unusable)                                          marker is judged, not kept
 # unsafe keeps (group/   all four stamps         one age         kept_unsafe
 #   other-writable,
-#   other device)
+#   other device, mount
+#   point)
 # walk keeps (entry-     all four stamps         one age         _cached_keep (the sweep
 #   limit, walk-limit,                                           command judges entry-limit
 #   cannot judge,                                                again)
@@ -258,29 +260,37 @@ follows a link another user could swap in at its name: on a system with neither
 /proc/self/fd nor a no-follow chmod it is skipped, the directory kept and
 reported, when another user owns or can write the parent, and otherwise a plain
 chmod runs, which only your own processes could redirect; a child on another
-device is skipped and reported, but a same-device bind mount, or a mount at the
-deletion target itself, is not detected. Inside a private root (no group/other
-bits) only a child's owner is checked. Every removal walk holds one descriptor
-per directory level of the tree, and prune and begin also hold one for each
-round they are about to remove, at most half the soft RLIMIT_NOFILE, from
-before the first removal until the round is gone or, for prune, the command
-ends (begin closes them after each removal pass; without O_PATH, until that
-round's own removal opens it, or until then when that open finds another
-directory); a tree deeper than the descriptors left allow is kept and reported
-as a leftover (exit 4); remove it by hand. A name that holds a different
-directory when the delete reopens it after finding it not empty, or when a
-second try reopens it by name (a round that end, prune or begin removes, and in
-a kept round that begin clears, the round, its tmp, a lane or a lane's tmp),
-fails with 'changed before removal' and is kept with its contents, and with its
-mode unless, on a system without /proc/self/fd, it was swapped in during the
-permission repair of a directory that could not be opened; no later try or pass
-of the same command deletes it. A round prune or begin listed is taken by a
-second try, or by prune's later pass, only as the failed try left it: one whose
-entries changed since (its ctime differs) is kept, with 'changed before
-removal' at a second try and with 'prune kept PATH: it changed after prune
-listed the root' at that later pass. Below those names a second try lists each
-directory afresh, so a directory swapped in there between tries is deleted with
-the rest.
+device, or on another mount where /proc/self/fdinfo gives its mount id (Linux),
+is skipped and reported, so a same-device bind mount is detected only there. A
+deletion target that is itself on another device than its parent, or there on
+another mount, fails with 'mount point' and is kept untouched. Inside a private
+root (no group/other bits) only a child's owner is checked. Every removal walk
+holds one descriptor per directory level of the tree, and prune and begin also
+hold one for each round they are about to remove, at most half the soft
+RLIMIT_NOFILE, from before the first removal until the round is gone or, for
+prune, the command ends (begin closes them after each removal pass; without
+O_PATH, until that round's own removal opens it, or until then when that open
+finds another directory); a tree deeper than the descriptors left allow is kept
+and reported as a leftover (exit 4); remove it by hand. A name that holds a
+different directory when the delete reopens it after finding it not empty, or
+when a second try reopens it by name (a round that end, prune or begin removes,
+and in a kept round that begin clears, the round, its tmp, a lane or a lane's
+tmp), fails with 'changed before removal' and is kept with its contents, and
+with its mode unless, on a system without /proc/self/fd, it was swapped in
+during the permission repair of a directory that could not be opened; no later
+try or pass of the same command deletes it. A round prune or begin listed is
+taken by a second try, or by prune's later pass, only as the failed try left
+it: one whose entries changed since (its ctime differs) is kept, with 'changed
+before removal' at a second try and with 'prune kept PATH: it changed after
+prune listed the root' at that later pass. Below those names a second try lists
+each directory afresh, so a directory swapped in there between tries is deleted
+with the rest. Every directory a delete has emptied is checked, while still
+open, to be the one its name holds just before it is removed, so an empty
+directory renamed into that name meanwhile fails with 'changed before removal'
+and is kept; a rename between that check and the removal is not covered. Any
+second try takes a directory by name only as the failed try left it (same
+ctime), so a directory made at that name since, even one that reused its inode,
+is kept.
 
 Exit codes. Exit 0 means ok. Exit 1 means a usage error (a malformed --session,
 --label or --lane, a value flag given more than once, a relative --root or
@@ -315,7 +325,10 @@ PACT_REVIEW_MIN_FREE_GB; default {DEFAULT_MIN_FREE_GB:g}).
 
 Missing parent components of the root are created 0o700, and an unmarked root
 is adopted. A later begin clears only registered lanes' tmp, never a reviewer's
-clone that happens to contain a tmp/ directory.
+clone that happens to contain a tmp/ directory. A kept round's tmp or a
+registered lane's tmp on another device than the root, or on Linux on another
+mount (a mount at the round, the lane or that tmp), is not cleared: it is
+listed in failed= as 'mount point' (exit 4), with nothing in it touched.
 
 If another session's sweep moved or removed the root after begin saw it and
 before begin opened it, or another directory took its name, begin refuses (exit
@@ -497,12 +510,15 @@ but never opens the parent, so a missing or unsafe parent is not refused. A
 candidate is a same-device pact-review-<8 hex> directory you own, not group- or
 other-writable, whose marker names its tag or, with no marker, which holds an
 rNN directory; one with no marker and no rNN directory is kept unless empty
-(see below). A moved-aside leftover that an interrupted sweep left behind
-(.pact-review-sweeping-*) is also a candidate: it is judged and, when idle,
-deleted. It reaches only entries directly under --parent. A session whose
-TMPDIR is another directory has its root there, out of this sweep's reach, so
-its leftovers stay until a session using that TMPDIR sweeps. --session must be
-exactly 8 lowercase hex characters; anything else exits 1.
+(see below). A root or aside of yours on another device than --parent, or on
+Linux on another mount (a mount at it), is kept without judging it as 'other
+device' or 'mount point', recorded, to remove by hand. A moved-aside leftover
+that an interrupted sweep left behind (.pact-review-sweeping-*) is also a
+candidate: it is judged and, when idle, deleted. It reaches only entries
+directly under --parent. A session whose TMPDIR is another directory has its
+root there, out of this sweep's reach, so its leftovers stay until a session
+using that TMPDIR sweeps. --session must be exactly 8 lowercase hex characters;
+anything else exits 1.
 
 A root is idle when no single-link file below it was modified or changed (its
 modification or change time) and no directory below it was modified (its
@@ -544,24 +560,25 @@ changed are older than the orphan age, and a later sweep then removes it: a
 live session's root.
 
 Every root or aside kept without a verdict (for example group-writable, a
-foreign marker, no marker and no rNN directory, entry-limit over
-{WALK_LIMIT} entries in a round-start begin's walk, walk-limit over {WALK_DEPTH_LIMIT} directories
-deep, mount-point, a directory it cannot read that someone may search,
-no-evidence) is reported as 'sweep kept "PATH" without judging it'; one
-replaced by another directory between the sweep's stat and open is skipped
-without a warning ('changed during check'). Any other walk error keeps the
-root unrecorded, as 'cannot judge: ...'. Running out of memory or descriptors,
-another one-off error, or an entry removed or replaced under the walk (ENOENT,
-ENOTDIR, ELOOP) ends 'not recorded, so a later sweep judges it again'; any
-other errno (such as EIO) ends 'not recorded, so a later sweep tries it again;
-if the error persists, remove it by hand once its session is dead'. An error
-reading, opening or listing a root before its walk keeps it with that error as
-its reason: a one-off error ends the same way as in the walk, any other the
-by-hand way, and when the root holds an earlier record the line names that
-record and gives its own keep's advice instead (a cannot-delete record's
-remove-by-hand line). A root with no marker
-and no rNN directory that changed within the last {NEW_ROOT_SECONDS / 3600:g} h is reported as
-one another session's begin may still be making, is not recorded, and is judged
+foreign marker, no marker and no rNN directory, entry-limit over {WALK_LIMIT}
+entries in a round-start begin's walk, walk-limit over {WALK_DEPTH_LIMIT} directories deep,
+mount-point, a directory it cannot read that someone may search, no-evidence)
+is reported as 'sweep kept "PATH" without judging it'; one replaced by another
+directory between the sweep's stat and open is skipped without a warning
+('changed during check'). Any other walk error keeps the root unrecorded, as
+'cannot judge: ...'. Running out of memory or descriptors, another one-off
+error, or an entry removed or replaced under the walk (ENOENT, ENOTDIR, ELOOP,
+ESTALE) ends 'not recorded, so a later sweep judges it again'; any other errno
+(such as EIO) ends 'not recorded, so a later sweep tries it again; if the error
+persists, remove it by hand once its session is dead'. Either way, a root
+holding a cannot-delete record gets that record's remove-by-hand line instead,
+naming the error and the record. An error reading, opening or listing a root
+before its walk keeps it with that error as its reason: a one-off error ends
+the same way as in the walk, any other the by-hand way, and when the root holds
+an earlier record the line names that record and gives its own keep's advice
+instead (a cannot-delete record's remove-by-hand line). A root with no marker
+and no rNN directory that changed within the last {NEW_ROOT_SECONDS / 3600:g} h is reported as one
+another session's begin may still be making, is not recorded, and is judged
 again by the next sweep. One whose change time is over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is kept as
 'no-marker: contents dated in the future'. An empty one is dated by the later
 of its own modification and change times instead: until that is older than the
@@ -581,45 +598,47 @@ sweep, and one stopped at its entry limit as 'entry-limit after rename',
 recorded, for the sweep command to judge. One that gets something dated ahead
 before its first walk is kept as 'no-marker: not empty', not recorded. The
 no-marker, marker-mismatch, unusable-marker ('marker: ...', a marker that is
-not a regular file of yours), group/other-writable, other-device, entry-limit,
-walk-limit, mount-point, unreadable-directory and no-evidence keeps are also
-recorded in .pact-review-sweep-cache in your own root; while the root is
-unchanged within the orphan age the next sweep reuses the record ('(cached)'),
-except that the sweep command judges an entry-limit root again, and a
-round-start begin then skips a no-marker, marker-mismatch, unusable-marker,
-group/other-writable or other-device root without the warning. A root a
-round-start begin's budget leaves after walking it is recorded too: it makes a
-later round-start begin skip that root while the record holds and visit it last
-once it lapses, and sweep itself walks it once the safety checks pass; a sweep
-without --dry-run that finishes then drops the record, while --dry-run and a
-sweep stopped by an error write no cache, so the record stays until a sweep
-that finishes drops it or it lapses at the orphan age. A root the sweep command
+not a regular file of yours), group/other-writable, other-device,
+mounted-root, entry-limit, walk-limit, mount-point, unreadable-directory and
+no-evidence keeps are also recorded in .pact-review-sweep-cache in your own
+root; while the root is unchanged within the orphan age the next sweep reuses
+the record ('(cached)'), except that an unreadable-directory record lapses
+once that directory changes (as when its permissions are restored), the sweep
+command judges an entry-limit root again, and a round-start begin then skips a
+no-marker, marker-mismatch, unusable-marker, group/other-writable,
+other-device or mounted root without the warning. A root a round-start begin's
+budget leaves after walking it is recorded too: it makes a later round-start
+begin skip that root while the record holds and visit it last once it lapses,
+and sweep itself walks it once the safety checks pass; a sweep without
+--dry-run that finishes then drops the record, while --dry-run and a sweep
+stopped by an error write no cache, so the record stays until a sweep that
+finishes drops it or it lapses at the orphan age. A root the sweep command
 finds live past {WALK_LIMIT} entries, or that holds a budget record or an earlier
 such record, is recorded (again on each such run) as 'found live by the sweep
 command' instead, dated by the newest counted entry the sweep command reaches
 within {WALK_ON_LIMIT} entries past the first fresh one, unless a directory it cannot
-read that someone may search, a mount point, a walk deeper than {WALK_DEPTH_LIMIT} directories
-or an error stops it sooner (or by the time of the sweep when that entry is
-dated ahead): a round-start begin skips it without a walk or a warning while it
-is the same directory (device and inode), whatever its own times, and that date
-is within the orphan age, and the sweep command never reuses it. A
-cannot-delete record the root holds is kept inside it, undated, and keeps the
-root again when a later sweep judges it stale. A root that turns stale sooner
-(its evidence hard-linked or removed) is left by a round-start begin until the
-record lapses, at most one orphan age after that entry; the sweep command
-removes it at once. Once another sweeper has moved that root aside, the record
-held inside holds the aside the same way at every later sweep, and an aside
-found live is renamed back with it; a round-start begin whose time budget is
-spent before that aside's walk, or stops that walk, lists it among the roots
-left for the next sweep, and one whose walk stops at the entry limit gets the
-entry-limit line that asks for the sweep command. No root or aside such a
-record holds is moved aside or deleted, whatever its walk finds. Any other
-record only keeps a root or aside; a missing or malformed one reads as no
-record, and a sweep without --dry-run that finishes first removes an empty
-directory at that name (a non-empty one stays), then replaces the file with its
-own records, or unlinks the file's name when it has none; it writes nothing
-when another sweep of this session changed the file after this one read it; a
-change between that check and the write is not covered.
+read that someone may search, a mount point, a walk deeper than {WALK_DEPTH_LIMIT}
+directories or an error stops it sooner (or by the time of the sweep when that
+entry is dated ahead): a round-start begin skips it without a walk or a
+warning while it is the same directory (device and inode), whatever its own
+times, and that date is within the orphan age, and the sweep command never
+reuses it. A cannot-delete record the root holds is kept inside it, undated,
+and keeps the root again when a later sweep judges it stale. A root that turns
+stale sooner (its evidence hard-linked or removed) is left by a round-start
+begin until the record lapses, at most one orphan age after that entry; the
+sweep command removes it at once. Once another sweeper has moved that root
+aside, the record held inside holds the aside the same way at every later
+sweep, and an aside found live is renamed back with it; a round-start begin
+whose time budget is spent before that aside's walk, or stops that walk, lists
+it among the roots left for the next sweep, and one whose walk stops at the
+entry limit gets the entry-limit line that asks for the sweep command. No root
+or aside such a record holds is moved aside or deleted, whatever its walk
+finds. Any other record only keeps a root or aside; a missing or malformed one
+reads as no record, and a sweep without --dry-run that finishes first removes
+an empty directory at that name (a non-empty one stays), then replaces the
+file with its own records, or unlinks the file's name when it has none; it
+writes nothing when another sweep of this session changed the file after this
+one read it; a change between that check and the write is not covered.
 
 An idle root is renamed aside to .pact-review-sweeping-TAG-PID-HEX, re-checked
 and deleted; a heartbeat that reaches the moved root itself before the re-check
@@ -637,11 +656,11 @@ is judged instead, with a warning naming it. One found live is renamed back to
 pact-review-TAG when its own marker names TAG, the run is not --dry-run and
 that name is free. The delete removes the aside's marker last, once everything
 else is gone, so an aside whose delete fails keeps it; a directory on another
-device inside it is an entry the delete does not remove ('mount point'), so it
-keeps the marker too. A directory at the marker's name is never removed either,
-so that delete fails too and, as no marker names a session, the aside stays;
-later sweeps keep it without judging it, and it has to be removed by hand.
-Such an aside exits 4; when its own marker still names
+device or mount inside it is an entry the delete does not remove ('mount
+point'), so it keeps the marker too. A directory at the marker's name is never
+removed either, so that delete fails too and, as no marker names a session, the
+aside stays; later sweeps keep it without judging it, and it has to be removed
+by hand. Such an aside exits 4; when its own marker still names
 TAG and pact-review-TAG is free it is renamed back to that name, with a
 warning; otherwise it stays aside. When only transient errors (such as running
 out of descriptors or memory) stopped the delete, nothing is recorded ('not
@@ -692,8 +711,10 @@ the root 'renamed away during the delete' while the directory it was deleting
 still exists under another name (a begin renamed it back, or it was moved), and
 swept once it is removed (another sweeper removed it); a filesystem that keeps
 a removed directory's link count above 0 makes a removed root read as renamed
-away too. A same-device bind mount inside a root is not detected, so the sweep
-deletes the bound directory's contents with an idle root.
+away too. A same-device bind mount inside or at a root is a mount point only
+where /proc/self/fdinfo gives a directory's mount id (Linux); without /proc, or
+off Linux, it is not detected, so the sweep deletes the bound directory's
+contents with an idle root.
 
 Output: one JSON line {{swept, skipped, failed, dry_run}}. The stderr summary
 line JSON-quotes the parent and each name, skip reason and error. The warnings,
@@ -1732,7 +1753,7 @@ def _failure(path, exc):
 
 
 IDENTITY_CHANGED = "changed before removal"  # a name now holds a different directory
-MOUNT_POINT = "mount point"  # a child on another device, which the sweep's delete never enters
+MOUNT_POINT = "mount point"  # a child on another device or mount, which the sweep's delete never enters
 
 
 ASIDE_MOVED = "renamed away during the delete"  # the pinned name no longer holds the directory
@@ -1771,7 +1792,7 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
     GUARD_EVERY_UNLINKS of those (counted across the walk), before unlinking a listed directory found swapped for a link or
     a file, and before each subdirectory's fchmod; it raises to stop the delete (the sweep's check that its aside
     still holds the directory). mount_fails records a child on another device
-    as a failure instead of only warning about it, so the caller keeps what it
+    or (Linux) mount as a failure instead of only warning about it, so the caller keeps what it
     would remove last.
 
     touch, when given, is called each time the walk enters a subdirectory and
@@ -1797,6 +1818,7 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
     directory, never raised.
     """
     root_dev = os.fstat(fd).st_dev
+    root_mount = _mount_id(fd)
     seen = [0]
     unlinked = [0]  # unlinks below the top level, for the guard's GUARD_EVERY_UNLINKS check
     stack = []
@@ -1865,9 +1887,9 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
             os.close(child_fd)
             failures.append(_Failure((path, IDENTITY_CHANGED)))
             return
-        if child_st.st_dev != root_dev:
-            # Only a different-device child is detected here; a same-device
-            # bind mount, or a mount at the target itself, is not.
+        if child_st.st_dev != root_dev or _other_mount(child_fd, root_mount):
+            # A different-device child, or on Linux a child on another mount (a
+            # same-device bind mount); a mount at the target itself is not detected.
             os.close(child_fd)
             if mount_fails:
                 failures.append(_Failure((path, MOUNT_POINT)))
@@ -1912,8 +1934,22 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
                 stack.pop()
                 if frame["parent_fd"] is None:
                     continue
-                os.close(frame["fd"])
-                if len(failures) != frame["failed_before"]:
+                try:
+                    # Checked while it is still open, so its inode cannot have been reused;
+                    # closed before the rmdir, which Darwin refuses on an open directory.
+                    holds = len(failures) == frame["failed_before"] and _name_holds(
+                        frame["parent_fd"], frame["name"], frame["fd"]
+                    )
+                except FileNotFoundError:
+                    holds = None  # removed by someone else meanwhile: already gone
+                except OSError as exc:
+                    holds = None
+                    failures.append(_failure(frame["path"], exc))
+                finally:
+                    os.close(frame["fd"])
+                if holds is False and len(failures) == frame["failed_before"]:
+                    failures.append(_Failure((frame["path"], IDENTITY_CHANGED)))
+                if not holds:
                     continue
                 if guard is not None:
                     guard()
@@ -1935,6 +1971,47 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
         for frame in stack:
             if frame["parent_fd"] is not None:
                 os.close(frame["fd"])
+
+
+def _mount_id(fd):
+    """fd's mount id from /proc/self/fdinfo (Linux), or None where it cannot be
+    read (no /proc, not Linux, or a line in an unexpected shape)."""
+    try:
+        with open(f"/proc/self/fdinfo/{fd}", "rb") as info:
+            data = info.read(4096)
+    except OSError:
+        return None
+    for line in data.splitlines():
+        if line.startswith(b"mnt_id:"):
+            try:
+                return int(line[len(b"mnt_id:"):])
+            except ValueError:
+                return None
+    return None
+
+
+def _mounted_apart(fd, parent_fd):
+    """True when fd is on another device than parent_fd or, where mount ids can be
+    read (Linux), on another mount: a mount at fd's directory or between the two."""
+    return os.fstat(fd).st_dev != os.fstat(parent_fd).st_dev or _other_mount(fd, _mount_id(parent_fd))
+
+
+def _other_mount(fd, root_mount):
+    """True when fd is on another mount than root_mount; False when either mount
+    id is unknown, which leaves only the st_dev check."""
+    if root_mount is None:
+        return False
+    mount = _mount_id(fd)
+    return mount is not None and mount != root_mount
+
+
+def _name_holds(parent_fd, name, fd):
+    """True when name under parent_fd is still the directory fd holds; a missing
+    name raises FileNotFoundError. The rmdir that follows is a separate call, so a
+    rename of an empty directory into the name between the two is not covered."""
+    st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    held = os.fstat(fd)
+    return (st.st_dev, st.st_ino) == (held.st_dev, held.st_ino)
 
 
 def _same_as_first(seen, key, fd, whole=True):
@@ -1994,8 +2071,14 @@ def _remove_tree_at(parent_fd, name, display_path, failures, warnings, seen, con
     try:
         if confirmed is not None:
             confirmed()
+        if _mounted_apart(fd, parent_fd):
+            failures.append(_Failure((display_path, MOUNT_POINT)))  # a mount at the target: nothing in it is touched
+            return
         os.fchmod(fd, 0o700)
         clear_dir_fd(fd, display_path, failures, warnings)
+        # Checked while it is still open, so its inode cannot have been reused;
+        # closed before the rmdir, which Darwin refuses on an open directory.
+        holds = _name_holds(parent_fd, name, fd)
     finally:
         if track:
             try:
@@ -2003,6 +2086,9 @@ def _remove_tree_at(parent_fd, name, display_path, failures, warnings, seen, con
             except OSError:
                 pass
         os.close(fd)
+    if not holds:
+        failures.append(_Failure((display_path, IDENTITY_CHANGED)))
+        return
     os.rmdir(name, dir_fd=parent_fd)
 
 
@@ -2050,7 +2136,9 @@ def safe_remove_at(parent_fd, name, display_path, warnings, expected=None, confi
     is a dict holding name's _listed_identity in place of expected: each open
     compares its ctime too, and a failed attempt replaces it with the round's as
     that attempt left it, so the retry, and the caller's after it, take only that
-    very directory, unchanged since.
+    very directory, unchanged since. Without listed, a failed attempt records the
+    same, so the retry too takes only that directory, never one that reused its
+    inode.
 
     The descriptor is the containment boundary: every retry re-opens the same
     name under the same fd, so retargeting the --root path cannot move the
@@ -2067,7 +2155,7 @@ def safe_remove_at(parent_fd, name, display_path, warnings, expected=None, confi
         failures = []
         try:
             _remove_tree_at(
-                parent_fd, name, display_path, failures, warnings, seen, confirmed, track=listed is not None
+                parent_fd, name, display_path, failures, warnings, seen, confirmed, track=True
             )
         except OSError as exc:
             failures.append((display_path, f"{type(exc).__name__}: {exc}"))
@@ -2100,6 +2188,8 @@ def _clear_tmp_once(round_path, failures, warnings, parent_fd, name, seen):
     its name is checked against it before anything else, and a round or tmp
     other than the first records IDENTITY_CHANGED and is kept with its
     contents; see open_dir_at for the window in which its mode can still change.
+    A tmp on another device or mount than parent_fd (a mount at the round or at
+    tmp) records MOUNT_POINT and nothing in it is cleared.
     """
     tmp = os.path.join(round_path, "tmp")
     expected = seen.get(os.curdir)
@@ -2145,6 +2235,9 @@ def _clear_tmp_once(round_path, failures, warnings, parent_fd, name, seen):
             failures.append(_Failure((tmp, IDENTITY_CHANGED)))
             return
         try:
+            if _mounted_apart(tmp_fd, parent_fd):
+                failures.append(_Failure((tmp, MOUNT_POINT)))  # a mount at the round or its tmp: nothing in it is cleared
+                return
             try:
                 os.fchmod(tmp_fd, 0o700)
             except OSError as exc:
@@ -2288,6 +2381,10 @@ def _clear_lane_tmps_once(round_path, failures, warnings, parent_fd, name, seen)
                     )
                     continue
                 try:
+                    if _mounted_apart(lane_tmp_fd, parent_fd):
+                        # A mount at the round, the lane or its tmp: nothing in it is cleared.
+                        failures.append(_Failure((os.path.join(lane_path, "tmp"), MOUNT_POINT)))
+                        continue
                     try:
                         os.fchmod(lane_tmp_fd, 0o700)
                     except OSError as exc:
@@ -2565,6 +2662,7 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
 
     try:
         root_dev = os.fstat(root_fd).st_dev
+        root_mount = _mount_id(root_fd)
 
         def scan(fd, path):
             """Judge fd's non-directories; return (verdict, []) or (None, subdirs)."""
@@ -2646,6 +2744,9 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
                 continue  # removed after its parent was listed
             except PermissionError:
                 child_fd = None
+            if child_fd is not None and _other_mount(child_fd, root_mount):
+                os.close(child_fd)  # a same-device bind mount (Linux); another device is caught above
+                return ("mount-point", f"mount point at {quoted(child)}")
             if child_fd is not None:
                 stack.append((child_fd, iter(()), True))  # owned from here, so finally closes it
                 try:
@@ -2659,6 +2760,11 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
                     stack[-1] = (child_fd, iter(child_subdirs), True)
                     continue
             if dir_st.st_mode & 0o111:
+                if facts is not None:  # its record lapses once this directory changes
+                    facts["unreadable"] = {
+                        "path": child[len(display) + 1:], "dev": dir_st.st_dev, "ino": dir_st.st_ino,
+                        "ctime_ns": dir_st.st_ctime_ns,
+                    }
                 # An unreadable directory gives no age to trust: keep the candidate. A
                 # leftover aside too: our delete fchmods each child to 0700 before entering
                 # it and a root holding one is never moved aside, so one found in an aside
@@ -2705,7 +2811,7 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
 
     The session marker goes last, and only once everything else is gone: a
     failed delete keeps it, so the sweep can rename the remainder back. A child
-    on another device counts as a failed entry ('mount point'), so it keeps it.
+    on another device or (Linux) mount counts as a failed entry ('mount point'), so it keeps it.
 
     With touch, name must still hold the pinned directory before each try,
     before and after each touch, before each fchmod, rmdir, top-level unlink
@@ -3123,7 +3229,9 @@ def _root_under(record, pdisp):
 
 
 def _without_bad_entry(record):
-    """The record, without its stuck entry when that entry is malformed."""
+    """The record, without its stuck entry or unreadable directory when malformed."""
+    if "dir" in record and not _valid_unreadable_dir(record["dir"]):
+        record = {key: value for key, value in record.items() if key != "dir"}
     if "entry" in record and not _valid_entry(record["entry"]):
         return {key: value for key, value in record.items() if key != "entry"}
     return record
@@ -3173,6 +3281,32 @@ def _sweep_cache_hit(record, fst, now, threshold_s):
     ident = ("dev", "ino") if pinned else ("dev", "ino", "mtime_ns", "ctime_ns")
     same = all(record[key] == getattr(fst, "st_" + key) for key in ident)
     return same and 0 <= now - record["when"] < threshold_s
+
+
+def _unreadable_keep(verdict, facts):
+    """The record field for an unreadable-directory keep: that directory's identity
+    and change time, which a chmod making it readable again changes."""
+    if verdict == "unreadable" and "unreadable" in facts:
+        return {"dir": facts["unreadable"]}
+    return None
+
+
+def _valid_unreadable_dir(item):
+    """A stored unreadable directory: a stuck-entry shape plus an int ctime_ns."""
+    return _valid_entry(item) and type(item.get("ctime_ns")) is int and set(item) == {"path", "dev", "ino", "ctime_ns"}
+
+
+def _unreadable_dir_unchanged(record, fd):
+    """True unless record names an unreadable directory that is gone or changed
+    (its permissions restored, or another directory now at its path)."""
+    item = record.get("dir")
+    if item is None:
+        return True
+    try:
+        st = _lstat_beneath(fd, item["path"])
+    except (OSError, TypeError, KeyError, ValueError):
+        return False
+    return (st.st_dev, st.st_ino, st.st_ctime_ns) == (item["dev"], item["ino"], item["ctime_ns"])
 
 
 def _stuck_entry_matches(record, fd):
@@ -3516,7 +3650,7 @@ class _SweepCandidate:
         symlink, a non-directory or another user's entry is not reported.
         Recorded like a no-marker root, so a round-start begin warns once until
         the record lapses at the orphan age; the sweep command reports it each run."""
-        if reason not in ("group/other-writable", "other device"):
+        if reason not in ("group/other-writable", "other device", MOUNT_ROOT_REASON):
             return self.skip(reason)
         cached = self.cache_in.get(self.name)
         if (
@@ -3748,6 +3882,8 @@ class _SweepCandidate:
         reason = _candidate_unsafe(self.fst, self.parent_dev)
         if reason is not None:
             return self.kept_unsafe(reason, self.fst)
+        if _other_mount(self.fd, _mount_id(self.parent_fd)):
+            return self.kept_unsafe(MOUNT_ROOT_REASON, self.fst)  # a same-device mount at the root or aside itself
 
     def _vouch(self):
         try:
@@ -3861,6 +3997,7 @@ class _SweepCandidate:
             and not (self.deadline is None and self.cached["reason"].startswith(ENTRY_LIMIT_REASON))
             and _sweep_cache_hit(self.cached, self.fst, _now(), self.threshold_s)
             and _stuck_entry_matches(self.cached, self.fd)
+            and _unreadable_dir_unchanged(self.cached, self.fd)
         ):
             self.cache_out[self.name] = self.cached  # keeps its first time, so it expires at the orphan age
             if self.cached["reason"].startswith(CANNOT_DELETE_REASON):
@@ -3947,7 +4084,14 @@ class _SweepCandidate:
         if verdict in ("walk-limit", "entry-limit"):
             return self.unjudged_walk(verdict, self.fd)
         if verdict in ("mount-point", "unreadable"):
-            return self.unjudged_walk(f"cannot judge: {detail}", self.fd)
+            return self.unjudged_walk(f"cannot judge: {detail}", self.fd, keep=_unreadable_keep(verdict, facts))
+        if verdict in ("error", "persistent-error") and self.undeletable is not None:
+            # The held record stays (cache_out) and acts at the next sweep: its line, not "not recorded".
+            self.warnings.append(undeletable_warning(
+                self.display, f"cannot judge: {detail}; recorded earlier: {self.undeletable['reason']} (cached)",
+                self.undeletable.get("root"),
+            ))
+            return self.skip(f"cannot judge: {detail}")
         if verdict == "persistent-error":
             return self.unjudged(f"cannot judge: {detail}", tail=PERSISTENT_ERROR_TAIL)
         if verdict != "stale":
@@ -4057,8 +4201,9 @@ class _SweepCandidate:
     def _recheck(self):
         # Under the same deadline: one that runs out moves the root back for a later sweep.
         # It re-stamps the aside as it goes, so a long walk stays active to other sweepers.
+        facts = {}
         verdict, detail = self.judge(
-            self.fd, self.new_display, self.deadline, touch=lambda: self.stamp(self.fd)
+            self.fd, self.new_display, self.deadline, touch=lambda: self.stamp(self.fd), facts=facts
         )
         if verdict == "no-evidence" and self.kind == "leftover":
             verdict = "fresh" if detail == FUTURE_DETAIL else "stale"
@@ -4124,7 +4269,9 @@ class _SweepCandidate:
             if verdict == "persistent-error":
                 return self.unjudged(why, tail=PERSISTENT_ERROR_TAIL)
             if verdict != "fresh":
-                return self.unjudged_walk(why, self.fd, permanent=verdict not in ("error", "refilled"))
+                return self.unjudged_walk(
+                    why, self.fd, permanent=verdict not in ("error", "refilled"), keep=_unreadable_keep(verdict, facts)
+                )
             return self.skip(f"live after rename: {detail}")
 
     def _delete(self):

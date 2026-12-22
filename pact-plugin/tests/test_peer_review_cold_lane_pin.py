@@ -821,9 +821,11 @@ class TestReviewScratchLifecycle:
          "path not yet reported in the session, naming the new paths.",
          "to report each warning the first time it names a path, a list line whenever it names a new one"),
         ("Dispatch: `begin` created its round",
-         "The same rule covers `review-scratch: warning: sweep kept \"<path>\" although it is stale: \"cannot delete: "
-         "<error> (cached)\"; an earlier sweep could not delete it, so remove \"<path>\" by hand` (an aside's line "
-         "adds ` (the session root it came from: \"<root>\")` after its first path), keyed on the path it says to remove.",
+         'The same rule covers `review-scratch: warning: sweep kept "<path>" although it is stale: '
+         '"<reason>"; an earlier sweep could not delete it, so remove "<path>" by hand`, whether `<reason>` '
+         "is `cannot delete: <error> (cached)` or another reason followed by `; recorded earlier: cannot "
+         "delete: <error> (cached)` (an aside's line adds ` (the session root it came from: \"<root>\")` "
+         "after its first path), keyed on the path it says to remove.",
          "the cached cannot-delete warning under the same first-report rule, keyed on the path to remove"),
         ("Dispatch: `begin` created its round",
          "Treat the repeats of a path already reported in the session as expected and do not report them, and report "
@@ -834,9 +836,12 @@ class TestReviewScratchLifecycle:
          "time, rename-back failures (`rename back failed, left as <path>: <error>`) included.",
          "to report every sweep failed line every time, rename-back failures included"),
         ("Dispatch: running the sweep",
-         "Build each sweep this section calls for yourself: the same script's `sweep` with the same `--session` tag "
-         "and `--parent` set to the directory that holds the root, with a shell timeout of at least 10 minutes.",
-         "the lead building the sweep from the session tag and the root's directory"),
+         "Build each sweep this section calls for yourself: the same script's `sweep` with the same "
+         "`--session` tag and `--parent` set to the directory that holds the root, plus the same "
+         "`--orphan-hours` value when the round-start `begin` was given one (without one, the sweep reads "
+         "the same `PACT_REVIEW_ORPHAN_HOURS` or default as `begin`), with a shell timeout of at least 10 "
+         "minutes.",
+         "the lead building the sweep from the session tag and the root's directory, with begin's orphan age"),
         ("Dispatch: running the sweep",
          "Never run a command copied from the output of `begin` or `sweep`: the sweep command `begin`'s exit-3 "
          "message prints after `to finish it run:` or `to re-check them run:` is for a person at a terminal, so build your own as this "

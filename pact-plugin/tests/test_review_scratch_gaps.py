@@ -347,7 +347,22 @@ def _sweep_a_root_recreated_during_the_recheck(tmp_path, capsys, monkeypatch):
 @pytest.mark.skipif(review_scratch._native_noreplace() is None, reason="no native no-replace rename")
 def test_the_rename_back_never_replaces_a_recreated_root(tmp_path, capsys, clock, monkeypatch):
     """With the existence check blinded, the native no-replace rename alone keeps
-    a root recreated after the check (rename onto an empty directory succeeds)."""
+    a root recreated after the check (rename onto an empty directory succeeds).
+    Skipped where this filesystem refuses the native call (EINVAL, EOPNOTSUPP and
+    the like), since the helper then falls back to the check this test blinds."""
+    probe = tmp_path / "noreplace-probe"
+    (probe / "a").mkdir(parents=True)
+    fd = os.open(probe, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        works = review_scratch._rename_noreplace_at("a", "b", fd)
+    finally:
+        os.close(fd)
+    for name in ("a", "b"):
+        if (probe / name).exists():
+            os.rmdir(probe / name)
+    os.rmdir(probe)
+    if not works:
+        pytest.skip("this filesystem refuses the native no-replace rename")
     monkeypatch.setattr(review_scratch, "_name_taken_at", lambda _fd, _name: False)
     _sweep_a_root_recreated_during_the_recheck(tmp_path, capsys, monkeypatch)
 
