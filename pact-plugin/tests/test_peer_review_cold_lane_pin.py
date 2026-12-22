@@ -702,9 +702,9 @@ class TestReviewScratchLifecycle:
         ("fills `{scratch_dir}` with the `scratch_dir` value it prints", (
          "the placeholder fill, from the helper's printed value")),
         ("The cold call omits `--lane`", "the no-lane cold call"),
-        ("Report every warning line `begin` prints to the user and continue, except as "
-         "**Dispatch: `begin` created its round** says.",
-         "the rule to report every warning begin prints, and its exception for the once-per-session warnings"),
+        ("Report every warning line `begin` prints to the user and continue, except the repeats that "
+         "**Dispatch: `begin` created its round** says not to report.",
+         "the rule to report every warning begin prints, and its exception for the repeats not reported"),
         ("`begin` exits 1 (a usage error, including a malformed session, label or lane, or a relative root, "
          "or a root it cannot create, including an unreadable one), "
          "2 (a refused root: unsafe, misnamed, holding another session's marker, or moved by another session's "
@@ -815,9 +815,10 @@ class TestReviewScratchLifecycle:
          "alone or followed by ` (cached)`)",
          "every entry-limit reason the lead matches, the after-rename re-check's included"),
         ("Dispatch: `begin` created its round",
-         "Treat a repeat of these warnings in a new session's first round, and a cannot-delete failure once per "
-         "session, as expected.",
-         "to treat the one-session records' repeats as expected"),
+         "Report each of these warnings, and each cannot-delete failure, to the user the first time in the session it "
+         "names a given path; treat its repeats for that path in that session as expected and do not report them, "
+         "and report it again in a new session.",
+         "to report each warning the first time it names a path in a session, and not its repeats"),
         ("Dispatch: running the sweep",
          "Build each sweep this section calls for yourself: the same script's `sweep` with the same `--session` tag "
          "and `--parent` set to the directory that holds the root, with a shell timeout of at least 10 minutes.",

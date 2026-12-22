@@ -3555,11 +3555,12 @@ class _SweepCandidate:
         EOPNOTSUPP), it checks that name and then renames, so an empty directory
         made there between the two is replaced); True when done, else the
         outcome is already recorded (warned skip or failure)."""
-        taken = f"{why}; left as {self.pdisp}/{self.new} because {self.name} exists"
+        aside = os.path.join(self.pdisp, self.new)  # "/name", not "//name", under the parent "/"
+        taken = f"{why}; left as {aside} because {self.name} exists"
         # The warning line quotes the path; the skip reason keeps it bare, since the
         # summary line JSON-quotes each reason whole.
         taken_warning = (
-            f"{WARNING_PREFIX}{why}{LEFT_ASIDE_MARK}{quoted(os.path.join(self.pdisp, self.new))}"
+            f"{WARNING_PREFIX}{why}{LEFT_ASIDE_MARK}{quoted(aside)}"
             f"{LEFT_ASIDE_JOIN}{quoted(self.name)}{LEFT_ASIDE_TAIL}"
         )
         try:
@@ -3584,7 +3585,7 @@ class _SweepCandidate:
             if isinstance(exc, FileNotFoundError) and self.taken_back():
                 self.renamed_away()
                 return False
-            self.fail(self.display, f"rename back failed, left as {self.pdisp}/{self.new}: {exc}")
+            self.fail(self.display, f"rename back failed, left as {aside}: {exc}")
             return False
         return True
 

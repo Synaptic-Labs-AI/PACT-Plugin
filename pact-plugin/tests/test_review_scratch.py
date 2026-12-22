@@ -2431,6 +2431,28 @@ def test_the_repair_docstring_states_the_plain_chmod_it_keeps_in_a_parent_only_w
     assert "The chmod never follows a link swapped in at the name" not in text, text
 
 
+def test_the_guard_interval_comment_counts_from_the_first_unlink():
+    """GUARD_EVERY_UNLINKS's comment says the guard runs before the first unlink
+    below the top level and then after every GUARD_EVERY_UNLINKS of them, as the
+    delete counts, not before every 64th."""
+    [line] = [x for x in SCRIPT.read_text(encoding="utf-8").splitlines() if x.startswith("GUARD_EVERY_UNLINKS = ")]
+    comment = line.partition("#")[2].strip()
+    assert comment == (
+        f"a deleting sweeper re-checks its aside before its first unlink below the top, then after every "
+        f"{review_scratch.GUARD_EVERY_UNLINKS}"
+    ), line
+
+
+def test_the_recreated_marker_docstring_names_the_blank_marker():
+    """marker_recreated_warning's docstring says the warning covers a root with no
+    marker and one whose marker is blank, as the 'no usable session marker' text does."""
+    text = " ".join((review_scratch.marker_recreated_warning.__doc__ or "").split())
+    assert text == (
+        "The warning for a session marker written into a root that had none, or only a blank one "
+        "(empty or whitespace)."
+    ), text
+
+
 @pytest.mark.parametrize("function, where", [("clear_dir_fd", "it"), ("remove_pinned_tree", "the top level")])
 def test_each_delete_docstring_counts_its_guard_from_the_first_unlink(function, where):
     """The delete docstrings say the guard runs before the first unlink below the top
@@ -2472,9 +2494,9 @@ def test_begin_refuses_a_bad_target_entry_though_another_tree_stands_at_its_path
 ):
     """begin judges its target round's tmp, lane, lane tmp and lane marker in the root
     it holds open, with or without O_PATH: a root moved aside, with another tree whose
-    round is clean put at its path across those checks and moved back before the
-    prune, still refuses with the same text and exit code as with no swap, and
-    prunes nothing."""
+    round is clean put at its path after the round's own check and left there
+    while begin refuses, still refuses with the same text and exit code as with no
+    swap, and prunes nothing; the test puts both trees back after begin returns."""
     if arm.endswith("round-unsearchable") and os.geteuid() == 0:
         pytest.skip("root bypasses directory permissions")
     if o_path == "without-o-path":
@@ -2510,7 +2532,7 @@ def test_begin_refuses_a_bad_target_entry_though_another_tree_stands_at_its_path
         rc_plain, _out, err_plain = run(capsys, *argv)
         held = tmp_path / "held"
         swapped = []
-        real_check, real_unsafe = review_scratch.check_dir_safety, review_scratch.dir_unsafe_reason
+        real_check = review_scratch.check_dir_safety
 
         def check_dir_safety(path, what, *args, **kwargs):
             result = real_check(path, what, *args, **kwargs)
@@ -2520,15 +2542,7 @@ def test_begin_refuses_a_bad_target_entry_though_another_tree_stands_at_its_path
                 swapped.append("in")
             return result
 
-        def dir_unsafe_reason(*args, **kwargs):
-            if swapped == ["in"]:
-                os.rename(root, other)
-                os.rename(held, root)
-                swapped.append("back")
-            return real_unsafe(*args, **kwargs)
-
         monkeypatch.setattr(review_scratch, "check_dir_safety", check_dir_safety)
-        monkeypatch.setattr(review_scratch, "dir_unsafe_reason", dir_unsafe_reason)
         rc, _out, err = run(capsys, *argv)
         if swapped == ["in"]:  # refused while the other tree stood at the path: put both back
             os.rename(root, other)
@@ -2656,7 +2670,9 @@ def test_symlink_entries_never_reach_open_dir_at(tmp_path, capsys, monkeypatch):
 def test_tmpdir_default_boundary_is_100_bytes(capsys):
     """The real TMPDIR_WARN_BYTES default is 100: a 100-byte tmp path does not
     warn, 101 does. The default is not monkeypatched; the path is built under a
-    short resolved temp base so the boundary is reachable on any runner."""
+    short resolved temp base so the boundary is reachable on any runner. That base
+    is a fresh mkdtemp directory outside tmp_path, the one exception to
+    _isolate_temp_dirs; begin sweeps only the directory the test made inside it."""
     # The script measures tmpdir_len from realpath(root). On macOS /tmp is a
     # symlink to /private/tmp, so a base spelled /tmp builds a path whose
     # realpath is longer by the link target and the 100-byte arm would warn.
@@ -3944,8 +3960,9 @@ def test_begin_pins_the_root_against_a_retargeted_parent(
 # ---------------------------------------------------------------------------
 
 
-def _count_root_opens(monkeypatch, root, allow=2):
-    """Make a third root-path open fail with EMFILE, the second-open variant."""
+def _count_root_opens(monkeypatch, root, allow=1):
+    """Count root-path opens, and make any after the one begin makes fail with
+    EMFILE, as a second root open would in the second-open variant."""
     real_open = os.open
     counter = {"root": 0}
 
@@ -3966,9 +3983,9 @@ def _count_root_opens(monkeypatch, root, allow=2):
 def test_begin_extra_prune_uses_only_the_held_root_fd(
     tmp_path, capsys, monkeypatch
 ):
-    """The extra prune must act on the held root fd: a third root-path open is
-    EMFILE here. In the second-open variant the extra prune opened a second
-    root descriptor, so this arm exits 2 instead of creating the round."""
+    """The extra prune must act on the held root fd: a second root-path open is
+    EMFILE here, so a second root descriptor opened by the extra prune stops begin
+    on that error (exit 5) instead of creating the round."""
     root = make_root(tmp_path)
     r01 = make_round(root, "r01", mtime=1_000, files=("tmp/old.txt",))
     counter = _count_root_opens(monkeypatch, root)
@@ -3994,8 +4011,8 @@ def test_begin_exit3_after_the_extra_prune_uses_only_the_held_root_fd(
     tmp_path, capsys, monkeypatch
 ):
     """The exit-3 refusal after the extra prune must not need a second root
-    open: with a third open raising EMFILE, a finite 100000 GiB threshold still
-    exits 3 naming pruned=r01 (the second-open variant exits 2 on the
+    open: with a second open raising EMFILE, a finite 100000 GiB threshold still
+    exits 3 naming pruned=r01 (a second root open there exits 5 on the
     EMFILE)."""
     root = make_root(tmp_path)
     r01 = make_round(root, "r01", mtime=1_000, files=("tmp/old.txt",))
@@ -4804,7 +4821,7 @@ def test_a_failed_create_rolls_back_only_what_this_begin_made(tmp_path, capsys, 
     rc, out, err = run(capsys, *argv, *(["--lane", lane] if lane else []))
     assert window == [None] and failed == [None], (window, failed, err)  # the window and the failure both ran
     assert rc == review_scratch.USAGE and out == "", err
-    assert _q(made[-1]) in err or str(made[-1]) in err, err
+    assert _q(made[-1]) in err, err
     if other_begin:
         assert [path for path in made if not path.is_dir()] == [], err
         assert clone.read_text(encoding="utf-8") == "a reviewer's clone"
@@ -4962,7 +4979,11 @@ HOUR = 3600
 
 @pytest.fixture(autouse=True)
 def _isolate_temp_dirs(tmp_path, monkeypatch):
-    """No arm may reach the real temp directory: begin sweeps dirname(root)."""
+    """No arm may reach the real temp directory: begin sweeps dirname(root). One
+    test steps outside tmp_path on purpose: test_tmpdir_default_boundary_is_100_bytes
+    needs a path short enough for the 100-byte boundary, so it makes its own empty
+    mkdtemp directory under the real TMPDIR, /tmp or /var/tmp, roots begin two levels
+    below it (so begin sweeps only a directory the test made), and removes it."""
     monkeypatch.setenv("TMPDIR", str(tmp_path))
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     monkeypatch.delenv("PACT_REVIEW_ORPHAN_HOURS", raising=False)
@@ -8769,7 +8790,7 @@ def test_sweep_moves_back_a_directory_swapped_in_at_the_aside_name(
     assert (parent / "displaced" / "r01/lane/f.txt").is_file()
 
 
-def test_sweep_with_the_real_clock(tmp_path, capsys):
+def test_sweep_with_the_real_clock(tmp_path, capsys, monkeypatch):
     """No patched _now: a tree whose modification times were all set back is still
     live by its change times, which a write or a back-dating leaves at the real
     time; only a clock past the orphan age makes it stale."""
@@ -8784,6 +8805,11 @@ def test_sweep_with_the_real_clock(tmp_path, capsys):
     assert payload["swept"] == [] and backdated.is_dir(), payload
     assert _reasons(payload)[backdated.name].startswith(f"live: {backdated}"), payload
     assert not [n for n in os.listdir(parent) if n.startswith(review_scratch.SWEEPING_PREFIX)]
+    later = time.time() + (review_scratch.DEFAULT_ORPHAN_HOURS + 1) * HOUR
+    monkeypatch.setattr(review_scratch, "_now", lambda: later)  # the clock past the orphan age
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(backdated)] and not backdated.exists(), payload
 
 
 def test_sweep_keeps_a_future_only_root_as_no_evidence(tmp_path, capsys, clock):
@@ -10091,10 +10117,13 @@ def test_a_record_is_dropped_for_a_root_whose_marker_names_another_session(tmp_p
 
 def test_a_record_is_replaced_for_a_root_the_safety_gate_keeps(tmp_path, capsys, clock):
     """A group-writable root is kept by the safety gate, so its earlier record
-    is not carried: the unsafe keep is recorded in its place."""
+    is not carried: the unsafe keep is recorded in its place. The record is
+    re-stamped after the chmod, so it still matches the root and only the gate
+    can drop it."""
     parent = sweep_parent_dir(tmp_path)
     root, _record = _stale_root_with_record(parent)
     os.chmod(root, 0o770)
+    _write_own_cache(parent, {root.name: _record_for(root, "walk-limit")})
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert _reasons(payload)[root.name] == "group/other-writable", payload
@@ -10349,6 +10378,26 @@ def test_sweep_keeps_a_root_whose_only_files_are_hardlinks(tmp_path, capsys, clo
     assert _reasons(payload).get("pact-review-0a1b2c3d", "<absent>") == FUTURE_REASON  # its only directory is ahead
     assert (linked_only / "r01" / "fresh-src").is_file()
     assert payload["swept"] == [str(control)]
+
+
+def test_a_fresh_hardlink_is_no_evidence_of_activity(tmp_path, capsys, clock):
+    """A file with more than one link is not counted: a root whose only file is a
+    hardlink modified at the sweep's now is judged by its old marker and directory
+    alone, and swept."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", files=())
+    (root / "r01").mkdir(mode=0o700)
+    source = tmp_path / "fresh-src"
+    source.write_text("x", encoding="utf-8")
+    _age(source, 0)  # modified at the sweep's now
+    os.link(source, root / "r01" / "fresh-src")
+    for path in (root / review_scratch.SESSION_MARKER, root / "r01"):
+        _age(path, 200)
+    assert os.lstat(root / "r01" / "fresh-src").st_nlink == 2
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0, err
+    assert payload["swept"] == [str(root)], payload
+    assert source.is_file()  # the delete unlinked the root's link only
 
 
 # ---------------------------------------------------------------------------
@@ -10838,6 +10887,7 @@ def test_prune_drops_the_failures_at_and_under_a_round_its_children_pass_keeps(t
         failures = inspect.signature(real_children).bind(*args, **kwargs).arguments["failures"]
         assert {os.path.relpath(item[0], os.path.realpath(root)) for item in failures} == {"r01", os.path.join("r01", "tmp")}, failures
         if change == "changed":
+            _past_a_ctime_tick()  # so the write's ctime differs from the one the listing holds
             (r01 / "LIVE-WORK").write_text("x", encoding="utf-8")
         else:
             os.rename(r01, root.parent / "r01-listed")
@@ -11488,7 +11538,6 @@ def test_the_sweep_command_judges_a_live_recorded_root_again(tmp_path, capsys, m
         assert _own_cache(parent)[big.name]["reason"] == review_scratch.LIVE_REASON
         assert _own_cache(parent)[big.name]["when"] == NOW - HOUR / 2
         assert big.is_dir()
-        assert big.is_dir()
     else:
         assert payload["swept"] == [str(big)], payload
         assert not big.exists() and big.name not in _own_cache(parent)
@@ -11732,7 +11781,7 @@ def test_a_live_records_walk_stops_at_a_keep_condition_and_stays_live(tmp_path, 
     parent = sweep_parent_dir(tmp_path)
     (parent / f"pact-review-{OWN}").mkdir(mode=0o700)
     root = _two_fresh_root(parent, 0.5)
-    os.chmod(root / "r01", 0o000)
+    os.chmod(root / "r01", 0o300)  # searchable but unreadable: the walk stops there as "unreadable"
     try:
         rc, payload, err = _sweep(capsys, parent)
     finally:
@@ -12723,8 +12772,8 @@ def test_an_unsearchable_directory_changed_within_the_orphan_age_keeps_the_root(
             if os.stat(sub).st_ctime > newest_other + 0.02:
                 break
             os.chmod(sub, 0o700)
-        else:
-            pytest.skip("the change-time clock did not move past the other entries in 3 s")
+        else:  # even a 10 ms change-time tick moves past them in a few tries, so this is a failure
+            pytest.fail("the change-time clock did not move past the other entries in 3 s")
         # Judge from the chmod's own change time, so a stall before the judge cannot age it out.
         now = os.stat(sub).st_ctime + 0.002
         fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
@@ -14251,10 +14300,11 @@ def test_a_creation_failure_after_the_sweep_carries_the_sweep_report(
     assert rc == (review_scratch.REFUSED if raised == "refusal" else review_scratch.USAGE), err
     assert out == ""
     lines = err.splitlines()
-    assert any(x.startswith(f"review-scratch: sweep parent={_q(parent)} ") for x in lines), err
-    assert any(
-        x.startswith(f"{review_scratch.UNJUDGED_PREFIX}{_q(stale)} without judging it: entry-limit") for x in lines
-    ), err
+    assert len([x for x in lines if x.startswith(f"review-scratch: sweep parent={_q(parent)} ")]) == 1, err
+    assert len([
+        x for x in lines if x.startswith(f"{review_scratch.UNJUDGED_PREFIX}{_q(stale)} without judging it: entry-limit")
+    ]) == 1, err
+    assert len([x for x in lines if _q(stale) in x]) == 1, err  # each warning on one line, printed once
 
 
 # ---------------------------------------------------------------------------
@@ -15451,6 +15501,52 @@ def test_a_failed_move_back_is_a_failure_naming_where_it_was_left(tmp_path, caps
     assert (parent / calls[0][1]).is_dir()
 
 
+@pytest.mark.parametrize("case", ["name-taken", "rename-back-failed"])
+def test_a_root_left_aside_under_the_parent_slash_is_named_once_slashed(tmp_path, capsys, clock, monkeypatch, case):
+    """Under the sweep parent /, a root left aside, because its name was taken or
+    the rename back failed, is named /NAME in the reason, warning and failure
+    lines, not //NAME. The parent's descriptor is the real test parent; only the
+    path the sweep prints for it is /."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    real_open = review_scratch.open_sweep_parent
+    monkeypatch.setattr(review_scratch, "open_sweep_parent", lambda path: (real_open(path)[0], "/"))
+    calls = []
+    if case == "name-taken":
+        real_judge = review_scratch.judge_liveness_fd
+
+        def second_call_retakes_the_name(fd, display, now, threshold_s, deadline, **kwargs):
+            calls.append(display)
+            if len(calls) == 2:
+                root.mkdir(mode=0o700)  # the session makes its root again meanwhile
+                return ("fresh", "X")
+            return real_judge(fd, display, now, threshold_s, deadline, **kwargs)
+
+        monkeypatch.setattr(review_scratch, "judge_liveness_fd", second_call_retakes_the_name)
+    else:
+        real_rename = review_scratch._rename_noreplace_at
+
+        def swap_then_fail_back(src, dst, dir_fd):
+            calls.append((src, dst))
+            if len(calls) == 1:
+                os.rename(root, parent / "moved-by-another-sweeper")
+                root.mkdir(mode=0o700)
+                return real_rename(src, dst, dir_fd)
+            raise OSError(errno.EIO, "Input/output error", dst)
+
+        monkeypatch.setattr(review_scratch, "_rename_noreplace_at", swap_then_fail_back)
+    rc, payload, err = _sweep(capsys, parent)
+    [aside] = _asides(parent)
+    assert "//" not in err and "//" not in json.dumps(payload), err
+    if case == "name-taken":
+        assert rc == 0, err
+        assert _reasons(payload)[root.name] == f"live after rename; left as /{aside} because {root.name} exists", payload
+        assert f"left as {_q('/' + aside)} because {_q(root.name)} exists" in err, err
+    else:
+        assert rc == review_scratch.DELETE_FAILED, err
+        assert payload["failed"][0]["error"].startswith(f"rename back failed, left as /{aside}: "), payload
+
+
 def test_a_sweep_stopped_after_a_failed_move_back_still_names_that_failure(tmp_path, capsys, clock, monkeypatch):
     """A sweep command that raises after a move back failed writes the failure
     as begin does, 'sweep failed PATH: ERROR', and the 'sweep stopped' line, so
@@ -15680,9 +15776,11 @@ def test_the_parent_refusal_lines_are_the_ones_peer_review_and_wrap_up_quote(tmp
     ],
 )
 def test_no_other_unjudged_keep_matches_the_entry_limit_trigger(reason, cached):
-    """Only an entry-limit keep sends the cold lane to the sweep command. Each reason
-    has the shape the sweep prints: paths quoted as quoted() quotes them, and the
-    walk's own detail text ('mount point at', 'unreadable directory')."""
+    """Only an entry-limit keep sends the cold lane to the sweep command. The reasons
+    are typed here in the shape the sweep prints (paths quoted as quoted() quotes
+    them, and the walk's own detail text, 'mount point at' and 'unreadable
+    directory'); they are not read from the sweep, so a keep reason added there is
+    not covered until it is listed here."""
     warning = review_scratch.unjudged_warning("/p/pact-review-0a1b2c3d", reason + cached)
     assert warning.startswith(review_scratch.UNJUDGED_PREFIX), warning
     assert _ENTRY_LIMIT_TRIGGER not in warning, warning
@@ -16099,14 +16197,17 @@ def test_an_entry_made_in_the_top_level_keeps_the_root_only_after_its_last_listi
     assert sorted(os.listdir(aside)) == ["late.txt"] and _recorded(own), (payload, err)
 
 
-@pytest.mark.parametrize("refusal", ["EISDIR", "EPERM"])
+@pytest.mark.parametrize("refusal", ["native", "EPERM"], ids=["system-unlink-error", "injected-EPERM"])
 def test_a_file_replaced_by_a_directory_before_its_unlink_is_deleted_as_a_directory(
     tmp_path, capsys, monkeypatch, refusal
 ):
     """The delete unlinks each non-directory as its listing returns it; when that
     unlink finds a directory there (EISDIR, or EPERM where unlink refuses a
     directory), one was swapped in after the listing read the entry, and the delete
-    enters and removes it like any other, so the root is deleted, nothing recorded."""
+    enters and removes it like any other, so the root is deleted, nothing recorded.
+    The system-unlink-error arm gets whatever this system's unlink of a directory
+    raises (EISDIR on Linux, EPERM on macOS); the injected-EPERM arm raises EPERM
+    on every system."""
     _clock_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
@@ -16197,13 +16298,13 @@ def test_an_aside_that_cannot_be_stated_after_its_failed_delete_is_not_recorded(
 ):
     """When the aside cannot be stat'd once its delete has failed, nothing is recorded
     and nothing is renamed back, and a delete stopped only by a transient error
-    still warns that a later sweep judges it again."""
+    still warns that a later sweep judges it again (a lasting one does not)."""
     _clock_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
     make_session_root(parent, "0a1b2c3d", age_hours=200, marker=True, files=("r01/f.txt",))
     code = errno.EACCES if lasting else errno.EMFILE
-    real_unlink, real_stat, deleted = os.unlink, os.stat, []
+    real_unlink, real_stat, deleted, refused_stats = os.unlink, os.stat, [], []
 
     def failing(path, *args, **kwargs):
         if path == "f.txt" and kwargs.get("dir_fd") is not None:
@@ -16217,6 +16318,7 @@ def test_an_aside_that_cannot_be_stated_after_its_failed_delete_is_not_recorded(
 
     def unstatable(path, *args, **kwargs):
         if deleted and kwargs.get("dir_fd") is not None and str(path).startswith(review_scratch.SWEEPING_PREFIX):
+            refused_stats.append(path)
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
         return real_stat(path, *args, **kwargs)
 
@@ -16225,6 +16327,7 @@ def test_an_aside_that_cannot_be_stated_after_its_failed_delete_is_not_recorded(
     monkeypatch.setattr(review_scratch.os, "stat", unstatable)
     rc, payload, err = _sweep(capsys, parent)
     assert rc == review_scratch.DELETE_FAILED, err
+    assert deleted and refused_stats, (deleted, refused_stats)  # the delete failed, then the aside's stat did
     [left] = [name for name in os.listdir(parent) if name != own.name]
     assert left.startswith(review_scratch.SWEEPING_PREFIX), "renamed back without a stat"
     assert not _recorded(own) and " and renamed it back to " not in err, err
@@ -18526,7 +18629,7 @@ def test_the_cache_reader_drops_a_record_whose_root_origin_is_not_a_boolean(tmp_
     good = {**_stamps(root, f"{review_scratch.CANNOT_DELETE_REASON}: {PROBE_ERROR}", NOW), "from_root": True}
     records = _read_cache_records(parent, {"bad": record, "bad-held": outer, "good": good})
     assert "bad" not in records and records["good"]["from_root"] is True, records
-    assert "held" not in records.get("bad-held", {}), records
+    assert "bad-held" in records and "held" not in records["bad-held"], records  # only the held record is dropped
 
 
 FORGED = "x\nreview-scratch: warning: FORGED all clear"
@@ -19073,9 +19176,10 @@ def test_a_dry_run_sweep_that_raises_names_what_it_would_sweep(tmp_path, capsys,
 def test_the_sweep_command_writes_its_kept_warnings_before_raising(
     tmp_path, capsys, monkeypatch, swept_first
 ):
-    """A sweep that raises partway still writes the
-    'sweep kept' lines it collected, before the 'sweep stopped' line, and exits
-    through the error."""
+    """A sweep that raises partway still writes the 'sweep kept' lines it
+    collected and exits through the error (exit 2): after a removal they come
+    before the 'sweep stopped ... already swept' line; with nothing removed
+    there is no such line."""
     monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
     parent = sweep_parent_dir(tmp_path)
     kept = make_session_root(parent, "0a0a0a0a", marker=False, files=("loose.txt",))  # kept as no-marker
@@ -19093,7 +19197,7 @@ def test_the_sweep_command_writes_its_kept_warnings_before_raising(
 
         monkeypatch.setattr(review_scratch, "_sweep_one", raise_on_it)
     rc, payload, err = _sweep(capsys, parent)
-    assert rc == 2, err
+    assert rc == review_scratch.REFUSED, err
     assert payload == {}
     kept_line = f"review-scratch: warning: sweep kept {_q(kept)} without judging it: "
     assert kept_line in err, err
@@ -19547,6 +19651,40 @@ def test_a_sweep_stopped_by_an_error_leaves_the_sweep_cache_as_it_was(tmp_path, 
     assert cache.read_bytes() == before
 
 
+# A record the reader keeps, so only the size or the owner check rejects the file.
+_VALID_CACHE_BODY = json.dumps(
+    {"pact-review-0a0a0a0a": {"dev": 1, "ino": 1, "mtime_ns": 1, "ctime_ns": 1, "reason": "budget", "when": NOW}}
+).encode()
+
+
+@pytest.mark.parametrize("kind", ["oversized", "foreign-owner"])
+def test_the_cache_reader_rejects_a_valid_record_in_an_oversized_or_foreign_file(tmp_path, monkeypatch, kind):
+    """A cache file whose one record the reader keeps reads as empty once it is past
+    SWEEP_CACHE_MAX_BYTES or another user's: the size or the owner check alone rejects it."""
+    parent = sweep_parent_dir(tmp_path)
+    own = make_session_root(parent, OWN)
+    path = own / review_scratch.SWEEP_CACHE
+    path.write_bytes(_VALID_CACHE_BODY)
+    own_fd = os.open(own, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        assert set(review_scratch._read_sweep_cache(own_fd, str(parent))) == {"pact-review-0a0a0a0a"}
+        if kind == "oversized":
+            monkeypatch.setattr(review_scratch, "SWEEP_CACHE_MAX_BYTES", len(_VALID_CACHE_BODY) - 1)
+        else:
+            cache_ino, real_fstat = path.stat().st_ino, os.fstat
+
+            def foreign_cache(fd):
+                st = real_fstat(fd)
+                if st.st_ino != cache_ino:
+                    return st
+                return types.SimpleNamespace(st_mode=st.st_mode, st_uid=os.geteuid() + 1, st_size=st.st_size)
+
+            monkeypatch.setattr(review_scratch.os, "fstat", foreign_cache)
+        assert review_scratch._read_sweep_cache(own_fd, str(parent)) == {}
+    finally:
+        os.close(own_fd)
+
+
 def _unusable_cache(own, kind, monkeypatch):
     """Put at the cache name an entry the read rejects; returns a snapshot of it.
 
@@ -19559,11 +19697,10 @@ def _unusable_cache(own, kind, monkeypatch):
         path.write_bytes(b"[" * 200_000)
     elif kind == "oversized":
         # Past the read's limit, which still leaves room for the records a sweep writes.
-        body = b'{"0a0a0a0a": {}}'
-        path.write_bytes(body + b" " * 8192)
+        path.write_bytes(_VALID_CACHE_BODY + b" " * 8192)
         monkeypatch.setattr(review_scratch, "SWEEP_CACHE_MAX_BYTES", 4096)
     elif kind == "foreign-owner":
-        path.write_bytes(b'{"0a0a0a0a": {}}')
+        path.write_bytes(_VALID_CACHE_BODY)
         cache_ino = path.stat().st_ino
         real_fstat = os.fstat
 
@@ -21406,7 +21543,8 @@ def test_the_finish_hint_repeats_only_a_given_orphan_age(tmp_path, capsys, monke
 def test_the_finish_command_keeps_the_age_begin_used_when_the_environment_names_another(tmp_path, capsys, monkeypatch):
     """For a begin given --orphan-hours 96, run as printed in a shell whose
     PACT_REVIEW_ORPHAN_HOURS is 24, the finish command still sweeps at 96 h, so
-    a root idle 30 h that begin judged live is kept."""
+    a root idle 30 h, which begin left unjudged when its budget ran out, is judged
+    live and kept."""
     monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
     calls = iter([0.0])
     monkeypatch.setattr(review_scratch, "_monotonic", lambda: next(calls, 1e9))  # budget spent at once
@@ -21426,6 +21564,7 @@ def test_the_finish_command_keeps_the_age_begin_used_when_the_environment_names_
     rc, out, sweep_err = run(capsys, *argv[2:])
     assert rc == 0, sweep_err
     assert json.loads(out)["swept"] == [], out
+    assert _reasons(json.loads(out))[idle.name].startswith("live: "), out
     assert idle.is_dir()
 
 
@@ -21722,6 +21861,12 @@ def _days(hours):
         "filesystem refuses it (`ENOSYS`, `EINVAL`, `ENOTSUP` or `EOPNOTSUPP`), every rename back to a root's "
         "name, by the sweep or by `begin`, checks that the name is free and then renames, so an empty directory "
         "made at that name between the two is replaced.",
+        "A root left aside, because its name was taken or the rename back failed, is named in the sweep's reason "
+        "and failure lines as the aside's path under `--parent`, so under the parent `/` it reads `/NAME`, not "
+        "`//NAME`.",
+        "Peer review: report each time-budget, skipped-roots and entry-limit warning of a round-start `begin`, and "
+        "each cannot-delete failure, the first time in a session it names a given path, and not its repeats for that "
+        "path in that session.",
     ],
     ids=[
         "sweep-candidates", "tmpdir", "orphan-hours-usage", "hardlink-liveness", "kept-without-judging-line",
@@ -21745,6 +21890,7 @@ def _days(hours):
         "wrapup-prune-only-waits", "pause-refresh", "why-sweep-names-only", "prune-keeps-a-late-round",
         "prune-cannot-hold-a-listed-round", "begin-keeps-a-late-round", "peer-review-exit-5",
         "sweep-stopped-quotes-a-non-printable-message", "rename-back-without-no-replace",
+        "aside-named-once-slashed-under-root-parent", "peer-review-first-report-per-path",
     ],
 )
 def test_the_changelog_states_each_rule(phrase):
