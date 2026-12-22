@@ -705,13 +705,13 @@ class TestReviewScratchLifecycle:
         ("Report every warning line `begin` prints to the user and continue, except the repeats that "
          "**Dispatch: `begin` created its round** says not to report.",
          "the rule to report every warning begin prints, and its exception for the repeats not reported"),
-        ("`begin` exits 1 (a usage error, including a malformed session, label or lane, or a relative root, "
-         "or a root it cannot create, including an unreadable one), "
-         "2 (a refused root: unsafe, misnamed, holding another session's marker, or moved by another session's "
-         "sweep, which the message names as `root moved`; or a refused round: unsafe, not a plain directory inside "
-         "the root, or holding a `tmp` that is not a directory or cannot be inspected) or 3 "
-         "(free space below the threshold or unmeasurable) without creating a "
-         "usable round and prints no JSON", (
+        ("`begin` exits 1 (a usage error, including a malformed session, label or lane, or a relative root, or "
+         "a root it cannot create, including one it cannot open, such as an unreadable one), 2 (a refused "
+         "root: unsafe, misnamed, holding another session's marker, opened but not listable, which the message "
+         "names as `cannot read root`, or moved by another session's sweep, which the message names as `root "
+         "moved`; or a refused round: unsafe, not a plain directory inside the root, or holding a `tmp` that "
+         "is not a directory or cannot be inspected) or 3 (free space below the threshold or unmeasurable) "
+         "without creating a usable round and prints no JSON", (
          "the begin failure contract — no usable round and no JSON on 1/2/3")),
         ("usable round and prints no JSON: do not dispatch into the round and surface the refusal to the user.", (
          "the no-dispatch consequence and the surfacing duty of an exit 1, 2 or 3")),
@@ -951,11 +951,12 @@ class TestReviewScratchLifecycle:
          "the parent-refusal remedy names sticky as the shared choice and offers the TMPDIR route"),
     ])
     def test_dispatch_substep_drops_a_replaced_clause(self, label, gone, rule):
-        """The named Dispatch substep (round end, or `begin` created its round) carries
-        no clause that breaks a rule still in force.
+        """No clause that breaks a rule still in force returns anywhere in the command
+        file: not in the named Dispatch substep (round end, or `begin` created its
+        round) that once held it, nor in a sibling paragraph or another step.
         Only a word-for-word return of the old wording (after folding) is caught."""
-        assert _folded(gone) not in _folded(_substep(_dispatch_block(), label)), (
-            f"the **{label}.** paragraph carries {gone!r}, against the rule that {rule}"
+        assert _folded(gone) not in _folded(_peer_review_text()), (
+            f"peer-review.md (once the **{label}.** paragraph) carries {gone!r}, against the rule that {rule}"
         )
 
     def test_no_instruction_runs_a_command_named_in_the_helper_output(self):
@@ -1305,8 +1306,9 @@ class TestReviewScratchLifecycle:
         )
 
     def test_moved_root_rerun_drops_the_empty_lanes_claim(self):
-        region = _review_scratch_block()
-        flat = _folded(region)
+        """The retired moved-root re-run claims return nowhere in the command file,
+        not only in the Review scratch step that once held them."""
+        flat = _folded(_peer_review_text())
         for old in ("with empty rounds and lanes at the same paths", "its scratch is gone"):
             assert _folded(old) not in flat, (
                 f"the moved-root re-run still claims {old!r}; begin re-creates only the lane it is run for"

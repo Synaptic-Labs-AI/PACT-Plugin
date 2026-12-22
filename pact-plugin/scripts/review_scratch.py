@@ -66,6 +66,9 @@ WARNING_PREFIX = "review-scratch: warning: "
 LEFT_ASIDE_MARK, LEFT_ASIDE_JOIN, LEFT_ASIDE_TAIL = "; left as ", " because ", " exists"
 # Errors a later sweep would likely not hit again: a keep for one is not lasting.
 TRANSIENT_ERRNOS = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EINTR, errno.EAGAIN})
+# An entry removed or replaced while the walk reaches it (a live session at work), so
+# a walk stopped by one is judged again, like a transient errno.
+WALK_RACE_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ELOOP})
 # Ends an unrecorded keep for any other errno; not JUDGED_AGAIN_TAIL, so exit 3 counts it as lasting.
 PERSISTENT_ERROR_TAIL = (
     "not recorded, so a later sweep tries it again; if the error persists, remove it by hand once "
@@ -82,10 +85,6 @@ LIVE_RECORD_ADVICE = (
     f"judges it, or {JUDGED_AGAIN_TAIL}"
 )
 UNTAGGED_MARKER_TAIL = "its marker is not a session tag; remove it by hand once no session is using it"
-# A record's "tail" names the advice its keep gave beyond the reason; "marker" holds
-# a mismatched marker's session tag. Both come back from a file another process can
-# write, so the cache reader keeps them only in exactly these shapes.
-KEEP_TAILS = frozenset({"empty-young", "empty-future", "mismatch", "mismatch-untagged"})
 NO_MARKER_REASON = "no-marker"  # no marker and no rNN directory: maybe not the helper's
 NEW_ROOT_SECONDS = 3600  # a no-marker root changed within this may be one a begin is still making
 NEW_ROOT_REASON = f"{NO_MARKER_REASON}, changed within the last {NEW_ROOT_SECONDS / 3600:g} h"
@@ -289,7 +288,8 @@ Exit codes. Exit 0 means ok. Exit 1 means a usage error (a malformed --session,
 PACT_REVIEW_MIN_FREE_GB for begin, with or without --lane, when --min-free-gb
 is not given, or an invalid PACT_REVIEW_ORPHAN_HOURS for sweep when
 --orphan-hours is not given), a root, round or lane begin cannot create
-(including an unreadable root). A
+(including a root it cannot open, such as an unreadable one; a root it opens
+but cannot list is exit 2, 'cannot read root'). A
 round-start begin with an invalid PACT_REVIEW_ORPHAN_HOURS skips its sweep with
 a warning and keeps its own exit; begin --lane, end and prune never read
 PACT_REVIEW_ORPHAN_HOURS, and end, prune and sweep never read
@@ -549,15 +549,17 @@ foreign marker, no marker and no rNN directory, entry-limit over
 deep, mount-point, a directory it cannot read that someone may search,
 no-evidence) is reported as 'sweep kept "PATH" without judging it'; one
 replaced by another directory between the sweep's stat and open is skipped
-without a warning ('changed during check'). Any other walk error, running out
-of memory included, keeps the root unrecorded ('cannot judge: ...; not
-recorded, so a later sweep judges it again'). An error reading, opening or
-listing a root before its walk keeps it with that error as its reason: a
-one-off error (such as running out of descriptors) ends the same way, any
-other ends 'not recorded, so a later sweep tries it again; if the error
-persists, remove it by hand once its session is dead', and when the root holds
-an earlier record the line names that record and gives its own keep's advice
-instead (a cannot-delete record's remove-by-hand line). A root with no marker
+without a warning ('changed during check'). Any other walk error keeps the
+root unrecorded, as 'cannot judge: ...'. Running out of memory or descriptors,
+another one-off error, or an entry removed or replaced under the walk (ENOENT,
+ENOTDIR, ELOOP) ends 'not recorded, so a later sweep judges it again'; any
+other errno (such as EIO) ends 'not recorded, so a later sweep tries it again;
+if the error persists, remove it by hand once its session is dead'. An error
+reading, opening or listing a root before its walk keeps it with that error as
+its reason: a one-off error ends the same way as in the walk, any other the
+by-hand way, and when the root holds an earlier record the line names that
+record and gives its own keep's advice instead (a cannot-delete record's
+remove-by-hand line). A root with no marker
 and no rNN directory that changed within the last {NEW_ROOT_SECONDS / 3600:g} h is reported as
 one another session's begin may still be making, is not recorded, and is judged
 again by the next sweep. One whose change time is over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is kept as
@@ -2498,8 +2500,16 @@ def judge_liveness_fd(root_fd, display, now, threshold_s, deadline=None,
     return verdict
 
 
+def _error_verdict(exc):
+    """The walk verdict for an OSError: "error" (judged again) for a transient or
+    race errno, "persistent-error" (the by-hand advice, lasting) for any other."""
+    if exc.errno in TRANSIENT_ERRNOS or exc.errno in WALK_RACE_ERRNOS:
+        return "error"
+    return "persistent-error"
+
+
 def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, facts):
-    """Judge a pinned candidate: ("fresh"|"stale"|"no-evidence"|"entry-limit"|"walk-limit"|"mount-point"|"unreadable"|"error"|"budget", detail).
+    """Judge a pinned candidate: ("fresh"|"stale"|"no-evidence"|"entry-limit"|"walk-limit"|"mount-point"|"unreadable"|"error"|"persistent-error"|"budget", detail).
 
     What counts is in HELP_SWEEP: files and directories below the candidate.
     Each directory's entries are judged before its subdirectories, and the walk
@@ -2517,7 +2527,8 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
     given, is called at most once per STAMP_EVERY_SECONDS, checked every 256
     entries and before each subdirectory the walk enters (the re-check stamps its
     aside with it); apart from that it makes no mutation. Any other OSError
-    returns error, which keeps the root. facts, when given, receives "newest_dated"
+    keeps the root: "error" for a transient or race errno (_error_verdict), else
+    "persistent-error". facts, when given, receives "newest_dated"
     (the newest counted entry the walk reached).
     """
     stack = []
@@ -2671,9 +2682,9 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
             # that time (or set future), so it is skipped here.
             continue
     except OSError as exc:
-        return ("error", f"{quoted(current)}: {exc}")
+        return (_error_verdict(exc), f"{quoted(current)}: {exc}")
     except MemoryError:
-        # Transient, like any walk error: kept unrecorded, and a later sweep judges it again.
+        # Transient: kept unrecorded, and a later sweep judges it again.
         return ("error", f"{quoted(current)}: MemoryError: out of memory")
     finally:
         for fd, _, owned in stack:
@@ -3045,13 +3056,27 @@ def _read_sweep_cache(own_fd, pdisp):
 
 def _keep_fields_checked(record):
     """record without its "tail" and "marker" unless they hold one of the shapes
-    the keeps write (a KEEP_TAILS name, and a session tag beside a "mismatch"
-    tail only): record_advice then gives the advice its reason alone gives."""
-    tail, marker = record.get("tail"), record.get("marker")
-    if tail == "mismatch":
-        valid = isinstance(marker, str) and SESSION_RE.fullmatch(marker) is not None
+    the keeps write: a record's "tail" names the advice its keep gave beyond the
+    reason, beside the only reason that keep records, and "marker" a mismatched
+    marker's session tag, beside a "mismatch" tail only. Both come from a file
+    another process can write; without them record_advice gives the advice the
+    reason alone gives."""
+    reason, tail, marker = record["reason"], record.get("tail"), record.get("marker")
+    if tail is None:
+        valid = marker is None
+    elif tail == "empty-young":
+        valid = reason == NO_MARKER_REASON and marker is None
+    elif tail == "empty-future":
+        valid = reason == NO_MARKER_FUTURE_REASON and marker is None
+    elif tail == "mismatch":
+        valid = (
+            reason == MARKER_MISMATCH_REASON and isinstance(marker, str)
+            and SESSION_RE.fullmatch(marker) is not None
+        )
+    elif tail == "mismatch-untagged":
+        valid = reason == MARKER_MISMATCH_REASON and marker is None
     else:
-        valid = marker is None and (tail is None or (isinstance(tail, str) and tail in KEEP_TAILS))
+        valid = False
     if valid:
         return record
     return {key: value for key, value in record.items() if key not in ("tail", "marker")}
@@ -3923,6 +3948,8 @@ class _SweepCandidate:
             return self.unjudged_walk(verdict, self.fd)
         if verdict in ("mount-point", "unreadable"):
             return self.unjudged_walk(f"cannot judge: {detail}", self.fd)
+        if verdict == "persistent-error":
+            return self.unjudged(f"cannot judge: {detail}", tail=PERSISTENT_ERROR_TAIL)
         if verdict != "stale":
             return self.unjudged_walk(f"cannot judge: {detail}", self.fd, permanent=False)
         if self.undeletable is not None:
@@ -4049,7 +4076,7 @@ class _SweepCandidate:
                     verdict = "stale"
             except OSError as exc:
                 # Kept, renamed back and warned about below, like any re-check error.
-                verdict, detail = "error", f"{quoted(self.new_display)}: {exc}"
+                verdict, detail = _error_verdict(exc), f"{quoted(self.new_display)}: {exc}"
         if verdict in ("stale", "no-evidence") and self.empty_unmarked:
             # Only its emptiness let its own times date it: anything moved in since (old,
             # dated ahead or undatable) has no marker or round to vouch for it, so it goes
@@ -4058,14 +4085,14 @@ class _SweepCandidate:
                 if not _is_empty_dir(self.fd):
                     verdict = "refilled"
             except OSError as exc:
-                verdict, detail = "error", f"{quoted(self.new_display)}: {exc}"
+                verdict, detail = _error_verdict(exc), f"{quoted(self.new_display)}: {exc}"
         if verdict != "stale":
             # The rename back's own warning names this verdict when the name is taken.
             if verdict == "budget":
                 why = "sweep time budget spent at the re-check"
             elif verdict in ("walk-limit", "entry-limit"):
                 why = f"{verdict} after rename"
-            elif verdict in ("mount-point", "unreadable", "error"):
+            elif verdict in ("mount-point", "unreadable", "error", "persistent-error"):
                 why = f"cannot judge after rename: {detail}"
             elif verdict == "no-evidence":
                 why = _no_evidence_reason(detail, " after rename")
@@ -4094,6 +4121,8 @@ class _SweepCandidate:
                     self.cache_out[self.name] = self.budget_record(bst)
                 self.left.append(self.display)
                 return self.skip("sweep time budget spent")
+            if verdict == "persistent-error":
+                return self.unjudged(why, tail=PERSISTENT_ERROR_TAIL)
             if verdict != "fresh":
                 return self.unjudged_walk(why, self.fd, permanent=verdict not in ("error", "refilled"))
             return self.skip(f"live after rename: {detail}")
@@ -4538,7 +4567,8 @@ def record_advice(record):
     """The advice the keep that wrote record gives, rebuilt from its stored fields
     through the same builders, so a root kept on an error while it carries the
     record is advised as the record's own keep line advises it. A record with no
-    (or an invalid) "tail" gets the advice its reason alone gives."""
+    (or an invalid) "tail" gets the advice its reason alone gives (a mismatch
+    record the untagged-marker advice)."""
     reason = record["reason"]
     if reason == BUDGET_REASON:
         return BUDGET_RECORD_ADVICE
@@ -4551,7 +4581,9 @@ def record_advice(record):
         return EMPTY_FUTURE_TAIL
     if tail == "mismatch" and isinstance(record.get("marker"), str) and SESSION_RE.fullmatch(record["marker"]):
         return mismatch_tail(record["marker"])
-    if tail == "mismatch-untagged":
+    if tail == "mismatch-untagged" or reason == MARKER_MISMATCH_REASON:
+        # A mismatch record with no valid tag may name a live session: never "once its
+        # session is dead".
         return UNTAGGED_MARKER_TAIL
     return unjudged_advice(reason)
 
