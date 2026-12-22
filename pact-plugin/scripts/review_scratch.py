@@ -575,10 +575,11 @@ mount-point, a directory it cannot read that someone may search, no-evidence)
 is reported as 'sweep kept "PATH" without judging it'; one replaced by another
 directory between the sweep's stat and open is skipped without a warning
 ('changed during check'). Any other walk error keeps the root unrecorded, as
-'cannot judge: ...'. Running out of memory or descriptors, another one-off
-error, or an entry removed or replaced under the walk (ENOENT, ENOTDIR, ELOOP,
-ESTALE) ends 'not recorded, so a later sweep judges it again'; any other errno
-(such as EIO) ends 'not recorded, so a later sweep tries it again; if the error
+'cannot judge: ...'. Running out of memory or descriptors (whose line also says
+to raise the open-file limit, ulimit -n, if it repeats), another one-off error,
+or an entry removed or replaced under the walk (ENOENT, ENOTDIR, ELOOP, ESTALE)
+ends 'not recorded, so a later sweep judges it again'; any other errno (such as
+EIO) ends 'not recorded, so a later sweep tries it again; if the error
 persists, remove it by hand once its session is dead'. Either way, a root
 holding a cannot-delete record gets that record's remove-by-hand line instead,
 naming the error and the record. An error reading, opening or listing a root
@@ -586,15 +587,16 @@ before its walk keeps it with that error as its reason: a one-off error or one
 of those race errnos ends the same way as in the walk, any other the by-hand
 way, and when the root holds an earlier record the line names that record and
 gives its own keep's advice instead (a cannot-delete record's remove-by-hand
-line). A root with no marker and no rNN directory that changed within the last
-{NEW_ROOT_SECONDS / 3600:g} h is reported as one another session's begin may still be making, is not
-recorded, and is judged again by the next sweep. One whose change time is over
-{FUTURE_SLACK_SECONDS / 3600:g} h ahead is kept as 'no-marker: contents dated in the future'. An empty one is
-dated by the later of its own modification and change times instead: until that
-is older than the orphan age its warning says it is empty, and then it is
-swept. One that holds something when the sweep re-checks it after moving it
-aside is renamed back, and any path its reason names is then under the root's
-name: a fresh entry keeps it as 'live after rename'; old or dated-ahead
+line). A root gone at its own lstat or open (ENOENT) is skipped as 'vanished',
+with no warning. A root with no marker and no rNN directory that changed within
+the last {NEW_ROOT_SECONDS / 3600:g} h is reported as one another session's begin may still be making, is
+not recorded, and is judged again by the next sweep. One whose change time is
+over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is kept as 'no-marker: contents dated in the future'. An empty
+one is dated by the later of its own modification and change times instead:
+until that is older than the orphan age its warning says it is empty, and then
+it is swept. One that holds something when the sweep re-checks it after moving
+it aside is renamed back, and any path its reason names is then under the
+root's name: a fresh entry keeps it as 'live after rename'; old or dated-ahead
 entries, or only entries the walk cannot date (such as hard-linked files), as
 'no-marker: not empty after rename', not recorded, so the next sweep judges
 what it holds; a directory it cannot read that someone may search or a mount
@@ -1756,9 +1758,24 @@ class _Failure(tuple):
     errno: "int | None" = None
 
 
+LIMIT_ERRNOS = frozenset({errno.EMFILE, errno.ENFILE})  # out of descriptors: per process, or system-wide
+LIMIT_HINT = "; if this repeats, raise the open-file limit (ulimit -n)"
+
+
+def _error_text(exc):
+    """exc as a keep or failure line shows it: an error from running out of
+    descriptors also says which limit to raise if it repeats."""
+    return f"{exc}{LIMIT_HINT}" if exc.errno in LIMIT_ERRNOS else f"{exc}"
+
+
+class _LastingMountError(OSError):
+    """A mount id that can never be read here (/proc/self/fdinfo is a symlink or not
+    a directory): kept with the by-hand advice, never judged again."""
+
+
 def _failure(path, exc):
     """The (path, message) failure for an OSError, carrying its errno."""
-    item = _Failure((path, f"{type(exc).__name__}: {exc}"))
+    item = _Failure((path, f"{type(exc).__name__}: {_error_text(exc)}"))
     item.errno = exc.errno
     return item
 
@@ -1998,7 +2015,9 @@ def _mount_id(fd):
     compared, where /proc/self/fdinfo does not exist (no /proc, not Linux) or the
     file has no well-formed mnt_id line. Any other failure to read it, such as
     running out of descriptors, raises its OSError, so the caller keeps the
-    directory on that error and never takes it for the same mount."""
+    directory on that error and never takes it for the same mount; a
+    /proc/self/fdinfo that is a symlink or not a directory raises
+    _LastingMountError, a lasting keep."""
     try:
         with open(f"/proc/self/fdinfo/{fd}", "rb") as info:
             data = info.read(4096)
@@ -2006,12 +2025,15 @@ def _mount_id(fd):
         failed = exc
         if exc.errno in (errno.ENOENT, errno.ENOTDIR):
             try:
-                if not stat.S_ISDIR(os.stat("/proc/self/fdinfo").st_mode):
-                    failed = OSError(errno.ENOTDIR, os.strerror(errno.ENOTDIR))  # present but no directory: kept
+                mode = os.lstat("/proc/self/fdinfo").st_mode
             except (FileNotFoundError, NotADirectoryError):
-                return None  # no /proc/self/fdinfo: only st_dev is compared
+                return None  # no /proc/self/fdinfo and no link there: only st_dev is compared
             except OSError as stat_exc:
                 failed = stat_exc  # cannot tell whether it exists: kept on this errno
+            else:
+                if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
+                    what = "is a symlink" if stat.S_ISLNK(mode) else "is not a directory"
+                    raise _LastingMountError(f"cannot check its mount: /proc/self/fdinfo {what}") from exc
         # Never a mount it saw: the caller keeps the directory on this errno.
         raise OSError(failed.errno, f"cannot check its mount: {failed.strerror}") from exc
     for line in data.splitlines():
@@ -2139,7 +2161,7 @@ def rmdir_at(parent_fd, name, display_path):
     except FileNotFoundError:
         return []
     except OSError as exc:
-        return [(display_path, f"{type(exc).__name__}: {exc}")]
+        return [(display_path, f"{type(exc).__name__}: {_error_text(exc)}")]
     return []
 
 
@@ -2197,7 +2219,7 @@ def safe_remove_at(parent_fd, name, display_path, warnings, expected=None, confi
                 parent_fd, name, display_path, failures, warnings, seen, confirmed, track=True
             )
         except OSError as exc:
-            failures.append((display_path, f"{type(exc).__name__}: {exc}"))
+            failures.append((display_path, f"{type(exc).__name__}: {_error_text(exc)}"))
         if not failures:
             return []
         if _identity_changed(failures):
@@ -2540,7 +2562,7 @@ def rmdir_root(root_real, root_st):
     try:
         parent_fd = os.open(os.path.dirname(root_real), os.O_RDONLY | os.O_DIRECTORY)
     except OSError as exc:
-        return [(root_real, f"{type(exc).__name__}: {exc}")], False
+        return [(root_real, f"{type(exc).__name__}: {_error_text(exc)}")], False
     try:
         try:
             st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
@@ -2550,7 +2572,7 @@ def rmdir_root(root_real, root_st):
             return [(root_real, "root changed before removal")], False
         os.rmdir(name, dir_fd=parent_fd)
     except OSError as exc:
-        return [(root_real, f"{type(exc).__name__}: {exc}")], False
+        return [(root_real, f"{type(exc).__name__}: {_error_text(exc)}")], False
     finally:
         os.close(parent_fd)
     return [], False
@@ -2646,6 +2668,8 @@ def _judged_again(exc):
     """True for an errno a later sweep judges again rather than keeping for good: a
     transient one, or a race with a change to the tree (WALK_RACE_ERRNOS). The walk
     and the sweep's mount check of a root or aside share this rule."""
+    if isinstance(exc, _LastingMountError):
+        return False
     return exc.errno in TRANSIENT_ERRNOS or exc.errno in WALK_RACE_ERRNOS
 
 
@@ -2838,7 +2862,7 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
             # that time (or set future), so it is skipped here.
             continue
     except OSError as exc:
-        return (_error_verdict(exc), f"{quoted(current)}: {exc}")
+        return (_error_verdict(exc), f"{quoted(current)}: {_error_text(exc)}")
     except MemoryError:
         # Transient: kept unrecorded, and a later sweep judges it again.
         return ("error", f"{quoted(current)}: MemoryError: out of memory")
@@ -3883,7 +3907,7 @@ class _SweepCandidate:
         except FileNotFoundError:
             return self.skip("vanished")
         except OSError as exc:
-            return self.kept_on_error(f"unreadable: {exc}", _judged_again(exc))
+            return self.kept_on_error(f"unreadable: {_error_text(exc)}", _judged_again(exc))
         reason = _candidate_unsafe(self.st, self.parent_dev)
         if reason is not None:
             return self.kept_unsafe(reason, self.st)
@@ -3917,7 +3941,7 @@ class _SweepCandidate:
         except FileNotFoundError:
             return self.skip("vanished")  # renamed or removed since the lstat, as by another sweeper
         except OSError as exc:
-            return self.kept_on_error(f"cannot open: {exc}", _judged_again(exc), self.st)
+            return self.kept_on_error(f"cannot open: {_error_text(exc)}", _judged_again(exc), self.st)
         self.owned = True
 
     def _identity(self):
@@ -3925,7 +3949,7 @@ class _SweepCandidate:
             self.fst = os.fstat(self.fd)
         except OSError as exc:
             return self.kept_on_error(
-                f"cannot judge: {quoted(self.display)}: {exc}", _judged_again(exc), self.st
+                f"cannot judge: {quoted(self.display)}: {_error_text(exc)}", _judged_again(exc), self.st
             )
         if (self.fst.st_dev, self.fst.st_ino) != (self.st.st_dev, self.st.st_ino):
             return self.skip("changed during check")
@@ -3936,7 +3960,7 @@ class _SweepCandidate:
             other_mount = _other_mount(self.fd, self.parent_fd, [MOUNT_UNREAD])
         except OSError as exc:
             return self.kept_on_error(
-                f"cannot judge: {quoted(self.display)}: {exc}", _judged_again(exc), self.fst
+                f"cannot judge: {quoted(self.display)}: {_error_text(exc)}", _judged_again(exc), self.fst
             )
         if other_mount:
             return self.kept_unsafe(MOUNT_ROOT_REASON, self.fst)  # a same-device mount at the root or aside itself
@@ -3957,7 +3981,7 @@ class _SweepCandidate:
                 empty = _is_empty_dir(self.fd)
             except OSError as exc:
                 return self.kept_on_error(
-                    f"cannot judge: {quoted(self.display)}: {exc}", _judged_again(exc), self.fst
+                    f"cannot judge: {quoted(self.display)}: {_error_text(exc)}", _judged_again(exc), self.fst
                 )
             if empty:
                 # Only the root's own times can date an empty one (a begin whose marker
@@ -3982,7 +4006,7 @@ class _SweepCandidate:
                 helper_made = _has_round_dir(self.fd)
             except OSError as exc:
                 return self.kept_on_error(
-                    f"cannot judge: {quoted(self.display)}: {exc}", _judged_again(exc), self.fst
+                    f"cannot judge: {quoted(self.display)}: {_error_text(exc)}", _judged_again(exc), self.fst
                 )
             if not helper_made:
                 if self.fst.st_ctime > _now() + FUTURE_SLACK_SECONDS:
@@ -4277,7 +4301,7 @@ class _SweepCandidate:
                     verdict = "stale"
             except OSError as exc:
                 # Kept, renamed back and warned about below, like any re-check error.
-                verdict, detail = _error_verdict(exc), f"{quoted(self.new_display)}: {exc}"
+                verdict, detail = _error_verdict(exc), f"{quoted(self.new_display)}: {_error_text(exc)}"
         if verdict in ("stale", "no-evidence") and self.empty_unmarked:
             # Only its emptiness let its own times date it: anything moved in since (old,
             # dated ahead or undatable) has no marker or round to vouch for it, so it goes
@@ -4286,7 +4310,7 @@ class _SweepCandidate:
                 if not _is_empty_dir(self.fd):
                     verdict = "refilled"
             except OSError as exc:
-                verdict, detail = _error_verdict(exc), f"{quoted(self.new_display)}: {exc}"
+                verdict, detail = _error_verdict(exc), f"{quoted(self.new_display)}: {_error_text(exc)}"
         if verdict != "stale":
             # The rename back's own warning names this verdict when the name is taken.
             if verdict == "budget":
@@ -5108,7 +5132,7 @@ def cmd_prune(args, progress=None):
                 pass
             except OSError as exc:
                 failures.append(
-                    (os.path.join(root_real, SESSION_MARKER), f"{type(exc).__name__}: {exc}")
+                    (os.path.join(root_real, SESSION_MARKER), f"{type(exc).__name__}: {_error_text(exc)}")
                 )
         unmarked = args.keep == 0 and not _name_taken_at(root_fd, SESSION_MARKER)
         if unmarked:
@@ -5238,7 +5262,7 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
         with os.scandir(root_fd) as entries:
             names = sorted(entry.name for entry in entries if entry.name not in done)
     except OSError as exc:
-        failures.append((root_real, f"{type(exc).__name__}: {exc}"))
+        failures.append((root_real, f"{type(exc).__name__}: {_error_text(exc)}"))
         return unsafe_left
     if SESSION_MARKER in names:
         names.remove(SESSION_MARKER)
@@ -5254,7 +5278,7 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
         except FileNotFoundError:
             continue
         except OSError as exc:
-            failures.append((path, f"{type(exc).__name__}: {exc}"))
+            failures.append((path, f"{type(exc).__name__}: {_error_text(exc)}"))
             continue
         if not (ROUND_RE.fullmatch(name) or _is_marker_or_cache(name)):
             # Not a name this tool makes in a root: a hand-made entry keeps the root.
@@ -5271,7 +5295,7 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
                 if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
                     foreign.append(path)
                 else:
-                    failures.append((path, f"{type(exc).__name__}: {exc}"))
+                    failures.append((path, f"{type(exc).__name__}: {_error_text(exc)}"))
             continue
         if stat.S_ISDIR(st.st_mode):
             reason = dir_unsafe_reason(path, private_root=private, dir_fd=root_fd)
@@ -5314,7 +5338,7 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
         except FileNotFoundError:
             pass
         except OSError as exc:
-            failures.append((path, f"{type(exc).__name__}: {exc}"))
+            failures.append((path, f"{type(exc).__name__}: {_error_text(exc)}"))
         else:
             if removed is not None and not _is_marker_or_cache(name):
                 removed.append(path)
@@ -5526,7 +5550,7 @@ def cmd_begin(args, progress=None):
                         path, failures, warnings, root_fd, os.path.basename(path), seen
                     )
             except OSError as exc:
-                failures.append((path, f"{type(exc).__name__}: {exc}"))
+                failures.append((path, f"{type(exc).__name__}: {_error_text(exc)}"))
 
         extra_prunable = list(survivors)
         # Other sessions' dead roots go before the free-space measure. A sweep
