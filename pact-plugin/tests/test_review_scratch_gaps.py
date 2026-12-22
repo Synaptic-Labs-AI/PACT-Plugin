@@ -829,11 +829,13 @@ def test_a_running_delete_keeps_its_aside_active(tmp_path, capsys, monkeypatch, 
 # --- begin --lane and a lane directory with no marker -------------------------
 
 UNMARKED = "lane directory exists without its marker: "
-RESIDUE_WARNING = "had no marker and held nothing but an empty tmp"
+RESIDUE_WARNING = "had no marker and was empty or held only an empty tmp"
+CHANGED = "changed before begin registered it"
+CANNOT_INSPECT = "cannot inspect lane directory with no marker "
 
 
-def _lane_begin(capsys, root, lane=None, label="r01", keep="2"):
-    argv = ["begin", "--root", str(root), "--session", "3f2a9c1e", "--label", label, "--min-free-gb", "0",
+def _lane_begin(capsys, root, lane=None, label="r01", keep="2", min_free="0"):
+    argv = ["begin", "--root", str(root), "--session", "3f2a9c1e", "--label", label, "--min-free-gb", min_free,
             "--keep", keep]
     if lane is not None:
         argv += ["--lane", lane]
@@ -861,7 +863,7 @@ def test_begin_lane_refuses_a_lane_directory_with_no_marker(lane_root, capsys):
     assert rc == 2, err
     assert out == ""
     assert (lane_root / "r00").is_dir(), "the refused begin pruned a round"
-    assert f"review-scratch: refused: {UNMARKED}{_q(lane)}; begin registers only a lane it made" in err
+    assert f"review-scratch: refused: {UNMARKED}{_q(lane)}; begin left it in place and cleared nothing in it" in err
     assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
     rc, _out, err = _lane_begin(capsys, lane_root, label="r02")
     assert rc == 0, err
@@ -869,7 +871,9 @@ def test_begin_lane_refuses_a_lane_directory_with_no_marker(lane_root, capsys):
     assert (lane / "f2").read_text() == "keep"
 
 
-@pytest.mark.parametrize("shape", ["a file beside an empty tmp", "a file in tmp", "a file only", "tmp a symlink"])
+@pytest.mark.parametrize("shape", [
+    "a file beside an empty tmp", "a file in tmp", "a file only", "a directory beside an empty tmp",
+])
 def test_begin_lane_refuses_an_unmarked_lane_holding_more_than_an_empty_tmp(lane_root, capsys, shape):
     lane = lane_root / "r01" / "sec-x"
     lane.mkdir()
@@ -882,11 +886,11 @@ def test_begin_lane_refuses_an_unmarked_lane_holding_more_than_an_empty_tmp(lane
     elif shape == "a file only":
         (lane / "f2").write_text("keep")
     else:
-        (lane_root / "elsewhere").mkdir()
-        (lane / "tmp").symlink_to(lane_root / "elsewhere")
+        (lane / "tmp").mkdir()
+        (lane / "other").mkdir()
     rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
     assert rc == 2, err
-    assert "review-scratch: refused: " in err
+    assert f"review-scratch: refused: {UNMARKED}{_q(lane)}" in err
     assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
     assert RESIDUE_WARNING not in err
 
@@ -960,3 +964,197 @@ def test_begin_lane_refuses_a_lane_directory_made_after_its_check(lane_root, cap
     assert UNMARKED in err
     assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
     assert (lane / "f2").read_text() == "keep"
+
+
+@pytest.mark.parametrize("help_text, clause", [
+    ("HELP_SWEEP", "deleted like any other, including one that carries the sweeping session's own tag"),
+    ("HELP_BEGIN", "writing no marker and clearing nothing in that lane"),
+    ("HELP_BEGIN", "warning once its marker is written"),
+    ("HELP_BEGIN", "one made or filled after that check is refused once begin has pruned, and the refusal names the rounds pruned= already"),
+    ("HELP_BEGIN", "begin removes the marker it wrote, never another begin's, and leaves the lane in place"),
+])
+def test_help_states_the_lane_and_own_tag_rules(help_text, clause):
+    assert clause in " ".join(getattr(review_scratch, help_text).split()), (help_text, clause)
+
+
+def test_begin_lane_warns_of_residue_only_once_its_marker_is_written(lane_root, capsys):
+    """A residue lane judged at the pre-prune check but refused later (here exit 3,
+    free space) is not registered, so the warning saying it was is not printed."""
+    lane = lane_root / "r01" / "sec-x"
+    lane.mkdir()
+    rc, _out, err = _lane_begin(capsys, lane_root, "sec-x", min_free="1000000")
+    assert rc == 3, err
+    assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
+    assert RESIDUE_WARNING not in err
+
+
+def test_begin_lane_warns_of_residue_adopted_after_its_pre_prune_check(lane_root, capsys, monkeypatch):
+    """An empty lane that appears between the pre-prune check and begin's own mkdir
+    is residue: registered, with the same warning as one found before the prune."""
+    lane = lane_root / "r01" / "sec-x"
+    real = review_scratch.ensure_private_child
+
+    def racing(parent_fd, name, display_path):
+        if name == "sec-x" and not lane.exists():
+            lane.mkdir()
+        return real(parent_fd, name, display_path)
+
+    monkeypatch.setattr(review_scratch, "ensure_private_child", racing)
+    rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
+    assert rc == 0, err
+    assert (lane_root / "r01" / ".pact-review-lane-sec-x").is_file()
+    assert f"review-scratch: warning: lane {_q(lane)} {RESIDUE_WARNING}" in err
+
+
+def test_begin_lane_refuses_a_lane_filled_just_before_its_marker(lane_root, capsys, monkeypatch):
+    """Content written into the lane between the last check and the marker write is
+    caught after the write: begin removes its own marker, refuses with exit 2 and
+    leaves the lane, content and all, in place (named in failed=)."""
+    lane = lane_root / "r01" / "sec-x"
+    real = review_scratch.write_lane_marker
+
+    def filling(*args, **kwargs):
+        created = real(*args, **kwargs)
+        (lane / "clone.txt").write_text("keep")
+        return created
+
+    monkeypatch.setattr(review_scratch, "write_lane_marker", filling)
+    rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
+    assert rc == 2, err
+    assert f"{_q(lane)} {CHANGED} (it gained content); begin removed its own marker and left the lane in place" in err
+    assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
+    assert (lane / "clone.txt").read_text() == "keep"
+    assert f"failed={_q(lane)}" in err
+    assert RESIDUE_WARNING not in err
+
+
+def test_begin_lane_never_removes_another_begins_marker(lane_root, capsys, monkeypatch):
+    """Two lane begins for one lane: A creates the marker, B finds it and proceeds,
+    then A finds content and refuses. A removes only its own marker; B keeps its
+    exit 0 and its lane, now unregistered, so a later begin clears nothing in it."""
+    lane = lane_root / "r01" / "sec-x"
+    real = review_scratch.write_lane_marker
+    calls, b_rc = [], []
+
+    def concurrent(*args, **kwargs):
+        calls.append(None)
+        created = real(*args, **kwargs)
+        if len(calls) == 1:
+            assert created is True
+            b_rc.append(review_scratch.main([
+                "begin", "--root", str(lane_root), "--session", "3f2a9c1e", "--label", "r01",
+                "--min-free-gb", "0", "--keep", "5", "--lane", "sec-x",
+            ]))
+            (lane / "tmp" / "work").write_text("B's reviewer")
+        else:
+            assert created is False, "B found A's marker"
+        return created
+
+    monkeypatch.setattr(review_scratch, "write_lane_marker", concurrent)
+    rc, _out, err = _lane_begin(capsys, lane_root, "sec-x", keep="5")
+    assert b_rc == [0], err
+    assert rc == 2, err
+    assert CHANGED in err
+    assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
+    monkeypatch.setattr(review_scratch, "write_lane_marker", real)
+    rc, _out, err = _lane_begin(capsys, lane_root, label="r02", keep="5")
+    assert rc == 0, err
+    assert (lane / "tmp" / "work").read_text() == "B's reviewer"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 directory")
+def test_begin_lane_refuses_an_unmarked_lane_it_cannot_inspect(lane_root, capsys):
+    lane = lane_root / "r01" / "sec-x"
+    (lane / "tmp").mkdir(parents=True)
+    (lane / "tmp" / "f").write_text("keep")
+    os.chmod(lane / "tmp", 0o000)
+    try:
+        rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
+        assert rc == 2, err
+        assert f"review-scratch: refused: {CANNOT_INSPECT}{_q(lane)}: " in err
+        assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
+        rc, _out, err = _lane_begin(capsys, lane_root, label="r02")
+        assert rc == 0, err
+    finally:
+        os.chmod(lane / "tmp", 0o700)
+    assert (lane / "tmp" / "f").read_text() == "keep"
+
+
+def test_begin_lane_refuses_when_the_round_cannot_be_opened_for_the_lane_check(lane_root, capsys, monkeypatch):
+    lane = lane_root / "r01" / "sec-x"
+    lane.mkdir()
+    real = review_scratch.open_dir_at
+    failed = []
+
+    def refusing(parent_fd, name, *args, **kwargs):
+        if name == "r01" and not failed:
+            failed.append(None)
+            raise PermissionError(errno.EACCES, "Permission denied", name)
+        return real(parent_fd, name, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "open_dir_at", refusing)
+    rc, _out, err = _lane_begin(capsys, lane_root, "sec-x", keep="1")
+    assert failed == [None]
+    assert rc == 2, err
+    assert f"review-scratch: refused: {CANNOT_INSPECT}{_q(lane)}: [Errno 13] Permission denied" in err
+    assert (lane_root / "r00").is_dir(), "the refused begin pruned a round"
+    assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
+
+
+def test_a_marker_that_cannot_be_checked_counts_as_present(lane_root, capsys, monkeypatch):
+    """lane_marker_present_at reads an error other than absence as a marker, so the
+    late check defers to the marker write; a lane made with content after the
+    pre-prune check is then caught after that write, never registered."""
+    lane = lane_root / "r01" / "sec-x"
+    marker = review_scratch.LANE_MARKER_PREFIX + "sec-x"
+    real_stat, real_ensure = review_scratch.os.stat, review_scratch.ensure_private_child
+
+    def eio_stat(path, *args, **kwargs):
+        if path == marker and kwargs.get("dir_fd") is not None:
+            raise OSError(errno.EIO, "Input/output error", path)
+        return real_stat(path, *args, **kwargs)
+
+    def racing(parent_fd, name, display_path):
+        if name == "sec-x" and not lane.exists():
+            lane.mkdir()
+            (lane / "f2").write_text("keep")
+            monkeypatch.setattr(review_scratch.os, "stat", eio_stat)
+        return real_ensure(parent_fd, name, display_path)
+
+    monkeypatch.setattr(review_scratch, "ensure_private_child", racing)
+    round_fd = os.open(lane_root / "r00", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        monkeypatch.setattr(review_scratch.os, "stat", eio_stat)
+        assert review_scratch.lane_marker_present_at(round_fd, "sec-x") is True
+    finally:
+        monkeypatch.setattr(review_scratch.os, "stat", real_stat)
+        os.close(round_fd)
+    rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
+    assert rc == 2, err
+    assert CHANGED in err and UNMARKED not in err
+    assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
+    assert (lane / "f2").read_text() == "keep"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root opens a mode-000 directory")
+def test_open_dir_at_reports_a_no_follow_chmod_cpython_refuses_as_the_denial(tmp_path, monkeypatch):
+    """Without /proc, a platform listing chmod in supports_follow_symlinks repairs a
+    mode-000 directory with a no-follow chmod. CPython raises ValueError (with
+    dir_fd) or NotImplementedError when fchmodat refuses AT_SYMLINK_NOFOLLOW; that
+    is a failed repair, so the PermissionError stands rather than exit 5."""
+    (tmp_path / "locked").mkdir(mode=0o000)
+    real_chmod = os.chmod
+    monkeypatch.setattr(review_scratch, "PROC_FD_DIR", str(tmp_path / "no-proc"))
+
+    def refusing_chmod(*_args, **_kwargs):
+        raise ValueError("chmod: cannot use dir_fd and follow_symlinks together")
+
+    monkeypatch.setattr(review_scratch.os, "chmod", refusing_chmod)
+    monkeypatch.setattr(review_scratch.os, "supports_follow_symlinks", {refusing_chmod})
+    parent_fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with pytest.raises(PermissionError):
+            review_scratch.open_dir_at(parent_fd, "locked")
+    finally:
+        os.close(parent_fd)
+        real_chmod(tmp_path / "locked", 0o700)

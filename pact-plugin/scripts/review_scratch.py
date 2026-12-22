@@ -339,9 +339,15 @@ Missing parent components of the root are created 0o700, and an unmarked root
 is adopted. A later begin clears only registered lanes' tmp, never a reviewer's
 clone that happens to contain a tmp/ directory. A begin --lane whose lane
 directory exists without its marker refuses with exit 2 ('lane directory exists
-without its marker'), writing no marker and clearing nothing, unless the
-directory is empty or holds only an empty tmp, as a lane begin stopped before
-its marker write leaves it: that one is registered, with a warning. A kept
+without its marker'), writing no marker and clearing nothing in that lane,
+unless the directory is empty or holds only an empty tmp, as a lane begin
+stopped before its marker write leaves it: that one is registered, with a
+warning once its marker is written. Such a lane found before the prune stops
+begin before it; one made or filled after that check is refused once begin has
+pruned, and the refusal names the rounds pruned= already. A lane that gains
+anything but an empty tmp just before its marker is written is refused the
+same way ('changed before begin registered it'): begin removes the marker it
+wrote, never another begin's, and leaves the lane in place. A kept
 round's tmp or a registered lane's tmp on another device than the root, or on
 Linux on another mount (a mount at the round, the lane or that tmp), is not
 cleared: it is listed in failed= as 'mount point' (exit 4), with nothing in it
@@ -531,8 +537,9 @@ rNN directory; one with no marker and no rNN directory is kept unless empty
 Linux on another mount (a mount at it), is kept without judging it as 'other
 device' or 'mount point', recorded, to remove by hand. A moved-aside leftover
 that an interrupted sweep left behind (.pact-review-sweeping-*) is also a
-candidate: it is judged and, when idle, deleted. It reaches only entries
-directly under --parent. A session whose TMPDIR is another directory has its
+candidate: it is judged and, when idle, deleted like any other, including one
+that carries the sweeping session's own tag. It reaches only entries directly
+under --parent. A session whose TMPDIR is another directory has its
 root there, out of this sweep's reach, so its leftovers stay until a session
 using that TMPDIR sweeps. --session must be exactly 8 lowercase hex characters;
 anything else exits 1.
@@ -1205,15 +1212,42 @@ def check_unmarked_lane(round_fd, lane, lane_dir):
         raise Refusal(f"cannot inspect lane directory with no marker {quoted(lane_dir)}: {_error_text(exc)}")
     if not residue:
         raise Refusal(
-            f"lane directory exists without its marker: {quoted(lane_dir)}; begin registers "
-            f"only a lane it made, so choose another --lane name, or move that directory out "
-            f"of the round and re-run"
+            f"lane directory exists without its marker: {quoted(lane_dir)}; begin left it in "
+            f"place and cleared nothing in it; it registers only a lane it made, so choose "
+            f"another --lane name, or move that directory out of the round and re-run"
         )
     return True
 
 
+def confirm_registered_lane(round_fd, lane, lane_dir):
+    """After this run created the lane's marker, refuse a lane that gained anything
+    but an empty tmp since it was judged: remove this run's own marker (never
+    another begin's) so the content is never cleared as a lane's tmp."""
+    try:
+        residue = unmarked_lane_is_residue(round_fd, lane)
+        error = None
+    except OSError as exc:
+        residue, error = False, exc
+    if residue:
+        return
+    removed = "begin removed its own marker"
+    try:
+        os.unlink(LANE_MARKER_PREFIX + lane, dir_fd=round_fd)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        removed = f"begin could not remove its own marker ({_error_text(exc)}), so remove it by hand"
+    what = f"cannot inspect it: {_error_text(error)}" if error is not None else "it gained content"
+    raise Refusal(
+        f"lane directory {quoted(lane_dir)} changed before begin registered it ({what}); "
+        f"{removed} and left the lane in place; choose another --lane name, or move that "
+        f"directory out of the round and re-run"
+    )
+
+
 def write_lane_marker(round_dir, lane, parent_fd=None):
-    """Register a lane so a later begin clears only registered lane tmp.
+    """Register a lane so a later begin clears only registered lane tmp; return
+    True when this call created the marker, False when one was already there.
 
     One zero-length marker per lane: creation is atomic, so no registry file can
     be left truncated, and the lane name is the file name's suffix. With
@@ -1248,7 +1282,7 @@ def write_lane_marker(round_dir, lane, parent_fd=None):
         if st is None:
             raise Refusal(f"cannot verify lane marker {quoted(marker_path)}: vanished")
         check_lane_marker(marker_path, st)
-        return
+        return False
     except OSError as exc:
         # An environmental create failure (quota, I/O, an odd NAME_MAX), not a
         # safety refusal: exit 1, the same class as the other create failures.
@@ -1265,6 +1299,7 @@ def write_lane_marker(round_dir, lane, parent_fd=None):
         except OSError:
             pass
         raise UsageError(f"cannot write lane marker {quoted(path)}: {_error_text(exc)}")
+    return True
 
 
 def check_dir_safety(path, role, private_root=False, dir_fd=None):
@@ -1786,7 +1821,7 @@ def open_dir_at(parent_fd, name, expected=None, check=None):
     """
     try:
         return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
-    except PermissionError:
+    except PermissionError as denied:
         if hasattr(os, "O_PATH") and os.path.isdir(PROC_FD_DIR):
             path_fd = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent_fd)
             try:
@@ -1799,7 +1834,12 @@ def open_dir_at(parent_fd, name, expected=None, check=None):
             if not _check_repair(os.stat(name, dir_fd=parent_fd, follow_symlinks=False), expected, check, name):
                 raise
             if os.chmod in os.supports_follow_symlinks:
-                os.chmod(name, 0o700, dir_fd=parent_fd, follow_symlinks=False)
+                try:
+                    os.chmod(name, 0o700, dir_fd=parent_fd, follow_symlinks=False)
+                except (NotImplementedError, ValueError):
+                    # CPython raises these when fchmodat refuses AT_SYMLINK_NOFOLLOW
+                    # (ENOTSUP): the repair failed, so the denial stands.
+                    raise denied from None
             else:
                 parent = os.fstat(parent_fd)
                 if parent.st_uid != os.geteuid() or parent.st_mode & 0o022:
@@ -5604,11 +5644,6 @@ def cmd_begin(args, progress=None):
                 check_unmarked_lane(check_round_fd, args.lane, lane_dir)
             finally:
                 os.close(check_round_fd)
-            warnings.append(
-                f"review-scratch: warning: lane {quoted(lane_dir)} had no marker and held "
-                f"nothing but an empty tmp, as a lane begin stopped before writing its "
-                f"marker leaves; begin registered it"
-            )
 
         pruned = progress.pruned
         failures = progress.failures
@@ -5954,8 +5989,14 @@ def cmd_begin(args, progress=None):
             # A sweep that moved the root aside since the check above would delete what
             # was just made with it; the rollback below removes it and begin refuses.
             ensure_root_at_path(root_fd, root_real, creating=True)
-            if lane_dir is not None:
-                write_lane_marker(round_dir, args.lane, parent_fd=round_fd)
+            if lane_dir is not None and write_lane_marker(round_dir, args.lane, parent_fd=round_fd):
+                confirm_registered_lane(round_fd, args.lane, lane_dir)
+                if not created_lane:
+                    warnings.append(
+                        f"review-scratch: warning: lane {quoted(lane_dir)} had no marker and was "
+                        f"empty or held only an empty tmp, as a lane begin stopped before writing "
+                        f"its marker leaves; begin registered it"
+                    )
         except (OSError, Refusal, UsageError) as exc:
             # Close every child descriptor BEFORE the rollback: on Darwin,
             # rmdir of a directory with an open fd fails EBUSY, which would
