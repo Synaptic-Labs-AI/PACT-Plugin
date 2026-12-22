@@ -6702,6 +6702,7 @@ def test_prune_keep_0_keeps_an_unsafe_round_made_after_its_scan_when_the_root_is
     monkeypatch.setattr(review_scratch, "prune_root_children", swapping_children)
     rc, out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
     assert swapped, "prune --keep 0 never ran its children pass"
+    assert rc == 0, err
     assert (moved / "r07" / "other-users-file").exists(), (rc, out, err)
     assert (
         f"review-scratch: warning: skipped {shown}: "
@@ -7056,6 +7057,19 @@ def _short_of_space_once(monkeypatch):
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _path: types.SimpleNamespace(free=next(frees)))
 
 
+def _held_open(listed_id, real_stat):
+    """Whether any of this process's descriptors holds the (st_dev, st_ino) listed_id,
+    read through /proc/self/fd with real_stat (the unpatched os.stat)."""
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            st = real_stat(f"/proc/self/fd/{fd}")
+        except OSError:
+            continue
+        if (st.st_dev, st.st_ino) == listed_id:
+            return True
+    return False
+
+
 def _skip_unless_the_native_rename_works(tmp_path, why):
     """Skip a native no-replace arm where there is no renameat2 or renameatx_np (why
     says what covers that path), or where this filesystem refuses the call (EINVAL,
@@ -7199,15 +7213,6 @@ def test_prune_never_removes_a_round_made_again_under_a_listed_name(tmp_path, ca
             return _Renumbered(st, given, listed_id)  # only os.stat: the removal's own fstat stays real
         return st
 
-    def listed_inode_still_open():
-        for fd in os.listdir("/proc/self/fd"):
-            try:
-                st = real_stat(f"/proc/self/fd/{fd}")
-            except OSError:
-                continue
-            if (st.st_dev, st.st_ino) == listed_id:
-                return True
-        return False
 
     real_scan = review_scratch.scan_rounds
     real_children, real_holds = review_scratch.prune_root_children, review_scratch._holds_listed
@@ -7217,7 +7222,7 @@ def test_prune_never_removes_a_round_made_again_under_a_listed_name(tmp_path, ca
             shutil.rmtree(r01)
         _past_a_ctime_tick()
         make_round(root, "r01", files=("LIVE-WORK",))  # a begin made it again at the name
-        if reuse and not listed_inode_still_open():
+        if reuse and not _held_open(listed_id, real_stat):
             # Nothing holds the listed inode, so a filesystem may give its number to this one.
             new = real_lstat(r01)
             given[(new.st_dev, new.st_ino)] = listed_id
@@ -7591,15 +7596,6 @@ def test_prune_retries_a_failed_round_only_while_it_is_the_directory_its_failed_
     given = {}  # a new directory's real (st_dev, st_ino) -> the freed number handed to it
     refusing, refused, retried = [True], [], []
 
-    def listed_inode_still_open():
-        for fd in os.listdir("/proc/self/fd"):
-            try:
-                st = real_stat(f"/proc/self/fd/{fd}")
-            except OSError:
-                continue
-            if (st.st_dev, st.st_ino) == listed_id:
-                return True
-        return False
 
     def rmdir(path, *args, dir_fd=None, **kwargs):
         if refusing[0] and path == "r01" and dir_fd is not None:
@@ -7616,7 +7612,7 @@ def test_prune_retries_a_failed_round_only_while_it_is_the_directory_its_failed_
             shutil.rmtree(r01)
             _past_a_ctime_tick()
             make_round(root, "r01", files=("LIVE-WORK",))  # a begin made it again at the name
-            if not listed_inode_still_open():
+            if not _held_open(listed_id, real_stat):
                 new = real_lstat(r01)
                 given[(new.st_dev, new.st_ino)] = listed_id
         return real_children(*args, **kwargs)
@@ -9468,8 +9464,8 @@ def test_each_message_from_running_out_of_descriptors_names_the_open_file_limit(
 
 
 def _raise_emfile_for(real, name):
-    """real, except that a call naming name under a dir_fd (or name itself, as a
-    path) raises EMFILE."""
+    """real, except that a call whose first argument is name (a name under a dir_fd
+    or a path) raises EMFILE."""
     def failing(path, *args, **kwargs):
         if path == name:
             raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
@@ -11959,9 +11955,14 @@ def test_a_fresh_hardlink_is_no_evidence_of_activity(tmp_path, capsys, clock):
 LEFTOVER_SUFFIX = "0badc0de"
 
 
-@pytest.mark.parametrize("pid", [str(2 ** 40), "9" * 20])
-def test_sweep_and_begin_survive_an_oversized_leftover_pid(tmp_path, capsys, clock, pid):
-    """An out-of-range PID in a leftover name is skipped, never a crash."""
+@pytest.mark.parametrize(("pid", "reason"), [
+    (str(2 ** 40), "name is not a session tag"),  # the PID is bounded to 10 digits
+    ("9" * 20, "name is not a session tag"),
+    ("9" * 10, "sweeper running"),  # within the bound: judged by its age alone, never its PID
+])
+def test_sweep_and_begin_survive_an_oversized_leftover_pid(tmp_path, capsys, clock, pid, reason):
+    """A PID past any real one in a leftover name is skipped, never a crash: past ten
+    digits by its name, at ten by its age."""
     parent = sweep_parent_dir(tmp_path)
     for name in (
         f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-{pid}",
@@ -11974,9 +11975,7 @@ def test_sweep_and_begin_survive_an_oversized_leftover_pid(tmp_path, capsys, clo
     assert rc == 0, err
     assert payload["swept"] == [str(control)]
     reasons = _reasons(payload)
-    assert reasons[f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-{pid}-{LEFTOVER_SUFFIX}"] == (
-        "name is not a session tag"  # the PID is bounded to 10 digits
-    )
+    assert reasons[f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-{pid}-{LEFTOVER_SUFFIX}"] == reason, reasons
     root = parent / f"pact-review-{OWN}"
     rc, out, err = run(
         capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01",
@@ -12890,16 +12889,21 @@ def test_keep_zero_in_a_private_root_removes_round_named_files(tmp_path, capsys)
     assert (foreign / "keep.txt").read_text(encoding="utf-8") == "keep"
 
 
-def test_a_reused_pid_does_not_keep_an_old_leftover(tmp_path, capsys, clock):
+@pytest.mark.parametrize("hours", [2, 0.5], ids=["changed-2h-ago", "changed-within-the-hour"])
+def test_a_reused_pid_does_not_keep_an_old_leftover(tmp_path, capsys, clock, hours):
     """A leftover named with this process's PID is kept only while it changed within
     the hour: the PID in its name is never read."""
     parent = sweep_parent_dir(tmp_path)
     old = _make_leftover(parent, "0a1b2c3d", os.getpid(), 200)
-    _age(old, 2)
+    _age(old, hours)
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
-    assert payload["swept"] == [str(old)]
-    assert not old.exists()
+    if hours < 1:
+        assert payload["swept"] == [] and _reasons(payload)[old.name] == "sweeper running", payload
+        assert old.is_dir()
+    else:
+        assert payload["swept"] == [str(old)]
+        assert not old.exists()
 
 
 def _budgeted_reasons(parent):
@@ -14890,7 +14894,7 @@ def test_a_second_sweeper_leaves_a_dead_leftover_being_deleted(tmp_path, capsys,
 def test_a_long_delete_inside_one_directory_is_re_stamped(tmp_path, capsys, monkeypatch):
     """With no subdirectory to enter, the delete still re-stamps the aside
     every TOUCH_EVERY_ENTRIES entries, at each of them."""
-    every, files = 2, 6
+    every, files = 2, 7  # odd, so a counted marker would add an offer
     monkeypatch.setattr(review_scratch, "TOUCH_EVERY_ENTRIES", every)
     monkeypatch.setattr(review_scratch, "STAMP_EVERY_SECONDS", 0)  # each offer stamps
     box = _clock_box(monkeypatch)
@@ -16923,7 +16927,7 @@ def test_a_walk_into_many_empty_directories_still_touches(tmp_path, monkeypatch)
 
 
 def test_the_walk_touches_once_per_interval_counted_from_the_last_touch(tmp_path, monkeypatch):
-    """With an entry check every CLOCK_EVERY_ENTRIES s of clock, touch fires at the first check at
+    """With the clock read every CLOCK_EVERY_ENTRIES entries, touch fires at the first check at
     least STAMP_EVERY_SECONDS after the previous touch (or the walk's start), and
     never between: the interval is a throttle, and each touch restarts it."""
     root = tmp_path / "root"
@@ -18296,9 +18300,10 @@ def test_a_re_check_that_finds_its_aside_taken_back_skips_it_as_renamed_away(tmp
     holding the directory it pinned when it tries to rename it back: it skips the
     root as renamed away with the 'sweep stopped deleting' warning, exit 0, rather
     than failing the rename back."""
-    # Each arm counts the name checks of the rename back alone, and without a native
-    # no-replace rename the move aside makes one too.
-    _skip_unless_the_native_rename_works(tmp_path, "the move aside takes the check-then-rename path")
+    # Each arm counts the name checks of the rename back alone: without a native
+    # no-replace rename the move aside makes one too, outside rename_back.
+    if rename != "check-then-rename":
+        _skip_unless_the_native_rename_works(tmp_path, "the check-then-rename arm covers that path")
     _clock_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
@@ -18348,7 +18353,8 @@ def test_a_re_check_that_finds_its_aside_taken_back_skips_it_as_renamed_away(tmp
 
     def spy_taken(parent_fd, name):
         taken = real_taken(parent_fd, name)
-        name_taken.append(taken)
+        if inside:
+            name_taken.append(taken)
         return taken
 
     real_rename_back = review_scratch._SweepCandidate.rename_back
@@ -21231,8 +21237,9 @@ def _spend_budget_on_walk(monkeypatch, clock, walk_number, deadlines=None):
     """Patch judge_liveness_fd so the budget is spent as walk number WALK_NUMBER
     starts; DEADLINES, when given, collects each call's deadline argument. It wraps
     the judge installed when it is called, so a test's own wrapper set before it
-    still runs."""
+    still runs, but replaces one of its own: a second call never stacks on a first."""
     real_judge = review_scratch.judge_liveness_fd
+    real_judge = getattr(real_judge, "budget_wraps", real_judge)
     walks = []
 
     def judge(fd, display, now, threshold_s, deadline, **kwargs):
@@ -21243,8 +21250,21 @@ def _spend_budget_on_walk(monkeypatch, clock, walk_number, deadlines=None):
             clock[0] = review_scratch.SWEEP_BUDGET_SECONDS  # spent before the walk reaches r01/
         return real_judge(fd, display, now, threshold_s, deadline, **kwargs)
 
+    judge.budget_wraps = real_judge  # pyright: ignore[reportFunctionMemberAccess]
     monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge)
     return walks
+
+
+def test_the_budget_helper_replaces_its_own_earlier_wrapper(monkeypatch):
+    """A second _spend_budget_on_walk call wraps what the first one wrapped, so the
+    first one's trigger never fires once the second is installed."""
+    calls = []
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", lambda *a, **k: calls.append(a) or ("stale", ""))
+    clock = [0.0]
+    _spend_budget_on_walk(monkeypatch, clock, 1)
+    walks = _spend_budget_on_walk(monkeypatch, clock, 0)  # never spent
+    review_scratch.judge_liveness_fd(None, "root", 0, 0, None)
+    assert clock == [0.0] and walks == ["root"] and len(calls) == 1, (clock, walks, calls)
 
 
 def _own_cache(parent):
@@ -23585,10 +23605,16 @@ def test_a_stuck_entry_that_cannot_be_stat_ed_does_not_match(tmp_path):
         (_cache_record(), {}, True),
         (_cache_record(), {"ctime_ns": 5}, False),
         (_cache_record(), {"mtime_ns": 5}, False),
+        (_cache_record(), {"dev": 5}, False),
+        (_cache_record(), {"ino": 5}, False),
         (_cache_record(entry=_ENTRY), {"ctime_ns": 5, "mtime_ns": 5}, True),
+        (_cache_record(entry=_ENTRY), {"ino": 5}, False),
         (_cache_record(reason="walk-limit"), {"ctime_ns": 5}, False),
     ],
-    ids=["entry-less-unchanged", "entry-less-renamed", "entry-less-touched", "pinned-renamed", "walk-limit-renamed"],
+    ids=[
+        "entry-less-unchanged", "entry-less-renamed", "entry-less-touched", "entry-less-other-device",
+        "entry-less-other-inode", "pinned-renamed", "pinned-other-inode", "walk-limit-renamed",
+    ],
 )
 def test_a_cannot_delete_record_without_an_entry_needs_all_four_stamps(record, changed, expected):
     """A cannot-delete record that names no stuck entry (the aside
@@ -25980,7 +26006,7 @@ def test_a_directory_on_another_mount_keeps_the_root(tmp_path, capsys, monkeypat
 
 @pytest.mark.parametrize("data, expected", [
     (b"pos:\t0\nflags:\t0100000\nmnt_id:\t31\nino:\t5\n", 31),
-    (b"pos: 0\nmnt_id: x\n", None), (b"pos: 0\n", None), (b"", None), (b"mnt_id:\n", None), (b"\xff\xfe", None),
+    (b"pos: 0\nmnt_id: x\n", None), (b"pos: 0\n", None), (b"", None), (b"mnt_id:\n", None), (b"pos: 0\nmnt_id:\t\xff\xfe\n", None),
 ], ids=["linux", "not-a-number", "no-line", "empty", "no-value", "not-text"])
 def test_a_mount_id_is_read_only_from_a_well_formed_fdinfo_line(monkeypatch, tmp_path, data, expected):
     """The mount id is the integer on fdinfo's mnt_id line, or None when that line is

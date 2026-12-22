@@ -688,7 +688,8 @@ class TestReviewScratchLifecycle:
     script name to that paragraph alone."""
 
     @pytest.mark.parametrize("where, token, lost", [
-        ("Dispatch", 'review_scratch.py" begin --session 3f2a9c1e --root', (
+        ("Dispatch", 'Before spawning, the lead runs `python3 "{plugin_root}/scripts/review_scratch.py" begin --session '
+         "3f2a9c1e --root", (
          "the begin call, with the required session tag, before the spawn")),
         ("Dispatch", "--label r01", "the label argument, with its concrete first-round example"),
         ("Dispatch", "the 8 characters after `session-` in the team name in place of `3f2a9c1e`", (
@@ -2950,12 +2951,14 @@ def test_no_command_file_documents_the_unquoted_failed_shape():
 
 def test_the_documented_failed_shape_is_what_the_helper_prints():
     """Each failed= form peer-review.md documents, filled with JSON-quoted values of a
-    path holding a space, a newline and a non-ASCII character and an error holding a
-    quote, is exactly what format_failures prints."""
+    path holding a space, a newline, a non-ASCII character and the Unicode line
+    separators NEL and U+2028 and an error holding a quote, is exactly what
+    format_failures prints."""
     forms = re.findall(r"`(failed=[^`]*)`", _peer_review_text())
     assert len(forms) == 3, forms
-    path, error = "/tmp/pact-review-3f2a9c1e/r01 cópy\nnext", 'OSError: [Errno 16] "busy"'
+    path, error = "/tmp/pact-review-3f2a9c1e/r01 cópy\nnext\x85nel\u2028ls", 'OSError: [Errno 16] "busy"'
     printed = review_scratch.format_failures([(path, error)])
+    assert "\x85" not in printed and "\u2028" not in printed, "a line separator reached the line raw"
     for form in forms:
         filled = form.replace('"<path>"', review_scratch.quoted(path)).replace(
             '"<error>"', review_scratch.quoted(error))

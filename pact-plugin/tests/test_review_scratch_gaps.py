@@ -27,6 +27,11 @@ import pytest
 import review_scratch  # pyright: ignore[reportMissingImports]  # conftest adds scripts/ to sys.path
 
 
+def _skipped_reasons(payload):
+    """The sweep payload's skip reasons, by base name."""
+    return {os.path.basename(item["path"]): item["reason"] for item in payload["skipped"]}
+
+
 def _q(text):
     """A printable path as the stderr lines quote it: plain JSON without ASCII
     escaping, which is what quoted() prints for text with no non-printable character."""
@@ -111,7 +116,7 @@ def test_sweep_counts_a_file_exactly_one_hour_ahead(tmp_path, capsys, clock, ahe
     assert rc == 0, err
     payload = json.loads(out)
     assert root.is_dir() and payload["swept"] == [], payload
-    reasons = {os.path.basename(item["path"]): item["reason"] for item in payload["skipped"]}
+    reasons = _skipped_reasons(payload)
     if live:
         assert reasons.get(root.name, "<absent>").startswith("live: ")
     else:
@@ -200,7 +205,10 @@ def test_prune_keeps_a_foreign_owned_round_inside_a_private_root(tmp_path, capsy
     session = root.name[len(review_scratch.ROOT_PREFIX):]
     rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0", "--session", session)
     assert rc == 0, err
-    assert "not owned by the current user" in err
+    # The private root's own owner check, not the shared-root one ("... or group/other-writable").
+    assert (
+        f"review-scratch: warning: skipped {json.dumps(os.path.realpath(round_dir))}: not owned by the current user\n"
+    ) in err, err
     assert (round_dir / "f.txt").is_file()
     assert root.is_dir()
 
@@ -275,7 +283,7 @@ def test_a_leftover_is_active_for_under_one_hour_whatever_its_pid(
     payload = json.loads(out)
     assert leftover.is_dir() is kept
     if kept:
-        reasons = {os.path.basename(item["path"]): item["reason"] for item in payload["skipped"]}
+        reasons = _skipped_reasons(payload)
         assert reasons.get(leftover.name) == "sweeper running"
     else:
         assert payload["swept"] == [str(leftover)]
@@ -297,7 +305,7 @@ def test_a_recent_ctime_alone_marks_a_leftover_active(tmp_path, capsys, clock, m
     monkeypatch.setattr(review_scratch.os, "stat", recent_ctime)
     rc, out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(parent))
     assert rc == 0, err
-    reasons = {os.path.basename(item["path"]): item["reason"] for item in json.loads(out)["skipped"]}
+    reasons = _skipped_reasons(json.loads(out))
     assert reasons.get(leftover.name) == "sweeper running"
     assert leftover.is_dir()
 
@@ -323,7 +331,7 @@ def test_a_second_sweeper_leaves_a_live_sweepers_aside_alone(tmp_path, capsys, c
     rc, out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(parent))
     assert second, "the post-rename re-check never ran on the aside"
     aside, concurrent = second[0]
-    reasons = {os.path.basename(item["path"]): item["reason"] for item in concurrent["skipped"]}
+    reasons = _skipped_reasons(concurrent)
     assert reasons.get(aside) == "sweeper running"
     assert concurrent["swept"] == []
     assert rc == 0, err
@@ -352,7 +360,7 @@ def _sweep_a_root_recreated_during_the_recheck(tmp_path, capsys, monkeypatch):
     message = f"live after rename; left as {parent}/{asides[0]} because {root.name} exists"  # a reason stays unquoted
     left = _q(f"{parent}/{asides[0]}")
     assert f"review-scratch: warning: live after rename; left as {left} because {_q(root.name)} exists" in err
-    reasons = {os.path.basename(item["path"]): item["reason"] for item in json.loads(out)["skipped"]}
+    reasons = _skipped_reasons(json.loads(out))
     assert reasons[root.name] == message
 
 
