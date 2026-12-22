@@ -723,8 +723,9 @@ class TestReviewScratchLifecycle:
         ("Dispatch: exit 3", "Exit 3 is the free-space stop. A refusal can come after `begin` has "
          "pruned retained rounds to make room, and the exit-3 message names "
          "every round it removed as `pruned=<labels>` and every leftover path "
-         "as `failed=\"<path>\": \"<error>\"`, with both the path and the error JSON-quoted", (
-         "the exit-3 prune disclosure and its reporting")),
+         "as `failed=\"<path>\": \"<error>\"`, with both the path and the error JSON-quoted, so treat "
+         "those rounds as gone before the retry", (
+         "the exit-3 prune disclosure, its reporting, and the pruned rounds treated as gone")),
         ("Dispatch: exit 3", "never improvise a scratch path outside the root", (
          "the no-improvised-scratch bar")),
         ("Dispatch: `begin` created its round", "`begin` exits 4 only when a deletion failed while beginning the round: "
@@ -733,7 +734,8 @@ class TestReviewScratchLifecycle:
         ("Dispatch: `begin` created its round", "dispatch and continue with the leftover path recorded", (
          "the exit-4 dispatch-and-record consequence")),
         ("Dispatch: round end", "The cold reviewer deletes nothing", "the cold reviewer's delete bar"),
-        ("Dispatch: round end", "The round's scratch end state", "the whole-round delete timing"),
+        ("Dispatch: round end", "The round's scratch end state is the only moment the lead runs the same script's `end`", (
+         "the whole-round delete timing")),
         ("Dispatch: round end", 'a valid cold report or the "Cold lane did not run" line', (
          "the two cold end states the delete follows")),
         ("Dispatch: round end", "every warm reviewer of that round has been accepted or stopped", (
@@ -1011,8 +1013,8 @@ class TestReviewScratchLifecycle:
     def test_the_sweep_is_never_said_to_leave_this_sessions_root_untouched(self):
         """A sweep writes its record file into this session's own root, so the
         lead is told it deletes nothing there, never that it touches nothing.
-        Only a word-for-word return of the old wording is caught."""
-        assert "never touches this session's own root" not in _peer_review_text(), (
+        Only the old wording is caught, in any case or line wrap."""
+        assert _folded("never touches this session's own root") not in _folded(_peer_review_text()), (
             "peer-review.md says the sweep touches nothing in this session's root; it writes its "
             "record file there and deletes nothing"
         )

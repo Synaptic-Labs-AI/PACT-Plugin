@@ -214,9 +214,10 @@ class TestStep3ReviewScratchSweep:
             "state — a live round's clones and temp could be pruned"
         )
         assert (
-            "while a round is still live, run the prune with `--keep 1` instead"
+            "while a round is still live, run the prune with `--keep 1` instead so a running reviewer's "
+            "clones and temp survive"
         ) in step3, (
-            "step 3 lost the live-round keep-1 fallback"
+            "step 3 lost the live-round keep-1 fallback or what it keeps"
         )
         assert (
             "The sweep does not wait for the rounds to reach their scratch end state. Report a non-zero exit"
@@ -224,8 +225,8 @@ class TestStep3ReviewScratchSweep:
             "step 3 no longer says the sweep runs whatever the state of this "
             "session's own rounds"
         )
-        # The absence checks below catch only a word-for-word return of the old wording.
-        assert "The sweep does not wait for this." not in step3, (
+        # The absence checks below catch only the old wording, in any case or line wrap.
+        assert _folded("The sweep does not wait for this.") not in _folded(step3), (
             "step 3 says the sweep does not wait for 'this', which reads as the prune's wait"
         )
         assert _folded("moved-aside leftover") not in _folded(step3), (

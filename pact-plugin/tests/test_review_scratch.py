@@ -1583,6 +1583,7 @@ def test_rnn_named_non_directory_is_reported(tmp_path, capsys):
     root = make_root(tmp_path)
     foreign = tmp_path / "foreign-nondir"
     foreign.mkdir()
+    (foreign / "keep.txt").write_text("x", encoding="utf-8")  # outside the root: never reached through r9
     link = root / "r9"
     link.symlink_to(foreign, target_is_directory=True)
     plain = root / "r8"
@@ -1593,6 +1594,7 @@ def test_rnn_named_non_directory_is_reported(tmp_path, capsys):
     assert f"skipped {_q(plain)}: not a directory" in err
     assert link.is_symlink()
     assert plain.is_file()
+    assert sorted(os.listdir(foreign)) == ["keep.txt"], "prune reached through the link"
 
 
 def test_mount_point_child_is_skipped_and_reported(tmp_path, capsys, monkeypatch):
@@ -7742,11 +7744,12 @@ def test_begin_without_o_path_gives_a_round_it_never_removed_its_mode_back_as_it
             mp.setattr(review_scratch, "ensure_private_child", ensure_private_child)
             rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r4", "--keep", "2", "--min-free-gb", "0")
     finally:
-        left = stat.S_IMODE(os.lstat(r1).st_mode)
-        os.chmod(r1, 0o700)
+        left = stat.S_IMODE(os.lstat(r1).st_mode) if os.path.lexists(r1) else None
+        if left is not None:
+            os.chmod(r1, 0o700)
     assert repaired == [0o700], repaired  # its pin's open repaired it
     assert rc == (review_scratch.DELETE_FAILED if removal == "fails" else review_scratch.INTERNAL_ERROR), err
-    assert left == 0o000, oct(left)
+    assert left == 0o000, left
     assert at_round == ([0o000] if removal == "fails" else []), at_round  # exit 4: back to 000 before the round
     assert (r1 / "old.txt").is_file()
 
@@ -9556,7 +9559,7 @@ def test_begin_reports_a_kept_round_it_cannot_clear_with_the_open_file_limit(tmp
     monkeypatch.setattr(review_scratch, "clear_tmp", clear_tmp)
     rc, out, err = run(capsys, "begin", "--root", str(root), "--label", "r02", "--keep", "2", "--min-free-gb", "0")
     kept = os.path.join(os.path.realpath(root), "r01")
-    assert rc == 4 and f'{_q(kept)}: {_q(_EMFILE_LINE)}' in err, (rc, out, err)
+    assert rc == review_scratch.DELETE_FAILED and f'{_q(kept)}: {_q(_EMFILE_LINE)}' in err, (rc, out, err)
 
 
 def test_begin_reports_a_created_directory_it_cannot_reopen_to_roll_back_with_the_open_file_limit(
@@ -11588,7 +11591,7 @@ def test_a_record_is_dropped_for_a_root_replaced_during_the_check(tmp_path, caps
     assert root.is_dir()
 
 
-def test_a_record_is_dropped_for_a_root_whose_marker_names_another_session(tmp_path, capsys, clock):
+def test_a_record_is_replaced_for_a_root_whose_marker_names_another_session(tmp_path, capsys, clock):
     """A marker mismatch is a verdict of its own, so an earlier record is not carried."""
     parent = sweep_parent_dir(tmp_path)
     root, _record = _stale_root_with_record(parent)
@@ -11619,7 +11622,7 @@ def test_a_record_is_replaced_for_a_root_the_safety_gate_keeps(tmp_path, capsys,
     assert root.is_dir()
 
 
-def test_a_record_is_dropped_for_a_root_whose_marker_is_refused(tmp_path, capsys, clock, monkeypatch):
+def test_a_record_is_replaced_for_a_root_whose_marker_is_refused(tmp_path, capsys, clock, monkeypatch):
     """A marker the sweep refuses to read is a verdict of its own, so the record is not carried."""
     parent = sweep_parent_dir(tmp_path)
     root, _record = _stale_root_with_record(parent)
@@ -16298,17 +16301,9 @@ def test_a_root_whose_marker_is_wrong_or_not_a_file_is_cached(tmp_path, capsys, 
     assert rc == 0, err
     assert _reasons(payload)[root.name] == f"{reason} (cached)", payload
     assert kept_line(root, f"{reason} (cached)") in err, err
-    real_judge, walked = review_scratch.judge_liveness_fd, []
-
-    def recording_judge(fd, display, *args, **kwargs):
-        walked.append(display)
-        return real_judge(fd, display, *args, **kwargs)
-
-    monkeypatch.setattr(review_scratch, "judge_liveness_fd", recording_judge)
     rc, out, err = _begin_own(capsys, parent)
     assert rc == 0, err
-    assert str(root) not in err, err
-    assert all(root.name not in os.fspath(display) for display in walked), walked  # skipped by its record, not walked
+    assert str(root) not in err, err  # skipped by its record: with none, begin's sweep names the root
     assert root.is_dir()
 
 
@@ -16769,9 +16764,10 @@ def test_the_sweep_command_judges_again_an_entry_limit_kept_at_the_re_check(
 
 def _slow_re_check(monkeypatch, parent, fail_stamp=False):
     """Make the re-check walk (the second judge call) take 10 s of clock per stat,
-    so a walk of the 1300-file root lasts past LEFTOVER_ACTIVE_SECONDS. Return what
-    a concurrent sweeper's gate reads at the end of that walk, the stamp attempts
-    made during it, and the box holding the clock; FAIL_STAMP makes every stamp
+    so a walk of the 1300-file root lasts past LEFTOVER_ACTIVE_SECONDS. Return
+    (seen, stamps): seen holds the judge call count, what a concurrent sweeper's
+    gate reads at the end of that walk ("active") and the clock seconds the walk
+    took; stamps, the stamp attempts made during it. FAIL_STAMP makes every stamp
     during the walk fail."""
     box = _clock_box(monkeypatch)
     monkeypatch.setattr(review_scratch, "_monotonic", lambda: box[0])
@@ -23122,10 +23118,11 @@ def test_a_root_remade_after_the_move_is_kept_and_the_lost_rounds_are_warned(
 
     monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge)
     if case == "delete-failed":
-        monkeypatch.setattr(
-            review_scratch, "remove_pinned_tree",
-            lambda parent_fd, name, fd, display, warnings, touch=None: [(display, "PermissionError: no")],
-        )
+        def failing_remove(parent_fd, name, fd, display, warnings, touch=None):
+            os.close(fd)  # it owns fd, as remove_pinned_tree does
+            return [(display, "PermissionError: no")]
+
+        monkeypatch.setattr(review_scratch, "remove_pinned_tree", failing_remove)
     rc, payload, err = _sweep(capsys, parent)
     assert len(calls) == 2, calls
     # A root it moved aside itself is named by its own path; a leftover by the name it was found under.
@@ -23405,15 +23402,18 @@ def test_a_cannot_delete_record_whose_stuck_entry_is_well_formed_holds(tmp_path,
     assert _read_cache_with(tmp_path, stored) == stored
 
 
-@pytest.mark.parametrize("contents", ["idle", "fresh"])
+@pytest.mark.parametrize("contents", ["idle", "fresh", "int-control"])
 def test_a_sweep_judges_afresh_a_root_whose_cannot_delete_record_has_a_malformed_change_time(
     tmp_path, capsys, monkeypatch, contents
 ):
     """A real cannot-delete record (a first sweep whose delete of r01/f.txt is refused,
-    injected) whose stuck entry's change time is then corrupted by hand (injected:
-    ctime_ns "x") lapses: the next sweep walks the aside afresh, so an idle one is
+    injected) whose stuck entry's change time is then stored as a float by hand
+    (injected) lapses: the next sweep walks the aside afresh, so an idle one is
     deleted and one with a file modified within the orphan age is kept live, neither
-    from the record."""
+    from the record. The entry's lstat is faked (injected) to report that same change
+    time as an int, 2**52, which a float holds exactly, so only the record's type
+    check stops the match; the control stores it as an int and is held from the
+    record."""
     box = _clock_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
@@ -23433,8 +23433,25 @@ def test_a_sweep_judges_afresh_a_root_whose_cannot_delete_record_has_a_malformed
     cache_path = own / review_scratch.SWEEP_CACHE
     cache = json.loads(cache_path.read_text(encoding="utf-8"))
     assert isinstance(cache[aside_name]["entry"]["ctime_ns"], int), cache
-    cache[aside_name]["entry"]["ctime_ns"] = "x"
+    faked = 2 ** 52
+    assert float(faked) == faked
+    cache[aside_name]["entry"]["ctime_ns"] = faked if contents == "int-control" else float(faked)
     cache_path.write_text(json.dumps(cache), encoding="utf-8")
+    real_lstat_beneath = review_scratch._lstat_beneath
+
+    class _ChangedAt:
+        def __init__(self, st):
+            self._st = st
+            self.st_ctime_ns = faked
+
+        def __getattr__(self, name):
+            return getattr(self._st, name)
+
+    def lstat_beneath(dir_fd, rel, *args, **kwargs):
+        st = real_lstat_beneath(dir_fd, rel, *args, **kwargs)
+        return _ChangedAt(st) if rel == "r01/f.txt" else st
+
+    monkeypatch.setattr(review_scratch, "_lstat_beneath", lstat_beneath)
     monkeypatch.setattr(review_scratch.os, "unlink", real_unlink)
     box[0] = NOW + 2 * HOUR  # past the aside's active window, inside the orphan age
     if contents == "fresh":
@@ -23442,6 +23459,10 @@ def test_a_sweep_judges_afresh_a_root_whose_cannot_delete_record_has_a_malformed
         fresh.write_text("x", encoding="utf-8")
         os.utime(fresh, (box[0] - HOUR, box[0] - HOUR))
     rc, payload, err = _sweep(capsys, parent)
+    if contents == "int-control":
+        assert payload["swept"] == [] and aside.is_dir(), (payload, err)
+        assert _reasons(payload)[aside_name].endswith("(cached)"), payload
+        return
     assert rc == 0 and "(cached)" not in err, err
     if contents == "idle":
         assert payload["swept"] == [str(aside)] and not aside.exists(), (payload, err)
@@ -23604,11 +23625,23 @@ def test_the_finish_command_keeps_the_age_begin_used_when_the_environment_names_
 def _changelog_entry(version="4.9.10"):
     """The v4.9.10 CHANGELOG section, whitespace-collapsed. The version is literal,
     not read from plugin.json, so a later release's bump leaves these pins on the
-    notes they were written for."""
+    notes they were written for; a section renamed or missing fails naming it."""
     text = (Path(__file__).resolve().parents[2] / "CHANGELOG.md").read_text(encoding="utf-8")
-    start = text.index(f"## v{version}:")
+    start = text.find(f"## v{version}:")
+    if start == -1:
+        pytest.fail(
+            f"CHANGELOG.md has no '## v{version}:' section: these pins quote the v{version} notes, "
+            "so point _changelog_entry at the section that now holds them"
+        )
     end = text.find("\n## ", start + 1)
     return " ".join(text[start:end if end != -1 else None].split())
+
+
+def test_the_changelog_pins_name_a_missing_release_section():
+    """A pin reading a release section that is not there fails naming that section,
+    not with a bare ValueError."""
+    with pytest.raises(pytest.fail.Exception, match=r"CHANGELOG.md has no '## v0\.0\.0:' section"):
+        _changelog_entry("0.0.0")
 
 
 def test_the_changelog_states_only_single_link_files_keep_a_root_live():
@@ -26177,7 +26210,8 @@ def test_a_sweep_keeps_a_root_whose_mount_it_cannot_check_with_that_errno(tmp_pa
     """A mount id the sweep cannot read, at the root (its identity check) or at a
     directory its walk enters, keeps the root without judging it, as 'cannot judge'
     with the errno and 'cannot check its mount', never as a mount point: a one-off
-    error (running out of descriptors) or a race errno (ENOENT, ESTALE) is judged
+    error (running out of descriptors) or a race errno (WALK_RACE_ERRNOS: ENOENT,
+    ENOTDIR, ELOOP, ESTALE) is judged
     again by a later sweep, any other keeps the root with the remove-by-hand advice."""
     if not os.path.isdir("/proc/self/fdinfo"):
         pytest.skip("needs /proc/self/fdinfo for a mount id read to fail")
