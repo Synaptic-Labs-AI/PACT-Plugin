@@ -2210,15 +2210,17 @@ class TestLeadFacingRules:
         references = set(re.findall(r"\*\*(Dispatch: [^*]+[^.*])\*\*", text))
         assert references and references <= headings, sorted(references - headings)
 
-    @pytest.mark.parametrize("token", [
-        "the round is ended as **Dispatch: round end** defines.",
-        "A mid-round refusal is never the round-not-started case **Dispatch: `begin` refused** describes for the cold call.",
-        "The round's scratch end state, defined in **Dispatch: round end**, removes every lane with the round.",
+    @pytest.mark.parametrize("label, token", [
+        ("Review scratch: refusals", "the round is ended as **Dispatch: round end** defines."),
+        ("Review scratch: refusals", (
+         "A mid-round refusal is never the round-not-started case **Dispatch: `begin` refused** describes for the cold call.")),
+        ("Review scratch: lane paths", (
+         "The round's scratch end state, defined in **Dispatch: round end**, removes every lane with the round.")),
     ])
-    def test_warm_scratch_rules_point_at_the_dispatch_sub_step_holding_them(self, token):
-        """The warm scratch paragraphs name the Dispatch sub-step that holds each rule
-        they defer to: the round end and the refused round-start begin."""
-        assert token in _peer_review_text(), token
+    def test_warm_scratch_rules_point_at_the_dispatch_sub_step_holding_them(self, label, token):
+        """Each warm scratch sub-step names the Dispatch sub-step that holds the rule
+        it defers to: the round end and the refused round-start begin."""
+        assert token in _substep(_review_scratch_block(), label), (label, token)
 
     @pytest.mark.parametrize("step, gone", [
         ("Remediation", "**Review scratch** defines"),

@@ -824,3 +824,139 @@ def test_a_running_delete_keeps_its_aside_active(tmp_path, capsys, monkeypatch, 
     assert len(seen) == 2, "the delete did not reach both files"
     assert not review_scratch._leftover_active(seen[0]), "the first stat already read a stamp past the window"
     assert review_scratch._leftover_active(seen[-1]), "the aside looked abandoned mid-delete"
+
+
+# --- begin --lane and a lane directory with no marker -------------------------
+
+UNMARKED = "lane directory exists without its marker: "
+RESIDUE_WARNING = "had no marker and held nothing but an empty tmp"
+
+
+def _lane_begin(capsys, root, lane=None, label="r01", keep="2"):
+    argv = ["begin", "--root", str(root), "--session", "3f2a9c1e", "--label", label, "--min-free-gb", "0",
+            "--keep", keep]
+    if lane is not None:
+        argv += ["--lane", lane]
+    return run(capsys, *argv)
+
+
+@pytest.fixture
+def lane_root(tmp_path, capsys):
+    """A root holding rounds r00 and r01, so a lane begin with --keep 1 prunes r00."""
+    root = tmp_path / "pact-review-3f2a9c1e"
+    for label in ("r00", "r01"):
+        rc, _out, err = _lane_begin(capsys, root, label=label)
+        assert rc == 0, err
+    return root
+
+
+def test_begin_lane_refuses_a_lane_directory_with_no_marker(lane_root, capsys):
+    """A reviewer's directory named like the lane is not registered, so a later
+    begin never clears its tmp; the refusal writes no marker and clears nothing."""
+    lane = lane_root / "r01" / "sec-x"
+    (lane / "tmp").mkdir(parents=True)
+    (lane / "tmp" / "f").write_text("keep")
+    (lane / "f2").write_text("keep")
+    rc, out, err = _lane_begin(capsys, lane_root, "sec-x", keep="1")
+    assert rc == 2, err
+    assert out == ""
+    assert (lane_root / "r00").is_dir(), "the refused begin pruned a round"
+    assert f"review-scratch: refused: {UNMARKED}{_q(lane)}; begin registers only a lane it made" in err
+    assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
+    rc, _out, err = _lane_begin(capsys, lane_root, label="r02")
+    assert rc == 0, err
+    assert (lane / "tmp" / "f").read_text() == "keep"
+    assert (lane / "f2").read_text() == "keep"
+
+
+@pytest.mark.parametrize("shape", ["a file beside an empty tmp", "a file in tmp", "a file only", "tmp a symlink"])
+def test_begin_lane_refuses_an_unmarked_lane_holding_more_than_an_empty_tmp(lane_root, capsys, shape):
+    lane = lane_root / "r01" / "sec-x"
+    lane.mkdir()
+    if shape == "a file beside an empty tmp":
+        (lane / "tmp").mkdir()
+        (lane / "f2").write_text("keep")
+    elif shape == "a file in tmp":
+        (lane / "tmp").mkdir()
+        (lane / "tmp" / "f").write_text("keep")
+    elif shape == "a file only":
+        (lane / "f2").write_text("keep")
+    else:
+        (lane_root / "elsewhere").mkdir()
+        (lane / "tmp").symlink_to(lane_root / "elsewhere")
+    rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
+    assert rc == 2, err
+    assert "review-scratch: refused: " in err
+    assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
+    assert RESIDUE_WARNING not in err
+
+
+@pytest.mark.parametrize("with_tmp", [False, True])
+def test_begin_lane_registers_a_stopped_lane_begins_residue_with_a_warning(lane_root, capsys, with_tmp):
+    """A lane begin stopped between its mkdir and its marker write leaves the lane
+    empty or holding only an empty tmp; its re-run registers that lane."""
+    lane = lane_root / "r01" / "sec-x"
+    lane.mkdir()
+    if with_tmp:
+        (lane / "tmp").mkdir()
+    rc, out, err = _lane_begin(capsys, lane_root, "sec-x", keep="1")
+    assert rc == 0, err
+    assert not (lane_root / "r00").exists(), "the control: this lane begin prunes r00"
+    assert json.loads(out)["lane"] == str(lane)
+    assert (lane_root / "r01" / ".pact-review-lane-sec-x").is_file()
+    assert f"review-scratch: warning: lane {_q(lane)} {RESIDUE_WARNING}" in err
+
+
+def test_begin_lane_rerun_with_its_marker_present_succeeds_without_a_warning(lane_root, capsys):
+    rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
+    assert rc == 0, err
+    (lane_root / "r01" / "sec-x" / "tmp" / "f").write_text("work")
+    rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
+    assert rc == 0, err
+    assert UNMARKED not in err and RESIDUE_WARNING not in err
+
+
+def test_begin_lane_that_recreates_its_round_registers_the_lane(tmp_path, capsys):
+    root = tmp_path / "pact-review-3f2a9c1e"
+    rc, _out, err = _lane_begin(capsys, root, "sec-x")
+    assert rc == 0, err
+    assert "this --lane begin recreated it empty" in err
+    assert (root / "r01" / ".pact-review-lane-sec-x").is_file()
+    assert UNMARKED not in err and RESIDUE_WARNING not in err
+
+
+def test_begin_lane_rerun_after_a_rolled_back_marker_write_succeeds(lane_root, capsys, monkeypatch):
+    real = review_scratch.write_lane_marker
+
+    def failing(*args, **kwargs):
+        raise review_scratch.UsageError("cannot write lane marker: injected")
+
+    monkeypatch.setattr(review_scratch, "write_lane_marker", failing)
+    rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
+    assert rc == 1, err
+    assert not (lane_root / "r01" / "sec-x").exists()
+    monkeypatch.setattr(review_scratch, "write_lane_marker", real)
+    rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
+    assert rc == 0, err
+    assert (lane_root / "r01" / ".pact-review-lane-sec-x").is_file()
+    assert UNMARKED not in err and RESIDUE_WARNING not in err
+
+
+def test_begin_lane_refuses_a_lane_directory_made_after_its_check(lane_root, capsys, monkeypatch):
+    """A lane directory that appears between the pre-prune check and begin's own
+    mkdir is judged again before the marker: refused, no marker, nothing removed."""
+    lane = lane_root / "r01" / "sec-x"
+    real = review_scratch.ensure_private_child
+
+    def racing(parent_fd, name, display_path):
+        if name == "sec-x":
+            lane.mkdir()
+            (lane / "f2").write_text("keep")
+        return real(parent_fd, name, display_path)
+
+    monkeypatch.setattr(review_scratch, "ensure_private_child", racing)
+    rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
+    assert rc == 2, err
+    assert UNMARKED in err
+    assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
+    assert (lane / "f2").read_text() == "keep"

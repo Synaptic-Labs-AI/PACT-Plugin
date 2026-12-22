@@ -337,10 +337,15 @@ PACT_REVIEW_MIN_FREE_GB; default {DEFAULT_MIN_FREE_GB:g}).
 
 Missing parent components of the root are created 0o700, and an unmarked root
 is adopted. A later begin clears only registered lanes' tmp, never a reviewer's
-clone that happens to contain a tmp/ directory. A kept round's tmp or a
-registered lane's tmp on another device than the root, or on Linux on another
-mount (a mount at the round, the lane or that tmp), is not cleared: it is
-listed in failed= as 'mount point' (exit 4), with nothing in it touched.
+clone that happens to contain a tmp/ directory. A begin --lane whose lane
+directory exists without its marker refuses with exit 2 ('lane directory exists
+without its marker'), writing no marker and clearing nothing, unless the
+directory is empty or holds only an empty tmp, as a lane begin stopped before
+its marker write leaves it: that one is registered, with a warning. A kept
+round's tmp or a registered lane's tmp on another device than the root, or on
+Linux on another mount (a mount at the round, the lane or that tmp), is not
+cleared: it is listed in failed= as 'mount point' (exit 4), with nothing in it
+touched.
 
 If another session's sweep moved or removed the root after begin saw it and
 before begin opened it, or another directory took its name, begin refuses (exit
@@ -1152,6 +1157,59 @@ def check_lane_marker(path, st):
     """Refuse an existing lane marker that is not a regular file."""
     if st is not None and not stat.S_ISREG(st.st_mode):
         raise Refusal(f"lane marker must be a regular file: {quoted(path)}")
+
+
+def unmarked_lane_is_residue(round_fd, lane):
+    """True when the lane directory under round_fd, which has no marker, is empty
+    or holds only an empty tmp directory: all a lane begin stopped between its
+    mkdir and its marker write leaves. Anything else may be another reviewer's,
+    and a registered lane's tmp is cleared by a later begin, so begin refuses it.
+    Opens follow no symlink and repair no permission; an error raises OSError.
+    """
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    lane_fd = os.open(lane, flags, dir_fd=round_fd)
+    try:
+        names = os.listdir(lane_fd)
+        if not names:
+            return True
+        if names != ["tmp"] or not stat.S_ISDIR(os.stat("tmp", dir_fd=lane_fd, follow_symlinks=False).st_mode):
+            return False
+        tmp_fd = os.open("tmp", flags, dir_fd=lane_fd)
+        try:
+            return not os.listdir(tmp_fd)
+        finally:
+            os.close(tmp_fd)
+    finally:
+        os.close(lane_fd)
+
+
+def lane_marker_present_at(round_fd, lane):
+    """Whether the lane's marker name exists under round_fd (any type: write_lane_marker
+    judges a non-regular one); an error other than absence counts as present, so
+    write_lane_marker reports it."""
+    try:
+        os.stat(LANE_MARKER_PREFIX + lane, dir_fd=round_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def check_unmarked_lane(round_fd, lane, lane_dir):
+    """Refuse an existing lane directory with no marker unless it is a stopped
+    lane begin's residue; return True when it is that residue."""
+    try:
+        residue = unmarked_lane_is_residue(round_fd, lane)
+    except OSError as exc:
+        raise Refusal(f"cannot inspect lane directory with no marker {quoted(lane_dir)}: {_error_text(exc)}")
+    if not residue:
+        raise Refusal(
+            f"lane directory exists without its marker: {quoted(lane_dir)}; begin registers "
+            f"only a lane it made, so choose another --lane name, or move that directory out "
+            f"of the round and re-run"
+        )
+    return True
 
 
 def write_lane_marker(round_dir, lane, parent_fd=None):
@@ -5506,6 +5564,7 @@ def cmd_begin(args, progress=None):
         # The round is judged in the root begin holds open: a sweep can move the root
         # aside and back before the check below that the path still names it.
         target_state = path_state_at(root_fd, args.label, round_dir)
+        marker_st = None
         if target_state is not None:
             if not stat.S_ISDIR(target_state.st_mode):
                 raise Refusal(f"target round is not a plain directory inside the root: {quoted(round_dir)}")
@@ -5531,6 +5590,25 @@ def cmd_begin(args, progress=None):
             checked_state = _state_beneath(root_fd, os.path.relpath(checked, root_real), checked)
             if checked_state is not None and not stat.S_ISDIR(checked_state.st_mode):
                 raise Refusal(f"scratch path must be a directory: {quoted(checked)}")
+
+        # A lane directory with no marker is registered only when it is a stopped
+        # lane begin's residue, judged here so a refused begin destroys nothing.
+        if lane_dir is not None and marker_st is None and _state_beneath(
+            root_fd, os.path.relpath(lane_dir, root_real), lane_dir
+        ) is not None:
+            try:
+                check_round_fd = open_dir_at(root_fd, args.label)
+            except OSError as exc:
+                raise Refusal(f"cannot inspect lane directory with no marker {quoted(lane_dir)}: {_error_text(exc)}")
+            try:
+                check_unmarked_lane(check_round_fd, args.lane, lane_dir)
+            finally:
+                os.close(check_round_fd)
+            warnings.append(
+                f"review-scratch: warning: lane {quoted(lane_dir)} had no marker and held "
+                f"nothing but an empty tmp, as a lane begin stopped before writing its "
+                f"marker leaves; begin registered it"
+            )
 
         pruned = progress.pruned
         failures = progress.failures
@@ -5866,6 +5944,10 @@ def cmd_begin(args, progress=None):
                 lane_fd, created_lane = ensure_private_child(round_fd, args.lane, lane_dir)
                 if created_lane:
                     progress.made.append(lane_dir)
+                elif marker_st is None and not lane_marker_present_at(round_fd, args.lane):
+                    # Made since the check above, and not registered by another begin:
+                    # judged again before the marker.
+                    check_unmarked_lane(round_fd, args.lane, lane_dir)
                 lane_tmp_fd, created_lane_tmp = ensure_private_child(lane_fd, "tmp", lane_tmp)
                 if created_lane_tmp:
                     progress.made.append(lane_tmp)

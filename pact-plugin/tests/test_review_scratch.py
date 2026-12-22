@@ -4196,6 +4196,7 @@ def test_lane_tmp_repair_never_opens_the_lane_parent_by_path(
     round_dir = make_round(root, "r01")
     lane_dir = round_dir / "cold"
     lane_dir.mkdir(mode=0o700)
+    (round_dir / ".pact-review-lane-cold").touch()  # a registered lane
     lane_tmp = lane_dir / "tmp"
     lane_tmp.mkdir()
     os.chmod(lane_tmp, 0o000)
@@ -4523,6 +4524,32 @@ def test_rollback_closes_reopened_lane_fd_before_lane_removal(
 # ---------------------------------------------------------------------------
 
 
+def _fail_the_lane_marker_create(monkeypatch, seen=None):
+    """Fail the lane marker's create with EDQUOT beneath the real write_lane_marker,
+    so begin gets the UsageError that function really raises; seen, when given,
+    records each marker name whose create failed."""
+    real_open = os.open
+
+    def open_failing_the_marker(path, flags, *args, **kwargs):
+        name = os.path.basename(str(path))
+        if flags & os.O_CREAT and name.startswith(review_scratch.LANE_MARKER_PREFIX):
+            if seen is not None:
+                seen.append(name)
+            raise OSError(errno.EDQUOT, os.strerror(errno.EDQUOT))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", open_failing_the_marker)
+
+
+def _lane_marker_quota_error(root, label="r01", lane="cold"):
+    """The begin error that a lane marker create failing EDQUOT produces: the round
+    directory, then write_lane_marker's own UsageError naming the marker."""
+    round_dir = os.path.join(os.path.realpath(root), label)
+    marker = os.path.join(round_dir, review_scratch.LANE_MARKER_PREFIX + lane)
+    quota = OSError(errno.EDQUOT, os.strerror(errno.EDQUOT))  # errno 122 on Linux, 69 on macOS
+    return f"review-scratch: error: cannot create scratch directory {_q(round_dir)}: cannot write lane marker {_q(marker)}: {quota}"
+
+
 def _install_marker_failure_probe(monkeypatch):
     """Record every created child fd, then fail the lane-marker write.
 
@@ -4554,13 +4581,6 @@ def _install_marker_failure_probe(monkeypatch):
         st = os.fstat(fd)
         recorded.append((str(display_path), fd, st.st_dev, st.st_ino))
         return fd, created
-
-    def failing_marker(round_dir, lane, parent_fd=None):
-        raise OSError(
-            errno.EDQUOT,
-            "Disk quota exceeded",
-            os.path.join(round_dir, review_scratch.LANE_MARKER_PREFIX + lane),
-        )
 
     def checking_remove(parent_fd, name, display_path):
         removed = str(display_path)
@@ -4594,7 +4614,7 @@ def _install_marker_failure_probe(monkeypatch):
         return real_remove(parent_fd, name, display_path)
 
     monkeypatch.setattr(review_scratch, "ensure_private_child", recording_ensure)
-    monkeypatch.setattr(review_scratch, "write_lane_marker", failing_marker)
+    _fail_the_lane_marker_create(monkeypatch)
     monkeypatch.setattr(review_scratch, "rmdir_at", checking_remove)
     monkeypatch.setattr(review_scratch, "open_dir_at", recording_open_dir_at)
     return recorded, ordering_failures, removals, reopened
@@ -4686,17 +4706,8 @@ def test_rollback_does_not_report_a_lane_tmp_whose_failed_removal_left_it_gone(
             return [(lane_tmp, "PermissionError: simulated")]
         return real_remove(parent_fd, name, display_path)
 
-    def failing_marker(round_dir_arg, lane, parent_fd=None):
-        raise OSError(
-            errno.EDQUOT,
-            "Disk quota exceeded",
-            os.path.join(
-                round_dir_arg, review_scratch.LANE_MARKER_PREFIX + lane
-            ),
-        )
-
     monkeypatch.setattr(review_scratch, "rmdir_at", failing_lane_tmp_remove)
-    monkeypatch.setattr(review_scratch, "write_lane_marker", failing_marker)
+    _fail_the_lane_marker_create(monkeypatch)
     rc, out, err = run(
         capsys, "begin", "--root", str(root), "--label", "r01", "--lane",
         "cold", "--min-free-gb", "0",
@@ -4712,10 +4723,7 @@ def test_rollback_does_not_report_a_lane_tmp_whose_failed_removal_left_it_gone(
         "the lane tmp is gone, so it is not a leftover"
     )
     assert "failed=" not in err
-    marker = round_dir / (review_scratch.LANE_MARKER_PREFIX + "cold")
-    assert err.startswith(
-        f"review-scratch: error: cannot create scratch directory {_q(marker)}: [Errno {errno.EDQUOT}] "
-    ) and err.endswith("; pruned=-\n"), err
+    assert err == _lane_marker_quota_error(root) + "; pruned=-\n", err
 
 
 def test_rollback_keeps_a_genuine_lane_tmp_failure(
@@ -4736,17 +4744,8 @@ def test_rollback_keeps_a_genuine_lane_tmp_failure(
             return [(display_path, "PermissionError: simulated")]
         return real_remove(parent_fd, name, display_path)
 
-    def failing_marker(round_dir_arg, lane, parent_fd=None):
-        raise OSError(
-            errno.EDQUOT,
-            "Disk quota exceeded",
-            os.path.join(
-                round_dir_arg, review_scratch.LANE_MARKER_PREFIX + lane
-            ),
-        )
-
     monkeypatch.setattr(review_scratch, "rmdir_at", failing_both)
-    monkeypatch.setattr(review_scratch, "write_lane_marker", failing_marker)
+    _fail_the_lane_marker_create(monkeypatch)
     rc, out, err = run(
         capsys, "begin", "--root", str(root), "--label", "r01", "--lane",
         "cold", "--min-free-gb", "0",
@@ -4754,6 +4753,7 @@ def test_rollback_keeps_a_genuine_lane_tmp_failure(
     assert rc == 1
     assert out == ""
     assert calls == [str(lane_tmp), str(lane_dir), str(round_dir / "tmp")], calls
+    assert err.startswith(_lane_marker_quota_error(root) + "; pruned=-"), err
     assert round_dir.is_dir()
     assert lane_tmp.is_dir()
     assert f"failed={_q(lane_tmp)}" in err, (
@@ -4782,14 +4782,8 @@ def test_rollback_names_a_failure_left_in_a_root_moved_aside_during_it(
             return [(display_path, "PermissionError: simulated")]
         return real_remove(parent_fd, name, display_path)
 
-    def failing_marker(round_dir_arg, lane, parent_fd=None):
-        raise OSError(
-            errno.EDQUOT, "Disk quota exceeded",
-            os.path.join(round_dir_arg, review_scratch.LANE_MARKER_PREFIX + lane),
-        )
-
     monkeypatch.setattr(review_scratch, "rmdir_at", failing_both_and_move_the_root)
-    monkeypatch.setattr(review_scratch, "write_lane_marker", failing_marker)
+    _fail_the_lane_marker_create(monkeypatch)
     rc, out, err = run(
         capsys, "begin", "--root", str(root), "--label", "r01", "--lane",
         "cold", "--min-free-gb", "0",
@@ -4824,6 +4818,8 @@ def test_a_failed_create_rolls_back_only_what_this_begin_made(tmp_path, capsys, 
         if other_begin:
             for path in made:
                 path.mkdir(mode=0o700)
+            if lane:
+                (round_dir / f".pact-review-lane-{lane}").touch()  # the other begin registers its lane
             clone.write_text("a reviewer's clone", encoding="utf-8")
 
     def sweep_while_another_begin_creates(*args, **kwargs):
@@ -5008,7 +5004,8 @@ def _isolate_temp_dirs(tmp_path, monkeypatch):
     test steps outside tmp_path on purpose: test_tmpdir_default_boundary_is_100_bytes
     needs a path short enough for the 100-byte boundary, so it makes its own empty
     mkdtemp directory under the real TMPDIR, /tmp or /var/tmp, roots begin two levels
-    below it (so begin sweeps only a directory the test made), and removes it."""
+    below it, and removes it; its session 'test' is not 8 hex characters, so that
+    begin runs no sweep."""
     monkeypatch.setenv("TMPDIR", str(tmp_path))
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     monkeypatch.delenv("PACT_REVIEW_ORPHAN_HOURS", raising=False)
@@ -7206,10 +7203,12 @@ def test_prune_never_removes_a_round_made_again_under_a_listed_name(tmp_path, ca
     listed_id = (os.lstat(r01).st_dev, os.lstat(r01).st_ino)
     real_stat, real_lstat, real_fstat = os.stat, os.lstat, os.fstat
     given = {}  # a new directory's real (st_dev, st_ino) -> the freed number handed to it
+    read_as_listed = []
 
     def stat_reading_r01_as_listed(name, *args, **kwargs):
         st = real_stat(name, *args, **kwargs)
         if children_pass and name == "r01" and kwargs.get("dir_fd") is not None:
+            read_as_listed.append(sys._getframe(1).f_code.co_name)  # who read it, to prove the children pass did
             return _Renumbered(st, given, listed_id)  # only os.stat: the removal's own fstat stays real
         return st
 
@@ -7316,6 +7315,7 @@ def test_prune_never_removes_a_round_made_again_under_a_listed_name(tmp_path, ca
         mode = stat.S_IMODE(os.lstat(r01).st_mode) if r01.exists() else None
         if r01.exists():
             os.chmod(r01, 0o700)
+    assert "prune_root_children" in read_as_listed or not reads_listed, read_as_listed  # its own stat was the one renumbered
     path = _q(os.path.join(os.path.realpath(root), "r01"))
     late = f"review-scratch: warning: prune kept {path}: a round made after prune listed the root, so the root is kept\n"
     changed = f"review-scratch: warning: prune kept {path}: it changed after prune listed the root, so the root is kept\n"
@@ -9581,20 +9581,17 @@ def test_begin_reports_a_created_directory_it_cannot_reopen_to_roll_back_with_th
     root = make_root(tmp_path, "pact-review-0a1b2c3d")
     real_open_dir_at, failed = review_scratch.open_dir_at, []
 
-    def failing_marker(round_dir, lane, parent_fd=None):
-        failed.append(lane)
-        raise OSError(errno.EDQUOT, os.strerror(errno.EDQUOT))
-
     def open_dir_at(*args, **kwargs):
         if failed:  # the rollback's reopen
             raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
         return real_open_dir_at(*args, **kwargs)
 
     with monkeypatch.context() as mp:
-        mp.setattr(review_scratch, "write_lane_marker", failing_marker)
+        _fail_the_lane_marker_create(mp, failed)
         mp.setattr(review_scratch, "open_dir_at", open_dir_at)
         rc, out, err = run(capsys, "begin", "--root", str(root), "--label", "r01", "--lane", "cold", "--min-free-gb", "0")
-    assert failed == ["cold"] and rc == review_scratch.USAGE, (rc, out, err)
+    assert failed == [review_scratch.LANE_MARKER_PREFIX + "cold"] and rc == review_scratch.USAGE, (rc, out, err)
+    assert err.startswith(_lane_marker_quota_error(root) + "; pruned=-"), err
     assert f": {_q(_EMFILE_LINE)}" in err, err
 
 
@@ -11077,10 +11074,10 @@ def test_no_record_moves_or_deletes_a_live_root(tmp_path, capsys, monkeypatch, k
 def test_a_cannot_delete_record_holds_whichever_way_the_parent_is_spelled(
     tmp_path, capsys, monkeypatch, first, second
 ):
-    """A round-start begin sweeps the real parent and wrap-up sweeps the temp
-    directory as spelled, which may be a symlink to it: a cannot-delete record
-    written by either run keeps the root quietly in the other (exit 0, the cached
-    line), never a second failed delete."""
+    """A sweep of the real parent (as a round-start begin runs it) and a sweep of
+    the temp directory as spelled (as wrap-up runs it), which may be a symlink to
+    it: a cannot-delete record written by either run keeps the root quietly in the
+    other (exit 0, the cached line), never a second failed delete."""
     box = [NOW]
     monkeypatch.setattr(review_scratch, "_now", lambda: box[0])
     parent = sweep_parent_dir(tmp_path)
@@ -12495,7 +12492,7 @@ def test_prune_stopped_after_its_filters_reports_the_filtered_lists(tmp_path, ca
         (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
     make_round(root, "r01", mtime=1_000, files=("old.txt", "tmp/x.txt"))
     real_rmdir, real_children = os.rmdir, review_scratch.prune_root_children
-    main = [True]
+    main, main_failures = [True], []
 
     def rmdir(path, *args, dir_fd=None, **kwargs):
         if left == "a-failure-another-process-removed" and main[0] and path == "tmp" and dir_fd is not None:
@@ -12505,7 +12502,8 @@ def test_prune_stopped_after_its_filters_reports_the_filtered_lists(tmp_path, ca
     def prune_root_children(*args, **kwargs):
         main[0] = False
         if left == "a-failure-another-process-removed":
-            assert inspect.signature(real_children).bind(*args, **kwargs).arguments["failures"], "no main-pass failure"
+            # Checked after the run: an assert in a fake would read as prune's exit 5.
+            main_failures.append(list(inspect.signature(real_children).bind(*args, **kwargs).arguments["failures"]))
             shutil.rmtree(root / "r01")  # another process removed it: the children pass finds nothing to retry
         return real_children(*args, **kwargs)
 
@@ -12517,7 +12515,10 @@ def test_prune_stopped_after_its_filters_reports_the_filtered_lists(tmp_path, ca
         mp.setattr(review_scratch, "prune_root_children", prune_root_children)
         mp.setattr(review_scratch, "release_pins", release_pins)
         rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
+    if left == "a-failure-another-process-removed":
+        assert len(main_failures) == 1 and main_failures[0], main_failures  # the main pass failed the tmp
     assert rc == review_scratch.INTERNAL_ERROR, err
+    assert err.splitlines()[-1] == 'review-scratch: error: prune stopped on an unexpected error: "RuntimeError: boom"', err
     assert err.splitlines()[-2] == "review-scratch: warning: prune stopped before it finished: pruned=r01", err
     assert "failed=" not in err and "recreated" not in err, err
 
@@ -17382,7 +17383,7 @@ def test_every_entry_limit_reason_a_round_start_begin_prints_is_one_peer_review_
     peer-review.md quotes with a reason it names, and together they are the
     reasons of the trigger tests above: a renamed or added reason reds here even
     when the tests that assert the printed line are updated to match."""
-    monkeypatch.setattr(review_scratch, "WALK_LIMIT", 4)  # past what big holds, short of moved
+    monkeypatch.setattr(review_scratch, "WALK_LIMIT", 4)  # big's entries are past it, moved's are within it
     parent = sweep_parent_dir(tmp_path)
     big = _big_root(parent)
     moved = make_session_root(parent, "0b1b2c3d", age_hours=200)
@@ -18718,7 +18719,7 @@ def test_a_delete_resumed_after_its_aside_was_renamed_back_keeps_most_files_of_t
     the delete stops."""
     every = review_scratch.GUARD_EVERY_UNLINKS
     total = 3 * every + 8
-    assert total < review_scratch.TOUCH_EVERY_ENTRIES  # no touch's check inside the listing
+    assert total + 2 < review_scratch.TOUCH_EVERY_ENTRIES  # with notes.txt and r01: no touch's check inside the listing
     parent_fd, name, fd, aside, root = _restored_aside(tmp_path)
     for i in range(25, total):
         (aside / "r01" / f"f{i:03}.txt").write_text("x", encoding="utf-8")
