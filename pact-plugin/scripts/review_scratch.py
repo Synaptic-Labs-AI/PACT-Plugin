@@ -161,8 +161,10 @@ OVERRUN_SKIP = "walk overran an earlier begin's time budget (cached)"
 #   point)
 # walk keeps (entry-     all four stamps         one age         _cached_keep (the sweep
 #   limit, walk-limit,                                           command judges entry-limit
-#   cannot judge,                                                again)
-#   no-evidence)
+#   cannot judge,                                                again; an unreadable-
+#   no-evidence)                                                 directory keep lapses once
+#                                                                that directory's dev, ino
+#                                                                or ctime changes)
 
 
 def _now():
@@ -263,34 +265,37 @@ chmod runs, which only your own processes could redirect; a child on another
 device, or on another mount where /proc/self/fdinfo gives its mount id (Linux),
 is skipped and reported, so a same-device bind mount is detected only there. A
 deletion target that is itself on another device than its parent, or there on
-another mount, fails with 'mount point' and is kept untouched. Inside a private
-root (no group/other bits) only a child's owner is checked. Every removal walk
-holds one descriptor per directory level of the tree, and prune and begin also
-hold one for each round they are about to remove, at most half the soft
-RLIMIT_NOFILE, from before the first removal until the round is gone or, for
-prune, the command ends (begin closes them after each removal pass; without
-O_PATH, until that round's own removal opens it, or until then when that open
-finds another directory); a tree deeper than the descriptors left allow is kept
-and reported as a leftover (exit 4); remove it by hand. A name that holds a
-different directory when the delete reopens it after finding it not empty, or
-when a second try reopens it by name (a round that end, prune or begin removes,
-and in a kept round that begin clears, the round, its tmp, a lane or a lane's
-tmp), fails with 'changed before removal' and is kept with its contents, and
-with its mode unless, on a system without /proc/self/fd, it was swapped in
-during the permission repair of a directory that could not be opened; no later
-try or pass of the same command deletes it. A round prune or begin listed is
-taken by a second try, or by prune's later pass, only as the failed try left
-it: one whose entries changed since (its ctime differs) is kept, with 'changed
-before removal' at a second try and with 'prune kept PATH: it changed after
-prune listed the root' at that later pass. Below those names a second try lists
-each directory afresh, so a directory swapped in there between tries is deleted
-with the rest. Every directory a delete has emptied is checked, while still
-open, to be the one its name holds just before it is removed, so an empty
-directory renamed into that name meanwhile fails with 'changed before removal'
-and is kept; a rename between that check and the removal is not covered. Any
-second try takes a directory by name only as the failed try left it (same
-ctime), so a directory made at that name since, even one that reused its inode,
-is kept.
+another mount, fails with 'mount point' and is kept untouched. A mount id that
+cannot be read there for any reason but a missing /proc/self/fdinfo or a
+malformed file (running out of descriptors, say) is an error for that
+directory, which is kept and reported with it, never taken for the same mount.
+Inside a private root (no group/other bits) only a child's owner is checked.
+Every removal walk holds one descriptor per directory level of the tree, and
+prune and begin also hold one for each round they are about to remove, at most
+half the soft RLIMIT_NOFILE, from before the first removal until the round is
+gone or, for prune, the command ends (begin closes them after each removal
+pass; without O_PATH, until that round's own removal opens it, or until then
+when that open finds another directory); a tree deeper than the descriptors
+left allow is kept and reported as a leftover (exit 4); remove it by hand. A
+name that holds a different directory when the delete reopens it after finding
+it not empty, or when a second try reopens it by name (a round that end, prune
+or begin removes, and in a kept round that begin clears, the round, its tmp, a
+lane or a lane's tmp), fails with 'changed before removal' and is kept with its
+contents, and with its mode unless, on a system without /proc/self/fd, it was
+swapped in during the permission repair of a directory that could not be
+opened; no later try or pass of the same command deletes it. A round prune or
+begin listed is taken by a second try, or by prune's later pass, only as the
+failed try left it: one whose entries changed since (its ctime differs) is
+kept, with 'changed before removal' at a second try and with 'prune kept PATH:
+it changed after prune listed the root' at that later pass. Below those names a
+second try lists each directory afresh, so a directory swapped in there between
+tries is deleted with the rest. Every directory a delete has emptied is
+checked, while still open, to be the one its name holds just before it is
+removed, so an empty directory renamed into that name meanwhile fails with
+'changed before removal' and is kept; a rename between that check and the
+removal is not covered. Any second try takes a directory by name only as the
+failed try left it (same ctime), so a directory made at that name since, even
+one that reused its inode, is kept.
 
 Exit codes. Exit 0 means ok. Exit 1 means a usage error (a malformed --session,
 --label or --lane, a value flag given more than once, a relative --root or
@@ -711,10 +716,12 @@ the root 'renamed away during the delete' while the directory it was deleting
 still exists under another name (a begin renamed it back, or it was moved), and
 swept once it is removed (another sweeper removed it); a filesystem that keeps
 a removed directory's link count above 0 makes a removed root read as renamed
-away too. A same-device bind mount inside or at a root is a mount point only
-where /proc/self/fdinfo gives a directory's mount id (Linux); without /proc, or
-off Linux, it is not detected, so the sweep deletes the bound directory's
-contents with an idle root.
+away too. A directory whose mount id cannot be read for any other reason
+(running out of descriptors, say) is kept on that error, never taken for the
+same mount, and a one-off error is judged again. A same-device bind mount
+inside or at a root is a mount point only where /proc/self/fdinfo gives a
+directory's mount id (Linux); without /proc, or off Linux, it is not detected,
+so the sweep deletes the bound directory's contents with an idle root.
 
 Output: one JSON line {{swept, skipped, failed, dry_run}}. The stderr summary
 line JSON-quotes the parent and each name, skip reason and error. The warnings,
@@ -1818,7 +1825,7 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
     directory, never raised.
     """
     root_dev = os.fstat(fd).st_dev
-    root_mount = _mount_id(fd)
+    root_mount = [MOUNT_UNREAD]  # read at the first child, and again after a failed read
     seen = [0]
     unlinked = [0]  # unlinks below the top level, for the guard's GUARD_EVERY_UNLINKS check
     stack = []
@@ -1887,7 +1894,13 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
             os.close(child_fd)
             failures.append(_Failure((path, IDENTITY_CHANGED)))
             return
-        if child_st.st_dev != root_dev or _other_mount(child_fd, root_mount):
+        try:
+            other_mount = child_st.st_dev != root_dev or _other_mount(child_fd, fd, root_mount)
+        except OSError as exc:
+            os.close(child_fd)  # no mount id to compare: kept on that error, never entered
+            failures.append(_failure(path, exc))
+            return
+        if other_mount:
             # A different-device child, or on Linux a child on another mount (a
             # same-device bind mount); a mount at the target itself is not detected.
             os.close(child_fd)
@@ -1973,14 +1986,23 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
                 os.close(frame["fd"])
 
 
+MOUNT_UNREAD = object()  # a cached mount id not read yet, or whose last read failed
+
+
 def _mount_id(fd):
-    """fd's mount id from /proc/self/fdinfo (Linux), or None where it cannot be
-    read (no /proc, not Linux, or a line in an unexpected shape)."""
+    """fd's mount id from /proc/self/fdinfo (Linux); None, so only st_dev is
+    compared, where /proc/self/fdinfo does not exist (no /proc, not Linux) or the
+    file has no well-formed mnt_id line. Any other failure to read it, such as
+    running out of descriptors, raises its OSError, so the caller keeps the
+    directory on that error and never takes it for the same mount."""
     try:
         with open(f"/proc/self/fdinfo/{fd}", "rb") as info:
             data = info.read(4096)
-    except OSError:
-        return None
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR) and not os.path.isdir("/proc/self/fdinfo"):
+            return None
+        # Never a mount it saw: the caller keeps the directory on this errno.
+        raise OSError(exc.errno, f"cannot check its mount: {exc.strerror}") from exc
     for line in data.splitlines():
         if line.startswith(b"mnt_id:"):
             try:
@@ -1993,16 +2015,22 @@ def _mount_id(fd):
 def _mounted_apart(fd, parent_fd):
     """True when fd is on another device than parent_fd or, where mount ids can be
     read (Linux), on another mount: a mount at fd's directory or between the two."""
-    return os.fstat(fd).st_dev != os.fstat(parent_fd).st_dev or _other_mount(fd, _mount_id(parent_fd))
+    return os.fstat(fd).st_dev != os.fstat(parent_fd).st_dev or _other_mount(fd, parent_fd, [MOUNT_UNREAD])
 
 
-def _other_mount(fd, root_mount):
-    """True when fd is on another mount than root_mount; False when either mount
-    id is unknown, which leaves only the st_dev check."""
-    if root_mount is None:
+def _other_mount(fd, root_fd, root_mount):
+    """True when fd is on another mount than root_fd; False when either mount id
+    is None, which leaves only the st_dev check; raises _mount_id's OSError when
+    either cannot be read. root_mount is a one-item list caching root_fd's id
+    across calls; a failed read leaves it MOUNT_UNREAD, so the next call reads it
+    again rather than taking it as unknown."""
+    if root_mount[0] is MOUNT_UNREAD:
+        root_mount[0] = _mount_id(root_fd)
+    root = root_mount[0]
+    if root is None:
         return False
     mount = _mount_id(fd)
-    return mount is not None and mount != root_mount
+    return mount is not None and mount != root
 
 
 def _name_holds(parent_fd, name, fd):
@@ -2662,7 +2690,7 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
 
     try:
         root_dev = os.fstat(root_fd).st_dev
-        root_mount = _mount_id(root_fd)
+        root_mount = [MOUNT_UNREAD]  # read at the first child, and again after a failed read
 
         def scan(fd, path):
             """Judge fd's non-directories; return (verdict, []) or (None, subdirs)."""
@@ -2744,9 +2772,15 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
                 continue  # removed after its parent was listed
             except PermissionError:
                 child_fd = None
-            if child_fd is not None and _other_mount(child_fd, root_mount):
-                os.close(child_fd)  # a same-device bind mount (Linux); another device is caught above
-                return ("mount-point", f"mount point at {quoted(child)}")
+            if child_fd is not None:
+                try:
+                    other_mount = _other_mount(child_fd, root_fd, root_mount)
+                except OSError:
+                    os.close(child_fd)  # judged as this walk error, never as the same mount
+                    raise
+                if other_mount:
+                    os.close(child_fd)  # a same-device bind mount (Linux); another device is caught above
+                    return ("mount-point", f"mount point at {quoted(child)}")
             if child_fd is not None:
                 stack.append((child_fd, iter(()), True))  # owned from here, so finally closes it
                 try:
@@ -3882,7 +3916,13 @@ class _SweepCandidate:
         reason = _candidate_unsafe(self.fst, self.parent_dev)
         if reason is not None:
             return self.kept_unsafe(reason, self.fst)
-        if _other_mount(self.fd, _mount_id(self.parent_fd)):
+        try:
+            other_mount = _other_mount(self.fd, self.parent_fd, [MOUNT_UNREAD])
+        except OSError as exc:
+            return self.kept_on_error(
+                f"cannot judge: {quoted(self.display)}: {exc}", exc.errno in TRANSIENT_ERRNOS, self.fst
+            )
+        if other_mount:
             return self.kept_unsafe(MOUNT_ROOT_REASON, self.fst)  # a same-device mount at the root or aside itself
 
     def _vouch(self):

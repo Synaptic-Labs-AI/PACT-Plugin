@@ -690,22 +690,22 @@ class TestReviewScratchLifecycle:
 
     DISPATCH_MARKER = "The cold reviewer is dispatched with"
 
-    @pytest.mark.parametrize("token, lost", [
-        ('review_scratch.py" begin --session 3f2a9c1e --root', (
+    @pytest.mark.parametrize("where, token, lost", [
+        ("Dispatch", 'review_scratch.py" begin --session 3f2a9c1e --root', (
          "the begin call, with the required session tag, before the spawn")),
-        ("--label r01", "the label argument, with its concrete first-round example"),
-        ("the 8 characters after `session-` in the team name in place of `3f2a9c1e`", (
+        ("Dispatch", "--label r01", "the label argument, with its concrete first-round example"),
+        ("Dispatch", "the 8 characters after `session-` in the team name in place of `3f2a9c1e`", (
          "the session-tag derivation for the root")),
-        ("or, when the team name carries no `session-` prefix, the first 8 "
+        ("Dispatch", "or, when the team name carries no `session-` prefix, the first 8 "
          "characters of the session id", "the session-tag fallback"),
-        ("a label that rises by one each review round", "the never-reused label rule"),
-        ("fills `{scratch_dir}` with the `scratch_dir` value it prints", (
+        ("Dispatch", "a label that rises by one each review round", "the never-reused label rule"),
+        ("Dispatch", "fills `{scratch_dir}` with the `scratch_dir` value it prints", (
          "the placeholder fill, from the helper's printed value")),
-        ("The cold call omits `--lane`", "the no-lane cold call"),
-        ("Report every warning line `begin` prints to the user and continue, except the repeats that "
+        ("Dispatch", "The cold call omits `--lane`", "the no-lane cold call"),
+        ("Dispatch", "Report every warning line `begin` prints to the user and continue, except the repeats that "
          "**Dispatch: `begin` created its round** says not to report.",
          "the rule to report every warning begin prints, and its exception for the repeats not reported"),
-        ("`begin` exits 1 (a usage error, including a malformed session, label or lane, or a relative root, or "
+        ("Dispatch: `begin` refused", "`begin` exits 1 (a usage error, including a malformed session, label or lane, or a relative root, or "
          "a root it cannot create, including one it cannot open, such as an unreadable one), 2 (a refused "
          "root: unsafe, misnamed, holding another session's marker, opened but not listable, which the message "
          "names as `cannot read root`, or moved by another session's sweep, which the message names as `root "
@@ -713,79 +713,79 @@ class TestReviewScratchLifecycle:
          "is not a directory or cannot be inspected) or 3 (free space below the threshold or unmeasurable) "
          "without creating a usable round and prints no JSON", (
          "the begin failure contract — no usable round and no JSON on 1/2/3")),
-        ("usable round and prints no JSON: do not dispatch into the round and surface the refusal to the user.", (
+        ("Dispatch: `begin` refused", "usable round and prints no JSON: do not dispatch into the round and surface the refusal to the user.", (
          "the no-dispatch consequence and the surfacing duty of an exit 1, 2 or 3")),
-        ("Exit 1 or 2 also covers a creation failure after the retention "
+        ("Dispatch: `begin` refused", "Exit 1 or 2 also covers a creation failure after the retention "
          "prune: its message names the rounds already pruned as "
          "`pruned=<labels>`, so treat them as gone before re-running", (
          "the exit-1/2 post-prune creation-failure disclosure")),
-        ("A creation failure can leave a leftover only when the cleanup that "
+        ("Dispatch: `begin` refused", "A creation failure can leave a leftover only when the cleanup that "
          "follows it also fails: that exit message names the leftover path as "
          "`failed=\"<path>\": \"<error>\"`, with both the path and the error JSON-quoted, "
          "and the round still counts as not started — "
          "record the leftover path with the refusal", (
          "the usable-round creation-failure leftover sentence")),
-        ("On exit 1 or 2, fix the flag, root, round, session, label or environment "
+        ("Dispatch: `begin` refused", "On exit 1 or 2, fix the flag, root, round, session, label or environment "
          "setting the message names and re-run", (
          "the exit-1/2 fix-and-rerun route")),
-        ("Exit 3 is the free-space stop. A refusal can come after `begin` has "
+        ("Dispatch: exit 3", "Exit 3 is the free-space stop. A refusal can come after `begin` has "
          "pruned retained rounds to make room, and the exit-3 message names "
          "every round it removed as `pruned=<labels>` and every leftover path "
          "as `failed=\"<path>\": \"<error>\"`, with both the path and the error JSON-quoted", (
          "the exit-3 prune disclosure and its reporting")),
-        ("never improvise a scratch path outside the root", (
+        ("Dispatch: exit 3", "never improvise a scratch path outside the root", (
          "the no-improvised-scratch bar")),
-        ("`begin` exits 4 only when a deletion failed while beginning the round: "
+        ("Dispatch: `begin` created its round", "`begin` exits 4 only when a deletion failed while beginning the round: "
          "the round IS created and its JSON is valid", (
          "the exit-4 usable-round contract")),
-        ("dispatch and continue with the leftover path recorded", (
+        ("Dispatch: `begin` created its round", "dispatch and continue with the leftover path recorded", (
          "the exit-4 dispatch-and-record consequence")),
-        ("The cold reviewer deletes nothing", "the cold reviewer's delete bar"),
-        ("The round's scratch end state", "the whole-round delete timing"),
-        ('a valid cold report or the "Cold lane did not run" line', (
+        ("Dispatch: round end", "The cold reviewer deletes nothing", "the cold reviewer's delete bar"),
+        ("Dispatch: round end", "The round's scratch end state", "the whole-round delete timing"),
+        ("Dispatch: round end", 'a valid cold report or the "Cold lane did not run" line', (
          "the two cold end states the delete follows")),
-        ("every warm reviewer of that round has been accepted or stopped", (
+        ("Dispatch: round end", "every warm reviewer of that round has been accepted or stopped", (
          "the warm-release half of the end state")),
-        ("after any same-round re-check", "the same-round re-check exception"),
-        ("never at spawn return", "the spawn-return prohibition"),
-        ("never while a warm reviewer of that round still runs probes in its lane", (
+        ("Dispatch: round end", "after any same-round re-check", "the same-round re-check exception"),
+        ("Dispatch: round end", "never at spawn return", "the spawn-return prohibition"),
+        ("Dispatch: round end", "never while a warm reviewer of that round still runs probes in its lane", (
          "the bar on ending while a warm lane is live")),
-        ("the same script's `end` with the same session tag, root and label", (
+        ("Dispatch: round end", "the same script's `end` with the same session tag, root and label", (
          "the paired end call, with the session tag")),
-        ("and fills `{scratch_dir}` with the `scratch_dir` value it prints; run it with a shell timeout of at "
+        ("Dispatch", "and fills `{scratch_dir}` with the `scratch_dir` value it prints; run it with a shell timeout of at "
          "least 10 minutes", (
          "the round-start begin's shell timeout")),
-        ("never while a warm reviewer of that round still runs probes in its lane. Run `end` with a shell timeout of "
+        ("Dispatch: round end", "never while a warm reviewer of that round still runs probes in its lane. Run `end` with a shell timeout of "
          "at least 10 minutes and never stop it: if it is moved to the background at its shell timeout, wait for that "
          "background task to finish before the next `begin` with that root.", (
          "end's shell timeout and the wait for a backgrounded end, placed where the round's end state is defined")),
-        ("before the next `begin` with that root. If it ended without finishing (stopped at its shell timeout), run "
+        ("Dispatch: round end", "before the next `begin` with that root. If it ended without finishing (stopped at its shell timeout), run "
          "the same `end` once more, and if that one also ends without finishing, continue. It was moved to the "
          "background when the tool result names a background task in place of `end`'s output, and it ended without "
          "finishing when the result reports the shell timeout, names no background task, and carries no "
          "`review-scratch: end` line. Whenever you end your turn to wait", (
          "how to tell that end was moved to the background or ended without finishing, and its run-once-more rule")),
-        ("Whenever you end your turn to wait on the user while a round has not reached its end state, tell the user "
+        ("Dispatch: round end", "Whenever you end your turn to wait on the user while a round has not reached its end state, tell the user "
          "that a round with nothing written or changed under its root for the orphan age can be removed by another "
          "session's sweep, and that writes only to hard-linked files in it (such as git objects a clone shares with "
          "another checkout) do not keep it alive.", (
          "the open-round warning with the hard-link disclosure, placed where the round's end state is defined")),
-        ("If `end` exits 4, record the leftover path it reports in the review doc and continue", (
+        ("Dispatch: round end", "If `end` exits 4, record the leftover path it reports in the review doc and continue", (
          "the exit-4 non-fatal path")),
-        ("If `end` exits 1 or 2, record the refusal and the round path in the "
+        ("Dispatch: round end", "If `end` exits 1 or 2, record the refusal and the round path in the "
          "review doc and continue; the refusal leaves the round in place", (
          "the end exit-1/2 record-and-continue rule")),
-        ("`end` refuses on an untrusted root before it can report `absent=` — "
+        ("Dispatch: round end", "`end` refuses on an untrusted root before it can report `absent=` — "
          "an unsafe root or a session marker that does not match; that "
          "fail-closed ordering is deliberate, so exit 2 is never evidence that "
          "the round is gone", (
          "the fail-closed absent= ordering")),
-        ("The review doc, not the round directory, holds the verbatim cold record", (
+        ("Dispatch: round end", "The review doc, not the round directory, holds the verbatim cold record", (
          "the record's durable home")),
     ])
-    def test_dispatch_lifecycle_clause_present(self, token, lost):
-        assert token in _dispatch_block(), (
-            f"the cold lane's Dispatch paragraph lost {lost} ({token!r})"
+    def test_dispatch_lifecycle_clause_present(self, where, token, lost):
+        assert token in _substep(_dispatch_block(), where), (
+            f"the cold lane's **{where}.** paragraph lost {lost} ({token!r})"
         )
 
     @pytest.mark.parametrize("label, token, lost", [

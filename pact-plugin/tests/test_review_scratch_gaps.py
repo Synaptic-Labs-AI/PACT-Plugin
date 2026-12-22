@@ -88,7 +88,10 @@ def make_review_root(tmp_path, tag="0a1b2c3d"):
     return root, marker
 
 
-@pytest.mark.parametrize(("ahead_seconds", "live"), [(HOUR, True), (HOUR + 1, False)])
+@pytest.mark.parametrize(
+    ("ahead_seconds", "live"),
+    [(review_scratch.FUTURE_SLACK_SECONDS, True), (review_scratch.FUTURE_SLACK_SECONDS + 1, False)],
+)
 def test_sweep_counts_a_file_exactly_one_hour_ahead(tmp_path, capsys, clock, ahead_seconds, live):
     """A file at most 1 h in the future is live evidence; one second past it
     keeps the root unjudged as dated in the future."""
@@ -246,7 +249,10 @@ def make_leftover(parent, tag, pid, changed_ago):
 @pytest.mark.parametrize(
     "pid", [os.getpid(), 424242, 0, 9999999999], ids=["this-process", "no-such-process", "zero", "past-pid_t"]
 )
-@pytest.mark.parametrize(("changed_ago", "kept"), [(HOUR - 1, True), (HOUR, False)])
+@pytest.mark.parametrize(
+    ("changed_ago", "kept"),
+    [(review_scratch.LEFTOVER_ACTIVE_SECONDS - 1, True), (review_scratch.LEFTOVER_ACTIVE_SECONDS, False)],
+)
 def test_a_leftover_is_active_for_under_one_hour_whatever_its_pid(
     tmp_path, capsys, clock, changed_ago, kept, pid
 ):
@@ -406,7 +412,7 @@ def test_the_usage_lists_begin_orphan_hours():
     """The begin usage line names --orphan-hours."""
     doc = review_scratch.__doc__ or ""
     begin = doc[doc.index("  begin  "):doc.index("  end  ")]
-    assert "[--orphan-hours 96]" in begin
+    assert f"[--orphan-hours {review_scratch.DEFAULT_ORPHAN_HOURS:g}]" in begin, begin
 
 
 COMMANDS = Path(review_scratch.__file__).resolve().parent.parent / "commands"
