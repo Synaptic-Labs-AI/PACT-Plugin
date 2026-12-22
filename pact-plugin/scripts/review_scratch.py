@@ -3218,7 +3218,10 @@ def _read_sweep_cache(own_fd, pdisp):
     for name, record in data.items():
         if not _valid_record(record, parent_id) or type(record.get("from_root", False)) is not bool:
             continue
-        record = _keep_fields_checked(_without_bad_entry(_root_under(record, pdisp)))
+        record = _without_bad_entry(_root_under(record, pdisp))
+        if record is None:
+            continue  # a cannot-delete record whose stuck entry is malformed lapses
+        record = _keep_fields_checked(record)
         held = record.get("held")
         if held is not None:
             # A cannot-delete record kept inside a live record; any other shape is dropped.
@@ -3228,7 +3231,11 @@ def _read_sweep_cache(own_fd, pdisp):
                 and type(held.get("from_root", False)) is bool
                 and held["reason"].startswith(CANNOT_DELETE_REASON)
             ):
-                record = {**record, "held": _keep_fields_checked(_without_bad_entry(_root_under(held, pdisp)))}
+                held = _without_bad_entry(_root_under(held, pdisp))  # None when its entry is malformed
+            else:
+                held = None
+            if held is not None:
+                record = {**record, "held": _keep_fields_checked(held)}
             else:
                 record = {key: value for key, value in record.items() if key != "held"}
         records[name] = record
@@ -3304,10 +3311,14 @@ def _root_under(record, pdisp):
 
 
 def _without_bad_entry(record):
-    """The record, without its stuck entry or unreadable directory when malformed."""
+    """The record, without its stuck entry or unreadable directory when malformed;
+    None for a cannot-delete record whose stuck entry is malformed, which lapses so
+    the root is judged again rather than held on its own four stamps."""
     if "dir" in record and not _valid_unreadable_dir(record["dir"]):
         record = {key: value for key, value in record.items() if key != "dir"}
     if "entry" in record and not _valid_entry(record["entry"]):
+        if record["reason"].startswith(CANNOT_DELETE_REASON):
+            return None
         return {key: value for key, value in record.items() if key != "entry"}
     return record
 

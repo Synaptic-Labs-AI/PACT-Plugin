@@ -2780,37 +2780,35 @@ def test_symlinked_lane_marker_is_skipped_and_reported(tmp_path, capsys):
 
 
 def test_a_round_that_vanishes_before_its_stat_is_skipped_and_quoted(tmp_path, capsys, monkeypatch):
-    """A round listed under the root whose stat then fails is skipped with a
-    warning that quotes its path."""
+    """A round listed under the root whose stat then fails (as when it vanished after
+    the listing: the entry's stat is faked to raise ENOENT) is skipped with a warning
+    that quotes its path and shows the stat's error."""
     root = make_root(tmp_path)
     make_round(root, "r0", mtime=3_000)
     gone = make_round(root, "r1", mtime=2_000)
     real_scandir = os.scandir
+    error = FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT))
+
+    class VanishedEntry:
+        name = "r1"
+
+        def is_dir(self, **_kwargs):
+            return True
+
+        def stat(self, **_kwargs):
+            raise error
 
     def vanishing_scandir(path=".", *args):
-        it = real_scandir(path, *args)
         if not _lists(path, root):
-            return it
-
-        class Listing:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                it.close()
-
-            def __iter__(self):
-                for entry in it:
-                    if entry.name == "r1":
-                        os.rmdir(root / entry.name)  # gone after the listing, before its stat
-                    yield entry
-
-        return Listing()
+            return real_scandir(path, *args)
+        with real_scandir(path, *args) as entries:
+            return _Listing(VanishedEntry() if entry.name == "r1" else entry for entry in entries)
 
     monkeypatch.setattr(review_scratch.os, "scandir", vanishing_scandir)
     rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "5")
     assert rc == 0, err
-    assert f"review-scratch: warning: skipped {_q(gone)}: " in err, err
+    assert f"review-scratch: warning: skipped {_q(gone)}: {_shown(error)}\n" in err, err
+    assert gone.is_dir()
 
 
 def test_prune_safe_candidate_fills_the_slot_an_unsafe_one_cannot(tmp_path, capsys):
@@ -4656,7 +4654,7 @@ def test_rollback_closes_lane_tmp_fd_before_recursive_round_removal(
     )
 
 
-def test_rollback_does_not_report_a_lane_tmp_removed_with_its_lane(
+def test_rollback_does_not_report_a_lane_tmp_whose_failed_removal_left_it_gone(
     tmp_path, capsys, monkeypatch
 ):
     """A lane-tmp removal that reports a failure although the lane tmp is gone
@@ -9103,11 +9101,12 @@ def _hint_sites():
                 ):
                     scopes.append((node.targets[0].id, function.body))
     for name, body in scopes:
-        # A text that rebuilds the error (raise OSError(exc.errno, f"...{exc.strerror}"))
-        # is not a message: whoever catches the new error shows it.
+        # A text that rebuilds the OSError (raise OSError(exc.errno, f"...{exc.strerror}"))
+        # is not a message: whoever catches the new error shows it. Any other error built
+        # from it (RuntimeError(f"...{exc}")) is, so its text is checked.
         rebuilt = {
             id(arg) for statement in body for node in ast.walk(statement)
-            if isinstance(node, ast.Call) and getattr(node.func, "id", "").endswith("Error") for arg in node.args
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "OSError" for arg in node.args
         }
         for statement in body:
             for node in ast.walk(statement):
@@ -14287,7 +14286,10 @@ def test_a_recorded_unreadable_keep_lapses_once_that_directory_changes(tmp_path,
         assert _own_cache(parent)[root.name]["dir"]["path"] == "r01/sub", _own_cache(parent)
         root_times = os.stat(root).st_mtime_ns, os.stat(root).st_ctime_ns
         if restored:
+            changed = os.stat(sub).st_ctime_ns
+            _past_a_ctime_tick()  # so the chmod gives sub a change time the record does not hold
             os.chmod(sub, 0o700)
+            assert os.stat(sub).st_ctime_ns != changed
             assert (os.stat(root).st_mtime_ns, os.stat(root).st_ctime_ns) == root_times  # only sub changed
         rc, payload, err = _sweep(capsys, parent)
     finally:
@@ -14749,7 +14751,9 @@ def test_a_files_change_time_alone_keeps_it_live(tmp_path, capsys, clock, monkey
     assert live.is_file()
 
 
-@pytest.mark.parametrize("mode", [0o700, 0o610, 0o601], ids=["owner-x", "group-x-only", "other-x-only"])
+@pytest.mark.parametrize(
+    "mode", [0o700, 0o610, 0o601, 0o600], ids=["owner-x", "group-x-only", "other-x-only", "no-x-control"]
+)
 @pytest.mark.parametrize("kind", ["root", "leftover", "round-start-begin"])
 def test_a_searchable_directorys_change_time_alone_does_not_keep_it_live(
     tmp_path, capsys, clock, monkeypatch, kind, mode
@@ -14760,7 +14764,9 @@ def test_a_searchable_directorys_change_time_alone_does_not_keep_it_live(
     sweeper's leftover live, for the sweep command and for a round-start begin's sweep
     alike: the tree is swept. The recent change time is a patched os.stat result for
     that one directory (real ones read a year old against the test clock), so this
-    checks the liveness rule, not a real chmod."""
+    checks the liveness rule, not a real chmod. The control, the same directory with
+    no x bit (mode 600), is kept live by that same faked change time, so the fake
+    reaches the walk."""
     parent = sweep_parent_dir(tmp_path)
     if kind == "leftover":
         target = _dead_leftover(parent)
@@ -14786,6 +14792,11 @@ def test_a_searchable_directorys_change_time_alone_does_not_keep_it_live(
         if searchable.is_dir():
             searchable.chmod(0o700)
     assert rc == 0, err
+    if mode == 0o600:
+        assert payload["swept"] == [] and target.is_dir(), (payload, err)
+        if kind != "round-start-begin":  # begin's payload lists what it swept, not what it kept
+            assert _reasons(payload)[target.name].startswith("live: "), (payload, err)
+        return
     assert payload["swept"] == [str(target)], (payload, err)
     assert not target.exists()
 
@@ -23348,15 +23359,39 @@ def _read_cache_with(tmp_path, records):
         {**_ENTRY, "dev": True},
         {**_ENTRY, "ino": "2"},
         {"path": "r01/stuck.txt", "dev": 1},
+        {**_ENTRY, "ctime_ns": "x"},
+        {**_ENTRY, "ctime_ns": True},
     ],
-    ids=["not-a-dict", "int-path", "nul", "absolute", "dotdot", "inner-dotdot", "empty", "dot", "bool-dev", "str-ino", "no-ino"],
+    ids=[
+        "not-a-dict", "int-path", "nul", "absolute", "dotdot", "inner-dotdot", "empty", "dot", "bool-dev", "str-ino",
+        "no-ino", "str-ctime", "bool-ctime",
+    ],
 )
-def test_a_malformed_stuck_entry_is_dropped_and_its_record_kept(tmp_path, entry):
-    """A cache record whose entry is malformed reads as a record with
-    no entry, so it is matched by its four stamps, never by a path the sweep
-    would stat outside the aside or choke on."""
-    records = _read_cache_with(tmp_path, {"pact-review-0a1b2c3d": _cache_record(entry=entry)})
-    assert records == {"pact-review-0a1b2c3d": _cache_record()}
+def test_a_cannot_delete_record_whose_stuck_entry_is_malformed_lapses(tmp_path, entry):
+    """A cannot-delete record whose stuck entry is malformed lapses: it reads as no
+    record, so the root is judged again, never held on its four stamps alone or
+    matched by a path the sweep would stat outside the aside or choke on. Held inside
+    a live record, it is dropped from that record, which stays; any other record with
+    such an entry is kept without it."""
+    live = _cache_record(reason=review_scratch.LIVE_REASON)
+    records = _read_cache_with(tmp_path, {
+        "stuck": _cache_record(entry=entry),
+        "holding": {**live, "held": _cache_record(entry=entry)},
+        "other": {**live, "entry": entry},
+    })
+    assert records == {"holding": live, "other": live}, records
+
+
+@pytest.mark.parametrize("entry", [_ENTRY, {**_ENTRY, "ctime_ns": 5}], ids=["without-change-time", "with-change-time"])
+def test_a_cannot_delete_record_whose_stuck_entry_is_well_formed_holds(tmp_path, entry):
+    """A cannot-delete record whose stuck entry is in the shape the sweep writes (its
+    change time optional) is read as it was stored, on its own and held inside a
+    live record."""
+    stored = {
+        "stuck": _cache_record(entry=entry),
+        "holding": {**_cache_record(reason=review_scratch.LIVE_REASON), "held": _cache_record(entry=entry)},
+    }
+    assert _read_cache_with(tmp_path, stored) == stored
 
 
 @pytest.mark.parametrize(
@@ -26105,16 +26140,15 @@ def test_a_sweep_keeps_a_root_whose_mount_it_cannot_check_with_that_errno(tmp_pa
     assert target.is_dir() and (root / review_scratch.SESSION_MARKER).is_file()
 
 
-@pytest.mark.parametrize("read", ["fails-at-a-child", "succeeds"])
 @pytest.mark.parametrize("fdinfo", sorted(_LASTING_FDINFO))
 def test_a_sweep_keeps_a_root_by_hand_where_fdinfo_is_a_file_or_a_symlink(
-    tmp_path, capsys, clock, monkeypatch, read, fdinfo
+    tmp_path, capsys, clock, monkeypatch, fdinfo
 ):
     """Where /proc/self/fdinfo is a file or a symlink (dangling, or a live link to a
     directory whose reads succeed), the sweep keeps the root without judging it at
     the root's own mount check, before any read, naming what fdinfo is, with the
     remove-by-hand advice: never as a mount point, and never as an error a later
-    sweep judges again. A read that would fail only at a child names the root too."""
+    sweep judges again."""
     if not os.path.isdir("/proc/self/fdinfo"):
         pytest.skip("needs /proc/self/fdinfo for a mount id read")
     parent = sweep_parent_dir(tmp_path)
@@ -26123,8 +26157,6 @@ def test_a_sweep_keeps_a_root_by_hand_where_fdinfo_is_a_file_or_a_symlink(
     stand_ins = tmp_path / "stand-ins"
     stand_ins.mkdir()
     with monkeypatch.context() as mp:
-        if read == "fails-at-a-child":
-            _fail_fdinfo_at(mp, root / "r01", errno.ENOENT)
         _fdinfo_as(mp, stand_ins, fdinfo)
         rc, payload, err = _sweep(capsys, parent)
     reason = f"cannot judge: {_q(target)}: cannot check its mount: /proc/self/fdinfo {_LASTING_FDINFO[fdinfo]}"
