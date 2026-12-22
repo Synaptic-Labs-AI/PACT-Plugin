@@ -17,6 +17,7 @@ import ctypes
 import errno
 import json
 import os
+import re
 import tempfile
 import time
 import types
@@ -520,12 +521,12 @@ def _wrap_up_review_scratch_order():
     lines = (COMMANDS / "wrap-up.md").read_text(encoding="utf-8").splitlines()
     bullet = [line for line in lines if line.startswith("- **Sweep review scratch**")]
     assert len(bullet) == 1, "wrap-up.md no longer has exactly one review-scratch bullet"
-    found = {
-        "sweep": bullet[0].find(" sweep --session 3f2a9c1e"),
-        "prune": bullet[0].find("prune --session 3f2a9c1e"),
-    }
-    assert -1 not in found.values(), found
-    return sorted(found, key=found.__getitem__)
+    sweeps = [m.start() for m in re.finditer(r" sweep --session 3f2a9c1e", bullet[0])]
+    prunes = [m.start() for m in re.finditer(r'prune --session 3f2a9c1e --root "[^"]*" --keep 0', bullet[0])]
+    assert sweeps and prunes, (sweeps, prunes)
+    if max(sweeps) > min(prunes):
+        return ["prune", "sweep"]  # a sweep after the --keep 0 prune: the replay then fails
+    return ["sweep", "prune"]
 
 
 def test_wrap_ups_sweep_keeps_a_root_an_earlier_sweep_could_not_delete(tmp_path, capsys, monkeypatch):
@@ -1137,7 +1138,11 @@ def test_a_marker_that_cannot_be_checked_counts_as_present(lane_root, capsys, mo
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root opens a mode-000 directory")
-def test_open_dir_at_reports_a_no_follow_chmod_cpython_refuses_as_the_denial(tmp_path, monkeypatch):
+@pytest.mark.parametrize("refusal", [
+    ValueError("chmod: cannot use dir_fd and follow_symlinks together"),
+    NotImplementedError("chmod: follow_symlinks unavailable on this platform"),
+], ids=["ValueError", "NotImplementedError"])
+def test_open_dir_at_reports_a_no_follow_chmod_cpython_refuses_as_the_denial(tmp_path, monkeypatch, refusal):
     """Without /proc, a platform listing chmod in supports_follow_symlinks repairs a
     mode-000 directory with a no-follow chmod. CPython raises ValueError (with
     dir_fd) or NotImplementedError when fchmodat refuses AT_SYMLINK_NOFOLLOW; that
@@ -1147,7 +1152,7 @@ def test_open_dir_at_reports_a_no_follow_chmod_cpython_refuses_as_the_denial(tmp
     monkeypatch.setattr(review_scratch, "PROC_FD_DIR", str(tmp_path / "no-proc"))
 
     def refusing_chmod(*_args, **_kwargs):
-        raise ValueError("chmod: cannot use dir_fd and follow_symlinks together")
+        raise refusal
 
     monkeypatch.setattr(review_scratch.os, "chmod", refusing_chmod)
     monkeypatch.setattr(review_scratch.os, "supports_follow_symlinks", {refusing_chmod})
@@ -1158,3 +1163,161 @@ def test_open_dir_at_reports_a_no_follow_chmod_cpython_refuses_as_the_denial(tmp
     finally:
         os.close(parent_fd)
         real_chmod(tmp_path / "locked", 0o700)
+
+
+def _refusal_line(err):
+    lines = [line for line in err.splitlines() if line.startswith("review-scratch: refused: ")]
+    assert len(lines) == 1, err
+    return lines[0]
+
+
+@pytest.mark.parametrize("site", ["after-mkdir", "after-marker"])
+def test_a_lane_refusal_inside_begins_create_names_only_the_lane(lane_root, capsys, monkeypatch, site):
+    """The lane refusals raised while begin creates its directories reach the lead
+    as the lane's own refusal, never as 'cannot create scratch directory' naming the
+    round, which peer-review.md reads as a refusal for the whole round."""
+    round_dir, lane = lane_root / "r01", lane_root / "r01" / "sec-x"
+    if site == "after-mkdir":
+        real = review_scratch.ensure_private_child
+
+        def make_lane(parent_fd, name, display_path):
+            if name == "sec-x" and not lane.exists():
+                lane.mkdir()
+                (lane / "f2").write_text("keep")
+            return real(parent_fd, name, display_path)
+
+        monkeypatch.setattr(review_scratch, "ensure_private_child", make_lane)
+        head = f"review-scratch: refused: {UNMARKED}{_q(lane)}; "
+    else:
+        real = review_scratch.write_lane_marker
+
+        def fill_lane(*args, **kwargs):
+            created = real(*args, **kwargs)
+            (lane / "f2").write_text("keep")
+            return created
+
+        monkeypatch.setattr(review_scratch, "write_lane_marker", fill_lane)
+        head = f"review-scratch: refused: lane directory {_q(lane)} {CHANGED} (it gained content); "
+    rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
+    assert rc == 2, err
+    line = _refusal_line(err)
+    assert line.startswith(head), line
+    assert "; pruned=" in line, line
+    assert "cannot create scratch directory" not in line, line
+    assert _q(round_dir) not in line, line
+    assert (lane / "f2").read_text() == "keep"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 directory")
+def test_begin_lane_refuses_a_lane_it_cannot_inspect_after_its_marker(lane_root, capsys, monkeypatch):
+    """An error re-checking the lane after this run's marker write refuses as a
+    change: the marker is removed, the lane and its content left in place."""
+    lane = lane_root / "r01" / "sec-x"
+    real = review_scratch.write_lane_marker
+
+    def locking(*args, **kwargs):
+        created = real(*args, **kwargs)
+        (lane / "tmp" / "work").write_text("keep")
+        os.chmod(lane / "tmp", 0o000)
+        return created
+
+    monkeypatch.setattr(review_scratch, "write_lane_marker", locking)
+    try:
+        rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
+    finally:
+        os.chmod(lane / "tmp", 0o700)
+    assert rc == 2, err
+    assert f"lane directory {_q(lane)} {CHANGED} (cannot inspect it: [Errno 13] Permission denied" in err
+    assert "begin removed its own marker and left the lane in place" in err
+    assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
+    assert (lane / "tmp" / "work").read_text() == "keep"
+
+
+def test_begin_lane_says_to_remove_its_marker_by_hand_when_it_cannot(lane_root, capsys, monkeypatch):
+    lane = lane_root / "r01" / "sec-x"
+    marker = review_scratch.LANE_MARKER_PREFIX + "sec-x"
+    real_marker, real_unlink = review_scratch.write_lane_marker, review_scratch.os.unlink
+
+    def filling(*args, **kwargs):
+        created = real_marker(*args, **kwargs)
+        (lane / "f2").write_text("keep")
+        return created
+
+    def stuck(path, *args, **kwargs):
+        if path == marker and kwargs.get("dir_fd") is not None:
+            raise PermissionError(errno.EPERM, "Operation not permitted", path)
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "write_lane_marker", filling)
+    monkeypatch.setattr(review_scratch.os, "unlink", stuck)
+    rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
+    assert rc == 2, err
+    assert (
+        f"lane directory {_q(lane)} {CHANGED} (it gained content); begin could not remove its own marker "
+        f"([Errno 1] Operation not permitted: {marker!r}), so remove it by hand and left the lane in place"
+    ) in err
+    assert (lane_root / "r01" / marker).is_file()
+    assert (lane / "f2").read_text() == "keep"
+
+
+def _run_to_exit(capsys, *argv):
+    """run(), with argparse's usage-error exit read as the exit code main returns."""
+    try:
+        return run(capsys, *argv)
+    except SystemExit as exc:
+        captured = capsys.readouterr()
+        return exc.code, captured.out, captured.err
+
+
+@pytest.mark.parametrize("source", ["flag", "env"])
+@pytest.mark.parametrize("value", ["1e-400", "-1e-400", "5e-999", "0.0001e-400"])
+def test_an_orphan_age_that_underflows_to_zero_is_refused_not_a_disabled_sweep(
+    tmp_path, capsys, monkeypatch, source, value
+):
+    """Only a zero as written turns the sweep off; a written nonzero value whose
+    float is 0.0 is below the 24 h minimum and exits 1."""
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700)
+    argv = ["sweep", "--session", OWN, "--parent", str(parent)]
+    if source == "flag":
+        argv.append(f"--orphan-hours={value}")
+    else:
+        monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", value)
+    rc, out, err = _run_to_exit(capsys, *argv)
+    assert rc == review_scratch.USAGE, err
+    assert out == ""
+    assert f"orphan age must be 0 (disabled) or at least 24 hours: {value}" in err
+
+
+@pytest.mark.parametrize("source", ["flag", "env"])
+@pytest.mark.parametrize("value", ["0", "0.0", "-0", "0e5", ".0", "00"])
+def test_an_orphan_age_written_as_zero_still_disables_the_sweep(tmp_path, capsys, monkeypatch, source, value):
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700)
+    argv = ["sweep", "--session", OWN, "--parent", str(parent)]
+    if source == "flag":
+        argv.append(f"--orphan-hours={value}")
+    else:
+        monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", value)
+    rc, _out, err = _run_to_exit(capsys, *argv)
+    assert rc == 0, err
+    assert "orphan_hours=0" in err
+
+
+def test_a_begin_with_an_underflowing_orphan_age_is_refused(tmp_path, capsys):
+    rc, _out, err = _run_to_exit(
+        capsys, "begin", "--root", str(tmp_path / "pact-review-3f2a9c1e"), "--session", "3f2a9c1e",
+        "--label", "r01", "--min-free-gb", "0", "--orphan-hours", "1e-400",
+    )
+    assert rc == review_scratch.USAGE, err
+    assert not (tmp_path / "pact-review-3f2a9c1e").exists()
+
+
+def test_the_refusal_route_reads_the_refused_path_not_failed_entries():
+    """peer-review.md's round-path stop keys on the path the refusal itself names; a
+    failed= entry (what a rolled-back begin left) never sends a reader there."""
+    text = " ".join((COMMANDS / "peer-review.md").read_text(encoding="utf-8").split())
+    assert (
+        "end the round at that end state. Judge this by the path the refusal itself refuses, never by a "
+        "leftover it lists from a rolled-back `begin`."
+    ) in text

@@ -182,6 +182,10 @@ class Refusal(Exception):
     """A safety check failed; exit 2."""
 
 
+class LaneRefusal(Refusal):
+    """A lane begin refused for its lane alone; the refusal names only the lane path."""
+
+
 class SweepParentRefusal(Refusal):
     """The sweep's parent could not be opened, was unsafe or could not be read; exit 2."""
 
@@ -791,7 +795,7 @@ def build_parser():
     begin.add_argument("--keep", type=int, default=2)
     begin.add_argument("--min-free-gb", type=float)
     begin.add_argument(
-        "--orphan-hours", type=float, help="round-start begin only; a usage error with --lane"
+        "--orphan-hours", type=orphan_hours_arg, help="round-start begin only; a usage error with --lane"
     )
 
     end = subs.add_parser(
@@ -825,7 +829,7 @@ def build_parser():
     )
     sweep.add_argument("--session", required=True)
     sweep.add_argument("--parent", required=True)
-    sweep.add_argument("--orphan-hours", type=float)
+    sweep.add_argument("--orphan-hours", type=orphan_hours_arg)
     sweep.add_argument("--dry-run", action="store_true")
     return parser
 
@@ -1209,9 +1213,9 @@ def check_unmarked_lane(round_fd, lane, lane_dir):
     try:
         residue = unmarked_lane_is_residue(round_fd, lane)
     except OSError as exc:
-        raise Refusal(f"cannot inspect lane directory with no marker {quoted(lane_dir)}: {_error_text(exc)}")
+        raise LaneRefusal(f"cannot inspect lane directory with no marker {quoted(lane_dir)}: {_error_text(exc)}")
     if not residue:
-        raise Refusal(
+        raise LaneRefusal(
             f"lane directory exists without its marker: {quoted(lane_dir)}; begin left it in "
             f"place and cleared nothing in it; it registers only a lane it made, so choose "
             f"another --lane name, or move that directory out of the round and re-run"
@@ -1238,7 +1242,7 @@ def confirm_registered_lane(round_fd, lane, lane_dir):
     except OSError as exc:
         removed = f"begin could not remove its own marker ({_error_text(exc)}), so remove it by hand"
     what = f"cannot inspect it: {_error_text(error)}" if error is not None else "it gained content"
-    raise Refusal(
+    raise LaneRefusal(
         f"lane directory {quoted(lane_dir)} changed before begin registered it ({what}); "
         f"{removed} and left the lane in place; choose another --lane name, or move that "
         f"directory out of the round and re-run"
@@ -1554,6 +1558,27 @@ def _hours_text(hours):
     return str(int(hours)) if hours.is_integer() and abs(hours) < 1e15 else repr(hours)
 
 
+def _below_minimum_hours(text):
+    return f"orphan age must be 0 (disabled) or at least {MIN_ORPHAN_HOURS:g} hours: {text}"
+
+
+def _underflowed(text, value):
+    """A value whose float is 0 though its written digits are not all zero (1e-400):
+    only a zero as written disables the sweep."""
+    return value == 0 and re.search(r"[1-9]", re.split(r"[eE]", text, maxsplit=1)[0]) is not None
+
+
+def orphan_hours_arg(text):
+    """argparse type for --orphan-hours: a float, refusing one that underflowed to 0."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid float value: {text!r}")
+    if _underflowed(text, value):
+        raise argparse.ArgumentTypeError(_below_minimum_hours(text))
+    return value
+
+
 def resolve_orphan_hours(flag_value):
     """The sweep's idle age in hours; 0 disables the sweep. Mirrors resolve_min_free_gb."""
     source = ""  # named only when the value came from the variable
@@ -1569,13 +1594,12 @@ def resolve_orphan_hours(flag_value):
                 hours = float(env_value)
             except ValueError:
                 raise UsageError(f"PACT_REVIEW_ORPHAN_HOURS is not a number: {env_value!r}")
+            if _underflowed(env_value, hours):
+                raise UsageError(f"{_below_minimum_hours(env_value)}{source}")
     if not math.isfinite(hours) or hours < 0:
         raise UsageError(f"orphan age must be a finite number >= 0 hours: {_hours_text(hours)}{source}")
     if 0 < hours < MIN_ORPHAN_HOURS:
-        raise UsageError(
-            f"orphan age must be 0 (disabled) or at least {MIN_ORPHAN_HOURS:g} hours: "
-            f"{_hours_text(hours)}{source}"
-        )
+        raise UsageError(f"{_below_minimum_hours(_hours_text(hours))}{source}")
     if not math.isfinite(hours * 7200):  # a root's record holds for two orphan ages, in seconds
         raise UsageError(
             "orphan age is too large: twice it in seconds must be a finite number: "
@@ -6054,8 +6078,13 @@ def cmd_begin(args, progress=None):
             ]
             failing = getattr(exc, "filename", None) or round_dir
             # The sweep already ran: its report rides on the refusal, one line each.
+            # A lane refusal names only its lane, so the lead never reads it as the round's.
+            head = (
+                str(exc) if isinstance(exc, LaneRefusal)
+                else f"cannot create scratch directory {quoted(failing)}: {_error_text(exc)}"
+            )
             message = (
-                f"cannot create scratch directory {quoted(failing)}: {_error_text(exc)}"
+                f"{head}"
                 f"; pruned={label_list(pruned)}"
                 f"{format_failures(failures)}"
                 f"{format_failures(cleanup_failures)}"

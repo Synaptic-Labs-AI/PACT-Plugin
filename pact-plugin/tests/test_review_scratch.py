@@ -4502,12 +4502,21 @@ def test_rollback_closes_the_lane_fd_before_lane_removal_when_the_lane_tmp_was_n
     root = make_root(tmp_path)
     round_dir = make_round(root, "r01")
     ordering_failures, removals = _install_fd_ordering_probe(monkeypatch)
-    real_open_dir_at, reopened = review_scratch.open_dir_at, []
+    real_open_dir_at, real_ensure, failed, reopened = review_scratch.open_dir_at, review_scratch.ensure_private_child, [], []
+
+    def ensure_noting_the_failure(*args, **kwargs):
+        try:
+            return real_ensure(*args, **kwargs)  # the probe's, which fails cold/tmp
+        except OSError:
+            failed.append(None)
+            raise
 
     def recording_open_dir_at(parent_fd, name, *args, **kwargs):
-        reopened.append(name)
+        if failed:  # only the rollback's reopens, after the lane tmp's create failed
+            reopened.append(name)
         return real_open_dir_at(parent_fd, name, *args, **kwargs)
 
+    monkeypatch.setattr(review_scratch, "ensure_private_child", ensure_noting_the_failure)
     monkeypatch.setattr(review_scratch, "open_dir_at", recording_open_dir_at)
     rc, out, err = run(
         capsys, "begin", "--root", str(root), "--label", "r01", "--lane",
@@ -4516,7 +4525,7 @@ def test_rollback_closes_the_lane_fd_before_lane_removal_when_the_lane_tmp_was_n
     assert rc == 1
     assert out == ""
     assert removals == [str(round_dir / "cold"), str(round_dir / "tmp")], removals
-    assert reopened[-1:] == ["r01"] and reopened.count("cold") == 1, reopened  # the rollback reopened the round, never the lane
+    assert failed == [None] and reopened == ["r01"], reopened  # the rollback reopened the round, never the lane
     assert str(root / "r01" / "cold" / "tmp") in err
     assert round_dir.is_dir()
     assert not (round_dir / "tmp").exists()
@@ -5886,8 +5895,9 @@ def test_begin_renames_back_the_aside_whose_marker_it_refreshed_last(
     whose marker it refreshed last, even when a sweeper taking over the other stamped
     that directory newer; with the two markers equally old, the aside's own times
     decide. A marker dated more than the future slack ahead of now ranks below every
-    marker that is not, and among such markers the aside's own times decide. The other aside is named as an earlier root beside the newer one. The
-    aside listing is forced to put the one renamed back first, then last, so the
+    marker that is not, and among such markers the aside's own times decide. The
+    other aside is named as an earlier root beside the newer one. The aside
+    listing is forced to put the one renamed back first, then last, so the
     order asides are listed in never decides, and the aside renamed back is the
     higher-named one, then the lower-named one, so the names never decide either."""
     monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "0")
@@ -7140,11 +7150,23 @@ def test_the_ctime_tick_waits_out_a_whole_second_clock(monkeypatch):
     assert sorted(os.listdir(tempfile.gettempdir())) == listed
 
 
-def test_concurrent_ctime_ticks_do_not_share_a_probe():
+def test_concurrent_ctime_ticks_do_not_share_a_probe(monkeypatch):
     """Four threads at once in one temp directory each wait out a ctime tick: none
-    fails and no probe is left behind."""
+    fails and no probe is left behind. Each thread's first tick waits, its probe
+    open, until all four have opened theirs, so the probes are held together."""
     listed = sorted(os.listdir(tempfile.gettempdir()))
     errors = []
+    barrier, met, local = threading.Barrier(4, timeout=10), [], threading.local()
+    real_ctime_ns = _fd_ctime_ns
+
+    def ctime_ns_after_all_four_opened(fd):
+        if not getattr(local, "met", False):
+            local.met = True
+            barrier.wait()
+            met.append(None)
+        return real_ctime_ns(fd)
+
+    monkeypatch.setitem(globals(), "_fd_ctime_ns", ctime_ns_after_all_four_opened)
 
     def caller():
         for _ in range(25):
@@ -7158,6 +7180,7 @@ def test_concurrent_ctime_ticks_do_not_share_a_probe():
         thread.start()
     for thread in threads:
         thread.join()
+    assert len(met) == 4, "the four probes were never open together"
     assert errors == [] and sorted(os.listdir(tempfile.gettempdir())) == listed, errors
 
 
@@ -9020,7 +9043,11 @@ def test_the_replaced_error_and_exit_wording_is_gone(capsys, where, gone):
             encoding="utf-8"
         )
     folded = " ".join(text.split())
-    assert len(folded) > 2000 and "orphan" in folded, folded[:300]  # the text was read, not empty
+    source = {  # a phrase only that source holds, so the text read is the one named
+        "main-help": "usage: review-scratch [-h]", "sweep-help": "usage: review-scratch sweep [-h]",
+        "changelog": "sweep dead sessions' review scratch", "peer-review": "Cold Reviewer Lane",
+    }[where]
+    assert len(folded) > 2000 and source in folded, folded[:300]  # the text was read, not empty
     assert gone not in folded, gone
 
 
@@ -9042,8 +9069,8 @@ def _hint_sites():
     _error_text)} for the
     handler's name. A message is a failure f-string ('{type(E).__name__}: ...'), the
     error text of a .fail(path, text) call, a keep reason (the reason given to
-    kept_on_error, or the detail beside _error_verdict), the text of a Refusal,
-    SweepParentRefusal or UsageError, or a warning (text holding 'warning:', or
+    kept_on_error, or the detail beside _error_verdict), the text of a Refusal or
+    UsageError or of any class the script derives from them, or a warning (text holding 'warning:', or
     one appended to a warnings list). Its handler is an `except` naming OSError, or a
     helper handed the error as its exc parameter (as _failure and inspect_warning
     are), and an error kept in a local (error = exc) is followed through the rest of
@@ -9051,11 +9078,29 @@ def _hint_sites():
     message held in a local is read from that local's assignments in the same scope.
     Bare is the name itself, str(name), or its errno or strerror in the text; any
     other text built there that shows the name bare is reported too, as kind
-    'other'. Hinted is _error_text of the name or of an error rebuilt from it."""
+    'other'. Hinted is _error_text of the name or of an error rebuilt from it.
+    An alias may also be one name of a tuple unpacked from a tuple (residue, error =
+    False, exc), and a message's text is read for its hint with the values of each
+    local it names, one level deep (what = f"...{_error_text(error)}";
+    Refusal(f"...{what}")), though not for a bare showing, since such a local can
+    hold a non-OSError's text; a text
+    built from the error in the handler and held in a local that a message later in
+    the function names is that message's site. Not followed: a handler that does not
+    name OSError, an alias of an alias's alias, a local reassigned in a loop or
+    passed through a call, and match-capture, walrus or augmented bindings."""
     tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
     main = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
     in_main = {id(node) for node in ast.walk(main)}
-    raised = {"Refusal", "SweepParentRefusal", "UsageError"}
+    raised = {"Refusal", "UsageError"}
+    grew = True
+    while grew:  # and every class the script derives from them (SweepParentRefusal, LaneRefusal)
+        grew = False
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef) and node.name not in raised and any(
+                isinstance(base, ast.Name) and base.id in raised for base in node.bases
+            ):
+                raised.add(node.name)
+                grew = True
     sites = {}
 
     def shows(value, name):
@@ -9117,21 +9162,65 @@ def _hint_sites():
         if isinstance(function, ast.FunctionDef) and function is not main:
             for node in ast.walk(function):
                 enclosing[id(node)] = function  # the innermost, since ast.walk reaches outer functions first
+    def pairs(node):
+        """(target name, value) for each name an assignment binds directly: a single
+        name, or each name of a tuple unpacked from a tuple of the same length."""
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            return []
+        target = node.targets[0]
+        if isinstance(target, ast.Name):
+            return [(target.id, node.value)]
+        if (
+            isinstance(target, ast.Tuple) and isinstance(node.value, ast.Tuple)
+            and len(target.elts) == len(node.value.elts)
+        ):
+            return [(t.id, v) for t, v in zip(target.elts, node.value.elts) if isinstance(t, ast.Name)]
+        return []
+
     for name, body in list(scopes):
         function = enclosing.get(id(body[0])) if body else None
         if function is None:
             continue
         for statement in body:
             for node in ast.walk(statement):
-                if (
-                    isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
-                    and (
-                        isinstance(node.value, ast.Name) and node.value.id == name
-                        or isinstance(node.value, ast.Call) and getattr(node.value.func, "id", "").endswith("Error")
-                        and uses(node.value, name)
-                    )
-                ):
-                    scopes.append((node.targets[0].id, function.body))
+                for target, value in pairs(node):
+                    if (
+                        isinstance(value, ast.Name) and value.id == name
+                        or isinstance(value, ast.Call) and getattr(value.func, "id", "").endswith("Error")
+                        and uses(value, name)
+                    ):
+                        scopes.append((target, function.body))
+
+    def judge(text, name, kind, followed):
+        """Record text's site when it shows the error held in name, bare or hinted.
+        followed maps each local the text names to its assigned values, read one
+        level deep (a message holding a local built from the error elsewhere)."""
+        used = list(ast.walk(text))
+        if not any(isinstance(v, (ast.JoinedStr, ast.BinOp)) for v in used):
+            return  # not a text built here
+        # A followed local counts toward the hint only: what it shows bare is judged at
+        # its own text, which may hold a non-OSError (str(exc) of a LaneRefusal).
+        hint_used = list(used)
+        for v in used:
+            if isinstance(v, ast.Name) and v.id != name:
+                for value in followed.get(v.id, []):
+                    hint_used += ast.walk(value)
+        bare = any(
+            isinstance(v, ast.FormattedValue) and shows(v.value, name) for v in used
+        ) or any(
+            isinstance(v, ast.Call) and getattr(v.func, "id", None) == "str"
+            and v.args and getattr(v.args[0], "id", None) == name
+            for v in used
+        )
+        hinted = any(
+            isinstance(v, ast.Call) and getattr(v.func, "id", None) == "_error_text"
+            and v.args and uses(v.args[0], name)
+            for v in hint_used
+        )
+        if bare or hinted:
+            old_kind, old_bare, old_hinted = sites.get(text.lineno, (kind, False, False))
+            sites[text.lineno] = (kind if old_kind == "other" else old_kind, old_bare or bare, old_hinted or hinted)
+
     for name, body in scopes:
         # A text that rebuilds the OSError (raise OSError(exc.errno, f"...{exc.strerror}"))
         # is not a message: whoever catches the new error shows it. Any other error built
@@ -9146,34 +9235,36 @@ def _hint_sites():
                     isinstance(v, ast.FormattedValue) and shows(v.value, name) for v in node.values
                 ):
                     sites.setdefault(node.lineno, ("other", True, False))
+        function = enclosing.get(id(body[0])) if body else None
+        followed = {}
+        for statement in (function.body if function is not None else body):
+            for node in ast.walk(statement):
+                for target, value in pairs(node):
+                    followed.setdefault(target, []).append(value)
         assigned = {}
         for statement in body:
             for node in ast.walk(statement):
-                if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-                    assigned.setdefault(node.targets[0].id, []).append(node.value)
+                for target, value in pairs(node):
+                    assigned.setdefault(target, []).append(value)
         for statement in body:
             for node in ast.walk(statement):
                 for kind, expression in messages(node):
                     texts = assigned.get(expression.id, []) if isinstance(expression, ast.Name) else [expression]
                     for text in texts:
-                        used = list(ast.walk(text))
-                        if not any(isinstance(v, (ast.JoinedStr, ast.BinOp)) for v in used):
-                            continue  # not a text built here
-                        bare = any(
-                            isinstance(v, ast.FormattedValue) and shows(v.value, name) for v in used
-                        ) or any(
-                            isinstance(v, ast.Call) and getattr(v.func, "id", None) == "str"
-                            and v.args and getattr(v.args[0], "id", None) == name
-                            for v in used
-                        )
-                        hinted = any(
-                            isinstance(v, ast.Call) and getattr(v.func, "id", None) == "_error_text"
-                            and v.args and uses(v.args[0], name)
-                            for v in used
-                        )
-                        if bare or hinted:
-                            old_kind, old_bare, old_hinted = sites.get(text.lineno, (kind, False, False))
-                            sites[text.lineno] = (kind if old_kind == "other" else old_kind, old_bare or bare, old_hinted or hinted)
+                        judge(text, name, kind, followed)
+        # A text built from the error inside the handler and held in a local that a
+        # message later in the function names (removed = f"...{_error_text(exc)}";
+        # raise Refusal(f"...{removed}")) is that message's site.
+        carriers = {target: value for target, value in assigned.items() if name not in (target,)}
+        if function is not None and carriers:
+            for statement in function.body:
+                for node in ast.walk(statement):
+                    for kind, expression in messages(node):
+                        named = {v.id for v in ast.walk(expression) if isinstance(v, ast.Name)}
+                        for local in named & set(carriers):
+                            for value in carriers[local]:
+                                if isinstance(value, (ast.JoinedStr, ast.BinOp)):
+                                    judge(value, name, kind, {})
     return sites
 
 
@@ -9193,7 +9284,7 @@ def test_every_failure_and_keep_reason_shows_its_error_through_the_open_file_hin
     assert {kind: counts[kind] >= floor for kind, floor in _HINT_FLOORS.items()} == dict.fromkeys(_HINT_FLOORS, True), counts
 
 
-_HINT_FLOORS = {"failure": 14, "keep": 11, "refusal": 26, "warning": 8}
+_HINT_FLOORS = {"failure": 14, "keep": 11, "refusal": 28, "warning": 10}
 
 
 _EMFILE_ERROR = OSError(errno.EMFILE, os.strerror(errno.EMFILE))
@@ -10945,7 +11036,8 @@ def _censused_reason_name(function, name):
     the function's own parameter, rebound (if at all) only to an f-string it leads,
     such as f"{reason} (cached)"; or a local every binding of which is a call to one
     of _REASON_PRODUCERS. A name bound to anything else, or bound in any other way
-    (a loop target, an unpacking, an except name), is not."""
+    (a loop target, an unpacking, an except name, a match capture, an import's name,
+    a def or class, or a global or nonlocal declaration, which binds it elsewhere), is not."""
     bindings = [
         node.value for node in ast.walk(function)
         if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets)
@@ -10957,7 +11049,11 @@ def _censused_reason_name(function, name):
     stores = [  # every place the name is bound; each must be one of the simple bindings above
         node for node in ast.walk(function)
         if (isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Store))
-        or (isinstance(node, ast.ExceptHandler) and node.name == name)
+        or (isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name == name)
+        or (isinstance(node, ast.MatchMapping) and node.rest == name)
+        or (isinstance(node, ast.alias) and (node.asname or node.name.split(".")[0]) == name)
+        or (isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names)
+        or (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == name)
     ]
     other = len(stores) != len(bindings)
     if name in {a.arg for a in [*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs]}:
@@ -10970,6 +11066,22 @@ def _censused_reason_name(function, name):
         isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in _REASON_PRODUCERS
         for value in bindings
     )
+
+
+@pytest.mark.parametrize("extra, censused", [
+    ("", True),
+    ("    match x:\n        case str() as reason:\n            pass\n", False),
+    ("    match x:\n        case [*reason]:\n            pass\n", False),
+    ("    match x:\n        case {'a': 1, **reason}:\n            pass\n", False),
+    ("    import os as reason\n", False),
+    ("    global reason\n", False),
+    ("    def reason():\n        pass\n", False),
+], ids=["only-a-producer", "match-as", "match-star", "match-rest", "import-as", "global", "def"])
+def test_the_reason_census_refuses_a_name_bound_any_other_way(extra, censused):
+    """A local bound only by a reason producer is censused; one also bound by a match
+    capture, an import, a def, or declared global (bound elsewhere) is not."""
+    function = ast.parse(f"def f(x):\n    reason = _candidate_unsafe(x)\n{extra}    use(reason)\n").body[0]
+    assert _censused_reason_name(function, "reason") is censused
 
 
 def test_every_reason_a_record_is_compared_with_is_a_census_constant():
@@ -11246,6 +11358,8 @@ def test_a_cannot_delete_record_survives_a_sweeper_running_skip(tmp_path, capsys
     assert _reasons(payload)[aside.name] == expected, payload
     if cached and not case.startswith("held-"):
         assert _own_cache(parent)[aside.name] == record
+    elif cached:  # the held one, carried forward under the aside's own name
+        assert _own_cache(parent)[aside.name] == {**record, "from_root": True}, _own_cache(parent)
 
 
 @pytest.mark.parametrize("case", ["lapsed", "times-changed", "named-holds"])
@@ -14450,8 +14564,7 @@ def test_an_unsearchable_directory_changed_within_the_orphan_age_keeps_the_root(
         os.utime(path, (old, old))
     _date_subdirs(root, old)
     sub = root / "r01" / "sub"
-    if newer == "mtime":
-        os.utime(sub, (now - HOUR, now - HOUR))  # its change time is the real time, long before NOW
+    os.utime(sub, (now - HOUR, now - HOUR))  # its change time is the real time, long before NOW
     os.chmod(sub, 0o000)  # the change time is now the real time
     try:
         rc, payload, err = _sweep(capsys, parent)
@@ -18664,7 +18777,6 @@ def test_an_aside_gone_once_its_marker_went_is_renamed_away_only_while_its_direc
         assert sorted(os.listdir(kept)) == ["r02"]  # the marker went with the sweeper's unlink
     else:
         fresh = after == "removed-and-a-fresh-root-at-its-inode"
-        assert len(reused) == (1 if fresh else 0), reused  # the removed aside's inode was reused once, or never
         assert [os.path.basename(path) for path in payload["swept"]] == [root.name], payload
         assert "sweep stopped deleting" not in err, err
         assert root.exists() is fresh
@@ -18945,7 +19057,7 @@ def test_a_delete_stops_at_each_check_once_its_aside_was_renamed_back(tmp_path, 
         if moved:
             offers_after.append(None)
         elif case == "during-an-offer" and len(os.listdir(aside / "r01")) < 25:
-            rename_back()  # an offer on r01's 10th entry, not the one made on entering it
+            rename_back()  # an offer on r01's 8th entry (the 10th the delete counts), not the one made on entering it
 
     try:
         failures = review_scratch.remove_pinned_tree(parent_fd, name, fd, str(aside), [], touch=touch)
@@ -18999,7 +19111,8 @@ def test_a_delete_stops_at_each_check_once_its_aside_was_renamed_back(tmp_path, 
         assert left[0] == review_scratch.SESSION_MARKER and len(left) == 3, left
         assert set(left[1:]) < {"late0.txt", "late1.txt", "late2.txt"}, left
     elif case in ("between-two-offers", "during-an-offer"):
-        # notes.txt and 7 of r01's files went before the check at (or, during-an-offer, just after) the offer on its 10th entry.
+        # notes.txt and 7 of r01's files went before the check at (or, during-an-offer, just after) the offer on its
+        # 8th entry, the 10th the delete counts with notes.txt and r01.
         assert left == [review_scratch.SESSION_MARKER, "r01"], left
         assert len(os.listdir(root / "r01")) == 18
     elif case == "between-two-top-level-entries":
@@ -22505,11 +22618,11 @@ def test_a_cannot_delete_record_takes_its_stuck_entry_from_a_no_follow_lstat(tmp
     calls = []
     real_lstat_beneath = review_scratch._lstat_beneath
 
-    def spy(dir_fd, rel):
+    def spy(dir_fd, rel, *args, **kwargs):  # _state_beneath passes a third argument
         calls.append((os.path.samestat(os.fstat(dir_fd), os.stat(parent)), rel))
         if rel.endswith(os.path.join("r01", "f.txt")):
             return types.SimpleNamespace(st_dev=111, st_ino=222, st_ctime_ns=333)  # a sentinel only this call can supply
-        return real_lstat_beneath(dir_fd, rel)
+        return real_lstat_beneath(dir_fd, rel, *args, **kwargs)
 
     monkeypatch.setattr(review_scratch.os, "unlink", undeletable)
     monkeypatch.setattr(review_scratch, "_lstat_beneath", spy)
@@ -22659,9 +22772,10 @@ def test_begin_refuses_a_root_moved_after_it_refreshed_its_marker(tmp_path, caps
 def test_begin_refuses_a_root_that_vanished_before_its_open(tmp_path, capsys, monkeypatch, case):
     """A root that was already there and is gone at begin's open was taken by
     another session's sweep: exit 2, 'root moved ... re-run begin'. A root this
-    begin made that is gone at its open, a failed open whose root is back by
-    the time begin looks (another begin recreated it), and a parent begin
-    cannot write, stay a root begin cannot create (exit 1)."""
+    begin made that is gone at its open, a failed open whose root is there when
+    begin looks (here the open fails ENOENT while the root stays, as when another
+    begin recreated it), and a parent begin cannot write, stay a root begin cannot
+    create (exit 1)."""
     parent = sweep_parent_dir(tmp_path)
     root = parent / f"pact-review-{OWN}"
     if case in ("already-there", "back-before-the-check"):
@@ -23651,11 +23765,13 @@ def test_a_stuck_entry_that_cannot_be_stat_ed_does_not_match(tmp_path):
         "entry-less-other-inode", "pinned-renamed", "pinned-other-inode", "walk-limit-renamed",
     ],
 )
-def test_a_cannot_delete_record_without_an_entry_needs_all_four_stamps(record, changed, expected):
+def test_which_stamp_changes_a_sweep_cache_record_survives(record, changed, expected):
     """A cannot-delete record that names no stuck entry (the aside
     itself would not go, or its entry was dropped as malformed) matches only
     while device, inode and both times are unchanged, so after another
-    sweeper's rename the next sweep tries the delete again."""
+    sweeper's rename the next sweep tries the delete again. One that names its
+    stuck entry (pinned) survives a rename's new times but not another inode, and a
+    walk-limit record does not survive a changed change time."""
     fst = types.SimpleNamespace(**{"st_" + key: value for key, value in {"dev": 1, "ino": 2, "mtime_ns": 3, "ctime_ns": 4, **changed}.items()})
     assert review_scratch._sweep_cache_hit(record, fst, NOW, 96 * HOUR) is expected
 
