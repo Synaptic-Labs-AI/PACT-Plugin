@@ -702,8 +702,9 @@ class TestReviewScratchLifecycle:
         ("fills `{scratch_dir}` with the `scratch_dir` value it prints", (
          "the placeholder fill, from the helper's printed value")),
         ("The cold call omits `--lane`", "the no-lane cold call"),
-        ("Report every warning line `begin` prints to the user and continue",
-         "the rule to report every warning begin prints"),
+        ("Report every warning line `begin` prints to the user and continue, except as "
+         "**Dispatch: `begin` created its round** says.",
+         "the rule to report every warning begin prints, and its exception for the once-per-session warnings"),
         ("`begin` exits 1 (a usage error, including a malformed session, label or lane, or a relative root, "
          "or a root it cannot create, including an unreadable one), "
          "2 (a refused root: unsafe, misnamed, holding another session's marker, or moved by another session's "

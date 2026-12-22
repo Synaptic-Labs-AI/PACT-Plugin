@@ -93,7 +93,7 @@ WALK_LIMIT = 1000000  # entries a liveness walk visits before it keeps the root
 WALK_ON_LIMIT = 100000
 WALK_DEPTH_LIMIT = 128  # directories a liveness walk holds open below the root (one descriptor each)
 TOUCH_EVERY_ENTRIES = 1000  # a deleting sweeper offers to re-stamp its aside this often
-GUARD_EVERY_UNLINKS = 64  # a deleting sweeper re-checks its aside before every 64th unlink below the top
+GUARD_EVERY_UNLINKS = 64  # a deleting sweeper re-checks its aside before its first unlink below the top, then after every 64
 SWEEP_CACHE = ".pact-review-sweep-cache"  # in the sweeper's own root; never a round
 SWEEP_CACHE_MAX_BYTES = 1 << 20
 SWEEP_BUDGET_SECONDS = 20  # a round-start begin's sweep stops starting work after this
@@ -645,25 +645,25 @@ empty directory made at the aside name, or at the root's name just before a
 rename back, can be replaced. A deleting sweeper checks that the aside's name
 still holds the directory it judged idle each time it enters a directory, every
 {TOUCH_EVERY_ENTRIES} entries, before it removes any directory, before each entry it removes at
-the top level (the session marker included), before the first and every {GUARD_EVERY_UNLINKS}th
-file or link it removes below the top level and before it removes a link or
-file found in place of a directory it listed, and stops when it does not;
-between two checks nothing stops it: a sweeper suspended or frozen, or stuck
-inside one system call (a hung filesystem), stops re-stamping its aside, which
-it last stamped up to {STAMP_EVERY_SECONDS / 60:g} min earlier, so after {(LEFTOVER_ACTIVE_SECONDS - STAMP_EVERY_SECONDS) / 60:g} min stopped (sooner when the
-clock steps forward meanwhile) its aside reads as idle, and a clock stepped
-back more than {FUTURE_SLACK_SECONDS / 3600:g} h while a sweeper deletes makes its aside read as dated ahead
-until its next stamp; either way a second sweeper, or a begin of that session,
-can rename the half-deleted root back to its name, and the first sweeper, once
-it runs again, deletes either the one entry it had just checked (an empty
-directory, or one top-level entry such as the session marker) or up to {GUARD_EVERY_UNLINKS} of
-the files and links left in the directory it was listing, or makes the one
-directory it was entering mode 0700, before its next check stops it. A sweeper
-that finds its aside's name free once it has emptied the tree reports the root
-'renamed away during the delete' while the directory it was deleting still
-exists under another name (a begin renamed it back, or it was moved), and swept
-once it is removed (another sweeper removed it); a filesystem that keeps a
-removed directory's link count above 0 makes a removed root read as renamed
+the top level (the session marker included), before the first file or link it
+removes below the top level and again after every {GUARD_EVERY_UNLINKS} of them, and before it
+removes a link or file found in place of a directory it listed, and stops when
+it does not; between two checks nothing stops it: a sweeper suspended or
+frozen, or stuck inside one system call (a hung filesystem), stops re-stamping
+its aside, which it last stamped up to {STAMP_EVERY_SECONDS / 60:g} min earlier, so after {(LEFTOVER_ACTIVE_SECONDS - STAMP_EVERY_SECONDS) / 60:g} min stopped
+(sooner when the clock steps forward meanwhile) its aside reads as idle, and a
+clock stepped back more than {FUTURE_SLACK_SECONDS / 3600:g} h while a sweeper deletes makes its aside read
+as dated ahead until its next stamp; either way a second sweeper, or a begin of
+that session, can rename the half-deleted root back to its name, and the first
+sweeper, once it runs again, deletes either the one entry it had just checked
+(an empty directory, or one top-level entry such as the session marker) or up
+to {GUARD_EVERY_UNLINKS} of the files and links left in the directory it was listing, or makes the
+one directory it was entering mode 0700, before its next check stops it. A
+sweeper that finds its aside's name free once it has emptied the tree reports
+the root 'renamed away during the delete' while the directory it was deleting
+still exists under another name (a begin renamed it back, or it was moved), and
+swept once it is removed (another sweeper removed it); a filesystem that keeps
+a removed directory's link count above 0 makes a removed root read as renamed
 away too. A same-device bind mount inside a root is not detected, so the sweep
 deletes the bound directory's contents with an idle root.
 
@@ -1053,8 +1053,9 @@ def refresh_session_marker_at(root_fd, root_display, session, warnings):
 
 
 def marker_recreated_warning(root_display):
-    """The warning for a session marker written into a root that had none."""
-    return f"review-scratch: warning: root had no session marker; recreated: {quoted(root_display)}"
+    """The warning for a session marker written into a root that had none, or
+    only a blank one (empty or whitespace)."""
+    return f"review-scratch: warning: root had no usable session marker; recreated: {quoted(root_display)}"
 
 
 def _unlink_at(parent_fd, name):
@@ -1738,8 +1739,8 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
     keep, when given, names a top-level entry the walk leaves in place.
 
     guard, when given, is called before each rmdir, before each unlink at the
-    top level, before the first and then every GUARD_EVERY_UNLINKS-th unlink
-    below it (counted across the walk), before unlinking a listed directory found swapped for a link or
+    top level, before the first unlink below it and again after every
+    GUARD_EVERY_UNLINKS of those (counted across the walk), before unlinking a listed directory found swapped for a link or
     a file, and before each subdirectory's fchmod; it raises to stop the delete (the sweep's check that its aside
     still holds the directory). mount_fails records a child on another device
     as a failure instead of only warning about it, so the caller keeps what it
@@ -2672,7 +2673,8 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
     With touch, name must still hold the pinned directory before each try,
     before and after each touch, before each fchmod, rmdir, top-level unlink
     and unlink of a link or file found in place of a listed directory, before
-    the first and every GUARD_EVERY_UNLINKS-th unlink below the top level, and
+    the first unlink below the top level and again after every
+    GUARD_EVERY_UNLINKS of those, and
     before the second pass and before the marker; when it does not
     (a begin renamed it back to its root while this delete was stopped), the
     delete stops and returns one ASIDE_MOVED failure; when name cannot be
@@ -3547,8 +3549,12 @@ class _SweepCandidate:
         return self.skip(ASIDE_MOVED)
 
     def rename_back(self, why):
-        """Move the aside back to its name without replacing anything; True when
-        done, else the outcome is already recorded (warned skip or failure)."""
+        """Move the aside back to its name without replacing anything (where no
+        native no-replace rename exists (renameat2 on Linux, renameatx_np on
+        macOS), or the filesystem refuses it (ENOSYS, EINVAL, ENOTSUP or
+        EOPNOTSUPP), it checks that name and then renames, so an empty directory
+        made there between the two is replaced); True when done, else the
+        outcome is already recorded (warned skip or failure)."""
         taken = f"{why}; left as {self.pdisp}/{self.new} because {self.name} exists"
         # The warning line quotes the path; the skip reason keeps it bare, since the
         # summary line JSON-quotes each reason whole.
