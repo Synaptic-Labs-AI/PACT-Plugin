@@ -951,7 +951,8 @@ class TestReviewScratchLifecycle:
          "the parent-refusal remedy names sticky as the shared choice and offers the TMPDIR route"),
     ])
     def test_dispatch_substep_drops_a_replaced_clause(self, label, gone, rule):
-        """The round-end paragraph carries no clause that breaks a rule still in force."""
+        """The round-end paragraph carries no clause that breaks a rule still in force.
+        Only a word-for-word return of the old wording (after folding) is caught."""
         assert _folded(gone) not in _folded(_substep(_dispatch_block(), label)), (
             f"the **{label}.** paragraph carries {gone!r}, against the rule that {rule}"
         )
@@ -969,7 +970,8 @@ class TestReviewScratchLifecycle:
 
     def test_command_files_drop_the_why_it_is_safe_clauses(self):
         """Clauses that only explained why an action is safe are gone from the
-        command files; the CHANGELOG keeps the reasons."""
+        command files; the CHANGELOG keeps the reasons.
+        Only a word-for-word return of the old wording (after folding) is caught."""
         for path in sorted(PEER_REVIEW.parent.glob("*.md")):
             flat = _folded(path.read_text(encoding="utf-8"))
             for gone in (
@@ -984,14 +986,16 @@ class TestReviewScratchLifecycle:
                 )
 
     def test_dispatch_states_the_records_rule_as_an_instruction(self):
-        """The one-session records rule is an instruction, not a description."""
+        """The one-session records rule is an instruction, not a description.
+        Only a word-for-word return of the old wording (after folding) is caught."""
         assert _folded("The sweep's records last only for the session that wrote them") not in _folded(_dispatch_block()), (
             "the Dispatch paragraph describes the one-session records rule; it states it as an instruction"
         )
 
     def test_dispatch_drops_the_exit_wording_main_shipped(self):
         """The Dispatch paragraph's exit list and exit-3 retry carry no wording that
-        breaks a rule still in force."""
+        breaks a rule still in force.
+        Only a word-for-word return of the old wording (after folding) is caught."""
         for old, rule in (
             ("2 (a refused root, session or label)", "a malformed session or label exits 1, never 2"),
             ("`begin` exits 1 (usage)",
@@ -1005,14 +1009,16 @@ class TestReviewScratchLifecycle:
 
     def test_the_lane_name_mistake_is_not_called_a_refusal(self):
         """A bad lane name exits 1, so the warm paragraph no longer
-        calls it a refusal."""
+        calls it a refusal.
+        Only a word-for-word return of the old wording (after folding) is caught."""
         assert _folded("a lane-name refusal") not in _folded(_peer_review_text()), (
             "peer-review.md again calls a lane-name usage error a refusal"
         )
 
     def test_the_sweep_is_never_said_to_leave_this_sessions_root_untouched(self):
         """A sweep writes its record file into this session's own root, so the
-        lead is told it deletes nothing there, never that it touches nothing."""
+        lead is told it deletes nothing there, never that it touches nothing.
+        Only a word-for-word return of the old wording is caught."""
         assert "never touches this session's own root" not in _peer_review_text(), (
             "peer-review.md says the sweep touches nothing in this session's root; it writes its "
             "record file there and deletes nothing"
@@ -1022,7 +1028,8 @@ class TestReviewScratchLifecycle:
         """The hard-link rule is the sweep's, stated in its help, the CHANGELOG,
         pause and refresh; no Task B text or cold prompt in peer-review.md
         repeats it (the lead's own warning to the user may), and the Dispatch
-        paragraph no longer lists what the sweep may spend before its shell timeout."""
+        paragraph no longer lists what the sweep may spend before its shell timeout.
+        Only a word-for-word return of the old wording (after folding) is caught."""
         text = _peer_review_text()
         handoffs = {
             "the Task B template": _region(text, "SCRATCH: your scratch path is", "peer-review.md"),
@@ -2882,13 +2889,15 @@ class TestDuplicateColdFindingsMerge:
 ])
 def test_review_scratch_drops_the_replaced_wording(old, lost):
     """peer-review.md carries no clause that breaks a rule still in force for the
-    rebuild message, the labels, the protected root or a running sweep or begin."""
+    rebuild message, the labels, the protected root or a running sweep or begin.
+    Only a word-for-word return of the old wording (after folding) is caught."""
     assert _folded(old) not in _folded(_peer_review_text()), f"peer-review.md still carries {old!r}: {lost}"
 
 
 def test_no_command_file_documents_the_unquoted_failed_shape():
     """The leftover report quotes both its parts; no command file shows the old
-    unquoted failed=<path>: <error> form, in any case or wrapping."""
+    unquoted failed=<path>: <error> form, in any case or wrapping.
+    Only a word-for-word return of the old wording (after folding) is caught."""
     for path in sorted(PEER_REVIEW.parent.glob("*.md")):
         assert _folded("failed=<path>: <error>") not in _folded(path.read_text(encoding="utf-8")), (
             f"{path.name} shows the leftover report unquoted; format_failures JSON-quotes the path and the error"

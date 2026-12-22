@@ -224,6 +224,7 @@ class TestStep3ReviewScratchSweep:
             "step 3 no longer says the sweep runs whatever the state of this "
             "session's own rounds"
         )
+        # The absence checks below catch only a word-for-word return of the old wording.
         assert "The sweep does not wait for this." not in step3, (
             "step 3 says the sweep does not wait for 'this', which reads as the prune's wait"
         )
@@ -319,6 +320,7 @@ class TestStep3ReviewScratchSweep:
             ("and sticky or without group and other write permission; if",
              "the remedy names sticky as the shared choice and offers the TMPDIR route"),
         ):
+            # This absence check catches only a word-for-word return of the old wording.
             assert gone not in step3, f"step 3 still says {gone!r}, against the rule that {rule}"
 
     def test_the_sweep_runs_before_the_keep_0_prune(self, step3):
@@ -357,6 +359,7 @@ class TestStep3ReviewScratchSweep:
             "the sweeping session's orphan age"
         )
         paragraph = _keep1_paragraph("refresh.md")
+        # The absence checks below catch only a word-for-word return of the old wording (after folding).
         assert _folded("Tell the user that a session idle longer than") not in _folded(paragraph), (
             "refresh.md still tells the user the internals in the one sentence meant for them"
         )
@@ -394,6 +397,7 @@ class TestStep3ReviewScratchSweep:
             "the sweeping session's orphan age"
         )
         paragraph = _keep1_paragraph("pause.md")
+        # The absence checks below catch only a word-for-word return of the old wording (after folding).
         assert _folded("Tell the user that a session paused longer than") not in _folded(paragraph), (
             "pause.md still tells the user the internals in the one sentence meant for them"
         )

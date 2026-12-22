@@ -66,6 +66,11 @@ WARNING_PREFIX = "review-scratch: warning: "
 LEFT_ASIDE_MARK, LEFT_ASIDE_JOIN, LEFT_ASIDE_TAIL = "; left as ", " because ", " exists"
 # Errors a later sweep would likely not hit again: a keep for one is not lasting.
 TRANSIENT_ERRNOS = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EINTR, errno.EAGAIN})
+# Ends an unrecorded keep for any other errno; not JUDGED_AGAIN_TAIL, so exit 3 counts it as lasting.
+PERSISTENT_ERROR_TAIL = (
+    "not recorded, so a later sweep tries it again; if the error persists, remove it by hand once "
+    "its session is dead"
+)
 NO_MARKER_REASON = "no-marker"  # no marker and no rNN directory: maybe not the helper's
 NEW_ROOT_SECONDS = 3600  # a no-marker root changed within this may be one a begin is still making
 NEW_ROOT_REASON = f"{NO_MARKER_REASON}, changed within the last {NEW_ROOT_SECONDS / 3600:g} h"
@@ -3410,6 +3415,25 @@ class _SweepCandidate:
             "ctime_ns": entry_st.st_ctime_ns, "reason": BUDGET_REASON, "when": _now(),
         }
 
+    def kept_on_error(self, reason, transient, entry_st=None):
+        """Keep a root an error stopped this sweep from judging. Its existing record
+        stays as it was (keep_record), and the line matches what the next sweep does:
+        with no record, or a budget record, it tries the root again, which a
+        transient errno (TRANSIENT_ERRNOS) likely clears and any other errno likely
+        does not (so that line also gives the by-hand advice, and begin's exit 3
+        counts it as lasting); with another record it acts on that record."""
+        self.keep_record(entry_st)
+        carried = self.cache_out.get(self.name)
+        if carried is None or carried["reason"] == BUDGET_REASON:
+            if transient:
+                return self.unjudged(reason, again=True)
+            return self.unjudged(reason, tail=PERSISTENT_ERROR_TAIL)
+        return self.unjudged(
+            reason,
+            tail=f"an earlier record of it ({quoted(carried['reason'])}) is kept, so a later "
+            f"sweep acts on that record: {unjudged_advice(carried['reason'])}",
+        )
+
     def keep_record(self, entry_st):
         """Keep the entry's existing record, unchanged, when this sweep reaches no
         conclusion about it (its 'when' is never extended)."""
@@ -3607,8 +3631,7 @@ class _SweepCandidate:
         except FileNotFoundError:
             return self.skip("vanished")
         except OSError as exc:
-            self.keep_record(None)
-            return self.unjudged(f"unreadable: {exc}", again=exc.errno in TRANSIENT_ERRNOS)
+            return self.kept_on_error(f"unreadable: {exc}", exc.errno in TRANSIENT_ERRNOS)
         reason = _candidate_unsafe(self.st, self.parent_dev)
         if reason is not None:
             return self.kept_unsafe(reason, self.st)
@@ -3642,17 +3665,15 @@ class _SweepCandidate:
         except FileNotFoundError:
             return self.skip("vanished")  # renamed or removed since the lstat, as by another sweeper
         except OSError as exc:
-            self.keep_record(self.st)
-            return self.unjudged(f"cannot open: {exc}", again=exc.errno in TRANSIENT_ERRNOS)
+            return self.kept_on_error(f"cannot open: {exc}", exc.errno in TRANSIENT_ERRNOS, self.st)
         self.owned = True
 
     def _identity(self):
         try:
             self.fst = os.fstat(self.fd)
         except OSError as exc:
-            self.keep_record(self.st)
-            return self.unjudged(
-                f"cannot judge: {quoted(self.display)}: {exc}", again=exc.errno in TRANSIENT_ERRNOS
+            return self.kept_on_error(
+                f"cannot judge: {quoted(self.display)}: {exc}", exc.errno in TRANSIENT_ERRNOS, self.st
             )
         if (self.fst.st_dev, self.fst.st_ino) != (self.st.st_dev, self.st.st_ino):
             return self.skip("changed during check")
@@ -3673,9 +3694,8 @@ class _SweepCandidate:
             try:
                 empty = _is_empty_dir(self.fd)
             except OSError as exc:
-                self.keep_record(self.fst)
-                return self.unjudged(
-                    f"cannot judge: {quoted(self.display)}: {exc}", again=exc.errno in TRANSIENT_ERRNOS
+                return self.kept_on_error(
+                    f"cannot judge: {quoted(self.display)}: {exc}", exc.errno in TRANSIENT_ERRNOS, self.fst
                 )
             if empty:
                 # Only the root's own times can date an empty one (a begin whose marker
@@ -3695,9 +3715,8 @@ class _SweepCandidate:
             try:
                 helper_made = _has_round_dir(self.fd)
             except OSError as exc:
-                self.keep_record(self.fst)
-                return self.unjudged(
-                    f"cannot judge: {quoted(self.display)}: {exc}", again=exc.errno in TRANSIENT_ERRNOS
+                return self.kept_on_error(
+                    f"cannot judge: {quoted(self.display)}: {exc}", exc.errno in TRANSIENT_ERRNOS, self.fst
                 )
             if not helper_made:
                 if self.fst.st_ctime > _now() + FUTURE_SLACK_SECONDS:
@@ -4454,7 +4473,8 @@ def mismatch_tail(found):
 
 def unjudged_warning(path, reason, again=False, tail=None):
     """The line for a root the sweep kept without reaching a liveness verdict;
-    again marks a transient error, which is not recorded; tail replaces the advice."""
+    again marks a keep that is not recorded for a transient error, which a later
+    sweep judges again; tail replaces the advice."""
     if again:
         return (
             f"{UNJUDGED_PREFIX}{quoted(path)}{UNJUDGED_MARK}{reason}; "
@@ -4462,25 +4482,21 @@ def unjudged_warning(path, reason, again=False, tail=None):
         )
     if tail is not None:
         return f"{UNJUDGED_PREFIX}{quoted(path)}{UNJUDGED_MARK}{reason}; {tail}"
+    return f"{UNJUDGED_PREFIX}{quoted(path)}{UNJUDGED_MARK}{reason}; {unjudged_advice(reason)}"
+
+
+def unjudged_advice(reason):
+    """What removes a root kept without a verdict for reason, as its line ends."""
     if reason.startswith(ENTRY_LIMIT_REASON):
         # Only a round-start begin caps a walk's entries; the sweep command judges it.
-        return (
-            f"{UNJUDGED_PREFIX}{quoted(path)}{UNJUDGED_MARK}{reason}; "
-            + ENTRY_LIMIT_TAIL
-        )
+        return ENTRY_LIMIT_TAIL
     if reason == NEW_ROOT_REASON:
-        return (
-            f"{UNJUDGED_PREFIX}{quoted(path)}{UNJUDGED_MARK}{reason}; another session's begin "
-            f"may still be making it, so {JUDGED_AGAIN_TAIL}"
-        )
+        return f"another session's begin may still be making it, so {JUDGED_AGAIN_TAIL}"
     later = (
         ", or a later sweep removes it once those dates plus the orphan age pass"
         if FUTURE_DETAIL in reason and not reason.startswith(NO_MARKER_REASON) else ""
     )
-    return (
-        f"{UNJUDGED_PREFIX}{quoted(path)}{UNJUDGED_MARK}{reason}; "
-        f"remove it by hand once its session is dead{later}"
-    )
+    return f"remove it by hand once its session is dead{later}"
 
 
 def sweep_stopped_warning(exc, result, dry_run=False):
@@ -4641,7 +4657,7 @@ def cmd_end(args):
     failures = []
     root_state = path_state(root_real)
     if root_state is None:
-        status = f"absent={round_dir}"
+        status = f"absent={quoted(round_dir)}"
         aside_warning = own_aside_warning(root_real, args.session)
         if aside_warning is not None:
             warnings.append(aside_warning)
@@ -4656,7 +4672,7 @@ def cmd_end(args):
         except OSError as exc:
             raise Refusal(f"cannot open root {quoted(root_real)}: {exc}")
         if root_fd is None:
-            status = f"absent={round_dir}"
+            status = f"absent={quoted(round_dir)}"
             aside_warning = own_aside_warning(root_real, args.session)
             if aside_warning is not None:
                 warnings.append(aside_warning)
@@ -4668,7 +4684,7 @@ def cmd_end(args):
                 private = root_is_private(root_fd)
                 round_state = path_state_at(root_fd, args.label, round_dir)
                 if round_state is None:
-                    status = f"absent={round_dir}"
+                    status = f"absent={quoted(round_dir)}"
                     # A fresh root may have taken the name of one a sweep moved aside.
                     aside_warning = own_aside_warning(root_real, args.session, root_present=True)
                     if aside_warning is not None:
@@ -4683,7 +4699,7 @@ def cmd_end(args):
                         root_fd, args.label, round_dir, warnings
                     )
                     status = (
-                        f"removed={round_dir}" if not failures else f"left={round_dir}"
+                        f"removed={quoted(round_dir)}" if not failures else f"left={quoted(round_dir)}"
                     )
             finally:
                 os.close(root_fd)
@@ -5420,13 +5436,10 @@ def cmd_begin(args, progress=None):
                     if lasting:
                         sweep_hint += (
                             f"; the sweep kept {lasting} root(s) without judging them for a "
-                            "lasting reason (listed below); no idle age removes one other than "
-                            "one whose warning says a later sweep removes it once its future-dated "
-                            "contents plus the orphan age pass, or the entry limit, which the "
-                            "sweep command judges again"
+                            "lasting reason (listed below); each line below says what removes it"
                         )
                         # Only an entry-limit keep can change on a re-check now; the
-                        # others wait for a person or for their future dates to pass.
+                        # others wait for a person, their future dates or an error to clear.
                         if not parts and any(line.endswith(ENTRY_LIMIT_TAIL) for line in kept):
                             sweep_hint += (
                                 f"; to re-check them run: {sweep_command}"
@@ -5573,7 +5586,7 @@ def cmd_begin(args, progress=None):
     lane_report = args.lane if args.lane is not None else "none"
     sys.stderr.write(
         f"review-scratch: begin {args.label} session={args.session} "
-        f"lane={lane_report} root={root_real} "
+        f"lane={lane_report} root={quoted(root_real)} "
         f"kept={len(kept_rounds)} pruned={len(pruned)} free={free / GIB:.1f}GiB "
         f"tmpdir_len={tmpdir_len}{format_failures(failures)}\n"
     )
