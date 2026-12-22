@@ -2518,10 +2518,10 @@ def test_begin_refuses_a_bad_target_entry_though_another_tree_stands_at_its_path
     if arm.endswith("round-unsearchable"):
         os.chmod(target, 0o600)
     argv = ["begin", "--root", str(root), "--label", "r03", "--keep", "1", "--min-free-gb", "0", *lane]
+    held = tmp_path / "held"
+    swapped = []
     try:
         rc_plain, _out, err_plain = run(capsys, *argv)
-        held = tmp_path / "held"
-        swapped = []
         real_check = review_scratch.check_dir_safety
 
         def check_dir_safety(path, what, *args, **kwargs):
@@ -2534,10 +2534,10 @@ def test_begin_refuses_a_bad_target_entry_though_another_tree_stands_at_its_path
 
         monkeypatch.setattr(review_scratch, "check_dir_safety", check_dir_safety)
         rc, _out, err = run(capsys, *argv)
-        if swapped == ["in"]:  # refused while the other tree stood at the path: put both back
+    finally:
+        if swapped == ["in"]:  # the other tree stood at the path: put both back, even if begin raised
             os.rename(root, other)
             os.rename(held, root)
-    finally:
         os.chmod(target, 0o700)
     real_target = os.path.join(os.path.realpath(root), "r03")
     refusal = {
@@ -5105,9 +5105,14 @@ def test_sweep_dry_run_and_zero_hours_delete_nothing(tmp_path, capsys, monkeypat
 
 
 def test_sweep_without_parent_is_a_usage_error(tmp_path, capsys):
+    """sweep without --parent exits 1, naming the missing flag and the sweep example."""
     with pytest.raises(SystemExit) as exc:
         review_scratch.main(["sweep", "--session", "11111111"])
     assert exc.value.code == review_scratch.USAGE
+    assert capsys.readouterr().err == (
+        "review-scratch: error: the following arguments are required: --parent\n"
+        f"\nExample:\n  {review_scratch.EXAMPLES['sweep']}\n"
+    )
 
 
 @pytest.mark.parametrize("command", ["sweep", "begin"])
@@ -6968,12 +6973,15 @@ def test_keep_zero_treats_a_late_round_named_non_directory_as_a_stray_never_as_a
         os.chmod(root, 0o755)
     name = "r09" if when == "after-the-listing" else "r01"
     late = root / name
+    sentinel = tmp_path / "sentinel"  # outside the root: a link to it must never be followed
+    sentinel.mkdir(mode=0o700)
+    (sentinel / "keep.txt").write_text("x", encoding="utf-8")
 
     def plant():
         if kind == "a-file":
             late.write_text("x", encoding="utf-8")
         else:
-            os.symlink(tmp_path, late)
+            os.symlink(sentinel, late)
 
     hook, real = (
         ("scan_rounds", review_scratch.scan_rounds) if when == "after-the-listing"
@@ -7000,6 +7008,7 @@ def test_keep_zero_treats_a_late_round_named_non_directory_as_a_stray_never_as_a
         assert f"review-scratch: warning: skipped {_q(path)}: not a directory\n" in err, err
         assert " root=left" in err and "(not a round)" not in err, err
         assert os.path.lexists(late) and (root / review_scratch.SESSION_MARKER).is_file()
+    assert sorted(os.listdir(sentinel)) == ["keep.txt"], "prune reached through the link"
 
 
 def _fd_ctime_ns(fd):
@@ -10575,11 +10584,11 @@ def test_a_cannot_delete_record_keeps_the_root_with_or_without_the_open_file_hin
     """A cannot-delete record matches on its 'cannot delete' prefix and the root's
     identity, never on the rest of its text. A delete stopped at r01/f.txt renames the
     aside back (its marker names its session), so the root holds the record, pinned
-    to that entry; the record's error is then one that names the open-file limit (one
-    stored before records quoted their first lasting failure could hold it), the
-    lasting one this sweep wrote, or the first with
-    its hint stripped. Each keeps the root on the next sweep from the record, with
-    the remove-by-hand line and no new delete."""
+    to that entry. The record's error is then, by id: hinted, one that names the
+    open-file limit (as a record stored before records quoted their first lasting
+    failure could hold); plain, the lasting one this sweep wrote; hint-stripped, the
+    hinted one with its hint removed. Each keeps the root on the next sweep from the
+    record, with the remove-by-hand line and no new delete."""
     box = _now_box(monkeypatch)
     parent = _parent_with_own_root(tmp_path)
     root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
@@ -16177,7 +16186,8 @@ def test_a_dead_sweepers_aside_holding_an_entry_dated_ahead_is_treated_as_live(
     if name_taken:
         assert reason == "live: contents dated in the future", payload
         assert aside.is_dir() and ahead.is_file()
-        _, again, _ = _sweep(capsys, parent)
+        rc, again, err = _sweep(capsys, parent)
+        assert rc == 0, err
         assert _reasons(again)[aside.name] == "live: contents dated in the future", again
     else:
         assert reason == f"live: contents dated in the future; restored to {home}", payload
@@ -23367,19 +23377,20 @@ def _read_cache_with(tmp_path, records):
         "no-ino", "str-ctime", "bool-ctime",
     ],
 )
-def test_a_cannot_delete_record_whose_stuck_entry_is_malformed_lapses(tmp_path, entry):
+@pytest.mark.parametrize("record", ["cannot-delete", "held-in-a-live-record", "other-kind"])
+def test_a_cannot_delete_record_whose_stuck_entry_is_malformed_lapses(tmp_path, entry, record):
     """A cannot-delete record whose stuck entry is malformed lapses: it reads as no
     record, so the root is judged again, never held on its four stamps alone or
     matched by a path the sweep would stat outside the aside or choke on. Held inside
     a live record, it is dropped from that record, which stays; any other record with
     such an entry is kept without it."""
     live = _cache_record(reason=review_scratch.LIVE_REASON)
-    records = _read_cache_with(tmp_path, {
-        "stuck": _cache_record(entry=entry),
-        "holding": {**live, "held": _cache_record(entry=entry)},
-        "other": {**live, "entry": entry},
-    })
-    assert records == {"holding": live, "other": live}, records
+    stored, expected = {
+        "cannot-delete": (_cache_record(entry=entry), {}),
+        "held-in-a-live-record": ({**live, "held": _cache_record(entry=entry)}, {"r": live}),
+        "other-kind": ({**live, "entry": entry}, {"r": live}),
+    }[record]
+    assert _read_cache_with(tmp_path, {"r": stored}) == expected
 
 
 @pytest.mark.parametrize("entry", [_ENTRY, {**_ENTRY, "ctime_ns": 5}], ids=["without-change-time", "with-change-time"])
@@ -23392,6 +23403,51 @@ def test_a_cannot_delete_record_whose_stuck_entry_is_well_formed_holds(tmp_path,
         "holding": {**_cache_record(reason=review_scratch.LIVE_REASON), "held": _cache_record(entry=entry)},
     }
     assert _read_cache_with(tmp_path, stored) == stored
+
+
+@pytest.mark.parametrize("contents", ["idle", "fresh"])
+def test_a_sweep_judges_afresh_a_root_whose_cannot_delete_record_has_a_malformed_change_time(
+    tmp_path, capsys, monkeypatch, contents
+):
+    """A real cannot-delete record (a first sweep whose delete of r01/f.txt is refused,
+    injected) whose stuck entry's change time is then corrupted by hand (injected:
+    ctime_ns "x") lapses: the next sweep walks the aside afresh, so an idle one is
+    deleted and one with a file modified within the orphan age is kept live, neither
+    from the record."""
+    box = _clock_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    own = make_session_root(parent, OWN)
+    make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("r01/f.txt",))  # stays aside
+    real_unlink = os.unlink
+
+    def undeletable(path, *args, **kwargs):
+        if path == "f.txt" and kwargs.get("dir_fd") is not None:
+            raise PermissionError(errno.EACCES, "Permission denied", "f.txt")
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "unlink", undeletable)
+    rc, _payload, err = _sweep(capsys, parent)
+    assert rc == review_scratch.DELETE_FAILED, err
+    (aside_name,) = _asides(parent)
+    aside = parent / aside_name
+    cache_path = own / review_scratch.SWEEP_CACHE
+    cache = json.loads(cache_path.read_text(encoding="utf-8"))
+    assert isinstance(cache[aside_name]["entry"]["ctime_ns"], int), cache
+    cache[aside_name]["entry"]["ctime_ns"] = "x"
+    cache_path.write_text(json.dumps(cache), encoding="utf-8")
+    monkeypatch.setattr(review_scratch.os, "unlink", real_unlink)
+    box[0] = NOW + 2 * HOUR  # past the aside's active window, inside the orphan age
+    if contents == "fresh":
+        fresh = aside / "r01" / "new.txt"
+        fresh.write_text("x", encoding="utf-8")
+        os.utime(fresh, (box[0] - HOUR, box[0] - HOUR))
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0 and "(cached)" not in err, err
+    if contents == "idle":
+        assert payload["swept"] == [str(aside)] and not aside.exists(), (payload, err)
+    else:
+        assert payload["swept"] == [] and (aside / "r01" / "f.txt").is_file(), (payload, err)
+        assert _reasons(payload)[aside_name].startswith("live: "), payload
 
 
 @pytest.mark.parametrize(
@@ -23453,6 +23509,8 @@ def test_a_stuck_entry_that_cannot_be_stat_ed_does_not_match(tmp_path):
     raising."""
     fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
     try:
+        with pytest.raises(ValueError):
+            review_scratch._lstat_beneath(fd, "a\0b")  # the error the match must absorb
         assert review_scratch._stuck_entry_matches({"entry": {**_ENTRY, "path": "a\0b"}}, fd) is False
     finally:
         os.close(fd)

@@ -910,7 +910,7 @@ class TestReviewScratchLifecycle:
          "Whenever a round-start `begin` prints `review-scratch: warning: sweep stopped: sweep parent must be owned "
          "by root or the current user and be sticky or not group/other-writable: \"<path>\"`, report it to the user "
          "once per session, whatever path it names, with its remedy: make that directory owned by you or root, and "
-         "either sticky (which keeps it usable by others) or without group and other write permission; or, if you "
+         "either sticky or without group and other write permission; or, if you "
          "cannot change it, point `TMPDIR` at a directory you own that is not group- or other-writable and start a "
          "new session. Report it again only if it returns after the user fixed the directory; treat its other "
          "repeats in that session as expected.", "the once-per-session report of the sweep's parent refusal, with its remedy"),

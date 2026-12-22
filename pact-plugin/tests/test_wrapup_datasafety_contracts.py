@@ -308,8 +308,8 @@ class TestStep3ReviewScratchSweep:
         assert (
             "When the sweep exits 2 with `review-scratch: refused: sweep parent must be owned by root or the "
             "current user and be sticky or not group/other-writable: \"<path>\"`, give its remedy with that "
-            "report: make that directory owned by you or root, and either sticky (which keeps it usable by "
-            "others) or without group and other write permission; or, if you cannot change it, point `TMPDIR` "
+            "report: make that directory owned by you or root, and either sticky or without group and other "
+            "write permission; or, if you cannot change it, point `TMPDIR` "
             "at a directory you own that is not group- or other-writable and start a new session. If this "
             "refusal was already reported earlier in the session, whatever path it named, do not report it "
             "again unless it returns after the user fixed the directory."
