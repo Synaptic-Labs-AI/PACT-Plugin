@@ -71,6 +71,21 @@ PERSISTENT_ERROR_TAIL = (
     "not recorded, so a later sweep tries it again; if the error persists, remove it by hand once "
     "its session is dead"
 )
+# What the next sweep does with a root whose record an error kept; both end in
+# JUDGED_AGAIN_TAIL, so begin's exit 3 counts them as passing.
+BUDGET_RECORD_ADVICE = (
+    "its walk overran an earlier begin's time budget, so the sweep command (which has no time "
+    f"budget) judges it, or {JUDGED_AGAIN_TAIL}"
+)
+LIVE_RECORD_ADVICE = (
+    "it was found live, so round-start begins skip it while that record holds; the sweep command "
+    f"judges it, or {JUDGED_AGAIN_TAIL}"
+)
+UNTAGGED_MARKER_TAIL = "its marker is not a session tag; remove it by hand once no session is using it"
+# A record's "tail" names the advice its keep gave beyond the reason; "marker" holds
+# a mismatched marker's session tag. Both come back from a file another process can
+# write, so the cache reader keeps them only in exactly these shapes.
+KEEP_TAILS = frozenset({"empty-young", "empty-future", "mismatch", "mismatch-untagged"})
 NO_MARKER_REASON = "no-marker"  # no marker and no rNN directory: maybe not the helper's
 NEW_ROOT_SECONDS = 3600  # a no-marker root changed within this may be one a begin is still making
 NEW_ROOT_REASON = f"{NO_MARKER_REASON}, changed within the last {NEW_ROOT_SECONDS / 3600:g} h"
@@ -536,10 +551,16 @@ no-evidence) is reported as 'sweep kept "PATH" without judging it'; one
 replaced by another directory between the sweep's stat and open is skipped
 without a warning ('changed during check'). Any other walk error, running out
 of memory included, keeps the root unrecorded ('cannot judge: ...; not
-recorded, so a later sweep judges it again'). A root with no marker and no rNN
-directory that changed within the last {NEW_ROOT_SECONDS / 3600:g} h is reported as one another
-session's begin may still be making, is not recorded, and is judged again
-by the next sweep. One whose change time is over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is kept as
+recorded, so a later sweep judges it again'). An error reading, opening or
+listing a root before its walk keeps it with that error as its reason: a
+one-off error (such as running out of descriptors) ends the same way, any
+other ends 'not recorded, so a later sweep tries it again; if the error
+persists, remove it by hand once its session is dead', and when the root holds
+an earlier record the line names that record and gives its own keep's advice
+instead (a cannot-delete record's remove-by-hand line). A root with no marker
+and no rNN directory that changed within the last {NEW_ROOT_SECONDS / 3600:g} h is reported as
+one another session's begin may still be making, is not recorded, and is judged
+again by the next sweep. One whose change time is over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is kept as
 'no-marker: contents dated in the future'. An empty one is dated by the later
 of its own modification and change times instead: until that is older than the
 orphan age its warning says it is empty, and then it is swept. One that holds
@@ -3005,7 +3026,7 @@ def _read_sweep_cache(own_fd, pdisp):
     for name, record in data.items():
         if not _valid_record(record, parent_id) or type(record.get("from_root", False)) is not bool:
             continue
-        record = _without_bad_entry(_root_under(record, pdisp))
+        record = _keep_fields_checked(_without_bad_entry(_root_under(record, pdisp)))
         held = record.get("held")
         if held is not None:
             # A cannot-delete record kept inside a live record; any other shape is dropped.
@@ -3015,11 +3036,25 @@ def _read_sweep_cache(own_fd, pdisp):
                 and type(held.get("from_root", False)) is bool
                 and held["reason"].startswith(CANNOT_DELETE_REASON)
             ):
-                record = {**record, "held": _without_bad_entry(_root_under(held, pdisp))}
+                record = {**record, "held": _keep_fields_checked(_without_bad_entry(_root_under(held, pdisp)))}
             else:
                 record = {key: value for key, value in record.items() if key != "held"}
         records[name] = record
     return records
+
+
+def _keep_fields_checked(record):
+    """record without its "tail" and "marker" unless they hold one of the shapes
+    the keeps write (a KEEP_TAILS name, and a session tag beside a "mismatch"
+    tail only): record_advice then gives the advice its reason alone gives."""
+    tail, marker = record.get("tail"), record.get("marker")
+    if tail == "mismatch":
+        valid = isinstance(marker, str) and SESSION_RE.fullmatch(marker) is not None
+    else:
+        valid = marker is None and (tail is None or (isinstance(tail, str) and tail in KEEP_TAILS))
+    if valid:
+        return record
+    return {key: value for key, value in record.items() if key not in ("tail", "marker")}
 
 
 def _valid_record(record, parent_id):
@@ -3418,20 +3453,27 @@ class _SweepCandidate:
     def kept_on_error(self, reason, transient, entry_st=None):
         """Keep a root an error stopped this sweep from judging. Its existing record
         stays as it was (keep_record), and the line matches what the next sweep does:
-        with no record, or a budget record, it tries the root again, which a
-        transient errno (TRANSIENT_ERRNOS) likely clears and any other errno likely
-        does not (so that line also gives the by-hand advice, and begin's exit 3
-        counts it as lasting); with another record it acts on that record."""
+        with no record it tries the root again, which a transient errno
+        (TRANSIENT_ERRNOS) likely clears and any other errno likely does not (so that
+        line also gives the by-hand advice, and begin's exit 3 counts it as lasting);
+        with a record it acts on that record, so the line gives that record's own
+        advice (record_advice) and is counted as that record's keep is."""
         self.keep_record(entry_st)
         carried = self.cache_out.get(self.name)
-        if carried is None or carried["reason"] == BUDGET_REASON:
+        if carried is None:
             if transient:
                 return self.unjudged(reason, again=True)
             return self.unjudged(reason, tail=PERSISTENT_ERROR_TAIL)
+        if carried["reason"].startswith(CANNOT_DELETE_REASON):
+            # Its own keep is the remove-by-hand line, counted with those in exit 3.
+            self.warnings.append(undeletable_warning(
+                self.display, f"{reason}; recorded earlier: {carried['reason']} (cached)", carried.get("root")
+            ))
+            return self.skip(reason)
         return self.unjudged(
             reason,
             tail=f"an earlier record of it ({quoted(carried['reason'])}) is kept, so a later "
-            f"sweep acts on that record: {unjudged_advice(carried['reason'])}",
+            f"sweep acts on that record: {record_advice(carried)}",
         )
 
     def keep_record(self, entry_st):
@@ -3509,9 +3551,10 @@ class _SweepCandidate:
         )
         return restored
 
-    def unjudged_walk(self, reason, fd, permanent=True, tail=None):
+    def unjudged_walk(self, reason, fd, permanent=True, tail=None, keep=None):
         """unjudged() for a walk verdict; a permanent one is recorded so the next
-        sweep skips the walk. A transient error (a vanished path, EMFILE) is not."""
+        sweep skips the walk. A transient error (a vanished path, EMFILE) is not.
+        keep holds the record fields record_advice rebuilds tail from."""
         if not permanent:
             return self.unjudged(reason, again=True)
         try:
@@ -3521,7 +3564,7 @@ class _SweepCandidate:
         if self.undeletable is None:  # a held cannot-delete record outlasts a non-verdict
             self.cache_out[self.name] = {
                 "dev": cst.st_dev, "ino": cst.st_ino, "mtime_ns": cst.st_mtime_ns,
-                "ctime_ns": cst.st_ctime_ns, "reason": reason, "when": _now(),
+                "ctime_ns": cst.st_ctime_ns, "reason": reason, "when": _now(), **(keep or {}),
             }
         return self.unjudged(reason, tail=tail)
 
@@ -3536,7 +3579,7 @@ class _SweepCandidate:
             return cached
         return None
 
-    def kept_unvouched(self, reason, tail=None):
+    def kept_unvouched(self, reason, tail=None, keep=None):
         """Keep a root whose marker cannot vouch for it (none and no rNN, another
         session's, not a regular file), recorded so a round-start begin skips it
         silently while the record holds; the sweep command reports it each run."""
@@ -3546,7 +3589,7 @@ class _SweepCandidate:
             reason = f"{reason} (cached)"
             # A round-start begin (the only caller with a deadline) does not repeat it.
             return self.quiet_skip(reason, tail) if self.deadline is not None else self.unjudged(reason, tail=tail)
-        return self.unjudged_walk(reason, self.fd, tail=tail)
+        return self.unjudged_walk(reason, self.fd, tail=tail, keep=keep)
 
     def taken_back(self):
         """True when the aside's name is free and its session root's name, or the
@@ -3687,7 +3730,9 @@ class _SweepCandidate:
         except Refusal as exc:
             return self.kept_unvouched(f"{MARKER_REFUSED_PREFIX}{exc}")
         if self.found is not None and self.found != self.tag:
-            return self.kept_unvouched(MARKER_MISMATCH_REASON, tail=mismatch_tail(self.found))
+            return self.kept_unvouched(
+                MARKER_MISMATCH_REASON, tail=mismatch_tail(self.found), keep=mismatch_keep(self.found)
+            )
         # A leftover's sweeper-made name is its evidence: a half-finished deletion
         # may have taken its marker and rounds, so only a root needs an rNN child.
         if self.found is None and self.kind == "root":
@@ -3702,11 +3747,15 @@ class _SweepCandidate:
                 # write failed leaves one): idle past the orphan age, it is swept.
                 changed = max(self.fst.st_mtime, self.fst.st_ctime)
                 if changed > _now() + FUTURE_SLACK_SECONDS:
-                    return self.kept_unvouched(NO_MARKER_FUTURE_REASON, tail=EMPTY_FUTURE_TAIL)
+                    return self.kept_unvouched(
+                        NO_MARKER_FUTURE_REASON, tail=EMPTY_FUTURE_TAIL, keep={"tail": "empty-future"}
+                    )
                 if _now() - changed < NEW_ROOT_SECONDS:
                     return self.unjudged(NEW_ROOT_REASON)
                 if _now() - changed < self.threshold_s:
-                    return self.kept_unvouched(NO_MARKER_REASON, tail=EMPTY_YOUNG_TAIL)
+                    return self.kept_unvouched(
+                        NO_MARKER_REASON, tail=EMPTY_YOUNG_TAIL, keep={"tail": "empty-young"}
+                    )
                 self.empty_unmarked = True
                 return None
             # Recorded and unchanged: skip the listing; a new rNN directory changes its times.
@@ -4483,6 +4532,36 @@ def unjudged_warning(path, reason, again=False, tail=None):
     if tail is not None:
         return f"{UNJUDGED_PREFIX}{quoted(path)}{UNJUDGED_MARK}{reason}; {tail}"
     return f"{UNJUDGED_PREFIX}{quoted(path)}{UNJUDGED_MARK}{reason}; {unjudged_advice(reason)}"
+
+
+def record_advice(record):
+    """The advice the keep that wrote record gives, rebuilt from its stored fields
+    through the same builders, so a root kept on an error while it carries the
+    record is advised as the record's own keep line advises it. A record with no
+    (or an invalid) "tail" gets the advice its reason alone gives."""
+    reason = record["reason"]
+    if reason == BUDGET_REASON:
+        return BUDGET_RECORD_ADVICE
+    if reason == LIVE_REASON:
+        return LIVE_RECORD_ADVICE
+    tail = record.get("tail")
+    if tail == "empty-young":
+        return EMPTY_YOUNG_TAIL
+    if tail == "empty-future":
+        return EMPTY_FUTURE_TAIL
+    if tail == "mismatch" and isinstance(record.get("marker"), str) and SESSION_RE.fullmatch(record["marker"]):
+        return mismatch_tail(record["marker"])
+    if tail == "mismatch-untagged":
+        return UNTAGGED_MARKER_TAIL
+    return unjudged_advice(reason)
+
+
+def mismatch_keep(found):
+    """The record fields for a root kept because its marker reads found: the tag
+    itself only when it is a session tag."""
+    if SESSION_RE.fullmatch(found):
+        return {"tail": "mismatch", "marker": found}
+    return {"tail": "mismatch-untagged"}
 
 
 def unjudged_advice(reason):

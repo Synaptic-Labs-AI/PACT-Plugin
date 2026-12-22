@@ -26,6 +26,7 @@ def _q(text):
     assert all(ch == " " or ch.isprintable() for ch in str(text)), ascii(text)
     return json.dumps(str(text), ensure_ascii=False)
 
+
 NOW = int(time.time()) + 365 * 24 * 3600  # a year past the real clock, so real ctimes read old on any date
 HOUR = 3600
 OWN = "11111111"
@@ -634,7 +635,7 @@ def _unjudged_cases():
         marker = root / review_scratch.SESSION_MARKER
         marker.unlink()
         marker.mkdir()
-        return "marker: session marker must be a regular file"
+        return f"marker: session marker must be a regular file: {_q(str(marker))}"
 
     def round_probe(monkeypatch, root, parent):
         (root / review_scratch.SESSION_MARKER).unlink()
@@ -686,7 +687,8 @@ def test_sweep_names_every_root_it_keeps_without_judging(tmp_path, capsys, clock
     assert root.is_dir()
     line = [x for x in err.splitlines() if x.startswith(review_scratch.UNJUDGED_PREFIX)]
     assert len(line) == 1, err
-    assert line[0].startswith(f"{review_scratch.UNJUDGED_PREFIX}{_q(str(root))} without judging it: {reason}"), line[0]
+    # The reason exactly: it ends at the "; " before the advice, so a longer reason does not pass.
+    assert line[0].startswith(f"{review_scratch.UNJUDGED_PREFIX}{_q(str(root))} without judging it: {reason}; "), line[0]
 
 
 def test_an_exit3_begin_names_the_roots_kept_without_judging(tmp_path, capsys, clock, monkeypatch):
@@ -700,9 +702,12 @@ def test_an_exit3_begin_names_the_roots_kept_without_judging(tmp_path, capsys, c
         capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01", "--min-free-gb", "15"
     )
     assert rc == review_scratch.BELOW_THRESHOLD, err
-    assert f"{review_scratch.UNJUDGED_PREFIX}{_q(str(stale))} without judging it: entry-limit" in err
+    kept = (
+        f"{review_scratch.UNJUDGED_PREFIX}{_q(str(stale))} without judging it: entry-limit; "
+        "run the sweep command, which has no entry limit, to judge it"
+    )
+    assert kept in err.splitlines(), err
     summary = "the sweep kept 1 root(s) without judging them for a lasting reason (listed below)"
-    kept = f"{review_scratch.UNJUDGED_PREFIX}{_q(str(stale))} without judging it: entry-limit"
     assert summary in err
     assert err.index(summary) < err.index(kept), "the kept roots print above the line that says below"
     assert stale.is_dir()

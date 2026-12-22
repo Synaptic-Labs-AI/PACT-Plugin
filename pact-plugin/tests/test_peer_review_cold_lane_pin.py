@@ -951,7 +951,8 @@ class TestReviewScratchLifecycle:
          "the parent-refusal remedy names sticky as the shared choice and offers the TMPDIR route"),
     ])
     def test_dispatch_substep_drops_a_replaced_clause(self, label, gone, rule):
-        """The round-end paragraph carries no clause that breaks a rule still in force.
+        """The named Dispatch substep (round end, or `begin` created its round) carries
+        no clause that breaks a rule still in force.
         Only a word-for-word return of the old wording (after folding) is caught."""
         assert _folded(gone) not in _folded(_substep(_dispatch_block(), label)), (
             f"the **{label}.** paragraph carries {gone!r}, against the rule that {rule}"
@@ -1039,7 +1040,7 @@ class TestReviewScratchLifecycle:
         }
         for where, handoff in handoffs.items():
             for gone in ("Writes only to hard-linked files", "do not keep a round alive past the orphan age"):
-                assert _folded(gone).lower() not in _folded(handoff).lower(), (
+                assert _folded(gone) not in _folded(handoff), (
                     f"{where} carries {gone!r}; the hard-link rule has its home in the sweep's help"
                 )
         for gone in ("sweep can take its", "a few fixed-size metadata reads"):
@@ -1235,7 +1236,7 @@ class TestReviewScratchLifecycle:
              "why the reused reviewer needs a new begin")),
             ("never creates a review directory at the scratchpad root", (
              "the bar on scratchpad-root review directories")),
-            ("The round's scratch end state, defined in **Dispatch**, removes "
+            ("The round's scratch end state, defined in **Dispatch: round end**, removes "
              "every lane with the round.", "the lane's whole-round removal timing"),
         ):
             assert token in region, f"the warm **Review scratch.** paragraph lost {lost}"
@@ -2175,6 +2176,25 @@ class TestLeadFacingRules:
     def test_step_clause_present(self, step, token, lost):
         assert token in _step(step), f"the {step!r} step lost {lost} ({token!r})"
 
+    def test_no_reference_points_at_the_bare_dispatch_step(self):
+        """Every bold reference to a Dispatch sub-step names one that exists: the
+        rules once under the bare **Dispatch** step now live in its sub-steps."""
+        text = _peer_review_text()
+        assert "**Dispatch**" not in text, "peer-review.md points at the bare **Dispatch** step"
+        headings = set(re.findall(r"\*\*(Dispatch: [^*]+)\.\*\*", text))
+        references = set(re.findall(r"\*\*(Dispatch: [^*]+[^.*])\*\*", text))
+        assert references and references <= headings, sorted(references - headings)
+
+    @pytest.mark.parametrize("token", [
+        "the round is ended as **Dispatch: round end** defines.",
+        "A mid-round refusal is never the round-not-started case **Dispatch: `begin` refused** describes for the cold call.",
+        "The round's scratch end state, defined in **Dispatch: round end**, removes every lane with the round.",
+    ])
+    def test_warm_scratch_rules_point_at_the_dispatch_sub_step_holding_them(self, token):
+        """The warm scratch paragraphs name the Dispatch sub-step that holds each rule
+        they defer to: the round end and the refused round-start begin."""
+        assert token in _peer_review_text(), token
+
     @pytest.mark.parametrize("step, gone", [
         ("Remediation", "**Review scratch** defines"),
         ("Re-check", "When **Review scratch** calls"),
@@ -2920,9 +2940,10 @@ def test_the_documented_failed_shape_is_what_the_helper_prints():
 
 
 def _peer_review_paragraph(marker: str) -> str:
-    """The blank-line-delimited paragraph of peer-review.md holding marker, folded."""
+    """The blank-line-delimited paragraph of peer-review.md holding marker, folded; a
+    line of only spaces or tabs counts as blank."""
     text = _peer_review_text()
-    hits = [block for block in text.split("\n\n") if marker in block]
+    hits = [block for block in re.split(r"\n[ \t]*\n", text) if marker in block]
     assert len(hits) == 1, f"peer-review.md has {len(hits)} paragraphs holding {marker!r}"
     return _folded(hits[0])
 
