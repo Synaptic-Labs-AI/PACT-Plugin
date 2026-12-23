@@ -709,8 +709,9 @@ class TestReviewScratchLifecycle:
          "root: unsafe, misnamed, holding another session's marker, opened but not listable, which the message "
          "names as `cannot read root`, or moved by another session's sweep, which the message names as `root "
          "moved`; or a refused round: unsafe, not a plain directory inside the root, partly deleted by another command "
-         "and not removable, or holding a `tmp` that "
-         "is not a directory or cannot be inspected) or 3 (free space below the threshold or unmeasurable) "
+         "and not removable, removed by another command while `begin` was creating it, or holding a `tmp` that "
+         "is not a directory or cannot be inspected or a `.pact-review-begun` that is not a regular file or cannot "
+         "be inspected) or 3 (free space below the threshold or unmeasurable) "
          "without creating a usable round and prints no JSON", (
          "the begin failure contract — no usable round and no JSON on 1/2/3")),
         ("Dispatch: `begin` refused", "usable round and prints no JSON: do not dispatch into the round and surface the refusal to the user.", (

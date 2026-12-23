@@ -160,8 +160,16 @@ def make_round(root, label, mtime=None, files=()):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("x", encoding="utf-8")
     if mtime is not None:
+        record_begin(round_dir, mtime)
         os.utime(round_dir, (mtime, mtime))
     return round_dir
+
+
+def record_begin(round_dir, when):
+    """Date the round's last begin, which ranks it."""
+    record = round_dir / review_scratch.BEGIN_RECORD
+    record.touch(mode=0o600)
+    os.utime(record, (when, when))
 
 
 def round_names(root):
@@ -239,14 +247,14 @@ def test_retention_boundaries(tmp_path, capsys, keep, expected):
     assert (round_names(root) if root.exists() else None) == expected
 
 
-def test_retention_orders_by_mtime_not_name(tmp_path, capsys):
+def test_retention_orders_by_the_last_begin_not_number_or_directory_mtime(tmp_path, capsys):
     root = make_root(tmp_path)
-    make_round(root, "r11", mtime=1_000)
-    make_round(root, "r10", mtime=2_000)
-    make_round(root, "r2", mtime=3_000)
-    rc, _out, _err = run(capsys, "prune", "--root", str(root), "--keep", "2")
-    assert rc == 0
-    assert round_names(root) == ["r10", "r2"]
+    for label, begun, changed in (("r2", 3_000, 1_000), ("r10", 2_000, 2_000), ("r11", 1_000, 3_000)):
+        os.utime(make_round(root, label, mtime=begun), (changed, changed))
+    for keep, left in (("2", ["r10", "r2"]), ("1", ["r2"])):
+        rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", keep)
+        assert rc == 0, err
+        assert round_names(root) == left, err
 
 
 def test_containment_positive_control(tmp_path, capsys):
@@ -546,7 +554,7 @@ def test_begin_without_lane_creates_only_the_round_and_tmp(tmp_path, capsys):
     )
     assert rc == 0
     payload = json.loads(out)
-    assert sorted(path.name for path in (root / "r01").iterdir()) == ["tmp"]
+    assert sorted(path.name for path in (root / "r01").iterdir()) == [review_scratch.BEGIN_RECORD, "tmp"]
     assert payload["scratch_dir"] == payload["round_dir"] == str(root / "r01")
 
 
@@ -1101,6 +1109,7 @@ def test_unsafe_candidate_does_not_consume_a_retention_slot(tmp_path, capsys):
     unsafe = make_round(root, "r1", mtime=3_000, files=("tmp/keep.txt",))
     safe_old = make_round(root, "r2", mtime=2_000, files=("tmp/old.txt",))
     safe_new = make_round(root, "r3", mtime=1_000)
+    os.utime(safe_new, (9_000, 9_000))  # the newest by number and by directory time, the oldest by begin
     os.chmod(unsafe, 0o770)
     os.chmod(root, 0o755)  # not private, so begin's strict check applies
     rc, _out, err = run(
@@ -2576,7 +2585,7 @@ def test_begin_refuses_a_bad_target_entry_though_another_tree_stands_at_its_path
     assert rc_plain == review_scratch.REFUSED and f"review-scratch: refused: {refusal}\n" in err_plain, err_plain
     assert swapped == ["in"] and (rc, err) == (rc_plain, err_plain), (swapped, err)
     assert all(path.is_dir() for path in old), err
-    assert sorted(os.listdir(clean)) == ["tmp", "warm"]
+    assert sorted(os.listdir(clean)) == [review_scratch.BEGIN_RECORD, "tmp", "warm"]
 
 
 @needs_non_root
@@ -6861,7 +6870,7 @@ def test_begin_prunes_the_rounds_of_the_root_it_opened_when_another_tree_stands_
     rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r01", "--min-free-gb", "0")
     assert rc == 0, err
     make_round(root, "r02", mtime=9_000)
-    os.utime(root / "r01", (1_000, 1_000))
+    record_begin(root / "r01", 1_000)
     other = tmp_path / "other"
     other.mkdir(mode=0o700)
     make_round(other, "r01", mtime=9_000)
@@ -6984,7 +6993,7 @@ def test_begin_refuses_when_its_root_is_moved_aside_while_it_creates_the_round(t
         assert not (aside / label).exists(), sorted(os.listdir(aside))
     else:
         # The lane and its tmp are removed, and no lane marker was written: the check precedes it.
-        assert sorted(os.listdir(aside / label)) == ["tmp"], sorted(os.listdir(aside / label))
+        assert sorted(os.listdir(aside / label)) == [review_scratch.BEGIN_RECORD, "tmp"], sorted(os.listdir(aside / label))
 
 
 def test_end_refuses_an_unsafe_round_when_the_root_is_moved_aside_after_reading_it(tmp_path, capsys, monkeypatch):
@@ -7522,9 +7531,15 @@ def test_prune_holds_each_doomed_round_open_from_its_pin_until_its_removal_may_l
         assert listed is not None and listed[name] == review_scratch._listed_identity(pinned), (name, listed)
         start = len(events)
         if o_path:
-            assert confirmed is None, name  # nothing lets the pin go before the round is gone
+            assert confirmed is not None
+
+            def confirming_held():
+                check = confirmed()
+                os.fstat(pin)  # nothing lets the pin go before the round is gone
+                return check
+
             failures = real_remove(
-                parent_fd, name, display_path, warnings, expected=expected, confirmed=None, listed=listed
+                parent_fd, name, display_path, warnings, expected=expected, confirmed=confirming_held, listed=listed
             )
             if name not in gone:
                 os.fstat(pin)
@@ -7535,9 +7550,10 @@ def test_prune_holds_each_doomed_round_open_from_its_pin_until_its_removal_may_l
         def confirming():
             assert ("open", name) in events[start:], (name, events[start:])  # its own first open ran first
             os.fstat(pin)  # still held when the first open confirms it
-            confirmed()
+            check = confirmed()
             assert name in gone, name  # released by the confirmation itself
             released.append(name)
+            return check
 
         return real_remove(
             parent_fd, name, display_path, warnings, expected=expected, confirmed=confirming, listed=listed

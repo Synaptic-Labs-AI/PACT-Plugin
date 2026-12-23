@@ -38,6 +38,7 @@ INTERNAL_ERROR = 5
 ROOT_PREFIX = "pact-review-"
 SESSION_MARKER = ".pact-review-session"
 LANE_MARKER_PREFIX = ".pact-review-lane-"
+BEGIN_RECORD = ".pact-review-begun"  # in a round; its mtime is the round's last begin, see _round_rank
 ROUND_RE = re.compile(r"r[0-9]+")
 LANE_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
 SESSION_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
@@ -315,6 +316,21 @@ removal is not covered. Any second try takes a directory by name only as the
 failed try left it (same ctime), so a directory made at that name since, even
 one that reused its inode, is kept.
 
+Newest rounds. How new a round is, for the --keep of prune and begin, is when
+it was last begun, never when something in it changed. As its last step each
+begin, with or without --lane, puts a new .pact-review-begun file in its round,
+dated now or one second after the newest other round, whichever is later: a
+begin that adds a lane to an older round makes that round the newest, and a
+clock set back never makes an older round win. Of two rounds with the same date
+the higher number is newer. A round without that file, one an older version
+made or one whose first begin was stopped before that step, ranks behind every
+round with one, and among those the higher number is newer. Anything but a
+plain file at that name counts as no file. One that cannot be read counts as
+dated by the round directory's own modification time. A round begun again after
+prune or begin listed it is kept as one changed since. After a clock was set
+back by more than 1 h, a file dated ahead keeps the root from a sweep until the
+clock has caught up.
+
 Unfinished deletes. Just before a delete by end, prune, begin or a sweep
 removes the first thing from a round, it sets the sticky bit on the round's
 directory; when it cannot, it removes nothing from that round and reports it. A
@@ -323,9 +339,12 @@ and --keep: the next prune or begin removes what a killed delete left of it,
 and so does an end of that round. One that still cannot be fully removed (a
 mount in it, say) is tried again, and named in failed= (exit 4), by each of
 them. Two commands can delete one round at once: what the other removes first
-is no failure, and failed= can name only what is still there. On a filesystem
-that drops the sticky bit this does not hold: what a killed delete left there
-can rank as the newest round.
+is no failure, and failed= can name only what is still there. A command killed
+right after it set the bit, before its first removal, leaves a whole round with
+the bit set, and the next prune or begin deletes it all the same: such a round
+in an aside that begin renames back to the root's name is not kept. On a
+filesystem that drops the sticky bit this does not hold: what a killed delete
+left there can rank as the newest round.
 
 Exit codes. Exit 0 means ok. Exit 1 means a usage error (a malformed --session,
 --label or --lane, a value flag given more than once, a relative --root or
@@ -420,7 +439,21 @@ Unfinished deletes in review-scratch --help), begin removes what is left of it
 together with the rounds it prunes, after every check that does not concern
 that round, lists it in pruned= and makes the round afresh. When it cannot
 remove it, or another command starts to delete the round before begin has
-opened it, begin refuses (exit 2) and does not use it.
+opened it, begin refuses (exit 2) and does not use it. In an aside begin
+renames back to the root's name, a round whose delete the sweep had started is
+not kept.
+
+Begin's last step is the .pact-review-begun file that makes its round the
+newest (see Newest rounds in review-scratch --help). When it cannot write that
+file it refuses with exit 1 ('cannot write begin record'), names what it pruned
+in pruned=, and removes what it made; an existing round keeps its earlier file.
+Anything but a plain file at that name in an existing round is refused (exit 2,
+'begin record must be a regular file') before anything is removed. Until that
+step a prune can remove a new round, so begin then checks that what it made is
+still there and that no delete of the round has started, and otherwise refuses
+(exit 2, 'another command removed this round, or started to, while begin was
+creating it'); a removal that makes an earlier step fail is refused with that
+step's error. Either way, re-run begin.
 
 A begin with --lane that finds its round missing creates it empty and warns
 ('recreated it empty'): send the rebuild message to the round's reviewers
@@ -1398,6 +1431,35 @@ def write_lane_marker(round_dir, lane, parent_fd=None):
     return True
 
 
+def write_begin_record(root_real, root_fd, round_fd, label):
+    """Make label the newest round: put a fresh begin record in it, dated now or one
+    second (some filesystems keep whole seconds) after the newest other round,
+    whichever is later, so a clock set back never makes an older round win. Return
+    the record's fstat. It is made under a name of this process alone and renamed
+    over the old one, so a kill leaves the old record or the new, and the rename
+    changes the round's ctime, which a delete that listed the round earlier checks."""
+    path = os.path.join(root_real, label, BEGIN_RECORD)
+    temporary = f"{BEGIN_RECORD}-{os.getpid()}-{os.urandom(4).hex()}"
+    made = False
+    try:
+        others = [rank[1] for _, name, rank in scan_rounds(root_real, root_fd)[0] if name != label]
+        stamp = max([int(_now() * 10**9)] + [other + 10**9 for other in others])
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=round_fd)
+        made = True
+        try:
+            os.utime(fd, ns=(stamp, stamp))
+            record_st = os.fstat(fd)
+        finally:
+            os.close(fd)
+        os.replace(temporary, BEGIN_RECORD, src_dir_fd=round_fd, dst_dir_fd=round_fd)
+    except OSError as exc:
+        if made:
+            _unlink_at(round_fd, temporary)
+        # Exit 1, as for a lane marker that cannot be written.
+        raise UsageError(f"cannot write begin record {quoted(path)}: {_error_text(exc)}")
+    return record_st
+
+
 def check_dir_safety(path, role, private_root=False, dir_fd=None):
     """Refuse a root or target round another user could have tampered with.
 
@@ -1712,11 +1774,26 @@ def resolve_orphan_hours(flag_value):
     return hours
 
 
+def _round_rank(dir_fd, round_name, st):
+    """How new a round is, larger is newer: (1, mtime_ns of its begin record), or
+    (0, 0) without a plain file there, when the round number alone decides (what an
+    older version's killed delete left has a fresh directory mtime). A record that
+    cannot be read counts as one dated by the directory's mtime (st), so the error
+    never makes the newest round the oldest. round_name "" is dir_fd itself."""
+    try:
+        record = os.stat(os.path.join(round_name, BEGIN_RECORD), dir_fd=dir_fd, follow_symlinks=False)
+    except (FileNotFoundError, NotADirectoryError):
+        return 0, 0
+    except OSError:
+        return 1, st.st_mtime_ns
+    return (1, record.st_mtime_ns) if stat.S_ISREG(record.st_mode) else (0, 0)
+
+
 def scan_rounds(root, fd, stats=None):
-    """Round candidates newest first; mtimes captured once at scan time.
+    """Round candidates newest first; ranks captured once at scan time.
 
     Returns (candidates, warnings, skipped): candidates are (path, label,
-    mtime) tuples ordered by (-mtime, -numeric label); entries that are not
+    _round_rank) tuples, a tie going to the higher number; entries that are not
     directories or cannot be read are returned as warnings and as skipped
     labels, and never become candidates. It lists fd, the root opened at
     root, never the path, so a root moved aside and back cannot swap the
@@ -1746,8 +1823,9 @@ def scan_rounds(root, fd, stats=None):
                 continue
             if stats is not None:
                 stats[entry.name] = entry_st
-            candidates.append((path, entry.name, entry_st.st_mtime))
-    candidates.sort(key=lambda item: (-item[2], -int(item[1][1:])))
+            # After the lstat: a begin that records in between changes the ctime too.
+            candidates.append((path, entry.name, _round_rank(fd, entry.name, entry_st)))
+    candidates.sort(key=lambda item: (item[2], int(item[1][1:])), reverse=True)
     return candidates, warnings, skipped
 
 
@@ -1864,17 +1942,19 @@ def _pin_releaser(pins, label):
 
 
 def remove_listed_rounds(root_fd, items, stats, pins, command, warnings, failures, pruned):
-    """Remove the rounds in items ((path, label, mtime) from scan_rounds) so that
+    """Remove the rounds in items ((path, label, rank) from scan_rounds) so that
     no round other than the one listed is removed. Each is compared with its
     lstat in stats (the listing's) and held open in pins, at most _pin_cap() at
     once, before any is removed; see _pin_releaser for when its removal releases
     the pin. A round that cannot be held is kept with the cannot-hold warning,
-    one changed or made again since its lstat with the changed-round warning; one
+    one changed, made again or begun again since its lstat with the changed-round warning; one
     already gone counts as pruned. Returns (listed, kept): the _listed_identity of
     each round tried, by label, as its last failed attempt left it (so a retry
     takes only that very directory, unchanged since), and the labels kept. A pin
     of a failed removal stays in pins for a retry; the caller closes what is left."""
     cap = _pin_cap()
+    ranks = {label: rank for _, label, rank in items}
+    begun = set()  # labels a begin recorded itself in after the listing
     held = []  # (path, label, False when held, else why not, pin identity)
     for path, label, _ in items:
         listed = _listed_identity(stats[label])
@@ -1911,14 +1991,30 @@ def remove_listed_rounds(root_fd, items, stats, pins, command, warnings, failure
             kept.append(label)
             continue
         identity = {label: pinned}
-        removed = safe_remove_at(
-            root_fd, label, path, warnings, confirmed=_pin_releaser(pins, label), listed=identity,
-        )
+
+        def begun_since(fd, label=label):
+            if _round_rank(fd, "", stats[label]) > ranks[label]:
+                begun.add(label)
+            return label in begun
+
+        def confirmed(release=_pin_releaser(pins, label), check=begun_since):
+            if release is not None:
+                release()
+            return check
+
+        removed = safe_remove_at(root_fd, label, path, warnings, confirmed=confirmed, listed=identity)
+        if label in begun:
+            _release_pin(pins, label, kept=True)
+            warnings.append(_changed_round_warning(path, command))
+            kept.append(label)
+            continue
         if removed and identity[label] == pinned and _identity_changed(removed):
-            # Changed before this removal touched it: when another command's delete did
-            # that, it is no failure.
+            # Changed before this removal touched it: when another command's delete or a
+            # begin did that, it is no failure.
             try:
-                started = _being_deleted(os.stat(label, dir_fd=root_fd, follow_symlinks=False))
+                started = _being_deleted(
+                    os.stat(label, dir_fd=root_fd, follow_symlinks=False)
+                ) or _round_rank(root_fd, label, stats[label]) > ranks[label]
             except OSError:
                 started = False  # gone since: the caller drops what is no longer there
             if started:
@@ -2098,7 +2194,7 @@ def _out_of_memory(path):
 
 
 def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, guard=None,
-                 mount_fails=False, rounds=None):
+                 mount_fails=False, rounds=None, in_use=None):
     """Remove every entry of an open directory, never following a symlink.
 
     rounds says which directory is a round to mark as being deleted (_being_deleted):
@@ -2110,6 +2206,11 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
     root back with the round whole. When it cannot be set, nothing in the round is
     removed: "self" raises _MarkFailed, "children" records the round as a failure
     and goes on.
+
+    in_use, when given with "self", is called with fd just before the mark is set and
+    just after; when true the mark is taken off and _IdentityChanged raised, with
+    nothing removed. begin writes its record and then looks for the mark, so of a
+    begin and a delete at once at least one sees the other.
 
     keep, when given, names a top-level entry the walk leaves in place.
 
@@ -2165,7 +2266,18 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
             if not mode & stat.S_ISVTX:
                 if guard is not None:
                     guard()
+                if in_use is not None and in_use(top["fd"]):
+                    raise _IdentityChanged()
                 os.fchmod(top["fd"], mode | stat.S_ISVTX)
+                try:
+                    # Again: the round can be in use again since the checks above.
+                    if guard is not None:
+                        guard()
+                    if in_use is not None and in_use(top["fd"]):
+                        raise _IdentityChanged()
+                except BaseException:
+                    os.fchmod(top["fd"], mode)
+                    raise
         except OSError as exc:
             raise _MarkFailed(exc) from exc
         try:
@@ -2478,7 +2590,8 @@ def _remove_tree_at(parent_fd, name, display_path, failures, warnings, seen, con
     A directory other than the one an earlier attempt opened under name records
     IDENTITY_CHANGED and nothing in it is removed; see open_dir_at for the one
     window in which its mode can still change. confirmed, when given, runs once
-    this open has been checked, before anything in the directory is touched. With
+    this open has been checked, before anything in the directory is touched; what it
+    returns is clear_dir_fd's in_use. With
     track, seen[name] becomes the directory's _listed_identity as this attempt
     leaves it (an fstat error keeps the earlier one: a retry then fails when that
     one holds a change time, and checks only (st_dev, st_ino) when it does not)."""
@@ -2491,14 +2604,16 @@ def _remove_tree_at(parent_fd, name, display_path, failures, warnings, seen, con
         failures.append(_Failure((display_path, IDENTITY_CHANGED)))
         return
     try:
-        if confirmed is not None:
-            confirmed()
+        in_use = None if confirmed is None else confirmed()
         if _mounted_apart(fd, parent_fd):
             failures.append(_Failure((display_path, MOUNT_POINT)))  # a mount at the target: nothing in it is touched
             return
         os.fchmod(fd, _owner_mode(os.fstat(fd)))
         try:
-            clear_dir_fd(fd, display_path, failures, warnings, rounds="self")
+            clear_dir_fd(fd, display_path, failures, warnings, rounds="self", in_use=in_use)
+        except _IdentityChanged:  # a begin recorded itself in it: nothing was removed
+            failures.append(_Failure((display_path, IDENTITY_CHANGED)))
+            return
         except _MarkFailed as failed:
             failures.append(_failure(display_path, failed.error))
             return
@@ -6124,6 +6239,14 @@ def cmd_begin(args, progress=None):
             if checked_state is not None and not stat.S_ISDIR(checked_state.st_mode):
                 raise Refusal(f"scratch path must be a directory: {quoted(checked)}")
 
+        if target_state is not None and not unfinished:
+            record_path = os.path.join(round_dir, BEGIN_RECORD)
+            record_state = _state_beneath(
+                root_fd, os.path.join(args.label, BEGIN_RECORD), record_path, "cannot verify begin record"
+            )
+            if record_state is not None and not stat.S_ISREG(record_state.st_mode):
+                raise Refusal(f"begin record must be a regular file: {quoted(record_path)}")
+
         # A lane directory with no marker is registered only when it is a stopped
         # lane begin's residue, judged here so a refused begin destroys nothing.
         if lane_dir is not None and not unfinished and marker_st is None and _state_beneath(
@@ -6159,8 +6282,8 @@ def cmd_begin(args, progress=None):
             doomed = [item for item in candidates if item[0] == round_dir] + doomed
         # Set from this call's own mkdirs below, never from a check made before the
         # sweep: a same-label begin can create the round while the sweep runs.
-        created_round = created_tmp = created_lane = created_lane_tmp = False
-        round_fd = tmp_fd = lane_fd = lane_tmp_fd = lane_st = None
+        created_round = created_tmp = created_lane = created_lane_tmp = made_marker = False
+        round_fd = tmp_fd = lane_fd = lane_tmp_fd = lane_st = round_st = record_st = None
     except BaseException:
         os.close(root_fd)
         raise
@@ -6484,6 +6607,7 @@ def cmd_begin(args, progress=None):
                 progress.made.append(round_dir)
             elif _being_deleted(os.fstat(round_fd)):
                 raise Refusal("another command started to delete this round")
+            round_st = os.fstat(round_fd)
             tmp_fd, created_tmp = ensure_private_child(round_fd, "tmp", tmp_dir)
             if created_tmp:
                 progress.made.append(tmp_dir)
@@ -6504,12 +6628,23 @@ def cmd_begin(args, progress=None):
             ensure_root_at_path(root_fd, root_real, creating=True)
             if lane_dir is not None and write_lane_marker(round_dir, args.lane, parent_fd=round_fd):
                 confirm_registered_lane(round_fd, args.lane, lane_dir, created_lane, lane_st)
+                made_marker = True
                 if not created_lane:
                     warnings.append(
                         f"review-scratch: warning: lane {quoted(lane_dir)} had no marker and was "
                         f"empty or held only an empty tmp, as a lane begin stopped before writing "
                         f"its marker leaves; begin registered it"
                     )
+            # Last, so a begin that stops before it never makes its round the newest. Until
+            # it is there a prune can remove the round, so what begin hands out is judged after it.
+            record_st = write_begin_record(root_real, root_fd, round_fd, args.label)
+            handed = [(root_fd, args.label, round_fd), (round_fd, "tmp", tmp_fd)]
+            if lane_dir is not None:
+                handed += [(round_fd, args.lane, lane_fd), (lane_fd, "tmp", lane_tmp_fd)]
+            if _being_deleted(os.fstat(round_fd)) or not all(
+                _still_at(parent_fd, name, os.fstat(fd)) for parent_fd, name, fd in handed
+            ):
+                raise Refusal("another command removed this round, or started to, while begin was creating it; re-run begin")
         except (OSError, Refusal, UsageError) as exc:
             # Close every child descriptor BEFORE the rollback: on Darwin,
             # rmdir of a directory with an open fd fails EBUSY, which would
@@ -6517,6 +6652,10 @@ def cmd_begin(args, progress=None):
             # open because the rollback removes through it. The finally must
             # not double-close these, so they are cleared.
             had_round_fd = round_fd is not None
+            if made_marker and args.lane is not None:
+                _unlink_at(round_fd, LANE_MARKER_PREFIX + args.lane)
+            if created_round and _still_at(round_fd, BEGIN_RECORD, record_st):
+                _unlink_at(round_fd, BEGIN_RECORD)
             had_lane_fd = lane_fd is not None
             for fd in (lane_tmp_fd, lane_fd, tmp_fd, round_fd):
                 if fd is not None:
@@ -6541,7 +6680,9 @@ def cmd_begin(args, progress=None):
                     )
                     return None
 
-            if had_round_fd and (created_tmp or created_lane or created_lane_tmp):
+            # A round made again at the name since is another begin's.
+            mine = _still_at(root_fd, args.label, round_st)
+            if had_round_fd and mine and (created_tmp or created_lane or created_lane_tmp):
                 round_fd = reopen(root_fd, args.label, round_dir)
             if had_lane_fd and created_lane_tmp and round_fd is not None:
                 lane_fd = reopen(round_fd, args.lane, lane_dir)
@@ -6564,7 +6705,7 @@ def cmd_begin(args, progress=None):
             if round_fd is not None:
                 os.close(round_fd)
                 round_fd = None
-            if created_round:
+            if created_round and mine:
                 cleanup_failures.extend(rmdir_at(root_fd, args.label, round_dir))
             # A path that is gone is not a leftover, so the failed= report must
             # not name it.
