@@ -1065,7 +1065,7 @@ class TestReviewScratchLifecycle:
 
     def test_no_scratch_handoff_carries_the_hard_link_rule(self):
         """The hard-link rule is the sweep's, stated in its help, the CHANGELOG,
-        pause and refresh; no Task B text or cold prompt in peer-review.md
+        pause, refresh and wrap-up; no Task B text or cold prompt in peer-review.md
         repeats it (the lead's own warning to the user may), and the Dispatch
         paragraph no longer lists what the sweep may spend before its shell timeout.
         Only a word-for-word return of the old wording (after folding) is caught."""

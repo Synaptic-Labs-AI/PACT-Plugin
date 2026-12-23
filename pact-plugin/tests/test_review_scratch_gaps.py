@@ -2686,8 +2686,9 @@ def test_what_prune_says_of_a_root_it_leaves_is_what_a_later_sweep_does(
     """prune --keep 0 names every hand-made entry and late round directory in a root
     it leaves and prints one line on what a later sweep does to that root, or none
     for a root moved aside or replaced; a replaced one gets a line that its name
-    holds something else now. A real sweep by another session then does
-    that: it never removes a root prune said it keeps."""
+    holds something else now. A real sweep by another session then never removes a
+    root prune said it keeps; one prune said a sweep can remove, it removes unless it
+    cannot list what is in it or others can write to it."""
     with monkeypatch.context() as patch:
         left = _LeftRoot(tmp_path, patch)
         state(left)
@@ -4408,12 +4409,15 @@ def test_a_begin_whose_round_a_delete_takes_around_its_record_refuses(tmp_path, 
     assert (_tree(root / "r04") if (root / "r04").exists() else None) == left, err
 
 
-@pytest.mark.parametrize("command", ["prune", "begin"])
-@pytest.mark.parametrize("when", ["listed", "held", "just-before-the-mark", "at-the-mark"])
-def test_a_round_begun_again_before_its_first_removal_is_kept(tmp_path, capsys, monkeypatch, command, when, no_root_lock):
+@pytest.mark.parametrize("command, keep", [("prune", "2"), ("prune", "0"), ("begin", "3")])
+@pytest.mark.parametrize("when", ["listed", "held", "before-the-delete", "just-before-the-mark", "at-the-mark"])
+def test_a_round_begun_again_before_its_first_removal_is_kept(
+    tmp_path, capsys, monkeypatch, command, keep, when, no_root_lock
+):
     """A real begin that adds a lane to an older round after prune or begin listed it,
     up to the instant the round is marked, keeps the round whole and unmarked; when it
-    came before that instant the mark is never set, so no kill can leave it."""
+    came before that instant the mark is never set, so no kill can leave it. The warning
+    of a prune --keep 0 says that the root is kept too."""
     root = _whole_rounds(tmp_path)
     ran, inode = [], os.lstat(root / "r01").st_ino
     marks, real_fchmod = [], os.fchmod
@@ -4446,17 +4450,40 @@ def test_a_round_begun_again_before_its_first_removal_is_kept(tmp_path, capsys, 
         monkeypatch.setattr(review_scratch, "scan_rounds", then("scan", review_scratch.scan_rounds))
     elif when == "held":
         monkeypatch.setattr(review_scratch, "_holds_listed", then("holds", review_scratch._holds_listed))
+    elif when == "before-the-delete":
+        monkeypatch.setattr(review_scratch, "safe_remove_at", then("remove", review_scratch.safe_remove_at, True, lambda _fd, name, *_: name == "r01"))
     elif when == "just-before-the-mark":
         # The delete's first listing of the round it opened; its first removal follows.
         monkeypatch.setattr(os, "scandir", then("scandir", os.scandir, only=lambda fd: isinstance(fd, int) and os.fstat(fd).st_ino == inode))
     else:
-        monkeypatch.setattr(os, "fchmod", then("fchmod", os.fchmod, True, lambda _fd, mode: mode & stat.S_ISVTX))
-    argv = ["prune", *_ARGS, str(root), "--keep", "2"] if command == "prune" else _begin_argv(root, "r04", "--keep", "3")
-    rc, _out, err = run(capsys, *argv)
+        monkeypatch.setattr(os, "fchmod", then("fchmod", os.fchmod, True, lambda fd, mode: mode & stat.S_ISVTX and os.fstat(fd).st_ino == inode))
+    argv = ["prune", *_ARGS, str(root)] if command == "prune" else _begin_argv(root, "r04")
+    rc, _out, err = run(capsys, *argv, "--keep", keep)
     assert ran[0].returncode == review_scratch.OK, ran[0].stderr
-    assert rc == review_scratch.OK and f"{command} kept {_q(root / 'r01')}: it changed after" in err, err
+    tail = ", so the root is kept" if keep == "0" else ""
+    assert rc == review_scratch.OK, err
+    assert f"{command} kept {_q(root / 'r01')}: it changed after {command} listed the root{tail}\n" in err, err
     assert set(WHOLE) - {"tmp/t"} <= set(_tree(root / "r01")) and (root / "r01" / "sec-x" / "tmp").is_dir(), err
     assert not _marked(root / "r01") and marks == ([True, False] if when == "at-the-mark" else []), marks
+
+
+def test_a_changed_round_prune_kept_that_is_gone_by_its_report_is_not_called_pruned(tmp_path, capsys, monkeypatch):
+    root = _whole_rounds(tmp_path)
+    real_scan, real_leftovers = review_scratch.scan_rounds, review_scratch.leftovers_still_present
+
+    def scan(*args, **kwargs):
+        listed = real_scan(*args, **kwargs)
+        (root / "r01" / "late").touch()
+        return listed
+
+    def leftovers(*args):
+        shutil.rmtree(root / "r01")  # another process removes it
+        return real_leftovers(*args)
+
+    monkeypatch.setattr(review_scratch, "scan_rounds", scan)
+    monkeypatch.setattr(review_scratch, "leftovers_still_present", leftovers)
+    rc, _out, err = run(capsys, "prune", *_ARGS, str(root), "--keep", "1")
+    assert rc == review_scratch.OK and "review-scratch: prune keep=1 kept=r03 pruned=r02 skipped=r01\n" in err, err
 
 
 # begin, prune and end take one lock on the root for the whole command.
@@ -4750,8 +4777,8 @@ def test_without_lock_support_a_command_works_as_before_and_says_nothing(tmp_pat
 
 @pytest.mark.parametrize("command", _COMMANDS)
 def test_the_root_stays_locked_until_the_last_change_and_is_free_after(tmp_path, capsys, monkeypatch, command):
-    """At each change of the disk after the lock is taken, the removal of the root
-    included, another command finds the root locked; no child process inherits the
+    """At each directory made, name replaced, entry removed and time set after the lock
+    is taken, the removal of the root included, another command finds the root locked; no child process inherits the
     lock, and taking it changes no time."""
     if sys.platform == "darwin" and command == "prune-0":
         pytest.skip("an open directory cannot be removed there, so prune lets the root go first")
