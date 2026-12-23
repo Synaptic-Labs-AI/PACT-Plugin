@@ -1,16 +1,8 @@
 """Arms for review_scratch.py branches no other test covered.
 
-Each arm pins one deletion- or refusal-deciding branch so that breaking the
-branch reds the arm: the future-slack edge of the sweep's liveness rule; the
-heartbeat's foreign-owner refusal and its rewrite of a whitespace-only marker;
-the private-root owner check (end and prune included); the identity re-check
-before a swept root's final rmdir; a leftover's active window (its age, a recent
-change time, a second sweeper leaving a live aside alone, and a running delete
-re-stamping its aside); the rename back never replacing a re-created root, with
-and without a native no-replace rename; the session-tag check (a non-hex sweep or
-begin); the exit-3 lines naming a disabled sweep and the roots kept without
-judging; wrap-up's sweep keeping a root an earlier sweep could not delete; and
-the usage and task-template text these depend on.
+Each arm pins one branch that decides a deletion, a refusal, an exit code or what a
+line says, so that breaking the branch reds the arm. The tests are grouped by the
+rule they pin; a comment above a group names it where the test names do not.
 """
 
 import contextlib
@@ -2685,8 +2677,9 @@ _LEFT_STATES = [
 def test_what_prune_says_of_a_root_it_leaves_is_what_a_later_sweep_does(
     tmp_path, capsys, monkeypatch, state, code, says, swept, hand_made, late
 ):
-    """prune --keep 0 names every hand-made entry and late round directory in a root
-    it leaves and prints one line on what a later sweep does to that root, or none
+    """prune --keep 0 names the hand-made entries and late round directories it sees in a
+    root it leaves (not one put in too late for it to list, nor all of them once it stops
+    with exit 5) and prints one line on what a later sweep does to that root, or none
     for a root moved aside or replaced; a replaced one gets a line that its name
     holds something else now. A real sweep by another session then never removes a
     root prune said it keeps; one prune said a sweep can remove, it removes unless it
@@ -3664,11 +3657,12 @@ def test_a_round_that_cannot_be_marked_loses_nothing_and_is_reported(tmp_path, c
     assert (root / "r02").exists() is (command == "end")
 
 
-def test_a_delete_that_enters_a_marked_round_keeps_its_mark(tmp_path):
+@pytest.mark.parametrize("mode", [0o1700, 0o1500], ids=["owner-bits-set", "owner-write-missing"])
+def test_a_delete_that_enters_a_marked_round_keeps_its_mark(tmp_path, mode):
     """A sweep that enters a round an earlier delete marked, and stops there, leaves
-    the mark: its owner-only chmod never clears it."""
+    the mark, also when it gives the round the owner write bit it lacks."""
     root = _whole_rounds(tmp_path, labels=("r01",))
-    os.chmod(root / "r01", 0o1700)
+    os.chmod(root / "r01", mode)
     aside = _aside_of(root)
     _delete_aside(aside, touch=lambda: aside.exists() and os.rename(aside, root))
     assert _marked(root / "r01") and _tree(root / "r01") == WHOLE
@@ -3693,9 +3687,12 @@ def test_no_repair_chmod_clears_a_rounds_mark(tmp_path, monkeypatch, repair):
     root = _whole_rounds(tmp_path, labels=("r01",))
     root_fd = os.open(root, os.O_RDONLY)
     try:
-        for opened in (review_scratch.open_dir_at,
-                       lambda fd, name: review_scratch.ensure_private_child(fd, name, "shown")[0]):
-            os.chmod(root / "r01", 0o1000, follow_symlinks=repair != "no-follow-chmod")
+        def begins(fd, name):
+            return review_scratch.ensure_private_child(fd, name, "shown")[0]
+
+        # 0o1750 needs no repair to open, so begin's own chmod is what changes it.
+        for opened, mode in ((review_scratch.open_dir_at, 0o1000), (begins, 0o1000), (begins, 0o1750)):
+            os.chmod(root / "r01", mode, follow_symlinks=repair != "no-follow-chmod")
             fd = opened(root_fd, "r01")
             assert stat.S_IMODE(os.fstat(fd).st_mode) == 0o1700
             review_scratch._restore_mode(fd, 0o500)
@@ -3925,14 +3922,17 @@ def test_begin_refused_for_another_reason_leaves_a_partly_deleted_round_as_it_is
     assert rc == review_scratch.REFUSED and _tree(root / "r01") == WHOLE and _marked(root / "r01"), err
 
 
-def test_begin_refuses_a_round_another_command_starts_to_delete_after_its_check(tmp_path, capsys, monkeypatch):
-    """A delete of the target started after begin judged it is seen on the opened round."""
+@pytest.mark.parametrize("mode", [0o700, 0o750], ids=["private", "group-readable"])
+def test_begin_refuses_a_round_another_command_starts_to_delete_after_its_check(tmp_path, capsys, monkeypatch, mode):
+    """A delete of the target started after begin judged it is seen on the opened round,
+    also when begin takes a group permission off that round as it opens it."""
     root = _whole_rounds(tmp_path)
+    os.chmod(root / "r01", mode)
     real = review_scratch.ensure_private_child
 
     def racing(parent_fd, name, display_path):
         if name == "r01":
-            os.chmod(root / "r01", 0o1700)
+            os.chmod(root / "r01", stat.S_ISVTX | mode)
         return real(parent_fd, name, display_path)
 
     monkeypatch.setattr(review_scratch, "ensure_private_child", racing)
@@ -4384,6 +4384,21 @@ def test_a_failed_begin_that_cannot_remove_its_lane_marker_still_says_it_registe
     rc, _out, err = run(capsys, *_begin_argv(root, "r02", "--keep", "3", "--lane", "sec-x"))
     assert rc == review_scratch.USAGE and (root / "r02" / marker).exists(), err
     assert f"review-scratch: warning: lane {_q(lane)} {RESIDUE_WARNING}" in err, err
+
+
+def test_a_failed_begin_whose_lane_marker_is_already_gone_does_not_say_it_registered_the_lane(tmp_path, capsys, monkeypatch):
+    """A marker someone else removed first is gone all the same, so the lane is not registered."""
+    root = _whole_rounds(tmp_path)
+    marker = root / "r02" / (review_scratch.LANE_MARKER_PREFIX + "sec-x")
+    (root / "r02" / "sec-x").mkdir(mode=0o700)
+
+    def unrecorded(*_args, **_kwargs):
+        marker.unlink()
+        raise review_scratch.UsageError("cannot write begin record")
+
+    monkeypatch.setattr(review_scratch, "write_begin_record", unrecorded)
+    rc, _out, err = run(capsys, *_begin_argv(root, "r02", "--keep", "3", "--lane", "sec-x"))
+    assert rc == review_scratch.USAGE and not marker.exists() and RESIDUE_WARNING not in err, err
 
 
 def test_a_prune_beside_a_begin_never_leaves_it_handing_out_a_round_that_is_gone(tmp_path, capsys, monkeypatch, no_root_lock):
@@ -4861,7 +4876,6 @@ def test_the_root_stays_locked_until_the_last_change_and_is_free_after(tmp_path,
     if sys.platform == "darwin" and command == "prune-0":
         pytest.skip("an open directory cannot be removed there, so prune lets the root go first")
     root = _whole_rounds(tmp_path)
-    ino = os.lstat(root).st_ino
     probe = os.open(root, os.O_RDONLY)
     real_lock, seen, taken = review_scratch._lock_root, [], []
 
@@ -4897,7 +4911,7 @@ def test_the_root_stays_locked_until_the_last_change_and_is_free_after(tmp_path,
         rc, _out, err = run(capsys, *_COMMANDS[command](root))
     assert rc == review_scratch.OK, err
     assert taken == [(True, False, True)] and seen and all(held for _name, held in seen), (taken, seen)
-    assert not busy() and (command == "prune-0") == (not root.exists()) and os.fstat(probe).st_ino == ino
+    assert not busy() and (command == "prune-0") == (not root.exists())
     os.close(probe)
 
 
