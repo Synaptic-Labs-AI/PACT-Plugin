@@ -228,6 +228,13 @@ class _Parser(argparse.ArgumentParser):
         self.register("action", None, _StoreOnce)
         self.register("action", "store", _StoreOnce)
 
+    def parse_known_args(self, *args, **kwargs):
+        """As argparse's, without _StoreOnce's bookkeeping in the namespace returned."""
+        parsed, extras = super().parse_known_args(*args, **kwargs)
+        if hasattr(parsed, "_given_flags"):
+            delattr(parsed, "_given_flags")
+        return parsed, extras
+
     def error(self, message):
         sys.stderr.write(f"review-scratch: error: {message}\n")
         example = EXAMPLES.get(self.prog.rsplit(" ", 1)[-1])
@@ -378,9 +385,9 @@ that changed within the last {LEFTOVER_ACTIVE_SECONDS / 3600:g} h and is dated a
 naming the aside, and creates nothing. Re-run begin once that path is
 gone or has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h; if no sweep is running, renaming the aside
 back to the root's name keeps this session's rounds. An aside changed longer
-ago or dated further ahead, one not yours, group- or other-writable or on
-another device, or a parent or aside begin cannot read does not stop it. A
-begin that finds no root and no such recent aside first renames the most
+ago or dated further ahead, one not yours, with any group or other permission
+or on another device, or a parent or aside begin cannot read does not stop it.
+A begin that finds no root and no such recent aside first renames the most
 recently used aside whose own marker names this session (the one whose marker
 it refreshed last, which no sweep changes; a marker dated over {FUTURE_SLACK_SECONDS / 3600:g} h ahead
 counts as used least recently) back to the root's name, so its
@@ -459,6 +466,14 @@ is well-formed but not 8 lowercase hex characters, skips the sweep with a
 warning; any error inside the sweep stops it with a warning, and begin goes on
 to create the round and keeps its own exit.
 
+Each of begin's cleanup steps (the check of what it made and where its root
+is, closing each directory it holds, releasing the rounds it held) runs
+whatever the others do; one that fails while an error is already leaving, or
+after begin printed its exit-3 refusal, is printed as 'review-scratch: warning:
+begin could not STEP: "TYPE: MESSAGE"' and that exit and message stand. The
+'begin renamed ASIDE ... back to ROOT' warning is printed on every exit after
+the rename, a refusal or usage error included.
+
 Output: one JSON object on stdout when the round is created (also on exit 4),
 none on exit 1, 2, 3 or 5. Keys: root, round_dir, scratch_dir, tmp, tmpdir_len,
 pruned, swept (empty on a lane begin), lane and lane_tmp (null without --lane)
@@ -522,16 +537,16 @@ the listing's) is kept with 'prune kept PATH: it changed after prune listed the
 root, so the root is kept'. In both cases, with --keep 0, the root and its
 marker stay (root=left). A listed round it cannot hold open to check is kept
 the same way, with 'prune kept PATH: cannot hold it open to check it is the
-round listed: ERROR', where ERROR is the open's error or, for a round past half
-the soft RLIMIT_NOFILE, 'N rounds are held open already, half the descriptor
-limit; a later run removes it'. A listed round already gone counts as pruned. A
-root that is absent reports kept=- pruned=- skipped=- and exits 0; when a sweep
-moved it aside and the aside's own marker names this session, a warning names
-every such aside: once no sweep is running, renaming one aside back to the root
-keeps its rounds (copy what is needed out of any other), while once an aside
-has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds the root absent renames the most
-recently used such aside back, and a sweep can discard any other when it judges
-it idle.
+round listed: ERROR, so the root is kept', where ERROR is the open's error or,
+for a round past half the soft RLIMIT_NOFILE, 'N rounds are held open already,
+half the descriptor limit; a later run removes it'. A listed round already gone
+counts as pruned. A root that is absent reports kept=- pruned=- skipped=- and
+exits 0; when a sweep moved it aside and the aside's own marker names this
+session, a warning names every such aside: once no sweep is running, renaming
+one aside back to the root keeps its rounds (copy what is needed out of any
+other), while once an aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds
+the root absent renames the most recently used such aside back, and a sweep can
+discard any other when it judges it idle.
 Prints no JSON.
 """
 
@@ -541,9 +556,9 @@ h; set by --orphan-hours or PACT_REVIEW_ORPHAN_HOURS, 0 disables, other values
 below {MIN_ORPHAN_HOURS:g} or so large that twice it in seconds is not a finite number exit 1). A
 disabled sweep checks the --parent argument (a relative or '..' path exits 1)
 but never opens the parent, so a missing or unsafe parent is not refused. A
-candidate is a same-device pact-review-<8 hex> directory you own, not group- or
-other-writable, whose marker names its tag or, with no marker, which holds an
-rNN directory; one with no marker and no rNN directory is kept unless empty
+candidate is a same-device pact-review-<8 hex> directory you own with no group
+or other permission, whose marker names its tag or, with no marker, which holds
+an rNN directory; one with no marker and no rNN directory is kept unless empty
 (see below). A root or aside of yours on another device than --parent, or on
 Linux on another mount (a mount at it), is kept without judging it as 'other
 device' or 'mount point', recorded, to remove by hand. A moved-aside leftover
@@ -638,22 +653,23 @@ recorded. The no-marker, marker-mismatch, unusable-marker ('marker: ...', a
 marker that is not a regular file of yours, or one it cannot read for a lasting
 error; a one-off error opening it is judged again, not recorded, and a lasting
 one on a root holding a cannot-delete record gets that record's remove-by-hand
-line, the record kept), group/other-writable, other-device, mounted-root,
-entry-limit, walk-limit, mount-point, unreadable-directory and no-evidence
-keeps are also recorded in .pact-review-sweep-cache in your own root; while the
-root is unchanged within the orphan age the next sweep reuses the record
-('(cached)'), except that an unreadable-directory record lapses once that
-directory changes (as when its permissions are restored), the sweep command
-judges an entry-limit root again, and a round-start begin then skips a
-no-marker, marker-mismatch, unusable-marker, group/other-writable, other-device
-or mounted root without the warning. A root a round-start begin's budget leaves
+line, the record kept), group/other-writable, group/other-accessible,
+other-device, mounted-root, entry-limit, walk-limit, mount-point,
+unreadable-directory and no-evidence keeps are also recorded in
+.pact-review-sweep-cache in your own root; while the root is unchanged within
+the orphan age the next sweep reuses the record ('(cached)'), except that an
+unreadable-directory record lapses once that directory changes (as when its
+permissions are restored), the sweep command judges an entry-limit root again,
+and a round-start begin then skips a no-marker, marker-mismatch,
+unusable-marker, group/other-writable, group/other-accessible, other-device or
+mounted root without the warning. A root a round-start begin's budget leaves
 after walking it is recorded too: it makes a later round-start begin skip that
 root while the record holds and visit it last once it lapses, and sweep itself
 walks it once the safety checks pass; a sweep without --dry-run that finishes
 then drops the record, while --dry-run and a sweep stopped by an error write no
 cache, so the record stays until a sweep that finishes drops it or it lapses at
-the orphan age. A root the sweep command finds live past {WALK_LIMIT} entries, or
-that holds a budget record or an earlier such record, is recorded (again on
+the orphan age. A root the sweep command finds live past {WALK_LIMIT} entries,
+or that holds a budget record or an earlier such record, is recorded (again on
 each such run) as 'found live by the sweep command' instead, dated by the
 newest counted entry the sweep command reaches within {WALK_ON_LIMIT} entries past the
 first fresh one, unless a directory it cannot read that someone may search, a
@@ -1159,8 +1175,7 @@ def refresh_session_marker_at(root_fd, root_display, session, warnings):
             if error is None:
                 raise Refusal(f"short write to session marker {quoted(display)}")
         if error is not None:
-            warnings.append(cannot + _error_text(error))
-            return
+            warnings.append(cannot + _error_text(error))  # the time update failed; the marker stands
         warnings.append(marker_recreated_warning(root_display))
         return
 
@@ -1710,11 +1725,15 @@ def _pin_round(root_fd, name, listed):
             if _listed_identity(before) != listed:
                 return None, None, None
             repaired = []
-            pin = open_dir_at(root_fd, name, expected=listed, check=lambda: repaired.append(True))
+            pin = open_dir_at(
+                root_fd, name, expected=listed, check=lambda: repaired.append(True), apart=_apart_from(root_fd)
+            )
             checked = listed[:2] if repaired else listed
             mode = stat.S_IMODE(before.st_mode) if repaired else None
     except _IdentityChanged:
         return None, None, None
+    except _MountApart:
+        return None, MOUNT_POINT, None  # found before the repair chmod: its mode is untouched
     except FileNotFoundError:
         raise  # gone since the listing: removed, as safe_remove_at counts it
     except OSError as exc:
@@ -1850,10 +1869,11 @@ def _changed_round_warning(path, command):
 
 def _unheld_round_warning(path, command, why):
     """The warning for a listed round prune or begin keeps because it cannot hold
-    it open to check it."""
+    it open to check it; prune's keeps the root too."""
+    tail = ", so the root is kept" if command == "prune" else ""
     return (
         f"review-scratch: warning: {command} kept {quoted(path)}: cannot hold it open "
-        f"to check it is the round listed: {why}"
+        f"to check it is the round listed: {why}{tail}"
     )
 
 
@@ -1862,13 +1882,25 @@ class _IdentityChanged(Exception):
     open's. Not an OSError, so no handler for a failed open swallows it."""
 
 
-def open_dir_at(parent_fd, name, expected=None, check=None):
+class _MountApart(Exception):
+    """open_dir_at found the directory it would repair on another device or mount
+    than its caller allows, before its chmod; nothing was changed. Not an OSError,
+    so no handler for a failed open swallows it."""
+
+
+def open_dir_at(parent_fd, name, expected=None, check=None, apart=None):
     """Open a directory relative to its parent, refusing a symlink leaf.
 
     A mode-000 directory cannot be opened, so recover by chmodding the name
     first. With expected, the (st_dev, st_ino) of an earlier open of this name,
-    a directory that differs raises _IdentityChanged before that chmod. check,
-    when given, is called just before that chmod and raises to stop it.
+    a directory that differs raises _IdentityChanged before that chmod. apart,
+    when given, is called with the entry's lstat and its O_PATH descriptor (None
+    where there is none) before that chmod; True raises _MountApart, so a
+    directory on another device or mount keeps its mode. On Linux it judges the
+    O_PATH descriptor of the very entry the chmod changes; elsewhere it compares
+    st_dev only, from a no-follow stat taken before the chmod, so a mount made at
+    the name between that stat and the chmod has its mode changed. check, when
+    given, is called just before that chmod and raises to stop it.
     Ownership and containment of the candidate were checked before the delete
     started. The chmod never follows a link another user could swap in at the
     name: on Linux it goes through an O_PATH descriptor of the very entry checked;
@@ -1885,13 +1917,15 @@ def open_dir_at(parent_fd, name, expected=None, check=None):
         if hasattr(os, "O_PATH") and os.path.isdir(PROC_FD_DIR):
             path_fd = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent_fd)
             try:
-                if not _check_repair(os.fstat(path_fd), expected, check, name):
+                if not _check_repair(os.fstat(path_fd), expected, check, name, apart, path_fd):
                     raise
                 os.chmod(os.path.join(PROC_FD_DIR, str(path_fd)), 0o700)
             finally:
                 os.close(path_fd)
         else:
-            if not _check_repair(os.stat(name, dir_fd=parent_fd, follow_symlinks=False), expected, check, name):
+            if not _check_repair(
+                os.stat(name, dir_fd=parent_fd, follow_symlinks=False), expected, check, name, apart
+            ):
                 raise
             if os.chmod in os.supports_follow_symlinks:
                 try:
@@ -1908,13 +1942,16 @@ def open_dir_at(parent_fd, name, expected=None, check=None):
         return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
 
 
-def _check_repair(st, expected, check, name):
+def _check_repair(st, expected, check, name, apart=None, path_fd=None):
     """open_dir_at's checks before its repair chmod: False for a non-directory (the
-    open's PermissionError then stands); raises for another directory or a failed check."""
+    open's PermissionError then stands); raises for another directory, one mounted
+    apart, or a failed check."""
     if not stat.S_ISDIR(st.st_mode):
         return False
     if expected is not None and _listed_identity(st)[: len(expected)] != expected:
         raise _IdentityChanged(name) from None
+    if apart is not None and apart(st, path_fd):
+        raise _MountApart(name) from None
     if check is not None:
         check()
     return True
@@ -2045,12 +2082,28 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
                         failures.append(_failure(os.path.join(frame["path"], entry.name), exc))
         return iter(names)
 
+    def mount_point(path):
+        """Record a child mounted apart from the root: a failure, or one warning."""
+        if mount_fails:
+            failures.append(_Failure((path, MOUNT_POINT)))
+            return
+        message = f"review-scratch: warning: skipped {quoted(path)}: mount point"
+        if message not in warnings:
+            warnings.append(message)
+
+    def apart_from_root(st, path_fd):
+        """open_dir_at's apart check, as the open child is judged below."""
+        return st.st_dev != root_dev or (path_fd is not None and _other_mount(path_fd, fd, root_mount))
+
     def enter(parent, name, path, relisted=False, expected=None):
         """Open name under parent's fd and push its frame; record a failure instead."""
         try:
-            child_fd = open_dir_at(parent["fd"], name, expected, check=guard)
+            child_fd = open_dir_at(parent["fd"], name, expected, check=guard, apart=apart_from_root)
         except _IdentityChanged:
             failures.append(_Failure((path, IDENTITY_CHANGED)))
+            return
+        except _MountApart:
+            mount_point(path)  # found before its repair chmod, so its mode is untouched
             return
         except FileNotFoundError:
             return  # vanished after the scan or before the re-list: already gone
@@ -2088,12 +2141,7 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
             # A different-device child, or on Linux a child on another mount (a
             # same-device bind mount); a mount at the target itself is not detected.
             os.close(child_fd)
-            if mount_fails:
-                failures.append(_Failure((path, MOUNT_POINT)))
-                return
-            message = f"review-scratch: warning: skipped {quoted(path)}: mount point"
-            if message not in warnings:
-                warnings.append(message)
+            mount_point(path)
             return
         frame = {
             "fd": child_fd, "path": path, "parent_fd": parent["fd"], "name": name,
@@ -2247,15 +2295,28 @@ def _same_as_first(seen, key, fd, whole=True):
     return _listed_identity(st)[:size] == first[:size]
 
 
-def _reopen_dir_at(parent_fd, name, seen, key):
+def _apart_from(ref_fd):
+    """open_dir_at's apart check against ref_fd, as _mounted_apart judges an open
+    directory: another device, or on Linux another mount."""
+    def apart(st, path_fd):
+        if st.st_dev != os.fstat(ref_fd).st_dev:
+            return True
+        return path_fd is not None and _other_mount(path_fd, ref_fd, [MOUNT_UNREAD])
+    return apart
+
+
+def _reopen_dir_at(parent_fd, name, seen, key, mount_ref=None):
     """open_dir_at for a name an attempt may open again; None when it holds a
     directory other than the one first opened under key, found before any chmod
     (seen maps each key to its first open's (st_dev, st_ino), or to a
-    _listed_identity). Without seen there is no check."""
+    _listed_identity). Without seen there is no check. With mount_ref, a
+    directory to repair that is mounted apart from it raises _MountApart before
+    the chmod."""
     repaired = []
     try:
         fd = open_dir_at(
-            parent_fd, name, None if seen is None else seen.get(key), check=lambda: repaired.append(True)
+            parent_fd, name, None if seen is None else seen.get(key), check=lambda: repaired.append(True),
+            apart=None if mount_ref is None else _apart_from(mount_ref),
         )
     except _IdentityChanged:
         return None
@@ -2286,8 +2347,13 @@ def _remove_tree_at(parent_fd, name, display_path, failures, warnings, seen, con
     window in which its mode can still change. confirmed, when given, runs once
     this open has been checked, before anything in the directory is touched. With
     track, seen[name] becomes the directory's _listed_identity as this attempt
-    leaves it (an fstat error keeps the earlier one, which a retry then fails)."""
-    fd = _reopen_dir_at(parent_fd, name, seen, name)
+    leaves it (an fstat error keeps the earlier one: a retry then fails when that
+    one holds a change time, and checks only (st_dev, st_ino) when it does not)."""
+    try:
+        fd = _reopen_dir_at(parent_fd, name, seen, name, mount_ref=parent_fd)
+    except _MountApart:
+        failures.append(_Failure((display_path, MOUNT_POINT)))  # found before its repair chmod
+        return
     if fd is None:
         failures.append(_Failure((display_path, IDENTITY_CHANGED)))
         return
@@ -2418,9 +2484,10 @@ def _clear_tmp_once(round_path, failures, warnings, parent_fd, name, seen):
     tmp = os.path.join(round_path, "tmp")
     expected = seen.get(os.curdir)
     if expected is not None:
-        # With the round's identity known (from begin's listing, or from the first
-        # attempt's open on a retry), its name is checked first, so a round swapped in
-        # that cannot be searched (mode 000) is reported, not just warned about below.
+        # With the round's identity known (from begin's stat of the round just before
+        # the clear, or from the first attempt's open on a retry), its name is checked
+        # first, so a round swapped in that cannot be searched (mode 000) is reported,
+        # not just warned about below.
         try:
             rst = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
         except OSError:
@@ -2441,20 +2508,26 @@ def _clear_tmp_once(round_path, failures, warnings, parent_fd, name, seen):
     if not stat.S_ISDIR(st.st_mode):
         return
     try:
-        round_fd = _reopen_dir_at(parent_fd, name, seen, os.curdir)
+        round_fd = _reopen_dir_at(parent_fd, name, seen, os.curdir, mount_ref=parent_fd)
     except FileNotFoundError:
         return
     except OSError as exc:
         inspect_warning(round_path, exc, warnings)
+        return
+    except _MountApart:
+        failures.append(_Failure((round_path, MOUNT_POINT)))  # found before its repair chmod
         return
     if round_fd is None:
         failures.append(_Failure((round_path, IDENTITY_CHANGED)))
         return
     try:
         try:
-            tmp_fd = _reopen_dir_at(round_fd, "tmp", seen, "tmp")
+            tmp_fd = _reopen_dir_at(round_fd, "tmp", seen, "tmp", mount_ref=parent_fd)
         except OSError as exc:
             inspect_warning(tmp, exc, warnings)
+            return
+        except _MountApart:
+            failures.append(_Failure((tmp, MOUNT_POINT)))  # found before its repair chmod
             return
         if tmp_fd is None:
             failures.append(_Failure((tmp, IDENTITY_CHANGED)))
@@ -2536,11 +2609,14 @@ def _clear_lane_tmps_once(round_path, failures, warnings, parent_fd, name, seen)
     open_dir_at for the window in which its mode can still change.
     """
     try:
-        round_fd = _reopen_dir_at(parent_fd, name, seen, os.curdir)
+        round_fd = _reopen_dir_at(parent_fd, name, seen, os.curdir, mount_ref=parent_fd)
     except FileNotFoundError:
         return
     except OSError as exc:
         inspect_warning(round_path, exc, warnings)
+        return
+    except _MountApart:
+        failures.append(_Failure((round_path, MOUNT_POINT)))  # found before its repair chmod
         return
     if round_fd is None:
         failures.append(_Failure((round_path, IDENTITY_CHANGED)))
@@ -2549,8 +2625,11 @@ def _clear_lane_tmps_once(round_path, failures, warnings, parent_fd, name, seen)
         for lane in registered_lanes(round_fd, round_path, warnings):
             lane_path = os.path.join(round_path, lane)
             try:
-                lane_fd = _reopen_dir_at(round_fd, lane, seen, lane)
+                lane_fd = _reopen_dir_at(round_fd, lane, seen, lane, mount_ref=parent_fd)
             except FileNotFoundError:
+                continue
+            except _MountApart:
+                failures.append(_Failure((lane_path, MOUNT_POINT)))  # found before its repair chmod
                 continue
             except OSError as exc:
                 if exc.errno in (errno.ELOOP, errno.ENOTDIR):
@@ -2596,7 +2675,13 @@ def _clear_lane_tmps_once(round_path, failures, warnings, parent_fd, name, seen)
                 if not stat.S_ISDIR(lane_tmp_st.st_mode):
                     continue
                 try:
-                    lane_tmp_fd = _reopen_dir_at(lane_fd, "tmp", seen, os.path.join(lane, "tmp"))
+                    lane_tmp_fd = _reopen_dir_at(
+                        lane_fd, "tmp", seen, os.path.join(lane, "tmp"), mount_ref=parent_fd
+                    )
+                except _MountApart:
+                    # Found before its repair chmod: nothing in it is touched.
+                    failures.append(_Failure((os.path.join(lane_path, "tmp"), MOUNT_POINT)))
+                    continue
                 except OSError as exc:
                     inspect_warning(os.path.join(lane_path, "tmp"), exc, warnings)
                     continue
@@ -2740,6 +2825,43 @@ def rmdir_root(root_real, root_st):
     finally:
         os.close(parent_fd)
     return [], False
+
+
+ROOT_LEFT_NAMES_MAX = 64  # entries a failed root removal names, so a full root costs one bounded listing
+
+
+def root_entries_left(root_real, root_st):
+    """Up to ROOT_LEFT_NAMES_MAX paths of the entries with a name this tool does not
+    make in the root at root_real, listed through its parent without following a
+    link and only while the name still holds the directory root_st describes; []
+    on any error. A root whose removal failed is listed so an entry put in after
+    prune's last listing is named."""
+    name = os.path.basename(root_real)
+    try:
+        parent_fd = os.open(os.path.dirname(root_real), os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return []
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+    except OSError:
+        return []
+    finally:
+        os.close(parent_fd)
+    try:
+        st = os.fstat(fd)
+        if (st.st_dev, st.st_ino) != (root_st.st_dev, root_st.st_ino):
+            return []
+        with os.scandir(fd) as entries:
+            hand_made = (
+                entry.name for entry in entries
+                if not (ROUND_RE.fullmatch(entry.name) or _is_marker_or_cache(entry.name))
+            )
+            names = [name for _, name in zip(range(ROOT_LEFT_NAMES_MAX), hand_made)]
+    except OSError:
+        return []
+    finally:
+        os.close(fd)
+    return [os.path.join(root_real, entry) for entry in sorted(names)]
 
 
 def _leftover_active(st):
@@ -3311,6 +3433,8 @@ def _candidate_unsafe(st, parent_dev):
         return "foreign owner"
     if st.st_mode & 0o022:
         return "group/other-writable"
+    if st.st_mode & 0o077:
+        return "group/other-accessible"  # prune calls such a root shared, so its marker can outlive late entries
     if st.st_dev != parent_dev:
         return "other device"
     return None
@@ -3911,7 +4035,7 @@ class _SweepCandidate:
         symlink, a non-directory or another user's entry is not reported.
         Recorded like a no-marker root, so a round-start begin warns once until
         the record lapses at the orphan age; the sweep command reports it each run."""
-        if reason not in ("group/other-writable", "other device", MOUNT_ROOT_REASON):
+        if reason not in ("group/other-writable", "group/other-accessible", "other device", MOUNT_ROOT_REASON):
             return self.skip(reason)
         cached = self.cache_in.get(self.name)
         if (
@@ -4993,7 +5117,7 @@ def _rebase_path(text, old, new):
     """text with each mention of path old, bare or as quoted() writes it, naming new
     instead; only a whole path component matches, so a longer sibling name is kept."""
     for src, dst in ((old, new), (quoted(old)[1:-1], quoted(new)[1:-1])):
-        text = re.sub(re.escape(src) + r'(?=/|"|$)', lambda _match, dst=dst: dst, text)
+        text = re.sub(re.escape(src) + r"""(?=/|"|'|$)""", lambda _match, dst=dst: dst, text)
     return text
 
 
@@ -5392,6 +5516,11 @@ def cmd_prune(args, progress=None):
         if not unsafe_left and not failures and root_st is not None:
             root_failures, gone = rmdir_root(root_real, root_st)
             failures.extend(root_failures)
+            if root_failures and not gone:
+                # Put in after the last listing: named like any other entry that keeps the root.
+                foreign.extend(
+                    path for path in root_entries_left(root_real, root_st) if path not in foreign
+                )
         elif root_st is not None and not is_present(root_real):
             gone = True
         if foreign:
@@ -5470,12 +5599,16 @@ def _holds_listed(root_fd, name, listed_id):
 
 
 def _left_unmarkable(root_fd, root_real, foreign):
-    """True when the root still holds, besides its marker, an entry with a name
-    this tool makes (such as a round a failure under a swapped-in link left), or
-    cannot be listed: the marker then stays, so a later sweep judges the root as
-    this session's. Any other entry not yet in foreign (one put in after the
-    listing) is appended to foreign, so it keeps the root but not the marker and
-    a later sweep keeps the root as no-marker.
+    """True when the root still holds, besides its marker, an entry
+    prune_root_children would take as this tool's own (such as a round a failure
+    under a swapped-in link left), or cannot be listed: the marker then stays, so
+    a later sweep judges the root as this session's. Each entry not yet in
+    foreign (one put in after the listing) is judged by name and lstat type as
+    that pass judges it: a name this tool does not make, or a non-empty
+    directory at the marker or cache names, is appended to foreign, so it keeps
+    the root but not the marker and a later sweep keeps the root as no-marker;
+    an empty directory at those names is removed, as that pass removes it; any
+    other entry, an lstat error included, keeps the marker.
     """
     known = {os.path.basename(path) for path in foreign} | {SESSION_MARKER}
     try:
@@ -5485,10 +5618,29 @@ def _left_unmarkable(root_fd, root_real, foreign):
         return True
     own = False
     for name in names:
-        if ROUND_RE.fullmatch(name) or _is_marker_or_cache(name):
+        path = os.path.join(root_real, name)
+        if not (ROUND_RE.fullmatch(name) or _is_marker_or_cache(name)):
+            foreign.append(path)
+            continue
+        try:
+            st = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            own = True  # that pass records the failure, which keeps the marker
+            continue
+        if not (stat.S_ISDIR(st.st_mode) and _is_marker_or_cache(name)):
             own = True
-        else:
-            foreign.append(os.path.join(root_real, name))
+            continue
+        try:
+            os.rmdir(name, dir_fd=root_fd)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
+                foreign.append(path)  # hand-made: the tool makes only files at these names
+            else:
+                own = True
     return own
 
 
@@ -5792,7 +5944,9 @@ def cmd_begin(args, progress=None):
         os.close(root_fd)
         raise
     pins = {}  # label: descriptor holding a round begin is about to remove; see remove_listed_rounds
-    in_flight = False  # set when an error leaves the block below, so cleanup never replaces it
+    # Set when an error leaves the block below, or when it returns exit 3 after printing
+    # its refusal, so a cleanup failure is a warning and never replaces that outcome.
+    in_flight = False
     # Every removal and every retained-tmp clear goes through this one descriptor
     # for the pinned root, held across the low-free-space extra prune and the
     # creation block, so a retarget of the --root path cannot redirect it and
@@ -5927,6 +6081,7 @@ def cmd_begin(args, progress=None):
                 warnings + exit3_sweep_lines,
                 failures,
             )
+            in_flight = True
             return BELOW_THRESHOLD
         if free < threshold_gb * GIB:
             if extra_prunable:
@@ -5963,6 +6118,7 @@ def cmd_begin(args, progress=None):
                     warnings + exit3_sweep_lines,
                     failures,
                 )
+                in_flight = True
                 return BELOW_THRESHOLD
             if free < threshold_gb * GIB:
                 if not sweeps:
@@ -6080,6 +6236,7 @@ def cmd_begin(args, progress=None):
                     warnings + exit3_sweep_lines,
                     failures,
                 )
+                in_flight = True
                 return BELOW_THRESHOLD
         # Create the round and its children through the still-held root
         # descriptor: mkdir and the EACCES repair are dir_fd-relative, so a
@@ -6226,8 +6383,9 @@ def cmd_begin(args, progress=None):
         attempt("release the rounds it held", lambda: release_pins(pins))
         attempt(f"close {quoted(root_real)}", lambda: os.close(root_fd))
         if cleanup_errors:
-            # An error already leaving keeps its exit and message: each cleanup failure is
-            # a warning line. Otherwise the first failure is the error, the rest warnings.
+            # An error already leaving, or an exit 3 already printed, keeps its exit and
+            # message: each cleanup failure is a warning line. Otherwise the first
+            # failure is the error, the rest warnings.
             first = None if in_flight else cleanup_errors.pop(0)[1]
             for what, exc in cleanup_errors:
                 error = quoted(f"{type(exc).__name__}: {_error_text(exc)}")
