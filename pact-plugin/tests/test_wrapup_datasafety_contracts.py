@@ -346,7 +346,7 @@ class TestStep3ReviewScratchSweep:
         # session's own root, which prune --keep 0 removes; pruning first would
         # make wrap-up's own sweep exit 4 on that undeletable root instead of
         # reporting the cached keep.
-        sweep = step3.rfind(" sweep --session 3f2a9c1e")  # the last sweep, so none may follow the prune
+        sweep = step3.rfind("sweep --session")  # the last sweep, so none may follow the prune
         prune = step3.find('prune --session 3f2a9c1e --root "${TMPDIR:-/tmp}/pact-review-3f2a9c1e" --keep 0')
         assert sweep != -1 and prune != -1, "step 3 lost the sweep or the prune"
         assert sweep < prune, "step 3 prunes the session's own root before a sweep"

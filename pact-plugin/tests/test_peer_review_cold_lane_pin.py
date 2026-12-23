@@ -3043,26 +3043,28 @@ def _one_printed(marker: str) -> list[str]:
 ])
 def test_each_sweep_warning_the_lead_reports_is_worded_as_the_helper_prints_it(warning):
     """The **Dispatch: `begin` created its round.** paragraph quotes each sweep
-    warning in the words review_scratch.py prints it, so rewording the helper's text
-    without the command file reds here."""
+    warning in the words review_scratch.py prints it, every fixed part in order inside
+    one quoted line, so rewording the helper's text without the command file reds here."""
     stopped = {fragments[0] for fragments in _printed("review-scratch: warning: sweep stopped: ")}
     assert len(stopped) == 1, stopped
     [prefix] = stopped
-    texts = {
-        "time-budget": lambda: _one_printed("time budget; left for the next sweep: "),
-        "skipped-roots": lambda: _one_printed("sweep skipped roots"),
+    lines = {
+        "time-budget": lambda: [_one_printed("time budget; left for the next sweep: ")],
+        "skipped-roots": lambda: [_one_printed("sweep skipped roots")],
         "entry-limit": lambda: [
-            review_scratch.UNJUDGED_PREFIX, review_scratch.UNJUDGED_MARK, review_scratch.ENTRY_LIMIT_REASON,
-            f"; {review_scratch.ENTRY_LIMIT_TAIL}",
+            [review_scratch.UNJUDGED_PREFIX, review_scratch.UNJUDGED_MARK, f"; {review_scratch.ENTRY_LIMIT_TAIL}"],
+            [review_scratch.ENTRY_LIMIT_REASON],
         ],
         "cannot-delete": lambda: [
-            *_one_printed("could not delete it, so remove"), f"{review_scratch.CANNOT_DELETE_REASON}: ",
+            _one_printed("could not delete it, so remove"), [f"{review_scratch.CANNOT_DELETE_REASON}: "],
         ],
-        "sweep-failed": lambda: _one_printed("review-scratch: warning: sweep failed "),
-        "parent-refusal": lambda: [f"{prefix}{fragment}" for fragment in _one_printed("sweep parent must be owned")],
+        "sweep-failed": lambda: [_one_printed("review-scratch: warning: sweep failed ")],
+        "parent-refusal": lambda: [[f"{prefix}{fragment}"] for fragment in _one_printed("sweep parent must be owned")],
     }[warning]()
     paragraph = _folded(_substep(_dispatch_block(), "Dispatch: `begin` created its round"))
-    assert [text for text in texts if _folded(text) not in paragraph] == [], texts
+    assert [
+        line for line in lines if not re.search("[^`]*".join(re.escape(_folded(part)) for part in line), paragraph)
+    ] == [], lines
 
 
 def _peer_review_paragraph(marker: str) -> str:

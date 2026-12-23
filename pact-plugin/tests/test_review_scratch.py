@@ -578,8 +578,7 @@ def test_end_refuses_a_symlinked_round(tmp_path, capsys):
 
 def test_end_reports_the_marker_it_recreated_before_a_refusal(tmp_path, capsys):
     """An end that recreates the root's missing session marker and then refuses its
-    round still prints the recreated warning; a begin that finds no marker writes
-    one with no such line."""
+    round still prints the recreated warning."""
     root = make_root(tmp_path)
     (root / "r1").symlink_to(tmp_path, target_is_directory=True)
     rc, _out, err = run(capsys, "end", "--root", str(root), "--label", "r1")
@@ -6282,31 +6281,50 @@ def test_an_aside_with_a_marker_goes_back_before_one_without(tmp_path, capsys, m
 
 @pytest.mark.parametrize("command", ["end", "prune"])
 @pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside-an-own-aside"])
-@pytest.mark.parametrize("damaged", [False, True], ids=["unopenable", "damaged-marker"])
+@pytest.mark.parametrize("fault", [
+    "unopenable", "damaged-marker", "unreadable-marker", "marker-stat-fails", "marker-of-another-user",
+])
 def test_an_absent_root_s_warning_never_promises_an_aside_begin_cannot_read(
-    tmp_path, capsys, monkeypatch, command, beside, damaged
+    tmp_path, capsys, monkeypatch, command, beside, fault
 ):
     """end and prune with an absent root name an aside whose directory or marker cannot
-    be read, or whose marker is not a session tag, as one begin will not rename back, to copy out of, after the aside it will
-    rename back when there is one."""
+    be read, or whose marker is not a session tag or another user's, as one begin will not
+    rename back, to copy out of, after the aside it will rename back when there is one."""
     parent, root, aside = _own_aside(tmp_path, capsys)
     unread = aside
     if beside:
         (unread,) = _own_aside_copies(parent, aside, "434343")
-    real_open = os.open
+    marker = unread / review_scratch.SESSION_MARKER
+    real_open, real_stat, real_fstat = os.open, os.stat, os.fstat
+    aside_ino, marker_ino = unread.stat().st_ino, marker.stat().st_ino
+    faulty = str(unread) if fault == "unopenable" else review_scratch.SESSION_MARKER
+    code = errno.EIO if fault == "marker-stat-fails" else errno.EACCES
+    error = OSError(code, os.strerror(code), faulty)
 
-    def unopenable(path, *args, **kwargs):
-        if path == str(unread):
-            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
-        return real_open(path, *args, **kwargs)
+    def failing(real):
+        def call(path, *args, **kwargs):
+            dir_fd = kwargs.get("dir_fd")
+            if path == faulty and (dir_fd is None or real_fstat(dir_fd).st_ino == aside_ino):
+                raise error
+            return real(path, *args, **kwargs)
+        return call
 
-    error = PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(unread))
-    if damaged:
-        (unread / review_scratch.SESSION_MARKER).write_text("not a tag!\n", encoding="utf-8")
+    def of_another_user(fd):
+        st = real_fstat(fd)
+        return st if st.st_ino != marker_ino else os.stat_result((*st[:4], st.st_uid + 1, *st[5:10]))
+
+    if fault == "damaged-marker":
+        marker.write_text("not a tag!\n", encoding="utf-8")
         why = "its marker is not a session tag"
+    elif fault == "marker-stat-fails":
+        monkeypatch.setattr(review_scratch.os, "stat", failing(real_stat))
+        why = f"{error}"
+    elif fault == "marker-of-another-user":
+        monkeypatch.setattr(review_scratch.os, "fstat", of_another_user)
+        why = f"session marker must be owned by the current user: {_q(marker)}"
     else:
-        monkeypatch.setattr(review_scratch.os, "open", unopenable)
-        why = f"cannot open it: {error}"
+        monkeypatch.setattr(review_scratch.os, "open", failing(real_open))
+        why = f"cannot open it: {error}" if fault == "unopenable" else f"cannot read session marker {_q(marker)}: {error}"
     extra = ("--label", "r01") if command == "end" else ("--keep", "1")
     rc, _out, err = run(capsys, command, "--root", str(root), "--session", OWN, *extra)
     assert rc == 0, err
@@ -6318,6 +6336,23 @@ def test_an_absent_root_s_warning_never_promises_an_aside_begin_cannot_read(
         f"review-scratch: warning: root moved aside by a sweep: {start}; begin will not rename back {_q(unread)} "
         f"({why}), {_NOT_BACK}"
     ], err
+
+
+def test_end_names_no_own_aside_that_is_gone_once_it_opens_it(tmp_path, capsys, monkeypatch):
+    """An aside deleted between end's listing of the parent and its open of it is not
+    named as one to copy out of."""
+    _parent, root, aside = _own_aside(tmp_path, capsys)
+    real_open, deleted = os.open, []
+
+    def gone_first(path, *args, **kwargs):
+        if path == str(aside):
+            shutil.rmtree(aside)
+            deleted.append(path)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "open", gone_first)
+    rc, _out, err = run(capsys, "end", "--root", str(root), "--session", OWN, "--label", "r01")
+    assert rc == 0 and deleted == [str(aside)] and "root moved" not in err, err
 
 
 def test_a_begin_refuses_when_a_sweep_takes_the_aside_it_was_renaming_back(tmp_path, capsys, monkeypatch):
@@ -9508,7 +9543,8 @@ def _hint_sites():
     helper handed the error as its exc parameter (as _failure and inspect_warning
     are). A text a handler returns for its caller to print (an f-string, str() of
     the error, or _error_text of it, alone or as an item of a returned tuple) is a
-    message of kind 'returned', and an error kept in a local (error = exc) is followed through the rest of
+    message of kind 'returned', as is the text a conditional expression gives where
+    isinstance(E, OSError) holds, and an error kept in a local (error = exc) is followed through the rest of
     its function, as is one rebuilt from it (error = OSError(exc.errno, ...)). A
     message held in a local is read from that local's assignments in the same scope.
     Bare is the name itself, str(name), or its errno or strerror, given as the whole
@@ -9705,6 +9741,8 @@ def _hint_sites():
                     shows(value, name) for v in ast.walk(node) for value in formatted(v)
                 ):
                     sites.setdefault(node.lineno, ("other", True, False))
+                if isinstance(node, ast.IfExp) and ast.unparse(node.test) == f"isinstance({name}, OSError)":
+                    judge(node.body, name, "returned", {})
         function = enclosing.get(id(body[0])) if body else None
         followed = {}
         for statement in (function.body if function is not None else body):
@@ -9757,7 +9795,7 @@ def test_every_failure_and_keep_reason_shows_its_error_through_the_open_file_hin
     assert {kind: counts[kind] >= floor for kind, floor in _HINT_FLOORS.items()} == dict.fromkeys(_HINT_FLOORS, True), counts
 
 
-_HINT_FLOORS = {"failure": 16, "keep": 11, "refusal": 30, "warning": 12, "returned": 3}
+_HINT_FLOORS = {"failure": 16, "keep": 11, "refusal": 30, "warning": 12, "returned": 4}
 
 
 _EMFILE_ERROR = OSError(errno.EMFILE, os.strerror(errno.EMFILE))
@@ -12575,11 +12613,12 @@ def test_a_record_is_replaced_for_a_root_whose_marker_is_refused(tmp_path, capsy
     assert root.is_dir()
 
 
-@pytest.mark.parametrize("swap", ["file", "link"])
+@pytest.mark.parametrize("swap", ["file", "link", "link-eloop"])
 def test_a_listed_directory_swapped_for_a_file_or_link_before_its_open_is_unlinked(tmp_path, monkeypatch, swap):
     """A listed directory swapped for a file (its open fails with ENOTDIR) or a link
-    (ELOOP) after the scan is unlinked by the walk itself, never followed: nothing
-    is left and nothing fails, and a link's target keeps its file."""
+    (ENOTDIR on Linux; ELOOP, which another system may give, is injected) after the
+    scan is unlinked by the walk itself, never followed: nothing is left and nothing
+    fails, and a link's target keeps its file."""
     victim = tmp_path / "victim"
     victim.mkdir(mode=0o700)
     (victim / "d").mkdir(mode=0o700)
@@ -12597,6 +12636,8 @@ def test_a_listed_directory_swapped_for_a_file_or_link_before_its_open_is_unlink
             else:
                 os.symlink(target, name, dir_fd=dir_fd)
             swapped.append(name)
+            if swap == "link-eloop":
+                raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), name)
         return real_open(dir_fd, name, expected, check)
 
     monkeypatch.setattr(review_scratch, "open_dir_at", open_after_swap)
@@ -18649,13 +18690,28 @@ def _printable_texts(tree):
     return texts
 
 
+# What follows a session-is-dead condition in a text that goes on after it, as the script
+# has it today: anything else could take the condition back ('. Otherwise after an hour').
+_AFTER_THE_CONDITION = (
+    " (a round, once its review is over). A name that holds a different directory",
+    ", as their lines below say. It counts the roots a sweep left aside",
+    ". An invalid PACT_REVIEW_ORPHAN_HOURS, ",
+    ". A moved-aside leftover that an interrupted sweep left behind ",
+    ". A directory below a root or an aside that the walk cannot read ",
+    "'. Either way, the line of one holding a cannot-delete record ",
+    ". An error reading, opening or listing a root before its walk ",
+    "; an error while checking that it is empty ",
+    ". Such an aside exits 4; ",
+    "'. A root renamed back, or an aside moved since that record was made ",
+)
+
+
 def _by_hand_without_its_condition(texts):
     """The sentence around each 'by hand' that no session-is-dead condition follows, one
-    that ends its clause: punctuation or the end comes next, and no 'or' after it. Of the
-    commas, only the one before 'as' ends it."""
+    that ends its text, but for a value filled in there, or goes on as listed above."""
     condition = re.compile(
         r" once (?:(?:its|that) session is dead|the session its marker names is dead|their sessions are dead"
-        r"|no session is using it)(?!\W*or\b)(?=$|[.;)'\"…]| \(|, as )",
+        r"|no session is using it)(?:…?$|" + "|".join(map(re.escape, _AFTER_THE_CONDITION)) + ")",
         re.IGNORECASE,
     )
     bare = []
@@ -18681,6 +18737,8 @@ def test_every_by_hand_text_waits_for_the_session_to_be_dead():
     for mention in _BY_HAND_MENTIONS:
         assert sum(text.count(mention) for text in texts) == 1, mention
         texts = [text.replace(mention, "") for text in texts]
+    for after in _AFTER_THE_CONDITION:
+        assert sum(text.count(after) for text in texts) == 1, after
     assert sorted(_by_hand_without_its_condition(texts)) == sorted(_BY_HAND_OF_ITS_OWN)
 
 
@@ -18695,6 +18753,15 @@ def test_every_by_hand_text_waits_for_the_session_to_be_dead():
         "remove it by hand once its session is dead; or after an hour",
         "remove it by hand once its session is dead (or after an hour)",
         "remove it by hand once its session is dead, unless it is large",
+        "remove it by hand once its session is dead; unless it is large",
+        "remove it by hand once its session is dead; otherwise after an hour",
+        "remove it by hand once its session is dead. Otherwise remove it after an hour",
+        "remove it by hand once its session is dead; sooner if it looks idle",
+        "remove it by hand once its session is dead (sooner if it looks idle)",
+        "remove it by hand once its session is dead, as soon as it looks idle",
+        "remove it by hand once its session is dead, as well as after an hour",
+        "remove it by hand once its session is dead; and also after an hour",
+        "remove it by hand once its session is dead; if unsure, remove it anyway",
         "remove it by hand once its session is deadlocked",
         f"it {_OWN_ROOT_BY_HAND}",
     ],
@@ -18702,7 +18769,8 @@ def test_every_by_hand_text_waits_for_the_session_to_be_dead():
 def test_the_by_hand_census_reports_unsafe_advice(advice):
     planted = ast.parse(f'f"sweep kept {{path}}; "\\\n"{advice}"\n')
     unsafe = _by_hand_without_its_condition(_printable_texts(planted))
-    assert unsafe == [f"sweep kept …; {advice}"] and unsafe[0] not in _BY_HAND_OF_ITS_OWN
+    first, stop, _rest = f"sweep kept …; {advice}".partition(". ")  # the sentence that holds it
+    assert unsafe == [first + stop.rstrip()] and unsafe[0] not in _BY_HAND_OF_ITS_OWN
 
 
 def _wrap_up_trigger(form, **fill):
@@ -21272,10 +21340,10 @@ def test_a_held_root_is_released_when_its_record_no_longer_holds(tmp_path, capsy
         tmp_path, monkeypatch, capsys, aside_itself=case == "stamps-changed"
     )
     if case == "entry-fixed":
-        rc, payload, err = _sweep_at(capsys, parent, offset, 25)
+        rc, payload, err = _sweep_at(capsys, parent, offset, 1)
         assert rc == 0 and _reasons(payload)[root.name].endswith("(cached)"), err  # held
-        # Fixed by hand 26 h on: the replaced file and r01 are dated then.
-        then = time.time() + (HELD_START_HOURS + 26) * HOUR
+        # Fixed by hand 2 h on: the replaced file and r01 are dated then.
+        then = time.time() + (HELD_START_HOURS + 2) * HOUR
         fresh = root / "r01" / "work.new"
         fresh.write_text("x", encoding="utf-8")
         before = (root / "r01" / "work.txt").stat().st_ino
@@ -21284,7 +21352,8 @@ def test_a_held_root_is_released_when_its_record_no_longer_holds(tmp_path, capsy
         for path in (root / "r01" / "work.txt", root / "r01"):
             os.utime(path, (then, then))
         monkeypatch.setattr(review_scratch, "remove_pinned_tree", REAL_REMOVE_PINNED_TREE)
-        rc, payload, err = _sweep_at(capsys, parent, offset, 51)
+        # Idle past the orphan age (24 h), while the record would still hold (48 h).
+        rc, payload, err = _sweep_at(capsys, parent, offset, 27)
         assert rc == 0 and payload["swept"] == [str(root)] and not root.exists(), err
         return
     if case == "stamps-changed":
@@ -22852,7 +22921,8 @@ def test_a_recheck_overrun_records_nothing_when_another_directory_holds_the_name
 def test_a_stale_root_the_budget_leaves_cannot_starve_the_roots_after_it(tmp_path, capsys, monkeypatch, spent):
     """A stale root slow enough to spend begin's budget every time, at its
     re-check or just before its rename, is recorded, and the next round-start
-    begin skips it while the record holds, so the root after it is swept, not starved."""
+    begin skips it while the record holds, so the root after it is swept, not starved.
+    One out of time before its rename is never moved aside."""
     monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
     clock = _monotonic_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
@@ -22883,6 +22953,8 @@ def test_a_stale_root_the_budget_leaves_cannot_starve_the_roots_after_it(tmp_pat
         assert rc == 0, err
         if label == "r01":
             assert other.name not in walked, walked
+            moved = any(base.startswith(review_scratch.SWEEPING_PREFIX) for base in walked)
+            assert moved is (spent == "at-the-recheck"), walked
             assert _budget_line(slow, other) in err, err
             _assert_budget_record(parent, slow)
             assert other.name not in _own_cache(parent), "a root never walked was recorded"
@@ -23110,7 +23182,7 @@ def _cache_entry_state(path):
         return ("symlink", os.readlink(path))
     if stat.S_ISFIFO(st.st_mode):
         return ("fifo", st.st_ino)
-    return ("file", path.read_bytes())
+    return ("file", st.st_ino, path.read_bytes())  # the inode tells a rewrite with the same bytes
 
 
 @pytest.mark.parametrize("kind", ["not-json", "deep-nesting", "oversized", "foreign-owner", "symlink", "fifo"])

@@ -3252,7 +3252,6 @@ def _marked(path):
 
 def _whole_rounds(tmp_path, labels=("r01", "r02", "r03")):
     root, _marker = make_review_root(tmp_path, TAG)
-    shutil.rmtree(root / "r01", ignore_errors=True)
     for number, label in enumerate(labels, 1):
         path = root / label
         path.mkdir(mode=0o700)
@@ -3629,7 +3628,7 @@ def test_a_sweep_marks_a_round_put_in_late_before_its_first_removal(tmp_path, mo
     assert failures == [] and not aside.exists() and marks == [True], (failures, marks)
 
 
-def _refuse_the_mark(monkeypatch, label="r01"):
+def _refuse_the_mark(monkeypatch):
     real = os.fchmod
 
     def fchmod(fd, mode):
@@ -3795,6 +3794,34 @@ def test_end_reports_a_failed_removal_when_its_root_cannot_be_read_after_it(tmp_
     assert f" left={_q(root / 'r01')}; failed=" in err and f"failed={_q(root / 'r01' / 'report')}: " in err, err
 
 
+def test_begin_names_a_partly_deleted_round_when_its_root_cannot_be_read_after_the_removal(tmp_path, capsys, monkeypatch):
+    """begin too reads the root before the removal: the refusal (exit 2) names the round it
+    could not remove, not an exit 5 for the fstat that fails after it."""
+    root = _whole_rounds(tmp_path)
+    os.chmod(root / "r01", 0o1700)
+    root_ino = root.stat().st_ino
+    real_fstat, real_remove, after = os.fstat, review_scratch.remove_listed_rounds, []
+
+    def fstat(fd):
+        st = real_fstat(fd)
+        if after and st.st_ino == root_ino:
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return st
+
+    def remove(*args, **kwargs):
+        result = real_remove(*args, **kwargs)
+        after.append(True)
+        return result
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "unlink", lambda *_args, **_kwargs: _raise_eperm())
+        mp.setattr(os, "fstat", fstat)
+        mp.setattr(review_scratch, "remove_listed_rounds", remove)
+        rc, _out, err = _begin(capsys, root, "--keep", "3")
+    assert after and rc == review_scratch.REFUSED, err
+    assert f"round {_q(root / 'r01')} is partly deleted and could not be removed" in err, err
+
+
 _THREE_REMOVALS = pytest.mark.parametrize("argv", [
     ("prune", "--keep", "0"), ("prune", "--keep", "1"),
     ("begin", "--label", "r04", "--keep", "1", "--orphan-hours", "0", "--min-free-gb", "0"),
@@ -3932,14 +3959,16 @@ def test_entries_vanishing_under_a_finished_delete_are_no_errors(tmp_path, capsy
     assert not (root / "r02").exists() and (root / "r01").exists() and (root / "r03").exists()
 
 
-@pytest.mark.parametrize("command", ["prune", "begin"])
+@pytest.mark.parametrize("command", ["prune", "prune-two", "begin"])
 @pytest.mark.parametrize("other", ["started", "finished", "reviewer"])
 def test_another_delete_of_a_round_just_before_this_ones_first_open_is_no_error(
     tmp_path, capsys, monkeypatch, command, other
 ):
     """A round another command starts to delete between this command's check and its
     first open is kept with a warning, and one it finished counts as pruned, both
-    exit 0; a reviewer's change in that window still fails as before."""
+    exit 0; a reviewer's change in that window still fails as before. So too when this
+    command has opened another round it removes before it ('two')."""
+    command, _, two = command.partition("-")
     root = _whole_rounds(tmp_path)
     real = review_scratch._holds_listed
 
@@ -3956,8 +3985,10 @@ def test_another_delete_of_a_round_just_before_this_ones_first_open_is_no_error(
         return held
 
     monkeypatch.setattr(review_scratch, "_holds_listed", then_other)
-    argv = ["--keep", "2"] if command == "prune" else ["--label", "r04", "--keep", "3", "--orphan-hours", "0", "--min-free-gb", "0"]
-    rc, _out, err = run(capsys, command, *_ARGS, str(root), *argv)
+    argv = ["--keep", "1" if two else "2"] if command == "prune" else [
+        "--label", "r04", "--keep", "3", "--orphan-hours", "0", "--min-free-gb", "0"
+    ]
+    rc, out, err = run(capsys, command, *_ARGS, str(root), *argv)
     if other == "reviewer":
         assert rc == review_scratch.DELETE_FAILED and f"failed={_q(root / 'r01')}: " in err, err
         assert (root / "r01" / "new").exists() and not _marked(root / "r01")
@@ -3965,6 +3996,11 @@ def test_another_delete_of_a_round_just_before_this_ones_first_open_is_no_error(
     assert rc == review_scratch.OK and "failed=" not in err, err
     assert (f"{command} kept {_q(root / 'r01')}: it changed after" in err) is (other == "started"), err
     assert (root / "r01").exists() is (other == "started")
+    if command == "begin":
+        pruned = {os.path.basename(path) for path in json.loads(out)["pruned"]}
+    else:
+        pruned = set(re.findall(r"r\d\d", err.partition(" pruned=")[2].partition(" ")[0]))
+    assert pruned == ({"r01"} if other == "finished" else set()) | ({"r02"} if two else set()), (out, err)
 
 
 def test_begin_counts_a_round_another_delete_finished_after_its_own_try_failed_as_pruned(tmp_path, capsys, monkeypatch):
@@ -4306,6 +4342,25 @@ def test_a_begin_that_cannot_record_itself_fails_and_leaves_nothing_of_its_own(t
     rc, _out, err = run(capsys, *argv)
     assert rc == review_scratch.OK, err
     _prunes_to(capsys, root, label)
+
+
+def test_a_begin_refused_after_its_record_does_not_say_it_registered_the_lane(tmp_path, capsys, monkeypatch):
+    """A delete of the round that starts once begin has recorded itself makes begin refuse
+    (exit 2) and take its lane marker back, and with it the line that says begin registered
+    the lane it found, as for a record it cannot write."""
+    root = _whole_rounds(tmp_path)
+    (root / "r02" / "sec-x").mkdir(mode=0o700)
+    real = os.replace
+
+    def then_marked(src, dst, **kwargs):
+        real(src, dst, **kwargs)
+        os.chmod(root / "r02", 0o1700)
+
+    monkeypatch.setattr(os, "replace", then_marked)
+    rc, out, err = run(capsys, *_begin_argv(root, "r02", "--lane", "sec-x", "--keep", "9"))
+    assert rc == review_scratch.REFUSED and out == "", err
+    assert not (root / "r02" / (review_scratch.LANE_MARKER_PREFIX + "sec-x")).exists()
+    assert RESIDUE_WARNING not in err, err
 
 
 def test_a_failed_begin_that_cannot_remove_its_lane_marker_still_says_it_registered_the_lane(tmp_path, capsys, monkeypatch):
