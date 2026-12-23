@@ -864,21 +864,25 @@ class TestReviewScratchLifecycle:
          "how to tell a backgrounded sweep and one that ended without finishing from the tool result"),
         ("Dispatch: `begin` refused",
          "On exit 1 or 2, fix the flag, root, round, session, label or environment setting the message names and "
-         "re-run, except that a `root moved` refusal follows **Dispatch: root moved** and an "
+         "re-run once, except that a `root moved` refusal follows **Dispatch: root moved** and an "
          "`another review-scratch command is working in root` refusal follows **Dispatch: root in use**.",
-         "the root-moved and root-in-use exceptions to the exit-1/2 fix-and-rerun route"),
+         "the one re-run of an exit-1/2 refusal and its root-moved and root-in-use exceptions"),
         ("Dispatch: `begin` refused",
-         'If the re-run cannot proceed, record the round as not started as the '
+         "Count the re-runs of one `begin` separately for these three kinds of refusal: a re-run refused with another "
+         "kind follows that kind's rule and limit.",
+         "the separate re-run limit of each kind of refusal"),
+        ("Dispatch: `begin` refused",
+         'If `begin` is refused with no re-run left for that kind, or the re-run cannot proceed, record the round as '
+         'not started as the '
          '"Cold lane did not run" line with the refusal named.',
          "the exit-1/2 round-not-started fallback"),
-        ("Dispatch: root moved", "Re-run the same `begin` once with the same label;",
-         "the single cold root-moved re-run, with or without an aside path"),
+        ("Dispatch: root moved", "Re-run the same `begin` with the same label, at most twice;",
+         "the two cold root-moved re-runs, with or without an aside path"),
         ("Dispatch: root moved",
-         "when the refusal names an aside path, first wait until that path is gone, up to 10 minutes.",
-         "the cold wait for a named aside before that re-run"),
+         "before each re-run, when the refusal names an aside path, wait until that path is gone, up to 10 minutes.",
+         "the cold wait for a named aside before each re-run"),
         ("Dispatch: root moved",
-         "If this `begin` is refused with `root moved` again, on that re-run or a later one, the re-run cannot proceed: "
-         "record the round as not started as **Dispatch: `begin` refused** says.",
+         "If this `begin` is refused with `root moved` a third time, no re-run is left: record the round as not started as **Dispatch: `begin` refused** says.",
          "the end of the cold root-moved re-runs"),
         ("Dispatch: aside still there",
          "If that path is still there after 10 minutes, the re-run cannot proceed: tell the user the "
@@ -901,10 +905,11 @@ class TestReviewScratchLifecycle:
          "**Dispatch: running the sweep** defines, then retry the same `begin` with the same label.",
          "the exit-3 sweep-then-retry step"),
         ("Dispatch: exit 3",
-         "When the message says neither, or that retry also exits 3, either retry the same `begin` "
+         "When the message says neither, or that retry also exits 3, either retry the same `begin` once "
          "with an explicit `--min-free-gb` override, recording why the override is justified, or record the "
-         '"Cold lane did not run" line and stop the round',
-         "the exit-3 retry-or-record alternatives, only after the sweep retry"),
+         '"Cold lane did not run" line and stop the round; when the override retry exits 3 too, record that line and stop '
+         "the round;",
+         "the exit-3 retry-or-record alternatives, only after the sweep retry, and the end of the override retry"),
         ("Dispatch",
          "The cold call omits `--lane`.",
          "the cold call's lane rule"),
@@ -1021,7 +1026,7 @@ class TestReviewScratchLifecycle:
         appended after it can narrow or reverse it."""
         exit3 = " ".join(_substep(_dispatch_block(), "Dispatch: exit 3").split())
         assert exit3.endswith(
-            'or record the "Cold lane did not run" line and stop the round; never improvise a scratch path outside the root.'
+            'or record the "Cold lane did not run" line and stop the round; when the override retry exits 3 too, record that line and stop the round; never improvise a scratch path outside the root.'
         ), (
             "the **Dispatch: exit 3.** paragraph no longer ends on its no-improvised-scratch bar"
         )
@@ -1252,7 +1257,7 @@ class TestReviewScratchLifecycle:
             ("Review scratch: refusals", "rather than the lane's, stop the reviewers already running with `TaskStop` first and end "
              "the round at that end state", "the round-path refusal recovery"),
             ("Review scratch: root moved", "A `root moved` refusal is not the round's-own-path case above: re-run "
-             "that `begin` as for any other exit 2;", (
+             "that `begin` at most twice;", (
              "the moved-root refusal re-runs begin instead of stopping the reviewers")),
             ("Review scratch: refusals", "Exit 3 is not this case: its free-space message names the root, "
              "but it keeps the exit-3 disposition above, so the reviewers "
@@ -1310,7 +1315,8 @@ class TestReviewScratchLifecycle:
         ("Review scratch: refusals",
          "On exit 1 or 2, fix the lane flag or path and re-run that `begin` once, except that a `root moved` refusal "
          "follows **Review scratch: root moved** and an `another review-scratch command is working in root` refusal follows "
-         "**Dispatch: root in use** up to its one re-run;",
+         "**Dispatch: root in use** up to its one re-run, the three counted separately as **Dispatch: `begin` refused** "
+         "says; if the last re-run left for a refusal still fails, or on exit 3 or 5, stop the remaining warm dispatches",
          "the root-moved and root-in-use exceptions to the warm re-run-once route"),
         ("Review scratch: refusals",
          "When an exit-2 refusal other than `root moved` or `another review-scratch command is working in root` "
@@ -1319,15 +1325,16 @@ class TestReviewScratchLifecycle:
          "the exit-2 round-path qualifier, with root moved and root in use excluded"),
         ("Review scratch: refusals",
          "A refusal that says `another command removed this round` or `another command started to delete this round` "
-         "is this case only when the re-run is refused the same way: re-run that `begin` once first and leave the "
+         "is this case only when the re-run is refused with either of these two texts again: re-run that `begin` once first and leave the "
          "reviewers running until then.",
          "the one re-run before a round another command removed stops the reviewers"),
         ("Review scratch: root moved",
-         "when the refusal names an aside path (`root moved aside by a sweep`), wait until that path is gone, up to "
-         "10 minutes, then re-run it once.",
-         "the warm moved-root aside wait before the single re-run"),
+         "re-run that `begin` at most twice; before each re-run, when the refusal names an aside path (`root moved aside "
+         "by a sweep`), wait until that path is gone, up to 10 minutes. A third `root moved` refusal of that `begin` is a "
+         "last re-run that still fails.",
+         "the two warm root-moved re-runs, the aside wait before each, and their end"),
         ("Review scratch: root moved",
-         "After that re-run succeeds, re-run `begin` with the "
+         "After a re-run succeeds, re-run `begin` with the "
          "same label and `--lane` for every warm reviewer of the round already dispatched, then send every "
          "reviewer already dispatched the rebuild message `Check <path> and rebuild whatever is missing under it "
          "before you continue.`, with `<path>` the scratch path that reviewer was given (`{scratch_dir}` for "
@@ -1341,7 +1348,7 @@ class TestReviewScratchLifecycle:
         ("Review scratch: root moved", "a `recreated it empty` warning on that re-run is covered by this step.", (
          "the recreated warning on the re-run covered by root moved")),
         ("Review scratch: aside still there",
-         "If the path is still there after 10 minutes, treat it as a re-run that still fails and tell the user what "
+         "If the path is still there after 10 minutes, treat it as a last re-run that still fails and tell the user what "
          "**Dispatch: aside still there** says to tell them.",
          "what to tell the user when the aside stays, by the Dispatch step that states it"),
         ("Review scratch: round recreated", "When a warm-lane `begin` warns that it `recreated it empty`", (
@@ -3089,11 +3096,11 @@ def _peer_review_paragraph(marker: str) -> str:
 
 @pytest.mark.parametrize("marker, clause", [
     ("**Review scratch: refusals.**",
-     "if the re-run still fails, or on exit 3 or 5, stop the remaining warm dispatches and record the refusal "
+     "if the last re-run left for a refusal still fails, or on exit 3 or 5, stop the remaining warm dispatches and record the refusal "
      "in the review doc — do not dispatch that reviewer or any later warm reviewer of the round,"),
     ("**Review scratch: refusals.**",
      "and the round is ended as **Dispatch: round end** defines. A warm-lane `begin` killed again on the one re-run "
-     "**Dispatch: `begin` killed or in the background** gives it is a re-run that still fails. When an exit-2"),
+     "**Dispatch: `begin` killed or in the background** gives it is a last re-run that still fails. When an exit-2"),
     ("If `end` exits 4,",
      ". if `end` exits 5, record the error and the round path in the review doc and continue."),
     ("**Dispatch: `begin` refused.**",

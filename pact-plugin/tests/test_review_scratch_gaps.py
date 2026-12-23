@@ -3077,7 +3077,7 @@ EARLIER_ROOT = "review-scratch: warning: root moved aside by a sweep: "
 @pytest.mark.parametrize("stop", ["cannot-open-the-root", "file-at-the-label", "unexpected-error", "in-a-root-it-made"])
 def test_a_begin_that_stops_before_its_sweep_names_its_other_old_aside(tmp_path, capsys, clock, monkeypatch, stop):
     """A begin that renamed an aside back, or made a new root beside the asides, and
-    stops before it looks for older asides names them once as it stops: the next
+    stops before it looks for other asides names them once as it stops: the next
     begin finds the root there and says nothing of them."""
     other, root, aside, _warning, argv = _two_asides_rig(tmp_path)
 
@@ -3133,7 +3133,7 @@ def test_a_begin_whose_root_moved_again_names_no_earlier_root(
 
 
 def test_an_error_looking_for_earlier_roots_does_not_hide_the_refusal(tmp_path, capsys, clock, monkeypatch):
-    """The look for older asides as begin stops fails: the refusal and its exit code
+    """The look for other asides as begin stops fails: the refusal and its exit code
     stand, and one warning says the look failed."""
     _other, _root, aside, _warning, argv = _two_asides_rig(tmp_path)
     (aside / "r02").write_text("x")
@@ -4424,6 +4424,89 @@ def test_a_failed_begin_that_cannot_remove_its_lane_marker_still_says_it_registe
     assert f"review-scratch: warning: lane {_q(lane)} {RESIDUE_WARNING}" in err, err
 
 
+@pytest.mark.parametrize("stays", [True, False])
+@pytest.mark.parametrize("label", ["r02", "r09"])
+def test_a_failed_begin_names_a_lane_marker_it_could_not_remove_once(tmp_path, capsys, monkeypatch, label, stays):
+    """In a round that was there and in one it made, whose own line stays beside it; a
+    marker gone by then, although its removal failed, has no line, and a new round goes."""
+    root = _whole_rounds(tmp_path)
+    marker, real = root / label / (review_scratch.LANE_MARKER_PREFIX + "sec-x"), os.unlink
+
+    def stuck(path, *args, **kwargs):
+        if path != marker.name:
+            return real(path, *args, **kwargs)
+        if not stays:
+            real(path, *args, **kwargs)
+        raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+
+    def unrecorded(*_args, **_kwargs):
+        raise review_scratch.UsageError("cannot write begin record")
+
+    monkeypatch.setattr(review_scratch, "write_begin_record", unrecorded)
+    monkeypatch.setattr(os, "unlink", stuck)
+    rc, _out, err = run(capsys, *_begin_argv(root, label, "--keep", "9", "--lane", "sec-x"))
+    assert rc == review_scratch.USAGE and marker.exists() is stays, err
+    assert err.count(f"failed={_q(marker)}: ") == err.count(str(marker)) == stays, err
+    assert err.count(f"failed={_q(root / label)}: ") == (stays and label == "r09") and (root / "r02").is_dir(), err
+    assert (root / "r09").exists() is (stays and label == "r09"), err
+
+
+@pytest.mark.parametrize("label, then", [("r09", "stays"), ("r09", "gone"), ("r09", "made-again"), ("r02", "stays")])
+def test_a_failed_begin_names_a_begin_record_it_could_not_remove_from_a_round_it_made(tmp_path, capsys, monkeypatch, label, then):
+    """Beside the round's own line. Not one gone by then, nor another begin's in a round
+    made again, nor the one it rewrote in a round that was there, which stays by design."""
+    root = _whole_rounds(tmp_path)
+    record, real, ours = root / label / BEGUN, os.unlink, review_scratch.write_begin_record
+
+    def stuck(path, *args, **kwargs):
+        if path != BEGUN:
+            return real(path, *args, **kwargs)
+        if then == "gone":
+            real(path, *args, **kwargs)
+        if then == "made-again":
+            (root / label).rename(tmp_path / "taken")
+            (root / label).mkdir(mode=0o700)
+            record.touch(mode=0o600)
+        raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+
+    def then_refused(*args, **kwargs):
+        ours(*args, **kwargs)
+        monkeypatch.setattr(review_scratch, "_still_at", lambda parent, name, st: name != "tmp" and still_at(parent, name, st))
+        return os.lstat(record)
+
+    still_at = review_scratch._still_at
+    monkeypatch.setattr(review_scratch, "write_begin_record", then_refused)
+    monkeypatch.setattr(os, "unlink", stuck)
+    rc, _out, err = run(capsys, *_begin_argv(root, label, "--keep", "9"))
+    assert rc == review_scratch.REFUSED and record.exists() is (then != "gone"), err
+    named = label == "r09" and then == "stays"
+    assert err.count(f"failed={_q(record)}: ") == err.count(str(record)) == named, err
+    assert err.count(f"failed={_q(root / label)}: ") == named, err
+
+
+def test_a_failed_begin_does_not_name_the_lane_marker_of_a_round_made_again_since(tmp_path, capsys, monkeypatch):
+    """The marker now at that path is another begin's."""
+    root = _whole_rounds(tmp_path)
+    marker, real = root / "r02" / (review_scratch.LANE_MARKER_PREFIX + "sec-x"), os.unlink
+
+    def stuck(path, *args, **kwargs):
+        if path == marker.name:
+            raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+        return real(path, *args, **kwargs)
+
+    def made_again(*_args, **_kwargs):
+        (root / "r02").rename(tmp_path / "taken")
+        (root / "r02").mkdir(mode=0o700)
+        marker.touch(mode=0o600)
+        raise review_scratch.UsageError("cannot write begin record")
+
+    monkeypatch.setattr(review_scratch, "write_begin_record", made_again)
+    monkeypatch.setattr(os, "unlink", stuck)
+    rc, _out, err = run(capsys, *_begin_argv(root, "r02", "--keep", "9", "--lane", "sec-x"))
+    assert rc == review_scratch.USAGE and marker.exists() and (tmp_path / "taken" / marker.name).exists(), err
+    assert "failed=" not in err, err
+
+
 def test_a_failed_begin_whose_lane_marker_is_already_gone_does_not_say_it_registered_the_lane(tmp_path, capsys, monkeypatch):
     """A marker someone else removed first is gone all the same, so the lane is not registered."""
     root = _whole_rounds(tmp_path)
@@ -5153,11 +5236,11 @@ def test_the_changelog_and_command_files_state_the_root_lock():
                 "same way again, continue.") in text, name
     review = (commands / "peer-review.md").read_text(encoding="utf-8")
     for clause in (
-        f"and an {refusal} refusal follows **Dispatch: root in use**. If the re-run cannot proceed",
+        f"and an {refusal} refusal follows **Dispatch: root in use**. Count the re-runs",
         f"**Dispatch: root in use.** Nothing is wrong with the root when a `begin` is refused with {refusal}: {wait}re-run "
         "the same `begin` once. If it is refused the same way again, the re-run cannot proceed: record the round as not "
         "started",
-        f"and an {refusal} refusal follows **Dispatch: root in use** up to its one re-run; if the re-run still fails",
+        f"and an {refusal} refusal follows **Dispatch: root in use** up to its one re-run, the three counted separately",
         f"When an exit-2 refusal other than `root moved` or {refusal} names the round's own path",
         f"If `end` is refused with {refusal}, {wait}run the same `end` once more.",
     ):
