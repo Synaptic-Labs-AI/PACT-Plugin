@@ -232,8 +232,7 @@ def test_sweep_never_removes_a_directory_swapped_in_before_the_rmdir(
             # The marker goes last, so the delete is past its last pass: swap before the final rmdir.
             display_path = str(parent / aside[0])
             os.rename(display_path, display_path + "-pinned")
-            os.mkdir(display_path, 0o700)
-            (parent / aside[0] / "keep.txt").write_text("k", encoding="utf-8")
+            os.mkdir(display_path, 0o700)  # empty, so only the identity check keeps an rmdir off it
             swapped.append(display_path)
 
     monkeypatch.setattr(review_scratch.os, "unlink", unlink_then_swap)
@@ -242,7 +241,7 @@ def test_sweep_never_removes_a_directory_swapped_in_before_the_rmdir(
     payload = json.loads(out)
     assert rc == review_scratch.DELETE_FAILED, err
     assert [item["error"] for item in payload["failed"]] == ["changed before removal"]
-    assert (parent / os.path.basename(swapped[0]) / "keep.txt").is_file()
+    assert (parent / os.path.basename(swapped[0])).is_dir()
 
 
 def make_leftover(parent, tag, pid, changed_ago):

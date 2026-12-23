@@ -1415,6 +1415,8 @@ def test_end_on_a_tree_deeper_than_the_descriptor_limit_exits_4_and_keeps_it(tmp
         assert result.returncode == review_scratch.DELETE_FAILED, result.stderr
         assert f"[Errno {errno.EMFILE}]" in result.stderr, result.stderr
         assert round_dir.is_dir()
+        # The deepest level is kept too, not only the round: nothing below the limit was removed.
+        assert os.path.isfile(os.path.join(round_dir, *["d"] * depth, "leaf.txt")), result.stderr
     finally:
         if round_dir.is_dir():  # kept, as asserted above: remove it here (an end that deleted it already failed)
             _rmtree_iterative(round_dir)
@@ -6412,6 +6414,7 @@ def test_an_error_checking_an_emptied_aside_keeps_the_root(tmp_path, capsys, mon
     the by-hand advice."""
     monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
     parent = sweep_parent_dir(tmp_path)
+    own = make_session_root(parent, OWN)  # where a record of the root would be written
     stale = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
     real_judge = review_scratch.judge_liveness_fd
 
@@ -6429,7 +6432,7 @@ def test_an_error_checking_an_emptied_aside_keeps_the_root(tmp_path, capsys, mon
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert payload["swept"] == [], payload
-    assert sorted(p.name for p in parent.iterdir()) == [stale.name], "the aside was not renamed back"
+    assert sorted(p.name for p in parent.iterdir()) == sorted([stale.name, own.name]), "the aside was not renamed back"
     reason = _reasons(payload)[stale.name]
     assert reason.startswith("cannot judge after rename: "), payload
     assert reason.endswith(f": {_shown(OSError(code, os.strerror(code)))}"), payload
@@ -6439,9 +6442,12 @@ def test_an_error_checking_an_emptied_aside_keeps_the_root(tmp_path, capsys, mon
     )
     assert [line for line in err.splitlines() if os.strerror(code) in line] == [
         f"review-scratch: sweep parent={_q(parent)} orphan_hours=96 dry_run=no swept=- "
-        f"skipped={json.dumps(stale.name)}({json.dumps(reason, ensure_ascii=False)}) failed=-",
+        f"skipped={json.dumps(stale.name)}({json.dumps(reason, ensure_ascii=False)});"
+        f"{json.dumps(own.name)}(\"own session\") failed=-",
         kept,
     ], err
+    cache = own / review_scratch.SWEEP_CACHE
+    assert stale.name not in (json.loads(cache.read_text(encoding="utf-8")) if cache.exists() else {}), "recorded"
 
 
 def test_a_begin_holding_a_root_the_sweep_deleted_as_an_empty_aside_refuses(tmp_path, capsys, monkeypatch):
@@ -8539,12 +8545,13 @@ def test_sweep_skips_a_foreign_owned_root_seen_only_after_open(
     parent = sweep_parent_dir(tmp_path)
     foreign = make_session_root(parent, "0a1b2c3d", age_hours=200)
     control = make_session_root(parent, "0a1b2c3e", age_hours=200)
-    foreign_ino = os.lstat(foreign).st_ino
+    foreign_st = os.lstat(foreign)
+    foreign_id = (foreign_st.st_dev, foreign_st.st_ino)
     real_fstat = os.fstat
 
     def patched_fstat(fd):
         st = real_fstat(fd)
-        if st.st_ino == foreign_ino:
+        if (st.st_dev, st.st_ino) == foreign_id:
             return _fake_stat(st, st_uid=os.geteuid() + 1)
         return st
 
@@ -9930,7 +9937,8 @@ def test_sweep_refuses_a_private_parent_another_user_owns(tmp_path, capsys, cloc
     user is refused; the same parent owned by root or by the current user is swept."""
     parent = sweep_parent_dir(tmp_path)
     stale = make_session_root(parent, "0a1b2c3d", age_hours=200)
-    parent_ino = os.stat(parent).st_ino
+    parent_st = os.stat(parent)
+    parent_id = (parent_st.st_dev, parent_st.st_ino)
     uid = {"foreign": os.geteuid() + 1000, "root": 0, "self": os.geteuid()}[owner]
     assert owner != "foreign" or uid not in (0, os.geteuid())
     real_fstat = os.fstat
@@ -9946,7 +9954,7 @@ def test_sweep_refuses_a_private_parent_another_user_owns(tmp_path, capsys, cloc
 
     def fstat(fd):
         st = real_fstat(fd)
-        return ParentStat(st) if st.st_ino == parent_ino else st
+        return ParentStat(st) if (st.st_dev, st.st_ino) == parent_id else st
 
     monkeypatch.setattr(review_scratch.os, "fstat", fstat)
     rc, payload, err = _sweep(capsys, parent)
@@ -10978,6 +10986,7 @@ def _asserted_reasons(trip, depth=1):
     bound = dict(trip.keywords) if isinstance(trip, functools.partial) else {}
     function = trip.func if isinstance(trip, functools.partial) else trip
     node = ast.parse(inspect.getsource(function)).body[0]
+    assert isinstance(node, ast.FunctionDef), node
 
     def value(expr):
         if isinstance(expr, ast.JoinedStr) and expr.values and isinstance(expr.values[0], ast.FormattedValue):
@@ -10988,8 +10997,39 @@ def _asserted_reasons(trip, depth=1):
             return expr.value
         return bound.get(expr.id) if isinstance(expr, ast.Name) else None
 
+    def branch(test):
+        """Whether an `if reason == X` (or !=, or `in` a tuple) test on a bound name
+        holds for this call; None for any other test, whose branches both count."""
+        if not (
+            isinstance(test, ast.Compare) and len(test.ops) == 1
+            and isinstance(test.left, ast.Name) and test.left.id in bound
+        ):
+            return None
+        op, right, mine = test.ops[0], test.comparators[0], bound[test.left.id]
+        values = [value(item) for item in right.elts] if isinstance(right, ast.Tuple) else [value(right)]
+        if None in values:
+            return None
+        if isinstance(op, ast.Eq):
+            return mine == values[0]
+        if isinstance(op, ast.NotEq):
+            return mine != values[0]
+        return mine in values if isinstance(op, ast.In) else None
+
+    def reachable(statements):
+        """The statements this call runs: a branch decided by branch() is entered only
+        when it holds, and one that ends in a return ends the walk."""
+        for statement in statements:
+            taken = branch(statement.test) if isinstance(statement, ast.If) else None
+            if taken is None:
+                yield statement
+                continue
+            body = statement.body if taken else statement.orelse
+            yield from reachable(body)
+            if body and isinstance(body[-1], ast.Return):
+                return
+
     found = set()
-    for statement in ast.walk(node):
+    for statement in (inner for top in reachable(node.body) for inner in ast.walk(top)):
         if isinstance(statement, ast.Assert):
             for test in ast.walk(statement.test):
                 if isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.ops[0], ast.Eq):
@@ -12238,6 +12278,8 @@ def test_sweep_and_begin_survive_an_oversized_leftover_pid(tmp_path, capsys, clo
     assert payload["swept"] == [str(control)]
     reasons = _reasons(payload)
     assert reasons[f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-{pid}-{LEFTOVER_SUFFIX}"] == reason, reasons
+    # With no suffix the name is no leftover's, whatever the PID's size.
+    assert reasons[f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-{pid}"] == "name is not a session tag", reasons
     root = parent / f"pact-review-{OWN}"
     rc, out, err = run(
         capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01",
@@ -12254,14 +12296,15 @@ def test_no_review_scratch_test_patches_os_kill():
     another call that probes a PID (its process group or session, a wait on it, its
     scheduling or psutil's pid_exists) by attribute, from-import or getattr, opens a
     pidfd, or reads a numbered or interpolated, formatted or joined /proc/PID path
-    (/proc/self is not a PID); none uses psutil, runs ps (as an argv or a "ps ..."
-    command string) or calls resource.prlimit on a PID other than 0 (itself), and the
+    (/proc/self is not a PID); none uses psutil, names ps in a string (an argv
+    element "ps" or ".../ps", or a command string starting "ps ", however it is built
+    or passed) or calls resource.prlimit on a PID other than 0 (itself), and the
     script never does any of these either."""
     kill, pidfd, proc = "ki" + "ll", "pidfd_" + "open", "/" + "proc"  # split, so this scan never flags itself
     probes = {"get" + "pgid", "get" + "sid", "wait" + "pid", "wait" + "id", "pid_" + "exists", "sched_" + "getaffinity",
               "get" + "priority", "pidfd_" + "send_signal", "sched_" + "getscheduler", "sched_" + "getparam",
               "sched_" + "rr_get_interval"}
-    psutil, ps, prlimit = "ps" + "util", "p" + "s", "pr" + "limit"
+    psutil, ps, prlimit = "p" + "sutil", "p" + "s", "pr" + "limit"
     banned = {kill, kill + "pg", pidfd} | probes
     proc_pid = re.compile(re.escape(proc) + r"/[\d%{]")  # a numbered, %-formatted or str.format path
     tests = Path(__file__).resolve().parent
@@ -12280,15 +12323,7 @@ def test_no_review_scratch_test_patches_os_kill():
             elif isinstance(node, ast.Call) and node.args:
                 first = node.args[0]
                 func = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
-                if (
-                    isinstance(first, (ast.List, ast.Tuple)) and first.elts
-                    and isinstance(first.elts[0], ast.Constant) and first.elts[0].value == ps
-                ) or any(  # a command string, plain or an f-string, that starts with "ps "
-                    isinstance(head, ast.Constant) and isinstance(head.value, str) and head.value.startswith(ps + " ")
-                    for head in (first.values[:1] if isinstance(first, ast.JoinedStr) else [first])
-                ):
-                    found.append(f"{module}:{line}: runs {ps}")
-                elif func == prlimit and not (isinstance(first, ast.Constant) and first.value == 0):
+                if func == prlimit and not (isinstance(first, ast.Constant) and first.value == 0):
                     found.append(f"{module}:{line}: {prlimit} on a PID")
             elif isinstance(node, ast.ImportFrom) and any(alias.name in banned for alias in node.names):
                 found.append(f"{module}:{line}: from {node.module} import")
@@ -12296,6 +12331,10 @@ def test_no_review_scratch_test_patches_os_kill():
                 node.value in banned or proc_pid.search(node.value) or node.value.rstrip("/") == proc
             ):  # a bare /proc or /proc/ is joined or concatenated with a PID
                 found.append(f"{module}:{line}: {node.value!r}")
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and (
+                node.value == ps or node.value.endswith("/" + ps) or node.value.startswith(ps + " ")
+            ):  # ps as an argv element or path, or a command string however it is built
+                found.append(f"{module}:{line}: runs {ps}: {node.value!r}")
             elif isinstance(node, ast.JoinedStr):
                 for left, right in zip(node.values, node.values[1:]):
                     if (
@@ -15867,9 +15906,11 @@ def test_the_exit3_hint_runs_as_printed(tmp_path, capsys, clock, monkeypatch):
     assert "<" not in command and ">" not in command, command
     argv = shlex.split(command)
     assert argv[0] == "python3" and argv[1] == os.path.abspath(review_scratch.__file__)
+    # The command must sweep this test's own parent before it is run for real.
+    assert argv[argv.index("--parent") + 1] == str(parent) and parent.is_relative_to(tmp_path), argv
     # The child runs on the real clock, so it keeps the root (dated in the future)
     # rather than removing it; it is named either way.
-    child = subprocess.run(argv, cwd=tmp_path, capture_output=True, text=True, check=False)
+    child = subprocess.run(argv, cwd=tmp_path, capture_output=True, text=True, check=False, timeout=60)
     assert child.returncode == 0, child.stderr
     assert json.dumps(str(stale)) in child.stdout, child.stdout
     rc, _payload_out, sweep_err = run(capsys, *argv[2:])
@@ -22177,9 +22218,11 @@ def test_a_same_session_re_run_keeps_its_records_when_the_first_begin_finishes_w
         "pact-review-0b1b2c3d": {"dev": 1, "ino": 5, "mtime_ns": 6, "ctime_ns": 7, "reason": "no-marker", "when": NOW},
     }, sort_keys=True).encode("utf-8")
     real_read = review_scratch._read_sweep_cache
+    reads = []
 
     def read_then_rerun_writes(own_fd, pdisp):
         records = real_read(own_fd, pdisp)
+        reads.append(records)
         if concurrent:
             staged = own / "rerun.tmp"
             staged.write_bytes(rerun)
@@ -22189,6 +22232,7 @@ def test_a_same_session_re_run_keeps_its_records_when_the_first_begin_finishes_w
     monkeypatch.setattr(review_scratch, "_read_sweep_cache", read_then_rerun_writes)
     rc, _out, err = _begin_own(capsys, parent)
     assert rc == 0, err
+    assert reads == [{}], reads  # the begin read the cache, and found nothing in it
     if concurrent:
         assert path.read_bytes() == rerun
     else:
@@ -26696,9 +26740,8 @@ def test_a_sweep_keeps_a_root_whose_mount_it_cannot_check_with_that_errno(tmp_pa
     """A mount id the sweep cannot read, at the root (its identity check) or at a
     directory its walk enters, keeps the root without judging it, as 'cannot judge'
     with the errno and 'cannot check its mount', never as a mount point: a one-off
-    error (running out of descriptors) or a race errno (WALK_RACE_ERRNOS: ENOENT,
-    ENOTDIR, ELOOP, ESTALE) is judged
-    again by a later sweep, any other keeps the root with the remove-by-hand advice."""
+    error (running out of descriptors) or a race errno (any in WALK_RACE_ERRNOS) is
+    judged again by a later sweep, any other keeps the root with the remove-by-hand advice."""
     if not os.path.isdir("/proc/self/fdinfo"):
         pytest.skip("needs /proc/self/fdinfo for a mount id read to fail")
     parent = sweep_parent_dir(tmp_path)
