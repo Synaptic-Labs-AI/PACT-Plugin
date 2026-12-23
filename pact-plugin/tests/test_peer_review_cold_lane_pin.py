@@ -708,7 +708,8 @@ class TestReviewScratchLifecycle:
          "a root it cannot create, including one it cannot open, such as an unreadable one), 2 (a refused "
          "root: unsafe, misnamed, holding another session's marker, opened but not listable, which the message "
          "names as `cannot read root`, or moved by another session's sweep, which the message names as `root "
-         "moved`; or a refused round: unsafe, not a plain directory inside the root, or holding a `tmp` that "
+         "moved`; or a refused round: unsafe, not a plain directory inside the root, partly deleted by another command "
+         "and not removable, or holding a `tmp` that "
          "is not a directory or cannot be inspected) or 3 (free space below the threshold or unmeasurable) "
          "without creating a usable round and prints no JSON", (
          "the begin failure contract — no usable round and no JSON on 1/2/3")),
@@ -1211,6 +1212,9 @@ class TestReviewScratchLifecycle:
             ("Review scratch", "a lane name with a bad shape or the reserved spelling is a usage error "
              "(exit 1), a naming problem to fix with that fallback, not a safety "
              "failure to stop the round for", "the lane-name naming carve-out"),
+            ("Review scratch", "Report every warning line a warm-lane `begin` prints to the user, and handle one that says "
+             "`recreated it empty` as **Review scratch: round recreated** defines.",
+             "the warm-lane duty to report every begin warning and to act on a recreated round"),
             ("Review scratch", "An exit-4 warm-lane `begin` is usable: dispatch that reviewer and "
              "record the leftover path it reports", "the warm exit-4 usable case"),
             ("Review scratch: refusals", "On exit 1 or 2, fix the lane flag or path and re-run that `begin` "

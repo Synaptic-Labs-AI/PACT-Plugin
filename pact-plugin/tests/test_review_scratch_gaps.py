@@ -17,10 +17,12 @@ import contextlib
 import ctypes
 import errno
 import json
+import multiprocessing
 import os
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -3196,3 +3198,652 @@ def test_a_parsed_command_carries_no_repeat_flag_bookkeeping():
         ["prune", "--root", "/tmp/pact-review-3f2a9c1e", "--session", "3f2a9c1e", "--keep", "0"]
     )
     assert "_given_flags" not in vars(args)
+
+
+# A round some command started to delete is marked with its sticky bit, which no kill takes off.
+
+TAG = "3f2a9c1e"
+WHOLE = ["clone", "clone/a", "clone/a/f", "clone/g", "report", "tmp", "tmp/t"]
+
+
+def _tree(path):
+    return sorted(os.path.relpath(os.path.join(at, name), path) for at, dirs, files in os.walk(path) for name in dirs + files)
+
+
+def _marked(path):
+    return bool(os.lstat(path).st_mode & stat.S_ISVTX)
+
+
+def _whole_rounds(tmp_path, labels=("r01", "r02", "r03")):
+    root, _marker = make_review_root(tmp_path, TAG)
+    shutil.rmtree(root / "r01", ignore_errors=True)
+    for number, label in enumerate(labels, 1):
+        path = root / label
+        path.mkdir(mode=0o700)
+        for name in ("clone/a/f", "clone/g", "report", "tmp/t"):
+            (path / name).parent.mkdir(parents=True, exist_ok=True)
+            (path / name).write_text(label)
+        os.utime(path, (1_000 * number, 1_000 * number))
+    return root
+
+
+def _killed_at(step, work):
+    """Run work() in a forked child that dies, with no cleanup, at its step-th point,
+    a point being just before or just after an unlink, rmdir or fchmod. True when it
+    died there, False when work ended first."""
+    def child():
+        left = [step]
+
+        def point():
+            if left[0] == 0:
+                os._exit(9)
+            left[0] -= 1
+
+        def around(real):
+            def call(*args, **kwargs):
+                point()
+                result = real(*args, **kwargs)
+                point()
+                return result
+            return call
+
+        for name in ("unlink", "rmdir", "fchmod"):
+            setattr(os, name, around(getattr(os, name)))
+        sys.stdout = sys.stderr = open(os.devnull, "w")
+        try:
+            work()
+        except BaseException:
+            os._exit(1)
+        os._exit(0)
+
+    process = multiprocessing.get_context("fork").Process(target=child)
+    process.start()
+    process.join(60)
+    assert process.exitcode in (0, 9), process.exitcode
+    return process.exitcode == 9
+
+
+_ARGS = ("--session", TAG, "--root")
+
+
+@pytest.mark.parametrize("killed", ["prune", "prune-then-begin", "begin", "end-oldest", "end-newest", "sweep"])
+def test_a_round_a_killed_command_started_to_delete_never_displaces_a_whole_one(tmp_path, capsys, killed):
+    """Whatever the instant a prune, begin, end or sweep dies, the next prune --keep 1
+    keeps the newest round nothing was removed from, whole, and removes every round
+    a delete was started in; begin does the same beside its own round, after its own
+    killed run or a killed prune."""
+    # begin also clears the tmp of a round it keeps, which makes that round no less whole.
+    begins = killed in ("begin", "prune-then-begin")
+    whole_tree = [name for name in WHOLE if not begins or name != "tmp/t"]
+    died = 0
+    for step in range(400):
+        base = tmp_path / f"s{step}"
+        base.mkdir()
+        root = _whole_rounds(base)
+
+        def work():
+            if killed.startswith("prune"):
+                review_scratch.main(["prune", *_ARGS, str(root), "--keep", "1"])
+            elif killed == "begin":
+                review_scratch.main(["begin", *_ARGS, str(root), "--label", "r04", "--keep", "2",
+                                     "--orphan-hours", "0", "--min-free-gb", "0"])
+            elif killed == "sweep":
+                parent_fd = os.open(root.parent, os.O_RDONLY)
+                fd = os.open(root, os.O_RDONLY)
+                review_scratch.remove_pinned_tree(parent_fd, root.name, fd, str(root), [], touch=lambda: None)
+            else:
+                label = "r01" if killed == "end-oldest" else "r03"
+                review_scratch.main(["end", *_ARGS, str(root), "--label", label])
+
+        if not _killed_at(step, work):
+            break
+        died += 1
+        if not root.exists():
+            continue
+        found = {
+            name: [entry for entry in _tree(root / name) if entry in whole_tree]
+            for name in ("r01", "r02", "r03") if (root / name).exists()
+        }
+        for name, tree in found.items():
+            # Only an emptied round's own rmdir needs no mark, and a mark alone removes nothing.
+            assert tree == whole_tree or _marked(root / name), (step, name, tree)
+        whole = [name for name in found if found[name] == whole_tree and not _marked(root / name)]
+        if begins or killed in ("prune", "end-oldest"):
+            assert "r03" in whole, (step, found)
+        if begins:
+            rc, _out, err = run(capsys, "begin", *_ARGS, str(root), "--label", "r04", "--keep", "2",
+                                "--orphan-hours", "0", "--min-free-gb", "0")
+            expected = ["r03", "r04"]
+        else:
+            rc, _out, err = run(capsys, "prune", *_ARGS, str(root), "--keep", "1")
+            expected = whole[-1:]
+        assert rc == review_scratch.OK, (step, err)
+        assert sorted(p.name for p in root.iterdir() if p.name.startswith("r")) == expected, (step, err)
+        assert not whole or [entry for entry in _tree(root / whole[-1]) if entry in whole_tree] == whole_tree, (step, err)
+    assert died > 20, died
+
+
+def test_a_killed_second_delete_never_takes_the_mark_off(tmp_path):
+    """A round an earlier delete marked and emptied in part still carries the mark
+    whatever the instant the prune finishing it dies."""
+    step = 0
+    for step in range(400):
+        base = tmp_path / f"s{step}"
+        base.mkdir()
+        root = _whole_rounds(base)
+        shutil.rmtree(root / "r03" / "clone")
+        os.chmod(root / "r03", 0o1700)
+        if not _killed_at(step, lambda: review_scratch.main(["prune", *_ARGS, str(root), "--keep", "1"])):
+            break
+        assert not (root / "r03").exists() or _marked(root / "r03"), step
+        assert _tree(root / "r02") == WHOLE and not _marked(root / "r02"), step
+    assert step > 20, step
+
+
+def test_a_prune_run_while_another_deletes_never_loses_the_newest_round(tmp_path, capsys, monkeypatch):
+    """A second prune --keep 1, a real process, that lists the root when the first has
+    removed one entry of an older round keeps the newest whole round, as the first does."""
+    root = _whole_rounds(tmp_path)
+    real, ran = os.unlink, []
+
+    def unlink(name, *args, **kwargs):
+        real(name, *args, **kwargs)
+        if name == "report" and not ran:
+            ran.append(subprocess.run(
+                [sys.executable, "-B", review_scratch.__file__, "prune", *_ARGS, str(root), "--keep", "1"],
+                capture_output=True, text=True, timeout=60,
+            ))
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    rc, _out, err = run(capsys, "prune", *_ARGS, str(root), "--keep", "1")
+    assert rc == review_scratch.OK and ran[0].returncode == review_scratch.OK, (err, ran[0].stderr)
+    assert _tree(root / "r03") == WHOLE and not (root / "r01").exists() and not (root / "r02").exists(), err
+
+
+def test_a_round_one_prune_could_not_fully_delete_is_not_kept_by_the_next(tmp_path, capsys, monkeypatch):
+    """What an exit-4 prune leaves of a round is removed by the next prune, or fails
+    again, and never takes the kept slot."""
+    root = _whole_rounds(tmp_path)
+    real = os.unlink
+
+    def unlink(name, *args, **kwargs):
+        if name == "g":
+            raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), name)
+        return real(name, *args, **kwargs)
+
+    for fixed in (False, False, True):
+        with monkeypatch.context() as mp:
+            if not fixed:
+                mp.setattr(os, "unlink", unlink)
+            rc, _out, err = run(capsys, "prune", *_ARGS, str(root), "--keep", "1")
+        assert rc == (review_scratch.OK if fixed else review_scratch.DELETE_FAILED), err
+        assert " kept=r03 " in err and _tree(root / "r03") == WHOLE, err
+        assert ("failed=" in err) is not fixed and (root / "r01").exists() is not fixed, err
+
+
+def test_a_lane_begin_that_finds_its_round_partly_swept_says_it_recreated_it(tmp_path, capsys, monkeypatch):
+    """Whatever the instant another session's sweep dies in a live round, the lane begin
+    that brings the root back hands the lane out either whole, or empty with the
+    warning that has the round's reviewers told to rebuild."""
+    monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "0")  # the begins here sweep nothing themselves
+    lost = kept = 0
+    for step in range(400):
+        parent = tmp_path / f"s{step}"
+        parent.mkdir(mode=0o700)
+        root = parent / f"pact-review-{TAG}"
+        for lane in ((), ("--lane", "sec-x")):
+            rc, _out, err = run(capsys, "begin", *_ARGS, str(root), "--label", "r01", "--min-free-gb", "0", *lane)
+            assert rc == review_scratch.OK, err
+        (root / "r01" / "sec-x" / "notes").write_text("live")
+        whole = _tree(root / "r01")
+        with monkeypatch.context() as mp:
+            mp.setattr(review_scratch, "_now", lambda: NOW)  # a year on, so the root is idle
+            died = _killed_at(step, lambda: review_scratch.main(
+                ["sweep", "--session", OWN, "--parent", str(parent), "--orphan-hours", "96"]
+            ))
+            if not died:
+                assert not root.exists()
+                break
+            mp.setattr(review_scratch, "_now", lambda: NOW + 2 * HOUR)  # the dead sweep's aside reads as idle
+            rc, _out, err = run(
+                capsys, "begin", *_ARGS, str(root), "--label", "r01", "--min-free-gb", "0", "--lane", "sec-x"
+            )
+        assert rc == review_scratch.OK, (step, err)
+        intact = _tree(root / "r01") == whole
+        assert intact is ("begin recreated it empty" not in err), (step, err)
+        assert not _marked(root / "r01"), step
+        lost, kept = lost + (not intact), kept + intact
+    assert lost > 5 and kept, (lost, kept)
+
+
+@pytest.mark.parametrize("private", [True, False], ids=["private-root", "shared-root"])
+@pytest.mark.parametrize("keep", ["0", "1"])
+@pytest.mark.parametrize("kind", ["file", "directory"])
+def test_a_round_name_gone_after_the_listing_keeps_nothing(tmp_path, capsys, monkeypatch, private, keep, kind):
+    """A round-named file that vanishes between prune's listing and its type check, and
+    a round that vanishes before its stat, are not in skipped= and do not keep the root."""
+    root = _whole_rounds(tmp_path, labels=("r01",))
+    if kind == "file":
+        (root / "r99").write_text("x")
+    else:
+        (root / "r99").mkdir(mode=0o700)
+    if not private:
+        os.chmod(root, 0o755)
+    real, real_scandir = review_scratch.scan_rounds, os.scandir
+
+    def then_gone(*args, **kwargs):
+        listed = real(*args, **kwargs)
+        (root / "r99").unlink()
+        return listed
+
+    def gone_in_the_listing(fd):
+        entries = real_scandir(fd)
+        if not (root / "r99").exists():
+            return entries
+        listed = list(entries)
+        (root / "r99").rmdir()
+        return contextlib.nullcontext(listed)
+
+    if kind == "file":
+        monkeypatch.setattr(review_scratch, "scan_rounds", then_gone)
+    else:
+        monkeypatch.setattr(os, "scandir", gone_in_the_listing)
+    rc, _out, err = run(capsys, "prune", *_ARGS, str(root), "--keep", keep)
+    assert rc == review_scratch.OK and " skipped=-" in err and "r99" not in err, err
+    assert root.exists() is (keep == "1"), err
+
+
+def _aside_of(root):
+    aside = root.parent / f"{review_scratch.SWEEPING_PREFIX}{TAG}-424242-00000001"
+    os.rename(root, aside)
+    return aside
+
+
+def _delete_aside(aside, touch=lambda: None):
+    parent_fd = os.open(aside.parent, os.O_RDONLY)
+    try:
+        return review_scratch.remove_pinned_tree(
+            parent_fd, aside.name, os.open(aside, os.O_RDONLY), str(aside), [], touch=touch
+        )
+    finally:
+        os.close(parent_fd)
+
+
+@pytest.mark.parametrize("back_out", ["renamed-back", "renamed-back-later", "mount-at-the-round", "mount-in-the-round", "first-removal-fails"])
+def test_a_sweep_that_backs_out_leaves_a_whole_round_unmarked(tmp_path, monkeypatch, back_out):
+    """A sweep's delete that stops before it removed anything from a round leaves it
+    unmarked, since its root can be live again: a begin renames the aside back as the
+    delete enters the round (its first, or one after a round it deleted), the round or
+    its only entry is a mount point, or the first removal in it fails."""
+    root = _whole_rounds(tmp_path, labels=("r01", "r02") if back_out == "renamed-back-later" else ("r01",))
+    if back_out == "mount-in-the-round":
+        shutil.rmtree(root / "r01" / "tmp")
+        (root / "r01" / "report").unlink()
+    before = _tree(root / "r01")
+    aside = _aside_of(root)
+    round_dir = [aside / "r01"]
+    touches = []
+
+    def touch():
+        if back_out == "renamed-back" and not touches:
+            touches.append(None)
+            os.rename(aside, root)
+            round_dir[0] = root / "r01"
+
+    real_apart, real_unlink, real_scandir = review_scratch._other_mount, os.unlink, os.scandir
+
+    def scandir(fd):
+        # As the second round is listed, before its first removal and after its entry checks.
+        left = [name for name in ("r01", "r02") if (aside / name).exists()]
+        if len(left) == 1 and os.fstat(fd).st_ino == os.lstat(aside / left[0]).st_ino:
+            os.rename(aside, root)
+            round_dir[0] = root / left[0]
+        return real_scandir(fd)
+    mounted = {"mount-at-the-round": "r01", "mount-in-the-round": "clone"}.get(back_out)
+
+    def other_mount(fd, *args):
+        if mounted is not None and os.path.basename(os.readlink(f"/proc/self/fd/{fd}")) == mounted:
+            return True
+        return real_apart(fd, *args)
+
+    def unlink(name, *args, **kwargs):
+        if back_out == "first-removal-fails":
+            raise OSError(errno.EIO, os.strerror(errno.EIO), name)
+        return real_unlink(name, *args, **kwargs)
+
+    if mounted is not None and not os.path.isdir("/proc/self/fd"):
+        pytest.skip("needs /proc")
+    with monkeypatch.context() as mp:
+        mp.setattr(review_scratch, "_other_mount", other_mount)
+        mp.setattr(os, "unlink", unlink)
+        if back_out == "renamed-back-later":
+            mp.setattr(os, "scandir", scandir)
+        failures = _delete_aside(aside, touch)
+    assert failures, "the delete was meant to back out"
+    assert _tree(round_dir[0]) == before and not _marked(round_dir[0]), failures
+
+
+def _refuse_the_mark(monkeypatch, label="r01"):
+    real = os.fchmod
+
+    def fchmod(fd, mode):
+        if mode & stat.S_ISVTX and os.fstat(fd).st_ino == refused[0]:
+            raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+        return real(fd, mode)
+
+    refused = []
+    monkeypatch.setattr(os, "fchmod", fchmod)
+    return refused
+
+
+@pytest.mark.parametrize("command", ["prune", "end", "sweep"])
+def test_a_round_that_cannot_be_marked_loses_nothing_and_is_reported(tmp_path, capsys, monkeypatch, command):
+    """When the mark cannot be set, nothing in that round is removed and it is
+    reported as failed; the other rounds still go."""
+    root = _whole_rounds(tmp_path)
+    refused = _refuse_the_mark(monkeypatch)
+    refused.append(os.lstat(root / "r01").st_ino)
+    if command == "sweep":
+        aside = _aside_of(root)
+        failures = _delete_aside(aside)
+        assert [item[0] for item in failures] == [str(aside / "r01")] and "Operation not permitted" in failures[0][1]
+        assert sorted(os.listdir(aside)) == [review_scratch.SESSION_MARKER, "r01"]
+        assert _tree(aside / "r01") == WHOLE
+        return
+    argv = ["--keep", "1"] if command == "prune" else ["--label", "r01"]
+    rc, _out, err = run(capsys, command, *_ARGS, str(root), *argv)
+    assert rc == review_scratch.DELETE_FAILED and f"failed={_q(root / 'r01')}: \"PermissionError: " in err, err
+    assert _tree(root / "r01") == WHOLE
+    assert (root / "r02").exists() is (command == "end")
+
+
+def test_a_delete_that_enters_a_marked_round_keeps_its_mark(tmp_path):
+    """A sweep that enters a round an earlier delete marked, and stops there, leaves
+    the mark: its owner-only chmod never clears it."""
+    root = _whole_rounds(tmp_path, labels=("r01",))
+    os.chmod(root / "r01", 0o1700)
+    aside = _aside_of(root)
+    _delete_aside(aside, touch=lambda: aside.exists() and os.rename(aside, root))
+    assert _marked(root / "r01") and _tree(root / "r01") == WHOLE
+
+
+@needs_non_root
+@pytest.mark.parametrize("repair", ["o-path", "no-follow-chmod", "plain-chmod"])
+def test_no_repair_chmod_clears_a_rounds_mark(tmp_path, monkeypatch, repair):
+    """The repair of an unreadable round, begin's owner-only chmod of a child, and the
+    mode a kept round gets back all leave a deletion mark set."""
+    if repair != "o-path":
+        monkeypatch.delattr(os, "O_PATH", raising=False)
+        real_chmod = os.chmod
+
+        def chmod(path, mode, *, dir_fd=None, follow_symlinks=True):
+            assert follow_symlinks is (repair == "plain-chmod")
+            real_chmod(path, mode, dir_fd=dir_fd)
+
+        monkeypatch.setattr(os, "chmod", chmod)
+        if repair == "no-follow-chmod":
+            monkeypatch.setattr(os, "supports_follow_symlinks", os.supports_follow_symlinks | {chmod})
+    root = _whole_rounds(tmp_path, labels=("r01",))
+    root_fd = os.open(root, os.O_RDONLY)
+    try:
+        for opened in (review_scratch.open_dir_at,
+                       lambda fd, name: review_scratch.ensure_private_child(fd, name, "shown")[0]):
+            os.chmod(root / "r01", 0o1000, follow_symlinks=repair != "no-follow-chmod")
+            fd = opened(root_fd, "r01")
+            assert stat.S_IMODE(os.fstat(fd).st_mode) == 0o1700
+            review_scratch._restore_mode(fd, 0o500)
+            assert stat.S_IMODE(os.fstat(fd).st_mode) == 0o1500
+            os.close(fd)
+    finally:
+        os.close(root_fd)
+        os.chmod(root / "r01", 0o700, follow_symlinks=repair != "no-follow-chmod")  # so pytest can remove it
+
+
+def _begin(capsys, root, *argv):
+    return run(capsys, "begin", *_ARGS, str(root), "--label", "r01", "--orphan-hours", "0", "--min-free-gb", "0", *argv)
+
+
+def test_begin_removes_what_is_left_of_its_round_and_makes_it_afresh(tmp_path, capsys):
+    """begin on a label whose delete was cut short removes the remains, whatever they
+    hold at the names it uses, names them in pruned= and makes an empty round."""
+    root = _whole_rounds(tmp_path)
+    shutil.rmtree(root / "r01" / "tmp")
+    (root / "r01" / "tmp").write_text("a file")
+    os.chmod(root / "r01", 0o1700)
+    rc, out, err = _begin(capsys, root, "--keep", "3")
+    assert rc == review_scratch.OK, err
+    assert json.loads(out)["pruned"] == [str(root / "r01")] and " kept=3 pruned=1 " in err, err
+    assert _tree(root / "r01") == ["tmp"] and not _marked(root / "r01")
+
+
+def test_begin_refuses_a_partly_deleted_round_it_cannot_remove(tmp_path, capsys, monkeypatch):
+    """Remains begin cannot remove are never handed out as a usable round."""
+    root = _whole_rounds(tmp_path)
+    os.chmod(root / "r01", 0o1700)
+    real = os.unlink
+
+    def unlink(name, *args, **kwargs):
+        if name == "report":
+            raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), name)
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    monkeypatch.setattr(os, "rmdir", lambda *_args, **_kwargs: _raise_eperm())
+    rc, out, err = _begin(capsys, root, "--keep", "3")
+    assert rc == review_scratch.REFUSED and out == "", err
+    assert f"refused: round {_q(root / 'r01')} is partly deleted and could not be removed, so it is not used again" in err
+    assert "; pruned=-; failed=" in err and _marked(root / "r01"), err
+    assert _tree(root / "r02") == _tree(root / "r03") == WHOLE
+
+
+def _raise_eperm():
+    raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+
+
+def test_begin_refused_for_another_reason_leaves_a_partly_deleted_round_as_it_is(tmp_path, capsys, monkeypatch):
+    """The refusals that do not need the round come before its remains are removed."""
+    root = _whole_rounds(tmp_path)
+    os.chmod(root / "r01", 0o1700)
+
+    def moved(*_args, **_kwargs):
+        raise review_scratch.Refusal("root moved")
+
+    monkeypatch.setattr(review_scratch, "ensure_root_at_path", moved)
+    rc, _out, err = _begin(capsys, root)
+    assert rc == review_scratch.REFUSED and _tree(root / "r01") == WHOLE and _marked(root / "r01"), err
+
+
+def test_begin_refuses_a_round_another_command_starts_to_delete_after_its_check(tmp_path, capsys, monkeypatch):
+    """A delete of the target started after begin judged it is seen on the opened round."""
+    root = _whole_rounds(tmp_path)
+    real = review_scratch.ensure_private_child
+
+    def racing(parent_fd, name, display_path):
+        if name == "r01":
+            os.chmod(root / "r01", 0o1700)
+        return real(parent_fd, name, display_path)
+
+    monkeypatch.setattr(review_scratch, "ensure_private_child", racing)
+    rc, out, err = _begin(capsys, root, "--keep", "3")
+    assert rc == review_scratch.REFUSED and out == "" and "another command started to delete this round" in err, err
+    assert _marked(root / "r01")
+
+
+@pytest.mark.parametrize("command", ["prune", "begin"])
+def test_entries_vanishing_under_a_finished_delete_are_no_errors(tmp_path, capsys, monkeypatch, command):
+    """Another command still deleting a marked round can take each entry first."""
+    root = _whole_rounds(tmp_path)
+    os.chmod(root / "r02", 0o1700)
+
+    def taken_first(real):
+        def call(name, *args, **kwargs):
+            real(name, *args, **kwargs)
+            return real(name, *args, **kwargs)  # already gone: FileNotFoundError
+        return call
+
+    for name in ("unlink", "rmdir"):
+        monkeypatch.setattr(os, name, taken_first(getattr(os, name)))
+    argv = ["--keep", "2"] if command == "prune" else ["--label", "r04", "--keep", "3", "--orphan-hours", "0", "--min-free-gb", "0"]
+    rc, _out, err = run(capsys, command, *_ARGS, str(root), *argv)
+    assert rc == review_scratch.OK and "failed=" not in err, err
+    assert not (root / "r02").exists() and (root / "r01").exists() and (root / "r03").exists()
+
+
+@pytest.mark.parametrize("command", ["prune", "begin"])
+@pytest.mark.parametrize("other", ["started", "finished", "reviewer"])
+def test_another_delete_of_a_round_just_before_this_ones_first_open_is_no_error(
+    tmp_path, capsys, monkeypatch, command, other
+):
+    """A round another command starts to delete between this command's check and its
+    first open is kept with a warning, and one it finished counts as pruned, both
+    exit 0; a reviewer's change in that window still fails as before."""
+    root = _whole_rounds(tmp_path)
+    real = review_scratch._holds_listed
+
+    def then_other(root_fd, label, *args):
+        held = real(root_fd, label, *args)
+        if label == "r01":
+            time.sleep(0.02)  # past a ctime tick
+            if other == "started":
+                os.chmod(root / label, 0o1700)
+            elif other == "finished":
+                shutil.rmtree(root / label)
+            else:
+                (root / label / "new").write_text("x")
+        return held
+
+    monkeypatch.setattr(review_scratch, "_holds_listed", then_other)
+    argv = ["--keep", "2"] if command == "prune" else ["--label", "r04", "--keep", "3", "--orphan-hours", "0", "--min-free-gb", "0"]
+    rc, _out, err = run(capsys, command, *_ARGS, str(root), *argv)
+    if other == "reviewer":
+        assert rc == review_scratch.DELETE_FAILED and f"failed={_q(root / 'r01')}: " in err, err
+        assert (root / "r01" / "new").exists() and not _marked(root / "r01")
+        return
+    assert rc == review_scratch.OK and "failed=" not in err, err
+    assert (f"{command} kept {_q(root / 'r01')}: it changed after" in err) is (other == "started"), err
+    assert (root / "r01").exists() is (other == "started")
+
+
+def test_begin_counts_a_round_another_delete_finished_after_its_own_try_failed_as_pruned(tmp_path, capsys, monkeypatch):
+    """begin's removal of a round fails while another command deletes it; that delete
+    finishes before begin ends, so the round is in pruned= and nothing in failed=."""
+    root = _whole_rounds(tmp_path)
+    real_rmdir, real_clear = os.rmdir, review_scratch.clear_tmp
+    monkeypatch.setattr(os, "rmdir", lambda name, **kwargs: _raise_eperm() if name == "r01" else real_rmdir(name, **kwargs))
+
+    def clear(*args, **kwargs):
+        if (root / "r01").exists():
+            real_rmdir(root / "r01")  # the other delete ends
+        return real_clear(*args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "clear_tmp", clear)
+    rc, out, err = run(capsys, "begin", *_ARGS, str(root), "--label", "r04", "--keep", "3", "--orphan-hours", "0", "--min-free-gb", "0")
+    assert rc == review_scratch.OK and "failed=" not in err, err
+    assert json.loads(out)["pruned"] == [str(root / "r01")] and " kept=3 pruned=1 " in err, err
+
+
+# What prune says when a sweep takes the root at the last step, stops on an error, or keeps rounds.
+
+def _take_root(root, place):
+    os.rename(root, root.parent / "moved")
+    if place == "replaced":
+        root.mkdir(mode=0o700)
+
+
+def test_a_root_moved_aside_just_before_its_rmdir_reads_as_gone(tmp_path, capsys, monkeypatch):
+    """A root gone at the rmdir itself is reported as one gone at the check before it."""
+    root = _whole_rounds(tmp_path)
+    real = os.rmdir
+
+    def rmdir(name, *args, **kwargs):
+        if name == root.name:
+            _take_root(root, "gone")
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rmdir", rmdir)
+    rc, _out, err = run(capsys, "prune", *_ARGS, str(root), "--keep", "0")
+    assert rc == review_scratch.OK and " root=gone\n" in err and "failed=" not in err, err
+    assert "that sweep judges what is in it, and can delete anything put there after prune last listed it" in err, err
+
+
+@pytest.mark.parametrize("place", ["gone", "replaced"])
+@pytest.mark.parametrize("ending", ["keep-1", "exit-5"])
+def test_prune_says_its_root_moved_when_it_keeps_rounds_or_stops(tmp_path, capsys, monkeypatch, place, ending):
+    """A prune --keep above 0, and a --keep 0 that stops on an unexpected error, say
+    that the root was moved aside or replaced while they ran."""
+    root = _whole_rounds(tmp_path)
+
+    def taken(*_args, **_kwargs):
+        _take_root(root, place)
+        if ending == "exit-5":
+            raise RuntimeError("boom")
+        return []
+
+    monkeypatch.setattr(review_scratch, "leftovers_still_present", taken)
+    rc, _out, err = run(capsys, "prune", *_ARGS, str(root), "--keep", "1" if ending == "keep-1" else "0")
+    assert rc == (review_scratch.OK if ending == "keep-1" else review_scratch.INTERNAL_ERROR), err
+    said = "was moved aside during the prune (another session's sweep) with what" if place == "gone" else "was replaced during the prune: "
+    assert err.count(f"review-scratch: warning: root {_q(root)} {said}") == 1, err
+    assert "a later sweep" not in err, err
+
+
+@pytest.mark.parametrize("made", [True, False], ids=["made-by-this-begin", "found-as-residue"])
+@pytest.mark.parametrize("then", ["gone", "file", "directory"])
+def test_begin_lane_says_nothing_of_a_lane_moved_away_with_its_content(lane_root, capsys, monkeypatch, made, then):
+    """begin says it removed, or left, the lane only when that very directory was at
+    the name: one moved away, with or without another entry in its place, is neither."""
+    lane = lane_root / "r01" / "sec-x"
+    if not made:
+        lane.mkdir(mode=0o700)
+    real = review_scratch.write_lane_marker
+
+    def written_then_moved(*args, **kwargs):
+        created = real(*args, **kwargs)
+        (lane / "work").write_text("x")
+        os.rename(lane, lane_root.parent / "moved")
+        if then == "file":
+            lane.write_text("other")
+        elif then == "directory":
+            lane.mkdir()
+            (lane / "other").write_text("x")
+        return created
+
+    monkeypatch.setattr(review_scratch, "write_lane_marker", written_then_moved)
+    rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
+    assert rc == review_scratch.REFUSED and (lane_root.parent / "moved" / "work").exists(), err
+    assert "the lane it made" not in err and "left the lane" not in err, err
+
+
+@pytest.mark.parametrize("help_text, clause", [
+    ("HELP_MAIN", "Just before a delete by end, prune, begin or a sweep removes the first thing from a round, it sets the "
+                  "sticky bit on the round's directory; when it cannot, it removes nothing from that round and reports it."),
+    ("HELP_MAIN", "A round with that bit set is never one prune or begin keeps, whatever its times and --keep: the next "
+                  "prune or begin removes what a killed delete left of it, and so does an end of that round."),
+    ("HELP_MAIN", "One that still cannot be fully removed (a mount in it, say) is tried again, and named in failed= "
+                  "(exit 4), by each of them."),
+    ("HELP_MAIN", "Two commands can delete one round at once: what the other removes first is no failure, and failed= "
+                  "can name only what is still there."),
+    ("HELP_MAIN", "On a filesystem that drops the sticky bit this does not hold: what a killed delete left there can "
+                  "rank as the newest round."),
+    ("HELP_BEGIN", "begin removes what is left of it together with the rounds it prunes, after every check that does not "
+                   "concern that round, lists it in pruned= and makes the round afresh. When it cannot remove it, or "
+                   "another command starts to delete the round before begin has opened it, begin refuses (exit 2) and "
+                   "does not use it."),
+    ("HELP_PRUNE", "with every round whose delete was started and not finished"),
+    ("HELP_PRUNE", "A prune with --keep above 0 warns too when its root was moved aside or replaced by the time it ends."),
+])
+def test_help_states_the_unfinished_delete_rules(help_text, clause):
+    assert clause in " ".join(getattr(review_scratch, help_text).split())
+
+
+def test_the_changelog_states_the_unfinished_delete_rules():
+    text = " ".join((Path(__file__).resolve().parents[2] / "CHANGELOG.md").read_text(encoding="utf-8").split())
+    for clause in (
+        "it sets the sticky bit on the round's directory (when it cannot, it removes nothing from that round and reports "
+        "it), and `prune` and `begin` remove every round that carries it, outside the `--keep` count.",
+        "removes the remains, lists them in `pruned=` and makes the round afresh, or refuses with exit 2",
+        "A filesystem that drops the sticky bit gives no such protection.",
+        "`prune` with `--keep` above 0 warns when its root was moved aside or replaced while it ran",
+        "only when that very directory was at the lane's name.",
+    ):
+        assert clause in text, clause

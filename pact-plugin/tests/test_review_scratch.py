@@ -2796,17 +2796,17 @@ def test_symlinked_lane_marker_is_skipped_and_reported(tmp_path, capsys):
     assert marker.is_symlink()
 
 
-def test_a_round_that_vanishes_before_its_stat_is_skipped_and_quoted(tmp_path, capsys, monkeypatch):
-    """A round listed under the root whose stat then fails (as when it vanished after
-    the listing: the entry's stat is faked to raise ENOENT) is skipped with a warning
-    that quotes its path and shows the stat's error."""
+def test_a_round_whose_stat_fails_is_skipped_and_quoted(tmp_path, capsys, monkeypatch):
+    """A round listed under the root whose stat then fails (the entry's stat is faked
+    to raise EACCES) is skipped with a warning that quotes its path and shows the
+    stat's error."""
     root = make_root(tmp_path)
     make_round(root, "r0", mtime=3_000)
     gone = make_round(root, "r1", mtime=2_000)
     real_scandir = os.scandir
-    error = FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT))
+    error = PermissionError(errno.EACCES, os.strerror(errno.EACCES))
 
-    class VanishedEntry:
+    class UnreadableEntry:
         name = "r1"
 
         def is_dir(self, **_kwargs):
@@ -2819,7 +2819,7 @@ def test_a_round_that_vanishes_before_its_stat_is_skipped_and_quoted(tmp_path, c
         if not _lists(path, root):
             return real_scandir(path, *args)
         with real_scandir(path, *args) as entries:
-            return _Listing(VanishedEntry() if entry.name == "r1" else entry for entry in entries)
+            return _Listing(UnreadableEntry() if entry.name == "r1" else entry for entry in entries)
 
     monkeypatch.setattr(review_scratch.os, "scandir", vanishing_scandir)
     rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "5")
@@ -7794,7 +7794,8 @@ def test_prune_keeps_a_round_written_to_between_the_two_tries_of_its_removal(tmp
     assert rc == review_scratch.DELETE_FAILED, err
     assert f"failed={path}: {_q(review_scratch.IDENTITY_CHANGED)}" in err, err
     assert (r01 / "LIVE-WORK").is_file(), err
-    assert left == (0o000 if mode == "mode-000" else 0o700), oct(left or 0)
+    # Its old content is gone, so it carries the deletion mark, unless the reviewer's chmod took it off.
+    assert left == (0o000 if mode == "mode-000" else 0o1700), oct(left or 0)
 
 
 @needs_non_root
@@ -15256,10 +15257,11 @@ def test_a_sweeper_stopped_mid_delete_stops_once_a_begin_renamed_its_aside_back(
     tmp_path, capsys, monkeypatch
 ):
     """A sweeper stopped inside its delete stops re-stamping the aside; once that
-    aside reads as idle, its session's begin renames it back and writes a round.
+    aside reads as idle, its session's begin renames it back, removes what is left
+    of r01 (partly deleted, so never a kept round) and writes a round.
     When the sweeper runs again, its next check finds the aside's name gone: it
-    stops, keeps what the restored root still holds (the marker, what is left of
-    r01, and the new round), skips the root as renamed away and warns that it
+    stops, keeps what the restored root still holds (the marker and the new
+    round), skips the root as renamed away and warns that it
     stopped. Nothing is reported swept."""
     box = _now_box(monkeypatch)
     every, files = 10, 25
@@ -15301,6 +15303,8 @@ def test_a_sweeper_stopped_mid_delete_stops_once_a_begin_renamed_its_aside_back(
     thread.start()
     try:
         assert stopped.wait(30), "the delete never reached its second offer"
+        [aside] = [path for path in parent.iterdir() if path.name.startswith(review_scratch.SWEEPING_PREFIX)]
+        left_in_r01 = sorted(os.listdir(aside / "r01"))
         box[0] = NOW + review_scratch.LEFTOVER_ACTIVE_SECONDS + HOUR  # the aside reads as idle
         rc, _out, err = run(
             capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r02", "--min-free-gb", "0"
@@ -15319,9 +15323,9 @@ def test_a_sweeper_stopped_mid_delete_stops_once_a_begin_renamed_its_aside_back(
     assert (root / review_scratch.SESSION_MARKER).read_text(encoding="utf-8") == OWN + "\n"
     assert (root / "r02").is_dir(), sorted(os.listdir(root))
     # The count skips the marker, so r01 itself is entry 1 and its files are entries 2 on; the
-    # offer at entry every comes before that file's unlink and the check right after it stops
-    # the delete, so every - 2 of r01's files are gone.
-    assert len(os.listdir(root / "r01")) == files - (every - 2), sorted(os.listdir(root / "r01"))
+    # offer at entry every comes before that file's unlink, so every - 2 of r01's files are gone.
+    assert len(left_in_r01) == files - (every - 2), left_in_r01
+    assert not (root / "r01").exists() and " pruned=1 " in err, err
     assert swept["swept"] == [] and swept["failed"] == [], swept
     assert _reasons(swept) == {root.name: review_scratch.ASIDE_MOVED}, swept
     assert warnings == [
@@ -24587,7 +24591,7 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)  # as the
         "a session marker or an `rNN` directory, is empty or cannot be listed, the line is `a later sweep can "
         "remove root \"ROOT\" with everything in it once it is idle past the orphan age, so move what you want "
         "to keep to a place outside it`; a `prune --keep 0` that stops with exit 5 after it opened the root "
-        "and before that reading prints that line too. Otherwise it is `root \"ROOT\" has no session marker, so a later sweep keeps it until this "
+        "and before that reading prints that line too, or, when the root was moved aside or replaced by then, a warning that says so. Otherwise it is `root \"ROOT\" has no session marker, so a later sweep keeps it until this "
         "session marks it again (begin, end and a prune with --keep above 0 re-create the marker); remove it by "
         "hand once what it holds is no longer needed`. A root moved aside or replaced by another directory gets "
         "neither;",
@@ -24737,7 +24741,7 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)  # as the
         "Every `prune` removes only the very directories it listed. A round made after it listed the root, at a "
         "new name or at the name of a round it removed, is never removed; with `--keep 0` it is kept with `prune kept "
         "\"PATH\": a round made after prune listed the root, so the root is kept`, one put in just before `prune` removes "
-        "the root included; with `--keep` above 0 it is kept without a warning. A listed round that changed before `prune` "
+        "the root included (unless the root is moved aside or replaced first); with `--keep` above 0 it is kept without a warning. A listed round that changed before `prune` "
         "starts to remove it (removed and made again under its name, even on the same inode, or with entries added or "
         "removed: its ctime differs from the listing's) is kept with `prune kept \"PATH\": it changed after prune "
         "listed the root, so the root is kept`. In both cases, with `--keep 0`, the root stays (`root=left`), and so "
@@ -25603,11 +25607,12 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "tried to remove it. When the root holds a session marker or an rNN directory, is empty or cannot be "
             "listed, the line is 'a later sweep can remove root ROOT with everything in it once it is idle past the "
             "orphan age, so move what you want to keep to a place outside it'; a prune --keep 0 that stops with exit 5 after it opened the root "
-        "and before that reading prints that line too. Otherwise it is 'root ROOT has no session marker, so a later "
+        "and before that reading prints that line too, or, when the root was moved aside or replaced by then, a warning that says so. Otherwise it is 'root ROOT has no session marker, so a later "
             "sweep keeps it until this session marks it again (begin, end and a prune with --keep above 0 re-create "
             "the marker); remove it by hand once what it holds is no longer needed'. A root moved aside or replaced "
             "by another directory gets neither.",
-            "Keep the newest --keep rounds under --root and remove the others. It names each path it could not "
+            "Keep the newest --keep rounds under --root and remove the others, with every round whose delete was "
+            "started and not finished (see Unfinished deletes in review-scratch --help). It names each path it could not "
             "remove once in failed=, and only while that path is still in the root, even one a sweep has moved aside "
             "(a round gone by then counts as pruned), except at or under a round it keeps as made or changed after it "
             "listed the root, whose warning names it instead.",
@@ -25618,7 +25623,7 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "prune removes only the very directories it listed. A round made after it listed the root, at a new name "
             "or at the name of a round it removed, is never removed; with --keep 0 it is kept with 'prune kept PATH: a "
             "round made after prune listed the root, so the root is kept', one put in just before prune removes the root "
-            "included; with --keep above 0 it is kept without a warning. A listed round that changed before prune starts to remove it "
+            "included (unless the root is moved aside or replaced first, see above); with --keep above 0 it is kept without a warning. A listed round that changed before prune starts to remove it "
             "(its name removed and made again, even on the same inode, or entries added or removed in it: its ctime "
             "differs from the listing's) is kept with 'prune kept PATH: it changed after prune listed the root, so the "
             "root is kept'. In both cases, with --keep 0, the root stays (root=left), and so does its marker unless prune "
