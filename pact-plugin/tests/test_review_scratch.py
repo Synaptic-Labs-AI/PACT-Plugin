@@ -63,6 +63,13 @@ def _q(path):
     return "".join(out)
 
 
+# What prune says of a round-named directory its listing never saw.
+_LATE_ROUND = (
+    "a round made after prune listed the root, so the root is kept; a later sweep can remove it once it is idle past "
+    "the orphan age, so move what you want to keep to a place outside the root"
+)
+
+
 def _moved_while_opening(root):
     """begin's refusal for a root that left its path while begin opened it or read its marker and rounds."""
     return f"root moved while begin was opening or reading it (another session's sweep took it): {_q(root)}; re-run begin"
@@ -7017,7 +7024,7 @@ def test_end_refuses_an_unsafe_round_when_the_root_is_moved_aside_after_reading_
 def test_keep_zero_keeps_a_round_made_after_its_listing_and_the_root(tmp_path, capsys, monkeypatch):
     """A round directory made after prune --keep 0 listed the root is never removed or
     tried: it is kept with 'prune kept PATH: a round made after prune listed the root,
-    so the root is kept', the root and its marker stay (root=left, exit 0), and it is
+    so the root is kept' and what a later sweep does to it, the root and its marker stay (root=left, exit 0), and it is
     never labelled '(not a round)' or reported as the root's 'Directory not empty'.
     The rounds prune listed are removed. A late non-directory is the next test's."""
     real_remove, real_scan = review_scratch.safe_remove_at, review_scratch.scan_rounds
@@ -7042,8 +7049,7 @@ def test_keep_zero_keeps_a_round_made_after_its_listing_and_the_root(tmp_path, c
     real = os.path.realpath(root)
     assert rc == 0, err
     assert (
-        f"review-scratch: warning: prune kept {_q(os.path.join(real, 'r09'))}: a round made after prune "
-        "listed the root, so the root is kept\n"
+        f"review-scratch: warning: prune kept {_q(os.path.join(real, 'r09'))}: {_LATE_ROUND}\n"
     ) in err, err
     assert "review-scratch: prune keep=0 kept=- pruned=r01 skipped=- root=left\n" in err, err
     assert "(not a round)" not in err and "Directory not empty" not in err, err
@@ -7424,7 +7430,7 @@ def test_prune_never_removes_a_round_made_again_under_a_listed_name(tmp_path, ca
             os.chmod(r01, 0o700)
     assert "prune_root_children" in read_as_listed or not reads_listed, read_as_listed  # its own stat was the one renumbered
     path = _q(os.path.join(os.path.realpath(root), "r01"))
-    late = f"review-scratch: warning: prune kept {path}: a round made after prune listed the root, so the root is kept\n"
+    late = f"review-scratch: warning: prune kept {path}: {_LATE_ROUND}\n"
     changed = f"review-scratch: warning: prune kept {path}: it changed after prune listed the root, so the root is kept\n"
     kept_at_keep_0 = "prune keep=0 kept=- pruned=r02 skipped=r01 root=left"
     summary = {
@@ -7660,8 +7666,7 @@ def test_prune_keeps_a_failed_round_replaced_before_its_retry_with_the_late_warn
     assert rc == 0, err
     assert "failed=" not in err, err
     assert (
-        f"review-scratch: warning: prune kept {path}: a round made after prune listed the root, "
-        "so the root is kept\n"
+        f"review-scratch: warning: prune kept {path}: {_LATE_ROUND}\n"
     ) in err, err
     assert tries.count("r01") == 1, tries  # the children pass never tried the new directory
     assert (r01 / "LIVE-WORK").is_file() and (listed_aside / "old.txt").is_file()
@@ -7730,7 +7735,7 @@ def test_prune_retries_a_failed_round_only_while_it_is_the_directory_its_failed_
             mp.setattr(os, fn, _renumbered(real, given))
         rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
     path = _q(os.path.join(os.path.realpath(root), "r01"))
-    late = f"review-scratch: warning: prune kept {path}: a round made after prune listed the root, so the root is kept\n"
+    late = f"review-scratch: warning: prune kept {path}: {_LATE_ROUND}\n"
     changed = f"review-scratch: warning: prune kept {path}: it changed after prune listed the root, so the root is kept\n"
     assert refused == ["r01", "r01"], refused
     if arm == "cleared-and-left-as-it-is":
@@ -12962,12 +12967,12 @@ def test_prune_drops_the_failures_at_and_under_a_round_its_children_pass_keeps(t
         mp.setattr(review_scratch, "prune_root_children", prune_root_children)
         rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
     path = _q(os.path.join(os.path.realpath(root), "r01"))
-    why = "it changed after prune listed the root" if change == "changed" else "a round made after prune listed the root"
+    why = "it changed after prune listed the root, so the root is kept" if change == "changed" else _LATE_ROUND
     assert refused == ["tmp", "tmp"], refused
     assert carried == [{"r01", os.path.join("r01", "tmp")}], carried
     assert rc == 0, err
     assert "failed=" not in err, err
-    assert f"review-scratch: warning: prune kept {path}: {why}, so the root is kept\n" in err, err
+    assert f"review-scratch: warning: prune kept {path}: {why}\n" in err, err
     assert "review-scratch: prune keep=0 kept=- pruned=r02 skipped=- root=left\n" in err, err
     assert (root / "r01" / "LIVE-WORK").is_file()
     assert change == "changed" or (root / "r01" / "tmp" / "LIVE-WORK").is_file()
@@ -24534,9 +24539,10 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)  # as the
         "When nothing else keeps the root, it also removes the session marker, so a later sweep keeps the root as "
         "one with no marker and no round, and the warning adds `; it removed the session marker, so a later sweep "
         "keeps the root until this session marks it again (begin, end and a prune with --keep above 0 re-create the "
-        "marker); remove it by hand once those entries are no longer needed`, with no `root had no usable session "
+        "marker); remove it by hand once those entries are no longer needed` (`; the root has no session marker, so ...` "
+        "when it could not write one), with no `root had no usable session "
         "marker; recreated` line for a marker the run removes; the clause is left out when a sweep moved the root "
-        "aside during the prune.",
+        "aside during the prune, or when a round was made in the root after the marker went.",
         "A directory at the session marker's name makes `prune` refuse (exit 2).",
         "A delete whose aside's name no longer holds the root it judged (its session's `begin` renamed it back "
         "while the sweep was stopped) stops, is not counted as swept, and warns `sweep stopped deleting "
@@ -24674,11 +24680,13 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)  # as the
         "behind, never a directory with any other name, such as one a reviewer made beside the roots.",
         "Every `prune` removes only the very directories it listed. A round made after it listed the root, at a "
         "new name or at the name of a round it removed, is never removed; it is kept with `prune kept \"PATH\": a "
-        "round made after prune listed the root, so the root is kept`. A listed round that changed before `prune` "
+        "round made after prune listed the root, so the root is kept; a later sweep can remove it once it is idle past "
+        "the orphan age, so move what you want to keep to a place outside the root`. With `--keep 0` that covers one put "
+        "in just before it removes the root. A listed round that changed before `prune` "
         "starts to remove it (removed and made again under its name, even on the same inode, or with entries added or "
         "removed: its ctime differs from the listing's) is kept with `prune kept \"PATH\": it changed after prune "
-        "listed the root, so the root is kept`. In both cases, with `--keep 0`, the root and its marker stay "
-        "(`root=left`).",
+        "listed the root, so the root is kept`. In both cases, with `--keep 0`, the root stays (`root=left`), and so "
+        "does its marker unless `prune` had already removed it.",
         "A listed round it cannot hold open to check is kept the same way, with `prune kept \"PATH\": cannot hold "
         "it open to check it is the round listed: ERROR, so the root is kept`, where ERROR is the open's error or, for "
         "a round past half "
@@ -25718,8 +25726,8 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "kept root ROOT: it holds entries that are not rounds or review-scratch files: PATH, ...'; when nothing "
             "else keeps the root, prune also removes the session marker, so a later sweep keeps the root as "
             "no-marker, and the warning adds 'it removed the session marker, so a later sweep keeps the root until "
-            "this session marks it again' (begin, end and a prune with --keep above 0 re-create the marker), and no "
-            "'recreated' warning is printed for a marker the run removes. A child it will not remove is reported and "
+            "this session marks it again' (begin, end and a prune with --keep above 0 re-create the marker), or 'the root has no session marker' "
+            "when it could not write one, unless a round was made since, and no 'recreated' warning is printed for a marker the run removes. A child it will not remove is reported and "
             "keeps the root and its marker, and so does an entry named like a round or one of its own files still in the "
             "root once it is done, such as a "
             "round whose leftover sits under a link swapped in above it (not named in failed=); the root's removal then "
@@ -25735,10 +25743,13 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "unnamed.",
             "prune removes only the very directories it listed. A round made after it listed the root, at a new name "
             "or at the name of a round it removed, is never removed; it is kept with 'prune kept PATH: a round made "
-            "after prune listed the root, so the root is kept'. A listed round that changed before prune starts to remove it "
+            "after prune listed the root, so the root is kept; a later sweep can remove it once it is idle past the "
+            "orphan age, so move what you want to keep to a place outside the root'. With --keep 0 that covers one put in "
+            "just before it removes the root. A listed round that changed before prune starts to remove it "
             "(its name removed and made again, even on the same inode, or entries added or removed in it: its ctime "
             "differs from the listing's) is kept with 'prune kept PATH: it changed after prune listed the root, so the "
-            "root is kept'. In both cases, with --keep 0, the root and its marker stay (root=left).",
+            "root is kept'. In both cases, with --keep 0, the root stays (root=left), and so does its marker unless prune "
+            "had already removed it.",
             "A listed round it cannot hold open to check is kept the same way, with 'prune kept PATH: cannot hold it "
             "open to check it is the round listed: ERROR, so the root is kept', where ERROR is the open's error or, for a "
             "round past half "

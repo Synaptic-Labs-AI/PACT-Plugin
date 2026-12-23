@@ -510,42 +510,46 @@ review-scratch files: PATH, ...'; when nothing else keeps the root, prune also
 removes the session marker, so a later sweep keeps the root as no-marker, and
 the warning adds 'it removed the session marker, so a later sweep keeps the
 root until this session marks it again' (begin, end and a prune with --keep
-above 0 re-create the marker), and no 'recreated' warning is printed for a
-marker the run removes. A child it will not remove is reported and keeps the
-root and its marker, and so does an entry named like a round or one of its own
-files still in the root once it is done, such as a round whose leftover sits
-under a link swapped in above it (not named in failed=); the root's removal
-then fails and is named in failed=. Each reports root=left, exit 0 unless a
-deletion failed. A directory at the session marker's name makes prune refuse
-(exit 2). If the root's name is gone by the time prune
-removes the emptied root (another session's sweep moved it aside), it reports
-root=gone with a warning and leaves the emptied directory for that sweep to
-remove; a root moved aside with something still left in it reports root=gone
-too, with a warning, and names what is left as above, without the marker
-clause; another directory at the name is left alone (root=left, exit 4, 'root
-changed before removal'). With --keep 0 it also names each file named like a
-round it removes (only in a private root; elsewhere such a file keeps the root,
-with a 'not a directory' warning) on its own line after the summary line, as
-'review-scratch: prune removed PATH (not a round)'; the session marker and the
-sweep record files go unnamed. prune removes only the very directories it
-listed. A round made after it listed the root, at a new name or at the name of
-a round it removed, is never removed; it is kept with 'prune kept PATH: a round
-made after prune listed the root, so the root is kept'. A listed round that
-changed before prune starts to remove it (its name removed and made again, even
-on the same inode, or entries added or removed in it: its ctime differs from
-the listing's) is kept with 'prune kept PATH: it changed after prune listed the
-root, so the root is kept'. In both cases, with --keep 0, the root and its
-marker stay (root=left). A listed round it cannot hold open to check is kept
-the same way, with 'prune kept PATH: cannot hold it open to check it is the
-round listed: ERROR, so the root is kept', where ERROR is the open's error or,
-for a round past half the soft RLIMIT_NOFILE, 'N rounds are held open already,
-half the descriptor limit; a later run removes it'. A listed round already gone
+above 0 re-create the marker), or 'the root has no session marker' when it
+could not write one, unless a round was made since, and no 'recreated' warning
+is printed for a marker the run removes. A child it will not remove is reported
+and keeps the root and its marker, and so does an entry named like a round or
+one of its own files still in the root once it is done, such as a round whose
+leftover sits under a link swapped in above it (not named in failed=); the
+root's removal then fails and is named in failed=. Each reports root=left, exit
+0 unless a deletion failed. A directory at the session marker's name makes
+prune refuse (exit 2). If the root's name is gone by the time prune removes the
+emptied root (another session's sweep moved it aside), it reports root=gone
+with a warning and leaves the emptied directory for that sweep to remove; a
+root moved aside with something still left in it reports root=gone too, with a
+warning, and names what is left as above, without the marker clause; another
+directory at the name is left alone (root=left, exit 4, 'root changed before
+removal'). With --keep 0 it also names each file named like a round it removes
+(only in a private root; elsewhere such a file keeps the root, with a 'not a
+directory' warning) on its own line after the summary line, as 'review-scratch:
+prune removed PATH (not a round)'; the session marker and the sweep record
+files go unnamed. prune removes only the very directories it listed. A round
+made after it listed the root, at a new name or at the name of a round it
+removed, is never removed; it is kept with 'prune kept PATH: a round made after
+prune listed the root, so the root is kept; a later sweep can remove it once it
+is idle past the orphan age, so move what you want to keep to a place outside
+the root'. With --keep 0 that covers one put in just before it removes the
+root. A listed round that changed before prune starts to remove it (its name
+removed and made again, even on the same inode, or entries added or removed in
+it: its ctime differs from the listing's) is kept with 'prune kept PATH: it
+changed after prune listed the root, so the root is kept'. In both cases, with
+--keep 0, the root stays (root=left), and so does its marker unless prune had
+already removed it. A listed round it cannot hold open to check is kept the
+same way, with 'prune kept PATH: cannot hold it open to check it is the round
+listed: ERROR, so the root is kept', where ERROR is the open's error or, for a
+round past half the soft RLIMIT_NOFILE, 'N rounds are held open already, half
+the descriptor limit; a later run removes it'. A listed round already gone
 counts as pruned. A root that is absent reports kept=- pruned=- skipped=- and
 exits 0; when a sweep moved it aside and the aside's own marker names this
 session, a warning names every such aside: once no sweep is running, renaming
 one aside back to the root keeps its rounds (copy what is needed out of any
-other), while once an aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds
-the root absent renames the most recently used such aside back, and a sweep can
+other), while once an aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds the
+root absent renames the most recently used such aside back, and a sweep can
 discard any other when it judges it idle.
 Prints no JSON.
 """
@@ -1175,7 +1179,9 @@ def refresh_session_marker_at(root_fd, root_display, session, warnings):
             if error is None:
                 raise Refusal(f"short write to session marker {quoted(display)}")
         if error is not None:
-            warnings.append(cannot + _error_text(error))  # the time update failed; the marker stands
+            warnings.append(cannot + _error_text(error))
+            if written is None:
+                return  # the write failed, so no marker was recreated; after a failed time update it stands
         warnings.append(marker_recreated_warning(root_display))
         return
 
@@ -2830,12 +2836,17 @@ def rmdir_root(root_real, root_st):
 ROOT_LEFT_NAMES_MAX = 64  # entries a failed root removal names, so a full root costs one bounded listing
 
 
-def root_entries_left(root_real, root_st):
-    """Up to ROOT_LEFT_NAMES_MAX paths of the entries with a name this tool does not
-    make in the root at root_real, listed through its parent without following a
-    link and only while the name still holds the directory root_st describes; []
-    on any error. A root whose removal failed is listed so an entry put in after
-    prune's last listing is named."""
+def _is_hand_made(entry):
+    """Whether a root's os.DirEntry has a name this tool does not make there."""
+    return not (ROUND_RE.fullmatch(entry.name) or _is_marker_or_cache(entry.name))
+
+
+def root_entries_left(root_real, root_st, wanted=_is_hand_made):
+    """Up to ROOT_LEFT_NAMES_MAX paths of the entries wanted(os.DirEntry) accepts (by
+    default those with a name this tool does not make) in the root at root_real,
+    listed through its parent without following a link and only while the name
+    still holds the directory root_st describes; [] on any error. A root prune
+    leaves is listed so an entry put in after its last listing is named."""
     name = os.path.basename(root_real)
     try:
         parent_fd = os.open(os.path.dirname(root_real), os.O_RDONLY | os.O_DIRECTORY)
@@ -2852,11 +2863,8 @@ def root_entries_left(root_real, root_st):
         if (st.st_dev, st.st_ino) != (root_st.st_dev, root_st.st_ino):
             return []
         with os.scandir(fd) as entries:
-            hand_made = (
-                entry.name for entry in entries
-                if not (ROUND_RE.fullmatch(entry.name) or _is_marker_or_cache(entry.name))
-            )
-            names = [name for _, name in zip(range(ROOT_LEFT_NAMES_MAX), hand_made)]
+            accepted = (entry.name for entry in entries if wanted(entry))
+            names = [name for _, name in zip(range(ROOT_LEFT_NAMES_MAX), accepted)]
     except OSError:
         return []
     finally:
@@ -5435,6 +5443,7 @@ def cmd_prune(args, progress=None):
         check_dir_safety_fd(root_fd, "root", root_real)
         check_session_at(root_fd, root_real, args.session)
         refresh_session_marker_at(root_fd, root_real, args.session, warnings)
+        marked = _name_taken_at(root_fd, SESSION_MARKER)  # False when that could not write one
         private = root_is_private(root_fd)
         try:
             stats = {}
@@ -5523,6 +5532,10 @@ def cmd_prune(args, progress=None):
                 )
         elif root_st is not None and not is_present(root_real):
             gone = True
+        late_rounds = []
+        if root_st is not None and not gone and (unsafe_left or failures):
+            late_rounds = _late_rounds_left(root_real, root_st, listed, pruned, failures, warnings)
+            warnings.extend(_late_round_warning(path) for path in late_rounds)
         if foreign:
             # The tail is for a root left at its name; one moved aside is that sweep's to judge.
             warnings.append(
@@ -5530,11 +5543,11 @@ def cmd_prune(args, progress=None):
                 "that are not rounds or review-scratch files: "
                 + ", ".join(quoted(path) for path in foreign)
                 + (
-                    "; it removed the session marker, so a later sweep keeps the root until "
+                    f"; {'it removed the' if marked else 'the root has no'} session marker, so a later sweep keeps the root until "
                     "this session marks it again (begin, end and a prune with --keep above 0 "
                     "re-create the marker); remove it by hand once those entries are no "
                     "longer needed"
-                    if unmarked and not gone else ""
+                    if unmarked and not gone and not late_rounds else ""
                 )
             )
         if gone and (unsafe_left or failures):
@@ -5763,12 +5776,38 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
 
 
 def _late_round_warning(path):
-    """The warning for a round-named entry prune --keep 0 keeps because its listing
-    never saw it."""
+    """The warning for a round-named directory prune --keep 0 keeps because its
+    listing never saw it. A sweep "can" remove it: it never selects a shared root."""
     return (
         f"review-scratch: warning: prune kept {quoted(path)}: a round made after prune "
-        "listed the root, so the root is kept"
+        "listed the root, so the root is kept; a later sweep can remove it once it is idle "
+        "past the orphan age, so move what you want to keep to a place outside the root"
     )
+
+
+def _late_rounds_left(root_real, root_st, listed, pruned, failures, warnings):
+    """The round-named directories in a root prune --keep 0 leaves that it never
+    listed and has not named yet, in a 'prune kept' or 'skipped' warning or in
+    failures. A listed round (listed, by label, as remove_listed_rounds returns
+    it) that is still there is not one, unless its name was pruned and made again
+    or holds another directory."""
+    pruned_names = {os.path.basename(path) for path in pruned}
+
+    def late(entry):
+        if not (ROUND_RE.fullmatch(entry.name) and entry.is_dir(follow_symlinks=False)):
+            return False
+        path = os.path.join(root_real, entry.name)
+        if any(failed == path or failed.startswith(path + os.sep) for failed, _ in failures):
+            return False
+        named = tuple(f"review-scratch: warning: {verb} {quoted(path)}: " for verb in ("prune kept", "skipped"))
+        if any(warning.startswith(named) for warning in warnings):
+            return False
+        if entry.name in pruned_names or entry.name not in listed:
+            return True
+        st = entry.stat(follow_symlinks=False)
+        return (st.st_dev, st.st_ino) != listed[entry.name][:2]
+
+    return root_entries_left(root_real, root_st, late)
 
 
 def cmd_begin(args, progress=None):

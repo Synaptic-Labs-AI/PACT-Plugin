@@ -2065,6 +2065,7 @@ def test_a_late_entry_of_a_tool_name_keeps_the_marker_and_never_reaches_a_link_t
     root, entry, outside, err = _prune_keep_0_with(tmp_path, capsys, monkeypatch, name, kind, True)
     assert (root / review_scratch.SESSION_MARKER).is_file(), err
     assert not _judged_foreign(err, entry), err
+    assert "a round made after prune" not in err, err  # only a directory gets the late-round warning
     _sweep_long_after(capsys, monkeypatch, root.parent)
     assert (outside / "keep.txt").read_text() == "not the tool's"
 
@@ -2112,6 +2113,141 @@ def test_prune_names_an_entry_put_in_just_before_it_removes_the_root(tmp_path, c
     assert f"failed={_q(root)}" in err, err
     assert _judged_foreign(err, late), err
     assert late.read_text() == "hand-made"
+
+
+def _late_round_line(path):
+    return (
+        f"review-scratch: warning: prune kept {_q(path)}: a round made after prune listed the root, so the root is "
+        "kept; a later sweep can remove it once it is idle past the orphan age, so move what you want to keep to a "
+        "place outside the root"
+    )
+
+
+@pytest.mark.parametrize(
+    ("window", "name", "code"),
+    [
+        ("prune_root_children", "r99", review_scratch.OK),
+        ("leftovers_still_present", "r99", review_scratch.DELETE_FAILED),
+        ("rmdir_root", "r99", review_scratch.DELETE_FAILED),
+        ("rmdir_root", "r01", review_scratch.DELETE_FAILED),
+    ],
+    ids=["before-the-children-pass", "after-its-listing", "before-the-root-goes", "a-pruned-name-made-again"],
+)
+def test_prune_names_a_late_round_directory_once_with_what_a_sweep_does_to_it(
+    tmp_path, capsys, monkeypatch, window, name, code
+):
+    """A round-named directory put into the root at any point after prune --keep 0
+    listed it is named in one warning that says a later sweep can remove it. The
+    exit code is as without that warning, and the round and the root stay. A
+    pruned name made again is late even when it has the pruned round's identity."""
+    root, _marker = make_review_root(tmp_path, "3f2a9c1e")
+    (root / "r01").mkdir(mode=0o700)
+    late = root / name
+    listings = []
+    real_children = review_scratch.prune_root_children
+    real_window = getattr(review_scratch, window)
+
+    def children(*args, **kwargs):
+        listings.append(kwargs["listed"])
+        return real_children(*args, **kwargs)
+
+    def put_in_then(*args, **kwargs):
+        if not late.exists():
+            late.mkdir(mode=0o700)
+            (late / "notes").write_text("hand-made")
+            if name == "r01":
+                listings[0][name] = review_scratch._listed_identity(os.lstat(late))  # a reused inode
+        return (children if window == "prune_root_children" else real_window)(*args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "prune_root_children", children)
+    monkeypatch.setattr(review_scratch, window, put_in_then)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--session", "3f2a9c1e", "--keep", "0")
+    assert rc == code, err
+    assert " root=left" in err, err
+    assert err.splitlines().count(_late_round_line(late)) == 1, err
+    assert err.count(_q(late)) == 1, err
+    assert (late / "notes").read_text() == "hand-made"
+
+
+def test_prune_gives_a_listed_round_it_failed_to_remove_no_late_round_warning(tmp_path, capsys, monkeypatch):
+    """A listed round still there because its own removal failed, on a path that is
+    gone by the end and so is not in failed=, is not called a late round."""
+    root, _marker = make_review_root(tmp_path, "3f2a9c1e")
+    (root / "r01").mkdir(mode=0o700)
+    monkeypatch.setattr(
+        review_scratch, "safe_remove_at",
+        lambda _fd, _name, path, *_args, **_kwargs: [(os.path.join(path, "gone"), "OSError: [Errno 5] EIO")],
+    )
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--session", "3f2a9c1e", "--keep", "0")
+    assert rc == review_scratch.DELETE_FAILED, err
+    assert (root / "r01").is_dir() and f"failed={_q(root)}" in err, err
+    assert "a round made after prune" not in err, err
+
+
+def test_a_failed_late_round_is_named_only_in_failed(tmp_path, capsys, monkeypatch):
+    """A round named in failed= gets no late-round warning, even when its name holds
+    a directory other than the one listed."""
+    root, _marker = make_review_root(tmp_path, "3f2a9c1e")
+    (root / "r01").mkdir(mode=0o700)
+
+    def swap_then_fail(_fd, _name, path, *_args, **_kwargs):
+        if not (tmp_path / "listed").exists():
+            os.rename(path, tmp_path / "listed")
+            os.mkdir(path, 0o700)
+        return [(path, review_scratch.IDENTITY_CHANGED)]
+
+    monkeypatch.setattr(review_scratch, "safe_remove_at", swap_then_fail)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--session", "3f2a9c1e", "--keep", "0")
+    assert rc == review_scratch.DELETE_FAILED, err
+    assert f"failed={_q(root / 'r01')}" in err, err
+    assert "a round made after prune" not in err, err
+
+
+def test_prune_never_says_a_sweep_keeps_a_root_that_gained_a_round_after_its_marker_went(
+    tmp_path, capsys, monkeypatch
+):
+    """With hand-made notes in the root and a round put in once prune removed the
+    marker, a later sweep can select the root, so the 'a later sweep keeps the
+    root' clause is left out beside the late-round warning."""
+    root, marker = make_review_root(tmp_path, "3f2a9c1e")
+    (root / "notes").write_text("hand-made")
+    late = root / "r99"
+    real_taken = review_scratch._name_taken_at
+
+    def put_in_then_check(fd, name):
+        if name == review_scratch.SESSION_MARKER and not marker.exists() and not late.exists():
+            late.mkdir(mode=0o700)
+        return real_taken(fd, name)
+
+    monkeypatch.setattr(review_scratch, "_name_taken_at", put_in_then_check)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--session", "3f2a9c1e", "--keep", "0")
+    assert rc == review_scratch.OK, err
+    assert late.is_dir() and not marker.exists(), err
+    assert _late_round_line(late) in err.splitlines(), err
+    assert _judged_foreign(err, root / "notes"), err
+    assert "a later sweep keeps the root" not in err, err
+
+
+def test_prune_does_not_claim_to_remove_a_marker_it_could_not_write(tmp_path, capsys, monkeypatch):
+    """When the root had no marker and prune's write of one failed, the 'prune kept
+    root' warning says the root has none, not that prune removed it."""
+    root, marker = make_review_root(tmp_path, "3f2a9c1e")
+    marker.unlink()
+    (root / "notes").write_text("hand-made")
+    real_write = os.write
+
+    def failing_write(fd, data):
+        if data == b"3f2a9c1e\n":
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        return real_write(fd, data)
+
+    monkeypatch.setattr(review_scratch.os, "write", failing_write)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--session", "3f2a9c1e", "--keep", "0")
+    assert rc == review_scratch.OK, err
+    assert "cannot refresh session marker" in err and not marker.exists(), err
+    assert _judged_foreign(err, root / "notes"), err
+    assert "removed the session marker" not in err, err
+    assert "; the root has no session marker, so a later sweep keeps the root until this session marks it again" in err, err
 
 
 def test_root_entries_left_lists_through_the_parent_and_only_the_root_it_removed(tmp_path):
@@ -2315,6 +2451,28 @@ def test_a_recreated_marker_whose_time_update_fails_is_still_reported_recreated(
     assert (root / review_scratch.SESSION_MARKER).read_text() == "3f2a9c1e\n"
     assert any(item.startswith("review-scratch: warning: cannot refresh session marker") for item in warnings)
     assert review_scratch.marker_recreated_warning(str(root)) in warnings
+
+
+def test_a_marker_whose_write_raises_is_not_reported_recreated(tmp_path, monkeypatch):
+    """A new marker whose write raises is removed again: only the 'cannot refresh'
+    warning is given, since the root still has no marker."""
+    root = tmp_path / "pact-review-3f2a9c1e"
+    root.mkdir(mode=0o700)
+
+    def failing_write(_fd, _data):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    warnings = []
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(review_scratch.os, "write", failing_write)
+            review_scratch.refresh_session_marker_at(root_fd, str(root), "3f2a9c1e", warnings)
+    finally:
+        os.close(root_fd)
+    assert not (root / review_scratch.SESSION_MARKER).exists()
+    assert len(warnings) == 1, warnings
+    assert warnings[0].startswith("review-scratch: warning: cannot refresh session marker"), warnings
 
 
 @pytest.mark.parametrize("after", ["/", '"', "'", ""])
