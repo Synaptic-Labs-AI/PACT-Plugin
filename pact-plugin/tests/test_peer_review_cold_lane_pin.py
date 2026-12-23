@@ -768,9 +768,10 @@ class TestReviewScratchLifecycle:
          "session's sweep, and that writes only to hard-linked files in it (such as git objects a clone shares with "
          "another checkout) do not keep it alive.", (
          "the open-round warning with the hard-link disclosure, placed where the round's end state is defined")),
-        ("Dispatch: round end", "If `end` exits 4, record the leftover path it reports in the review doc and continue; record "
-         "with it any warning that the root was moved aside or replaced.", (
-         "the exit-4 non-fatal path, with the moved-root warning")),
+        ("Dispatch: round end", "If `end` exits 4, record the leftover path it reports in the review doc and continue. If `end` "
+         "warns that the root was moved aside or replaced during the end command, record that warning in the review "
+         "doc, whatever its exit. If `end` is refused", (
+         "the exit-4 non-fatal path, and the moved-root warning recorded on every exit")),
         ("Dispatch: round end", "If `end` exits 1 or 2 otherwise, or is refused the same way again, record the refusal and the round path in the "
          "review doc and continue; the refusal leaves the round in place", (
          "the end exit-1/2 record-and-continue rule")),
@@ -792,7 +793,8 @@ class TestReviewScratchLifecycle:
          "If `begin` keeps running in the background past the timeout, never stop it and do not re-run it: wait for "
          "that background task to finish and use its result. If `begin` is killed before it prints its JSON, in the "
          "background or not, re-run the same `begin` once with the same label and use the round it prints; if that one is "
-         "killed too, record the round as not started as **Dispatch: `begin` refused** says. Never run "
+         "killed too, record the round as not started as **Dispatch: `begin` refused** says when it was the "
+         "round-start `begin`, and follow **Review scratch: refusals** when it was a warm lane's. Never run "
          "`end` for that round while a `begin` of it still runs.",
          "the killed-begin re-run-once rule, the background-begin wait and the wait before end"),
         ("Dispatch: `begin` killed or in the background",
@@ -877,10 +879,15 @@ class TestReviewScratchLifecycle:
         ("Dispatch: aside still there",
          "If that path is still there after 10 minutes, the re-run cannot proceed: tell the user the "
          f"aside path, that `begin` proceeds once the aside has been unchanged for {LEFTOVER_AGE} and then renames it back "
-         "to the root's name, keeping its rounds unless a sweep has discarded the aside first, and that if no sweep "
-         "is running, renaming the aside back to the root's name keeps them, except any the sweep had started to "
-         "delete.",
+         "to the root's name, keeping its rounds unless a sweep has discarded the aside first, that if no sweep "
+         "is running, renaming the aside back to the root's name keeps them, and that neither keeps a round the sweep "
+         "had started to delete. When the refusal",
          "what to tell the user when the aside stays"),
+        ("Dispatch: aside still there",
+         "When the refusal says `begin will not rename it back`, tell the user instead the aside path, that `begin` "
+         f"proceeds once the aside has been unchanged for {LEFTOVER_AGE} without renaming it back, and to copy what is "
+         "needed out of it once no sweep is running. Then record",
+         "what to tell the user when begin will not rename the aside back"),
         ("Dispatch: aside still there",
          "Then record the round as not started as **Dispatch: `begin` refused** says: the \"Cold lane did not run\" "
          "line with the refusal named.",
@@ -914,7 +921,8 @@ class TestReviewScratchLifecycle:
          "the copy-out advice when a newer root holds the name"),
         ("Dispatch: round end",
          "otherwise tell the user that renaming one aside back to the root's name once no sweep is running keeps what "
-         "it holds, except any round the sweep had started to delete, and that what is needed is copied out of any other.", "the rename-back advice when the root is absent"),
+         "it holds, except any round the sweep had started to delete, and that what is needed is copied out of "
+         "any other, and out of any the warning says `begin will not rename back`.", "the rename-back advice when the root is absent"),
         ("Dispatch: round end",
          "If `end` reports `absent=` without that warning for a round you began and did not end, check the label "
          "and the root, record it in the review doc and tell the user the round is most likely gone to another "
@@ -1219,6 +1227,10 @@ class TestReviewScratchLifecycle:
             ("Review scratch", "a lane name with a bad shape or the reserved spelling is a usage error "
              "(exit 1), a naming problem to fix with that fallback, not a safety "
              "failure to stop the round for", "the lane-name naming carve-out"),
+            ("Review scratch", "Run every `begin --lane`, each re-run included, with the same shell timeout as the "
+             "round-start `begin`, and handle one that is killed or keeps running in the background as **Dispatch: `begin` "
+             "killed or in the background** says. Report every", (
+             "the warm-lane begin's shell timeout and its killed-run and background rule")),
             ("Review scratch", "Report every warning line a warm-lane `begin` prints to the user, and handle one that says "
              "`recreated it empty` as **Review scratch: round recreated** defines.",
              "the warm-lane duty to report every begin warning and to act on a recreated round"),
@@ -3066,6 +3078,9 @@ def _peer_review_paragraph(marker: str) -> str:
     ("**Review scratch: refusals.**",
      "if the re-run still fails, or on exit 3 or 5, stop the remaining warm dispatches and record the refusal "
      "in the review doc — do not dispatch that reviewer or any later warm reviewer of the round,"),
+    ("**Review scratch: refusals.**",
+     "and the round is ended as **Dispatch: round end** defines. A warm-lane `begin` killed again on the one re-run "
+     "**Dispatch: `begin` killed or in the background** gives it is a re-run that still fails. When an exit-2"),
     ("If `end` exits 4,",
      ". if `end` exits 5, record the error and the round path in the review doc and continue."),
     ("**Dispatch: `begin` refused.**",
@@ -3073,11 +3088,12 @@ def _peer_review_paragraph(marker: str) -> str:
      "`stopped on an unexpected error`: it prints no json either, so do not dispatch into the round and "
      "surface the error to the user."),
 ], ids=[
-    "warm-begin-exit-3-or-5-stops-the-warm-dispatches", "end-exit-5-is-recorded-and-the-round-goes-on",
+    "warm-begin-exit-3-or-5-stops-the-warm-dispatches", "warm-begin-killed-twice-is-a-failed-re-run",
+    "end-exit-5-is-recorded-and-the-round-goes-on",
     "cold-begin-exit-5-is-not-dispatched-into-and-is-surfaced",
 ])
 def test_peer_review_says_what_the_lead_does_on_a_begin_or_end_exit_5(marker, clause):
-    """A warm lane's begin that exits 3 or 5 stops the remaining warm dispatches,
+    """A warm lane's begin that exits 3 or 5, or is killed twice, stops the remaining warm dispatches,
     an end that exits 5 is recorded with the round path while the round goes on, and
     the cold lane's begin that exits 5 prints no JSON, is not dispatched into, and is
     surfaced to the user:

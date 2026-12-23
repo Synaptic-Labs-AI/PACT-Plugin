@@ -3741,6 +3741,143 @@ def test_begin_refuses_a_partly_deleted_round_it_cannot_remove(tmp_path, capsys,
     assert _tree(root / "r02") == _tree(root / "r03") == WHOLE
 
 
+@pytest.mark.parametrize("place", ["here", "gone", "replaced"])
+def test_begin_refusing_a_partly_deleted_round_says_when_its_root_moved(tmp_path, capsys, monkeypatch, place):
+    """A root moved aside or replaced while begin tries to remove the remains gets one
+    warning beside the refusal; one that stayed gets none."""
+    root = _whole_rounds(tmp_path)
+    os.chmod(root / "r01", 0o1700)
+    moved = []
+
+    def unlink(_name, *_args, **_kwargs):
+        if place != "here" and not moved:
+            moved.append(os.rename(root, tmp_path / "aside"))
+            if place == "replaced":
+                root.mkdir(mode=0o700)
+        _raise_eperm()
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "unlink", unlink)
+        rc, out, err = _begin(capsys, root, "--keep", "3")
+    assert rc == review_scratch.REFUSED and out == "" and "is partly deleted and could not be removed" in err, err
+    lines = [line for line in err.splitlines() if " during the begin command" in line]
+    was = {"here": [], "gone": ["moved aside"], "replaced": ["replaced"]}[place]
+    assert len(lines) == len(was), err
+    for line, how in zip(lines, was):
+        assert line.startswith(f"review-scratch: warning: root {_q(root)} was {how} during the begin command"), err
+
+
+def test_end_reports_a_failed_removal_when_its_root_cannot_be_read_after_it(tmp_path, capsys, monkeypatch):
+    """The root is read before the delete, so an fstat of it that fails after a failed
+    delete leaves the leftover named (exit 4), not an exit 5 that names nothing."""
+    root = _whole_rounds(tmp_path)
+    root_ino = root.stat().st_ino
+    real_fstat, real_remove, after = os.fstat, review_scratch.safe_remove_at, []
+
+    def fstat(fd):
+        st = real_fstat(fd)
+        if after and st.st_ino == root_ino:
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return st
+
+    def remove(*args, **kwargs):
+        failures = real_remove(*args, **kwargs)
+        after.append(True)
+        return failures
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "unlink", lambda *_args, **_kwargs: _raise_eperm())
+        mp.setattr(os, "fstat", fstat)
+        mp.setattr(review_scratch, "safe_remove_at", remove)
+        rc, _out, err = run(capsys, "end", *_ARGS, str(root), "--label", "r01")
+    assert after and rc == review_scratch.DELETE_FAILED, err
+    assert f" left={_q(root / 'r01')}; failed=" in err and f"failed={_q(root / 'r01' / 'report')}: " in err, err
+
+
+_THREE_REMOVALS = pytest.mark.parametrize("argv", [
+    ("prune", "--keep", "0"), ("prune", "--keep", "1"),
+    ("begin", "--label", "r04", "--keep", "1", "--orphan-hours", "0", "--min-free-gb", "0"),
+], ids=["prune-0", "prune-1", "begin"])
+
+
+@_THREE_REMOVALS
+def test_a_round_its_own_delete_started_is_a_failure_when_its_state_cannot_be_read(tmp_path, capsys, monkeypatch, argv):
+    """A first try that removed part of a round, and whose closing fstat fails, leaves
+    the retry a round that changed since it was listed. It carries this delete's mark,
+    so it is named in failed= (exit 4), never as a round kept whole."""
+    root = _whole_rounds(tmp_path)
+    r01 = root / "r01"
+    ino, real_fstat, real_unlink, real_clear, real_close = r01.stat().st_ino, os.fstat, os.unlink, review_scratch.clear_dir_fd, os.close
+    blind, failed = [], []
+
+    def unlink(name, *args, dir_fd=None, **kwargs):
+        if name == "report" and dir_fd is not None and real_fstat(dir_fd).st_ino == ino:
+            _raise_eperm()
+        return real_unlink(name, *args, dir_fd=dir_fd, **kwargs)
+
+    def clear_dir_fd(fd, *args, **kwargs):
+        first = not failed and real_fstat(fd).st_ino == ino
+        try:
+            return real_clear(fd, *args, **kwargs)
+        finally:
+            if first:
+                blind.append(fd)
+
+    def fstat(fd):
+        if fd in blind:
+            failed.append(fd)
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_fstat(fd)
+
+    def close(fd):
+        blind[:] = [item for item in blind if item != fd]
+        real_close(fd)
+
+    time.sleep(0.05)  # so the delete's ctime differs from the listing's
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "unlink", unlink)
+        mp.setattr(os, "fstat", fstat)
+        mp.setattr(os, "close", close)
+        mp.setattr(review_scratch, "clear_dir_fd", clear_dir_fd)
+        rc, _out, err = run(capsys, argv[0], *_ARGS, str(root), *argv[1:])
+    assert failed and _marked(r01) and _tree(r01) != WHOLE, (failed, err)
+    assert rc == review_scratch.DELETE_FAILED and f"failed={_q(r01)}: " in err, err
+    assert f"{argv[0]} kept {_q(r01)}" not in err, err
+
+
+@_THREE_REMOVALS
+def test_a_round_begun_again_after_a_try_that_removed_nothing_is_kept(tmp_path, capsys, monkeypatch, argv):
+    """A first try that could not set its mark removed nothing: a round begun again
+    before the retry is whole, so it is kept with the changed-round warning, not failed."""
+    root = _whole_rounds(tmp_path)
+    r01 = root / "r01"
+    ino, real_fchmod, real_remove = r01.stat().st_ino, os.fchmod, review_scratch._remove_tree_at
+    refused = []
+
+    def fchmod(fd, mode):
+        if mode & stat.S_ISVTX and os.fstat(fd).st_ino == ino:
+            refused.append(fd)
+            _raise_eperm()
+        return real_fchmod(fd, mode)
+
+    def remove_tree_at(parent_fd, name, *args, **kwargs):
+        try:
+            return real_remove(parent_fd, name, *args, **kwargs)
+        finally:
+            if name == "r01" and len(refused) == 1:
+                (r01 / "LIVE-WORK").write_text("x", encoding="utf-8")
+                os.utime(r01 / BEGUN, (time.time(), time.time()))
+
+    time.sleep(0.05)  # so the write's ctime differs from the listing's
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "fchmod", fchmod)
+        mp.setattr(review_scratch, "_remove_tree_at", remove_tree_at)
+        rc, _out, err = run(capsys, argv[0], *_ARGS, str(root), *argv[1:])
+    assert len(refused) == 1 and (r01 / "LIVE-WORK").is_file() and not _marked(r01), err
+    assert rc == review_scratch.OK and "failed=" not in err, err
+    assert f"{argv[0]} kept {_q(r01)}: it changed after {argv[0]} listed the root" in err, err
+
+
 def _raise_eperm():
     raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
 
@@ -4159,6 +4296,7 @@ def test_a_begin_that_cannot_record_itself_fails_and_leaves_nothing_of_its_own(t
         rc, out, err = run(capsys, *argv)
     assert rc == review_scratch.USAGE and out == "", err
     assert f"cannot write begin record {_q(root / label / BEGUN)}: [Errno " in err and "; failed=" not in err, err
+    assert RESIDUE_WARNING not in err, err  # it says begin registered the lane, whose marker is gone again
     pruned = "r01" if label == "r04" else "-"
     assert f"; pruned={pruned}" in err and _rounds(root) == (["r02", "r03"] if label == "r04" else ["r01", "r02", "r03"]), err
     # begin clears the tmp of a round it keeps, never of the round it adds a lane to.
@@ -4880,7 +5018,7 @@ def test_the_changelog_and_command_files_state_the_root_lock():
                    "concern that round, lists it in pruned= and makes the round afresh. When it cannot remove it, or, where "
                    "commands can overlap (see One at a time there) or beside a sweep, another command starts to delete the "
                    "round before begin has opened it, begin refuses (exit 2) and "
-                   "does not use it."),
+                   "does not use it; a warning says when the root was moved aside or replaced by then."),
     ("HELP_PRUNE", "with every round whose delete was started and not finished"),
     ("HELP_PRUNE", "A prune with --keep above 0 warns too when its root was moved aside or replaced by the time it ends."),
 ])
@@ -4907,6 +5045,7 @@ def test_the_changelog_states_the_unfinished_delete_rules():
         "refuses instead of printing the paths, and a round begun again after `prune` or `begin` listed it is kept",
         "one refused after it wrote the file in an existing round leaves that round the newest.",
         "removes the remains, lists them in `pruned=` and makes the round afresh, or refuses with exit 2",
+        "so it is not used again`), after a warning when the root was moved aside or replaced by then.",
         "A filesystem that drops the sticky bit gives no such protection.",
         "before its first removal, leaves a whole round with the bit set, which the next `prune` or `begin` deletes",
         "`prune` with `--keep` above 0 warns when its root was moved aside or replaced while it ran",
