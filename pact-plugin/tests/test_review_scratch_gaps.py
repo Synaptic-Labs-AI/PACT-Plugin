@@ -1027,7 +1027,9 @@ def test_begin_lane_refuses_a_lane_directory_made_after_its_check(lane_root, cap
     ("HELP_BEGIN", "writing no marker and clearing nothing in that lane"),
     ("HELP_BEGIN", "that one is registered, with a warning once its marker is written, unless begin then fails and removes that marker."),
     ("HELP_BEGIN", "one made or filled after that check is refused once begin has pruned, and the refusal names the rounds pruned= already"),
-    ("HELP_BEGIN", "never another begin's, removes the lane only if it made it and it is empty, and otherwise leaves it in place"),
+    ("HELP_BEGIN", "never another begin's, removes the lane only if it made it and it is empty, and otherwise leaves it in place. "
+                   "A begin killed between writing that marker and this check leaves the marker, and a later begin that keeps the "
+                   "round then clears that lane's tmp, with what was put there."),
 ])
 def test_help_states_the_lane_and_own_tag_rules(help_text, clause):
     assert clause in " ".join(getattr(review_scratch, help_text).split()), (help_text, clause)
@@ -5165,6 +5167,8 @@ def test_the_changelog_states_the_unfinished_delete_rules():
         "it), and `prune` and `begin` remove every round that carries it, outside the `--keep` count, also when you set or "
         "copied the bit yourself.",
         "A round whose delete was started is never kept as one of the newest.",
+        "A `begin` killed between writing that marker and this check leaves the marker, and a later `begin` that keeps the "
+        "round then clears that lane's `tmp`, with what was put there.",
         "Apart from that bit, a delete changes a round's mode only when an owner permission is missing, and `begin` only when "
         "it is not already `0700`, so neither takes the bit off by writing back a mode that needed no change. A write that "
         "is needed can still take off a bit another command sets on the round at that moment: a delete's for a round "
