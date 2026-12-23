@@ -871,11 +871,15 @@ class TestReviewScratchLifecycle:
          'If the re-run cannot proceed, record the round as not started as the '
          '"Cold lane did not run" line with the refusal named.',
          "the exit-1/2 round-not-started fallback"),
-        ("Dispatch: root moved", "Re-run the same `begin` with the same label;",
-         "the cold root-moved re-run, with or without an aside path"),
+        ("Dispatch: root moved", "Re-run the same `begin` once with the same label;",
+         "the single cold root-moved re-run, with or without an aside path"),
         ("Dispatch: root moved",
          "when the refusal names an aside path, first wait until that path is gone, up to 10 minutes.",
          "the cold wait for a named aside before that re-run"),
+        ("Dispatch: root moved",
+         "If this `begin` is refused with `root moved` again, on that re-run or a later one, the re-run cannot proceed: "
+         "record the round as not started as **Dispatch: `begin` refused** says.",
+         "the end of the cold root-moved re-runs"),
         ("Dispatch: aside still there",
          "If that path is still there after 10 minutes, the re-run cannot proceed: tell the user the "
          f"aside path, that `begin` proceeds once the aside has been unchanged for {LEFTOVER_AGE} and then renames it back "
@@ -916,9 +920,9 @@ class TestReviewScratchLifecycle:
          "in the review doc and tell the user that an aside may still hold the round and that a sweep may still be "
          "deleting it;", "the absent round in a named aside"),
         ("Dispatch: round end",
-         "when the warning says the root's path `holds a newer root`, also tell the user to copy what is needed out "
+         "when the warning says the root's path `holds a different root`, also tell the user to copy what is needed out "
          "of the asides once no sweep is running and never to rename one over the root;",
-         "the copy-out advice when a newer root holds the name"),
+         "the copy-out advice when a different root holds the name"),
         ("Dispatch: round end",
          "otherwise tell the user that renaming one aside back to the root's name once no sweep is running keeps what "
          "it holds, except any round the sweep had started to delete, and that what is needed is copied out of "
@@ -1313,6 +1317,11 @@ class TestReviewScratchLifecycle:
          "names the round's own path — the root, the session marker "
          "or the round directory — rather than the lane's",
          "the exit-2 round-path qualifier, with root moved and root in use excluded"),
+        ("Review scratch: refusals",
+         "A refusal that says `another command removed this round` or `another command started to delete this round` "
+         "is this case only when the re-run is refused the same way: re-run that `begin` once first and leave the "
+         "reviewers running until then.",
+         "the one re-run before a round another command removed stops the reviewers"),
         ("Review scratch: root moved",
          "when the refusal names an aside path (`root moved aside by a sweep`), wait until that path is gone, up to "
          "10 minutes, then re-run it once.",

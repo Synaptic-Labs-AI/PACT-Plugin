@@ -1534,17 +1534,19 @@ def test_begin_counts_kept_rounds_through_the_root_it_holds(lane_root, capsys, m
     """kept= is judged through the root descriptor begin holds, not the root's path:
     a root renamed after begin's last at-path check still holds its rounds, so they
     are counted though the absolute paths now name nothing."""
-    real_confirm, moved = review_scratch.confirm_registered_lane, []
+    real_check, checks, moved = review_scratch.ensure_root_at_path, [], []
 
-    def confirm_then_move(*args, **kwargs):
-        real_confirm(*args, **kwargs)
-        lane_root.rename(lane_root.with_name(lane_root.name + "-moved"))  # just before the count
-        moved.append(True)
+    def check_then_move(*args, **kwargs):
+        real_check(*args, **kwargs)
+        checks.append(kwargs.get("creating", False))
+        if checks.count(True) == 2:  # the last check, just before the count
+            lane_root.rename(lane_root.with_name(lane_root.name + "-moved"))
+            moved.append(True)
 
-    monkeypatch.setattr(review_scratch, "confirm_registered_lane", confirm_then_move)
+    monkeypatch.setattr(review_scratch, "ensure_root_at_path", check_then_move)
     rc, _out, err = _lane_begin(capsys, lane_root, "sec-x", keep="5")
     assert rc == review_scratch.OK, err
-    assert moved, "the rename never ran: the begin did not reach its marker check"
+    assert moved == [True], "the rename never ran: the begin did not reach its last check of the root"
     # begin made nothing at the old path (kept= was counted through the root it
     # holds), and r00 stayed in the moved root.
     assert not os.path.lexists(lane_root), os.listdir(lane_root)
@@ -1552,6 +1554,41 @@ def test_begin_counts_kept_rounds_through_the_root_it_holds(lane_root, capsys, m
     lines = [line for line in err.splitlines() if line.startswith("review-scratch: begin r01 ")]
     assert len(lines) == 1, err
     assert " kept=2 pruned=0 " in lines[0], err
+
+
+@pytest.mark.parametrize("deleting", [False, True], ids=["moved", "moved-and-being-deleted"])
+@pytest.mark.parametrize("lane", [None, "sec-y"], ids=["new-round", "lane-in-a-round-that-was-there"])
+def test_begin_refuses_a_root_moved_aside_after_its_last_step(lane_root, capsys, monkeypatch, lane, deleting):
+    """A sweep that takes the root once begin has written its record, the last step, makes
+    begin refuse as for a root moved while it created the round, also when that sweep has
+    started on the round: no JSON, and what it made is gone from the root it holds. A round
+    that was there stays whole, with its other lane."""
+    rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
+    assert rc == review_scratch.OK, err
+    (lane_root / "r01" / "sec-x" / "notes").write_text("keep")
+    label = "r02" if lane is None else "r01"
+    aside = lane_root.with_name(f"{review_scratch.SWEEPING_PREFIX}3f2a9c1e-424242-0badc0de")
+    before = {path.relative_to(lane_root) for path in lane_root.rglob("*")}
+    real_write, moved = review_scratch.write_begin_record, []
+
+    def write_then_move(*args, **kwargs):
+        record = real_write(*args, **kwargs)
+        lane_root.rename(aside)
+        if deleting:
+            (aside / label).chmod(0o1700)
+        moved.append(True)
+        return record
+
+    monkeypatch.setattr(review_scratch, "write_begin_record", write_then_move)
+    rc, out, err = _lane_begin(capsys, lane_root, lane, label=label, keep="5")
+    assert moved == [True] and (rc, out) == (review_scratch.REFUSED, ""), err
+    assert (
+        f"review-scratch: refused: cannot create scratch directory {_q(lane_root / label)}: root moved while begin was "
+        f"creating the round (most likely another session's sweep): {_q(lane_root)}; re-run begin; pruned=-"
+    ) in err, err
+    assert 'failed="' not in err and not os.path.lexists(lane_root), err
+    assert {path.relative_to(aside) for path in aside.rglob("*")} == before, err
+    assert (aside / "r01" / "sec-x" / "notes").read_text() == "keep"
 
 
 @pytest.mark.parametrize("swept", [True, False], ids=["sweep-aside", "other-name"])
@@ -3014,7 +3051,7 @@ def test_a_begin_that_cannot_create_its_round_still_names_its_other_old_aside(tm
     rc, out, err = run(capsys, *argv)
     assert rc == review_scratch.USAGE and out == "", err
     lines = err.splitlines()
-    named = [line for line in lines if "root moved aside by a sweep: an earlier root of this session is at" in line]
+    named = [line for line in lines if "root moved aside by a sweep: another root of this session is at" in line]
     assert len(named) == 1 and _q(other) in named[0], err
     assert lines.count(warning) == 1, err
     assert [line for line in lines if line.startswith("review-scratch: error: cannot create scratch directory ")], err
@@ -3063,7 +3100,7 @@ def test_a_begin_that_stops_before_its_sweep_names_its_other_old_aside(tmp_path,
     assert root.is_dir() and other.is_dir(), err
     named = [line for line in err.splitlines() if line.startswith(EARLIER_ROOT)]
     assert len(named) == 1 and _q(other) in named[0], err
-    assert f" while {_q(root)} holds a newer root; " in named[0], err
+    assert f" while {_q(root)} holds a different root; " in named[0], err
     assert (_q(aside) in named[0]) is (stop == "in-a-root-it-made"), err
 
 
@@ -3077,7 +3114,7 @@ def test_a_begin_whose_root_moved_again_names_no_earlier_root(
     tmp_path, capsys, clock, monkeypatch, name_after, window, made
 ):
     """When the root begin renamed back or made is moved aside again, the refusal says so and
-    no warning speaks of a newer root at that name."""
+    no warning speaks of a different root at that name."""
     other, root, _aside, _warning, argv = _two_asides_rig(tmp_path)
     if made:
         monkeypatch.setattr(review_scratch, "restore_own_aside", lambda *_args: None)
@@ -3110,7 +3147,7 @@ def test_an_error_looking_for_earlier_roots_does_not_hide_the_refusal(tmp_path, 
     lines = err.splitlines()
     assert lines[-1].startswith("review-scratch: refused: target round is not a plain directory"), err
     assert lines.count(
-        'review-scratch: warning: begin could not look for earlier roots of this session: "RuntimeError: boom"'
+        'review-scratch: warning: begin could not look for other roots of this session: "RuntimeError: boom"'
     ) == 1, err
 
 
@@ -5140,7 +5177,7 @@ def test_the_changelog_and_command_files_state_the_root_lock():
                    "pruned in pruned=, and removes what it made; an existing round keeps its earlier file. A begin refused "
                    "after it wrote that file in an existing round leaves that round the newest."),
     ("HELP_BEGIN", "Where commands can overlap (see One at a time there), a prune can remove a new round until that step, "
-                   "so begin then checks"),
+                   "so begin then checks, with its last check of the root, that what it made is still there"),
     ("HELP_BEGIN", "(exit 2, 'another command removed this round, or started to, while begin was creating it')"),
     ("HELP_MAIN", "Just before a delete by end, prune, begin or a sweep removes the first thing from a round, it sets the "
                   "sticky bit on the round's directory; when it cannot, it removes nothing from that round and reports it."),
