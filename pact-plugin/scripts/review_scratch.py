@@ -90,15 +90,25 @@ LIVE_RECORD_ADVICE = (
 )
 # A mismatch record on an error line: the marker was not read now, so no session is named.
 MISMATCH_RECORD_ADVICE = (
-    "its marker names another session; remove it by hand once the session its marker names is dead"
+    "its marker named another session when recorded; remove it by hand once the session its marker "
+    "names is dead"
 )
-UNTAGGED_MARKER_TAIL = "its marker is not a session tag; remove it by hand once no session is using it"
+UNTAGGED_MARKER_TAIL = (
+    "its marker was not a session tag when recorded; remove it by hand once no session is using it"
+)
 NO_MARKER_REASON = "no-marker"  # no marker and no rNN directory: maybe not the helper's
 NEW_ROOT_SECONDS = 3600  # a no-marker root changed within this may be one a begin is still making
 NEW_ROOT_REASON = f"{NO_MARKER_REASON}, changed within the last {NEW_ROOT_SECONDS / 3600:g} h"
 REFILLED_REASON = f"{NO_MARKER_REASON}: not empty"  # an empty no-marker root something was put into
 EMPTY_YOUNG_TAIL = f"it is empty, so once it is unchanged for the orphan age {JUDGED_AGAIN_TAIL}"
 EMPTY_FUTURE_TAIL = "it is empty, so a later sweep removes it once those dates plus the orphan age pass"
+# The same records on an error line: the root was not read now, so it may hold something since.
+EMPTY_YOUNG_RECORD_ADVICE = (
+    f"it was empty when recorded, so once it is unchanged for the orphan age {JUDGED_AGAIN_TAIL}"
+)
+EMPTY_FUTURE_RECORD_ADVICE = (
+    "it was empty when recorded; if it still is, a later sweep removes it once those dates plus the orphan age pass"
+)
 MARKER_MISMATCH_REASON = "marker mismatch"  # the marker names another session
 PROC_FD_DIR = "/proc/self/fd"  # Linux: chmod an O_PATH descriptor through its entry here
 MARKER_QUOTE_MAX = 32  # characters of a mismatched marker that its kept line quotes
@@ -141,6 +151,8 @@ OVERRUN_SKIP = "walk overran an earlier begin's time budget (cached)"
 # _write_sweep_cache drops the oldest "when" first when the file would be too large.
 # A record's identity rule and window are applied only by _sweep_cache_hit; a read of a
 # record that does not go through it uses the record's name and reason alone.
+# Besides the readers below, keep_record reads every kind (after an error before the
+# walk) and _vouch the cannot-delete ones (after a lasting error reading the marker).
 #
 # reason                 identity                window          read by
 # budget                 all four stamps         one age         sweep_parent (visit last),
@@ -192,7 +204,12 @@ def _monotonic():
 
 
 class Refusal(Exception):
-    """A safety check failed; exit 2."""
+    """A safety check failed; exit 2. errno is that of the call that failed, where
+    _judged_again goes by it (read_session_marker_at), else None."""
+
+    def __init__(self, message, errno=None):
+        super().__init__(message)
+        self.errno = errno
 
 
 class LaneRefusal(Refusal):
@@ -369,7 +386,13 @@ there. A command killed right after it set the bit, before its first removal,
 leaves a whole round with the bit set, and the next prune or begin deletes it
 all the same: such a round in an aside that begin renames back to the root's
 name is not kept. On a filesystem that drops the sticky bit this does not hold:
-what a killed delete left there can rank as the newest round.
+what a killed delete left there can rank as the newest round. Nor does it hold
+for a round that another command of the session had begun to delete under a
+sweep's bit, when that sweep could remove nothing from the round and took its
+bit back, and that command was then killed. Nor does it hold when a delete of a
+round that lacks an owner permission, or a begin that opens a round whose mode
+is not 0700 (one with a group or other permission, say), sets the round's mode
+just as another command sets the bit: that write can take the bit off.
 
 Exit codes. Exit 0 means ok. Exit 1 means a usage error (a malformed --session,
 --label or --lane, a value flag given more than once, a relative --root or
@@ -413,16 +436,17 @@ directory exists without its marker refuses with exit 2 ('lane directory exists
 without its marker'), writing no marker and clearing nothing in that lane,
 unless the directory is empty or holds only an empty tmp, as a lane begin
 stopped before its marker write leaves it: that one is registered, with a
-warning once its marker is written. Such a lane found before the prune stops
-begin before it; one made or filled after that check is refused once begin has
-pruned, and the refusal names the rounds pruned= already. A lane that gains
-anything but an empty tmp just before its marker is written is refused the
-same way ('changed before begin registered it'): begin removes the marker it
-wrote, never another begin's, removes the lane only if it made it and it is
-empty, and otherwise leaves it in place. A kept round's tmp or a registered
-lane's tmp on another device than the root, or on Linux on another mount (a
-mount at the round, the lane or that tmp), is not cleared: it is listed in
-failed= as 'mount point' (exit 4), with nothing in it touched.
+warning once its marker is written, unless begin then fails and removes that
+marker. Such a lane found before the prune stops begin before it; one made or
+filled after that check is refused once begin has pruned, and the refusal names
+the rounds pruned= already. A lane that gains anything but an empty tmp just
+before its marker is written is refused the same way ('changed before begin
+registered it'): begin removes the marker it wrote, never another begin's,
+removes the lane only if it made it and it is empty, and otherwise leaves it in
+place. A kept round's tmp or a registered lane's tmp on another device than the
+root, or on Linux on another mount (a mount at the round, the lane or that
+tmp), is not cleared: it is listed in failed= as 'mount point' (exit 4), with
+nothing in it touched.
 
 If another session's sweep moved or removed the root after begin saw it and
 before begin opened it, or another directory took its name, begin refuses (exit
@@ -443,25 +467,26 @@ unless the aside's own marker names another session. Re-run begin once that
 path is gone or has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h; if no sweep is running, renaming
 the aside back to the root's name keeps this session's rounds, except any the
 sweep had started to delete. When the refusal says 'begin will not rename it
-back' (the aside's marker cannot be read, or another aside was used more
-recently), copy what is needed out of it once no sweep is running. An aside
-changed longer ago or dated further ahead, one not yours, with any group or
-other permission or on another device, or a parent begin cannot list or an
-aside it cannot inspect does not stop it. A begin that finds no root and no
-such recent aside first renames the most recently used aside whose own marker
-names this session or that has no marker (the one whose marker it refreshed
-last, which no sweep changes; one with no marker or with a marker dated over {FUTURE_SLACK_SECONDS / 3600:g}
-h ahead counts as used least recently) back to the root's name, so its rounds
-are kept, except any the sweep had started to delete ('begin renamed ASIDE ...
-back to ROOT'); it makes a new root only when there is none or the rename
-fails. When begin makes a new root, or renames one back, while another aside of
-this session's tag remains, unless its own marker names another session (looked
-for after the sweep, when begin runs one, or as begin stops, when it stops
-before that), it warns 'root moved aside by a sweep ... holds a newer root',
-naming every such aside that has no group or other permission: once no sweep is
-running, copy what is needed out of them and never rename one over the root. A
-root that was not there when begin started and vanishes right after begin made
-it is a creation failure instead (exit 1, 'cannot create root').
+back' (the aside's marker cannot be read or is not a session tag, or another
+aside was used more recently), copy what is needed out of it once no sweep is
+running. An aside changed longer ago or dated further ahead, one not yours,
+with any group or other permission or on another device, or a parent begin
+cannot list or an aside it cannot inspect does not stop it. A begin that finds
+no root and no such recent aside first renames the most recently used aside
+whose own marker names this session or that has no marker (the one whose marker
+it refreshed last, which no sweep changes; one with a marker dated over {FUTURE_SLACK_SECONDS / 3600:g} h
+ahead counts as used before all of those, and one with no marker as used least
+recently) back to the root's name, so its rounds are kept, except any the sweep
+had started to delete ('begin renamed ASIDE ... back to ROOT'); it makes a new
+root only when there is none or the rename fails. When begin makes a new root,
+or renames one back, while another aside of this session's tag remains, unless
+its own marker names another session (looked for after the sweep, when begin
+runs one, or as begin stops, when it stops before that), it warns 'root moved
+aside by a sweep ... holds a newer root', naming every such aside that has no
+group or other permission: once no sweep is running, copy what is needed out of
+them and never rename one over the root. A root that was not there when begin
+started and vanishes right after begin made it is a creation failure instead
+(exit 1, 'cannot create root').
 
 When a delete of the round --label names was started and not finished (see
 Unfinished deletes in review-scratch --help), begin removes what is left of it
@@ -574,15 +599,16 @@ that is still there is named in failed= (exit 4); a warning says when the root
 was moved or replaced. A round missing under --root reports absent= (exit 0);
 when a sweep moved this session's root aside, a warning names every such aside
 that has no group or other permission, unless the aside's own marker names
-another session. One whose marker cannot be read is named as one 'begin will
-not rename back': copy what is needed out of it once no sweep is running. When
-the root is absent, renaming one aside back to the root once no sweep is
-running keeps what it holds, except any round the sweep had started to delete,
-as for prune, and what is needed is copied out of any other; when a newer root
-holds the root's name, copy what is needed out of the asides once no sweep is
-running and never rename one over the root. Once an aside has been unchanged
-for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds the root absent renames the most recently used such
-aside back, and a sweep can discard any other when it judges it idle.
+another session. One whose marker cannot be read, or is not a session tag, is
+named, when the root is absent, as one 'begin will not rename back': copy what
+is needed out of it once no sweep is running. When the root is absent, renaming
+one aside back to the root once no sweep is running keeps what it holds, except
+any round the sweep had started to delete, as for prune, and what is needed is
+copied out of any other; when a newer root holds the root's name, copy what is
+needed out of the asides once no sweep is running and never rename one over the
+root. Once an aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds the root
+absent renames the most recently used such aside back, and a sweep can discard
+any other when it judges it idle.
 """
 
 HELP_PRUNE = f"""\
@@ -654,12 +680,13 @@ later run removes it'. A listed round already gone counts as pruned. A root
 that is absent reports kept=- pruned=- skipped=- and exits 0; when a sweep
 moved it aside, a warning names every such aside that has no group or other
 permission, unless the aside's own marker names another session (one whose
-marker cannot be read is named as one 'begin will not rename back', to copy out
-of): once no sweep is running, renaming one aside back to the root keeps its
-rounds, except any the sweep had started to delete (copy what is needed out of
-any other), while once an aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds
-the root absent renames the most recently used such aside back, and a sweep can
-discard any other when it judges it idle. Prints no JSON.
+marker cannot be read, or is not a session tag, is named as one 'begin will not
+rename back', to copy out of): once no sweep is running, renaming one aside
+back to the root keeps its rounds, except any the sweep had started to delete
+(copy what is needed out of any other), while once an aside has been unchanged
+for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds the root absent renames the most recently used such
+aside back, and a sweep can discard any other when it judges it idle. Prints no
+JSON.
 """
 
 HELP_SWEEP = f"""\
@@ -739,77 +766,79 @@ hand once its session is dead. An error reading, opening or listing a root
 before its walk keeps it with that error as its reason: a one-off error or one
 of those race errnos ends the same way as in the walk, any other the by-hand
 way, and when the root holds an earlier record that still holds (made of this
-directory, within that record's age) the line names that record and gives its
-own keep's advice instead (for a cannot-delete record, as in the walk; for a
-marker that named another session, without that session's name, since the
-marker may have changed). A root gone at its own lstat or open (ENOENT) is
-skipped as 'vanished', with no warning. A root with no marker and no rNN
-directory that changed within the last {NEW_ROOT_SECONDS / 3600:g} h is reported as one another session's
-begin may still be making, is not recorded, and is judged again by the next
-sweep. One whose change time is over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is kept as 'no-marker: contents
-dated in the future'. An empty one is dated by the later of its own
-modification and change times instead: until that is older than the orphan age
-its warning says it is empty, and then it is swept. One that holds something
-when the sweep re-checks it after moving it aside is renamed back, and any path
-its reason names is then under the root's name: a fresh entry keeps it as 'live
-after rename'; old or dated-ahead entries, or only entries the walk cannot date
-(such as hard-linked files), as 'no-marker: not empty after rename', not
-recorded, so the next sweep judges what it holds; a directory it cannot read
-that someone may search or a mount point as 'cannot judge after rename: ...'
-and a tree deeper than {WALK_DEPTH_LIMIT} directories as 'walk-limit after rename', both
-recorded, to remove by hand once its session is dead; an error while checking
-that it is empty as 'cannot judge after rename: ...', not recorded; and, in a
-round-start begin, a re-check stopped by its time budget as 'sweep time budget
-spent', with a budget record and listed among the roots left for the next
-sweep, and one stopped at its entry limit as 'entry-limit after rename',
-recorded, for the sweep command to judge. One that gets something dated ahead
-before its first walk is kept as 'no-marker: not empty', not recorded. The
-no-marker, marker-mismatch, unusable-marker ('marker: ...', a marker that is
-not a regular file of yours, or one it cannot read for a lasting error; a
-one-off error opening it is judged again, not recorded, and a lasting one on a
-root or aside holding a cannot-delete record is kept like a walk error, with
-that record), group/other-writable, group/other-accessible, other-device,
-mounted-root, entry-limit, walk-limit, mount-point, unreadable-directory and
-no-evidence keeps are also recorded in .pact-review-sweep-cache in your own
-root; while the root is unchanged within the orphan age the next sweep reuses
-the record ('(cached)'), except that an unreadable-directory record lapses once
-that directory changes (as when its permissions are restored), the sweep
-command judges an entry-limit root again, and a round-start begin then skips a
-no-marker, marker-mismatch, unusable-marker, group/other-writable,
-group/other-accessible, other-device or mounted root without the warning. A
-root a round-start begin's budget leaves after walking it is recorded too: it
-makes a later round-start begin skip that root while the record holds and visit
-it last once it lapses, and sweep itself walks it once the safety checks pass;
-a sweep without --dry-run that finishes then drops the record, while --dry-run
-and a sweep stopped by an error write no cache, so the record stays until a
-sweep that finishes drops it or it lapses at the orphan age. A root the sweep
-command finds live past {WALK_LIMIT} entries, or that holds a budget record or an
-earlier such record, is recorded (again on each such run) as 'found live by the
-sweep command' instead, dated by the newest counted entry the sweep command
-reaches within {WALK_ON_LIMIT} entries past the first fresh one, unless a directory it
-cannot read that someone may search, a mount point, a walk deeper than {WALK_DEPTH_LIMIT}
-directories or an error stops it sooner (or by the time of the sweep when that
-entry is dated ahead): a round-start begin skips it without a walk or a warning
-while it is the same directory (device and inode), whatever its own times, and
-that date is within the orphan age, and the sweep command never reuses it. A
-cannot-delete record the root holds is kept inside it, unchanged, and until two
-orphan ages after the failed delete keeps the root again when a later sweep
-judges it stale. A root that turns stale sooner (its evidence hard-linked or
-removed) is left by a round-start begin until the record lapses, at most one
-orphan age after that entry; the sweep command removes it at once. Once another
-sweeper has moved that root aside, the record held inside holds the aside the
-same way for as long, and an aside found live is renamed back with it; a
-round-start begin whose time budget is spent before that aside's walk, or stops
-that walk, lists it among the roots left for the next sweep, and one whose walk
-stops at the entry limit gets the entry-limit line that asks for the sweep
-command. While that record holds, the root or aside is not moved aside or
-deleted, whatever its walk finds. Any other record only keeps a root or aside;
-a missing or malformed one reads as no record, and a sweep without --dry-run
-that finishes first removes an empty directory at that name (a non-empty one
-stays), then replaces the file with its own records, or unlinks the file's name
-when it has none; it writes nothing when another sweep of this session changed
-the file after this one read it; a change between that check and the write is
-not covered.
+directory, which is not checked when the root's own lstat fails, and within
+that record's age) the line names that record and gives its own keep's advice
+instead, worded as what the record saw when it was written, not as what is
+there now (for a cannot-delete record, as in the walk; for a marker that named
+another session, without that session's name, since the marker may have
+changed). A root gone at its own lstat or open (ENOENT) is skipped as
+'vanished', with no warning. A root with no marker and no rNN directory that
+changed within the last {NEW_ROOT_SECONDS / 3600:g} h is reported as one another session's begin may
+still be making, is not recorded, and is judged again by the next sweep. One
+whose change time is over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is kept as 'no-marker: contents dated in
+the future'. An empty one is dated by the later of its own modification and
+change times instead: until that is older than the orphan age its warning says
+it is empty, and then it is swept. One that holds something when the sweep
+re-checks it after moving it aside is renamed back, and any path its reason
+names is then under the root's name: a fresh entry keeps it as 'live after
+rename'; old or dated-ahead entries, or only entries the walk cannot date (such
+as hard-linked files), as 'no-marker: not empty after rename', not recorded, so
+the next sweep judges what it holds; a directory it cannot read that someone
+may search or a mount point as 'cannot judge after rename: ...' and a tree
+deeper than {WALK_DEPTH_LIMIT} directories as 'walk-limit after rename', both recorded, to
+remove by hand once its session is dead; an error while checking that it is
+empty as 'cannot judge after rename: ...', not recorded; and, in a round-start
+begin, a re-check stopped by its time budget as 'sweep time budget spent', with
+a budget record and listed among the roots left for the next sweep, and one
+stopped at its entry limit as 'entry-limit after rename', recorded, for the
+sweep command to judge. One that gets something dated ahead before its first
+walk is kept as 'no-marker: not empty', not recorded. The no-marker,
+marker-mismatch, unusable-marker ('marker: ...', a marker that is not a regular
+file of yours, or one it cannot read for a lasting error; a one-off error or
+one of those race errnos but ELOOP (a symlink) is judged again, not recorded,
+and a lasting one on a root or aside holding a cannot-delete record is kept
+like a walk error, with that record), group/other-writable,
+group/other-accessible, other-device, mounted-root, entry-limit, walk-limit,
+mount-point, unreadable-directory and no-evidence keeps are also recorded in
+.pact-review-sweep-cache in your own root; while the root is unchanged within
+the orphan age the next sweep reuses the record ('(cached)'), except that an
+unreadable-directory record lapses once that directory changes (as when its
+permissions are restored), the sweep command judges an entry-limit root again,
+and a round-start begin then skips a no-marker, marker-mismatch,
+unusable-marker, group/other-writable, group/other-accessible, other-device or
+mounted root without the warning. A root a round-start begin's budget leaves
+after walking it is recorded too: it makes a later round-start begin skip that
+root while the record holds and visit it last once it lapses, and sweep itself
+walks it once the safety checks pass; a sweep without --dry-run that finishes
+then drops the record, while --dry-run and a sweep stopped by an error write no
+cache, so the record stays until a sweep that finishes drops it or it lapses at
+the orphan age. A root the sweep command finds live past {WALK_LIMIT} entries, or
+that holds a budget record or an earlier such record, is recorded (again on
+each such run) as 'found live by the sweep command' instead, dated by the
+newest counted entry the sweep command reaches within {WALK_ON_LIMIT} entries past the
+first fresh one, unless a directory it cannot read that someone may search, a
+mount point, a walk deeper than {WALK_DEPTH_LIMIT} directories or an error stops it sooner (or
+by the time of the sweep when that entry is dated ahead): a round-start begin
+skips it without a walk or a warning while it is the same directory (device and
+inode), whatever its own times, and that date is within the orphan age, and the
+sweep command never reuses it. A cannot-delete record the root holds is kept
+inside it, unchanged, and until two orphan ages after the failed delete keeps
+the root again when a later sweep judges it stale. A root that turns stale
+sooner (its evidence hard-linked or removed) is left by a round-start begin
+until the record lapses, at most one orphan age after that entry; the sweep
+command removes it at once. Once another sweeper has moved that root aside, the
+record held inside holds the aside the same way for as long, and an aside found
+live is renamed back with it; a round-start begin whose time budget is spent
+before that aside's walk, or stops that walk, lists it among the roots left for
+the next sweep, and one whose walk stops at the entry limit gets the
+entry-limit line that asks for the sweep command. While that record holds, the
+root or aside is not moved aside or deleted, whatever its walk finds. Any other
+record only keeps a root or aside; a missing or malformed one reads as no
+record, and a sweep without --dry-run that finishes first removes an empty
+directory at that name (a non-empty one stays), then replaces the file with its
+own records, or unlinks the file's name when it has none; it writes nothing
+when another sweep of this session changed the file after this one read it; a
+change between that check and the write is not covered.
 
 An idle root is renamed aside to .pact-review-sweeping-TAG-PID-HEX, re-checked
 and deleted; a heartbeat that reaches the moved root itself before the re-check
@@ -882,19 +911,20 @@ as dated ahead until its next stamp; either way a second sweeper, or a begin of
 that session, can rename the half-deleted root back to its name, and the first
 sweeper, once it runs again, deletes either the one entry it had just checked
 (an empty directory, or one top-level entry such as the session marker) or up
-to {GUARD_EVERY_UNLINKS} of the files and links left in the directory it was listing, or makes the
-one directory it was entering mode 0700, before its next check stops it. A
-sweeper that finds its aside's name free once it has emptied the tree reports
-the root 'renamed away during the delete' while the directory it was deleting
-still exists under another name (a begin renamed it back, or it was moved), and
-swept once it is removed (another sweeper removed it); a filesystem that keeps
-a removed directory's link count above 0 makes a removed root read as renamed
-away too. A directory whose mount id cannot be read for any other reason
-(running out of descriptors, say) is kept on that error, never taken for the
-same mount, and a one-off error is judged again. A same-device bind mount
-inside or at a root is a mount point only where /proc/self/fdinfo gives a
-directory's mount id (Linux); without /proc, or off Linux, it is not detected,
-so the sweep deletes the bound directory's contents with an idle root.
+to {GUARD_EVERY_UNLINKS} of the files and links left in the directory it was listing, or gives the
+one directory it was entering the owner permissions it is missing, before its
+next check stops it. A sweeper that finds its aside's name free once it has
+emptied the tree reports the root 'renamed away during the delete' while the
+directory it was deleting still exists under another name (a begin renamed it
+back, or it was moved), and swept once it is removed (another sweeper removed
+it); a filesystem that keeps a removed directory's link count above 0 makes a
+removed root read as renamed away too. A directory whose mount id cannot be
+read for any other reason (running out of descriptors, say) is kept on that
+error, never taken for the same mount, and a one-off error is judged again. A
+same-device bind mount inside or at a root is a mount point only where
+/proc/self/fdinfo gives a directory's mount id (Linux); without /proc, or off
+Linux, it is not detected, so the sweep deletes the bound directory's contents
+with an idle root.
 
 Output: one JSON line {{swept, skipped, failed, dry_run}}. The stderr summary
 line JSON-quotes the parent and each name, skip reason and error. The warnings,
@@ -1090,7 +1120,9 @@ def read_session_marker_at(root_fd, root_display, owned=False):
 
     The descriptor pins the root: a later retarget of a symlinked --root
     component cannot change which marker is read or which tree it guards.
-    owned (the sweep's read) also refuses a marker another user owns.
+    owned (the sweep's read) also refuses a marker another user owns. A refusal for
+    a failed call carries its errno, but not the open's ELOOP: the marker is then a
+    symlink, which is no passing error.
     """
     display = os.path.join(root_display, SESSION_MARKER)
     try:
@@ -1102,14 +1134,13 @@ def read_session_marker_at(root_fd, root_display, owned=False):
     except FileNotFoundError:
         return None
     except OSError as exc:
-        refusal = Refusal(f"cannot read session marker {quoted(display)}: {_error_text(exc)}")
-        setattr(refusal, "errno", exc.errno)  # the sweep judges a root again after a one-off errno here
-        raise refusal from exc
+        code = None if exc.errno == errno.ELOOP else exc.errno
+        raise Refusal(f"cannot read session marker {quoted(display)}: {_error_text(exc)}", code) from exc
     try:
         try:
             st = os.fstat(fd)
         except OSError as exc:
-            raise Refusal(f"cannot inspect session marker {quoted(display)}: {_error_text(exc)}")
+            raise Refusal(f"cannot inspect session marker {quoted(display)}: {_error_text(exc)}", exc.errno)
         if not stat.S_ISREG(st.st_mode):
             raise Refusal(f"session marker must be a regular file: {quoted(display)}")
         if owned and st.st_uid != os.geteuid():
@@ -1117,7 +1148,7 @@ def read_session_marker_at(root_fd, root_display, owned=False):
         try:
             data = os.read(fd, 4096)
         except OSError as exc:
-            raise Refusal(f"cannot read session marker {quoted(display)}: {_error_text(exc)}")
+            raise Refusal(f"cannot read session marker {quoted(display)}: {_error_text(exc)}", exc.errno)
     finally:
         os.close(fd)
     text = data.decode("utf-8", "replace").strip()
@@ -1304,10 +1335,14 @@ def _drop_recreated_warning(warnings, root_display):
 
 
 def _unlink_at(parent_fd, name):
+    """Unlink name, ignoring an error; True when it is gone."""
     try:
         os.unlink(name, dir_fd=parent_fd)
+    except FileNotFoundError:
+        return True
     except OSError:
-        pass
+        return False
+    return True
 
 
 def lane_marker_state(round_dir, lane):
@@ -1615,8 +1650,16 @@ def _fchmod_private_dir(path, parent_fd=None, name=None, expect=None, chmod=True
     if not chmod:
         return fd
     try:
-        # A child's deletion mark stays (cmd_begin refuses a marked round); a parent just made has none.
-        os.fchmod(fd, 0o700 if parent_fd is None else _owner_mode(os.fstat(fd)))
+        # A child's deletion mark stays (cmd_begin refuses a marked round), and a mode that
+        # needs no change is not written back: a mark set between the two calls would be
+        # lost. It still is for a round with an owner bit missing or a group or other bit
+        # set, which has to be written. A parent just made has none.
+        if parent_fd is None:
+            os.fchmod(fd, 0o700)
+        else:
+            st = os.fstat(fd)
+            if stat.S_IMODE(st.st_mode) != _owner_mode(st):
+                os.fchmod(fd, _owner_mode(st))
     except OSError:
         os.close(fd)
         raise
@@ -1946,6 +1989,16 @@ def _being_deleted(st):
 def _owner_mode(st):
     """The 0o700 a repair or a delete gives a directory, keeping a round's deletion mark."""
     return 0o700 | (st.st_mode & stat.S_ISVTX)
+
+
+def _give_owner_bits(fd):
+    """Make a directory a delete has opened writable, only when an owner bit is missing:
+    a mode written back would take off a mark another delete set since it was read. A
+    round that lacks one can still lose such a mark here, as can one with a group or
+    other bit in begin's open (_fchmod_private_dir)."""
+    st = os.fstat(fd)
+    if st.st_mode & 0o700 != 0o700:
+        os.fchmod(fd, _owner_mode(st))
 
 
 def _restore_mode(fd, mode):
@@ -2451,7 +2504,7 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
         try:
             if guard is not None:
                 guard()  # before the fchmod: a resumed sweeper never changes a live directory's mode unchecked
-            os.fchmod(child_fd, _owner_mode(child_st))  # fchmod FIRST, so a read-only tree is deletable
+            _give_owner_bits(child_fd)  # FIRST, so a read-only tree is deletable
             if touch is not None:
                 touch()
             frame["names"] = scan(frame)
@@ -2666,9 +2719,7 @@ def _remove_tree_at(parent_fd, name, display_path, failures, warnings, seen, con
         if _mounted_apart(fd, parent_fd):
             failures.append(_Failure((display_path, MOUNT_POINT)))  # a mount at the target: nothing in it is touched
             return
-        st = os.fstat(fd)
-        if st.st_mode & 0o700 != 0o700:  # else left alone: a mark set between the two calls would be lost
-            os.fchmod(fd, _owner_mode(st))
+        _give_owner_bits(fd)
         try:
             clear_dir_fd(fd, display_path, failures, warnings, rounds="self", in_use=in_use)
         except _IdentityChanged:  # a begin recorded itself in it: nothing was removed
@@ -3309,7 +3360,8 @@ def _error_verdict(exc):
 def _judged_again(exc):
     """True for an errno a later sweep judges again rather than keeping for good: a
     transient one, or a race with a change to the tree (WALK_RACE_ERRNOS). The walk
-    and the sweep's mount check of a root or aside share this rule."""
+    and every check of a root or aside before it share this rule; exc may be the
+    Refusal of a marker that could not be read."""
     return exc.errno in TRANSIENT_ERRNOS or exc.errno in WALK_RACE_ERRNOS
 
 
@@ -3480,9 +3532,9 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
                         "ctime_ns": dir_st.st_ctime_ns,
                     }
                 # An unreadable directory gives no age to trust: keep the candidate. A
-                # leftover aside too: our delete fchmods each child to 0700 before entering
-                # it and a root holding one is never moved aside, so one found in an aside
-                # was made after the move, by a live session.
+                # leftover aside too: our delete gives each child the owner bits it lacks before
+                # entering it and a root holding one is never moved aside, so one found in an
+                # aside was made after the move, by a live session.
                 return ("unreadable", f"unreadable directory {quoted(child)}")
             # No one may search it, so nothing below it can be created or changed through a
             # path, and making it searchable again is a chmod that sets its ctime: the later
@@ -3550,8 +3602,8 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
     The window left: a delete resumed after that rename removes, before a check
     stops it, the one entry it had just checked (an empty directory, or a
     top-level entry such as the marker) or up to GUARD_EVERY_UNLINKS files of
-    the directory it was emptying, or makes the one directory it was entering
-    mode 0700.
+    the directory it was emptying, or gives the one directory it was entering
+    the owner permissions it lacks.
     """
     failures = []
     pinned_id = []  # (st_dev, st_ino) of fd, set only when touch is given
@@ -3890,31 +3942,20 @@ def _read_sweep_cache(own_fd, pdisp):
 
 
 def _keep_fields_checked(record):
-    """record without its "tail" and "marker" unless they hold one of the shapes
-    the keeps write: a record's "tail" names the advice its keep gave beyond the
-    reason, beside the only reason that keep records, and "marker" a mismatched
-    marker's session tag, beside a "mismatch" tail only. Both come from a file
-    another process can write; without them record_advice gives the advice the
-    reason alone gives."""
-    reason, tail, marker = record["reason"], record.get("tail"), record.get("marker")
-    if tail is None:
-        valid = marker is None
-    elif tail == "empty-young":
-        valid = reason == NO_MARKER_REASON and marker is None
+    """record without its "tail" unless it is one the keeps write: it names the advice
+    a keep gave beyond the reason, beside the only reason that keep records. It comes
+    from a file another process can write; without it record_advice gives the advice
+    the reason alone gives."""
+    reason, tail = record["reason"], record.get("tail")
+    if tail == "empty-young":
+        valid = reason == NO_MARKER_REASON
     elif tail == "empty-future":
-        valid = reason == NO_MARKER_FUTURE_REASON and marker is None
-    elif tail == "mismatch":
-        valid = (
-            reason == MARKER_MISMATCH_REASON and isinstance(marker, str)
-            and SESSION_RE.fullmatch(marker) is not None
-        )
-    elif tail == "mismatch-untagged":
-        valid = reason == MARKER_MISMATCH_REASON and marker is None
+        valid = reason == NO_MARKER_FUTURE_REASON
     else:
-        valid = False
+        valid = tail in ("mismatch", "mismatch-untagged") and reason == MARKER_MISMATCH_REASON
     if valid:
         return record
-    return {key: value for key, value in record.items() if key not in ("tail", "marker")}
+    return {key: value for key, value in record.items() if key != "tail"}
 
 
 def _valid_record(record, parent_id):
@@ -4008,13 +4049,14 @@ def _sweep_cache_hit(record, fst, now, threshold_s):
     shows more activity. It is dated by the newest counted entry the walk
     reached, capped at now, so a root whose evidence later stops counting
     (hard-linked or removed) can turn stale before it lapses; begin then
-    leaves that root until it lapses, at most one orphan age after that entry.
+    leaves that root until it lapses, at most one orphan age after that entry. With
+    no fst (the entry's own lstat failed) only the age counts.
     """
     pinned = (
         record["reason"].startswith(CANNOT_DELETE_REASON) and "entry" in record
     ) or record["reason"] == LIVE_REASON  # more activity never voids "live"
     ident = ("dev", "ino") if pinned else ("dev", "ino", "mtime_ns", "ctime_ns")
-    same = all(record[key] == getattr(fst, "st_" + key) for key in ident)
+    same = fst is None or all(record[key] == getattr(fst, "st_" + key) for key in ident)
     return same and 0 <= now - record["when"] < threshold_s
 
 
@@ -4379,13 +4421,12 @@ class _SweepCandidate:
         conclusion about it (its 'when' is never extended), and return it. A record the
         next sweep would not use (past its age, or of another directory) is dropped;
         one held inside a live record that has lapsed takes that record's place. With
-        no entry_st nothing says which directory is there: the record stays on file,
-        but None is returned."""
+        no entry_st nothing says which directory is there, so the record under this
+        name counts by its age alone: no record's advice names a session."""
         if entry_st is None:
-            if self.name in self.cache_in:
-                self.cache_out[self.name] = self.cache_in[self.name]
-            return None
-        record = _cached_record(self.cache_in, self.name, self.kind, entry_st, self.threshold_s)
+            record = self.cache_in.get(self.name)
+        else:
+            record = _cached_record(self.cache_in, self.name, self.kind, entry_st, self.threshold_s)
         for item in (record, record.get("held")) if record is not None else ():
             if item is not None and _sweep_cache_hit(item, entry_st, _now(), self.record_window(item)):
                 self.cache_out[self.name] = item
@@ -4500,7 +4541,7 @@ class _SweepCandidate:
         if cached is not None:
             # Keeps its first time, so it expires at the orphan age, but the advice of the
             # marker read now: a marker rewritten in place changes no time of the root.
-            record = {key: value for key, value in cached.items() if key not in ("tail", "marker")}
+            record = {key: value for key, value in cached.items() if key != "tail"}
             self.cache_out[self.name] = {**record, **(keep or {})}
             reason = f"{reason} (cached)"
             # A round-start begin (the only caller with a deadline) does not repeat it.
@@ -4595,13 +4636,8 @@ class _SweepCandidate:
         if reason is not None:
             return self.kept_unsafe(reason, self.st)
         if self.leftover_match and _leftover_active(self.st):
-            self.keep_record(self.st)
-            cached = _cached_record(self.cache_in, self.name, self.kind, self.st, self.threshold_s)
-            if (
-                cached is not None
-                and cached["reason"].startswith(CANNOT_DELETE_REASON)
-                and _sweep_cache_hit(cached, self.st, _now(), _record_window(cached, self.threshold_s))
-            ):
+            cached = self.keep_record(self.st)
+            if cached is not None and cached["reason"].startswith(CANNOT_DELETE_REASON):
                 # This session's own failed delete left it, not a running sweeper.
                 return self.skip(f"{cached['reason']} (cached)")
             return self.skip("sweeper running")
@@ -4653,7 +4689,7 @@ class _SweepCandidate:
             self.found = read_session_marker_at(self.fd, self.display, owned=True)
         except Refusal as exc:
             reason = f"{MARKER_REFUSED_PREFIX}{exc}"
-            if getattr(exc, "errno", None) in TRANSIENT_ERRNOS:  # a one-off open error: judged again
+            if _judged_again(exc):
                 return self.kept_on_error(reason, True, self.fst)
             held = self._held_match(_cached_record(
                 self.cache_in, self.name, self.kind, self.fst, self.threshold_s, self.fd
@@ -5383,10 +5419,12 @@ def _own_asides(root_real, session):
     not one of them.
 
     used is the marker's mtime, which only the session's own begin, end and prune
-    set (their heartbeat; a sweeper's stamps, renames and deletes leave it), or -inf
-    when the aside has no marker or one dated ahead, which says nothing. unread is
+    set (their heartbeat; a sweeper's stamps, renames and deletes leave it). One dated
+    ahead says nothing but that the session used the aside: it ranks below every
+    other date, above the -inf of an aside with no marker. unread is
     None for an aside begin can rename back (its marker names the session, or it
-    has none and only its name carries the tag), else why its marker cannot be read.
+    has none and only its name carries the tag), else why its marker cannot be read,
+    or that it is not a session tag, which names no other session either.
     """
     asides = []
     for aside, st in _own_tag_asides(root_real, session):
@@ -5401,11 +5439,12 @@ def _own_asides(root_real, session):
         try:
             found = read_session_marker_at(fd, aside, owned=True)
             if found is not None and found != session:
-                continue
-            if found is not None:
+                if SESSION_RE.fullmatch(found):
+                    continue
+                unread = "its marker is not a session tag"
+            elif found is not None:
                 refreshed = os.stat(SESSION_MARKER, dir_fd=fd, follow_symlinks=False).st_mtime
-                if refreshed <= _now() + FUTURE_SLACK_SECONDS:
-                    used = refreshed
+                used = refreshed if refreshed <= _now() + FUTURE_SLACK_SECONDS else -sys.float_info.max
         except (OSError, Refusal) as exc:
             unread = _error_text(exc) if isinstance(exc, OSError) else str(exc)
         finally:
@@ -5434,9 +5473,9 @@ def active_aside_refusal(root_real, session):
     of mtime and ctime is under LEFTOVER_ACTIVE_SECONDS old and at most
     FUTURE_SLACK_SECONDS ahead. An older aside (a sweeper that died) or one dated
     further ahead (a clock set back) does not count, or every begin of this
-    session would refuse until another session swept it. A parent or an entry
-    that cannot be read counts as holding none: a sweep never moves a root aside
-    in a parent it cannot list.
+    session would refuse until another session swept it. A parent that cannot be
+    listed or an entry that cannot be inspected counts as holding none: a sweep
+    never moves a root aside in a parent it cannot list.
     """
     asides = _own_asides(root_real, session)
     active = next(((aside, unread) for aside, st, _, unread in asides if _leftover_active(st)), None)
@@ -5545,8 +5584,8 @@ def restore_own_aside(root_real, session):
     gone and skips it as vanished. A sweeper stopped mid-delete for over an hour
     (a suspended host) and resumed after this rename still removes, before its
     next aside check stops it, the one entry it had just checked or up to
-    GUARD_EVERY_UNLINKS files of the directory it was emptying, or makes the one
-    directory it was entering mode 0700 (see remove_pinned_tree).
+    GUARD_EVERY_UNLINKS files of the directory it was emptying, or gives the one
+    directory it was entering the owner permissions it lacks (see remove_pinned_tree).
     """
     aside = _aside_to_restore(_own_asides(root_real, session))
     if aside is None:
@@ -5622,11 +5661,12 @@ def unjudged_warning(path, reason, again=False, tail=None):
 def record_advice(record):
     """The advice the keep that wrote record gives, rebuilt from its stored fields
     through the same builders, so a root kept on an error while it carries the
-    record is advised as the record's own keep line advises it, except that a
-    mismatch record's advice names no session: the marker, not read now, may name
-    another one since. A record with no
-    (or an invalid) "tail" gets the advice its reason alone gives (a mismatch
-    record the untagged-marker advice)."""
+    record is advised as the record's own keep line advises it, except that it says
+    what the record saw, not what is there now (an empty root "was empty when
+    recorded"), and that a mismatch record's advice names no session: the marker,
+    not read now, may name another one since. A record with no (or an invalid)
+    "tail" gets the advice its reason alone gives (a mismatch record the
+    untagged-marker advice)."""
     reason = record["reason"]
     if reason == BUDGET_REASON:
         return BUDGET_RECORD_ADVICE
@@ -5634,24 +5674,22 @@ def record_advice(record):
         return LIVE_RECORD_ADVICE
     tail = record.get("tail")
     if tail == "empty-young":
-        return EMPTY_YOUNG_TAIL
+        return EMPTY_YOUNG_RECORD_ADVICE
     if tail == "empty-future":
-        return EMPTY_FUTURE_TAIL
-    if tail == "mismatch" and isinstance(record.get("marker"), str) and SESSION_RE.fullmatch(record["marker"]):
+        return EMPTY_FUTURE_RECORD_ADVICE
+    if tail == "mismatch":
         return MISMATCH_RECORD_ADVICE
     if tail == "mismatch-untagged" or reason == MARKER_MISMATCH_REASON:
-        # A mismatch record with no valid tag may name a live session: never "once its
-        # session is dead".
+        # A mismatch record with no valid tail may be of a live session's marker: never
+        # "once its session is dead".
         return UNTAGGED_MARKER_TAIL
     return unjudged_advice(reason)
 
 
 def mismatch_keep(found):
-    """The record fields for a root kept because its marker reads found: the tag
-    itself only when it is a session tag."""
-    if SESSION_RE.fullmatch(found):
-        return {"tail": "mismatch", "marker": found}
-    return {"tail": "mismatch-untagged"}
+    """The record field for a root kept because its marker reads found: whether that
+    is a session tag, never the tag, which no later line may name (record_advice)."""
+    return {"tail": "mismatch" if SESSION_RE.fullmatch(found) else "mismatch-untagged"}
 
 
 def unjudged_advice(reason):
@@ -6858,8 +6896,8 @@ def cmd_begin(args, progress=None):
             # not double-close these, so they are cleared.
             had_round_fd = round_fd is not None
             if made_marker and args.lane is not None:
-                _unlink_at(round_fd, LANE_MARKER_PREFIX + args.lane)
-                if registered is not None:
+                gone = _unlink_at(round_fd, LANE_MARKER_PREFIX + args.lane)
+                if gone and registered is not None:
                     warnings.remove(registered)
             if created_round and _still_at(round_fd, BEGIN_RECORD, record_st):
                 _unlink_at(round_fd, BEGIN_RECORD)

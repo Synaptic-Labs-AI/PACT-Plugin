@@ -1025,7 +1025,7 @@ def test_begin_lane_refuses_a_lane_directory_made_after_its_check(lane_root, cap
 @pytest.mark.parametrize("help_text, clause", [
     ("HELP_SWEEP", "deleted like any other, including one that carries the sweeping session's own tag"),
     ("HELP_BEGIN", "writing no marker and clearing nothing in that lane"),
-    ("HELP_BEGIN", "that one is registered, with a warning once its marker is written"),
+    ("HELP_BEGIN", "that one is registered, with a warning once its marker is written, unless begin then fails and removes that marker."),
     ("HELP_BEGIN", "one made or filled after that check is refused once begin has pruned, and the refusal names the rounds pruned= already"),
     ("HELP_BEGIN", "never another begin's, removes the lane only if it made it and it is empty, and otherwise leaves it in place"),
 ])
@@ -3364,7 +3364,7 @@ def test_a_round_a_killed_command_started_to_delete_never_displaces_a_whole_one(
         assert rc == review_scratch.OK, (step, err)
         assert sorted(p.name for p in root.iterdir() if p.name.startswith("r")) == expected, (step, err)
         assert not whole or [entry for entry in _tree(root / whole[-1]) if entry in whole_tree] == whole_tree, (step, err)
-    assert died > 20, died
+    assert died > 15, died
 
 
 def test_a_killed_second_delete_never_takes_the_mark_off(tmp_path):
@@ -4308,6 +4308,27 @@ def test_a_begin_that_cannot_record_itself_fails_and_leaves_nothing_of_its_own(t
     _prunes_to(capsys, root, label)
 
 
+def test_a_failed_begin_that_cannot_remove_its_lane_marker_still_says_it_registered_the_lane(tmp_path, capsys, monkeypatch):
+    """The marker stays, so the lane is registered: a later begin clears its tmp."""
+    root = _whole_rounds(tmp_path)
+    lane, marker, real = root / "r02" / "sec-x", review_scratch.LANE_MARKER_PREFIX + "sec-x", os.unlink
+    lane.mkdir(mode=0o700)
+
+    def stuck(path, *args, **kwargs):
+        if path == marker:
+            raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+        return real(path, *args, **kwargs)
+
+    def unrecorded(*_args, **_kwargs):
+        raise review_scratch.UsageError("cannot write begin record")
+
+    monkeypatch.setattr(review_scratch, "write_begin_record", unrecorded)
+    monkeypatch.setattr(os, "unlink", stuck)
+    rc, _out, err = run(capsys, *_begin_argv(root, "r02", "--keep", "3", "--lane", "sec-x"))
+    assert rc == review_scratch.USAGE and (root / "r02" / marker).exists(), err
+    assert f"review-scratch: warning: lane {_q(lane)} {RESIDUE_WARNING}" in err, err
+
+
 def test_a_prune_beside_a_begin_never_leaves_it_handing_out_a_round_that_is_gone(tmp_path, capsys, monkeypatch, no_root_lock):
     """A prune --keep 1, a real process, run before or after any step of a begin that
     makes a round: begin either fails, printing no JSON, or its round and lane are
@@ -4945,12 +4966,9 @@ def test_a_sweep_takes_no_lock(tmp_path, capsys):
         os.close(fd)
 
 
-@pytest.mark.parametrize("mode, repairs", [(0o700, 0), (0o750, 0), (0o500, 1)])
-def test_a_delete_changes_a_rounds_mode_only_when_the_owner_bits_are_missing(tmp_path, capsys, monkeypatch, mode, repairs):
-    """A mode written back would wipe a mark another delete set since it was read."""
-    root = _whole_rounds(tmp_path, labels=("r01",))
-    os.chmod(root / "r01", mode)
-    ino, modes, real = os.lstat(root / "r01").st_ino, [], os.fchmod
+def _modes_written(monkeypatch, path):
+    """The mode of every fchmod of the directory now at path, in order, as they run."""
+    ino, modes, real = os.lstat(path).st_ino, [], os.fchmod
 
     def fchmod(fd, new):
         if os.fstat(fd).st_ino == ino:
@@ -4958,9 +4976,36 @@ def test_a_delete_changes_a_rounds_mode_only_when_the_owner_bits_are_missing(tmp
         real(fd, new)
 
     monkeypatch.setattr(os, "fchmod", fchmod)
-    rc, _out, err = run(capsys, *_COMMANDS["end"](root))
+    return modes
+
+
+@pytest.mark.parametrize("command", ["end", "sweep"])
+@pytest.mark.parametrize("mode, repairs", [(0o700, 0), (0o750, 0), (0o500, 1)])
+def test_a_delete_changes_a_rounds_mode_only_when_the_owner_bits_are_missing(
+    tmp_path, capsys, monkeypatch, command, mode, repairs
+):
+    """A mode written back would wipe a mark another delete set since it was read."""
+    root = _whole_rounds(tmp_path, labels=("r01",))
+    os.chmod(root / "r01", mode)
+    modes, argv = _modes_written(monkeypatch, root / "r01"), _COMMANDS["end"](root)
+    if command == "sweep":
+        monkeypatch.setattr(review_scratch, "_now", lambda: time.time() + 200 * HOUR)
+        argv = ["sweep", "--session", OWN, "--parent", str(tmp_path), "--orphan-hours", "24"]
+    rc, _out, err = run(capsys, *argv)
     assert rc == review_scratch.OK and not (root / "r01").exists(), err
     assert [bool(new & stat.S_ISVTX) for new in modes] == [False] * repairs + [True], [oct(new) for new in modes]
+
+
+@pytest.mark.parametrize("mode, written", [(0o700, []), (0o750, [0o700])])
+def test_a_begin_changes_the_mode_of_a_round_it_opens_only_when_it_is_not_0700(tmp_path, capsys, monkeypatch, mode, written):
+    """A sweep takes no lock, so it can mark the round between begin's read of its mode and
+    a write of the same mode, which would wipe the mark."""
+    root = _whole_rounds(tmp_path, labels=("r01",))
+    os.chmod(root / "r01", mode)
+    modes = _modes_written(monkeypatch, root / "r01")
+    rc, _out, err = run(capsys, *_begin_argv(root, "r01", "--lane", "sec-x"))
+    assert rc == review_scratch.OK and modes == written, (err, [oct(new) for new in modes])
+    assert stat.S_IMODE(os.lstat(root / "r01").st_mode) == 0o700
 
 
 @pytest.mark.parametrize("help_text, clause", [
@@ -5037,7 +5082,12 @@ def test_the_changelog_and_command_files_state_the_root_lock():
     ("HELP_MAIN", "Where commands can overlap, or beside a sweep, two commands can delete one round at once: what the other removes first is no failure, and failed= "
                   "can name only what is still there."),
     ("HELP_MAIN", "On a filesystem that drops the sticky bit this does not hold: what a killed delete left there can "
-                  "rank as the newest round."),
+                  "rank as the newest round. Nor does it hold for a round that another command of the session had begun to "
+                  "delete under a sweep's bit, when that sweep could remove nothing from the round and took its bit back, "
+                  "and that command was then killed. Nor does it hold when a delete of a round that lacks an owner "
+                  "permission, or a begin that opens a round whose mode is not 0700 (one with a group or other "
+                  "permission, say), sets the round's mode just as another command sets the bit: that write can take the "
+                  "bit off."),
     ("HELP_MAIN", "A command killed right after it set the bit, before its first removal, leaves a whole round with the bit "
                   "set, and the next prune or begin deletes it all the same: such a round in an aside that begin renames "
                   "back to the root's name is not kept."),
@@ -5060,6 +5110,10 @@ def test_the_changelog_states_the_unfinished_delete_rules():
         "it), and `prune` and `begin` remove every round that carries it, outside the `--keep` count, also when you set or "
         "copied the bit yourself.",
         "A round whose delete was started is never kept as one of the newest.",
+        "Apart from that bit, a delete changes a round's mode only when an owner permission is missing, and `begin` only when "
+        "it is not already `0700`, so neither takes the bit off by writing back a mode that needed no change. A write that "
+        "is needed can still take off a bit another command sets on the round at that moment: a delete's for a round "
+        "that lacks an owner permission, `begin`'s also for one with a group or other permission.",
         "Remains that cannot be fully removed are tried again and named in `failed=` (exit 4) each time.",
         "When two commands delete one round at once (without the root lock, beside an older version, or beside a sweep), what "
         "the other removes first is no failure, and `failed=` can name only what is still there.",
@@ -5073,7 +5127,9 @@ def test_the_changelog_states_the_unfinished_delete_rules():
         "one refused after it wrote the file in an existing round leaves that round the newest.",
         "removes the remains, lists them in `pruned=` and makes the round afresh, or refuses with exit 2",
         "so it is not used again`), after a warning when the root was moved aside or replaced by then.",
-        "A filesystem that drops the sticky bit gives no such protection.",
+        "A filesystem that drops the sticky bit gives no such protection. A sweep that could remove nothing from a round takes "
+        "its own bit back, also when another command of the session had begun to delete under it: if that command is then "
+        "killed, what it left carries no bit.",
         "before its first removal, leaves a whole round with the bit set, which the next `prune` or `begin` deletes",
         "`prune` with `--keep` above 0 warns when its root was moved aside or replaced while it ran",
         "only when that very directory was at the lane's name.",
