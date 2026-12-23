@@ -1166,12 +1166,22 @@ class TestReviewScratchLifecycle:
         discarded it first, and that the rename-back keeps them; the wording that said
         the begin itself discards them, or that a sweep then discards them, is gone."""
         text = " ".join(_peer_review_text().split())
+        steps = {
+            label: " ".join(_substep(block, label).split())
+            for block, label in (
+                (_dispatch_block(), "Dispatch: aside still there"),
+                (_review_scratch_block(), "Review scratch: aside still there"),
+            )
+        }
         for phrase in (
             "then renames it back to the root's name, keeping its rounds unless a sweep has discarded the aside first",
             "renaming the aside back to the root's name keeps them",
         ):
+            for label, step in steps.items():
+                found = step.count(phrase)
+                assert found == 1, f"the **{label}.** step states {phrase!r} {found} times, not once"
             found = text.count(phrase)
-            assert found == 2, f"peer-review.md states {phrase!r} {found} times, not once in each moved-root aside step"
+            assert found == 2, f"peer-review.md states {phrase!r} {found} times, not only once in each moved-root aside step"
         for gone in (
             "discard the rounds in the aside once it judges the aside idle",
             "a `begin` with `--lane` does not sweep but a later sweep can discard",

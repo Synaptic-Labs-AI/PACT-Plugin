@@ -516,7 +516,11 @@ def test_the_non_hex_skip_no_longer_gives_the_own_root_reason(tmp_path, capsys, 
     skips = [line for line in err.splitlines() if "sweep skipped" in line or "the sweep did not run" in line]
     assert len(skips) == (2 if hint else 1), err
     assert all("8 lowercase hex characters" in line for line in skips), skips
-    assert "own root" not in " ".join((out + err).split()).casefold(), (out, err)
+    folded = " ".join((out + err).split()).casefold()
+    # The replaced reason, "so the sweep cannot recognise this session's own root",
+    # whole or reworded (recognize, or a root not called its own).
+    assert "the sweep cannot recognise this session's own root" not in folded, (out, err)
+    assert "own root" not in folded and "recogni" not in folded, (out, err)
 
 
 def _wrap_up_review_scratch_order():
@@ -1390,6 +1394,9 @@ def test_a_begin_with_an_underflowing_orphan_age_is_refused(tmp_path, capsys):
         "--label", "r01", "--min-free-gb", "0", "--orphan-hours", "1e-400",
     )
     assert rc == review_scratch.USAGE, err
+    assert err.splitlines()[0] == (
+        "review-scratch: error: argument --orphan-hours: orphan age must be 0 (disabled) or at least 24 hours: 1e-400"
+    ), err
     assert not (tmp_path / "pact-review-3f2a9c1e").exists()
 
 
@@ -1476,9 +1483,12 @@ def test_begin_counts_kept_rounds_through_the_root_it_holds(lane_root, capsys, m
         moved.append(True)
 
     monkeypatch.setattr(review_scratch, "confirm_registered_lane", confirm_then_move)
-    _rc, _out, err = _lane_begin(capsys, lane_root, "sec-x", keep="5")
+    rc, _out, err = _lane_begin(capsys, lane_root, "sec-x", keep="5")
+    assert rc == review_scratch.OK, err
     assert moved, "the rename never ran: the begin did not reach its marker check"
-    assert not (lane_root / "r00").exists()
+    # The path named nothing when kept= was counted, and r00 stayed in the moved root.
+    assert not os.path.lexists(lane_root), os.listdir(lane_root)
+    assert (lane_root.with_name(lane_root.name + "-moved") / "r00").is_dir()
     lines = [line for line in err.splitlines() if line.startswith("review-scratch: begin r01 ")]
     assert len(lines) == 1, err
     assert " kept=2 pruned=0 " in lines[0], err

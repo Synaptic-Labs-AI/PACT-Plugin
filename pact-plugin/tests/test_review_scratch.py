@@ -787,9 +787,11 @@ REPEATABLE_VALUE_FLAGS = [
 ]
 
 
-def _repeat_fixture(tmp_path):
+def _repeat_fixture(tmp_path, monkeypatch):
     """A parent holding a root with two rounds and another session's stale root,
-    and the tree as it stands."""
+    and the tree as it stands; the clock is set to NOW, so the stale root reads 200
+    hours old rather than dated in the future."""
+    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
     parent = sweep_parent_dir(tmp_path)
     root = make_session_root(parent, "0a1b2c3d", files=("r01/lane/f.txt", "r02/lane/f.txt"))
     make_session_root(parent, "0b1b2c3d", age_hours=200, files=("r01/f.txt",))  # what the sweep removes
@@ -848,7 +850,7 @@ def test_every_value_flag_given_twice_is_a_usage_error_that_changes_nothing(
     """A value flag given twice exits 1 naming the flag, instead of keeping the last
     value, and creates, ends, prunes or sweeps nothing."""
     monkeypatch.chdir(tmp_path)
-    parent, root, before = _repeat_fixture(tmp_path)
+    parent, root, before = _repeat_fixture(tmp_path, monkeypatch)
     value = {"ROOT": str(root), "PARENT": str(parent)}.get(second, second)
     _refused_repeat(capsys, _base_argv(command, parent, root, flag) + [flag, value], flag)
     assert _tree(tmp_path) == before
@@ -863,10 +865,12 @@ def test_each_repeat_base_call_succeeds_and_changes_the_tree(tmp_path, capsys, m
     """Each base call the repeat tests extend exits 0 on its own and changes the tree,
     so an unchanged tree after its repeated form shows the repeat was refused."""
     monkeypatch.chdir(tmp_path)
-    parent, root, before = _repeat_fixture(tmp_path)
+    parent, root, before = _repeat_fixture(tmp_path, monkeypatch)
     rc, _out, err = run(capsys, *_base_argv(command, parent, root, flag))
     assert rc == 0, err
     assert _tree(tmp_path) != before, err
+    if command == "sweep":
+        assert not (parent / "pact-review-0b1b2c3d").exists(), err
 
 
 @pytest.mark.parametrize(
@@ -889,7 +893,7 @@ def test_a_repeat_in_any_form_is_refused_and_changes_nothing(tmp_path, capsys, m
     --label r02' ends neither round, and the = and abbreviated forms are refused the
     same way, naming the flag in full."""
     monkeypatch.chdir(tmp_path)
-    parent, root, before = _repeat_fixture(tmp_path)
+    parent, root, before = _repeat_fixture(tmp_path, monkeypatch)
     argv = _base_argv(command, parent, root, flag)
     at = argv.index(flag)
     del argv[at:at + 2]
@@ -900,10 +904,10 @@ def test_a_repeat_in_any_form_is_refused_and_changes_nothing(tmp_path, capsys, m
 
 
 @pytest.mark.parametrize("command", ["begin-keep", "prune-keep"])
-def test_a_value_flag_given_once_still_works_including_one_with_a_default(tmp_path, capsys, command):
+def test_a_value_flag_given_once_still_works_including_one_with_a_default(tmp_path, capsys, monkeypatch, command):
     """One occurrence of a flag is taken as before, including begin --keep, which has a
     default, so the repeat check counts the flags given, not the values set."""
-    parent, root, _before = _repeat_fixture(tmp_path)
+    parent, root, _before = _repeat_fixture(tmp_path, monkeypatch)
     if command == "begin-keep":
         rc, _out, err = run(
             capsys, "begin", "--root", str(root), "--session", "0a1b2c3d", "--label", "r03", "--keep", "1",
@@ -11428,7 +11432,7 @@ def _cannot_delete_record(aside):
     "case",
     [
         "recorded", "no-record", "lapsed", "other-reason", "from-root-past-one-age", "past-one-age", "from-root-lapsed",
-        "held-past-one-age", "held-lapsed",
+        "held-past-one-age", "held-lapsed", "from-root-just-inside-two-ages", "from-root-just-past-two-ages",
     ],
 )
 def test_a_cannot_delete_record_survives_a_sweeper_running_skip(tmp_path, capsys, clock, case):
@@ -11456,6 +11460,10 @@ def test_a_cannot_delete_record_survives_a_sweeper_running_skip(tmp_path, capsys
     elif case == "from-root-lapsed":
         record["when"] = NOW - 193 * HOUR  # past two orphan ages
         record["from_root"] = True
+    elif case in ("from-root-just-inside-two-ages", "from-root-just-past-two-ages"):
+        # A minute either side of two 96 h orphan ages (192 h), the window's own edge.
+        record["when"] = NOW - 192 * HOUR + (60 if case == "from-root-just-inside-two-ages" else -60)
+        record["from_root"] = True
     if case.startswith("held-"):
         # Held inside a live record under another root's name: found by device and
         # inode, and from_root because it came from a root.
@@ -11467,7 +11475,7 @@ def test_a_cannot_delete_record_survives_a_sweeper_running_skip(tmp_path, capsys
         _write_own_cache(parent, {} if case == "no-record" else {aside.name: record})
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
-    cached = case in ("recorded", "from-root-past-one-age", "held-past-one-age")
+    cached = case in ("recorded", "from-root-past-one-age", "held-past-one-age", "from-root-just-inside-two-ages")
     expected = f"{record['reason']} (cached)" if cached else "sweeper running"
     assert _reasons(payload)[aside.name] == expected, payload
     if cached and not case.startswith("held-"):
@@ -12246,10 +12254,14 @@ def test_no_review_scratch_test_patches_os_kill():
     another call that probes a PID (its process group or session, a wait on it, its
     scheduling or psutil's pid_exists) by attribute, from-import or getattr, opens a
     pidfd, or reads a numbered or interpolated, formatted or joined /proc/PID path
-    (/proc/self is not a PID), and the script never calls them either."""
+    (/proc/self is not a PID); none uses psutil, runs ps (as an argv or a "ps ..."
+    command string) or calls resource.prlimit on a PID other than 0 (itself), and the
+    script never does any of these either."""
     kill, pidfd, proc = "ki" + "ll", "pidfd_" + "open", "/" + "proc"  # split, so this scan never flags itself
     probes = {"get" + "pgid", "get" + "sid", "wait" + "pid", "wait" + "id", "pid_" + "exists", "sched_" + "getaffinity",
-              "get" + "priority", "pidfd_" + "send_signal"}
+              "get" + "priority", "pidfd_" + "send_signal", "sched_" + "getscheduler", "sched_" + "getparam",
+              "sched_" + "rr_get_interval"}
+    psutil, ps, prlimit = "ps" + "util", "p" + "s", "pr" + "limit"
     banned = {kill, kill + "pg", pidfd} | probes
     proc_pid = re.compile(re.escape(proc) + r"/[\d%{]")  # a numbered, %-formatted or str.format path
     tests = Path(__file__).resolve().parent
@@ -12261,6 +12273,23 @@ def test_no_review_scratch_test_patches_os_kill():
             line = getattr(node, "lineno", 0)
             if isinstance(node, ast.Attribute) and node.attr in banned:
                 found.append(f"{module}:{line}: .{node.attr}")
+            elif isinstance(node, ast.Import) and any(alias.name.split(".")[0] == psutil for alias in node.names):
+                found.append(f"{module}:{line}: import {psutil}")
+            elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == psutil:
+                found.append(f"{module}:{line}: from {psutil} import")
+            elif isinstance(node, ast.Call) and node.args:
+                first = node.args[0]
+                func = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+                if (
+                    isinstance(first, (ast.List, ast.Tuple)) and first.elts
+                    and isinstance(first.elts[0], ast.Constant) and first.elts[0].value == ps
+                ) or any(  # a command string, plain or an f-string, that starts with "ps "
+                    isinstance(head, ast.Constant) and isinstance(head.value, str) and head.value.startswith(ps + " ")
+                    for head in (first.values[:1] if isinstance(first, ast.JoinedStr) else [first])
+                ):
+                    found.append(f"{module}:{line}: runs {ps}")
+                elif func == prlimit and not (isinstance(first, ast.Constant) and first.value == 0):
+                    found.append(f"{module}:{line}: {prlimit} on a PID")
             elif isinstance(node, ast.ImportFrom) and any(alias.name in banned for alias in node.names):
                 found.append(f"{module}:{line}: from {node.module} import")
             elif isinstance(node, ast.Constant) and isinstance(node.value, str) and (
@@ -15818,8 +15847,9 @@ def test_a_hostile_parent_in_the_rename_back_detail_is_json_quoted(tmp_path, cap
 
 
 def test_the_exit3_hint_runs_as_printed(tmp_path, capsys, clock, monkeypatch):
-    """The pasteable sweep command parses as printed: no placeholder, and
-    the CLI accepts it."""
+    """The pasteable sweep command parses as printed: no placeholder, it runs as a
+    python3 process of its own from another directory and exits 0 naming the stale
+    root, and in-process, on the test clock, it removes that root."""
     monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
     parent = sweep_parent_dir(tmp_path)
     root = parent / f"pact-review-{OWN}"
@@ -15837,6 +15867,11 @@ def test_the_exit3_hint_runs_as_printed(tmp_path, capsys, clock, monkeypatch):
     assert "<" not in command and ">" not in command, command
     argv = shlex.split(command)
     assert argv[0] == "python3" and argv[1] == os.path.abspath(review_scratch.__file__)
+    # The child runs on the real clock, so it keeps the root (dated in the future)
+    # rather than removing it; it is named either way.
+    child = subprocess.run(argv, cwd=tmp_path, capture_output=True, text=True, check=False)
+    assert child.returncode == 0, child.stderr
+    assert json.dumps(str(stale)) in child.stdout, child.stdout
     rc, _payload_out, sweep_err = run(capsys, *argv[2:])
     assert rc == 0, sweep_err
     assert not stale.exists()
@@ -19558,9 +19593,21 @@ def test_a_lane_tmp_swapped_between_attempts_leaves_the_other_lanes_cleared(tmp_
     victim.mkdir()
     (victim / "keep.txt").write_text("v", encoding="utf-8")
     done = _swap_target_on_first_child_failure(monkeypatch, target, victim)
+    real_once, real_lanes = review_scratch._clear_lane_tmps_once, review_scratch.registered_lanes
+    attempts = []
+
+    def once(*args, **kwargs):
+        real_once(*args, **kwargs)
+        if not attempts:  # a file the first attempt never saw, so only the retry clears it
+            (other / "late.txt").write_text("z", encoding="utf-8")
+        attempts.append(1)
+
+    monkeypatch.setattr(review_scratch, "_clear_lane_tmps_once", once)
+    # The swapped lane first, so the retry reaches the other lane only past it.
+    monkeypatch.setattr(review_scratch, "registered_lanes", lambda *args: sorted(real_lanes(*args)))
     failures, warnings = [], []
     _clear_round("clear_lane_tmps", round_dir, failures, warnings)
-    assert done
+    assert done and len(attempts) == 2, attempts
     assert failures == [(str(target), review_scratch.IDENTITY_CHANGED)], failures
     assert (target / "keep.txt").read_text(encoding="utf-8") == "v"
     assert os.listdir(other) == []
@@ -20331,6 +20378,7 @@ def test_a_dry_run_lists_a_held_root_as_kept(tmp_path, capsys, monkeypatch):
     rc, payload, err = _sweep_at(capsys, parent, offset, 25, "--dry-run")
     assert rc == 0 and payload["swept"] == [], payload
     assert _reasons(payload)[root.name] == f"cannot delete: {PROBE_ERROR} (cached)", payload
+    assert attempts == [] and root.is_dir(), attempts  # a dry run tries no delete
 
 
 @pytest.mark.parametrize("case", ["entry-fixed", "stamps-changed", "resumed", "live-inside-window", "live-past-window"])
