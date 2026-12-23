@@ -3021,6 +3021,7 @@ def test_each_sweep_warning_the_lead_reports_is_worded_as_the_helper_prints_it(w
     without the command file reds here."""
     stopped = {fragments[0] for fragments in _printed("review-scratch: warning: sweep stopped: ")}
     assert len(stopped) == 1, stopped
+    [prefix] = stopped
     texts = {
         "time-budget": lambda: _one_printed("time budget; left for the next sweep: "),
         "skipped-roots": lambda: _one_printed("sweep skipped roots"),
@@ -3032,7 +3033,7 @@ def test_each_sweep_warning_the_lead_reports_is_worded_as_the_helper_prints_it(w
             *_one_printed("could not delete it, so remove"), f"{review_scratch.CANNOT_DELETE_REASON}: ",
         ],
         "sweep-failed": lambda: _one_printed("review-scratch: warning: sweep failed "),
-        "parent-refusal": lambda: [f"{stopped.pop()}{fragment}" for fragment in _one_printed("sweep parent must be owned")],
+        "parent-refusal": lambda: [f"{prefix}{fragment}" for fragment in _one_printed("sweep parent must be owned")],
     }[warning]()
     paragraph = _folded(_substep(_dispatch_block(), "Dispatch: `begin` created its round"))
     assert [text for text in texts if _folded(text) not in paragraph] == [], texts

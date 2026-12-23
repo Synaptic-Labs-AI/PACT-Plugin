@@ -489,19 +489,20 @@ and its own files in the root (the session marker, the sweep record file and
 its temporary file, an empty directory named like that file or its temporary
 file, and in a private root a file named like a round) and then the root
 itself. Any other entry, a non-empty directory with one of those two names
-included, keeps the root and is named in one warning, 'prune kept root ROOT: it
-holds entries that are not rounds or review-scratch files: PATH, ...'; when
-nothing else keeps the root, prune also removes the session marker, so a later
-sweep keeps the root as no-marker, and the warning adds 'it removed the session
-marker, so a later sweep keeps the root until this session marks it again'
-(begin, end and a prune with --keep above 0 re-create the marker), and no
-'recreated' warning is printed for a marker the run removes. A child it will
-not remove is reported and keeps the root and its marker, and so does an entry
-of its own still in the root once it is done, such as a round whose leftover
-sits under a link swapped in above it (not named in failed=); the root's
-removal then fails and is named in failed=. Each reports root=left, exit 0
-unless a deletion failed. A directory at the session marker's
-name makes prune refuse (exit 2). If the root's name is gone by the time prune
+included and one put in while prune runs, keeps the root and is named in one
+warning, 'prune kept root ROOT: it holds entries that are not rounds or
+review-scratch files: PATH, ...'; when nothing else keeps the root, prune also
+removes the session marker, so a later sweep keeps the root as no-marker, and
+the warning adds 'it removed the session marker, so a later sweep keeps the
+root until this session marks it again' (begin, end and a prune with --keep
+above 0 re-create the marker), and no 'recreated' warning is printed for a
+marker the run removes. A child it will not remove is reported and keeps the
+root and its marker, and so does an entry named like a round or one of its own
+files still in the root once it is done, such as a round whose leftover sits
+under a link swapped in above it (not named in failed=); the root's removal
+then fails and is named in failed=. Each reports root=left, exit 0 unless a
+deletion failed. A directory at the session marker's name makes prune refuse
+(exit 2). If the root's name is gone by the time prune
 removes the emptied root (another session's sweep moved it aside), it reports
 root=gone with a warning and leaves the emptied directory for that sweep to
 remove; a root moved aside with something still left in it reports root=gone
@@ -1425,7 +1426,11 @@ def _fchmod_private_dir(path, parent_fd=None, name=None, expect=None):
             raise Refusal(f"scratch path must be a plain directory: {quoted(path)}")
         raise
     if expect is not None:
-        opened = os.fstat(fd)
+        try:
+            opened = os.fstat(fd)
+        except OSError:
+            os.close(fd)
+            raise
         if (opened.st_dev, opened.st_ino) != expect:
             # Another directory took the name after the caller saw it: refuse, never touch it.
             os.close(fd)
@@ -2402,8 +2407,9 @@ def _clear_tmp_once(round_path, failures, warnings, parent_fd, name, seen):
     leaves the tree alone; only a delete failure reaches the exit-4 report.
     The round is opened as name relative to parent_fd, so a retargeted --root
     cannot redirect the clear. seen maps "." (the round) and "tmp" to the
-    (st_dev, st_ino) first opened under them: once the round has been opened,
-    its name is checked against it before anything else, and a round or tmp
+    (st_dev, st_ino) first opened under them: whenever "." is known (begin
+    records it before the first attempt, otherwise the first open does), the
+    round's name is checked against it before anything else, and a round or tmp
     other than the first records IDENTITY_CHANGED and is kept with its
     contents; see open_dir_at for the window in which its mode can still change.
     A tmp on another device or mount than parent_fd (a mount at the round or at
@@ -2412,8 +2418,9 @@ def _clear_tmp_once(round_path, failures, warnings, parent_fd, name, seen):
     tmp = os.path.join(round_path, "tmp")
     expected = seen.get(os.curdir)
     if expected is not None:
-        # A retry checks the round's name first, so a round swapped in that cannot
-        # be searched (mode 000) is reported, not just warned about below.
+        # With the round's identity known (from begin's listing, or from the first
+        # attempt's open on a retry), its name is checked first, so a round swapped in
+        # that cannot be searched (mode 000) is reported, not just warned about below.
         try:
             rst = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
         except OSError:
@@ -5358,7 +5365,7 @@ def cmd_prune(args, progress=None):
             if label in listed and path not in pruned[:main_pruned]
             and not present_at(root_fd, root_real, path)
         ]
-        if args.keep == 0 and not unsafe_left and not failures and not _left_unmarkable(root_fd, foreign):
+        if args.keep == 0 and not unsafe_left and not failures and not _left_unmarkable(root_fd, root_real, foreign):
             # The children pass kept the marker for a failure that is gone by now.
             try:
                 os.unlink(SESSION_MARKER, dir_fd=root_fd)
@@ -5462,18 +5469,27 @@ def _holds_listed(root_fd, name, listed_id):
     return _listed_identity(st)[: len(listed_id)] == listed_id
 
 
-def _left_unmarkable(root_fd, foreign):
-    """True when the root still holds an entry other than the marker and the
-    hand-made ones in foreign (such as a round a failure under a swapped-in link
-    left), or cannot be listed: removing the marker then would make a later sweep
-    keep, as unmarked, a root still holding this tool's entries.
+def _left_unmarkable(root_fd, root_real, foreign):
+    """True when the root still holds, besides its marker, an entry with a name
+    this tool makes (such as a round a failure under a swapped-in link left), or
+    cannot be listed: the marker then stays, so a later sweep judges the root as
+    this session's. Any other entry not yet in foreign (one put in after the
+    listing) is appended to foreign, so it keeps the root but not the marker and
+    a later sweep keeps the root as no-marker.
     """
-    names = {os.path.basename(path) for path in foreign} | {SESSION_MARKER}
+    known = {os.path.basename(path) for path in foreign} | {SESSION_MARKER}
     try:
         with os.scandir(root_fd) as entries:
-            return any(entry.name not in names for entry in entries)
+            names = sorted(entry.name for entry in entries if entry.name not in known)
     except OSError:
         return True
+    own = False
+    for name in names:
+        if ROUND_RE.fullmatch(name) or _is_marker_or_cache(name):
+            own = True
+        else:
+            foreign.append(os.path.join(root_real, name))
+    return own
 
 
 def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, warnings,
@@ -5519,7 +5535,7 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
         path = os.path.join(root_real, name)
         if name == SESSION_MARKER and (
             unsafe_left or leftovers_still_present(failures, root_fd, root_real)
-            or _left_unmarkable(root_fd, foreign)
+            or _left_unmarkable(root_fd, root_real, foreign)
         ):
             continue
         try:
@@ -5655,6 +5671,7 @@ def cmd_begin(args, progress=None):
                 f"review-scratch: warning: begin renamed {quoted(restored)}, an earlier root of "
                 f"this session that a sweep moved aside, back to {quoted(root_real)}"
             )
+            progress.restored = restore_warning  # printed on every exit from here on
             root_state = path_state(root_real)
             if root_state is not None:
                 if not stat.S_ISDIR(root_state.st_mode):
@@ -5775,6 +5792,7 @@ def cmd_begin(args, progress=None):
         os.close(root_fd)
         raise
     pins = {}  # label: descriptor holding a round begin is about to remove; see remove_listed_rounds
+    in_flight = False  # set when an error leaves the block below, so cleanup never replaces it
     # Every removal and every retained-tmp clear goes through this one descriptor
     # for the pinned root, held across the low-free-space extra prune and the
     # creation block, so a retarget of the --root path cannot redirect it and
@@ -6182,18 +6200,40 @@ def cmd_begin(args, progress=None):
         # round skipped by the accounting is not counted.
         kept_rounds = [path for path, _, _ in safe_others if present_at(root_fd, root_real, path)]
         kept_rounds.append(round_dir)
+    except BaseException:
+        in_flight = True
+        raise
     finally:
-        try:
+        cleanup_errors = []
+
+        def attempt(what, step):
+            """Run one cleanup step; each runs whatever the others do."""
+            try:
+                step()
+            except Exception as exc:
+                cleanup_errors.append((what, exc))
+
+        def judge_made_and_moved():
             # What this begin made, judged through the root it holds while it still holds
             # it: a root moved aside meanwhile still holds them, though their paths read gone.
             progress.made = [path for path in progress.made if present_at(root_fd, root_real, path)]
             progress.root_moved = root_moved_line(root_fd, root_real, args.session)
-        finally:
-            for fd in (lane_tmp_fd, lane_fd, tmp_fd, round_fd):
-                if fd is not None:
-                    os.close(fd)
-            release_pins(pins)
-            os.close(root_fd)
+
+        attempt("judge what it made and whether its root moved", judge_made_and_moved)
+        for fd, path in ((lane_tmp_fd, lane_tmp), (lane_fd, lane_dir), (tmp_fd, tmp_dir), (round_fd, round_dir)):
+            if fd is not None:
+                attempt(f"close {quoted(path)}", lambda fd=fd: os.close(fd))
+        attempt("release the rounds it held", lambda: release_pins(pins))
+        attempt(f"close {quoted(root_real)}", lambda: os.close(root_fd))
+        if cleanup_errors:
+            # An error already leaving keeps its exit and message: each cleanup failure is
+            # a warning line. Otherwise the first failure is the error, the rest warnings.
+            first = None if in_flight else cleanup_errors.pop(0)[1]
+            for what, exc in cleanup_errors:
+                error = quoted(f"{type(exc).__name__}: {_error_text(exc)}")
+                sys.stderr.write(f"review-scratch: warning: begin could not {what}: {error}\n")
+            if first is not None:
+                raise first
 
     tmpdir_len = len(os.fsencode(tmp_dir))
     lane_tmp_len = len(os.fsencode(lane_tmp)) if lane_tmp is not None else None
@@ -6252,6 +6292,13 @@ class _Progress:
         self.failures = []
         self.made = []  # directories this begin created, in order; begin drops any gone from its root
         self.root_moved: str | None = None  # begin's warning that its root no longer has its name
+        self.restored: str | None = None  # begin's warning that it renamed an aside back to the root
+
+    def write_restored(self):
+        """Print begin's renamed-back warning on a refusal or usage error after the
+        rename, which prints no other warnings."""
+        if self.restored is not None:
+            sys.stderr.write(self.restored + "\n")
 
     def stopped_lines(self, command):
         """The warnings so far and one line naming what was pruned, left and made."""
@@ -6262,7 +6309,8 @@ class _Progress:
         if self.made:
             line += "; made=" + ", ".join(quoted(path) for path in self.made)
         moved = [self.root_moved] if self.root_moved else []
-        return [*self.warnings, *self.sweep_lines, *moved, line]
+        restored = [self.restored] if self.restored is not None and self.restored not in self.warnings else []
+        return [*restored, *self.warnings, *self.sweep_lines, *moved, line]
 
 
 def main(argv=None):
@@ -6277,9 +6325,11 @@ def main(argv=None):
             return cmd_sweep(args)
         return cmd_prune(args, progress)
     except Refusal as exc:
+        progress.write_restored()
         sys.stderr.write(f"review-scratch: refused: {exc}\n")
         return REFUSED
     except UsageError as exc:
+        progress.write_restored()
         sys.stderr.write(f"review-scratch: error: {exc}\n")
         return USAGE
     except Exception as exc:

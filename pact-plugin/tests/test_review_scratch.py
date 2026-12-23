@@ -262,7 +262,7 @@ def test_containment_positive_control(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("label", ["r1/../x", "../r1", "r1\n"])
-def test_labels_with_separators_or_dotdot_are_refused(tmp_path, capsys, label):
+def test_labels_with_separators_or_dotdot_are_a_usage_error(tmp_path, capsys, label):
     """A malformed label is a usage error (exit 1), not a safety refusal."""
     root = make_root(tmp_path)
     rc, out, err = run(capsys, "end", "--root", str(root), "--label", label)
@@ -5379,6 +5379,10 @@ def _restored_line(aside, root):
     )
 
 
+# The random suffix of a moved-aside root's name, fixed for the tests that build one.
+LEFTOVER_SUFFIX = "0badc0de"
+
+
 @pytest.mark.parametrize(
     "case", [
         "own-aside", "vanished-after-check", "other-marker", "other-marker-recent", "no-aside", "unsafe-mode",
@@ -7132,8 +7136,11 @@ def _held_open(listed_id, real_stat):
 def _skip_unless_the_native_rename_works(tmp_path, why):
     """Skip a native no-replace arm where there is no renameat2 or renameatx_np (why
     says what covers that path), or where this filesystem refuses the call (EINVAL,
-    ENOTSUP and the like), which makes the helper fall back to check-then-rename."""
+    ENOTSUP and the like), which makes the helper fall back to check-then-rename. On
+    Linux neither may happen: the native call is asserted to work, never skipped."""
+    linux = sys.platform.startswith("linux")
     if review_scratch._native_noreplace() is None:
+        assert not linux, f"Linux has renameat2, so the native no-replace rename must be found: {why}"
         pytest.skip(f"no renameat2 or renameatx_np here: {why}")
     probe = tmp_path / "noreplace-probe"
     (probe / "a").mkdir(parents=True)
@@ -7144,6 +7151,8 @@ def _skip_unless_the_native_rename_works(tmp_path, why):
         os.close(fd)
     shutil.rmtree(probe)
     if not works:
+        # On Linux the native call must work here, so a wrong flag reds rather than skips.
+        assert not linux, f"the native no-replace rename failed on Linux: {why}"
         pytest.skip(f"this filesystem refuses the native no-replace rename: {why}")
 
 
@@ -8143,6 +8152,8 @@ def test_prune_without_o_path_repairs_a_mode_000_round_only_once_it_is_the_round
     if arm == "doomed":
         assert "review-scratch: prune keep=0 kept=- pruned=r02,r01 skipped=- root=removed\n" in err, err
         assert not root.exists()
+        # The repair goes through the chmod the recorder sees, so its absence in the made-again arm means no repair.
+        assert ("r01", "chmod") in touched, touched
     elif arm == "kept":
         assert "review-scratch: prune keep=1 kept=r02 pruned=r01 skipped=-\n" in err, err
         assert mode == 0o000 and (r02 / "old.txt").is_file(), oct(mode or 0)
@@ -8389,8 +8400,9 @@ def test_sweep_ignores_hardlinked_entries_when_judging(tmp_path, capsys, monkeyp
 # Test-phase sweep arms: the liveness rule, the candidate and parent gates,
 # the rename/re-check/rename-back sequence, leftovers, begin ordering, mode
 # relaxation and isolation. Every arm asserts which paths exist afterwards,
-# and every refusal arm has a stale root removed in the same run as its
-# positive control, so "nothing was deleted" cannot pass for "the gate held".
+# and every refusal arm has a stale root removed as its positive control: in the
+# same run, or, where the refusal stops the whole run, in a second run without the
+# refused input, so "nothing was deleted" cannot pass for "the gate held".
 # ---------------------------------------------------------------------------
 
 OWN = "11111111"
@@ -9946,6 +9958,8 @@ def test_sweep_refuses_a_world_writable_non_sticky_parent(tmp_path, capsys, cloc
     assert payload == {}
     assert "sweep parent must be owned by root or the current user" in err
     assert (stale / "r01/lane/f.txt").is_file()
+    rc, payload, err = _sweep(capsys, parent)  # the same parent at 0o700 is swept
+    assert rc == 0 and payload["swept"] == [str(stale)] and not stale.exists(), (rc, payload, err)
 
 
 @pytest.mark.parametrize(("owner", "refused"), [("foreign", True), ("root", False), ("self", False)])
@@ -9985,9 +9999,9 @@ def test_sweep_refuses_a_private_parent_another_user_owns(tmp_path, capsys, cloc
             f"sticky or not group/other-writable: {_q(parent)}\n"
         ), err
         assert (stale / "r01/lane/f.txt").is_file()
-    else:
-        assert rc == 0, err
-        assert payload["swept"] == [str(stale)] and not stale.exists()
+        rc, payload, err = _sweep(capsys, parent)  # the same parent with its real owner is swept
+    assert rc == 0, err
+    assert payload["swept"] == [str(stale)] and not stale.exists()
 
 
 def test_sweep_accepts_a_sticky_world_writable_parent(tmp_path, capsys, clock):
@@ -10075,6 +10089,8 @@ def test_sweep_rejects_a_bad_orphan_hours_flag(tmp_path, capsys, clock, value):
         rc = review_scratch.main(argv)
     assert rc == review_scratch.USAGE
     assert stale.is_dir()
+    rc, payload, err = _sweep(capsys, parent)  # the same run without the flag sweeps it
+    assert rc == 0 and payload["swept"] == [str(stale)] and not stale.exists(), (rc, payload, err)
 
 
 @pytest.mark.parametrize("value", ["-1", "nan", "inf"])
@@ -10088,6 +10104,9 @@ def test_sweep_rejects_a_bad_orphan_hours_environment(
     assert rc == review_scratch.USAGE
     assert payload == {}
     assert stale.is_dir()
+    monkeypatch.delenv("PACT_REVIEW_ORPHAN_HOURS")
+    rc, payload, err = _sweep(capsys, parent)  # the same run without the variable sweeps it
+    assert rc == 0 and payload["swept"] == [str(stale)] and not stale.exists(), (rc, payload, err)
 
 
 def test_sweep_orphan_hours_from_the_environment_is_the_deciding_value(
@@ -11000,7 +11019,8 @@ def _asserted_reasons(trip, depth=1):
     (x["reason"] or x.get("reason")) is compared with by == or checked to start with,
     read as a review_scratch constant, an f-string led by one, a string, or a
     parameter bound by functools.partial; followed one call deep into a helper of this
-    module handed such a parameter."""
+    module handed such a parameter. Only asserts that run in the body count: none
+    inside a nested def, lambda or class."""
     bound = dict(trip.keywords) if isinstance(trip, functools.partial) else {}
     function = trip.func if isinstance(trip, functools.partial) else trip
     node = ast.parse(inspect.getsource(function)).body[0]
@@ -11046,8 +11066,19 @@ def _asserted_reasons(trip, depth=1):
             if body and isinstance(body[-1], ast.Return):
                 return
 
+    def runs(top):
+        """top and each node inside it but a nested def, lambda or class, whose body
+        runs only when something calls it."""
+        stack = [top]
+        while stack:
+            current = stack.pop()
+            if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                continue
+            yield current
+            stack.extend(ast.iter_child_nodes(current))
+
     found = set()
-    for statement in (inner for top in reachable(node.body) for inner in ast.walk(top)):
+    for statement in (inner for top in reachable(node.body) for inner in runs(top)):
         if isinstance(statement, ast.Assert):
             for test in ast.walk(statement.test):
                 if isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.ops[0], ast.Eq):
@@ -11461,7 +11492,8 @@ def test_a_recorded_no_marker_root_is_not_listed_again(tmp_path, capsys, clock, 
     """A no-marker root whose record still matches is kept from the record
     without the scan of its top level for an rNN directory (_has_round_dir); the
     emptiness check before it, which stops at the first entry, still runs. Once its
-    times differ from the record (an entry was added), it is scanned again."""
+    times differ from the record (here its mtime_ns, as an added entry would change
+    it), it is scanned again."""
     parent = sweep_parent_dir(tmp_path)
     root = make_session_root(parent, "0a1b2c3d", marker=False, files=("loose.txt",))
     record = _record_for(root, review_scratch.NO_MARKER_REASON)
@@ -12283,8 +12315,6 @@ def test_a_fresh_hardlink_is_no_evidence_of_activity(tmp_path, capsys, clock):
 # ---------------------------------------------------------------------------
 # One regression arm per behaviour change.
 # ---------------------------------------------------------------------------
-
-LEFTOVER_SUFFIX = "0badc0de"
 
 
 @pytest.mark.parametrize(("pid", "reason"), [
@@ -13902,11 +13932,6 @@ def test_the_aside_name_is_unique_per_sweep(tmp_path, capsys, clock, monkeypatch
     assert len(suffixes) == 2 and suffixes[0] != suffixes[1], targets  # a fresh suffix for each sweep
 
 
-# ---------------------------------------------------------------------------
-# One regression arm per behaviour change.
-# ---------------------------------------------------------------------------
-
-
 class _SortedScandir:
     """os.scandir with entries in name order, so a walk's visiting order is fixed."""
 
@@ -13997,8 +14022,9 @@ BEGIN_JSON_KEYS = {"root", "round_dir", "scratch_dir", "tmp", "tmpdir_len", "pru
 def test_a_lane_begin_that_recreates_its_round_warns(tmp_path, capsys, monkeypatch, case, expected_rc, warns):
     """A --lane begin that has to create its round warns that the round was missing;
     one into an existing round, any round-start begin, and a lane begin that exits
-    3 or is refused after deciding to create the round do not. A begin that creates
-    its round prints exactly the keys of BEGIN_JSON_KEYS, and lane_tmp_len with --lane."""
+    3 or is refused after deciding to create the round do not. Each begin that exits
+    0, into a new or an existing round, prints exactly the keys of BEGIN_JSON_KEYS,
+    and lane_tmp_len with --lane."""
     parent = sweep_parent_dir(tmp_path)
     root = parent / f"pact-review-{OWN}"
     base = ["begin", "--root", str(root), "--session", OWN, "--label", "r01", "--min-free-gb", "0"]
@@ -18690,8 +18716,9 @@ def test_a_delete_whose_aside_cannot_be_checked_stops_as_a_failed_delete(tmp_pat
     assert payload["failed"] == expected, payload
     assert payload["swept"] == [] and "stopped deleting" not in err, err
     if not earlier:
-        # The first later check comes at the TOUCH_EVERY_ENTRIES-th entry the delete counts, two of
-        # which come before r01's files, so that many less two of those files are gone.
+        # As at the moved-root delete above: the count skips the marker, so r01 itself is entry 1
+        # and its files are entries 2 on; the first later check comes at the TOUCH_EVERY_ENTRIES-th
+        # entry, before that file's unlink, so TOUCH_EVERY_ENTRIES - 2 of r01's files are gone.
         left_in_r01 = 25 if case == "on-entry" else 25 - (review_scratch.TOUCH_EVERY_ENTRIES - 2)
         assert len(os.listdir(aside / "r01")) == left_in_r01, sorted(os.listdir(aside / "r01"))
 
@@ -22294,7 +22321,8 @@ def test_a_same_session_re_run_keeps_its_records_when_the_first_begin_finishes_w
     """A round-start begin reads the cache (absent, or an old file); a re-run of
     the same session then writes its budget and no-marker records; the first
     begin finishes with nothing to record and must leave the re-run's file in
-    place. The control, with no concurrent write, unlinks an old file."""
+    place. The control, with no concurrent write, unlinks an old file and, with
+    none at the start, writes none (not an empty record file)."""
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
     path = own / review_scratch.SWEEP_CACHE
@@ -22982,7 +23010,7 @@ def test_a_live_aside_stays_put_when_it_cannot_go_back(tmp_path, capsys, monkeyp
         assert not root.exists()
 
 
-def test_a_cannot_delete_record_takes_its_stuck_entry_from_a_no_follow_lstat(tmp_path, capsys, clock, monkeypatch):
+def test_a_cannot_delete_record_takes_its_stuck_entry_from_lstat_beneath(tmp_path, capsys, clock, monkeypatch):
     """When a delete fails on an entry inside the aside, the record's stuck
     entry is stat-ed through _lstat_beneath from the pinned parent descriptor
     with the aside-relative path: the record's dev, ino and ctime come from that
@@ -24088,9 +24116,9 @@ def test_a_cache_record_with_an_absurd_time_reads_as_no_record(tmp_path, when):
     assert records == {}
 
 
-@pytest.mark.parametrize("when", [5, 5.5, NOW], ids=["int", "float", "now"])
+@pytest.mark.parametrize("when", [0, 5, 5.5, NOW], ids=["zero", "int", "float", "now"])
 def test_a_cache_record_with_a_plain_time_is_kept(tmp_path, when):
-    """Control for the absurd-time arm."""
+    """Control for the absurd-time arm, from its lower edge 0 up."""
     records = _read_cache_with(tmp_path, {"pact-review-0a1b2c3d": _cache_record(reason="walk-limit", when=when)})
     assert records["pact-review-0a1b2c3d"]["when"] == when
 
@@ -25612,13 +25640,15 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "With --keep 0 it removes the rounds and its own files in the root (the session marker, the sweep "
             "record file and its temporary file, an empty directory named like that file or its temporary file, and "
             "in a private root a file named like a round) and then the root itself. Any other entry, a non-empty "
-            "directory with one of those two names included, keeps the root and is named in one warning, 'prune "
+            "directory with one of those two names included and one put in while prune runs, keeps the root and is "
+            "named in one warning, 'prune "
             "kept root ROOT: it holds entries that are not rounds or review-scratch files: PATH, ...'; when nothing "
             "else keeps the root, prune also removes the session marker, so a later sweep keeps the root as "
             "no-marker, and the warning adds 'it removed the session marker, so a later sweep keeps the root until "
             "this session marks it again' (begin, end and a prune with --keep above 0 re-create the marker), and no "
             "'recreated' warning is printed for a marker the run removes. A child it will not remove is reported and "
-            "keeps the root and its marker, and so does an entry of its own still in the root once it is done, such as a "
+            "keeps the root and its marker, and so does an entry named like a round or one of its own files still in the "
+            "root once it is done, such as a "
             "round whose leftover sits under a link swapped in above it (not named in failed=); the root's removal then "
             "fails and is named in failed=. Each reports root=left, exit 0 unless a deletion failed. A directory at "
             "the session marker's name makes prune refuse (exit 2).",
