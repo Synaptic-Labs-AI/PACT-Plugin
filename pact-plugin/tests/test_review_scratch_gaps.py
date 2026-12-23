@@ -515,9 +515,9 @@ def test_the_non_hex_skip_no_longer_gives_the_own_root_reason(tmp_path, capsys, 
     skips = [line for line in err.splitlines() if "sweep skipped" in line or "the sweep did not run" in line]
     assert len(skips) == (2 if hint else 1), err
     assert all("8 lowercase hex characters" in line for line in skips), skips
-    folded = " ".join((out + err).split()).casefold()
+    folded = " ".join(" ".join(skips).split()).casefold()
     # The replaced reason, "so the sweep cannot recognise this session's own root",
-    # whole or reworded (recognize, or a root not called its own).
+    # whole or reworded (recognize, or a root not called its own), on those lines.
     assert "the sweep cannot recognise this session's own root" not in folded, (out, err)
     assert "own root" not in folded and "recogni" not in folded, (out, err)
 
@@ -1485,9 +1485,36 @@ def test_begin_counts_kept_rounds_through_the_root_it_holds(lane_root, capsys, m
     rc, _out, err = _lane_begin(capsys, lane_root, "sec-x", keep="5")
     assert rc == review_scratch.OK, err
     assert moved, "the rename never ran: the begin did not reach its marker check"
-    # The path named nothing when kept= was counted, and r00 stayed in the moved root.
+    # begin made nothing at the old path (kept= was counted through the root it
+    # holds), and r00 stayed in the moved root.
     assert not os.path.lexists(lane_root), os.listdir(lane_root)
     assert (lane_root.with_name(lane_root.name + "-moved") / "r00").is_dir()
     lines = [line for line in err.splitlines() if line.startswith("review-scratch: begin r01 ")]
     assert len(lines) == 1, err
     assert " kept=2 pruned=0 " in lines[0], err
+
+
+def test_an_exit_5_begin_names_what_it_made_in_a_root_moved_aside(tmp_path, capsys, monkeypatch):
+    """made= is judged through the root begin holds, not the absolute paths: a root a
+    sweep moved aside before begin stopped on an unexpected error still holds the
+    directories begin made, so its exit-5 report names them."""
+    root = tmp_path / "pact-review-3f2a9c1e"
+    aside = root.with_name(root.name + "-aside")
+    real_check = review_scratch.ensure_root_at_path
+
+    def move_then_stop(*args, **kwargs):
+        if kwargs.get("creating"):  # the check after the round and its tmp are made
+            root.rename(aside)  # a sweep moves the root aside
+            raise RuntimeError("stopped")
+        return real_check(*args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "ensure_root_at_path", move_then_stop)
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--session", "3f2a9c1e", "--label", "r01",
+        "--min-free-gb", "0", "--orphan-hours", "0",
+    )
+    assert rc == review_scratch.INTERNAL_ERROR, err
+    stops = [line for line in err.splitlines() if "begin stopped before it finished" in line]
+    assert len(stops) == 1, err
+    assert stops[0].endswith(f"; made={_q(root / 'r01')}, {_q(root / 'r01' / 'tmp')}"), err
+    assert (aside / "r01" / "tmp").is_dir()

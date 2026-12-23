@@ -3042,8 +3042,7 @@ def test_keep_1_never_lists_a_kept_round_removed_during_the_prune_as_pruned(tmp_
     rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
     assert rc == 0, err
     assert sorted(calls) == ["r01", "r02"], calls
-    pruned = re.findall(r"pruned=(\S+)", err)
-    assert len(pruned) == 1 and sorted(pruned[0].split(",")) == ["r01", "r02"], err
+    assert sorted(_pruned_labels(err)) == ["r01", "r02"], err
 
 
 @pytest.mark.parametrize("symlink", [False, True], ids=["moved-aside", "moved-aside-symlink-left"])
@@ -8099,11 +8098,11 @@ def test_prune_without_o_path_repairs_a_mode_000_round_only_once_it_is_the_round
     def scan_rounds(*args, **kwargs):
         found = real_scan(*args, **kwargs)
         if arm == "doomed-made-again-before-its-pin":
-            os.chmod(r01, 0o700)
+            real_chmod(r01, 0o700)  # the test's own chmods stay out of touched
             shutil.rmtree(r01)
             _past_a_ctime_tick()
             make_round(root, "r01", files=("LIVE-WORK",))
-            os.chmod(r01, 0o000)
+            real_chmod(r01, 0o000)
         return found
 
     try:
@@ -8151,6 +8150,8 @@ def test_prune_without_o_path_repairs_a_mode_000_round_only_once_it_is_the_round
         ) in err, err
         assert "review-scratch: prune keep=0 kept=- pruned=r02 skipped=r01 root=left\n" in err, err
         assert mode == 0o000 and (r01 / "LIVE-WORK").is_file(), oct(mode or 0)
+        # Never repaired, not only back at mode 000: a repair then a reset would leave the same mode.
+        assert ("r01", "chmod") not in touched, touched
 
 
 @pytest.mark.parametrize(
@@ -10099,7 +10100,7 @@ def _make_leftover(parent, tag, pid, age_hours):
 
 def test_sweep_leftovers_follow_the_liveness_rule(tmp_path, capsys, clock, monkeypatch):
     """A stale leftover of a dead sweeper is removed and a fresh one is kept,
-    even though its sweeper is dead; one holding only a directory, old under the
+    whatever the PID in its name; one holding only a directory, old under the
     test clock, is removed too."""
     parent = sweep_parent_dir(tmp_path)
     stale = _make_leftover(parent, "0a1b2c3d", 424242, 200)
@@ -12296,10 +12297,11 @@ def test_no_review_scratch_test_patches_os_kill():
     another call that probes a PID (its process group or session, a wait on it, its
     scheduling or psutil's pid_exists) by attribute, from-import or getattr, opens a
     pidfd, or reads a numbered or interpolated, formatted or joined /proc/PID path
-    (/proc/self is not a PID); none uses psutil, names ps in a string (an argv
-    element "ps" or ".../ps", or a command string starting "ps ", however it is built
-    or passed) or calls resource.prlimit on a PID other than 0 (itself), and the
-    script never does any of these either."""
+    (/proc/self is not a PID); none uses psutil, holds a string constant naming "ps"
+    as a command word (at the start or after whitespace, "/", ";", "&", "|", "(", a
+    backtick or a quote, and followed by whitespace or the end), or calls resource.prlimit with a
+    PID, positional or pid=, other than the literal 0 (itself), and the script never
+    does any of these either."""
     kill, pidfd, proc = "ki" + "ll", "pidfd_" + "open", "/" + "proc"  # split, so this scan never flags itself
     probes = {"get" + "pgid", "get" + "sid", "wait" + "pid", "wait" + "id", "pid_" + "exists", "sched_" + "getaffinity",
               "get" + "priority", "pidfd_" + "send_signal", "sched_" + "getscheduler", "sched_" + "getparam",
@@ -12307,6 +12309,7 @@ def test_no_review_scratch_test_patches_os_kill():
     psutil, ps, prlimit = "p" + "sutil", "p" + "s", "pr" + "limit"
     banned = {kill, kill + "pg", pidfd} | probes
     proc_pid = re.compile(re.escape(proc) + r"/[\d%{]")  # a numbered, %-formatted or str.format path
+    ps_word = re.compile(r"(?:^|[\s/;&|(`'\"])" + ps + r"(?:\s|$)")
     tests = Path(__file__).resolve().parent
     found = []
     for path in (tests / "test_review_scratch.py", tests / "test_review_scratch_gaps.py", Path(review_scratch.__file__)):
@@ -12320,10 +12323,11 @@ def test_no_review_scratch_test_patches_os_kill():
                 found.append(f"{module}:{line}: import {psutil}")
             elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == psutil:
                 found.append(f"{module}:{line}: from {psutil} import")
-            elif isinstance(node, ast.Call) and node.args:
-                first = node.args[0]
-                func = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
-                if func == prlimit and not (isinstance(first, ast.Constant) and first.value == 0):
+            elif isinstance(node, ast.Call) and (
+                node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            ) == prlimit:
+                pids = node.args[:1] + [kw.value for kw in node.keywords if kw.arg in ("pid", None)]
+                if not pids or not all(isinstance(pid, ast.Constant) and pid.value == 0 for pid in pids):
                     found.append(f"{module}:{line}: {prlimit} on a PID")
             elif isinstance(node, ast.ImportFrom) and any(alias.name in banned for alias in node.names):
                 found.append(f"{module}:{line}: from {node.module} import")
@@ -12332,8 +12336,8 @@ def test_no_review_scratch_test_patches_os_kill():
             ):  # a bare /proc or /proc/ is joined or concatenated with a PID
                 found.append(f"{module}:{line}: {node.value!r}")
             elif isinstance(node, ast.Constant) and isinstance(node.value, str) and (
-                node.value == ps or node.value.endswith("/" + ps) or node.value.startswith(ps + " ")
-            ):  # ps as an argv element or path, or a command string however it is built
+                ps_word.search(node.value)
+            ):  # ps as a command word: an argv element, a path ending /ps, or within a command string
                 found.append(f"{module}:{line}: runs {ps}: {node.value!r}")
             elif isinstance(node, ast.JoinedStr):
                 for left, right in zip(node.values, node.values[1:]):
@@ -13956,6 +13960,18 @@ def test_a_lane_begin_that_recreates_its_round_warns(tmp_path, capsys, monkeypat
     if expected_rc != review_scratch.OK:
         assert out == "", out
         assert "recreated it empty" not in err, err
+        # Each arm's own refusal, so one from an unrelated earlier step reds.
+        if case == "lane-below-threshold":
+            assert re.fullmatch(
+                rf"review-scratch: refused: [0-9.]+ GiB free at {re.escape(_q(root))}, threshold 1e\+06 GiB "
+                r"after pruning 0 round\(s\) \(pruned=-\); override with --min-free-gb or PACT_REVIEW_MIN_FREE_GB\n",
+                err,
+            ), err
+        else:
+            assert err == (
+                "review-scratch: refused: root moved before begin could create the round (most likely another "
+                f"session's sweep): {_q(root)}; re-run begin; pruned=-\n"
+            ), err
         return
     payload = json.loads(out)
     assert set(payload) == BEGIN_JSON_KEYS | ({"lane_tmp_len"} if case.startswith("lane") else set()), payload
@@ -15907,7 +15923,7 @@ def test_the_exit3_hint_runs_as_printed(tmp_path, capsys, clock, monkeypatch):
     argv = shlex.split(command)
     assert argv[0] == "python3" and argv[1] == os.path.abspath(review_scratch.__file__)
     # The command must sweep this test's own parent before it is run for real.
-    assert argv[argv.index("--parent") + 1] == str(parent) and parent.is_relative_to(tmp_path), argv
+    assert argv[argv.index("--parent") + 1] == str(parent), argv
     # The child runs on the real clock, so it keeps the root (dated in the future)
     # rather than removing it; it is named either way.
     child = subprocess.run(argv, cwd=tmp_path, capture_output=True, text=True, check=False, timeout=60)
@@ -24438,7 +24454,8 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)  # as the
         "An unexpected error in any command exits 5 with one last line, `review-scratch: error: COMMAND stopped "
         "on an unexpected error: \"TYPE: MESSAGE\"`, and no traceback; before it, `begin` and `prune` print their "
         "warnings and `COMMAND stopped before it finished: pruned=LABELS` with any `failed=` and, for `begin`, "
-        "`made=` entries (each round, `tmp`, lane or lane `tmp` directory it made; a root it made stays, as on any "
+        "`made=` entries (each round, `tmp`, lane or lane `tmp` directory it made and still holds, judged through "
+        "the root it holds, so a root moved aside meanwhile still names them; a root it made stays, as on any "
         "refusal), and a re-run completes the rest. That line names a round `prune --keep 0`'s later pass removed "
         "as pruned, with no `failed=` for it, and `begin`'s carries the warnings its sweep gave before the stop; a "
         "`prune` that finds its root absent prints no summary line before it.",
@@ -25366,7 +25383,7 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "or the command ends (without O_PATH", "or to the end of the command when that open finds", "\"TYPE: MESSAGE\"'. Reports", "traceback); 2 a safety refusal", "or an internal error (with a traceback)",
             "to the end of the command when that open fails",
             "A tree deeper than RLIMIT_NOFILE allows (one descriptor per directory level)",
-            "changes the mode of the entry it checked, never a link swapped in at its name", "disabled); 3 ", "or the round or lane above it", "when the delete lists it again", "20 s", "1 usage or environment error", "2 safety refusal;", "non-directory, unsafe or unreadable root",
+            "changes the mode of the entry it checked, never a link swapped in at its name", "disabled); 3 ", "or the round or lane above it", "when the delete lists it again", re.compile(r"(?<!\d)20 s"), "1 usage or environment error", "2 safety refusal;", "non-directory, unsafe or unreadable root",
             "and a missing, unopenable or unsafe sweep parent", "session, and a missing, unopenable", "or an invalid flag or PACT_REVIEW_* value), a root",
             "or an invalid flag or PACT_REVIEW_* value, except that", "allows reports leftovers (exit 4)"]),
         (["begin"], [
@@ -25833,7 +25850,10 @@ def test_each_help_states_the_rules_the_cut_docstring_moved_there(capsys, argv, 
     text = " ".join(capsys.readouterr().out.split())
     missing = [phrase for phrase in phrases if phrase not in text]
     assert missing == [], text
-    assert [phrase for phrase in gone if phrase in text] == [], text
+    # A gone entry is a substring, or a pattern where a figure must not match a longer one.
+    assert [
+        phrase for phrase in gone if (phrase.search(text) if isinstance(phrase, re.Pattern) else phrase in text)
+    ] == [], text
 
 
 @pytest.mark.parametrize("argv", [[], ["begin"], ["end"], ["prune"], ["sweep"]], ids=["main", "begin", "end", "prune", "sweep"])

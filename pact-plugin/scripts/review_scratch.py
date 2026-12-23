@@ -6118,6 +6118,9 @@ def cmd_begin(args, progress=None):
         kept_rounds = [path for path, _, _ in safe_others if present_at(root_fd, root_real, path)]
         kept_rounds.append(round_dir)
     finally:
+        # What this begin made, judged through the root it holds while it still holds
+        # it: a root moved aside meanwhile still holds them, though their paths read gone.
+        progress.made = [path for path in progress.made if present_at(root_fd, root_real, path)]
         for fd in (lane_tmp_fd, lane_fd, tmp_fd, round_fd):
             if fd is not None:
                 os.close(fd)
@@ -6179,7 +6182,7 @@ class _Progress:
         self.sweep_lines = []
         self.pruned = []
         self.failures = []
-        self.made = []  # directories this begin created, in order
+        self.made = []  # directories this begin created, in order; begin drops any gone from its root
 
     def stopped_lines(self, command):
         """The warnings so far and one line naming what was pruned, left and made."""
@@ -6187,9 +6190,8 @@ class _Progress:
             f"review-scratch: warning: {command} stopped before it finished: "
             f"pruned={label_list(self.pruned)}{format_failures(self.failures)}"
         )
-        made = [path for path in self.made if os.path.lexists(path)]
-        if made:
-            line += "; made=" + ", ".join(quoted(path) for path in made)
+        if self.made:
+            line += "; made=" + ", ".join(quoted(path) for path in self.made)
         return [*self.warnings, *self.sweep_lines, line]
 
 
