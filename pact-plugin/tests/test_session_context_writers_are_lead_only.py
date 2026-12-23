@@ -150,7 +150,7 @@ KNOWN_NAME_SITES = Counter({
     ("skills/pact-memory/scripts/pact_session.py", "_context_record_on_disk"): 1,  # read
     ("hooks/shared/project_scope.py", "<module>"): 1,  # read (the record rung's _CONTEXT_FILE)
     # The visualizer reads the session context for project/team labels only;
-    # it is read-only over PACT state (its sole write is its own state file).
+    # it is read-only over PACT state (it writes only in its own state directory).
     ("visualizer/roster.py", "read_session_context"): 1,  # read
     ("visualizer/model.py", "session_activity_ns"): 1,  # read (activity clock mtime)
 })
