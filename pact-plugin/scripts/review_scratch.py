@@ -150,7 +150,6 @@ OVERRUN_SKIP = "walk overran an earlier begin's time budget (cached)"
 #                        (_stuck_entry_matches;  name; two under it marks it from_root),
 #                        ctime when stored)      a root's name   _precheck, _cached_keep,
 #                                                or from_root    _held_record, _first_walk
-#                                                                (renewed when judged stale)
 # cannot delete, no      all four stamps         as above        as above
 #   stuck entry
 # held (cannot delete    as its own kind above   two ages        _read_sweep_cache (kept only
@@ -535,10 +534,11 @@ command: it names the sweep command with that --session and the JSON-quoted
 earlier sweep could not delete and says to remove them by hand, as their lines
 below say. It counts the roots a sweep left aside because their names were
 taken and says that a sweep run 1 h or more later judges them again, or to
-remove them by hand. An invalid PACT_REVIEW_ORPHAN_HOURS, or a --session that
-is well-formed but not 8 lowercase hex characters, skips the sweep with a
-warning; any error inside the sweep stops it with a warning, and begin goes on
-to create the round and keeps its own exit.
+remove them by hand once their sessions are dead. An invalid
+PACT_REVIEW_ORPHAN_HOURS, or a --session that is well-formed but not 8
+lowercase hex characters, skips the sweep with a warning; any error inside the
+sweep stops it with a warning, and begin goes on to create the round and keeps
+its own exit.
 
 Each of begin's cleanup steps (the check of what it made and where its root
 is, closing each directory it holds, releasing the rounds it held) runs
@@ -713,14 +713,14 @@ to raise the open-file limit, ulimit -n, if it repeats), another one-off error,
 or an entry removed or replaced under the walk ({WALK_RACE_NAMES})
 ends 'not recorded, so a later sweep judges it again'; any other errno (such as
 EIO) ends 'not recorded, so a later sweep tries it again; if the error
-persists, remove it by hand once its session is dead'. Either way, a root
-holding a cannot-delete record gets that record's remove-by-hand line instead,
-naming the error and the record. An error reading, opening or listing a root
+persists, remove it by hand once its session is dead'. Either way, the line of
+one holding a cannot-delete record names that record and says to remove it by
+hand once its session is dead. An error reading, opening or listing a root
 before its walk keeps it with that error as its reason: a one-off error or one
 of those race errnos ends the same way as in the walk, any other the by-hand
 way, and when the root holds an earlier record the line names that record and
-gives its own keep's advice instead (a cannot-delete record's remove-by-hand
-line). A root gone at its own lstat or open (ENOENT) is skipped as 'vanished',
+gives its own keep's advice instead (for a cannot-delete record, as in the
+walk). A root gone at its own lstat or open (ENOENT) is skipped as 'vanished',
 with no warning. A root with no marker and no rNN directory that changed within
 the last {NEW_ROOT_SECONDS / 3600:g} h is reported as one another session's begin may still be making, is
 not recorded, and is judged again by the next sweep. One whose change time is
@@ -744,8 +744,8 @@ dated ahead before its first walk is kept as 'no-marker: not empty', not
 recorded. The no-marker, marker-mismatch, unusable-marker ('marker: ...', a
 marker that is not a regular file of yours, or one it cannot read for a lasting
 error; a one-off error opening it is judged again, not recorded, and a lasting
-one on a root holding a cannot-delete record gets that record's remove-by-hand
-line, the record kept), group/other-writable, group/other-accessible,
+one on a root holding a cannot-delete record is kept like a walk error, with
+that record), group/other-writable, group/other-accessible,
 other-device, mounted-root, entry-limit, walk-limit, mount-point,
 unreadable-directory and no-evidence keeps are also recorded in
 .pact-review-sweep-cache in your own root; while the root is unchanged within
@@ -820,21 +820,22 @@ renamed back, or an aside moved since that record was made (its session may
 have used it in between), is walked first and kept so only when it is judged
 stale; a round-start begin whose time budget is spent before its walk, or whose
 walk stops at its entry limit or time budget, keeps a root with no line at all,
-without renewing the record, listing it among the roots left for a later sweep
+with the record unchanged, listing it among the roots left for a later sweep
 or asking for the sweep command. Those walks count only changes made after the
-record's date; the record holds for two orphan ages, and each sweep that judges
-it stale renews it: a dead root stays kept, with the remove-by-hand line at
+record's date; the record holds for two orphan ages after the failed delete,
+and no sweep renews it: a dead root stays kept, with the remove-by-hand line at
 each sweep, until the entry it could not remove is removed, replaced or changed
 (one fixed in place, as by a chmod, changes its change time, so the next sweep
 judges the root again), its times change (when the aside itself could not be
-removed), or no sweep judges it stale within two orphan ages of the record's
-date. That record is written only when you have your own root
+removed), or those two orphan ages end. The next sweep that then judges it
+stale tries the delete again; one that fails again exits 4 again and starts a
+new record. That record is written only when you have your own root
 (pact-review-SESSION under --parent), so without one every sweep exits 4 on it
 again, and the record of an aside not moved since lapses at the orphan age. All
 of the sweep's records live in that root, so they last only for the session
 that wrote them: wrap-up removes them with the root, so a new session's first
-round can warn about the entry limit again, and a root that cannot be deleted
-is tried again once per session.
+round can warn about the entry limit again and try again a root that cannot be
+deleted.
 
 Not closed: what a process inside the tree writes after the re-check, or during
 it into a directory the re-check has already listed, can be deleted; without
@@ -4327,24 +4328,23 @@ class _SweepCandidate:
         with no record it tries the root again, which a passing error (transient;
         see _judged_again) likely clears and any other likely does not (so that
         line also gives the by-hand advice, and begin's exit 3 counts it as lasting);
-        with a record it acts on that record, so the line gives that record's own
-        advice (record_advice) and is counted as that record's keep is."""
+        with a record it acts on that record (_kept_unwalked)."""
         self.keep_record(entry_st)
         carried = self.cache_out.get(self.name)
         if carried is None:
             if transient:
                 return self.unjudged(reason, again=True)
             return self.unjudged(reason, tail=PERSISTENT_ERROR_TAIL)
-        if carried["reason"].startswith(CANNOT_DELETE_REASON):
-            # Its own keep is the remove-by-hand line, counted with those in exit 3.
-            self.warnings.append(undeletable_warning(
-                self.display, f"{reason}; recorded earlier: {carried['reason']} (cached)", carried.get("root")
-            ))
-            return self.skip(reason)
+        return self._kept_unwalked(reason, carried)
+
+    def _kept_unwalked(self, reason, record):
+        """Keep an entry an error stopped this sweep from judging while it carries record,
+        with that record's advice (record_advice). Never the stale line, not even for a
+        cannot-delete record: its session may have used the entry since."""
         return self.unjudged(
             reason,
-            tail=f"an earlier record of it ({quoted(carried['reason'])}) is kept, so a later "
-            f"sweep acts on that record: {record_advice(carried)}",
+            tail=f"an earlier record of it ({quoted(record['reason'])}) is kept, so a later "
+            f"sweep acts on that record: {record_advice(record)}",
         )
 
     def keep_record(self, entry_st):
@@ -4614,13 +4614,9 @@ class _SweepCandidate:
                 self.cache_in, self.name, self.kind, self.fst, self.threshold_s, self.fd
             ))
             if held is not None:
-                # A failed delete's record outlasts a lasting marker error: kept as it was,
-                # with its remove-by-hand line, so no later sweep retries that delete.
+                # A failed delete's record outlasts a lasting marker error: kept as it was.
                 self.cache_out[self.name] = held
-                self.warnings.append(undeletable_warning(
-                    self.display, f"{reason}; recorded earlier: {held['reason']} (cached)", held.get("root")
-                ))
-                return self.skip(reason)
+                return self._kept_unwalked(reason, held)
             return self.kept_unvouched(f"{MARKER_REFUSED_PREFIX}{exc}")
         if self.found is not None and self.found != self.tag:
             return self.kept_unvouched(
@@ -4689,7 +4685,7 @@ class _SweepCandidate:
         # the root only once the walk below judges it stale: its session may resume.
         # The failed delete re-dated what it entered or emptied before the record was
         # dated, so the walk counts only changes after the record's date; the record
-        # holds for two orphan ages, and each stale judgement re-dates it.
+        # holds for two orphan ages and is never re-dated, so the delete is then tried again.
         # A live record can carry one inside it (held), which the same rules apply to.
         held = self._held_match(self.cached)
         if held is not None:
@@ -4697,7 +4693,12 @@ class _SweepCandidate:
             if held is self.cached:
                 self.cached = None
             self.cache_out[self.name] = self.undeletable
-        if self._rooted(self.cached):
+        if self._rooted(self.cached) or (
+            self.kind == "root"
+            and self.cached is not None
+            and self.cached["reason"].startswith(CANNOT_DELETE_REASON)
+        ):
+            # Also when a one-off error failed the match above: _cached_keep would match it unwalked.
             self.cached = None
 
     def _rooted(self, cached):
@@ -4825,12 +4826,8 @@ class _SweepCandidate:
         if verdict in ("mount-point", "unreadable"):
             return self.unjudged_walk(f"cannot judge: {detail}", self.fd, keep=_unreadable_keep(verdict, facts))
         if verdict in ("error", "persistent-error") and self.undeletable is not None:
-            # The held record stays (cache_out) and acts at the next sweep: its line, not "not recorded".
-            self.warnings.append(undeletable_warning(
-                self.display, f"cannot judge: {detail}; recorded earlier: {self.undeletable['reason']} (cached)",
-                self.undeletable.get("root"),
-            ))
-            return self.skip(f"cannot judge: {detail}")
+            # The held record stays (cache_out) and acts at the next sweep: its advice, not "not recorded".
+            return self._kept_unwalked(f"cannot judge: {detail}", self.undeletable)
         if verdict == "persistent-error":
             return self.unjudged(f"cannot judge: {detail}", tail=PERSISTENT_ERROR_TAIL)
         if verdict != "stale":
@@ -4879,11 +4876,9 @@ class _SweepCandidate:
                     self.cache_out[self.name]["held"] = self.undeletable
         return self.skip(f"live: {detail}")
 
-    def _keep_held(self, held, renew=True):
-        """Keep a held root or aside with its remove-by-hand line; renew re-dates the
-        record (a stale judgement), otherwise _held_record's copy stays as it was."""
-        if renew:
-            self.cache_out[self.name] = {**held, "when": _now()}
+    def _keep_held(self, held):
+        """Keep a held root or aside this sweep's walk judged stale, with its
+        remove-by-hand line; _held_record's copy of the record stays as it was."""
         reason = f"{held['reason']} (cached)"
         self.warnings.append(undeletable_warning(self.display, reason, held.get("root")))
         return self.skip(reason)
@@ -4893,7 +4888,7 @@ class _SweepCandidate:
         # delete is never moved aside or deleted: it is kept as a stale held root is,
         # with its record left as it was.
         if self.undeletable is not None:
-            return self._keep_held(self.undeletable, renew=False)
+            return self._keep_held(self.undeletable)
 
     def _move_aside(self):
         # A leftover too is moved into a new aside named with this sweeper's PID:
@@ -6265,8 +6260,10 @@ def cmd_begin(args, progress=None):
         # tightened: inside a private root only a child's owner counts. A root found
         # open to group or other is not private on this run, so children made while it
         # was open are judged by their own mode, not trusted. Tightened only under the
-        # lock, or a prune at work there would trust them.
+        # lock, or a prune at work there would trust them. One opened to group or other
+        # writes during the wait is refused first: tightening it would hide that.
         try:
+            check_dir_safety_fd(root_fd, "root", root_real)
             private = root_is_private(root_fd)
             os.fchmod(root_fd, 0o700)
         except OSError as exc:
@@ -6649,7 +6646,7 @@ def cmd_begin(args, progress=None):
                             f"; the sweep left {left_aside} root(s) aside because their names "
                             f"were taken (listed below); a sweep run "
                             f"{LEFTOVER_ACTIVE_SECONDS / 3600:g} h or more later judges them "
-                            "again, or remove them by hand"
+                            "again, or remove them by hand once their sessions are dead"
                         )
                     kept = [
                         line for line, kind in zip(sweep_warnings + quiet_lines, kinds) if kind == "unjudged"

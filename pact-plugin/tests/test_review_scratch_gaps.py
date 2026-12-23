@@ -4659,6 +4659,21 @@ def test_begin_that_cannot_set_the_mode_of_its_locked_root_exits_1_and_changes_n
     assert err == f"review-scratch: error: cannot open root {_q(root)}: [Errno 1] Operation not permitted\n"
 
 
+@pytest.mark.parametrize("mode", [0o770, 0o707], ids=["group", "other"])
+def test_begin_refuses_a_root_opened_to_other_writers_while_it_waited_for_the_lock(tmp_path, capsys, monkeypatch, mode):
+    root = _whole_rounds(tmp_path)
+    before, real_lock = _tree(root), review_scratch._lock_root
+
+    def lock_root(fd, *args):
+        os.chmod(root, mode)
+        return real_lock(fd, *args)
+
+    monkeypatch.setattr(review_scratch, "_lock_root", lock_root)
+    rc, out, err = run(capsys, *_begin_argv(root, "r04", "--keep", "1"))
+    assert (rc, out) == (review_scratch.REFUSED, "") and "no group/other write bit" in err, err
+    assert _tree(root) == before and stat.S_IMODE(os.lstat(root).st_mode) == mode, err
+
+
 @pytest.mark.parametrize("filled", [False, True])
 def test_a_begin_that_cannot_read_the_round_it_just_made_removes_it_only_while_empty(tmp_path, capsys, monkeypatch, filled):
     root = _whole_rounds(tmp_path)

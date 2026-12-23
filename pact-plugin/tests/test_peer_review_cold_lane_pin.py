@@ -816,9 +816,8 @@ class TestReviewScratchLifecycle:
          "to report each warning the first time it names a path, a list line whenever it names a new one"),
         ("Dispatch: `begin` created its round",
          'The same rule covers `review-scratch: warning: sweep kept "<path>" although it is stale: '
-         '"<reason>"; an earlier sweep could not delete it, so remove "<path>" by hand`, whether `<reason>` '
-         "is `cannot delete: <error> (cached)` or another reason followed by `; recorded earlier: cannot "
-         "delete: <error> (cached)` (an aside's line adds ` (the session root it came from: \"<root>\")` "
+         '"<reason>"; an earlier sweep could not delete it, so remove "<path>" by hand`, where `<reason>` '
+         "is `cannot delete: <error> (cached)` (an aside's line adds ` (the session root it came from: \"<root>\")` "
          "after its first path), keyed on the path it says to remove.",
          "the cached cannot-delete warning under the same first-report rule, keyed on the path to remove"),
         ("Dispatch: `begin` created its round",

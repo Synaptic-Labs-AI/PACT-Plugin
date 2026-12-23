@@ -6497,11 +6497,12 @@ def test_a_begin_holding_a_root_the_sweep_deleted_as_an_empty_aside_refuses(tmp_
     root = parent / f"pact-review-{OWN}"
     root.mkdir(mode=0o700)
     real = os.path.realpath(root)
-    real_check = review_scratch.check_dir_safety_fd
+    real_check, checks = review_scratch.check_dir_safety_fd, []
 
     def deleted_after_the_open(fd, role, display_path):
         real_check(fd, role, display_path)
-        if os.fspath(display_path) == real and os.path.isdir(real):
+        checks.append(os.fspath(display_path))
+        if checks.count(real) == 2 and os.path.isdir(real):  # the check after the prune, not the one at the lock
             aside = parent / f"{review_scratch.SWEEPING_PREFIX}{OWN}-424242-0badc0de"
             os.rename(real, aside)  # another session's sweep moves it, finds it empty and deletes it
             for child in os.listdir(aside):
@@ -8781,8 +8782,9 @@ def test_a_carried_record_keeps_its_own_keep_s_advice_and_exit3_class(tmp_path, 
     the free-space refusal as that keep was: a no-marker, mismatched-marker or empty
     root's line ends with the advice its first keep gave, word for word; a budget or
     found-live record (whose first run keeps nothing) says the sweep command or a
-    later sweep judges it, counted as passing; a cannot-delete record gives its
-    remove-by-hand line. A marker that is not a session tag is not stored, so its
+    later sweep judges it, counted as passing; a cannot-delete record, whose own keep
+    calls the root stale, says to remove it once its session is dead, counted as
+    lasting: no walk judged it here. A marker that is not a session tag is not stored, so its
     carried line gives the untagged advice without quoting it."""
     real_clock = time.time()
     monkeypatch.setattr(review_scratch, "_now", lambda: real_clock + 2 * HOUR if kind == "empty-young" else NOW)
@@ -8817,24 +8819,18 @@ def test_a_carried_record_keeps_its_own_keep_s_advice_and_exit3_class(tmp_path, 
     error = f"cannot judge: {_q(root)}: {OSError(errno.EIO, os.strerror(errno.EIO))}"
     later, later_class = root_lines(err), _exit3_class(err)
     assert root.is_dir()
-    # The refusal's count of the root, carried as its first keep's: None where neither
-    # run counts it as unjudged (a budget or live record keeps nothing on its first run,
-    # and a cannot-delete keep is not an unjudged one).
+    # The refusal's count of the root, carried as its first keep's (a budget or live
+    # record keeps nothing on its first run, and a cannot-delete keep is not an unjudged one).
     expected = {
         "no-marker": "lasting", "mismatch": "lasting", "mismatch-untagged": "lasting", "empty-young": "passing",
-        "empty-future": "lasting", "budget": "passing", "live": "passing", "cannot-delete": None,
+        "empty-future": "lasting", "budget": "passing", "live": "passing", "cannot-delete": "lasting",
     }[kind]
     assert later_class == expected, (kind, first_class, later_class)
     if kind == "cannot-delete":
         (line,) = first
-        tail = line.split(" (cached)\"", 1)[1]  # the remove-by-hand advice after the quoted reason
-        assert later == [
-            f"review-scratch: warning: sweep kept {_q(root)} although it is stale: "
-            + _q(f"{error}; recorded earlier: {record['reason']} (cached)") + tail
-        ], err
-        assert later_class == first_class, (first_class, later_class)
-        return
-    if kind in ("budget", "live"):
+        assert " although it is stale: " in line and first_class is None, line  # that run walked it
+        advice = "remove it by hand once its session is dead"
+    elif kind in ("budget", "live"):
         advice = {
             "budget": "its walk overran an earlier begin's time budget, so the sweep command (which has no time "
                       "budget) judges it, or a later sweep judges it again",
@@ -8874,13 +8870,13 @@ def test_sweep_help_says_how_an_error_during_or_before_the_walk_is_kept():
         "An error reading, opening or listing a root before its walk keeps it with that error as its reason: a "
         "one-off error or one of those race errnos ends the same way as in the walk, any other the by-hand way, "
         "and when the root holds an "
-        "earlier record the line names that record and gives its own keep's advice instead (a cannot-delete "
-        "record's remove-by-hand line). A root gone at its own lstat or open (ENOENT) is skipped as 'vanished', "
+        "earlier record the line names that record and gives its own keep's advice instead (for a cannot-delete "
+        "record, as in the walk). A root gone at its own lstat or open (ENOENT) is skipped as 'vanished', "
         "with no warning."
     ) in flat, flat
     assert (
-        "Either way, a root holding a cannot-delete record gets that record's remove-by-hand line instead, "
-        "naming the error and the record."
+        "Either way, the line of one holding a cannot-delete record names that record and says "
+        "to remove it by hand once its session is dead."
     ) in flat, flat
     assert (
         "except that an unreadable-directory record lapses once that directory changes (as when its "
@@ -10896,13 +10892,11 @@ def test_the_open_file_hint_is_only_for_an_oserror_and_reaches_the_stop_and_unex
     ), err
 
 
-def test_a_lasting_marker_error_keeps_a_cannot_delete_record_and_its_remove_by_hand_line(
-    tmp_path, capsys, monkeypatch
-):
+def test_a_lasting_marker_error_keeps_a_cannot_delete_record_without_judging_the_root(tmp_path, capsys, monkeypatch):
     """A root that holds a cannot-delete record and whose marker then cannot be read
-    for a lasting reason (EACCES) keeps that record unchanged: its line quotes the
-    marker error followed by the record's reason, says to remove the root by hand, and
-    no delete is tried, so no later sweep retries it either."""
+    for a lasting reason (EACCES) keeps that record unchanged: its line gives the
+    marker error and the record's reason, says to remove the root by hand once its
+    session is dead, never that it is stale, and no delete is tried."""
     box = _now_box(monkeypatch)
     parent = _parent_with_own_root(tmp_path)
     root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
@@ -10938,9 +10932,9 @@ def test_a_lasting_marker_error_keeps_a_cannot_delete_record_and_its_remove_by_h
     assert rc == 0 and attempts == [], (attempts, err)
     assert _reasons(payload).get(root.name) == reason, payload
     assert (
-        f"review-scratch: warning: sweep kept {_q(root)} although it is stale: "
-        f"{_q(reason + '; recorded earlier: ' + record['reason'] + ' (cached)')}; "
-        f"an earlier sweep could not delete it, so remove {_q(root)} by hand"
+        f"review-scratch: warning: sweep kept {_q(root)} without judging it: {reason}; an earlier record of it "
+        f"({_q(record['reason'])}) is kept, so a later sweep acts on that record: "
+        "remove it by hand once its session is dead"
     ) in err.splitlines(), err
     assert _own_cache(parent)[root.name] == record
     assert (root / "r01" / "f.txt").is_file()
@@ -16568,7 +16562,8 @@ def test_an_exit3_counts_the_roots_its_sweep_left_aside_because_their_names_were
     assert (
         f"; other sessions' review roots under {_q(parent)} are swept after 24 h idle; the sweep left {len(tags)} "
         "root(s) aside because their names were taken (listed below); a sweep run "
-        f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h or more later judges them again, or remove them by hand\n"
+        f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h or more later judges them again, or remove them by hand "
+        "once their sessions are dead\n"
     ) in err, err
 
 
@@ -18118,24 +18113,19 @@ _UNDELETABLE_FORM = (
     'an earlier sweep could not delete it, so remove "<path>" by hand'
 )
 _CACHED_REASON_FORM = "cannot delete: <error> (cached)"
-_RECORDED_EARLIER_FORM = "; recorded earlier: cannot delete: <error> (cached)"
 _CAME_FROM_FORM = ' (the session root it came from: "<root>")'
 
 
-@pytest.mark.parametrize("held", ["cached", "walk-error"])
 @pytest.mark.parametrize("aside", [False, True], ids=["root", "aside"])
-def test_peer_review_quotes_the_cached_cannot_delete_line(aside, held):
+def test_peer_review_quotes_the_cached_cannot_delete_line(aside):
     """peer-review.md quotes the cached cannot-delete warning the lead reports once per
-    path, with either reason it can carry (the cached record alone, or another reason
-    followed by the recorded one), and the form an aside's line takes with the session
-    root it came from after its first path; each is the line undeletable_warning
+    path, and the form an aside's line takes with the session root it came from after
+    its first path; each is the line undeletable_warning
     prints, filled in."""
     path = "/p/.pact-review-sweeping-0a1b2c3d-1-0badc0de" if aside else "/p/pact-review-0a1b2c3d"
     root = "/p/pact-review-0a1b2c3d"
     error = "PermissionError: [Errno 13] Permission denied"
     reason = _peer_review_trigger(_CACHED_REASON_FORM, error=error)
-    if held == "walk-error":
-        reason = "cannot judge: [Errno 5] Input/output error" + _peer_review_trigger(_RECORDED_EARLIER_FORM, error=error)
     expected = _peer_review_trigger(_UNDELETABLE_FORM, path=path, reason=reason)
     if aside:
         first = f'sweep kept "{path}"'
@@ -20648,11 +20638,16 @@ def test_a_dead_root_a_sweep_cannot_delete_is_kept_quietly_in_real_time(
 ):
     """Renamed back after a failed delete, the root is kept from its record with the
     remove-by-hand line from the very next sweep: the delete's own re-dating, older
-    than the record, never reads as activity. Each stale judgement refreshes the
-    record, with no new delete attempt and exit 0: it does not cycle back to exit 4."""
+    than the record, never reads as activity. No stale judgement refreshes the record,
+    so the delete is tried again (exit 4) once it is two orphan ages (48 h) old,
+    however often sweeps run, and the new record starts its own two."""
     parent, root, offset, attempts = _held_root_in_real_time(tmp_path, monkeypatch, capsys, aside_itself)
-    for hours in (1, 23, 25, 49, 73):
+    for hours in (1, 23, 25, 47, 49, 50, 72, 96, 98):
         rc, payload, err = _sweep_at(capsys, parent, offset, hours)
+        if hours in (49, 98):
+            assert rc == review_scratch.DELETE_FAILED and len(attempts) == 1, (hours, err)
+            attempts.clear()
+            continue
         assert rc == 0 and payload["failed"] == [] and payload["swept"] == [], (hours, err)
         assert _reasons(payload)[root.name] == f"cannot delete: {PROBE_ERROR} (cached)", (hours, payload)
         assert _held_line(root) in err.splitlines(), (hours, err)
@@ -20774,12 +20769,11 @@ def test_a_round_start_sweep_names_a_failed_entry_under_the_restored_root(tmp_pa
 
 
 @pytest.mark.parametrize("code", [errno.EIO, errno.EMFILE, errno.ENOENT], ids=["EIO", "EMFILE", "ENOENT"])
-def test_a_walk_error_on_a_held_root_gives_its_remove_by_hand_line(tmp_path, capsys, monkeypatch, code):
+def test_a_walk_error_on_a_held_root_keeps_its_record_without_judging_it(tmp_path, capsys, monkeypatch, code):
     """A walk error on a root that holds an earlier sweep's cannot-delete record,
-    lasting or one-off, keeps it with that record's remove-by-hand line, its reason
-    the walk error followed by the record, never "not recorded"; begin's free-space
-    refusal counts it with the roots to remove by hand, and the record stays as it
-    was."""
+    lasting or one-off, keeps it without judging it, its line the walk error followed
+    by the record, never "not recorded" nor that it is stale; begin's free-space
+    refusal counts it as a lasting keep, and the record stays as it was."""
     parent, root, offset, attempts = _held_root_in_real_time(tmp_path, monkeypatch, capsys)
     own = parent / f"pact-review-{OWN}"
     held = _own_cache(parent)[root.name]
@@ -20805,19 +20799,13 @@ def test_a_walk_error_on_a_held_root_gives_its_remove_by_hand_line(tmp_path, cap
     )
     assert scans, "the walk never listed r01"
     assert (rc, out) == (review_scratch.BELOW_THRESHOLD, ""), err
-    reason = (
-        f"cannot judge: {_q(root / 'r01')}: {_shown(OSError(code, os.strerror(code)))}; "
-        f"recorded earlier: cannot delete: {PROBE_ERROR} (cached)"
-    )
     assert [line for line in err.splitlines() if line.startswith("review-scratch: warning:") and _q(root) in line] == [
-        f"review-scratch: warning: sweep kept {_q(root)} although it is stale: {_q(reason)}; an earlier sweep "
-        f"could not delete it, so remove {_q(root)} by hand"
+        f"review-scratch: warning: sweep kept {_q(root)} without judging it: cannot judge: {_q(root / 'r01')}: "
+        f"{_shown(OSError(code, os.strerror(code)))}; an earlier record of it ({_q(held['reason'])}) is kept, so a "
+        "later sweep acts on that record: remove it by hand once its session is dead"
     ], err
-    assert "not recorded" not in err and _exit3_class(err) is None, err
-    assert "; the sweep kept 1 stale root(s) an earlier sweep could not delete; remove them by hand" in (
-        err.splitlines()[0]
-    ), err
-    assert reason.endswith(_peer_review_trigger(_RECORDED_EARLIER_FORM, error=PROBE_ERROR)), reason
+    assert "not recorded" not in err and _exit3_class(err) == "lasting", err
+    assert "stale root(s)" not in err, err
     assert _own_cache(parent)[root.name] == held
     assert attempts == [] and (root / "r01" / "work.txt").is_file()
 
@@ -21285,6 +21273,132 @@ def test_an_aside_moved_since_its_failed_delete_is_walked_before_its_record_keep
         assert by_hand == [] and (root / "r01" / "live.txt").is_file() and not aside.exists(), warnings
     else:
         assert len(by_hand) == 1 and f"so remove {_q(aside)} by hand" in by_hand[0], warnings
+
+
+def _held_entry_on_a_moved_clock(tmp_path, monkeypatch, kind):
+    """A root, or the aside another sweeper has since moved it to, that this session's
+    record of a failed delete holds under the root's name. The clock is the real one
+    moved on, so the tree written just now reads stale unless dated at the clock."""
+    tag = "0a1b2c3d"
+    shift: list[float] = [200 * HOUR]
+    monkeypatch.setattr(review_scratch, "_now", lambda: time.time() + shift[0])
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    root = parent / f"pact-review-{tag}"
+    entry = root if kind == "root" else parent / f"{review_scratch.SWEEPING_PREFIX}{tag}-999999-deadbeef"
+    (entry / "r01").mkdir(mode=0o700, parents=True)
+    os.chmod(entry, 0o700)
+    (entry / review_scratch.SESSION_MARKER).write_text(tag + "\n", encoding="utf-8")
+    (entry / "r01" / "stuck").write_text("x", encoding="utf-8")
+    record = _leftover_record(
+        entry, f"{review_scratch.CANNOT_DELETE_REASON}: {PROBE_ERROR}", review_scratch._now(), "r01/stuck"
+    )
+    record["root"] = str(root)
+    _write_own_cache(parent, {root.name: record})
+
+    def write_at_the_clock():
+        now = review_scratch._now()
+        (entry / "r01" / "live.txt").write_text("x", encoding="utf-8")
+        os.utime(entry / "r01" / "live.txt", (now, now))
+
+    def sweep():
+        warnings = []
+        return review_scratch.sweep_parent(str(parent), OWN, 96, False, warnings, deadline=None, left=[]), warnings
+
+    return root, entry, shift, write_at_the_clock, sweep
+
+
+@pytest.mark.parametrize("code", [errno.EMFILE, errno.EIO], ids=["EMFILE", "EIO"])
+@pytest.mark.parametrize("step", ["open", "marker", "walk"])
+@pytest.mark.parametrize("kind", ["root", "aside"])
+def test_an_error_on_a_live_held_entry_never_calls_it_stale(tmp_path, monkeypatch, kind, step, code):
+    """An error that stops the sweep from judging a root or a moved aside a cannot-delete
+    record holds gets the line of an unjudged keep, for a session may be using it; with
+    the error gone the next sweep finds it live."""
+    root, entry, shift, write_at_the_clock, sweep = _held_entry_on_a_moved_clock(tmp_path, monkeypatch, kind)
+    shift[0] += 2 * HOUR
+    write_at_the_clock()
+    shift[0] += 2 * HOUR
+    real_open, real_scandir, r01, failed = os.open, os.scandir, os.stat(entry / "r01").st_ino, []
+
+    def fail():
+        failed.append(step)
+        raise OSError(code, os.strerror(code))
+
+    def opened(path, *args, **kwargs):
+        if path == {"open": entry.name, "marker": review_scratch.SESSION_MARKER}.get(step) and (
+            step == "open" or os.fstat(kwargs["dir_fd"]).st_ino == entry.stat().st_ino
+        ):
+            fail()
+        return real_open(path, *args, **kwargs)
+
+    def scandir(arg):
+        if step == "walk" and isinstance(arg, int) and os.fstat(arg).st_ino == r01:
+            fail()
+        return real_scandir(arg)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "open", opened)
+        mp.setattr(os, "scandir", scandir)
+        result, warnings = sweep()
+    assert failed and result["swept"] == [] == result["failed"], result
+    (line,) = [line for line in warnings if line.startswith(f"review-scratch: warning: sweep kept {_q(entry)}")]
+    assert review_scratch.kept_line_kind(line) == "unjudged", line
+    assert line.endswith("so a later sweep acts on that record: remove it by hand once its session is dead"), line
+    assert not any(review_scratch.STALE_MARK in line for line in warnings), warnings
+    result, warnings = sweep()
+    assert (root / "r01" / "live.txt").is_file() and not any("by hand" in line for line in warnings), warnings
+
+
+@pytest.mark.parametrize("code", [errno.EMFILE, errno.EIO], ids=["EMFILE", "EIO"])
+@pytest.mark.parametrize("lookup", [1, 2])
+@pytest.mark.parametrize("kind", ["root", "aside"])
+def test_a_one_off_error_finding_a_held_entrys_stuck_entry_never_keeps_it_unwalked(
+    tmp_path, monkeypatch, kind, lookup, code
+):
+    """The sweep can look for the record's stuck entry more than once; whichever lookup a
+    one-off error fails, a live root or moved aside is walked and goes on or back as its root."""
+    root, entry, shift, write_at_the_clock, sweep = _held_entry_on_a_moved_clock(tmp_path, monkeypatch, kind)
+    shift[0] += 2 * HOUR
+    write_at_the_clock()
+    shift[0] += 2 * HOUR
+    real, calls = review_scratch._lstat_beneath, []
+
+    def lstat_beneath(dir_fd, rel, *args):
+        if rel == "r01/stuck":
+            calls.append(rel)
+            if len(calls) == lookup:
+                raise OSError(code, os.strerror(code))
+        return real(dir_fd, rel, *args)
+
+    monkeypatch.setattr(review_scratch, "_lstat_beneath", lstat_beneath)
+    result, warnings = sweep()
+    assert len(calls) >= (1 if kind == "root" else lookup) and result["swept"] == [] == result["failed"], (calls, result)
+    assert not any("by hand" in line for line in warnings), warnings
+    assert (root / "r01" / "live.txt").is_file() and (kind == "root" or not entry.exists()), warnings
+
+
+@pytest.mark.parametrize("live", [False, True], ids=["dead", "live"])
+@pytest.mark.parametrize("kind", ["root", "aside"])
+def test_a_held_entry_is_judged_afresh_two_orphan_ages_after_its_failed_delete(tmp_path, monkeypatch, kind, live):
+    """With the cause of the failed delete gone, sweeps every 24 h delete a dead root or
+    moved aside once its record is two orphan ages (192 h) old, and no sooner; one its
+    session has used since is walked then too, and goes on or back as its root."""
+    root, entry, shift, write_at_the_clock, sweep = _held_entry_on_a_moved_clock(tmp_path, monkeypatch, kind)
+    for hours in range(24, 192, 24):
+        shift[0] = (200 + hours) * HOUR
+        result, warnings = sweep()
+        assert result["swept"] == [] == result["failed"] and entry.is_dir(), (hours, result)
+        assert [review_scratch.kept_line_kind(line) for line in warnings] == ["undeletable"], (hours, warnings)
+    if live:
+        write_at_the_clock()
+    shift[0] = (200 + 193) * HOUR
+    result, warnings = sweep()
+    assert result["failed"] == [] and not any("by hand" in line for line in warnings), warnings
+    if live:
+        assert result["swept"] == [] and (root / "r01" / "live.txt").is_file(), result
+    else:
+        assert result["swept"] == [str(entry)] and not entry.exists() and not root.exists(), result
 
 
 @pytest.mark.parametrize("value", ["yes", 1, None, [True]])
@@ -24602,7 +24716,7 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)  # as the
         "that keep: `an earlier record of it (\"REASON\") is kept, so a later sweep acts on that record: "
         "ADVICE`.",
         "A budget or found-live record's advice ends in `a later sweep judges it again`, and a cannot-delete "
-        "record gives that record's `remove ... by hand` line instead.",
+        "record's is `remove it by hand once its session is dead`, counted as lasting.",
         "A record the cache holds from before this, or whose stored fields are not in the shape the sweep "
         "writes (a mismatched marker that is not a session tag, or advice stored beside a reason it does not "
         "belong to, included), gets the advice its reason alone gives, except that a marker-mismatch record "
@@ -24886,17 +25000,16 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)  # as the
         "`//NAME`.",
         "Peer review: report a round-start `begin`'s time-budget, skipped-roots, entry-limit and cached "
         'cannot-delete warnings (`sweep kept "PATH" although it is stale: "cannot delete: ERROR '
-        '(cached)"; an earlier sweep could not delete it, so remove "PATH" by hand`, or the same line '
-        "whose reason is another one followed by `; recorded earlier: cannot delete: ERROR (cached)`, keyed "
+        '(cached)"; an earlier sweep could not delete it, so remove "PATH" by hand`, keyed '
         "on the path it says to remove) the first time in a session they name a given path.",
         "The time-budget and skipped-roots warnings each list every root left, so such a line is reported whenever "
         "it names a path not yet reported, with the new paths; repeats of paths already reported in that session are not.",
         "Every `sweep failed \"PATH\": \"ERROR\"` line, rename-back failures included, is reported every time.",
-        "A root that holds an earlier sweep's cannot-delete record gets that record's line instead for any "
-        "error during its walk or a lasting error reading its marker (the record is kept, so no later sweep "
-        'retries the delete), as `although it is stale: "cannot judge: ERROR; recorded earlier: cannot '
-        'delete: ... (cached)"` (for the marker, `although it is stale: "marker: ...; recorded earlier: cannot '
-        'delete: ... (cached)"`), counted with the roots to remove by hand.',
+        "A root that holds an earlier sweep's cannot-delete record keeps that record through any such error, and "
+        "through a lasting error reading its marker; its line never calls it stale, since no walk judged it.",
+        "No sweep renews the record: two orphan ages after the failed delete (one for an aside not moved since) the "
+        "next sweep that judges the root stale tries the delete again, and a delete that fails again exits 4 again "
+        "and starts a new record.",
         "The record holds while the entry it could not remove is unchanged (the same device, inode and change "
         "time), so a root and entry made again on reused inodes are judged afresh, as is one fixed in place.",
         "Every directory a delete has emptied is checked, while still open, to be the one its name holds "
@@ -24933,7 +25046,7 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)  # as the
         "sweep-stopped-quotes-a-non-printable-message", "rename-back-without-no-replace",
         "aside-named-once-slashed-under-root-parent", "peer-review-first-report-per-path",
         "peer-review-list-lines-report-new-paths", "peer-review-sweep-failed-every-time",
-        "held-record-walk-error", "held-record-change-time", "emptied-directory-checked-before-removal",
+        "held-record-walk-error", "held-record-two-orphan-ages", "held-record-change-time", "emptied-directory-checked-before-removal",
     ],
 )
 def test_the_changelog_states_each_rule(phrase):
@@ -25657,7 +25770,8 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "It also counts the stale roots an earlier sweep could not delete and says to remove them by hand, as "
             "their lines below say.",
             "It counts the roots a sweep left aside because their names were taken and says that a sweep run "
-            f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h or more later judges them again, or to remove them by hand.",
+            f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h or more later judges them again, or to remove them by hand "
+            "once their sessions are dead.",
             "any error inside the sweep stops it with a warning, and begin goes on to create the round and keeps its "
             "own exit.",
             f"A root whose walk needs more than the budget, or visits more than {review_scratch.WALK_LIMIT} entries, "
@@ -25881,15 +25995,16 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "A root renamed back, or an aside moved since that record was made (its session may have used it in between), "
             "is walked first and kept so only when it is judged stale; a round-start begin whose "
             "time budget is spent before its walk, or whose walk stops at its entry limit or time budget, keeps a root with "
-            "no line at all, without renewing the record, listing it among the roots left for a later sweep or asking "
+            "no line at all, with the record unchanged, listing it among the roots left for a later sweep or asking "
             "for the sweep command.",
             "All of the sweep's records live in that root, so they last only for the session that wrote them: wrap-up "
-            "removes them with the root, so a new session's first round can warn about the entry limit again, and a "
-            "root that cannot be deleted is tried again once per session.",
-            "Those walks count only changes made after the record's date; the record holds for two orphan ages, and each sweep that judges it stale renews it: a dead root stays kept, with the remove-by-hand line at each sweep, "
+            "removes them with the root, so a new session's first round can warn about the entry limit again and try "
+            "again a root that cannot be deleted.",
+            "Those walks count only changes made after the record's date; the record holds for two orphan ages after the failed delete, and no sweep renews it: a dead root stays kept, with the remove-by-hand line at each sweep, "
             "until the entry it could not remove is removed, replaced or changed (one fixed in place, as by a chmod, "
-            "changes its change time, so the next sweep judges the root again), its times change (when the aside itself could not be removed), or no sweep judges it stale "
-            "within two orphan ages of the record's date.",
+            "changes its change time, so the next sweep judges the root again), its times change (when the aside itself could not be removed), or those two orphan ages "
+            "end. The next sweep that then judges it stale tries the delete again; one that fails again exits 4 again "
+            "and starts a new record.",
             f"One dated more than {review_scratch.FUTURE_SLACK_SECONDS / 3600:g} h ahead is judged instead, with a "
             "warning naming it.",
             "Output: one JSON line {swept, skipped, failed, dry_run}. The stderr summary line JSON-quotes the parent "
@@ -25929,8 +26044,8 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "is reported as 'sweep kept \"PATH\" without judging it'",
             "The no-marker, marker-mismatch, unusable-marker ('marker: ...', a marker that is not a regular "
             "file of yours, or one it cannot read for a lasting error; a one-off error opening it is judged "
-            "again, not recorded, and a lasting one on a root holding a cannot-delete record gets that "
-            "record's remove-by-hand line, the record kept), group/other-writable, group/other-accessible, other-device, "
+            "again, not recorded, and a lasting one on a root holding a cannot-delete record is kept "
+            "like a walk error, with that record), group/other-writable, group/other-accessible, other-device, "
             "mounted-root, entry-limit, walk-limit, "
             "mount-point, unreadable-directory and no-evidence keeps are also recorded in "
             ".pact-review-sweep-cache in your own root",
