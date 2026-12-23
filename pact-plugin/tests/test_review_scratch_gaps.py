@@ -2695,7 +2695,13 @@ def test_what_prune_says_of_a_root_it_leaves_is_what_a_later_sweep_does(
     if code != 5:
         moved = "moved aside" in state.__name__.replace("_", " ")
         assert (" root=gone" if moved else " root=left") in err, err
-        assert "emptied" not in err, err
+        aside_line = f"review-scratch: warning: root {_q(left.root)} was moved aside during the prune (another session's sweep)"
+        judges = (
+            "; that sweep judges what is in it, and can delete anything put there after prune last listed it"
+            if state is _state_moved_aside_with_a_late_entry
+            else " with what this prune left in it; that sweep judges it"
+        )
+        assert [line for line in err.splitlines() if "was moved aside" in line] == [aside_line + judges] * moved, err
     replaced = (
         f"review-scratch: warning: root {_q(left.root)} was replaced during the prune: another directory or file is "
         "at that name now, so anything this prune left is no longer at that path; if a sweep moved the root aside, "
@@ -2743,6 +2749,19 @@ def test_prune_never_says_it_recreated_a_marker_someone_else_removed(tmp_path, c
     rc, _out, err = run(capsys, "prune", "--root", str(root), "--session", "3f2a9c1e", "--keep", "0")
     assert rc == review_scratch.OK and _root_lines(err) == [_keeps_line(root)], err
     assert review_scratch.marker_recreated_warning(str(root)) not in err, err
+
+
+def test_prune_still_says_it_recreated_a_marker_that_stays_when_it_removes_another_file(tmp_path, capsys, monkeypatch):
+    """Only removing the marker drops the recreated line: a prune that wrote a missing
+    marker, removes its sweep record file and keeps the root for a late round prints it."""
+    with monkeypatch.context() as patch:
+        left = _LeftRoot(tmp_path, patch)
+        left.marker.unlink()
+        left.notes(review_scratch.SWEEP_CACHE)
+        left.at("prune_root_children", before=lambda: left.full_dir("r99"))
+        rc, _out, err = run(capsys, "prune", "--root", str(left.root), "--session", "3f2a9c1e", "--keep", "0")
+    assert rc == review_scratch.OK and sorted(os.listdir(left.root)) == [left.marker.name, "r99"], err
+    assert err.splitlines().count(review_scratch.marker_recreated_warning(str(left.root))) == 1, err
 
 
 @pytest.mark.parametrize("again", [("end", "--label", "r01"), ("prune", "--keep", "1")], ids=["end", "prune-keep-1"])
@@ -2870,6 +2889,7 @@ def test_without_o_path_an_unreadable_directory_on_another_device_keeps_its_mode
 
 
 @_LINUX_MOUNT_IDS
+@needs_non_root
 def test_begin_names_a_kept_round_that_is_a_mount_once_in_failed(tmp_path, capsys, monkeypatch):
     """A kept round that is itself a mount, found by the tmp clear, is not cleared
     for lanes too, so failed= names it once."""

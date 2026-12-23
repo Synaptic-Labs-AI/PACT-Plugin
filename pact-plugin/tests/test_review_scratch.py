@@ -1358,31 +1358,33 @@ def test_nearest_existing_walks_up_to_an_existing_ancestor(tmp_path):
 
 def _rmtree_iterative(path):
     """Remove a deep tree without recursion, so a failed arm leaves no 1500-deep
-    tree for pytest's recursive tmp_path teardown to crash on."""
-    root_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    stack = [{"fd": root_fd, "entries": os.scandir(root_fd), "parent": None, "name": None}]
-    while stack:
-        frame = stack[-1]
-        try:
-            entry = next(frame["entries"])
-        except StopIteration:
-            frame["entries"].close()
-            os.close(frame["fd"])
-            stack.pop()
-            if frame["parent"] is not None:
-                os.rmdir(frame["name"], dir_fd=frame["parent"])
-            continue
-        if entry.is_dir(follow_symlinks=False):
-            child = os.open(
-                entry.name,
-                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                dir_fd=frame["fd"],
-            )
-            stack.append(
-                {"fd": child, "entries": os.scandir(child), "parent": frame["fd"], "name": entry.name}
-            )
-        else:
-            os.unlink(entry.name, dir_fd=frame["fd"])
+    tree for pytest's recursive tmp_path teardown to crash on. It holds at most two
+    descriptors at any depth, going back up through "..", so it also cleans a tree
+    deeper than the descriptor limit."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(path, flags)
+    names = []  # the directories from path down to the one fd holds
+    try:
+        while True:
+            with os.scandir(fd) as listing:
+                entries = list(listing)
+            below = None
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    below = entry.name
+                else:
+                    os.unlink(entry.name, dir_fd=fd)
+            if below is None and not names:
+                return
+            other = os.open(".." if below is None else below, flags, dir_fd=fd)
+            os.close(fd)
+            fd = other
+            if below is None:
+                os.rmdir(names.pop(), dir_fd=fd)
+            else:
+                names.append(below)
+    finally:
+        os.close(fd)
 
 
 _DEEP_END_CHILD = r"""
@@ -8389,7 +8391,7 @@ def test_recreated_marker_survives_a_failed_time_update(tmp_path, capsys, monkey
 
 def test_sweep_example_keeps_the_tmpdir_expansion(capsys):
     """The pasteable sweep example must expand TMPDIR; without the dollar sign
-    the parent is a relative path and the pasted command exits 2."""
+    the parent is a relative path and the pasted command exits 1."""
     assert '--parent "${TMPDIR:-/tmp}"' in review_scratch.EXAMPLES["sweep"]
     with pytest.raises(SystemExit) as exc:
         review_scratch.main(["sweep", "--help"])
@@ -9250,7 +9252,12 @@ def _hint_sites():
         (handler.name, handler.body) for handler in ast.walk(tree)
         if isinstance(handler, ast.ExceptHandler) and handler.name and handler.type is not None
         and id(handler) not in in_main
-        and "OSError" in {n.id for n in ast.walk(handler.type) if isinstance(n, ast.Name)}
+        and {"OSError", "Exception"} & {n.id for n in ast.walk(handler.type) if isinstance(n, ast.Name)}
+    ]
+    # An error collected earlier and shown in a loop over the collection.
+    scopes += [
+        ("exc", loop.body) for loop in ast.walk(tree)
+        if isinstance(loop, ast.For) and "exc" in {n.id for n in ast.walk(loop.target) if isinstance(n, ast.Name)}
     ]
     scopes += [
         ("exc", function.body) for function in ast.walk(tree)
@@ -9378,8 +9385,8 @@ def _hint_sites():
 
 def test_every_failure_and_keep_reason_shows_its_error_through_the_open_file_hint():
     """Every failure line, keep reason, refusal and warning the script builds from an
-    OSError shows that error through _error_text, so an EMFILE or ENFILE one names the
-    open-file limit: none shows the error bare. main's generic error line (any
+    error that is or may be an OSError shows that error through _error_text, so an
+    EMFILE or ENFILE one names the open-file limit: none shows the error bare. main's generic error line (any
     exception) and _error_text itself are the only exceptions, by name. The scan must
     find the sites it checks: each kind's floor is its census."""
     sites = _hint_sites()
@@ -9392,7 +9399,7 @@ def test_every_failure_and_keep_reason_shows_its_error_through_the_open_file_hin
     assert {kind: counts[kind] >= floor for kind, floor in _HINT_FLOORS.items()} == dict.fromkeys(_HINT_FLOORS, True), counts
 
 
-_HINT_FLOORS = {"failure": 14, "keep": 11, "refusal": 28, "warning": 10, "returned": 3}
+_HINT_FLOORS = {"failure": 16, "keep": 11, "refusal": 28, "warning": 12, "returned": 3}
 
 
 _EMFILE_ERROR = OSError(errno.EMFILE, os.strerror(errno.EMFILE))
@@ -13149,7 +13156,7 @@ def test_prune_stopped_in_its_children_pass_keeps_the_failure_of_a_round_whose_n
 
 def test_prune_lists_rounds_its_later_pass_removed_in_listing_order(tmp_path, capsys, monkeypatch):
     """Rounds the --keep 0 later pass removes on their retry are listed in pruned=
-    in the listing's order, as if the main pass had removed them."""
+    after those the main pass removed, in the listing's order among themselves."""
     root = make_root(tmp_path)
     (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
     for number in (1, 2, 3):
@@ -20114,14 +20121,17 @@ def test_prune_keep_0_keeps_a_round_whose_removal_found_another_directory_under_
     assert (round_dir / "keep.txt").read_text(encoding="utf-8") == "v"
 
 
-@pytest.mark.parametrize("where", ["tmp", "tmp/a"])
+@pytest.mark.parametrize(
+    ("where", "holds"), [("tmp", ["keep.txt"]), ("tmp/a", ["keep.txt"]), ("tmp/a", [])],
+    ids=["tmp", "tmp-a", "tmp-a-empty"],
+)
 def test_begins_low_space_prune_keeps_a_round_whose_tmp_clear_found_another_directory(
-    tmp_path, capsys, monkeypatch, where
+    tmp_path, capsys, monkeypatch, where, holds
 ):
     """When a retained round's tmp clear records changed before removal, begin's
     low-free-space extra prune leaves that round, so the directory swapped in at its
     tmp, or inside that tmp (which leaves the round's own times as listed), survives,
-    and begin exits 4."""
+    an empty one included, and begin exits 4."""
     root = make_root(tmp_path)
     r01 = make_round(root, "r01", mtime=1_000)
     target = r01 / where
@@ -20129,7 +20139,9 @@ def test_begins_low_space_prune_keeps_a_round_whose_tmp_clear_found_another_dire
     (target / "a" / "f.txt").write_text("x", encoding="utf-8")
     victim = tmp_path / "victim"
     victim.mkdir()
-    (victim / "keep.txt").write_text("v", encoding="utf-8")
+    for name in holds:
+        (victim / name).write_text("v", encoding="utf-8")
+    swapped_in = victim.stat().st_ino
     done = _swap_target_on_first_child_failure(monkeypatch, target, victim, fail=where == "tmp")
     frees = iter([0, 10 ** 15])
     monkeypatch.setattr(
@@ -20142,7 +20154,7 @@ def test_begins_low_space_prune_keeps_a_round_whose_tmp_clear_found_another_dire
     assert done
     assert rc == review_scratch.DELETE_FAILED, err
     assert f"{_q(target)}: {_q(review_scratch.IDENTITY_CHANGED)}" in err, err
-    assert (target / "keep.txt").read_text(encoding="utf-8") == "v"
+    assert target.stat().st_ino == swapped_in and os.listdir(target) == holds, err
 
 
 def test_beneath_names_a_path_under_the_parent_from_it_and_any_other_path_in_full():
@@ -20412,7 +20424,7 @@ def test_an_aside_whose_delete_fails_is_renamed_back_when_its_name_is_free(tmp_p
     assert _reasons(payload)[kept_as].startswith("cannot delete: "), payload
     assert _reasons(payload)[kept_as].endswith(" (cached)"), payload
 
-    # The owner's begin, back on the real clock, so an aside left behind reads as changed just now.
+    # The owner's begin, at the real time plus ahead, so an aside left behind reads as changed just now.
     box[0] = time.time() + ahead
     monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "0")
     rc, _out, err = run(
@@ -21136,6 +21148,8 @@ def _from_root_sweeps(tmp_path, monkeypatch, case):
     if case in ("entry-limit", "name-taken", "live"):
         (aside / "r01" / "live.txt").write_text("x", encoding="utf-8")
         os.utime(aside / "r01" / "live.txt", (now, now))
+    if case == "dated-by-its-failed-delete":
+        os.utime(aside / "r01", (now - 2 * HOUR, now - 2 * HOUR))  # that delete's work there, before its record
     if case == "name-taken":
         taken = make_session_root(parent, tag, files=("r01/new.txt",))
         os.utime(taken / "r01" / "new.txt", (now, now))
@@ -21167,18 +21181,19 @@ def _from_root_sweeps(tmp_path, monkeypatch, case):
     return parent, aside, own, attempts, first, second
 
 
-@pytest.mark.parametrize("case", ["entry-limit", "name-taken", "stale", "live"])
+@pytest.mark.parametrize("case", ["entry-limit", "name-taken", "stale", "dated-by-its-failed-delete", "live"])
 def test_a_held_record_from_a_root_keeps_the_root_rules_on_the_next_sweep(tmp_path, monkeypatch, case):
     """A cannot-delete record that came from a root's nested record keeps that origin
     under the aside's name, so the next sweep still walks the aside first: a live one
     gets no stale remove-by-hand line, whether a round-start begin stopped at its
     entry limit or the root's name is taken; a stale one stays held, without a delete
-    attempt, 1.5 orphan ages later; one renamed back leaves the record under the root's
-    name without the origin mark."""
+    attempt, 1.5 orphan ages later; one whose only recent time is from before that
+    record, as its failed delete leaves it, is held as stale too; one renamed back
+    leaves the record under the root's name without the origin mark."""
     parent, aside, own, attempts, first, second = _from_root_sweeps(tmp_path, monkeypatch, case)
     for result, warnings in (first, second):
         assert result["failed"] == [], result
-        if case == "stale":
+        if case in ("stale", "dated-by-its-failed-delete"):
             reason = f"{review_scratch.CANNOT_DELETE_REASON}: {PROBE_ERROR} (cached)"
             assert warnings == [
                 f"review-scratch: warning: sweep kept {_q(aside)} (the session root it came from: "
@@ -22336,7 +22351,8 @@ def test_a_finished_sweep_replaces_a_cache_it_could_not_use(tmp_path, capsys, cl
     it. A dry run and a sweep stopped by an error leave it as it was. The
     foreign owner is simulated through os.fstat. An oversized or foreign-owned
     file holds the record an earlier sweep wrote for the kept root, so a read
-    that used it would report that root as cached."""
+    that used it would report that root as cached; the sweep writes that same
+    record, so its replacement is told by the inode."""
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
     kept = parent / "pact-review-0a1b2c3d"
@@ -22349,6 +22365,7 @@ def test_a_finished_sweep_replaces_a_cache_it_could_not_use(tmp_path, capsys, cl
         assert set(json.loads(body)) == {kept.name}, body
         path.unlink()
     before = _unusable_cache(own, kind, monkeypatch, body)
+    unusable = os.lstat(path).st_ino
     extra = ("--dry-run",) if ending == "dry-run" else ()
     if ending == "stopped-by-an-error":
         later = make_session_root(parent, "0b1b2c3d", age_hours=200)
@@ -22368,7 +22385,7 @@ def test_a_finished_sweep_replaces_a_cache_it_could_not_use(tmp_path, capsys, cl
     if ending in ("finished-with-records", "dry-run"):  # judged afresh, not from the unusable record
         assert not _reasons(payload)[kept.name].endswith("(cached)"), payload
     if ending == "finished-with-records":
-        assert not path.is_symlink() and path.is_file()
+        assert not path.is_symlink() and path.is_file() and path.stat().st_ino != unusable
         assert set(json.loads(path.read_text(encoding="utf-8"))) == {kept.name}
     elif ending == "finished-without-records":
         assert not os.path.lexists(path)
@@ -24754,6 +24771,8 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)  # as the
         "to another session's cleanup.",
         "The sweep removes only roots named `pact-review-<session tag>` and the asides a sweep left "
         "behind, never a directory with any other name, such as one a reviewer made beside the roots.",
+        "whatever else keeps the root, one put in just before `prune` removes the root included (unless the root is "
+        "moved aside or replaced first), and does not keep the marker.",
         "Every `prune` removes only the very directories it listed. A round made after it listed the root, at a "
         "new name or at the name of a round it removed, is never removed; with `--keep 0` it is kept with `prune kept "
         "\"PATH\": a round made after prune listed the root, so the root is kept`, one put in just before `prune` removes "
@@ -24829,7 +24848,8 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)  # as the
         "delete-changed-before-removal", "delete-time", "caller-mistake-usage", "internal-error",
         "writable-rounds-in-private-root", "label-reuse-and-open-round", "killed-begin-sweep-command",
         "moved-root-peer-review", "waiting-on-user-orphan-warning", "warm-reviewer-one-round",
-        "wrapup-prune-only-waits", "pause-refresh", "why-sweep-names-only", "prune-keeps-a-late-round",
+        "wrapup-prune-only-waits", "pause-refresh", "why-sweep-names-only",
+        "prune-names-a-late-entry-unless-the-root-went", "prune-keeps-a-late-round",
         "prune-cannot-hold-a-listed-round", "begin-keeps-a-late-round", "peer-review-exit-5",
         "sweep-stopped-quotes-a-non-printable-message", "rename-back-without-no-replace",
         "aside-named-once-slashed-under-root-parent", "peer-review-first-report-per-path",

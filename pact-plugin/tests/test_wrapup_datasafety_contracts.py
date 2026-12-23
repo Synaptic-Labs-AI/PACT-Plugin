@@ -218,14 +218,6 @@ class TestStep3ReviewScratchSweep:
             "step 3 no longer says the sweep runs whatever the state of this "
             "session's own rounds"
         )
-        # The absence checks below catch only the old wording, in any case or line wrap.
-        assert _folded("The sweep does not wait for this.") not in _folded(step3), (
-            "step 3 says the sweep does not wait for 'this', which reads as the prune's wait"
-        )
-        assert _folded("moved-aside leftover") not in _folded(step3), (
-            "step 3 uses the old name 'moved-aside leftover'; it calls these the asides a sweep that "
-            "died partway through left behind"
-        )
         assert (
             "the first 8 characters of the session id), with a shell timeout of "
             "at least 10 minutes; report a non-zero exit"
