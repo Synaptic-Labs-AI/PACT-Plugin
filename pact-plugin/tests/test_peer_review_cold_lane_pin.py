@@ -788,11 +788,11 @@ class TestReviewScratchLifecycle:
 
     @pytest.mark.parametrize("label, token, lost", [
         ("Dispatch: `begin` killed or in the background",
-         "If `begin` is killed before it prints its JSON, or keeps running in the background past the timeout, "
-         "re-run the same `begin` with the same label and use the round it prints; if the first `begin` still "
-         "runs in the background, never stop it: wait for that background task to finish "
-         "before running `end` for that round.",
-         "the killed- and background-begin re-run rule and its wait-before-end condition"),
+         "If `begin` keeps running in the background past the timeout, never stop it and do not re-run it: wait for "
+         "that background task to finish and use its result. If `begin` is killed before it prints its JSON, in the "
+         "background or not, re-run the same `begin` with the same label and use the round it prints. Never run "
+         "`end` for that round while a `begin` of it still runs.",
+         "the killed-begin re-run rule, the background-begin wait and the wait before end"),
         ("Dispatch: `begin` killed or in the background",
          "It keeps running in the background when the tool result names a background task in place of "
          "`begin`'s output.",
@@ -911,7 +911,7 @@ class TestReviewScratchLifecycle:
          "the copy-out advice when a newer root holds the name"),
         ("Dispatch: round end",
          "otherwise tell the user that renaming one aside back to the root's name once no sweep is running keeps what "
-         "it holds, and that what is needed is copied out of any other.", "the rename-back advice when the root is absent"),
+         "it holds, except any round the sweep had started to delete, and that what is needed is copied out of any other.", "the rename-back advice when the root is absent"),
         ("Dispatch: round end",
          "If `end` reports `absent=` without that warning for a round you began and did not end, check the label "
          "and the root, record it in the review doc and tell the user the round is most likely gone to another "

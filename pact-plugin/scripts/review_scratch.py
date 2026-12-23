@@ -146,10 +146,11 @@ OVERRUN_SKIP = "walk overran an earlier begin's time budget (cached)"
 #                                                                skips), _first_walk (walk on,
 #                                                                re-dated), _held_record
 # cannot delete, with    dev+ino, then the       one age under   _cached_record (dev+ino
-#   a stuck entry        entry's dev+ino+ctime   an aside's      lookup), _precheck,
-#                        (_stuck_entry_matches;  name; two under _cached_keep, _held_record,
-#                        ctime when stored)      a root's name   _first_walk (renewed when
-#                                                or from_root    judged stale)
+#   a stuck entry        entry's dev+ino+ctime   the aside's own lookup; from another name
+#                        (_stuck_entry_matches;  name; two under it marks it from_root),
+#                        ctime when stored)      a root's name   _precheck, _cached_keep,
+#                                                or from_root    _held_record, _first_walk
+#                                                                (renewed when judged stale)
 # cannot delete, no      all four stamps         as above        as above
 #   stuck entry
 # held (cannot delete    as its own kind above   two ages        _read_sweep_cache (kept only
@@ -182,7 +183,8 @@ def _now():
 
 
 def _monotonic():
-    """The clock for begin's sweep time budget, separate from _now so tests can patch each."""
+    """The clock for begin's sweep time budget and the wait for the root's lock,
+    separate from _now so tests can patch each."""
     return time.monotonic()
 
 
@@ -267,7 +269,7 @@ class _StoreOnce(argparse.Action):
         setattr(namespace, self.dest, values)
 
 
-HELP_MAIN = """\
+HELP_MAIN = f"""\
 Lead-owned lifecycle for review-round scratch directories. Each subcommand's
 --help states its own rules; these hold for all of them.
 
@@ -336,11 +338,11 @@ back by more than 1 h, a file dated ahead keeps the root from a sweep until the
 clock has caught up.
 
 One at a time. begin, prune and end lock the root while they work, so that one
-of them at a time works in it: another waits up to 90 s, then is refused (exit
+of them at a time works in it: another waits up to {ROOT_LOCK_SECONDS:g} s, then is refused (exit
 2, 'another review-scratch command is working in root'), having removed and
 made no round; re-run it once the other has ended. A killed command leaves no
 lock; a suspended one keeps it. When the root was removed or moved while a
-command waited, the command opens what is then at the path, up to 5 times, or
+command waited, the command opens what is then at the path, up to {ROOT_LOCK_OPENS} times, or
 finds the root absent. A sweep neither takes the lock nor waits for it. Where
 the filesystem has no such lock (some network filesystems), or beside a command
 of an older version, commands can overlap: a third command, or one killed at
@@ -349,17 +351,18 @@ the wrong moment, can then delete a round that was just begun again.
 Unfinished deletes. Just before a delete by end, prune, begin or a sweep
 removes the first thing from a round, it sets the sticky bit on the round's
 directory; when it cannot, it removes nothing from that round and reports it. A
-round with that bit set is never one prune or begin keeps, whatever its times
-and --keep: the next prune or begin removes what a killed delete left of it,
-and so does an end of that round. One that still cannot be fully removed (a
-mount in it, say) is tried again, and named in failed= (exit 4), by each of
-them. Two commands can delete one round at once: what the other removes first
-is no failure, and failed= can name only what is still there. A command killed
-right after it set the bit, before its first removal, leaves a whole round with
-the bit set, and the next prune or begin deletes it all the same: such a round
-in an aside that begin renames back to the root's name is not kept. On a
-filesystem that drops the sticky bit this does not hold: what a killed delete
-left there can rank as the newest round.
+sticky bit you set on a round or copy onto one counts the same. A round with
+that bit set is never one prune or begin keeps, whatever its times and --keep:
+the next prune or begin removes what a killed delete left of it, and so does an
+end of that round. One that still cannot be fully removed (a mount in it, say)
+is tried again, and named in failed= (exit 4), by each of them. Where commands
+can overlap, or beside a sweep, two commands can delete one round at once: what
+the other removes first is no failure, and failed= can name only what is still
+there. A command killed right after it set the bit, before its first removal,
+leaves a whole round with the bit set, and the next prune or begin deletes it
+all the same: such a round in an aside that begin renames back to the root's
+name is not kept. On a filesystem that drops the sticky bit this does not hold:
+what a killed delete left there can rank as the newest round.
 
 Exit codes. Exit 0 means ok. Exit 1 means a usage error (a malformed --session,
 --label or --lane, a value flag given more than once, a relative --root or
@@ -369,9 +372,9 @@ is not given, or an invalid PACT_REVIEW_ORPHAN_HOURS for sweep when
 --orphan-hours is not given), a root, round or lane begin cannot create
 (including a root it cannot open, such as an unreadable one; a root it opens
 but cannot list is exit 2, 'cannot read root', which begin, making the root
-0o700 as it opens it, reaches only through a race or a denial outside ordinary
-permissions, such as a security module like SELinux or a FUSE or network
-filesystem refusing the listing). A round-start begin with an invalid
+0o700 once it has locked it, reaches only through a race or a denial outside
+ordinary permissions, such as a security module like SELinux or a FUSE or
+network filesystem refusing the listing). A round-start begin with an invalid
 PACT_REVIEW_ORPHAN_HOURS skips its sweep with a warning and keeps its own exit;
 begin --lane, end and prune never read PACT_REVIEW_ORPHAN_HOURS, and end, prune
 and sweep never read PACT_REVIEW_MIN_FREE_GB. Exit 2 means a safety refusal,
@@ -427,52 +430,53 @@ round's directories, before writing a lane's marker; a root moved by then is
 refused with 'cannot create scratch directory ROUND: root moved while begin was
 creating the round ... re-run begin', after removing what this begin made. A
 begin that finds no root while the parent holds an aside of this session's tag
-that changed within the last {LEFTOVER_ACTIVE_SECONDS / 3600:g} h and is dated at most
-{FUTURE_SLACK_SECONDS / 3600:g} h ahead refuses too, with 'root moved aside by a sweep',
-naming the aside, and creates nothing. Re-run begin once that path is
-gone or has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h; if no sweep is running, renaming the aside
-back to the root's name keeps this session's rounds. An aside changed longer
-ago or dated further ahead, one not yours, with any group or other permission
-or on another device, or a parent or aside begin cannot read does not stop it.
-A begin that finds no root and no such recent aside first renames the most
+that changed within the last {LEFTOVER_ACTIVE_SECONDS / 3600:g} h and is dated at most {FUTURE_SLACK_SECONDS / 3600:g} h ahead refuses too,
+with 'root moved aside by a sweep', naming the aside, and creates nothing.
+Re-run begin once that path is gone or has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h; if no sweep
+is running, renaming the aside back to the root's name keeps this session's
+rounds, except any the sweep had started to delete. An aside changed longer ago
+or dated further ahead, one not yours, with any group or other permission or on
+another device, or a parent or aside begin cannot read does not stop it. A
+begin that finds no root and no such recent aside first renames the most
 recently used aside whose own marker names this session (the one whose marker
-it refreshed last, which no sweep changes; a marker dated over {FUTURE_SLACK_SECONDS / 3600:g} h ahead
-counts as used least recently) back to the root's name, so its
-rounds are kept ('begin renamed ASIDE ... back to ROOT'); it makes a new root
-only when there is none or the rename fails. When begin makes a new root, or
-renames one back, while another aside whose own marker names this session
-remains (looked for after the sweep, when begin runs one, or as begin stops,
-when it stops before that), it warns 'root moved aside by a sweep ... holds a
-newer root', naming every such aside that has no group or other permission:
-once no sweep is running, copy what is needed out of them and never rename one
-over the root. A root that was not there when begin started and vanishes right
-after begin made it is a creation failure instead (exit 1, 'cannot create
-root').
+it refreshed last, which no sweep changes; a marker dated over {FUTURE_SLACK_SECONDS / 3600:g} h ahead counts
+as used least recently) back to the root's name, so its rounds are kept, except
+any the sweep had started to delete ('begin renamed ASIDE ... back to ROOT');
+it makes a new root only when there is none or the rename fails. When begin
+makes a new root, or renames one back, while another aside whose own marker
+names this session remains (looked for after the sweep, when begin runs one, or
+as begin stops, when it stops before that), it warns 'root moved aside by a
+sweep ... holds a newer root', naming every such aside that has no group or
+other permission: once no sweep is running, copy what is needed out of them and
+never rename one over the root. A root that was not there when begin started
+and vanishes right after begin made it is a creation failure instead (exit 1,
+'cannot create root').
 
 When a delete of the round --label names was started and not finished (see
 Unfinished deletes in review-scratch --help), begin removes what is left of it
 together with the rounds it prunes, after every check that does not concern
 that round, lists it in pruned= and makes the round afresh. When it cannot
-remove it, or another command starts to delete the round before begin has
-opened it, begin refuses (exit 2) and does not use it. In an aside begin
-renames back to the root's name, a round whose delete the sweep had started is
-not kept.
+remove it, or, where commands can overlap (see One at a time there) or beside a
+sweep, another command starts to delete the round before begin has opened it,
+begin refuses (exit 2) and does not use it.
 
 Begin's last step is the .pact-review-begun file that makes its round the
 newest (see Newest rounds in review-scratch --help). When it cannot write that
 file it refuses with exit 1 ('cannot write begin record'), names what it pruned
 in pruned=, and removes what it made; an existing round keeps its earlier file.
-Anything but a plain file at that name in an existing round is refused (exit 2,
-'begin record must be a regular file') before anything is removed. Until that
-step a prune can remove a new round, so begin then checks that what it made is
+A begin refused after it wrote that file in an existing round leaves that round
+the newest. Anything but a plain file at that name in an existing round is
+refused (exit 2, 'begin record must be a regular file') before anything is
+removed. Where commands can overlap (see One at a time there), a prune can
+remove a new round until that step, so begin then checks that what it made is
 still there and that no delete of the round has started, and otherwise refuses
 (exit 2, 'another command removed this round, or started to, while begin was
 creating it'); a removal that makes an earlier step fail is refused with that
 step's error. Either way, re-run begin.
 
-A begin with --lane that finds its round missing creates it empty and warns
-('recreated it empty'): send the rebuild message to the round's reviewers
-already dispatched.
+A begin with --lane that finds its round missing, or removes what a started
+delete left of it, creates it empty and warns ('recreated it empty'): send the
+rebuild message to the round's reviewers already dispatched.
 
 Begin removes only the rounds it listed, each checked to be the very directory
 listed and held open until its removal (see Deletion in review-scratch --help):
@@ -557,12 +561,12 @@ is reported (exit 4). A round missing under --root reports absent= (exit 0);
 when a sweep moved this session's root aside and the aside's own marker names
 this session, a warning names every such aside that has no group or other
 permission. When the root is absent, renaming one aside back to the root once
-no sweep is running keeps what it holds, as for prune, and what is needed is
-copied out of any other; when a newer root holds the root's name, copy what is
-needed out of the asides once no sweep is running and never rename one over the
-root. Once an aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds the root
-absent renames the most recently used such aside back, and a sweep can discard
-any other when it judges it idle.
+no sweep is running keeps what it holds, except any round the sweep had started
+to delete, as for prune, and what is needed is copied out of any other; when a
+newer root holds the root's name, copy what is needed out of the asides once no
+sweep is running and never rename one over the root. Once an aside has been
+unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds the root absent renames the most recently
+used such aside back, and a sweep can discard any other when it judges it idle.
 """
 
 HELP_PRUNE = f"""\
@@ -632,10 +636,10 @@ counts as pruned. A root that is absent reports kept=- pruned=- skipped=- and
 exits 0; when a sweep moved it aside and the aside's own marker names this
 session, a warning names every such aside that has no group or other
 permission: once no sweep is running, renaming one aside back to the root keeps
-its rounds (copy what is needed out of any other), while once an aside has been
-unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds the root absent renames the most recently
-used such aside back, and a sweep can discard any other when it judges it idle.
-Prints no JSON.
+its rounds, except any the sweep had started to delete (copy what is needed out
+of any other), while once an aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that
+finds the root absent renames the most recently used such aside back, and a
+sweep can discard any other when it judges it idle. Prints no JSON.
 """
 
 HELP_SWEEP = f"""\
@@ -812,11 +816,12 @@ recorded, so a later sweep judges it again') and a later sweep judges it again.
 Otherwise, either way, it is kept while the entry it could not remove remains
 unchanged (the same device, inode and change time) or, when the aside itself
 could not be removed, while its device, inode and times are unchanged. A root
-renamed back is walked first and kept so only when it is judged stale; a
-round-start begin whose time budget is spent before its walk, or whose walk
-stops at its entry limit or time budget, keeps it with no line at all, without
-renewing the record, listing it among the roots left for a later sweep or
-asking for the sweep command. Those walks count only changes made after the
+renamed back, or an aside moved since that record was made (its session may
+have used it in between), is walked first and kept so only when it is judged
+stale; a round-start begin whose time budget is spent before its walk, or whose
+walk stops at its entry limit or time budget, keeps a root with no line at all,
+without renewing the record, listing it among the roots left for a later sweep
+or asking for the sweep command. Those walks count only changes made after the
 record's date; the record holds for two orphan ages, and each sweep that judges
 it stale renews it: a dead root stays kept, with the remove-by-hand line at
 each sweep, until the entry it could not remove is removed, replaced or changed
@@ -825,11 +830,11 @@ judges the root again), its times change (when the aside itself could not be
 removed), or no sweep judges it stale within two orphan ages of the record's
 date. That record is written only when you have your own root
 (pact-review-SESSION under --parent), so without one every sweep exits 4 on it
-again, and an aside's record lapses at the orphan age. All of the sweep's
-records live in that root, so they last only for the session that wrote them:
-wrap-up removes them with the root, so a new session's first round can warn
-about the entry limit again, and a root that cannot be deleted is tried again
-once per session.
+again, and the record of an aside not moved since lapses at the orphan age. All
+of the sweep's records live in that root, so they last only for the session
+that wrote them: wrap-up removes them with the root, so a new session's first
+round can warn about the entry limit again, and a root that cannot be deleted
+is tried again once per session.
 
 Not closed: what a process inside the tree writes after the re-check, or during
 it into a directory the re-check has already listed, can be deleted; without
@@ -1349,7 +1354,7 @@ def check_unmarked_lane(round_fd, lane, lane_dir):
 
 
 def _still_at(parent_fd, name, st):
-    """Whether name under parent_fd is still the directory st describes; False on an
+    """Whether name under parent_fd is still the file or directory st describes; False on an
     error or when st is None (it was never read)."""
     if st is None:
         return False
@@ -1545,7 +1550,7 @@ def report_unsafe(path, reason, warnings):
     warnings.append(f"review-scratch: warning: skipped {quoted(path)}: {reason}")
 
 
-def _fchmod_private_dir(path, parent_fd=None, name=None, expect=None):
+def _fchmod_private_dir(path, parent_fd=None, name=None, expect=None, chmod=True):
     """Open a directory 0o700, repairing a non-readable one through its parent.
 
     Returns the open descriptor; the caller closes it. With parent_fd the name
@@ -1557,6 +1562,7 @@ def _fchmod_private_dir(path, parent_fd=None, name=None, expect=None):
     to open under parent_fd, so a caller that created one name cannot open
     another; when omitted it is derived from path. With expect, a (st_dev, st_ino)
     pair, a directory opened that is not that one raises RootVanished untouched.
+    With chmod=False the directory is only opened, its mode left as it is.
     """
     try:
         if parent_fd is None:
@@ -1579,6 +1585,8 @@ def _fchmod_private_dir(path, parent_fd=None, name=None, expect=None):
             # Another directory took the name after the caller saw it: refuse, never touch it.
             os.close(fd)
             raise RootVanished(errno.ENOENT, os.strerror(errno.ENOENT), path)
+    if not chmod:
+        return fd
     try:
         # A child's deletion mark stays (cmd_begin refuses a marked round); a root has none.
         os.fchmod(fd, 0o700 if parent_fd is None else _owner_mode(os.fstat(fd)))
@@ -1593,7 +1601,8 @@ class RootVanished(FileNotFoundError):
 
 
 def _ensure_private_dir(path, seen=None):
-    """Create path and any missing parents 0o700, never following a leaf link.
+    """Create path and any missing parents 0o700, never following a leaf link; a
+    path already there keeps its mode.
 
     seen is the (st_dev, st_ino) the caller found at path, or None. Raises
     RootVanished when a path that already existed is gone at the open, or, with
@@ -1637,7 +1646,7 @@ def _ensure_private_dir(path, seen=None):
             pass
         raise RootVanished(errno.ENOENT, os.strerror(errno.ENOENT), path)
     try:
-        return _fchmod_private_dir(path, expect=seen)
+        return _fchmod_private_dir(path, expect=seen, chmod=False)
     except RootVanished:
         raise
     except OSError as exc:
@@ -1649,7 +1658,8 @@ def _ensure_private_dir(path, seen=None):
 
 
 def ensure_private_root(path, seen=None):
-    """Create the root 0o700 and return its open descriptor; the caller closes it.
+    """Create the root 0o700, or open the one there with its mode unchanged, and return
+    its open descriptor; the caller closes it.
 
     A non-readable root stays the documented exit 1. seen: the (st_dev, st_ino)
     begin found at the root before this call, so a root gone or replaced now was
@@ -2302,7 +2312,7 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
             step(name, dir_fd=dir_fd)
         except FileNotFoundError:
             raise  # another delete of this round removed it: the mark stays
-        except OSError:
+        except (OSError, MemoryError):
             if rounds == "children":
                 os.fchmod(top["fd"], mode)
             raise
@@ -4075,7 +4085,9 @@ def _cached_record(cache_in, name, kind, fst, threshold_s, fd=None):
     and, with fd, whose stuck entry is still in the aside (a stamp-only one by its
     stamps). Of those, one with a stuck entry ranks above a stamp-only one when fd
     is open, then the newest wins. One kept inside a live record ("held") came from
-    a root and is returned marked from_root, so the root's rules apply to it.
+    a root, and one under another name (the root's, or an earlier aside's) is of an
+    aside moved since, which its session may have used in between: either is returned
+    marked from_root, so the root's rules apply to it.
     """
     record = cache_in.get(name)
     if kind == "leftover" and (
@@ -4087,7 +4099,7 @@ def _cached_record(cache_in, name, kind, fst, threshold_s, fd=None):
         named = record
         now = _now()
         candidates = []
-        for top in cache_in.values():
+        for key, top in cache_in.items():
             for item, nested in ((top, False), (top.get("held"), True)):
                 if (
                     item is None
@@ -4095,7 +4107,7 @@ def _cached_record(cache_in, name, kind, fst, threshold_s, fd=None):
                     or (item["dev"], item["ino"]) != (fst.st_dev, fst.st_ino)
                 ):
                     continue
-                if nested:
+                if nested or key != name:
                     item = {**item, "from_root": True}
                 if not _sweep_cache_hit(item, fst, now, _record_window(item, threshold_s)):
                     continue
@@ -4312,8 +4324,8 @@ class _SweepCandidate:
     def kept_on_error(self, reason, transient, entry_st=None):
         """Keep a root an error stopped this sweep from judging. Its existing record
         stays as it was (keep_record), and the line matches what the next sweep does:
-        with no record it tries the root again, which a transient errno
-        (TRANSIENT_ERRNOS) likely clears and any other errno likely does not (so that
+        with no record it tries the root again, which a passing error (transient;
+        see _judged_again) likely clears and any other likely does not (so that
         line also gives the by-hand advice, and begin's exit 3 counts it as lasting);
         with a record it acts on that record, so the line gives that record's own
         advice (record_advice) and is counted as that record's keep is."""
@@ -4689,8 +4701,8 @@ class _SweepCandidate:
             self.cached = None
 
     def _rooted(self, cached):
-        # One that came from a root (kept inside a live record, or marked from_root once
-        # held under an aside's name) holds the aside as it would the root, never unwalked.
+        # One that came from a root, or was found under another name (from_root), holds
+        # the aside as it would the root, never unwalked.
         return self.kind == "leftover" and cached is not None and cached.get("from_root") is True
 
     def _held_match(self, cached):
@@ -5196,7 +5208,7 @@ def _lock_root(root_fd, root_real, command, deadline):
             raise Refusal(f"cannot check root {quoted(root_real)}: {_error_text(exc)}")
         if not busy:
             return True
-        if time.monotonic() >= deadline:
+        if _monotonic() >= deadline:
             raise Refusal(
                 f"another review-scratch command is working in root {quoted(root_real)}; {command} waited "
                 f"{ROOT_LOCK_SECONDS:g} s and removed and made no round; re-run {command} once that command has ended"
@@ -5206,7 +5218,7 @@ def _lock_root(root_fd, root_real, command, deadline):
 
 def _open_locked_root(root_real, command):
     """Open and lock the root for end or prune; None when it is absent."""
-    deadline = time.monotonic() + ROOT_LOCK_SECONDS
+    deadline = _monotonic() + ROOT_LOCK_SECONDS
     for _ in range(ROOT_LOCK_OPENS):
         root_state = path_state(root_real)
         if root_state is None:
@@ -5231,7 +5243,7 @@ def _open_locked_root(root_real, command):
 
 
 def _root_moved(root_fd, root_real):
-    """True unless root_real still names the root begin holds open (a path it
+    """True unless root_real still names the root the command holds open (a path it
     cannot stat counts as moved); raises OSError when the open root cannot be read."""
     try:
         path_st = os.stat(root_real, follow_symlinks=False)
@@ -6158,7 +6170,7 @@ def _name_left_entries(root_real, entries, listed, pruned, failures, foreign, wa
 
 def _open_begin_root(root_real, session, progress):
     """Open the root for begin, making it or renaming this session's aside back to its
-    name when it is absent: its descriptor and whether it was private as found."""
+    name when it is absent, and return its descriptor."""
     root_state = path_state(root_real)
     if root_state is not None:
         if not stat.S_ISDIR(root_state.st_mode):
@@ -6188,16 +6200,11 @@ def _open_begin_root(root_real, session, progress):
                 if not stat.S_ISDIR(root_state.st_mode):
                     raise Refusal(f"root exists and is not a directory: {quoted(root_real)}")
                 check_dir_safety(root_real, "root")
-    # Same relaxation as end/prune, judged on the root as found (ensure_private_root
-    # then tightens it): inside a private root only a child's owner counts. A root
-    # found open to group or other is not private on this run, so children made
-    # while it was open are judged by their own mode, not trusted.
-    private = root_state is None or (root_state.st_mode & 0o077) == 0
     try:
         return ensure_private_root(
             root_real,
             seen=None if root_state is None else (root_state.st_dev, root_state.st_ino),
-        ), private
+        )
     except RootVanished:
         raise Refusal(root_moved_refusal(root_real))
     except OSError as exc:
@@ -6235,9 +6242,9 @@ def cmd_begin(args, progress=None):
     # move the prune or the retained-tmp clears to another tree.
     root_real = os.path.realpath(root)
 
-    deadline = time.monotonic() + ROOT_LOCK_SECONDS
+    deadline = _monotonic() + ROOT_LOCK_SECONDS
     for _ in range(ROOT_LOCK_OPENS):
-        root_fd, private = _open_begin_root(root_real, args.session, progress)
+        root_fd = _open_begin_root(root_real, args.session, progress)
         try:
             locked = _lock_root(root_fd, root_real, "begin", deadline)
         except BaseException:
@@ -6254,6 +6261,16 @@ def cmd_begin(args, progress=None):
             warnings.append(progress.restored)
         if progress.new_root is not None:
             progress.new_root = (root_real, args.session, os.fstat(root_fd))
+        # Same relaxation as end/prune, judged on the root as locked, before it is
+        # tightened: inside a private root only a child's owner counts. A root found
+        # open to group or other is not private on this run, so children made while it
+        # was open are judged by their own mode, not trusted. Tightened only under the
+        # lock, or a prune at work there would trust them.
+        try:
+            private = root_is_private(root_fd)
+            os.fchmod(root_fd, 0o700)
+        except OSError as exc:
+            raise UsageError(f"cannot open root {quoted(root_real)}: {_error_text(exc)}")
         stats = {}  # each listed round's lstat, for remove_listed_rounds
         # root_fd is the directory ensure_private_root checked, and the marker check and
         # the listing go through it, so a sweep moving the root aside and back cannot
@@ -6712,7 +6729,8 @@ def cmd_begin(args, progress=None):
                         f"its marker leaves; begin registered it"
                     )
             # Last, so a begin that stops before it never makes its round the newest. Until
-            # it is there a prune can remove the round, so what begin hands out is judged after it.
+            # it is there a prune that overlaps this begin (no lock, or an older version) can
+            # remove the round, so what begin hands out is judged after it.
             record_st = write_begin_record(root_real, root_fd, round_fd, args.label)
             handed = [(root_fd, args.label, round_fd), (round_fd, "tmp", tmp_fd)]
             if lane_dir is not None:
@@ -6756,8 +6774,9 @@ def cmd_begin(args, progress=None):
                     )
                     return None
 
-            # A round made again at the name since is another begin's.
-            mine = _still_at(root_fd, args.label, round_st)
+            # A round made again at the name since is another begin's. One this begin made
+            # but could not read is taken by name: rmdir removes it only while it is empty.
+            mine = round_st is None or _still_at(root_fd, args.label, round_st)
             if had_round_fd and mine and (created_tmp or created_lane or created_lane_tmp):
                 round_fd = reopen(root_fd, args.label, round_dir)
             if had_lane_fd and created_lane_tmp and round_fd is not None:
@@ -6896,8 +6915,12 @@ def cmd_begin(args, progress=None):
     if args.lane is not None and created_round:
         # In the prescribed order the round-start begin creates the round first, so a
         # lane begin that had to create it found it removed (or never made).
+        found = (
+            "was marked as being deleted, so begin removed what was left of it and"
+            if unfinished else "was missing and"
+        )
         sys.stderr.write(
-            f"review-scratch: warning: round {args.label} was missing and this --lane "
+            f"review-scratch: warning: round {args.label} {found} this --lane "
             f"begin recreated it empty: {quoted(round_dir)}; send the rebuild message to the "
             f"round's reviewers already dispatched\n"
         )

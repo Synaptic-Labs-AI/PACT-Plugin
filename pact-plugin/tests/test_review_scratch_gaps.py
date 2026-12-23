@@ -4346,9 +4346,8 @@ def _lock(path):
 
 
 def _snapshot(root):
-    # Without the root's own ctime: begin sets the mode of any root it opens.
     return sorted(
-        (str(path), st.st_ino, st.st_mode, st.st_mtime_ns, 0 if path == root else st.st_ctime_ns)
+        (str(path), st.st_ino, st.st_mode, st.st_mtime_ns, st.st_ctime_ns)
         for path in [root, *root.rglob("*")] for st in [os.lstat(path)]
     )
 
@@ -4532,6 +4531,96 @@ def test_the_root_stays_locked_until_the_last_change_and_is_free_after(tmp_path,
     os.close(probe)
 
 
+def test_begin_judges_and_sets_the_roots_mode_only_once_it_holds_the_lock(tmp_path, capsys, monkeypatch):
+    """A root private at begin's first look and opened to others while begin waited is
+    judged as it is under the lock: an others-writable round in it is not trusted."""
+    root = _whole_rounds(tmp_path)
+    os.chmod(root / "r01", 0o777)
+    real_lock, modes = review_scratch._lock_root, []
+
+    def lock_root(fd, *args):
+        os.chmod(root, 0o755)
+        done = real_lock(fd, *args)
+        modes.append(stat.S_IMODE(os.fstat(fd).st_mode))
+        return done
+
+    monkeypatch.setattr(review_scratch, "_lock_root", lock_root)
+    rc, _out, err = run(capsys, *_begin_argv(root, "r04", "--keep", "1"))
+    assert rc == review_scratch.OK and modes == [0o755] and stat.S_IMODE(os.lstat(root).st_mode) == 0o700, err
+    assert _rounds(root) == ["r01", "r04"] and f"skipped {_q(root / 'r01')}: " in err, err
+
+
+def test_begin_that_cannot_set_the_mode_of_its_locked_root_exits_1_and_changes_nothing(tmp_path, capsys, monkeypatch):
+    root = _whole_rounds(tmp_path)
+    before, ino, real = _snapshot(root), os.lstat(root).st_ino, os.fchmod
+
+    def fchmod(fd, mode):
+        if os.fstat(fd).st_ino == ino:
+            raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+        real(fd, mode)
+
+    monkeypatch.setattr(os, "fchmod", fchmod)
+    rc, out, err = run(capsys, *_begin_argv(root, "r04", "--keep", "1"))
+    assert (rc, out) == (review_scratch.USAGE, "") and _snapshot(root) == before, err
+    assert err == f"review-scratch: error: cannot open root {_q(root)}: [Errno 1] Operation not permitted\n"
+
+
+@pytest.mark.parametrize("filled", [False, True])
+def test_a_begin_that_cannot_read_the_round_it_just_made_removes_it_only_while_empty(tmp_path, capsys, monkeypatch, filled):
+    root = _whole_rounds(tmp_path)
+    real, failed = os.fstat, []
+
+    def fstat(fd):
+        st = real(fd)
+        if not failed and sys._getframe(1).f_code.co_name == "cmd_begin" and (root / "r04").exists() and (
+            st.st_ino == os.lstat(root / "r04").st_ino
+        ):
+            failed.append(fd)
+            if filled:
+                (root / "r04" / "notes").write_text("x")
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return st
+
+    monkeypatch.setattr(os, "fstat", fstat)
+    rc, out, err = run(capsys, *_begin_argv(root, "r04", "--keep", "9"))
+    assert failed and (rc, out) == (review_scratch.USAGE, ""), err
+    assert (root / "r04").exists() is filled and (f"; failed={_q(root / 'r04')}" in err) is filled, err
+    assert not filled or _tree(root / "r04") == ["notes"], err
+
+
+def test_a_lane_begin_on_a_marked_round_says_what_became_of_it(tmp_path, capsys):
+    """The round was there: the warning does not call it missing."""
+    root = _whole_rounds(tmp_path)
+    os.chmod(root / "r02", 0o1700)
+    rc, out, err = run(capsys, *_begin_argv(root, "r02", "--lane", "sec-x", "--keep", "9"))
+    assert rc == review_scratch.OK and json.loads(out)["pruned"] == [str(root / "r02")], err
+    assert (
+        "review-scratch: warning: round r02 was marked as being deleted, so begin removed what was left of it and "
+        f"this --lane begin recreated it empty: {_q(root / 'r02')}; send the rebuild message to the round's reviewers "
+        "already dispatched\n"
+    ) in err, err
+    assert "was missing" not in err, err
+
+
+@pytest.mark.parametrize("error", [PermissionError(errno.EPERM, "no"), MemoryError()], ids=["EPERM", "memory"])
+def test_a_sweeps_failed_first_removal_leaves_the_round_unmarked(tmp_path, monkeypatch, error):
+    """The sweep renames that root back with the round whole, so its session keeps it."""
+    root = _whole_rounds(tmp_path, labels=("r01",))
+    before, fd = _tree(root), os.open(root, os.O_RDONLY)
+
+    def fail(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(os, "unlink", fail)
+    monkeypatch.setattr(os, "rmdir", fail)
+    failures = []
+    try:
+        review_scratch.clear_dir_fd(fd, str(root), failures, [], keep=review_scratch.SESSION_MARKER, rounds="children")
+    finally:
+        os.close(fd)
+    assert failures and _tree(root) == before and not _marked(root / "r01"), failures
+
+
 def test_a_sweep_takes_no_lock(tmp_path, capsys):
     """The age rule and the marker's heartbeat protect a root in use from a sweep, not the
     lock: a stopped command that keeps it does not keep an idle root for ever."""
@@ -4567,15 +4656,14 @@ def test_a_delete_changes_a_rounds_mode_only_when_the_owner_bits_are_missing(tmp
 
 
 @pytest.mark.parametrize("help_text, clause", [
-    ("HELP_MAIN", f"another waits up to {review_scratch.ROOT_LOCK_SECONDS} s, then is refused (exit 2, 'another review-scratch "
+    ("HELP_MAIN", f"another waits up to {review_scratch.ROOT_LOCK_SECONDS:g} s, then is refused (exit 2, 'another review-scratch "
                   "command is working in root'), having removed and made no round; re-run it once the other has ended."),
     ("HELP_MAIN", "A sweep neither takes the lock nor waits for it."),
     ("HELP_MAIN", "Where the filesystem has no such lock (some network filesystems), or beside a command of an older "
                   "version, commands can overlap"),
-    ("HELP_MAIN", "opens what is then at the path, up to 5 times, or finds the root absent."),
+    ("HELP_MAIN", f"opens what is then at the path, up to {review_scratch.ROOT_LOCK_OPENS} times, or finds the root absent."),
 ])
 def test_help_states_the_root_lock(help_text, clause):
-    assert review_scratch.ROOT_LOCK_OPENS == 5
     assert clause in " ".join(getattr(review_scratch, help_text).split())
 
 
@@ -4583,7 +4671,9 @@ def test_the_changelog_and_command_files_state_the_root_lock():
     repo = Path(__file__).resolve().parents[2]
     changelog = " ".join((repo / "CHANGELOG.md").read_text(encoding="utf-8").split())
     assert "`begin`, `prune` and `end` lock the root while they work, so one of them at a time works in it." in changelog
-    assert "COMMAND waited 90 s and removed and made no round; re-run COMMAND once that command has ended`" in changelog
+    limit = f"{review_scratch.ROOT_LOCK_SECONDS:g} s"
+    assert f"Another command waits up to {limit}, then refuses with exit 2" in changelog
+    assert f"COMMAND waited {limit} and removed and made no round; re-run COMMAND once that command has ended`" in changelog
     refusal = "`another review-scratch command is working in root`"
     wait = "wait for every review-scratch command of this session still running in the background to finish, then "
     commands = repo / "pact-plugin" / "commands"
@@ -4610,7 +4700,10 @@ def test_the_changelog_and_command_files_state_the_root_lock():
                   "an older round makes that round the newest, and a clock set back never makes an older round win."),
     ("HELP_MAIN", "ranks behind every round with one, and among those the higher number is newer."),
     ("HELP_BEGIN", "When it cannot write that file it refuses with exit 1 ('cannot write begin record'), names what it "
-                   "pruned in pruned=, and removes what it made; an existing round keeps its earlier file."),
+                   "pruned in pruned=, and removes what it made; an existing round keeps its earlier file. A begin refused "
+                   "after it wrote that file in an existing round leaves that round the newest."),
+    ("HELP_BEGIN", "Where commands can overlap (see One at a time there), a prune can remove a new round until that step, "
+                   "so begin then checks"),
     ("HELP_BEGIN", "(exit 2, 'another command removed this round, or started to, while begin was creating it')"),
     ("HELP_MAIN", "Just before a delete by end, prune, begin or a sweep removes the first thing from a round, it sets the "
                   "sticky bit on the round's directory; when it cannot, it removes nothing from that round and reports it."),
@@ -4618,17 +4711,19 @@ def test_the_changelog_and_command_files_state_the_root_lock():
                   "prune or begin removes what a killed delete left of it, and so does an end of that round."),
     ("HELP_MAIN", "One that still cannot be fully removed (a mount in it, say) is tried again, and named in failed= "
                   "(exit 4), by each of them."),
-    ("HELP_MAIN", "Two commands can delete one round at once: what the other removes first is no failure, and failed= "
+    ("HELP_MAIN", "it removes nothing from that round and reports it. A sticky bit you set on a round or copy onto one counts "
+                  "the same."),
+    ("HELP_MAIN", "Where commands can overlap, or beside a sweep, two commands can delete one round at once: what the other removes first is no failure, and failed= "
                   "can name only what is still there."),
     ("HELP_MAIN", "On a filesystem that drops the sticky bit this does not hold: what a killed delete left there can "
                   "rank as the newest round."),
     ("HELP_MAIN", "A command killed right after it set the bit, before its first removal, leaves a whole round with the bit "
                   "set, and the next prune or begin deletes it all the same: such a round in an aside that begin renames "
                   "back to the root's name is not kept."),
-    ("HELP_BEGIN", "In an aside begin renames back to the root's name, a round whose delete the sweep had started is not kept."),
     ("HELP_BEGIN", "begin removes what is left of it together with the rounds it prunes, after every check that does not "
-                   "concern that round, lists it in pruned= and makes the round afresh. When it cannot remove it, or "
-                   "another command starts to delete the round before begin has opened it, begin refuses (exit 2) and "
+                   "concern that round, lists it in pruned= and makes the round afresh. When it cannot remove it, or, where "
+                   "commands can overlap (see One at a time there) or beside a sweep, another command starts to delete the "
+                   "round before begin has opened it, begin refuses (exit 2) and "
                    "does not use it."),
     ("HELP_PRUNE", "with every round whose delete was started and not finished"),
     ("HELP_PRUNE", "A prune with --keep above 0 warns too when its root was moved aside or replaced by the time it ends."),
@@ -4641,7 +4736,12 @@ def test_the_changelog_states_the_unfinished_delete_rules():
     text = " ".join((Path(__file__).resolve().parents[2] / "CHANGELOG.md").read_text(encoding="utf-8").split())
     for clause in (
         "it sets the sticky bit on the round's directory (when it cannot, it removes nothing from that round and reports "
-        "it), and `prune` and `begin` remove every round that carries it, outside the `--keep` count.",
+        "it), and `prune` and `begin` remove every round that carries it, outside the `--keep` count, also when you set or "
+        "copied the bit yourself.",
+        "When two commands delete one round at once (without the root lock, beside an older version, or beside a sweep), what",
+        "Without the root lock, or beside an older version, a `begin` whose new round a `prune` removes before that last step "
+        "refuses",
+        "one refused after it wrote the file in an existing round leaves that round the newest.",
         "removes the remains, lists them in `pruned=` and makes the round afresh, or refuses with exit 2",
         "A filesystem that drops the sticky bit gives no such protection.",
         "before its first removal, leaves a whole round with the bit set, which the next `prune` or `begin` deletes",
