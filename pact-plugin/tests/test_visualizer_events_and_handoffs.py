@@ -49,8 +49,12 @@ def roots_for(root: Path) -> list[RootSpec]:
 
 
 def write_journal(
-    root: Path, slug: str, session_id: str, events: list[dict]
+    root: Path, slug: str, session_id: str, events: list[dict], *, writer_shapes: bool = True
 ) -> Path:
+    """Events must have shapes the real writers emit, unless a test feeds
+    deliberately malformed input (writer_shapes=False)."""
+    if writer_shapes:
+        census.assert_writer_shapes(events)
     session_dir = root / "pact-sessions" / slug / session_id
     session_dir.mkdir(parents=True, exist_ok=True)
     path = session_dir / "session-journal.jsonl"
@@ -136,7 +140,7 @@ class TestHandoffCompletenessRaw:
             "proj",
             "sess",
             [
-                {"v": 1, "type": "session_start", "ts": STAMP, "project_dir": "/w/proj"},
+                {"v": 1, "type": "session_start", "ts": STAMP, "project_dir": "/w/proj", "session_id": "sess-1"},
                 handoff_event("1", empty_strings),
                 handoff_event("2", alias_only),
             ],
@@ -233,8 +237,9 @@ class TestBackwardScanBoundary:
     def test_journal_smaller_than_one_window_is_still_scanned(self, tmp_path):
         path = tmp_path / "small.jsonl"
         events = [
-            {"v": 1, "type": "session_start", "ts": STAMP},
-            {"v": 1, "type": "phase_transition", "ts": STAMP, "phase": "CODE"},
+            {"v": 1, "type": "session_start", "ts": STAMP, "session_id": "sess-1", "project_dir": "/work/proj"},
+            {"v": 1, "type": "phase_transition", "ts": STAMP, "phase": "CODE",
+             "status": "started", "skip_reason": "", "metadata": {}},
             {"v": 1, "type": "session_end", "ts": STAMP},
         ]
         path.write_text("\n".join(json.dumps(event) for event in events) + "\n")
@@ -300,7 +305,7 @@ class TestTaskCreated:
             "proj",
             "sess",
             [
-                {"v": 1, "type": "session_start", "ts": STAMP, "project_dir": "/w/proj"},
+                {"v": 1, "type": "session_start", "ts": STAMP, "project_dir": "/w/proj", "session_id": "sess-1"},
                 {
                     "v": 1,
                     "type": "task_created",
@@ -351,7 +356,7 @@ def project_session(root: Path, slug: str, project_dir: str) -> None:
         root,
         slug,
         "sess",
-        [{"v": 1, "type": "session_start", "ts": STAMP, "project_dir": project_dir}],
+        [{"v": 1, "type": "session_start", "ts": STAMP, "project_dir": project_dir, "session_id": "sess-1"}],
     )
 
 
@@ -457,8 +462,8 @@ class TestRunKindAgreement:
             "proj",
             "sess",
             [
-                {"v": 1, "type": "session_start", "ts": STAMP,
-                 "team": "session-abc12345"},
+                {"v": 1, "type": "session_start", "ts": STAMP, "session_id": "sess",
+                 "project_dir": "/w/proj", "team": "session-abc12345"},
                 {"v": 1, "type": "session_end", "ts": STAMP},
             ],
         )
@@ -472,8 +477,9 @@ class TestRunKindAgreement:
             "proj",
             "sess",
             [
-                {"v": 1, "type": "session_start", "ts": STAMP},
-                {"v": 1, "type": "phase_transition", "ts": STAMP, "phase": "CODE"},
+                {"v": 1, "type": "session_start", "ts": STAMP, "session_id": "sess-1", "project_dir": "/work/proj"},
+                {"v": 1, "type": "phase_transition", "ts": STAMP, "phase": "CODE",
+                 "status": "started", "skip_reason": "", "metadata": {}},
                 {"v": 1, "type": "session_end", "ts": STAMP},
             ],
         )
@@ -487,7 +493,7 @@ class TestRunKindAgreement:
             "proj",
             "sess",
             [
-                {"v": 1, "type": "session_start", "ts": STAMP},
+                {"v": 1, "type": "session_start", "ts": STAMP, "session_id": "sess-1", "project_dir": "/work/proj"},
                 {"v": 1, "type": "session_end", "ts": STAMP},
             ],
         )
@@ -567,7 +573,7 @@ class TestCommitAttribution:
             "proj",
             "sess",
             [
-                {"v": 1, "type": "session_start", "ts": STAMP},
+                {"v": 1, "type": "session_start", "ts": STAMP, "session_id": "sess-1", "project_dir": "/work/proj"},
                 {"v": 1, "type": "agent_dispatch", "ts": STAMP, "agent": "backend-coder",
                  "task_id": "1", "phase": "CODE"},
                 {"v": 1, "type": "commit", "ts": STAMP, "sha": "abc1234",
@@ -585,7 +591,7 @@ class TestCommitAttribution:
             "proj",
             "sess",
             [
-                {"v": 1, "type": "session_start", "ts": STAMP},
+                {"v": 1, "type": "session_start", "ts": STAMP, "session_id": "sess-1", "project_dir": "/work/proj"},
                 {"v": 1, "type": "agent_dispatch", "ts": STAMP, "agent": "backend-coder",
                  "task_id": "1", "phase": "CODE"},
                 {"v": 1, "type": "commit", "ts": STAMP, "sha": "abc1234",
@@ -717,9 +723,13 @@ class TestRunStatus:
                               rules=[], advisories=[], verdict="allow", pad="x" * 400)
         events += [filler] * ((4 * SUMMARY_TAIL_BYTES) // 480 + 50)
         path = write_journal(root, "proj", "sess", events)
+        data = path.read_bytes()
+        budget = journal._PHASE_SCAN_MAX_WINDOWS * SUMMARY_TAIL_BYTES
+        assert len(data) - data.index(b'"session_end"') > budget
         _pin_mtime(path, _T0)
-        model_view, list_view = _both_views(root, _IDLE_NOW)
-        assert model_view == list_view == ("ended", "idle")
+        for now, expected in _CLOCK.items():
+            model_view, list_view = _both_views(root, now)
+            assert model_view == list_view == expected, now
 
 
 # --- tasks: identity by id plus occupant, a closed status set, alerts, gates --
@@ -731,8 +741,9 @@ def _t(second: int) -> str:
     return f"2026-01-01T00:00:{second:02d}Z"
 
 
-def _task_payload(root: Path, events: list[dict]) -> dict:
-    write_journal(root, "proj", "sess", [census.session_start(_t(0), team=_TEAM)] + events)
+def _task_payload(root: Path, events: list[dict], *, writer_shapes: bool = True) -> dict:
+    write_journal(root, "proj", "sess", [census.session_start(_t(0), team=_TEAM)] + events,
+                  writer_shapes=writer_shapes)
     return build_payload(root, "proj", "sess")
 
 
@@ -812,11 +823,13 @@ class TestTaskIdentity:
 
     @pytest.mark.parametrize("blank", ["", "(no subject)"])
     def test_a_blank_subject_snapshot_is_no_change_of_task(self, tmp_path, blank):
+        """"(no subject)" is the writer's placeholder; an empty subject is
+        tolerated input no writer emits."""
         payload = _task_payload(make_root(tmp_path), [
             census.task_snapshot(_t(1), "7", subject="architect: design", occupant="occA"),
             census.task_snapshot(_t(2), "7", subject=blank, occupant="occBlank"),
             census.agent_dispatch(_t(3), "architect", "7", "ARCHITECT"),
-        ])
+        ], writer_shapes=bool(blank))
         cards = _by_key(payload)
         assert list(cards) == ["7:occA"]
         assert cards["7:occA"]["subject"] == "architect: design"
@@ -865,8 +878,7 @@ class TestTaskIdentity:
             census.write_task_file(root, _TEAM, task_id, subject=f"task {task_id}")
         monkeypatch.setattr(model, "MAX_TASKS", 2)
         ids = [task["id"] for task in _task_payload(root, [])["tasks"]]
-        assert "1" in ids
-        assert "11" in ids
+        assert ids == ["1", "11"]
 
 
 class TestTaskStatus:
@@ -1220,6 +1232,62 @@ class TestRealWriterFields:
     def test_a_warn_gate_decision_is_a_warning(self):
         assert _classified(census.dispatch_decision(_t(1), "a", "WARN"))["severity"] == "warning"
         assert _classified(census.dispatch_decision(_t(1), "a", "DENY"))["severity"] != "success"
+
+
+# --- the fixture builders produce only shapes the real writers emit ---------
+
+
+def _census_samples() -> dict[str, dict]:
+    ts = "2026-01-01T00:00:00Z"
+    return {
+        "session_start": census.session_start(ts),
+        "session_start_old": census.session_start(ts, lead_address=None),
+        "session_start_cloud": census.session_start(ts, lead_address=census.CLOUD_LEAD),
+        "bare_session_end": census.bare_session_end(ts),
+        "cleanup_summary": census.cleanup_summary(ts),
+        "wrapup_end": census.wrapup_end(ts),
+        "wrapup_end_none": census.wrapup_end(ts, pr_state="NONE", pr_number=None),
+        "session_paused": census.session_paused(ts),
+        "session_refreshed": census.session_refreshed(ts),
+        "phase_transition": census.phase_transition(ts, "CODE", "started"),
+        "phase_skipped": census.phase_transition(ts, "TEST", "skipped", skip_reason="r"),
+        "agent_dispatch": census.agent_dispatch(ts, "preparer", "1", "PREPARE"),
+        "teachback_ack": census.teachback_ack(ts, "2"),
+        "task_snapshot": census.task_snapshot(ts, "3", subject="s", occupant="o"),
+        "task_snapshot_full": census.task_snapshot(
+            ts, "3", subject="s", occupant="o", owner="a", task_type="blocker",
+            metadata={"type": "blocker"}, team="t"),
+        "agent_handoff": census.agent_handoff(ts, "a", "4", "s", census.full_handoff()),
+        "review_finding": census.review_finding(ts, "minor", "f", "r", "5"),
+        "review_dispatch": census.review_dispatch(ts, ["r"]),
+        "dispatch_decision": census.dispatch_decision(ts, "architect"),
+        "dispatch_decision_unnamed": census.dispatch_decision(ts, None),
+    }
+
+
+class TestCensusBuildersMatchTheWriters:
+    @pytest.mark.parametrize("name", sorted(_census_samples()))
+    def test_each_builder_passes_the_journal_schema(self, name):
+        assert census.writer_shape_problems([_census_samples()[name]]) == []
+
+    def test_an_unnamed_spawn_carries_no_name_key(self):
+        assert "name" not in census.dispatch_decision("2026-01-01T00:00:00Z", None)
+
+    @pytest.mark.parametrize(
+        ("event", "problem"),
+        [
+            ({"v": 1, "type": "teachback_ack", "ts": "t", "task_id": "1"},
+             "rationale_articulates_this_dispatch"),
+            ({"v": 1, "type": "session_start", "ts": "t", "project_dir": "/p"}, "session_id"),
+            ({"v": 1, "type": "dispatch_decision", "ts": "t", "decision": "ALLOW", "name": None},
+             "name is null"),
+            ({"type": "commit", "ts": "t", "sha": "a", "message": "m", "phase": "CODE"},
+             "v must be int"),
+        ],
+    )
+    def test_the_check_rejects_shapes_no_writer_emits(self, event, problem):
+        problems = census.writer_shape_problems([event])
+        assert problems and problem in problems[0], problems
 
 
 class TestSignalCardsCountInsideTheTaskCap:

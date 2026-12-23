@@ -17,6 +17,38 @@ from typing import Any
 LOCAL_LEAD = "team-lead"
 CLOUD_LEAD = "main"
 
+# Real writers that DO record an explicit null: checkpoint.variety (2 of 114).
+_NULL_ALLOWED = frozenset({("checkpoint", "variety")})
+
+
+def writer_shape_problems(events: list) -> list[str]:
+    """Why each event could not have come from a real writer ([] when all
+    could): the journal's own schema check, plus no null value a writer would
+    have omitted. Non-dict items (raw lines) are not judged here."""
+    import sys
+
+    hooks = str(Path(__file__).resolve().parent.parent / "hooks")
+    if hooks not in sys.path:
+        sys.path.insert(0, hooks)
+    from shared.session_journal import _validate_event_schema
+
+    problems = []
+    for index, item in enumerate(events):
+        if not isinstance(item, dict):
+            continue
+        ok, why = _validate_event_schema(item)
+        if not ok:
+            problems.append(f"event {index} ({item.get('type')!r}): {why}")
+        for key, value in item.items():
+            if value is None and (item.get("type"), key) not in _NULL_ALLOWED:
+                problems.append(f"event {index} ({item.get('type')!r}): {key} is null")
+    return problems
+
+
+def assert_writer_shapes(events: list) -> None:
+    problems = writer_shape_problems(events)
+    assert not problems, "fixture events no real writer emits:\n" + "\n".join(problems)
+
 
 def event(event_type: str, ts: str, **fields: Any) -> dict:
     """The journal envelope (v, type, ts) plus the given fields."""
@@ -179,10 +211,14 @@ def review_dispatch(ts: str, reviewers: list[str], pr_number: int = 7) -> dict:
 
 
 def dispatch_decision(ts: str, name: str | None, decision: str = "ALLOW") -> dict:
-    return event(
-        "dispatch_decision", ts, decision=decision, rule=None, subagent_type="pact-architect",
-        name=name, team_name="session-abc12345", resolved_team="session-abc12345", reason=None,
-    )
+    """The gate writes only non-empty string fields, so an unnamed spawn
+    carries no `name` key at all."""
+    fields: dict[str, Any] = {"decision": decision, "subagent_type": "pact-architect",
+                              "team_name": "session-abc12345",
+                              "resolved_team": "session-abc12345"}
+    if name:
+        fields["name"] = name
+    return event("dispatch_decision", ts, **fields)
 
 
 def write_lines(path: Path, records: list[dict]) -> Path:

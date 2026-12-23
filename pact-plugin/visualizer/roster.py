@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,6 +38,9 @@ _NAME_CHARS = 200
 MAX_STATE_FILE_BYTES = 512 * 1024
 MAX_TEAM_MEMBERS = 200
 MAX_ROSTER_INTENTS = 400
+# The hooks' reader cap (hooks/shared/cloud_roster.MAX_ROSTER_BYTES): a roster
+# the hooks would refuse to read names no crew here either.
+MAX_ROSTER_BYTES = 1_048_576
 MAX_STORED_TASKS = 600
 
 # Role -> sprite/crew colour token. Mirrors the palette names in the contract
@@ -96,7 +100,6 @@ class MemberSeed:
     cloud: bool = False
     kind: str = "specialist"
     source: str = "team-config"
-    agent_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -260,28 +263,37 @@ def _member_from_config(entry: object) -> MemberSeed | None:
     )
 
 
-def _record_kind(record: object) -> str:
-    """A v1 roster record's kind: ``k``, else legacy ``kind``; "" otherwise."""
-    if not isinstance(record, dict) or record.get("v") != 1:
-        return ""
-    kind = record["k"] if "k" in record else record.get("kind")
-    return kind if isinstance(kind, str) else ""
+# The hooks' record shapes (hooks/shared/cloud_roster): a tool-use id, a
+# declared type, and a display name of 1-128 characters with no controls.
+_TOOL_USE_ID = re.compile(r"toolu_[A-Za-z0-9_-]{1,128}")
+_ROSTER_TYPE = re.compile(r"(?:PACT:)?[A-Za-z0-9_.-]{1,128}")
+_ROSTER_NAME_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
-def _intent_from_record(record: object) -> MemberSeed | None:
-    """Build a MemberSeed from one cloud roster ``intent`` record."""
-    if not isinstance(record, dict) or _record_kind(record) != "intent":
+def _intent_from_record(record: object) -> tuple[str, MemberSeed] | None:
+    """(tool-use id, seed) for one valid v1 ``intent`` record, else None.
+
+    Validity is the hooks' own (cloud_roster._validated): ``v`` 1, ``k``
+    "intent", a tool-use id, a declared type, and a usable name.
+    """
+    if not isinstance(record, dict) or record.get("v") != 1 or record.get("k") != "intent":
         return None
-    name = as_text(record.get("name"), _NAME_CHARS) if isinstance(record.get("name"), str) else ""
-    if not name:
+    tool_use_id, declared_type, name = record.get("tu"), record.get("type"), record.get("name")
+    if not (isinstance(tool_use_id, str) and _TOOL_USE_ID.fullmatch(tool_use_id)):
         return None
-    declared_type = record.get("type")
-    type_text = as_text(declared_type, _NAME_CHARS) if isinstance(declared_type, str) else ""
-    role = role_from_agent_type(type_text, fallback=name)
-    return MemberSeed(
-        name=name,
+    if not (isinstance(declared_type, str) and _ROSTER_TYPE.fullmatch(declared_type)):
+        return None
+    if not (isinstance(name, str) and 0 < len(name) <= 128
+            and not _ROSTER_NAME_CONTROL.search(name)):
+        return None
+    display = as_text(name, _NAME_CHARS)
+    if not display:
+        return None
+    role = role_from_agent_type(declared_type, fallback=display)
+    return tool_use_id, MemberSeed(
+        name=display,
         role=role,
-        agent_type=type_text,
+        agent_type=as_text(declared_type, _NAME_CHARS),
         color=color_for_role(role),
         model="",
         cloud=True,
@@ -291,47 +303,27 @@ def _intent_from_record(record: object) -> MemberSeed | None:
 
 
 def _load_roster_intents(path: Path) -> list[MemberSeed]:
-    """The cloud roster's crew: first ``intent`` per ``tu``, with its agent id.
+    """The cloud roster's crew: the first valid ``intent`` per tool-use id.
 
-    Only ``v == 1`` records count. ``bind`` and ``confirm`` records attach
-    their ``aid`` to the intent with the same ``tu``.
+    The hooks' fold (cloud_roster.fold) keeps the first intent per ``tu`` in
+    file order; bind, confirm and foreign records name no crew member.
     """
-    intents: list[tuple[str, MemberSeed]] = []
-    agent_ids: dict[str, str] = {}
+    seeds: list[MemberSeed] = []
     seen_tool_use_ids: set[str] = set()
-    for line in _read_text_lines(path):
+    for line in _read_text_lines(path, MAX_ROSTER_BYTES):
+        if len(seeds) >= MAX_ROSTER_INTENTS:
+            break
         if not line.strip():
             continue
         try:
-            record = json.loads(line)
+            parsed = _intent_from_record(json.loads(line))
         except (json.JSONDecodeError, ValueError, RecursionError):
             continue
-        kind = _record_kind(record)
-        tool_use_id = record.get("tu") if isinstance(record, dict) else None
-        tool_use_id = tool_use_id if isinstance(tool_use_id, str) else ""
-        if kind in {"bind", "confirm"}:
-            agent_id = record.get("aid")
-            if tool_use_id and isinstance(agent_id, str) and agent_id:
-                agent_ids.setdefault(tool_use_id, as_text(agent_id, _NAME_CHARS))
+        if parsed is None or parsed[0] in seen_tool_use_ids:
             continue
-        if len(intents) >= MAX_ROSTER_INTENTS:
-            continue
-        seed = _intent_from_record(record)
-        if seed is None:
-            continue
-        if tool_use_id:
-            if tool_use_id in seen_tool_use_ids:
-                continue
-            seen_tool_use_ids.add(tool_use_id)
-        if any(existing.name == seed.name for _, existing in intents):
-            continue
-        intents.append((tool_use_id, seed))
-    return [
-        MemberSeed(**{**seed.__dict__, "agent_id": agent_ids.get(tool_use_id, "")})
-        if tool_use_id in agent_ids
-        else seed
-        for tool_use_id, seed in intents
-    ]
+        seen_tool_use_ids.add(parsed[0])
+        seeds.append(parsed[1])
+    return seeds
 
 
 def _regular_file(path: Path) -> bool:

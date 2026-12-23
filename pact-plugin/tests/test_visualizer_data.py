@@ -46,8 +46,14 @@ def write_journal(
     events: list[dict] | bytes,
     *,
     suffix_bytes: bytes = b"",
+    writer_shapes: bool = True,
 ) -> Path:
-    """Write a session journal at the canonical depth and return its path."""
+    """Write a session journal at the canonical depth and return its path.
+
+    Every event must have a shape a real writer emits; a test that feeds
+    deliberately malformed input says so with writer_shapes=False."""
+    if writer_shapes and not isinstance(events, bytes):
+        census.assert_writer_shapes(events)
     session_dir = root / "pact-sessions" / slug / session_id
     session_dir.mkdir(parents=True, exist_ok=True)
     path = session_dir / "session-journal.jsonl"
@@ -109,8 +115,8 @@ def basic_events() -> list[dict]:
             "v": 1,
             "type": "teachback_ack",
             "ts": stamp(3),
-            "agent": "preparer",
             "task_id": "2",
+            "rationale_articulates_this_dispatch": "yes",
         },
         {
             "v": 1,
@@ -429,7 +435,7 @@ class TestJournalRead:
             root,
             "proj",
             "sess",
-            [{"v": 1, "type": "session_start", "ts": stamp(0)}],
+            [{"v": 1, "type": "session_start", "ts": stamp(0), "session_id": "sess-1", "project_dir": "/work/proj"}],
         )
         raw = path.read_bytes().rstrip(b"\n")
         path.write_bytes(raw)
@@ -463,7 +469,7 @@ class TestJournalRead:
 
     def test_etag_changes_after_append(self, tmp_path):
         root = make_root(tmp_path)
-        path = write_journal(root, "proj", "sess", [{"v": 1, "type": "session_start", "ts": stamp(0)}])
+        path = write_journal(root, "proj", "sess", [{"v": 1, "type": "session_start", "ts": stamp(0), "session_id": "sess-1", "project_dir": "/work/proj"}])
         first = journal.read_journal(path)
         with path.open("ab") as handle:
             handle.write(b'{"v":1,"type":"session_end","ts":"2026-11-01T10:01:00Z"}\n')
@@ -612,7 +618,7 @@ class TestJournalRead:
         root = make_root(tmp_path)
         now = datetime(2026, 1, 1, tzinfo=UTC)
         bare = [
-            {"v": 1, "type": "session_start", "ts": "2026-01-01T00:00:00Z"},
+            {"v": 1, "type": "session_start", "ts": "2026-01-01T00:00:00Z", "session_id": "sess-1", "project_dir": "/work/proj"},
             {"v": 1, "type": "session_end", "ts": "2026-01-01T00:02:00Z"},
         ]
         summary = journal.summarize_journal(
@@ -641,7 +647,7 @@ class TestJournalRead:
         root = make_root(tmp_path)
         now = datetime(2026, 1, 2, tzinfo=UTC)
         events = [
-            {"v": 1, "type": "session_start", "ts": "2026-01-01T00:00:00Z"},
+            {"v": 1, "type": "session_start", "ts": "2026-01-01T00:00:00Z", "session_id": "sess-1", "project_dir": "/work/proj"},
             {"v": 1, "type": "phase_transition", "phase": "CODE",
              "status": "started", "ts": "2026-01-01T00:01:00Z"},
         ]
@@ -1015,14 +1021,21 @@ class TestRedaction:
         assert secret not in json.dumps(trimmed)
         assert classify.REDACTED in json.dumps(trimmed)
 
-    @pytest.mark.parametrize("depth", [4, 5, 6, 9])
-    def test_a_string_at_and_past_the_depth_cap_is_redacted(self, depth):
+    # At the cap the string is still a leaf and is redacted in place; past it
+    # the mapping that would hold it becomes the "[truncated]" marker.
+    @pytest.mark.parametrize("depth, leaf", [
+        (4, "leaf " + classify.REDACTED), (5, "leaf " + classify.REDACTED),
+        (6, "[truncated]"), (9, "[truncated]"),
+    ])
+    def test_a_string_at_and_past_the_depth_cap_is_redacted(self, depth, leaf):
         secret = "ghp_" + "N" * 24
         nested: object = f"leaf {secret}"
         for _ in range(depth):
             nested = {"a": nested}
-        dumped = json.dumps(classify.trim_raw({"root": nested}))
-        assert secret not in dumped
+        value = classify.trim_raw({"root": nested})["root"]
+        while isinstance(value, dict):
+            value = value["a"]
+        assert value == leaf
 
     def test_a_list_item_at_the_depth_cap_is_redacted(self):
         secret = "ghp_" + "L" * 24
@@ -1092,7 +1105,6 @@ class TestRoster:
         assert [intent.name for intent in info.intents] == ["preparer", "architect"]
         assert all(intent.cloud for intent in info.intents)
         assert info.intents[0].role == "preparer"
-        assert info.intents[0].agent_id == "a123"
 
     def test_task_store_loaded_and_normalized(self, tmp_path):
         root = make_root(tmp_path)
@@ -1252,7 +1264,8 @@ class TestCloudAndRoster:
         assert info.cloud is False
         assert info.intents == []
 
-    def test_a_legacy_kind_key_is_read_only_when_k_is_absent(self, tmp_path):
+    def test_a_legacy_kind_key_is_not_read(self, tmp_path):
+        """The hooks read the kind from ``k`` only, so the crew does too."""
         root = make_root(tmp_path)
         census.write_lines(
             root / "teams" / "session-abc12345" / "pact-roster.jsonl",
@@ -1263,7 +1276,7 @@ class TestCloudAndRoster:
             ],
         )
         info = roster.load_team(root, "session-abc12345")
-        assert [intent.name for intent in info.intents] == ["legacy"]
+        assert info.intents == []
 
     def _leads(self, payload: dict) -> list[str]:
         return [agent["name"] for agent in payload["agents"] if agent["kind"] == "lead"]
@@ -1323,7 +1336,7 @@ class TestModelBasics:
         """
         root = make_root(tmp_path)
         events = [
-            {"v": 1, "type": "session_start", "ts": stamp(0),
+            {"v": 1, "type": "session_start", "ts": stamp(0), "session_id": "sess-1",
              "project_dir": "/x/proj", "team": "t"},
             {"v": 1, "type": "agent_dispatch", "ts": stamp(1),
              "agent": "backend-coder", "task_id": "1", "phase": "CODE",
@@ -1647,7 +1660,9 @@ class TestCaps:
                 "type": "task_metadata_snapshot",
                 "ts": stamp(1, index % 60),
                 "task_id": f"t{index}",
+                "metadata": {},
                 "subject": f"task {index}",
+                "occupant": f"occ-{index}",
             }
             for index in range(settings.MAX_TASKS + 20)
         )
@@ -1673,6 +1688,7 @@ class TestCaps:
                 "ts": stamp(0),
                 "agent": "preparer",
                 "task_id": "2",
+                "task_subject": "preparer: research",
                 "handoff": {
                     "produced": huge,
                     "decisions": "d",
@@ -1759,7 +1775,7 @@ class TestSessionsListAndHealth:
         write_journal(
             root, "Older", "sess-old", [
                 {"v": 1, "type": "session_start", "ts": "2026-10-01T10:00:00Z",
-                 "project_dir": "/Users/dev/Older"},
+                 "session_id": "sess-older", "project_dir": "/Users/dev/Older"},
                 {"v": 1, "type": "phase_transition", "ts": "2026-10-01T10:01:00Z",
                  "phase": "PREPARE", "status": "started"},
                 {"v": 1, "type": "session_end", "ts": "2026-10-01T10:02:00Z"},
@@ -1768,7 +1784,7 @@ class TestSessionsListAndHealth:
         write_journal(
             root, "Newer", "sess-new", [
                 {"v": 1, "type": "session_start", "ts": "2026-10-02T10:00:00Z",
-                 "project_dir": "/Users/dev/Newer"},
+                 "session_id": "sess-newer", "project_dir": "/Users/dev/Newer"},
                 {"v": 1, "type": "phase_transition", "ts": "2026-10-02T10:01:00Z",
                  "phase": "CODE", "status": "started"},
                 {"v": 1, "type": "session_end", "ts": "2026-10-02T10:02:00Z"},
@@ -1816,12 +1832,12 @@ class TestSessionsListAndHealth:
         second = make_root(tmp_path, ".claude-work")
         write_journal(first, "Alpha", "sess-a", [
             {"v": 1, "type": "session_start", "ts": "2026-10-01T10:00:00Z",
-             "project_dir": "/Users/dev/Alpha"},
+             "session_id": "sess-alpha", "project_dir": "/Users/dev/Alpha"},
             {"v": 1, "type": "session_end", "ts": "2026-10-01T10:01:00Z"},
         ])
         write_journal(second, "Beta", "sess-b", [
             {"v": 1, "type": "session_start", "ts": "2026-10-02T10:00:00Z",
-             "project_dir": "/Users/dev/Beta"},
+             "session_id": "sess-beta", "project_dir": "/Users/dev/Beta"},
             {"v": 1, "type": "session_end", "ts": "2026-10-02T10:01:00Z"},
         ])
         roots = settings.resolve_roots([first, second], env={}, home=tmp_path)
@@ -2042,9 +2058,11 @@ class TestJournalReadBounds:
             "proj",
             "sess",
             [
-                {"v": 1, "type": "session_start", "ts": stamp(0)},
+                {"v": 1, "type": "session_start", "ts": stamp(0), "session_id": "sess-1",
+                 "project_dir": "/work/proj"},
                 {"v": 1, "type": "   ", "ts": stamp(1)},
             ],
+            writer_shapes=False,
         )
         read = journal.read_journal(path)
         assert [event.data["type"] for event in read.events] == ["session_start"]
@@ -2061,7 +2079,7 @@ class TestJournalReadBounds:
     def test_summary_reports_the_newest_event_of_a_long_tail(self, tmp_path):
         """More events than the tail keeps: the summary still names the last."""
         root = make_root(tmp_path)
-        events = [{"v": 1, "type": "session_start", "ts": stamp(0)}]
+        events = [{"v": 1, "type": "session_start", "ts": stamp(0), "session_id": "sess-1", "project_dir": "/work/proj"}]
         events += [
             {"v": 1, "type": "lifecycle_decision", "ts": stamp(1, second % 60),
              "tool_name": "X", "advisories_count": 0, "rules": [],
@@ -2164,15 +2182,17 @@ class TestCapsSurface:
         assert listed["hidden_trivial"] == 0
 
     def test_the_limit_keeps_the_newest_and_reports_the_total(self, tmp_path):
+        # The ids sort against the dates, so only the run's own clock can
+        # put the newest first.
         root = make_root(tmp_path)
-        for day in (1, 2, 3):
-            self._session(root, "proj", f"sess-{day}", [
+        for day, session_id in ((1, "sess-c"), (2, "sess-b"), (3, "sess-a")):
+            self._session(root, "proj", session_id, [
                 census.session_start(f"2026-11-0{day}T10:00:00Z"),
                 census.phase_transition(f"2026-11-0{day}T10:01:00Z", "CODE", "started"),
                 census.bare_session_end(f"2026-11-0{day}T10:02:00Z"),
             ])
         listed = model.build_sessions_list(roots_for(root, tmp_path), limit=2, now=self._NOW)
-        assert [row["session_id"] for row in listed["sessions"]] == ["sess-3", "sess-2"]
+        assert [row["session_id"] for row in listed["sessions"]] == ["sess-a", "sess-b"]
         assert listed["total"] == 3
         assert listed["limit"] == 2
 
@@ -2776,6 +2796,55 @@ class TestRebuildCostFollowsTheAppend:
         assert len(trimmed) <= 5
 
 
+class TestRosterReadMatchesTheHooks:
+    """The crew read from a cloud roster is the hooks' fold: the first valid
+    intent per tool-use id, under the hooks' 1 MB read cap."""
+
+    TEAM = "session-cloud"
+
+    def _intents(self, root, lines) -> list[str]:
+        team_dir = root / "teams" / self.TEAM
+        team_dir.mkdir(parents=True, exist_ok=True)
+        (team_dir / "pact-roster.jsonl").write_text(
+            "\n".join(line if isinstance(line, str) else json.dumps(line) for line in lines)
+            + "\n", encoding="utf-8")
+        return [seed.name for seed in roster.load_team(root, self.TEAM).intents]
+
+    def test_records_the_hooks_reject_name_no_crew(self, tmp_path):
+        ts = stamp(0)
+        names = self._intents(make_root(tmp_path), [
+            census.roster_intent("toolu_1", "preparer", "PACT:pact-preparer", ts),
+            {"v": 1, "kind": "intent", "tu": "toolu_2", "name": "legacy-kind", "type": "x"},
+            {"v": 1, "k": "intent", "tu": "not-a-tool-use", "name": "bad-tu", "type": "x"},
+            {"v": 1, "k": "intent", "tu": "toolu_3", "name": "no-type"},
+            {"v": 1, "k": "intent", "tu": "toolu_4", "name": "bad type", "type": "a b"},
+            {"v": 1, "k": "intent", "tu": "toolu_5", "name": "x" * 129, "type": "x"},
+            census.roster_intent("toolu_6", "architect", "pact-architect", ts),
+        ])
+        assert names == ["preparer", "architect"]
+
+    def test_the_same_name_under_two_tool_uses_is_two_intents(self, tmp_path):
+        ts = stamp(0)
+        names = self._intents(make_root(tmp_path), [
+            census.roster_intent("toolu_1", "coder", "pact-backend-coder", ts),
+            census.roster_intent("toolu_2", "coder", "pact-backend-coder", ts),
+        ])
+        assert names == ["coder", "coder"]
+
+    def test_a_roster_under_the_hooks_cap_is_read(self, tmp_path):
+        ts = stamp(0)
+        intent = json.dumps(census.roster_intent("toolu_1", "preparer", "pact-preparer", ts))
+        pad = "\n" * (700 * 1024)
+        names = self._intents(make_root(tmp_path), [intent + pad])
+        assert names == ["preparer"]
+
+    def test_a_roster_over_the_hooks_cap_names_no_crew(self, tmp_path):
+        ts = stamp(0)
+        intent = json.dumps(census.roster_intent("toolu_1", "preparer", "pact-preparer", ts))
+        pad = "\n" * (1024 * 1024)
+        assert self._intents(make_root(tmp_path), [intent + pad]) == []
+
+
 class TestRedactionPreCheckCoversEveryPattern:
     """redact skips every pass for a string the substring pre-check rejects,
     so a pattern the pre-check does not cover would leak silently. Every
@@ -3144,7 +3213,7 @@ class TestAQuotedValueRunsLikeAShellWord:
          ("Authorization: Basic a\\ " + "Qw9Secret", "Authorization: [redacted]"),
          ("--pass" + "word it\\'s\\ " + "Qw9Secret", "--pass" + "word [redacted]"),
          ("--tok" + "en 'a'" + "\\''b " + "Qw9Secret'", "--tok" + "en [redacted]"),
-         ("pass" + "word=a,tok" + "en= it\\'s\\ " + "Qw9Secret", "pass" + "word=[redacted]")],
+         ("pass" + "word=a,tok" + "en= it\\'s\\ " + "Qw9Secret", "pass" + "word=[redacted] [redacted]")],
         ids=["escaped-quote-mid-word", "export", "escaped-space", "header", "header-scheme",
              "flag-escaped-space", "flag-quoted", "swallowed-pair"],
     )
@@ -3222,6 +3291,474 @@ class TestASchemeWordUnderAnyCredentialName:
         assert self.SECRET not in classify.redact(text)
 
 
+def _lexer_steps(text: str) -> int:
+    """How many steps the name-value lexer takes to redact ``text``: its
+    word walks and index lookups. A count, unlike a timing, is the same on
+    every run, so a linearity bound on it cannot flake."""
+    steps = 0
+    real_after, real_walk = classify._Lexer._after, classify._Lexer._walk
+
+    def after(positions, position):
+        nonlocal steps
+        steps += 1
+        return real_after(positions, position)
+
+    def walk(self, mode, position):
+        nonlocal steps
+        steps += 1
+        return real_walk(self, mode, position)
+
+    classify._Lexer._after = staticmethod(after)
+    classify._Lexer._walk = walk
+    try:
+        classify._apply_redaction(text)
+    finally:
+        classify._Lexer._after = staticmethod(real_after)
+        classify._Lexer._walk = real_walk
+    return steps
+
+
+# A GitHub-token-shaped value, built from fragments.
+TOKEN = "ghp_" + "a" * 24
+
+
+class TestTheSpecExamplesHold:
+    """Every worked example of the name-value redaction rules, with its required output."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+         ('pass' + 'word=' + TOKEN + '"c SEC5" tail',
+          'pass' + 'word=[redacted] tail'),
+         ('pass' + 'word="a b\nnext line',
+          'pass' + 'word=[redacted]\nnext line'),
+         ('token:"\nSECRETVAL authorization=PASSWD":',
+          'token:[redacted]'),
+         ('pass' + 'word=ab\xa0SECRET tail',
+          'pass' + 'word=[redacted] tail'),
+         ('pass' + 'word="a\u2028SECRET" tail',
+          'pass' + 'word=[redacted] tail'),
+         ("pass" + "word='a\\'b' tail",
+          'pass' + 'word=[redacted]'),
+         ('pass' + 'word="a\\"b c" tail',
+          'pass' + 'word=[redacted] tail'),
+         ('token:"abc def',
+          'token:[redacted]'),
+         ("pass" + "word=''v tail",
+          'pass' + 'word=[redacted] tail'),
+         ("pass" + "word='' v",
+          'pass' + 'word=[redacted] v'),
+         ('pass' + 'word=abc,token=""" v" tail',
+          'pass' + 'word=[redacted] tail'),
+         ('{"token":"abc","note":"keep me"}',
+          '{"token":[redacted],"note":"keep me"}'),
+         ('pass' + 'word="ab"cd;x tail',
+          'pass' + 'word=[redacted];x tail'),
+         ('pass' + 'word=ab;c,d}e tail',
+          'pass' + 'word=[redacted] tail'),
+         ('pass' + 'word=ab"c SECRET" tail',
+          'pass' + 'word=[redacted] tail'),
+         ('pass' + 'word=ab,"c x" tail',
+          'pass' + 'word=[redacted] x" tail'),
+         ('echo "pass' + 'word: hunter2" next',
+          'echo "pass' + 'word: [redacted]" next'),
+         ('"token:"\'\'"a|b>X" tail',
+          '"token:[redacted] tail'),
+         ('""token=v tail',
+          '""token=[redacted] tail'),
+         ('"pass' + 'word": "v" tail',
+          '"pass' + 'word": [redacted] tail'),
+         ('pass' + 'word\t:\tv tail',
+          'pass' + 'word\t:\t[redacted]'),
+         ('API_KEY:=abc123 next',
+          'API_KEY:=[redacted] next'),
+         ('TOKEN ?= v',
+          'TOKEN ?= [redacted]'),
+         ('max_tokens=4096,pass' + 'word=v',
+          'max_tokens=4096,pass' + 'word=[redacted]'),
+         ('note=GITHUB_TOKEN=x tail',
+          'note=GITHUB_TOKEN=[redacted] tail'),
+         ('note="x token=SECRET y" tail',
+          'note="x token=[redacted] y" tail'),
+         ('note="x token=ab"cd e" tail',
+          'note="x token=[redacted] tail'),
+         ('pass' + 'word=abcprivateKey =v tail',
+          'pass' + 'word=[redacted] tail'),
+         ('PASS=a = " SECRETVAL"',
+          'PASS=[redacted]'),
+         ('pass' + 'word=abc = "x SECRETVAL"',
+          'pass' + 'word=[redacted]'),
+         ('pass' + 'word=ab;c= d',
+          'pass' + 'word=[redacted] d'),
+         ('pass' + 'word: Basic v tail',
+          'pass' + 'word: [redacted] tail'),
+         ('Authorization=Basic abc next',
+          'Authorization=[redacted] next'),
+         ('pass' + 'word: hunter2 retry',
+          'pass' + 'word: [redacted]'),
+         ('pass' + 'word: x9"}\'a b" tail',
+          'pass' + 'word: [redacted] tail'),
+         ('sec' + 'ret= `  SECRET tail',
+          'sec' + 'ret= [redacted] tail'),
+         ('pass' + 'word: "q x" tail',
+          'pass' + 'word: [redacted] tail'),
+         ('"pass' + 'word: Basic X" tail',
+          '"pass' + 'word: [redacted]" tail'),
+         ('pass' + 'word: Basic abc,token=x SECRETR',
+          'pass' + 'word: [redacted],token=[redacted] SECRETR'),
+         ('Authorization: abc123 pass' + 'word: hunter2',
+          'Authorization: [redacted] pass' + 'word: [redacted]'),
+         ('api' + '_key=Basic SECRETG',
+          'api' + '_key=[redacted] SECRETG'),
+         ('authorization failed for user',
+          'authorization failed for user'),
+         ('--token -v tail',
+          '--token -v tail'),
+         ("--pass" + "word it\\'s\\ v tail",
+          '--pass' + 'word [redacted] tail'),
+         ('--passwd "t": x',
+          '--passwd [redacted] x'),
+         ('\'token"=""hunter2.\'phase_pass_count = \'it\'\\\'\'s SECRETVAL\'/',
+          '\'token"=[redacted]\'[redacted]'),
+         ('"pass' + 'word=a b c" next',
+          '"pass' + 'word=[redacted]" next'),
+         ('\'DB_PAſſWORD:"" hunter2 authorization=x9"_',
+          "'DB_PAſſWORD:[redacted]"),
+         ('x \'\'"a|b>hunter2"/DB_PAſſWORD:v tail',
+          'x \'\'"a|b>hunter2"/DB_PAſſWORD:[redacted] tail'),
+         ('{privateKey"=Bearer Q1;\'ſecret = \'\'\'Q2\';x\t:\t"Q3"',
+          '{privateKey"=[redacted]'),
+         ('abcprivateKey"="\tSECRET x"',
+          'abcprivateKey"=[redacted]'),
+         ('pass' + 'word: 4096 tail',
+          'pass' + 'word: [redacted] tail'),
+         ('pass' + 'word"=a b" tail',
+          'pass' + 'word"=[redacted] tail'),
+         ('Authorization\n="Sc4nV4lue tail"',
+          'Authorization\n=[redacted]'),
+         ('Authorization\xa0=\xa0"Sc4nV4lue tail"',
+          'Authorization\xa0=\xa0[redacted]'),
+         ('pass' + 'word:\xa0Basic X tail',
+          'pass' + 'word:\xa0[redacted] tail'),
+         ('pass' + 'word=x\n= y z',
+          'pass' + 'word=[redacted] z'),
+         ('pass' + 'word=abc\xa0= "x SECRETVAL"',
+          'pass' + 'word=[redacted]'),
+         ('pass' + 'word=abc= next tail',
+          'pass' + 'word=[redacted] next tail'),
+         ('pass' + 'word="a =" v tail',
+          'pass' + 'word=[redacted] v tail'),
+         ('"GITHUB_TOKEN=\n"Q1qSc4nV4lue tail"]',
+          '"GITHUB_TOKEN=\n[redacted]]'),
+         ('"x --token=\n"Q1qSc4nV4lue tail"]',
+          '"x --token=\n[redacted]]'),
+         ("'token:'Basic X'",
+          "'token:[redacted]"),
+         ("'cookie:'Custom Sc4nV4lue'",
+          "'cookie:[redacted]"),
+         ('"pass' + 'word: hunter2" next',
+          '"pass' + 'word: [redacted]" next'),
+         ('x"\'pass' + 'word:a b',
+          'x"\'pass' + 'word:[redacted]'),
+         ('"pass:4096&x=y z',
+          '"pass:[redacted]'),
+         ('"pass:4096" next',
+          '"pass:4096" next'),
+         ('echo "pass' + 'word: hunter2" next',
+          'echo "pass' + 'word: [redacted]" next'),
+         ('"tokenizer  :  "Sc4nV4lue\\"esc";==tokens\t:\t"Sc4nV4lue;x.passes\n=Sc4nV4lue"',
+          '"tokenizer  :  "Sc4nV4lue\\"esc";==tokens\t:\t[redacted]'),
+         ('count_--pass' + 'word v tail',
+          'count_--pass' + 'word [redacted] tail'),
+         ('--pass' + 'word x = y z',
+          '--pass' + 'word [redacted] z'),
+         ('pass": 4096 x tail',
+          'pass": [redacted]'),
+         ('"api' + '_key": a = x y',
+          '"api' + '_key": [redacted] y'),
+         ('tokens"=4096,pass' + 'word=v',
+          'tokens"=[redacted]'),
+         ('"api' + '_key":\n a = x y',
+          '"api' + '_key":\n [redacted] y'),
+         ('--pass' + 'word \xa0hunter2 tail',
+          '--pass' + 'word \xa0[redacted] tail'),
+         ('--pass' + 'word\xa0hunter2 tail',
+          '--pass' + 'word\xa0[redacted] tail'),
+         ('--pass' + 'word\nx y',
+          '--pass' + 'word\n[redacted] y'),
+         ('"--pass' + 'word "a b" tail',
+          '"--pass' + 'word [redacted] tail'),
+         ("pass'=4096 ' tail",
+          "pass'=[redacted] tail"),
+         ("pass'=4096' tail",
+          "pass'=[redacted]"),
+         ('--PASSWORD v tail',
+          '--PASSWORD [redacted] tail'),
+         ('--paßword v tail',
+          '--paßword [redacted] tail'),
+         ('\'tokens\'=" hunter2 authorization=x9":_\'passes="it\\\'s\\ hunter2, the pass count_"abcaccess_key: " Qq6Lk9Secret authorization=x9"&',
+          '\'tokens\'=[redacted], the pass count_"abcaccess_key: [redacted]'),
+         ('pass=" hunter2 authorization=x9":""HTTP_AUTHORIZATION\'=it\\\'s\\ hunter2("xapiKey: \'\'."a b)Qq11Lk9Secret://u:pw@h ',
+          'pass=[redacted] [redacted]"[redacted] b)Qq11Lk9Secret:[redacted] '),
+         ('Authorization: abc123 pass' + 'word=hunter2',
+          'Authorization: [redacted] pass' + 'word=[redacted]'),
+        ],
+    )
+    def test_the_example_redacts_as_written(self, text, expected):
+        assert classify.redact(text) == expected
+
+
+class TestEmptyQuotesThenAQuotedPartAreOneWord:
+    """Empty quotes followed by a quoted part are one shell word: a value
+    that ends in them, or a swallowed pair whose value opens with them, runs
+    through the quoted part; text after it and whitespace is not the value."""
+
+    SECRET = "Eg9Secret"
+
+    @pytest.mark.parametrize(
+        "text",
+        ["pass" + "word=abc,tok" + 'en=""" ' + "Eg9Secret" + '"',
+         "pass" + "word=abc,tok" + 'en=""" ' + "Eg9Secret" + '" tail',
+         "sec" + "ret=a;tok" + "en=" + "'" * 3 + " Eg9Secret" + "'",
+         "PASS=Authorization= " + "'" * 3 + "\nsec" + "ret:=' " + "Eg9Secret" + "'",
+         "Authorization= " + '""' + "'Eg9Secret",
+         "x proxy-authorization:=" + "'" * 3 + "x Eg9Secret' tail"],
+        ids=["swallowed", "swallowed-then-word", "single-quotes", "next-line-pair",
+             "authorization-empty-then-quoted", "authorization-after-colon-equals"],
+    )
+    def test_the_quoted_part_is_withheld(self, text):
+        assert self.SECRET not in classify.redact(text)
+
+    @pytest.mark.parametrize(
+        "text",
+        ["sec" + "ret:=" + "'" * 3 + " ';tok" + "en=" + "'" * 3 + " Eg9Secret",
+         "tokeni::" + '""" "' + "apiKey=" + "'" * 3 + " Eg9Secret",
+         '"phase_pass_count' + "'=" + '" hunter2 authorization=x9" -- ' + "'x-api-key=" + '"""'
+         + " Eg9Secret&"],
+        ids=["after-a-swallowed-quote", "after-an-isolated-quote", "after-a-header"],
+    )
+    def test_a_later_values_opening_quote_is_never_taken(self, text):
+        # A quoted part an earlier value runs through must not take the quote
+        # that opens a later name's value, or that value reads as empty.
+        assert self.SECRET not in classify.redact(text)
+
+    @pytest.mark.parametrize(
+        "text",
+        ["pass:''." + '"PASS= ' + "'q')Eg9Secret",
+         'api_key": ""Q3\\"esc"&(tokenizer=="""' + "Eg9Secret" + '"',
+         'pass' + 'word" : ""Q1\\"esc",(cookies_enabled =' + "Eg9Secret" + "&y=2"],
+        ids=["open-double-quote", "escaped-quote-then-open-quote", "escaped-quote-then-unclosed"],
+    )
+    def test_a_glue_stop_inside_the_values_own_quote_is_literal(self, text):
+        # Text glued after empty quotes that runs into a quote continues as one
+        # shell word: punctuation inside that quoted part does not end it.
+        assert self.SECRET not in classify.redact(text)
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [("(proxy-authorization\t:\t'it'\\''s Q1',@DB_PASS" + "WORD = 'it'\\''s Q2',"
+          + '"cookies_enabled\t:\t"Q3', '(proxy-authorization\t:\t[redacted],@DB_PASS' + 'WORD = [redacted],"cookies_enabled\t:\t"Q3'),
+         ("{privateKey" + '"=Bearer Q1qSc4nV4lue;' + "'sec" + "ret = '''Q2';x_tokenizer\t:\t" + '"Q3"',
+          '{privateKey"=[redacted]'),
+         ('credential="")' + "'pa\u00df: " + '"t"(single q', "credential=[redacted])'pa\u00df: [redacted]"),
+         ("--privatekey ''privatekey =" + '"y",cookied=Q9', "--privatekey [redacted],cookied=Q9")],
+        ids=["after-comma", "after-semicolon", "after-paren", "flag-then-comma"],
+    )
+    def test_a_glue_stop_outside_the_values_own_quote_ends_it(self, text, expected):
+        assert classify.redact(text) == expected
+
+    def test_text_after_the_word_and_whitespace_still_shows(self):
+        assert classify.redact("pass" + "word='' next") == "pass" + "word=[redacted] next"
+
+
+class TestAValueRunningOntoTheNextLineKeepsThatLinesValues:
+    """A quoted value that runs past a newline swallows the next line's names,
+    and a credential pair it swallows there keeps the value its own line gives
+    it, including a value after a further separator."""
+
+    @pytest.mark.parametrize(
+        "text",
+        ['tok' + 'en="X\nPASS=a = " ' + "Qw9Secret" + '"',
+         "private" + "_key=''.\"X\nPASS=a = \" " + "Qw9Secret" + '"',
+         "tok" + "en=''.\"a b)" + "Qw9Secret",
+         "pass" + "word='it'\\''s " + "Qw9Secret' tail"],
+        ids=["next-line-pair", "next-line-pair-after-empty-quotes", "empty-quotes-then-open-quote",
+             "shell-escaped-single-quote"],
+    )
+    def test_the_secret_is_withheld(self, text):
+        assert "Qw9Secret" not in classify.redact(text)
+
+    def test_a_pair_with_no_value_ends_at_its_quote(self):
+        text = 'tok' + 'en:"\n' + "Qw9Secret" + ' authorization=PASSWD":'
+        assert classify.redact(text) == "tok" + "en:[redacted]"
+
+
+class TestAnUnquotedValueRunsIntoAGluedQuotedPart:
+    """As a shell reads a word, an unquoted value goes on into a quote glued
+    inside it, to that quote's close (or the end of its line when unclosed),
+    unless the credential's name was opened by that same quote: then the quote
+    closes that string and opens nothing."""
+
+    @pytest.mark.parametrize(
+        "text",
+        ["pass" + 'word=ab"c ' + "Qw9Secret" + '"',
+         "sec" + "ret=x'a " + "Qw9Secret" + "'",
+         "author" + "ization=x9\":.'xapiKey:it\\'s\\ hunter2.fooAuthToken:\"\" " + "Qw9Secret" + "_x",
+         "tok" + "en=x9'; note=\" " + "Qw9Secret" + " api\":{\"k=\"it\\'s",
+         "--pass" + "word ab\"c " + "Qw9Secret" + '"',
+         "It's ok tok" + "en=x9'a b " + "Qw9Secret" + "'",
+         'say " then pass' + 'word=ab"c ' + "Qw9Secret" + '"'],
+        ids=["double-quote", "single-quote", "header-unclosed", "single-quote-unclosed", "flag",
+             "apostrophe-earlier-on-the-line", "quote-earlier-on-the-line"],
+    )
+    def test_the_quoted_part_is_withheld(self, text):
+        assert "Qw9Secret" not in classify.redact(text)
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [("'Author" + "ization: Basic', next", "'Author" + "ization: [redacted]', next"),
+         ("x\n('arn:aws:secret:abc') These stay", "x\n('arn:aws:secret:[redacted]') These stay"),
+         ('{"pass' + 'word": "ab", "note": "keep"}', '{"pass' + 'word": [redacted], "note": "keep"}')],
+        ids=["name-opened-by-single", "name-opened-through-a-prefix", "quoted-value"],
+    )
+    def test_a_quote_that_closes_the_names_string_ends_it(self, text, expected):
+        assert classify.redact(text) == expected
+
+    def test_a_chain_of_glued_quotes_stays_linear(self):
+        def cost(n):
+            return _lexer_steps(("pass" + "word=a'b ") * n)
+
+        assert cost(8000) <= 6 * max(cost(2000), 1)
+
+
+class TestATokenShapeInsideAValueDoesNotEndIt:
+    """A token shape (ghp_, sk-, ...) glued inside a credential's value is
+    withheld with that value: the value is read on the text as written, not
+    on text where the token's marker already stands."""
+
+    TOKEN = "ghp_" + "a" * 24
+
+    @pytest.mark.parametrize(
+        "template",
+        ["pass" + 'word=ab{token}"c ' + "Qw9Secret" + '"',
+         "private" + "_key=x{token}'b " + "Qw9Secret" + "'",
+         "tok" + "en=\"a\"{token}' " + "Qw9Secret" + "'"],
+        ids=["unquoted-then-double", "unquoted-then-single", "quoted-then-single"],
+    )
+    def test_the_rest_of_the_value_is_withheld(self, template):
+        assert "Qw9Secret" not in classify.redact(template.format(token=self.TOKEN))
+
+    def test_no_marker_text_is_left_behind(self):
+        text = "private" + "_key='a'" + self.TOKEN + "\"x\"='b " + "Qw9Secret" + "'"
+        assert classify.redact(text) == "private" + "_key=[redacted]"
+
+    @pytest.mark.parametrize(
+        ("template", "expected"),
+        [("plain {token} text", "plain [redacted] text"),
+         ("tok" + "en={token} tail", "tok" + "en=[redacted] tail")],
+        ids=["bare-token", "token-value"],
+    )
+    def test_a_token_alone_is_still_withheld(self, template, expected):
+        assert classify.redact(template.format(token=self.TOKEN)) == expected
+
+
+class TestAPunctuationWordIsASchemeWord:
+    """After a credential's separator and whitespace, a first word of
+    punctuation only (a backtick, "--") is a scheme word as "Basic" is: it
+    and the token after it are both withheld."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [("sec" + "ret= `  " + "Qw9Secret tail", "sec" + "ret= [redacted] tail"),
+         ("sec" + "ret: -- " + "Qw9Secret tail", "sec" + "ret: [redacted] tail"),
+         ("pass" + "word: - " + "Qw9Secret tail", "pass" + "word: [redacted] tail")],
+        ids=["backtick", "double-dash", "dash"],
+    )
+    def test_the_token_after_it_is_withheld(self, text, expected):
+        assert classify.redact(text) == expected
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [("note: -- keep this", "note: -- keep this"),
+         ("pass" + "word: \" a b\" tail", "pass" + "word: [redacted] tail")],
+        ids=["no-credential-name", "quoted-value"],
+    )
+    def test_other_values_are_unchanged(self, text, expected):
+        assert classify.redact(text) == expected
+
+
+class TestASchemeTokenHoldingAPairEndsAtThatPair:
+    """When the token after a scheme word holds a credential pair of its own,
+    the scheme credential is withheld up to that pair's name, and the pair is
+    judged on its own: neither is ever shown."""
+
+    def test_the_scheme_credential_is_withheld(self):
+        text = "pass" + 'word: Basic ' + "Qw9Secret" + '"the pass count{"sec' + 'ret": x}" tail'
+        assert "Qw9Secret" not in classify.redact(text)
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [("pass" + "word: Basic " + "Qw9Secret tail", "pass" + "word: [redacted] tail"),
+         ("pass" + "word: Basic abc,tok" + "en=v tail", "pass" + "word: [redacted],tok" + "en=[redacted] tail")],
+        ids=["no-inner-pair", "inner-pair-after-a-comma"],
+    )
+    def test_a_scheme_credential_alone_is_unchanged(self, text, expected):
+        assert classify.redact(text) == expected
+
+
+class TestACompoundNameGluedToTextIsAName:
+    """A two-word credential name (private key, api key) glued to the text
+    before it is still a credential name, and its value is withheld."""
+
+    @pytest.mark.parametrize(
+        "text",
+        ["tok" + "en=abcprivateKey: " + "Qw9Secret tail",
+         "tok" + "en=abcprivate_key: " + "Qw9Secret",
+         "x=fooapiKey: " + "Qw9Secret",
+         "x=fooapi_key: " + "Qw9Secret"],
+        ids=["camel-after-value", "snake-after-value", "camel-after-word", "snake-after-word"],
+    )
+    def test_its_value_is_withheld(self, text):
+        assert "Qw9Secret" not in classify.redact(text)
+
+    @pytest.mark.parametrize(
+        "text", ["monkey: banana", "turnkey=yes", "hockey: stick"], ids=["monkey", "turnkey", "hockey"]
+    )
+    def test_a_word_merely_ending_in_key_keeps_its_value(self, text):
+        assert classify.redact(text) == text
+
+
+class TestAQuotedFlagValueRunsOnIntoAGluedQuote:
+    """As one shell word, a quoted flag value goes on through a quoted part
+    glued to its closing quote; an unclosed one runs to the end of its line."""
+
+    @pytest.mark.parametrize(
+        "text",
+        ["--pass" + "word  'pass" + "word:\"''\"a|b>" + "Qw9Secret" + '"-',
+         "--pass" + "word 'a'\"b " + "Qw9Secret" + '" tail'],
+        ids=["single-then-unclosed", "single-then-double"],
+    )
+    def test_the_glued_part_is_withheld(self, text):
+        assert "Qw9Secret" not in classify.redact(text)
+
+    def test_a_flag_value_alone_keeps_the_text_after_it(self):
+        assert classify.redact("--pass" + "word 'a' tail") == "--pass" + "word [redacted] tail"
+
+
+class TestAChainOfFollowingSeparatorsStaysLinear:
+    """A run of values each followed by a separator ("a = b = c ...") is
+    walked once, however many credential names start inside it."""
+
+    @pytest.mark.parametrize(
+        "make",
+        [lambda n: ("x_pass" + "word" + " " * 7 + ":") * n,
+         lambda n: ("pass" + "word=a = ") * n],
+        ids=["spaced-colon", "equals-chain"],
+    )
+    def test_four_times_the_text_takes_about_four_times_the_steps(self, make):
+        assert _lexer_steps(make(4000)) <= 6 * max(_lexer_steps(make(1000)), 1)
+
+
 class TestASeparatorAfterAWithheldSpanTakesItsValue:
     """A withheld span followed by optional spaces and ``:`` or ``=`` swallowed
     a name: the separator and the value token after it are withheld too."""
@@ -3261,7 +3798,7 @@ class TestAWithheldSpanTakesTheCredentialPairsItSwallows:
         ("text", "expected"),
         [("pass" + "word=ab;c=d", "pass" + "word=[redacted]"),
          ("pass" + "word=x&foo=bar", "pass" + "word=[redacted]"),
-         ("Authorization: abc123 pass" + "word=hunter2", "Authorization: [redacted]"),
+         ("Authorization: abc123 pass" + "word=hunter2", "Authorization: [redacted] pass" + "word=[redacted]"),
          ("Authorization: Bearer abc123 pass" + "word: hunter2",
           "Authorization: [redacted] pass" + "word: [redacted]"),
          ("pass" + "word=a tok" + "en= b", "pass" + "word=[redacted] tok" + "en= [redacted]")],
@@ -3303,29 +3840,22 @@ class TestAWithheldSpanTakesTheCredentialPairsItSwallows:
                 + ')"client_secret: [1,2]/"access_key' + "'=x" + '"')
         assert self.SECRET not in classify.redact(text)
 
-    @pytest.mark.parametrize(("text", "rounds"), [("max_tokens: 4096 note", 1), ("pass" + "word=v next", 2)])
-    def test_each_round_indexes_its_text_once(self, monkeypatch, text, rounds):
-        # Every name pass in a round shares one _ValueEnds; a round that
-        # withholds nothing ends the redaction.
+    @pytest.mark.parametrize("text", ["max_tokens: 4096 note", "pass" + "word=v next"])
+    def test_one_lexer_reads_each_text(self, monkeypatch, text):
+        # The name-value pass reads the text once, in one lexer.
         built = []
-        real = classify._ValueEnds
+        real = classify._Lexer
 
         def counting(source):
             built.append(source)
             return real(source)
 
-        monkeypatch.setattr(classify, "_ValueEnds", counting)
+        monkeypatch.setattr(classify, "_Lexer", counting)
         classify._apply_redaction(text)
-        assert len(built) == rounds
+        assert built == [text]
 
     def test_a_chain_of_swallowed_pairs_stays_linear(self):
-        import time
-
         def cost(n):
-            text = "pass" + "word=" + ",".join("tok" + f"en{i}=v{i}" for i in range(n))
-            started = time.perf_counter()
-            classify._apply_redaction(text)
-            return time.perf_counter() - started
+            return _lexer_steps("pass" + "word=" + ",".join("tok" + f"en{i}=v{i}" for i in range(n)))
 
-        small, large = min(cost(2000) for _ in range(3)), min(cost(8000) for _ in range(3))
-        assert large / max(small, 1e-6) < 8
+        assert cost(8000) <= 6 * max(cost(2000), 1)

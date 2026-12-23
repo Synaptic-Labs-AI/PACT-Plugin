@@ -19,6 +19,7 @@ import urllib.error
 import urllib.request
 
 import pytest
+import visualizer_census as census
 
 from visualizer import cli, settings
 from visualizer import server as server_module
@@ -788,8 +789,10 @@ class TestServerSideRedaction:
 class TestDepthCappedLeavesAreRedacted:
     """A string leaf at or past the depth cap is redacted and bounded too."""
 
-    @pytest.mark.parametrize("depth", [4, 5, 6])
-    def test_string_leaf_at_depth(self, depth):
+    # Depths 4 and 5 keep the leaf (redacted and capped); depth 6 puts the
+    # leaf's mapping past the cap, so it becomes the "[truncated]" marker.
+    @pytest.mark.parametrize("depth, kept", [(4, True), (5, True), (6, False)])
+    def test_string_leaf_at_depth(self, depth, kept):
         from visualizer import classify
 
         leaf = _PLANTED_SECRETS[2] + " " + "x" * (settings.MAX_FIELD_CHARS + 50)
@@ -805,7 +808,7 @@ class TestDepthCappedLeavesAreRedacted:
         value = trimmed
         while isinstance(value, dict) and "k" in value:
             value = value["k"]
-        if isinstance(value, dict):
+        if kept:
             assert value["leaf"].startswith("[redacted]")
             assert len(value["leaf"]) <= settings.MAX_FIELD_CHARS
         else:
@@ -837,7 +840,13 @@ class TestTerminalOutputStripsControls:
         assert not any(ch in out for ch in ("\x1b", "\x07", "\x9b"))
 
 
-def _write_session(root_dir, events, *, slug="proj", session_id="s1", age_s=0.0):
+def _write_session(root_dir, events, *, slug="proj", session_id="s1", age_s=0.0,
+                   writer_shapes=True):
+    """Write a journal; every event must be a shape a real writer emits,
+    unless ``writer_shapes`` is False for a test that needs a bad one."""
+    events = [{"v": 1, "ts": "2026-11-01T10:00:00Z", **event} for event in events]
+    if writer_shapes:
+        census.assert_writer_shapes(events)
     session = root_dir / "pact-sessions" / slug / session_id
     session.mkdir(parents=True, exist_ok=True)
     path = session / "session-journal.jsonl"
@@ -899,7 +908,8 @@ class TestRunStatusOneRule:
 
     def test_paused_before_exit_reads_paused(self, tmp_path):
         root_dir = tmp_path / "root"
-        _write_session(root_dir, [_START, {"type": "session_paused", "pr_number": 1}, _END])
+        _write_session(root_dir, [_START, {"type": "session_paused", "pr_number": 1, "pr_url": "u", "branch": "b",
+             "worktree_path": "/w", "consolidation_completed": True}, _END])
         assert _both_views(root_dir, tmp_path) == (
             ("paused", "session_end"), ("paused", "session_end"),
         )
@@ -1035,12 +1045,8 @@ class TestCloudFollowsTheRealWriters:
         payload = self._model(tmp_path, [{**self._LOCAL, "lead_address": "main"}],
                               team_files={"pact-roster.jsonl": roster_lines})
         names = {agent["name"] for agent in payload["agents"]}
-        assert {"coder-a", "legacy-kind"} <= names
-        assert not names & {"dup", "future-version", "not-intent"}
-        from visualizer import roster
-
-        intents = roster.load_team(tmp_path / "root", "team-c").intents
-        assert [(seed.name, seed.agent_id) for seed in intents][:1] == [("coder-a", "agent-1")]
+        assert "coder-a" in names
+        assert not names & {"dup", "future-version", "legacy-kind", "not-intent"}
 
     def test_a_roster_beside_a_config_is_not_read(self, tmp_path):
         roster_lines = json.dumps({"v": 1, "k": "intent", "tu": "t", "name": "ghost", "type": "x"})
@@ -1068,11 +1074,11 @@ class TestCloudFollowsTheRealWriters:
         assert leads[0]["stats"]["events"] >= 1
 
 
-def _build(tmp_path, events, *, tasks=None, team="team-t"):
+def _build(tmp_path, events, *, tasks=None, team="team-t", writer_shapes=True):
     from visualizer import discovery, model
 
     root_dir = tmp_path / "root"
-    _write_session(root_dir, [{**_START, "team": team}, *events])
+    _write_session(root_dir, [{**_START, "team": team}, *events], writer_shapes=writer_shapes)
     if tasks is not None:
         tasks_dir = root_dir / "tasks" / team
         tasks_dir.mkdir(parents=True, exist_ok=True)
@@ -1307,13 +1313,14 @@ class TestGateCardsAndKeyCollisions:
 class TestBlankSubjectNeverSplits:
     @pytest.mark.parametrize("blank", ["", "(no subject)"])
     def test_a_blank_subject_snapshot_stays_on_its_card(self, tmp_path, blank):
+        # The writers record "(no subject)"; an empty subject is a reader defence.
         payload = _build(tmp_path, [
             _snapshot("2", "occ-real", subject="real subject"),
             {"type": "session_start", "session_id": "s1", "project_dir": "/x/proj",
              "source": "compact"},
             _snapshot("2", "occ-blank", subject=blank),
             _snapshot("2", "occ-real-2", subject="real subject"),
-        ])
+        ], writer_shapes=bool(blank))
         cards = [task for task in payload["tasks"] if task["id"] == "2"]
         assert [card["key"] for card in cards] == ["2:occ-real"]
         assert cards[0]["subject"] == "real subject"
@@ -1322,9 +1329,10 @@ class TestBlankSubjectNeverSplits:
         payload = _build(tmp_path, [
             _snapshot("3", "occ-blank", subject=""),
             _snapshot("3", "occ-real", subject="named later"),
-        ])
+        ], writer_shapes=False)
         cards = [task for task in payload["tasks"] if task["id"] == "3"]
         assert [card["key"] for card in cards] == ["3:occ-blank"]
+        assert cards[0]["subject"] == "named later"
 
 
 def _events_of(payload, event_type):
@@ -1362,7 +1370,7 @@ class TestEventsCarryStageInputs:
     def test_dispatch_decision_agent_is_its_name_and_null_stays_null(self, tmp_path):
         payload = _build(tmp_path, [
             {"type": "dispatch_decision", "decision": "ALLOW", "name": "coder-a"},
-            {"type": "dispatch_decision", "decision": "WARN", "name": None},
+            {"type": "dispatch_decision", "decision": "WARN"},
         ])
         named, unnamed = _events_of(payload, "dispatch_decision")
         assert named["agent"] == "coder-a" and named["severity"] == "success"
@@ -1410,7 +1418,7 @@ class TestClassifyFollowsTheWriters:
             {"type": "pin_marker_write", "route": "pin-memory", "command": "add",
              "outcome": "written"},
             {"type": "pin_prune_skipped", "outcome": "declined", "pin_count": 3,
-             "reason": "user kept them"},
+             "age_distribution": {}, "reason": "user kept them"},
             {"type": "variety_assessed", "task_id": "1", "variety": {
                 "novelty": {"score": 3, "rationale": "r"}, "scope": 2, "uncertainty": 2, "risk": 1}},
         ])
@@ -1595,11 +1603,14 @@ class TestServerBoundsItsWork:
             # Ask for the big file and do not read, so the server blocks
             # mid-body on an unkeyed (evictable) request.
             victim.sendall(b"GET /static/big.txt HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
-            time.sleep(0.3)
+            # Read the first bytes: the response has started, and the rest of
+            # the body is still unsent when the keyed request evicts it.
+            victim.settimeout(5)
+            first = victim.recv(65536)
+            assert first.startswith(b"HTTP/1.1 200"), first[:80]
             status, _ = _get(live_server.server_port, "/api/health", live_server.key)
             assert status == 200
-            victim.settimeout(5)
-            received = 0
+            received = len(first)
             try:
                 while True:
                     chunk = victim.recv(1 << 20)
@@ -2599,3 +2610,26 @@ class TestForegroundLaunchTakesTheLock:
         monkeypatch.setenv(cli._INSTANCE_ENV, "inherited")
         assert cli.main(["--state-dir", state, "--root", str(tmp_path)]) == 0
         assert seen == [True, False]
+
+
+class TestCliRejectsMalformedInputs:
+    def test_an_overflowing_pid_is_no_state(self, tmp_path):
+        state_dir = tmp_path / "state"
+        cli.write_state(state_dir, _state(5, pid=2**70, instance_id="i"))
+        assert cli.read_state(state_dir) is None
+        args = cli.build_parser().parse_args(["--stop", "--state-dir", str(state_dir)])
+        assert cli.cmd_stop(args) == 0
+
+    def test_a_long_project_dir_basename_is_a_clear_error(self, tmp_path, capsys):
+        long_dir = tmp_path / ("p" * 129)
+        long_dir.mkdir()
+        assert cli.main(["--list", "--project-dir", str(long_dir), "--root", str(tmp_path)]) == 2
+        assert "1 to 128 characters" in capsys.readouterr().err
+
+    def test_a_root_project_dir_is_a_clear_error(self, tmp_path, capsys):
+        assert cli.main(["--list", "--project-dir", "/", "--root", str(tmp_path)]) == 2
+        assert "names no directory" in capsys.readouterr().err
+
+    def test_bidi_controls_are_stripped_from_list_rows(self):
+        text = "proj" + "\u202e" + "gnp" + "\u2066" + "x" + "\u200f" + "\u061c"
+        assert cli._terminal(text) == "projgnpx"

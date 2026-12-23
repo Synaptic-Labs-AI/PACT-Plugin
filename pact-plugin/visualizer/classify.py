@@ -68,9 +68,6 @@ HANDOFF_LEGACY_ALIASES: dict[str, str] = {
 # --- Redaction --------------------------------------------------------------
 
 REDACTED = "[redacted]"
-# Between redaction rounds only: a marker for a withheld quoted value that
-# closed. Every one becomes REDACTED before returning.
-_CLOSED_MARK = "[redacted\ue000]"
 
 # Credential-shaped values. Each match is replaced whole by REDACTED.
 _SECRET_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -82,9 +79,6 @@ _SECRET_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"xox[abprs]-[A-Za-z0-9-]{10,}"),
     re.compile(r"(?i)bearer\s+[A-Za-z0-9._~+/=-]{8,}"),
 )
-# The Bearer pattern above; its span is carried past a credential pair it
-# swallows ("Bearer access_token: v"), like any value.
-_BEARER = _SECRET_VALUE_PATTERNS[-1]
 
 # A PEM private key block, from its BEGIN line to the nearest END line. Found
 # by _pem_spans with two forward searches per block, not by a lazy
@@ -139,9 +133,6 @@ _SECRET_LAST_SEGMENTS = frozenset({"cookie", "cookies"})
 _STRING_SECRET_LAST_SEGMENTS = frozenset({"tokens"})
 _STRING_SECRET_NAMES = frozenset({"pass"})
 _SECRET_LAST_SEGMENT_AFTER_A_PREFIX = frozenset({"pass"})
-# A leading number in an assignment's value, ending at the value's end or a
-# separator: ``4096`` in ``max_tokens=4096,password=v``.
-_LEADING_NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?=$|[,;&])")
 # Adjacent segment pairs that spell a credential: ``api_key``, ``x-api-key``.
 _SECRET_SEGMENT_PAIRS = frozenset({("api", "key"), ("access", "key"), ("private", "key")})
 
@@ -242,568 +233,6 @@ def _redact_uncached(text: str) -> str:
     return _apply_redaction(text) if _may_hold_secret(text) else text
 
 
-def _apply_redaction(text: str) -> str:
-    """Every redaction pass, with no pre-check (tests compare it against redact).
-
-    Self-delimiting values (key blocks, token shapes, Bearer tokens) are
-    replaced first, so a name's value that runs into one reads as one word.
-    The name and flag passes then all find their spans in that same text and
-    the union is replaced once: no name pass sees another's marker, so none
-    can move the quote that closes a value another is judging.
-    """
-    text = _replace_spans(text, _pem_spans(text))
-    for pattern in _SECRET_VALUE_PATTERNS:
-        if pattern is not _BEARER:
-            text = pattern.sub(REDACTED, text)
-    # A second round over the replaced text can only withhold more: a marker
-    # now joins text glued after a closed value ('--secret="["v') to it.
-    for _ in range(2):
-        # One _ValueEnds per text: every name pass shares its match indexes.
-        ends = _ValueEnds(text)
-        spans = _with_trailing_values(text, _name_spans(text, ends), ends)
-        if not spans:
-            # Nothing withheld leaves the text as it was, so a second round
-            # would find nothing either.
-            break
-        text = _replace_spans(text, spans)
-    return text.replace(_CLOSED_MARK, REDACTED)
-
-
-def _with_trailing_values(
-    text: str, spans: list[tuple[int, int]], ends: _ValueEnds
-) -> list[tuple[int, int]]:
-    """Each span, carried over a separator that directly follows it and the
-    value token after that separator ('password=abcprivateKey =V'): the span
-    swallowed a name, whose value goes too."""
-    carried: list[tuple[int, int]] = []
-    for start, end in spans:
-        separator = _TRAILING_SEPARATOR.match(text, end)
-        if separator is not None and end > start:
-            value_end = ends.plain(separator.end(), len(text))
-            if value_end is not None:
-                end = value_end
-        carried.append((start, end))
-    return carried
-
-
-def _name_spans(text: str, ends: _ValueEnds) -> list[tuple[int, int]]:
-    """The Bearer, Authorization, URL password, assignment and flag value spans."""
-    spans = _extended_spans(text, _BEARER, 0, ends)
-    _scan_names(text, _authorization_value, spans, ends)
-    spans.extend((match.end(1), match.end() - 1) for match in _URL_USERINFO.finditer(text))
-    _scan_names(text, _assignment_value, spans, ends)
-    spans.extend(_extended_spans(text, _SECRET_FLAG, 3, ends))
-    return spans
-
-
-def _replace_spans(text: str, spans: list[tuple[int, int]]) -> str:
-    """``text`` with each run of overlapping or touching spans replaced by one
-    REDACTED marker.
-
-    A run whose last value was quoted and closed (by its quote, or by the
-    character that ends glued text after it) gets _CLOSED_MARK instead, so the
-    next round ends a value glued to the marker where that value ended.
-    """
-    out: list[str] = []
-    cursor = 0
-    run_start = run_end = -1
-    last_start = -1
-
-    def flush() -> None:
-        quoted = text[last_start] in "\"'"
-        closed = text[run_end - 1] in "\"'" or (run_end < len(text) and text[run_end] in _GLUE_ENDS)
-        out.append(text[cursor:run_start])
-        out.append(_CLOSED_MARK if quoted and closed else REDACTED)
-
-    for start, end in sorted(span for span in spans if span[1] > span[0]):
-        if run_end >= 0 and start <= run_end:
-            if end >= run_end:
-                run_end, last_start = end, start
-            continue
-        if run_end >= 0:
-            flush()
-            cursor = run_end
-        run_start, run_end, last_start = start, end, start
-    if run_end >= 0:
-        flush()
-        cursor = run_end
-    out.append(text[cursor:])
-    return "".join(out)
-
-
-def _extended_spans(
-    text: str, pattern: re.Pattern[str], group: int, ends: _ValueEnds
-) -> list[tuple[int, int]]:
-    """The span of ``group`` in each ``pattern`` match, carried past swallowed pairs.
-
-    A span ends where the match does, unless it runs into a credential name
-    (or a secret flag) with its own separator, whose value is then withheld
-    too (_ValueEnds.extend). Scanning resumes after the match.
-    """
-    spans: list[tuple[int, int]] = []
-    search = 0
-    while True:
-        match = pattern.search(text, search)
-        if match is None:
-            return spans
-        start = match.start(group)
-        end = match.end(group)
-        if pattern is _SECRET_FLAG:
-            end = ends.flag_value_end(start, end, len(text))
-        spans.append((start, ends.extend(start, end, len(text))))
-        search = match.end()
-
-# ``name = value`` / ``name: value`` / ``"name": value`` assignments and
-# Authorization headers under any name. The name stays; the value goes. An
-# assignment's name must hold a credential word (_ASSIGNMENT_WORDS) and is then
-# judged by segment (is_secret_key), so ``max_tokens: 4096`` keeps its value
-# and its value is scanned as ordinary text. An unquoted value runs to the next
-# whitespace. An Authorization name (any name with an "authorization" segment)
-# loses the word after the separator AND the token after it, so a custom
-# scheme's credential never stays visible.
-#
-# Every ``name<sep>`` in a text, found in one linear pass: a name is a maximal
-# run of ``[\w.-]`` (the look-behind starts it only where a run begins, and
-# the look-ahead-then-backreference takes the whole run atomically, so it is
-# never given back character by character), optionally closed by a
-# quote, then ``:`` or ``=``. Judging the name in code, instead of a lazy
-# ``\b[\w.-]*?word`` that restarts at every word boundary, keeps a long run of
-# short words linear.
-_NAME_AND_SEPARATOR = re.compile(
-    r"(?<![\w.-])((?=(?P<run>[\w.-]+))(?P=run)[\"']?)(\s*[:=]\s*)"
-)
-# (?i) as in the passes: a scheme word may hold a letter that folds to ASCII.
-_SCHEME_WORD = re.compile(r"(?i)[A-Za-z][A-Za-z0-9-]*[ \t]+")
-_SPACE = re.compile(r"\s")
-_SPACE_OR_QUOTE = re.compile(r"[\s'\"]")
-# What ends text glued after a closing quote: whitespace, a quote (a further
-# quoted part), JSON structure, or a shell metacharacter.
-_GLUE_ENDS = ",}];&|()<>"
-_GLUE_STOP = re.compile(r"[\s'\",}\];&|()<>\\]")
-# A separator that follows a withheld span: the span swallowed a name.
-_TRAILING_SEPARATOR = re.compile(r"[ \t]*[:=][ \t]*")
-
-
-class _MatchIndex:
-    """Every start of one pattern's matches below one bound, found lazily once.
-
-    A search from any offset returns the match at the first known start at or
-    after it, so a chain of values that each look ahead for the same pattern
-    scans the text once in total, not once per value. A match attempt at a
-    position does not depend on where the search began, so the answer equals
-    ``pattern.search(text, position, bound)``.
-    """
-
-    def __init__(self, pattern: re.Pattern[str], text: str, bound: int, origin: int) -> None:
-        self._pattern = pattern
-        self._text = text
-        self._bound = bound
-        self._origin = origin
-        self._scanned = origin
-        self._starts: list[int] = []
-        self._matches: list[re.Match[str]] = []
-
-    def search(self, position: int) -> re.Match[str] | None:
-        if position < self._origin:
-            return self._pattern.search(self._text, position, self._bound)
-        index = bisect.bisect_left(self._starts, position)
-        while index == len(self._starts) and self._scanned < self._bound:
-            match = self._pattern.search(self._text, self._scanned, self._bound)
-            if match is None:
-                self._scanned = self._bound
-                break
-            self._starts.append(match.start())
-            self._matches.append(match)
-            self._scanned = match.start() + 1
-            index = bisect.bisect_left(self._starts, position)
-        return self._matches[index] if index < len(self._starts) else None
-
-
-class _ValueEnds:
-    """Where a value that starts at a given offset ends, without rescanning.
-
-    The scanner may ask for many values that run to the same far-away
-    whitespace (a chain of rejected names); the stop positions are indexed
-    once per text and found by bisection, so each answer costs O(log n).
-    Quoted values end at their closing quote; unquoted ones at the next
-    whitespace (plain) or the next whitespace or quote (header credential).
-    """
-
-    def __init__(self, text: str) -> None:
-        self._text = text
-        self._spaces: list[int] | None = None
-        self._stops: list[int] | None = None
-        self._indexes: dict[tuple[re.Pattern[str], int], _MatchIndex] = {}
-        self._extended: dict[tuple[int, int], tuple[int, int]] = {}
-        self._words: dict[tuple[int, int], int] = {}
-        self._glue_stops: list[int] | None = None
-        self._unescaped: dict[tuple[int, int, int], int] = {}
-
-    @staticmethod
-    def _next(stops: list[int], position: int, bound: int) -> int:
-        index = bisect.bisect_left(stops, position)
-        return min(stops[index], bound) if index < len(stops) else bound
-
-    def _quoted(self, start: int, bound: int) -> int | None:
-        """End of a quoted value at ``start``, or None when none starts there.
-
-        The value runs to the first unescaped matching quote and then on
-        through any glued non-whitespace, further quoted parts included, like
-        a shell word (``"abc"V``, ``'a'"V"``). A quote with no unescaped match
-        withholds the rest of its line.
-        """
-        quote = self._text[start]
-        if quote not in "\"'":
-            return None
-        close = self._closing(start, bound)
-        if close == start + 1:
-            return self._after_empty_quotes(close + 1, bound)
-        if close < 0:
-            return self._line_end(start, bound)
-        return self._word_end(close + 1, bound)
-
-    def _closing(self, start: int, bound: int) -> int:
-        """Offset of the first unescaped quote matching ``text[start]``, or -1."""
-        quote = self._text[start]
-        position = start + 1
-        while True:
-            close = self._text.find(quote, position, bound)
-            if close < 0:
-                return -1
-            slashes = 0
-            while close - slashes - 1 > start and self._text[close - slashes - 1] == "\\":
-                slashes += 1
-            if slashes % 2 == 0:
-                return close
-            position = close + 1
-
-    def _line_end(self, start: int, bound: int) -> int:
-        end = self._text.find("\n", start, bound)
-        return bound if end < 0 else end
-
-    def _word_end(self, position: int, bound: int) -> int:
-        """End of the glued non-whitespace from ``position``, quoted parts whole.
-
-        A JSON structural character (``,`` ``}`` ``]``) or a shell
-        metacharacter (``;`` ``&`` ``|`` ``(`` ``)`` ``<`` ``>``) also ends it,
-        so a compact object ('{"token":"abc","note":"keep"}') loses only its
-        value.
-
-        Every offset this walk passes ends where it ends; remembering them
-        keeps a run of glued quoted values linear.
-        """
-        visited: list[int] = []
-        while True:
-            known = self._words.get((position, bound))
-            if known is not None:
-                end = known
-                break
-            visited.append(position)
-            if position >= bound or self._text[position].isspace() or self._text[position] in _GLUE_ENDS:
-                end = position
-                break
-            if self._text[position] == "\\":
-                # Outside quotes a backslash makes the next character part of
-                # the word, as in a shell: \' is a literal quote, "\ " a space.
-                position += 2
-                continue
-            if self._text[position] in "\"'":
-                close = self._closing(position, bound)
-                if close < 0:
-                    end = self._line_end(position, bound)
-                    break
-                position = close + 1
-                continue
-            if self._glue_stops is None:
-                self._glue_stops = [m.start() for m in _GLUE_STOP.finditer(self._text)]
-            position = self._next(self._glue_stops, position + 1, bound)
-        for offset in visited:
-            self._words[(offset, bound)] = end
-        return end
-
-    def _after_empty_quotes(self, position: int, bound: int) -> int:
-        """End of a value that opens with empty quotes: ``''V`` and ``""V``.
-
-        Text glued straight after the empty quotes is the value (the quotes
-        hold nothing), up to whitespace or a quote, carried past any
-        credential pair it swallows (``""token =&v``).
-        """
-        if position >= bound or self._text[position].isspace() or self._text[position] in "\"'":
-            return position
-        if self._stops is None:
-            self._stops = [m.start() for m in _SPACE_OR_QUOTE.finditer(self._text)]
-        return self.extend(position, self._next(self._stops, position, bound), bound)
-
-    def extend(self, start: int, end: int, bound: int) -> int:
-        """``end``, carried past every credential pair the span swallows.
-
-        A value that runs into a credential name with its own separator
-        (``password=a,token= b``, ``Authorization: abc123 password: v``)
-        takes that pair's value too, and so on along a run-together chain,
-        so no swallowed pair leaves its own value visible. A non-credential
-        pair inside a value (``password=ab;c=d``) changes nothing.
-        """
-        # The walk is a fixed sequence of (search, end) states, so every state
-        # it passes through ends where this walk ends. Remembering them lets
-        # the next value in a run-together chain, which starts at a state this
-        # walk already passed, finish at once instead of re-walking the chain.
-        search = start
-        visited: list[tuple[int, int]] = []
-        while True:
-            known = self._extended.get((search, bound))
-            if known is not None and known[0] == end:
-                end = known[1]
-                break
-            visited.append((search, end))
-            pair = self.search(_NAME_AND_SEPARATOR, search, bound)
-            flag = self.search(_SECRET_FLAG, search, bound)
-            if flag is not None and flag.start() < end and (pair is None or flag.start() < pair.start()):
-                end = max(end, flag.end())
-                search = flag.start(3)
-                continue
-            if pair is None or pair.start() >= end:
-                break
-            name = pair.group(1).rstrip("\"'").lstrip(".-")
-            if _is_credential_name(name):
-                # A swallowed pair's value may open with a scheme word
-                # ("password=Basic v"): take the word and its token.
-                # A pair with nothing after its separator has no value to
-                # take ('"... authorization=PASSWD":' ends at its quote).
-                after = self._header_token_end(pair.end(), bound)
-                if after > end and after > pair.end():
-                    end = after
-            search = pair.end()
-        for state_search, state_end in visited:
-            self._extended[(state_search, bound)] = (state_end, end)
-        return end
-
-    def search(self, pattern: re.Pattern[str], position: int, bound: int) -> re.Match[str] | None:
-        """``pattern.search(text, position, bound)``, from a per-bound index."""
-        index = self._indexes.get((pattern, bound))
-        if index is None:
-            index = self._indexes[(pattern, bound)] = _MatchIndex(pattern, self._text, bound, position)
-        return index.search(position)
-
-    def _header_token_end(self, start: int, bound: int) -> int:
-        """End of an optional scheme word plus one token, without extension."""
-        scheme = _SCHEME_WORD.match(self._text, start, bound)
-        if scheme is not None:
-            end = self._token_end(scheme.end(), bound)
-            if end > scheme.end():
-                return end
-        return self._token_end(start, bound)
-
-    def _token_end(self, start: int, bound: int) -> int:
-        """End of the plain value token at ``start``, without extension."""
-        if start >= bound:
-            return start
-        quoted = self._quoted(start, bound)
-        if quoted is not None:
-            return quoted
-        if self._text[start].isspace():
-            return start
-        if self._spaces is None:
-            self._spaces = [m.start() for m in _SPACE.finditer(self._text)]
-        return self._unescaped_stop(self._spaces, start, bound)
-
-    def flag_value_end(self, start: int, end: int, bound: int) -> int:
-        """End of a secret flag's value matched as ``text[start:end]``.
-
-        A quoted value continues only across a backslash glued to its closing
-        quote, and an unquoted one does not stop at an escaped space.
-        """
-        if self._text[start] in "\"'":
-            # Only an escape glued to the closing quote ('a' then \' then 'b v')
-            # continues the value, as one shell word; other glued text, such as
-            # a separator, stays the trailing-value rule's.
-            close = self._closing(start, bound)
-            if 0 <= close < bound - 1 and self._text[close + 1] == "\\":
-                return max(end, self._word_end(close + 1, bound))
-            return end
-        if self._spaces is None:
-            self._spaces = [m.start() for m in _SPACE.finditer(self._text)]
-        return max(end, self._unescaped_stop(self._spaces, start, bound))
-
-    def plain(self, start: int, bound: int) -> int | None:
-        """End of ``"..."``, ``'...'`` or a run of non-space at ``start``."""
-        if start >= bound:
-            return None
-        if self._text.startswith(_CLOSED_MARK, start):
-            # A withheld closed value: text glued to it goes too, up to
-            # where glued text after a closing quote ends.
-            return self.extend(start, self._word_end(start + len(_CLOSED_MARK), bound), bound)
-        quoted = self._quoted(start, bound)
-        if quoted is not None:
-            return self.extend(start, quoted, bound)
-        if self._text[start].isspace():
-            return None
-        if self._spaces is None:
-            self._spaces = [m.start() for m in _SPACE.finditer(self._text)]
-        return self.extend(start, self._unescaped_stop(self._spaces, start, bound), bound)
-
-    def _unescaped_stop(self, stops: list[int], start: int, bound: int) -> int:
-        """The first stop at or after ``start`` that no backslash escapes.
-
-        As in a shell, a backslash makes the next character part of the word,
-        so an escaped space or quote does not end the token.
-        """
-        end = self._next(stops, start, bound)
-        if end >= bound or not self._escaped(start, end):
-            return end
-        # Past the first stop, a backslash run cannot reach back before
-        # ``start`` (a stop lies between), so each later stop's answer is the
-        # same for every start: remember it, and a chain stays linear.
-        position = end + 1
-        visited: list[int] = []
-        while True:
-            end = self._next(stops, position, bound)
-            known = self._unescaped.get((id(stops), end, bound))
-            if known is not None:
-                end = known
-                break
-            if end >= bound or not self._escaped(0, end):
-                break
-            visited.append(end)
-            position = end + 1
-        for stop in visited:
-            self._unescaped[(id(stops), stop, bound)] = end
-        return end
-
-    def _escaped(self, start: int, position: int) -> bool:
-        """True when an odd run of backslashes ends just before ``position``."""
-        slashes = 0
-        while position - slashes - 1 >= start and self._text[position - slashes - 1] == "\\":
-            slashes += 1
-        return slashes % 2 == 1
-
-    def _credential(self, start: int, bound: int) -> int | None:
-        if start >= bound:
-            return None
-        quoted = self._quoted(start, bound)
-        if quoted is not None:
-            return self.extend(start, quoted, bound)
-        if self._text[start] in "\"'" or self._text[start].isspace():
-            return None
-        if self._stops is None:
-            self._stops = [m.start() for m in _SPACE_OR_QUOTE.finditer(self._text)]
-        return self.extend(start, self._unescaped_stop(self._stops, start, bound), bound)
-
-    def after_space(self, start: int) -> bool:
-        return start > 0 and self._text[start - 1].isspace()
-
-    def scheme_and_plain(self, start: int, bound: int) -> int | None:
-        """End of a first word and the plain value after it, or None if no
-        such word starts at ``start``. A word followed by a separator is a
-        name, not a scheme."""
-        scheme = _SCHEME_WORD.match(self._text, start, bound)
-        if scheme is None or self._text.startswith((":", "="), scheme.end()):
-            return None
-        end = self.plain(scheme.end(), bound)
-        pair = self.search(_NAME_AND_SEPARATOR, scheme.end(), bound)
-        if end is not None and pair is not None and pair.start() < end:
-            name = pair.group(1).rstrip("\"'").lstrip(".-")
-            if _is_credential_name(name):
-                # The word after the scheme holds a credential pair of its own
-                # ("Basic abc,token=v"): that pair is judged on its own, so
-                # its value ends by its own rule, not inside this token.
-                return None
-        return end
-
-    def header(self, start: int, bound: int) -> int | None:
-        """End of an optional scheme word plus its credential at ``start``."""
-        scheme = _SCHEME_WORD.match(self._text, start, bound)
-        # A word followed by a separator is a name ("abcprivateKey =v"), not a
-        # scheme; the separator after it is the trailing-value rule's.
-        if scheme is not None and not self._text.startswith((":", "="), scheme.end()):
-            end = self._credential(scheme.end(), bound)
-            if end is not None:
-                return end
-        return self._credential(start, bound)
-
-
-def _scan_names(
-    text: str, judge, found: list[tuple[int, int]] | None = None, ends: _ValueEnds | None = None
-) -> str:
-    """Apply ``judge`` to every ``name<sep>`` in ``text``, left to right.
-
-    ``judge(name, ends, value_start, bound)`` sees one name whose value
-    starts at ``value_start`` and may not reach past ``bound``. It returns:
-    None to leave the name alone (scanning resumes after its separator);
-    ``("redact", end)`` to replace ``text[value_start:end]``; or
-    ``("isolate", keep, end)`` to keep ``text[value_start:keep]`` and scan
-    ``text[keep:end]`` on its own, so no name inside it reaches past ``end``.
-    Inside an isolated span both kinds of name are judged (_judge_any), as a
-    rejected value was once redacted whole on its own. Isolated spans nest
-    inside one another and are scanned in place, never by recursion, so a
-    chain of rejected names stays linear and cannot exhaust the stack.
-    """
-    out: list[str] = []
-    position = 0
-    search_from = 0
-    bounds: list[tuple[int, object, bool]] = [(len(text), judge, False)]
-    if ends is None:
-        ends = _ValueEnds(text)
-    def leave_region() -> int:
-        end, _, header_tail = bounds.pop()
-        if header_tail:
-            # The value's last word may be a header name whose separator lies
-            # just past the value: resume there when that name is redacted.
-            start = end
-            while start > position and (text[start - 1].isalnum() or text[start - 1] in "_.-"):
-                start -= 1
-            outer_bound = bounds[-1][0]
-            match = _NAME_AND_SEPARATOR.match(text, start, outer_bound) if start < end else None
-            if match is not None:
-                name = match.group(1).rstrip("\"'").lstrip(".-")
-                verdict = _authorization_value(name, ends, match.end(), outer_bound)
-                if verdict is not None and verdict[0] == "redact":
-                    return start
-        return end
-
-    while True:
-        while len(bounds) > 1 and search_from >= bounds[-1][0]:
-            search_from = leave_region()
-        bound, active, _ = bounds[-1]
-        match = ends.search(_NAME_AND_SEPARATOR, search_from, bound)
-        if match is None:
-            if len(bounds) == 1:
-                break
-            search_from = leave_region()
-            continue
-        # A leading "-" or "." is punctuation, not part of the name (--pass,
-        # .token): the name starts at its first word character.
-        name = match.group(1).rstrip("\"'").lstrip(".-")
-        verdict = active(name, ends, match.end(), bound)
-        if verdict is None:
-            search_from = match.end()
-        elif verdict[0] == "redact":
-            out.append(text[position:match.end()])
-            out.append(REDACTED)
-            if found is not None:
-                found.append((match.end(), verdict[1]))
-            position = search_from = verdict[1]
-        else:
-            kind, keep, end = verdict
-            search_from = keep
-            if end > keep:
-                bounds.append((end, _judge_any, kind == "isolate-header"))
-    out.append(text[position:])
-    return "".join(out)
-
-
-def _authorization_value(name: str, ends: _ValueEnds, start: int, bound: int):
-    if "authorization" not in _fold_name(name):
-        return None
-    end = ends.header(start, bound)
-    if end is None:
-        return None
-    if "authorization" in _name_segments(name):
-        return ("redact", end)
-    # A rejected name (unauthorization): its own value is scanned on its own,
-    # and a header name that ends it ("no Authorization : V") is still caught.
-    return ("isolate-header", start, end)
-
-
 # The credential words a name must contain to be judged as an assignment
 # (after folding, so DB_PAſſWORD and paßword qualify). An authorization name
 # is the header pass's, never this one's.
@@ -813,51 +242,476 @@ _ASSIGNMENT_WORDS: tuple[str, ...] = (
 )
 
 
-def _assignment_value(name: str, ends: _ValueEnds, start: int, bound: int):
-    folded = _fold_name(name)
-    if not any(word in folded for word in _ASSIGNMENT_WORDS):
-        return None
-    end = ends.plain(start, bound)
-    if end is None:
-        return None
-    if _is_string_secret_name(name):
-        number = _LEADING_NUMBER.match(ends._text, start, end)
-        if number is not None:
-            # A count under a pass/tokens name (max_tokens=4096) is not text:
-            # keep it, and scan the rest of its value token on its own.
-            return ("isolate", number.end(), end)
-    if is_secret_key(name) or _is_string_secret_name(name):
-        # After a separator and whitespace ("password: Basic v"), any first
-        # word may be a scheme, as for an Authorization header: the word and
-        # the token after it both go. A value glued to its separator
-        # ("password=a token= b") is one word, as in a shell assignment.
-        if ends.after_space(start):
-            return ("redact", ends.scheme_and_plain(start, bound) or end)
-        return ("redact", end)
-    # A rejected name (max_tokens, tokenizer, passes): its own value token is
-    # scanned on its own, so a word inside it never becomes a name that
-    # reaches past it.
-    return ("isolate", start, end)
+def _apply_redaction(text: str) -> str:
+    """Every redaction pass, with no pre-check (tests compare it against redact).
 
-
-def _is_credential_name(name: str) -> bool:
-    """True for a name whose value the assignment or Authorization rule withholds."""
-    return (is_secret_key(name) or _is_string_secret_name(name)
-            or "authorization" in _name_segments(name))
-
-
-def _judge_any(name: str, ends: _ValueEnds, start: int, bound: int):
-    """Inside an isolated value: either rule may claim the name.
-
-    An Authorization name that the header rule redacts wins; otherwise the
-    assignment rule decides, as a rejected value once went through every pass
-    on its own. A rejected header here claims nothing, so the names in its
-    value stay visible to both rules.
+    Every pass finds its spans in the original text: key blocks, token shapes
+    (Bearer included), URL userinfo, and the name-value lexer. The union is
+    replaced once, so no pass reads another's output and none can move the
+    quote that ends a value another is judging.
     """
-    header = _authorization_value(name, ends, start, bound)
-    if header is not None and header[0] == "redact":
-        return header
-    return _assignment_value(name, ends, start, bound)
+    spans = _pem_spans(text)
+    for pattern in _SECRET_VALUE_PATTERNS:
+        spans.extend(match.span() for match in pattern.finditer(text))
+    spans.extend((match.end(1), match.end() - 1) for match in _URL_USERINFO.finditer(text))
+    spans.extend(_Lexer(text).spans())
+    return _replace_spans(text, spans)
+
+
+def _replace_spans(text: str, spans: list[tuple[int, int]]) -> str:
+    """``text`` with each run of overlapping or touching spans replaced by one
+    REDACTED marker."""
+    out: list[str] = []
+    cursor = 0
+    run_start = run_end = -1
+    for start, end in sorted(span for span in spans if span[1] > span[0]):
+        if run_end >= 0 and start <= run_end:
+            run_end = max(run_end, end)
+            continue
+        if run_end >= 0:
+            out.append(text[cursor:run_start])
+            out.append(REDACTED)
+            cursor = run_end
+        run_start, run_end = start, end
+    if run_end >= 0:
+        out.append(text[cursor:run_start])
+        out.append(REDACTED)
+        cursor = run_end
+    out.append(text[cursor:])
+    return "".join(out)
+
+
+# Whether a quoted part may close on a later line. True: a part continues
+# across line breaks to a closing quote on a later line, and only a part that
+# never closes is withheld to the end of its own line. False: every part
+# ends at its own line's end.
+_QUOTES_CROSS_LINES = True
+
+# Whitespace is exactly these four characters; every other character,
+# NBSP and the Unicode line separators included, continues a word.
+_WS = " \t\r\n"
+# What ends glued text outside a value's own quotes: JSON structure and the
+# shell metacharacters.
+_GLUE_ENDS = ",}];&|()<>"
+# A name (a maximal run of word characters, "." and "-") followed by an
+# optional quote, then the separator, the longest form first, with optional
+# whitespace around it. The look-behind starts a name only where a run
+# begins, and the look-ahead-then-backreference takes the whole run
+# atomically, so a long run is never retried character by character.
+_PAIR = re.compile(r"(?<![\w.-])(?=(?P<name>[\w.-]+))(?P=name)([\"']?)\s*(::=|:=|\?=|\+=|=>|:|=)(\s*)")
+# A separator token alone, for a word that ends in one.
+_SEPARATOR_TOKEN = re.compile(r"::=|:=|\?=|\+=|=>|:|=")
+# A separator after a withheld value (the R12 "followed by" rule).
+_FOLLOWING_SEPARATOR = re.compile(r"\s*(?:::=|:=|\?=|\+=|=>|:|=)\s*")
+# A scheme word: letter-led letters, digits and ._~+/- , or punctuation only.
+_SCHEME = re.compile(r"[^\W\d_](?:[^\W_]|[._~+/-])*|[^\w \t\r\n\"'\\:=]+")
+# A secret flag's name and separator, without its value, so a flag inside
+# another flag's value is found too. Any whitespace may separate a flag from
+# its value (taken whole, so it never gives back a character to become the
+# value), and the value may not start with "-" or a named whitespace.
+_FLAG_NAME = re.compile(
+    _SECRET_FLAG.pattern.split("(=|[ \\t]+)", 1)[0]
+    + r"(=|(?=(?P<gap>\s+))(?P=gap))(?![- \t\r\n])"
+)
+# A whole number under a count-like name (max_tokens=4096): kept.
+_WHOLE_NUMBER = re.compile(r"[+-]?\d+(?:\.\d+)?(?=[ \t\r\n,;&]|$)")
+# A whole number filling a value exactly (under a quote-opened name).
+_WHOLE_NUMBER_ONLY = re.compile(r"[+-]?\d+(?:\.\d+)?")
+# The R17 compound names: a run ending in one of these, once folded and with
+# "_" "-" "." removed, is a credential even when glued to text before it.
+_COMPOUND_ENDINGS = ("privatekey", "apikey", "accesskey")
+_NAME_PUNCTUATION = re.compile(r"[_.-]")
+
+# Stops for the word walks (_Lexer._walk). Unquoted before a glue stop, and
+# glued continuation after a quoted part: whitespace, a backslash, a quote or
+# a glue stop. Unquoted after a glue stop: whitespace or a backslash only.
+_STOPS_OPEN = re.compile(r"[ \t\r\n\\'\",}\];&|()<>]")
+_STOPS_PLAIN = re.compile(r"[ \t\r\n\\]")
+
+
+@functools.lru_cache(maxsize=4096)
+def _credential_kind(name: str) -> str:
+    """"" (not a credential), "count" (kept when its value is a whole
+    number), "authorization" (always scheme mode) or "secret"."""
+    if not any(word in _fold_name(name) for word in _ASSIGNMENT_WORDS) \
+            and "authorization" not in _fold_name(name):
+        return ""
+    if "authorization" in _name_segments(name):
+        return "authorization"
+    if _is_string_secret_name(name):
+        return "count"
+    if is_secret_key(name):
+        return "secret"
+    folded = _NAME_PUNCTUATION.sub("", _fold_name(name))
+    return "secret" if folded.endswith(_COMPOUND_ENDINGS) else ""
+
+
+class _Lexer:
+    """The name-value pass: one left-to-right shell-word reading of a text.
+
+    Every name followed by a separator is found, at every position, and each
+    credential's value is read from its own separator as one shell word:
+    bash single quotes, double quotes with \\" and \\\\ escapes, a backslash
+    outside quotes joining the next character, glue stops only outside the
+    value's own quotes, and whitespace of exactly space, tab, CR and LF. Each
+    walk is memoised by its state at every stop it passes, and quotes are
+    paired from precomputed indexes, so the pass is linear in the text.
+    """
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._n = len(text)
+        self._ends: dict[tuple[str, int], int] = {}
+        self._followed: dict[tuple[int, int], int] = {}
+
+    # The indexes below are built on first use: most texts hold no credential
+    # pair, and then none is needed.
+
+    @functools.cached_property
+    def _single(self) -> list[int]:
+        return [m.start() for m in re.finditer("'", self._text)]
+
+    @functools.cached_property
+    def _double(self) -> list[int]:
+        return [m.start() for m in re.finditer('"', self._text) if not self._escaped(m.start())]
+
+    @functools.cached_property
+    def _newlines(self) -> list[int]:
+        return [m.start() for m in re.finditer("\n", self._text)]
+
+    @functools.cached_property
+    def _quotes(self) -> list[int]:
+        return sorted(self._single + self._double)
+
+    @functools.cached_property
+    def _open_stops(self) -> list[int]:
+        return [m.start() for m in _STOPS_OPEN.finditer(self._text)]
+
+    @functools.cached_property
+    def _plain_stops(self) -> list[int]:
+        return [m.start() for m in _STOPS_PLAIN.finditer(self._text)]
+
+    @functools.cached_property
+    def _openers(self) -> dict[int, int]:
+        return self._lex_openers()
+
+    @functools.cached_property
+    def _opener_positions(self) -> list[int]:
+        return sorted(self._openers)
+
+    @functools.cached_property
+    def _spaces(self) -> list[int]:
+        return [m.start() for m in re.finditer(r"[ \t\r\n]", self._text)]
+
+    # --- quotes -------------------------------------------------------------
+
+    def _escaped(self, position: int) -> bool:
+        slashes = 0
+        while position - slashes - 1 >= 0 and self._text[position - slashes - 1] == "\\":
+            slashes += 1
+        return slashes % 2 == 1
+
+    @staticmethod
+    def _after(positions: list[int], position: int) -> int | None:
+        index = bisect.bisect_right(positions, position)
+        return positions[index] if index < len(positions) else None
+
+    def _line_end(self, position: int) -> int:
+        end = self._after(self._newlines, position - 1)
+        return self._n if end is None else end
+
+    def _part(self, quote_at: int) -> tuple[int, bool]:
+        """(closing quote offset, True), or (end of its line, False) when the
+        quoted part at ``quote_at`` never closes."""
+        positions = self._single if self._text[quote_at] == "'" else self._double
+        close = self._after(positions, quote_at)
+        line_end = self._line_end(quote_at)
+        if close is None or (not _QUOTES_CROSS_LINES and close > line_end):
+            return line_end, False
+        return close, True
+
+    def _lex_openers(self) -> dict[int, int]:
+        """Each quote that opens a part in the text's own shell reading, with
+        the offset its part ends at (its closing quote, or its line's end)."""
+        openers: dict[int, int] = {}
+        stops = sorted(self._single + [m.start() for m in re.finditer('"', self._text)]
+                       + [m.start() for m in re.finditer(r"\\", self._text)])
+        index, position = 0, 0
+        while index < len(stops):
+            at = stops[index]
+            if at < position:
+                index += 1
+                continue
+            if self._text[at] == "\\":
+                position = at + 2
+            elif self._text[at] == "'" or not self._escaped(at):
+                end, _closed = self._part(at)
+                openers[at] = end
+                position = end + 1
+            index += 1
+        return openers
+
+    # --- words --------------------------------------------------------------
+
+    def _walk(self, mode: str, position: int) -> int:
+        """End of a word walked from ``position`` in ``mode``.
+
+        "open": unquoted, no glue stop passed yet; "plain": unquoted after a
+        glue stop (quotes open nothing); "glued": continuation after a closed
+        quoted part, which a glue stop ends.
+        """
+        text, visited = self._text, []
+        while True:
+            stops = self._plain_stops if mode == "plain" else self._open_stops
+            stop = self._after(stops, position - 1)
+            stop = self._n if stop is None else stop
+            known = self._ends.get((mode, stop))
+            if known is not None:
+                end = known
+                break
+            visited.append((mode, stop))
+            if stop >= self._n:
+                end = self._n
+                break
+            char = text[stop]
+            if char in _WS:
+                end = stop
+                break
+            if char == "\\":
+                if stop + 1 < self._n and text[stop + 1] == "\n":
+                    end = stop + 1
+                    break
+                position = stop + 2
+                continue
+            if char in _GLUE_ENDS:
+                if mode == "glued":
+                    end = stop
+                    break
+                mode, position = "plain", stop + 1
+                continue
+            close, closed = self._part(stop)
+            if not closed:
+                end = close
+                break
+            mode, position = "glued", close + 1
+        end = min(end, self._n)
+        for state in visited:
+            self._ends[state] = end
+        return end
+
+    def word_end(self, start: int) -> int:
+        """End of the shell word that starts at ``start`` (``start`` if none)."""
+        if start >= self._n or self._text[start] in _WS:
+            return start
+        if self._text[start] in "'\"":
+            close, closed = self._part(start)
+            return self._walk("glued", close + 1) if closed else close
+        return self._walk("open", start)
+
+    def _enclosing_close(self, name_start: int, separator_end: int, value_start: int) -> int | None:
+        """Where the string a quote-opened name sits in closes, or None.
+
+        The name is quote-opened when a quote glued before it (or before its
+        glued prefix) opened a part, in the text's own reading, that is still
+        open at the separator. A closer, or an empty pair, opens nothing. The
+        name's string ends at its own line, so a value that separator
+        whitespace carries onto a later line is not enclosed: it starts with
+        fresh quote state.
+        """
+        if value_start > self._line_end(name_start):
+            return None
+        # The opener is judged by the text's own quote state over the whole
+        # glued prefix: parts never nest, so only the last part opened before
+        # the name can still be open at it, and it must open inside the
+        # prefix (no whitespace between it and the name).
+        index = bisect.bisect_left(self._opener_positions, name_start) - 1
+        if index < 0:
+            return None
+        quote_at = self._opener_positions[index]
+        space = bisect.bisect_left(self._spaces, name_start) - 1
+        if space >= 0 and self._spaces[space] > quote_at:
+            return None
+        end = self._openers[quote_at]
+        if end < separator_end:
+            return None
+        return end
+
+    def _value_spans(self, value_start: int, enclosing: int | None) -> list[tuple[int, int]]:
+        """The spans of one value word read from ``value_start``.
+
+        Under a quote-opened name the value runs to the enclosing string's
+        closing quote, which is kept, and goes on after it as glued text.
+        """
+        if enclosing is None:
+            return [(value_start, self.word_end(value_start))]
+        if enclosing >= self._n or self._text[enclosing] not in "'\"":
+            return [(value_start, enclosing)]  # never closes: to its line's end
+        return [(value_start, enclosing), (enclosing + 1, self._walk("glued", enclosing + 1))]
+
+    # --- pairs --------------------------------------------------------------
+
+    def _pairs(self) -> list[tuple[int, int, int, str, bool, int]]:
+        """(name start, separator end, value start, kind, spaced, quote) per
+        credential pair; ``quote`` is the offset of a quote between the name
+        and its separator, or -1."""
+        pairs = []
+        for match in _PAIR.finditer(self._text):
+            kind = _credential_kind(match.group(1))
+            if not kind:
+                continue
+            pairs.append((match.start(), match.end(3), match.end(), kind,
+                          bool(match.group(4)), match.end(1) if match.group(2) else -1))
+        return pairs
+
+    def spans(self) -> list[tuple[int, int]]:
+        text, spans = self._text, []
+        pairs = self._pairs()
+        names = [pair[0] for pair in pairs]
+        for name_start, separator_end, value_start, kind, spaced, quote in pairs:
+            enclosing = self._enclosing_close(name_start, separator_end, value_start)
+            if quote >= 0 and quote in self._openers:
+                # A quote between the name and its separator that opens a part:
+                # the value also runs inside that part to its closer, then on
+                # as glued text, and both readings are withheld. A count-like
+                # name keeps this reading only when the whole part is a number.
+                close = self._openers[quote]
+                if not (kind == "count" and self._whole_number_to(value_start, close)):
+                    if close < self._n and text[close] in "'\"":
+                        close = self._walk("glued", close + 1)
+                    spans.extend(self._with_following([(value_start, max(value_start, close))]))
+            if kind == "count" and self._keeps_number(value_start, enclosing):
+                continue
+            spans.extend(self._value_reading(value_start, enclosing,
+                                             kind == "authorization" or spaced, names))
+        for match in _FLAG_NAME.finditer(text):
+            enclosing = self._enclosing_close(match.start(1), match.end(1), match.end())
+            spans.extend(self._value_reading(match.end(), enclosing, False, names))
+        return spans
+
+    def _value_reading(self, value_start: int, enclosing: int | None, scheme_mode: bool,
+                       names: list[int]) -> list[tuple[int, int]]:
+        """The withheld spans of one value (a pair's or a flag's)."""
+        text = self._text
+        if enclosing == value_start and enclosing < self._n and text[enclosing] in "'\"":
+            # The name's string closes at the value's first character:
+            # withhold both readings, the closer and its glued continuation,
+            # and a fresh value read from there as if the name were not
+            # quote-opened.
+            spans = self._with_following(self._value_spans(value_start, enclosing))
+            fresh = [(value_start, self.word_end(value_start))]
+            if scheme_mode and fresh[0][1] > value_start:
+                fresh = [(value_start, self._scheme_end(value_start, fresh[0][1], names))]
+            return spans + self._with_following(fresh)
+        value = self._value_spans(value_start, enclosing)
+        if scheme_mode and enclosing is None and value[0][1] > value_start:
+            value = [(value_start, self._scheme_end(value_start, value[0][1], names))]
+        return self._with_following(value)
+
+    def _keeps_number(self, value_start: int, enclosing: int | None) -> bool:
+        """True when a count-like name's value is a whole number to keep.
+
+        Under a quote-opened name the whole enclosed value must be the number:
+        everything up to the string's closer, with nothing glued after it.
+        """
+        if enclosing is None:
+            return _WHOLE_NUMBER.match(self._text, value_start) is not None
+        return self._whole_number_to(value_start, enclosing)
+
+    def _whole_number_to(self, value_start: int, close: int) -> bool:
+        """True when ``[value_start, close)`` is exactly a whole number, ``close``
+        is a real closing quote, and nothing is glued after it."""
+        if close >= self._n or self._text[close] not in "'\"":
+            return False
+        if not _WHOLE_NUMBER_ONLY.fullmatch(self._text, value_start, close):
+            return False
+        return self._walk("glued", close + 1) == close + 1
+
+    def _with_following(self, value: list[tuple[int, int]]) -> list[tuple[int, int]]:
+        """``value`` with its last span carried by the "followed by" rule."""
+        start, end = value[-1]
+        return [*value[:-1], (start, self._followed_end(start, end))]
+
+    def _scheme_end(self, start: int, first_end: int, names: list[int]) -> int:
+        """End of a scheme word and the credential word after it (R14)."""
+        text = self._text
+        if not _SCHEME.fullmatch(text, start, first_end):
+            return first_end
+        if _FOLLOWING_SEPARATOR.match(text, first_end):
+            return first_end  # a name with its own separator, not a scheme
+        second = first_end
+        while second < self._n and text[second] in " \t":
+            second += 1
+        if second == first_end or second >= self._n or text[second] in _WS:
+            return first_end
+        second_end = self.word_end(second)
+        # A credential pair inside the credential word: the extent stops at
+        # that pair's name (and a delimiter directly before it); the pair is
+        # read on its own.
+        index = bisect.bisect_left(names, second)
+        if index < len(names) and names[index] < second_end:
+            cut = names[index]
+            if cut > second and not (text[cut - 1].isalnum() or text[cut - 1] == "_"):
+                cut -= 1
+            return first_end if cut <= second else cut
+        return second_end
+
+    def _followed_end(self, start: int, end: int) -> int:
+        """``end``, carried over each separator that follows the word
+        ``[start, end)`` and the word after it.
+
+        The separator may also end the word itself, after separator
+        whitespace that does not end a word (NBSP and the like) and outside a
+        quoted part of the word. Every state this walk passes ends where the
+        walk ends, so a chain of values ("a = b = c ...") is walked once.
+        """
+        visited: list[tuple[int, int]] = []
+        while True:
+            known = self._followed.get((start, end))
+            if known is not None:
+                end = known
+                break
+            visited.append((start, end))
+            separator = _FOLLOWING_SEPARATOR.match(self._text, end)
+            if separator is not None:
+                after = separator.end()
+            elif self._ends_in_separator(start, end):
+                after = end
+                while after < self._n and self._text[after] in " \t\r\n":
+                    after += 1
+            else:
+                break
+            following = self.word_end(after)
+            if following <= end:
+                break
+            start, end = after, following
+        for state in visited:
+            self._followed[state] = end
+        return end
+
+    def _ends_in_separator(self, start: int, end: int) -> bool:
+        """True when the word ``[start, end)`` ends in non-word-ending
+        whitespace and then a separator, outside any quoted part of the word."""
+        text = self._text
+        separator = end
+        while separator > start and end - separator < 3 and text[separator - 1] in ":=?+>":
+            separator -= 1
+        if separator == end or not _SEPARATOR_TOKEN.fullmatch(text, separator, end):
+            return False
+        gap = separator
+        while gap > start and text[gap - 1].isspace() and text[gap - 1] not in _WS:
+            gap -= 1
+        if gap == separator:
+            return False
+        # Outside a quoted part: walk the word's parts up to the separator.
+        position = start
+        while True:
+            quote = self._after(self._quotes, position - 1)
+            if quote is None or quote >= separator:
+                return True
+            close, closed = self._part(quote)
+            if not closed or close >= separator:
+                return False
+            position = close + 1
 
 
 def is_secret_key(key: object) -> bool:

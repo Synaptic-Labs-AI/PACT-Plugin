@@ -21,63 +21,71 @@ it describes.
   (titles, details, subjects, handoff fields, raw payloads, the session list's
   `team` and `project_dir`) passes `classify.redact` before it is bounded: credential-shaped values (GitHub, Anthropic/OpenAI-style,
   AWS, Slack tokens, bearer tokens, PEM private keys) become `[redacted]`,
-  and assignments keep the name and lose the value. That covers credential
-  names in any case or style (`AWS_SECRET_ACCESS_KEY=`, `GITHUB_TOKEN=`,
-  `DB_PASSWORD=`, `DB_PASS=`, `PRIVATE_KEY=`, `apiKey:`, npm `_authToken=`), a quote between
-  the name and the separator (`"password": "…"`), the flags `--password`,
-  `--passwd`, `--token`, `--secret`, `--api-key`, `--access-token`,
-  `--auth-token`, `--client-secret` and `--private-key` followed by `=v` or ` v`, URL userinfo
-  (`://user:[redacted]@host`), and an authorization header under any name whose
-  segments include `authorization` (`Authorization:`, `Proxy-Authorization:`,
-  `HTTP_AUTHORIZATION:`, `requestAuthorization=`, `x-authorization:`): after
-  its `:` or `=`, a word and the token that follows it become `[redacted]`
-  together, so the credential of any scheme, known or custom, is withheld. A
-  name that only contains the letters (`unauthorization=`) has its value
-  scanned again instead, and prose with no separator after the word
-  (`authorization failed`) is unchanged. This also withholds some plain
-  values (`authorizationType=NONE`, or the next words of `authorization: step
-  passed`); that over-redaction is accepted. An unquoted redacted value runs to the
-  next whitespace. A quoted one runs like a shell word: to its first unescaped
-  matching quote, then on through glued text, quoted parts included, up to
-  whitespace, a JSON `,` `}` `]` or a shell `;` `&` `|` `(` `)` `<` `>`. Outside
-  quotes, a backslash makes the next character part of every value: an
-  unquoted value, glued text after a closing quote, an authorization
-  credential, a secret flag's value and a swallowed pair's token (`\'` is a
-  literal quote, `\ ` a literal space). So `password='it'\''s v' tail` and
-  `password=it\'s\ v tail` are both withheld up to ` tail`, and
-  `Authorization: Basic a\ v`, `--password it\'s\ v` and
-  `password=a,token= it\'s\ v` all lose `v`. A quoted flag value continues
-  only across a backslash glued to its closing quote. So
-  `password="ab"cd next` and `password="a\"b" next` both keep only `next`,
-  and `{"token":"abc","note":"keep me"}` keeps `,"note":"keep me"}`. An
-  unclosed quote withholds the rest of its line and no more. Text after the
-  value and whitespace is not part of it (`password="ab" next` keeps `next`).
-  A pattern inside a value cannot end it early: `token:" v authorization=x":`
-  loses everything after `token:`. The value of a non-credential name is
-  scanned again, so
-  `note=GITHUB_TOKEN=x` still loses `x`. Empty quotes glued directly to text
-  do not end the value (`password=''v` loses `v`); empty quotes followed by
-  whitespace are a complete empty value (`password='' v` keeps `v`). A withheld span
-  followed, after optional spaces, by `:` or `=` has swallowed a name, so that
-  separator and the next token are withheld too: `password=abcprivateKey =v`,
-  `HTTP_AUTHORIZATION=abcprivateKey ="v"` and `--password api_key =v` all lose
-  `v`. A word followed by `:` or `=` is therefore a name, not an authorization
-  scheme word. A span that itself ends in a credential name and its separator
-  takes the next token as well (`Authorization: abc123 password: v`,
-  `password=a,token= v`); one ending in a non-credential name
-  (`password=ab;c= d`) keeps `d`. Under any credential name, when whitespace
-  follows the separator, the value's first word is read as a scheme and the
-  token after it is withheld with it, as for an authorization header:
-  `password: Basic v`, `X-Api-Key: Token v`, `DB_PASS: Custom v` and
-  `client_secret= Digest v` all lose `v`, and `password: hunter2 retry` also
-  loses `retry` (accepted over-redaction). When the token after the scheme word
-  holds a credential pair of its own (a credential name and its separator),
-  the value is the first word only and that pair keeps its own rule:
-  `password: Basic abc,token=""" v"` becomes
-  `password: [redacted] abc,token=[redacted]`. A value glued to its separator stays
-  one word (`password:hunter2 retry` keeps `retry`), and neither a quoted
-  value nor empty quotes count as a scheme word (`password='' next` keeps
-  `next`). A raw mapping key withholds its
+  and a credential name keeps its name and separator and loses its value.
+  Name-value redaction is one shell-word lexer pass, and its spans are
+  computed on the original text and unioned with the pattern passes above
+  (PEM blocks, token shapes, bearer tokens, URL userinfo
+  `://user:[redacted]@host`). Credential names are caught in any case or style
+  (`AWS_SECRET_ACCESS_KEY=`, `GITHUB_TOKEN=`, `DB_PASSWORD=`, `DB_PASS=`,
+  `PRIVATE_KEY=`, `apiKey:`, npm `_authToken=`), with a quote between the name
+  and the separator (`"password": "v"`), and a compound name glued to the text
+  before it (`token=abcprivateKey: v tail` becomes
+  `token=[redacted] [redacted]`).
+  If a quote between the name and the separator opens a part, the part up to
+  its closer is withheld as well (`abcprivateKey"="\tSECRET x"` loses
+  everything after `"=`). A separator is `:`, `=`, `:=`, `::=`, `?=`, `+=` or
+  `=>`, with any whitespace around it, a newline included
+  (`API_KEY:=abc123 next` keeps ` next`).
+  A value is one shell word. Only space, tab, `\r` and `\n` end it, so NBSP and
+  other Unicode spaces do not. An unquoted value runs to whitespace, past
+  every glue stop. A quote glued into it opens a quoted part that joins the word
+  (`password=ab"c v" tail` keeps only ` tail`), unless the value has already
+  passed a glue stop outside its own quotes. A `'` part closes at the next
+  `'`, with no escapes; a `"` part closes at the first unescaped `"`. Text
+  glued after a closing quote, further quoted parts and backslash escapes
+  included, continues the word up to whitespace or a `,` `}` `]` `;` `&` `|`
+  `(` `)` `<` `>` outside the value's own quotes. So
+  `{"token":"abc","note":"keep me"}` keeps `,"note":"keep me"}`, and
+  `password='it'\''s v' tail` and `password=it\'s\ v tail` keep only ` tail`.
+  A quoted part that closes on a later line runs to that closer; one that never
+  closes ends at its line (`token:"abc def` loses everything after `token:`).
+  Empty quotes followed by whitespace are an empty value (`password='' v` keeps
+  ` v`).
+  A name opened by a quote that the lexer has open at the name and at its
+  separator (directly, or with only non-space text between; an empty pair `""`
+  never opens) takes that string as its value, up to the closer. The closer is
+  kept, and glued text after it continues the word by the rule above
+  (`echo "password: hunter2" next` keeps `" next`). When the closer is the
+  value's first character, the value read fresh from the separator is withheld
+  too (`"token:"''"a|b>X" tail` keeps only ` tail`). The string
+  ends at its own line unless it closes later, and a value that separator
+  whitespace carries onto a later line is never enclosed.
+  Every credential pair, wherever it appears, gets its own value, measured from
+  its own separator. A non-credential pair withholds nothing, but its value is
+  still scanned (`note=GITHUB_TOKEN=x` loses `x`, and `note="x token=v y"` loses
+  only `v`). A credential value that is followed by a separator also loses that
+  separator and the next word, repeatedly (`PASS=a = " v"` loses everything
+  after `PASS=`, and `password=a = b = c d` keeps only ` d`). The same holds
+  when the value's word ends in NBSP or a similar space plus a separator
+  (`password=abc\xa0= "x v"` loses everything after `password=`).
+  Under a credential name with whitespace after its separator, and under any
+  name with an `authorization` segment, a scheme word is withheld together with
+  the word after it. A scheme word is a letter-led word or one made only of
+  punctuation. Examples:
+  - `password: Basic v tail` and `Authorization=Basic abc next` keep only the
+    last word;
+  - `password: hunter2 retry` also loses `retry` (accepted over-redaction);
+  - an inner credential pair or secret flag in the second word cuts the span
+    before it, and keeps its own value: `password: Basic abc,token=x v2` keeps
+    `,token=` and ` v2`.
+  A value glued to its separator under a non-authorization name stays one word
+  (`api_key=Basic SECRETG` keeps ` SECRETG`). Prose with no separator is
+  unchanged (`authorization failed`). The secret flags `--password`, `--passwd`,
+  `--token`, `--secret`, `--api-key`, `--access-token`, `--auth-token`,
+  `--client-secret` and `--private-key` match in any case and spelling of their
+  words. They are followed by `=` or any whitespace, and lose one word, unless
+  that word starts with `-`. Where these rules leave an extent undecided, the
+  value is withheld to the end of its line. A raw mapping key withholds its
   whole value when, split into segments at `_`, `-`, `.` and camelCase, a
   segment ends in `token`, `apikey`, `accesskey` or `privatekey`, or in
   `secret`, `password` or `credential` with or without a plural `s`, or in
@@ -102,7 +110,10 @@ it describes.
   when it is a whole number (an optionally signed integer or decimal ending at
   whitespace, `,`, `;`, `&` or the end of the text), and anything after it is
   still scanned: `max_tokens=4096,password=v` keeps `4096` and loses `v`, while
-  `tokens=1abcDEF` and `tokens=1.2.3` are withheld whole. `pass` inside
+  `tokens=1abcDEF` and `tokens=1.2.3` are withheld whole. Under a quote-opened
+  name, or inside a part opened between a name and its separator, the number is
+  kept only when it is the whole enclosed value (`"pass:4096" next` keeps
+  `4096`; `"pass:4096&x=y z` loses everything after `pass:`). `pass` inside
   another word (`bypass`, `phase_pass_count`) is not a credential word. A structured value rendered as
   compact JSON (a dict, or dicts inside a list, in a handoff field) has every
   string leaf and every key redacted before it is encoded, and the encoded text
@@ -232,11 +243,10 @@ child does not take it, because its parent holds it. No browser open runs
 under the lock: every `--open`, for a new server, a reused one or `--detach`,
 runs after the lock is released, so a launch waiting on the lock never waits
 on a browser, and a launch that fails inside the lock opens nothing. The lock
-file must be
-owned by the user (else `lock file <path> is not owned by
-this user; remove it`), and a launch waits at most 5 s for it, then exits 1
-with `another launch holds <path>; retry in a moment, or stop the process
-holding it`.
+file must be owned by the user (else `lock file <path> is not owned by this
+user; remove it`), and a launch waits at most 5 s for it, then exits 1 with
+`another launch holds <path>; retry in a moment, or stop the process holding
+it`.
 
 Trusted files: `server.json`, and `server.log` when its tail is quoted, are read
 only when they are a regular file (opened without following a symlink and

@@ -63,6 +63,9 @@ _INSTANCE_ENV = "PACT_VIZ_INSTANCE_ID"
 _LOG_FILENAME = "server.log"
 _LAUNCH_FILENAME = "launch.html"
 _LAUNCH_DIR_PREFIX = "launch-"
+# The largest pid any POSIX system issues fits a C int; a larger one in a
+# state file would make os.kill raise OverflowError instead of being ignored.
+_MAX_PID = 2**31 - 1
 _LOCK_FILENAME = ".launch.lock"
 _BROWSER_WAIT_S = 3.0
 _LOCK_WAIT_S = 5.0
@@ -271,7 +274,7 @@ def read_state(state_dir: Path) -> dict | None:
         return None
     if not isinstance(port, int) or not isinstance(pid, int):
         return None
-    if not (0 < port <= 65535) or pid <= 0:
+    if not (0 < port <= 65535) or not (0 < pid <= _MAX_PID):
         return None
     for name in ("instance_id", "url", "key"):
         if not isinstance(payload.get(name), str) or not payload.get(name):
@@ -777,7 +780,11 @@ def _resolve_roots(args: argparse.Namespace) -> list[RootSpec]:
     )
 
 
-_TERMINAL_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+# C0/C1 controls, and the bidirectional controls that can reorder what a
+# terminal shows (ALM, LRM/RLM, the embeddings/overrides and the isolates).
+_TERMINAL_CONTROL = re.compile(
+    "[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]"
+)
 
 
 def _terminal(value: object) -> str:
@@ -786,7 +793,8 @@ def _terminal(value: object) -> str:
     Location: cli._terminal.
     Summary: Journal- and state-file-derived text reaches the operator's
              terminal through --list and --status; an embedded escape
-             sequence must not be able to rewrite or hide what is printed.
+             sequence or bidirectional control must not be able to rewrite,
+             reorder or hide what is printed.
     Used by: cmd_list, cmd_status.
     """
     return _TERMINAL_CONTROL.sub("", str(value))
@@ -1141,6 +1149,7 @@ def _serve_until_stopped(server, state_dir: Path, instance_id: str) -> int:
             current = read_state(state_dir)
             if current is not None and current.get("instance_id") == instance_id:
                 clear_state(state_dir)
+                _remove_launch_pages(state_dir)
     print("PACT Mission Control: stopped")
     return 0
 
@@ -1469,9 +1478,18 @@ def _check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> in
     if args.session is not None and not settings.SESSION_ID_RE.fullmatch(args.session):
         print("pact-viz: --session must match [A-Za-z0-9-]{8,64}", file=sys.stderr)
         return 2
-    args.selected_project = args.project or (
-        project_slug(args.project_dir) if args.project_dir else ""
-    )
+    args.selected_project = args.project or ""
+    if args.project_dir:
+        slug = project_slug(args.project_dir)
+        if not slug:
+            print("pact-viz: --project-dir names no directory (its basename is empty)",
+                  file=sys.stderr)
+            return 2
+        if not settings.PROJECT_LABEL_RE.fullmatch(slug):
+            print("pact-viz: --project-dir basename must be 1 to 128 characters",
+                  file=sys.stderr)
+            return 2
+        args.selected_project = slug
     return 0
 
 

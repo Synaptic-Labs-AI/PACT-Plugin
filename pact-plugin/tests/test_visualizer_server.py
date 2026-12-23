@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+import visualizer_census as census
 
 from visualizer import cli, demo, journal, model, server as server_module, settings
 
@@ -47,6 +48,8 @@ def stamp(minute: int = 0) -> str:
 
 
 def write_journal(root: Path, slug: str, session_id: str, events: list[dict]) -> Path:
+    """Events must have shapes the real writers emit."""
+    census.assert_writer_shapes(events)
     session_dir = root / "pact-sessions" / slug / session_id
     session_dir.mkdir(parents=True, exist_ok=True)
     path = session_dir / "session-journal.jsonl"
@@ -324,7 +327,7 @@ class TestSessionsRoute:
             "sess-2",
             [
                 {"v": 1, "type": "session_start", "ts": "2026-11-02T10:00:00Z",
-                 "project_dir": "/Users/dev/Second"},
+                 "session_id": "sess-2", "project_dir": "/Users/dev/Second"},
                 {"v": 1, "type": "session_end", "ts": "2026-11-02T10:01:00Z"},
             ],
         )
