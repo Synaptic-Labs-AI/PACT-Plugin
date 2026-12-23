@@ -1018,12 +1018,13 @@ def test_help_states_the_lane_and_own_tag_rules(help_text, clause):
     assert clause in " ".join(getattr(review_scratch, help_text).split()), (help_text, clause)
 
 
-def test_begin_lane_warns_of_residue_only_once_its_marker_is_written(lane_root, capsys):
+def test_begin_lane_warns_of_residue_only_once_its_marker_is_written(lane_root, capsys, monkeypatch):
     """A residue lane judged at the pre-prune check but refused later (here exit 3,
     free space) is not registered, so the warning saying it was is not printed."""
     lane = lane_root / "r01" / "sec-x"
     lane.mkdir()
-    rc, _out, err = _lane_begin(capsys, lane_root, "sec-x", min_free="1000000")
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _path: types.SimpleNamespace(free=0))
+    rc, _out, err = _lane_begin(capsys, lane_root, "sec-x", min_free="1")
     assert rc == review_scratch.BELOW_THRESHOLD, err
     assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
     assert RESIDUE_WARNING not in err
@@ -1060,12 +1061,33 @@ def test_begin_lane_refusal_says_what_becomes_of_the_lane(lane_root, capsys, mon
     rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
     assert rc == review_scratch.REFUSED, err
     kept = "" if made else " and left the lane in place"
-    assert f"{_q(lane)} {CHANGED} (it gained content); begin removed its own marker{kept}; choose" in err, err
+    said = f"{_q(lane)} {CHANGED} (it gained content); begin removed its own marker{kept}; if that directory is still "
+    said += "there, choose another --lane name or move it out of the round, then re-run"
+    assert said in err, err
     assert ("; begin removed the lane it made; pruned=-" in err) is made and "begin left the lane it made" not in err, err
     assert lane.exists() is not made and "failed=" not in err, err
 
 
-def test_begin_lane_refuses_a_lane_filled_just_before_its_marker(lane_root, capsys, monkeypatch):
+def test_begin_lane_never_says_it_left_a_lane_that_is_gone(lane_root, capsys, monkeypatch):
+    """A lane begin found, moved away before the check that follows its marker, is
+    not said to be left in place."""
+    lane = lane_root / "r01" / "sec-x"
+    lane.mkdir(mode=0o700)
+    real = review_scratch.write_lane_marker
+
+    def written_then_moved(*args, **kwargs):
+        created = real(*args, **kwargs)
+        os.rename(lane, lane_root.parent / "moved")
+        return created
+
+    monkeypatch.setattr(review_scratch, "write_lane_marker", written_then_moved)
+    rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
+    assert rc == review_scratch.REFUSED and not lane.exists(), err
+    assert f"{_q(lane)} {CHANGED} (cannot inspect it: " in err, err
+    assert "begin removed its own marker; if that directory is still there" in err and "in place" not in err, err
+
+
+def test_begin_lane_refuses_a_lane_filled_just_after_its_marker(lane_root, capsys, monkeypatch):
     """Content written into the lane just after its marker is written is caught by the
     check that follows: begin removes its own marker, refuses with exit 2 and
     leaves the lane, content and all, in place (named in failed=)."""
@@ -1080,7 +1102,7 @@ def test_begin_lane_refuses_a_lane_filled_just_before_its_marker(lane_root, caps
     monkeypatch.setattr(review_scratch, "write_lane_marker", filling)
     rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
     assert rc == review_scratch.REFUSED, err
-    assert f"{_q(lane)} {CHANGED} (it gained content); begin removed its own marker; choose" in err
+    assert f"{_q(lane)} {CHANGED} (it gained content); begin removed its own marker; if that directory" in err
     assert "; begin left the lane it made in place; pruned=-" in err
     assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
     assert (lane / "clone.txt").read_text() == "keep"
@@ -1328,7 +1350,7 @@ def test_begin_lane_refuses_a_lane_it_cannot_inspect_after_its_marker(lane_root,
         os.chmod(lane / "tmp", 0o700)
     assert rc == review_scratch.REFUSED, err
     assert f"lane directory {_q(lane)} {CHANGED} (cannot inspect it: [Errno 13] Permission denied" in err
-    assert "begin removed its own marker; choose" in err and "; begin left the lane it made in place; pruned=-" in err
+    assert "begin removed its own marker; if that directory" in err and "; begin left the lane it made in place; pruned=-" in err
     assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
     assert (lane / "tmp" / "work").read_text() == "keep"
 
@@ -1354,7 +1376,7 @@ def test_begin_lane_says_to_remove_its_marker_by_hand_when_it_cannot(lane_root, 
     assert rc == review_scratch.REFUSED, err
     assert (
         f"lane directory {_q(lane)} {CHANGED} (it gained content); begin could not remove its own marker "
-        f"([Errno 1] Operation not permitted: {marker!r}), so remove it by hand; choose"
+        f"([Errno 1] Operation not permitted: {marker!r}), so remove it by hand; if that directory"
     ) in err
     assert (lane_root / "r01" / marker).is_file()
     assert (lane / "f2").read_text() == "keep"
@@ -1988,12 +2010,14 @@ def test_begin_prints_its_rename_back_warning_when_it_then_refuses(tmp_path, cap
 
 
 def _place(path, kind, outside):
-    """Make kind at path: a file, a symlink to the directory outside, or an empty
-    or non-empty directory."""
+    """Make kind at path: a file, a symlink to the directory outside or to nothing, or
+    an empty or non-empty directory."""
     if kind == "file":
         path.write_text("hand-made")
     elif kind == "symlink":
         path.symlink_to(outside)
+    elif kind == "dangling-symlink":
+        path.symlink_to(outside / "nothing")
     else:
         path.mkdir(mode=0o700)
         if kind == "full-dir":
@@ -2017,21 +2041,21 @@ def _prune_keep_0_with(tmp_path, capsys, monkeypatch, name, kind, late):
     (outside / "keep.txt").write_text("not the tool's")
     entry = root / name
     made = []
-    if late:
-        real_present = review_scratch.leftovers_still_present
+    with monkeypatch.context() as patch:
+        if late:
+            real_present = review_scratch.leftovers_still_present
 
-        def place_then_check(*args, **kwargs):
-            if not made:
-                made.append(name)
-                _place(entry, kind, outside)
-            return real_present(*args, **kwargs)
+            def place_then_check(*args, **kwargs):
+                if not made:
+                    made.append(name)
+                    _place(entry, kind, outside)
+                return real_present(*args, **kwargs)
 
-        monkeypatch.setattr(review_scratch, "leftovers_still_present", place_then_check)
-    else:
-        _place(entry, kind, outside)
-        made.append(name)
-    _rc, _out, err = run(capsys, "prune", "--root", str(root), "--session", "3f2a9c1e", "--keep", "0")
-    monkeypatch.undo()
+            patch.setattr(review_scratch, "leftovers_still_present", place_then_check)
+        else:
+            _place(entry, kind, outside)
+            made.append(name)
+        _rc, _out, err = run(capsys, "prune", "--root", str(root), "--session", "3f2a9c1e", "--keep", "0")
     assert made == [name], err
     return root, entry, outside, err
 
@@ -2087,7 +2111,10 @@ def test_a_late_full_directory_at_a_cache_name_leaves_the_root_unmarked_for_the_
 
 @pytest.mark.parametrize(
     ("name", "kind"),
-    [("r99", "file"), ("r99", "symlink"), (review_scratch.SWEEP_CACHE, "symlink"), (review_scratch.SWEEP_CACHE, "file")],
+    [
+        (name, kind) for name in ("r99", review_scratch.SWEEP_CACHE)
+        for kind in ("file", "symlink", "dangling-symlink")
+    ],
 )
 def test_a_late_entry_of_a_tool_name_keeps_the_marker_and_never_reaches_a_link_target(
     tmp_path, capsys, monkeypatch, name, kind
@@ -2101,7 +2128,8 @@ def test_a_late_entry_of_a_tool_name_keeps_the_marker_and_never_reaches_a_link_t
     assert not _judged_foreign(err, entry), err
     assert "a round made after prune" not in err, err  # only a directory gets the late-round warning
     result, err = _sweep_long_after(capsys, monkeypatch, root.parent)
-    assert result["swept"] == [str(root)] and not os.path.lexists(entry), err
+    assert result["swept"] == [str(root)], err
+    assert [name for name in os.listdir(root.parent) if "3f2a9c1e" in name] == [], err  # nor left in an aside
     assert (outside / "keep.txt").read_text() == "not the tool's"
 
 
@@ -2537,6 +2565,14 @@ def _state_unlistable_notes(left):
     left.at("rmdir_root", before=left.notes, after=left.unlistable)
 
 
+def _state_unlistable_once_opened(left):
+    def denied(*_args, **_kwargs):
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+
+    left.notes()
+    left.at("look_at_left_root", before=lambda: left.patch.setattr(review_scratch.os, "scandir", denied))
+
+
 def _state_shared(left):
     os.chmod(left.root, 0o750)
     left.notes("r99")
@@ -2551,6 +2587,14 @@ def _state_moved_aside_after_the_removal_failed(left):
     left.at("rmdir_root", before=left.notes, after=lambda: os.rename(left.root, left.aside))
 
 
+def _state_moved_aside_with_a_late_entry(left):
+    def late_then_moved():
+        left.notes()
+        os.rename(left.root, left.aside)
+
+    left.at("rmdir_root", before=late_then_moved)
+
+
 def _state_replaced(left):
     left.notes()
     left.at("leftovers_still_present", before=left.replace)
@@ -2560,10 +2604,18 @@ def _state_replaced_before_the_removal(left):
     left.at("rmdir_root", before=left.replace)
 
 
+def _state_replaced_after_the_removal_failed(left):
+    left.at("rmdir_root", before=left.notes, after=left.replace)
+
+
 def _state_exit_5(left):
     left.notes()
     left.full_dir("r99")
     left.at("prune_root_children", before=_raise)
+
+
+def _state_exit_5_in_the_first_check(left):
+    left.at("check_dir_safety_fd", before=_raise)
 
 
 def _state_exit_5_after_the_look(left):
@@ -2594,12 +2646,16 @@ _LEFT_STATES = [
     (_state_empty, 4, "can", True, [], []),
     (_state_unlistable_round, 4, "can", True, [], []),
     (_state_unlistable_notes, 4, "can", False, [], []),
+    (_state_unlistable_once_opened, 0, "can", False, ["notes"], []),
     (_state_shared, 0, "can", False, [], []),
     (_state_moved_aside, 0, None, None, ["notes"], []),
     (_state_moved_aside_after_the_removal_failed, 4, None, None, [], []),
+    (_state_moved_aside_with_a_late_entry, 0, None, None, [], []),
     (_state_replaced, 0, None, None, ["notes"], []),
+    (_state_replaced_after_the_removal_failed, 4, None, None, [], []),
     (_state_replaced_before_the_removal, 4, None, None, [], []),
     (_state_exit_5, 5, "can", True, None, []),
+    (_state_exit_5_in_the_first_check, 5, "can", True, None, []),
     (_state_exit_5_after_the_look, 5, "keeps", False, ["notes"], []),
     (_state_exit_5_once_the_root_is_gone, 5, None, None, None, []),
 ]
@@ -2614,7 +2670,8 @@ def test_what_prune_says_of_a_root_it_leaves_is_what_a_later_sweep_does(
 ):
     """prune --keep 0 names every hand-made entry and late round directory in a root
     it leaves and prints one line on what a later sweep does to that root, or none
-    for a root moved aside or replaced. A real sweep by another session then does
+    for a root moved aside or replaced; a replaced one gets a line that its name
+    holds something else now. A real sweep by another session then does
     that: it never removes a root prune said it keeps."""
     with monkeypatch.context() as patch:
         left = _LeftRoot(tmp_path, patch)
@@ -2636,9 +2693,54 @@ def test_what_prune_says_of_a_root_it_leaves_is_what_a_later_sweep_does(
     if code != 5:
         moved = "moved aside" in state.__name__.replace("_", " ")
         assert (" root=gone" if moved else " root=left") in err, err
+        assert "emptied" not in err, err
+    replaced = (
+        f"review-scratch: warning: root {_q(left.root)} was replaced during the prune: another directory or file is "
+        "at that name now, so anything this prune left is no longer at that path; if a sweep moved the root aside, "
+        "that sweep judges it"
+    )
+    assert err.splitlines().count(replaced) == ("replaced" in state.__name__), err
     if swept is not None:
         _result, err = _sweep_long_after(capsys, monkeypatch, left.parent)
-        assert left.root.exists() is not swept, err
+        kept = [name for name in os.listdir(left.parent) if "3f2a9c1e" in name]
+        assert kept == ([] if swept else [left.root.name]), err  # nor left in an aside
+
+
+def test_a_stopped_prune_never_says_it_recreated_a_marker_it_removed(tmp_path, capsys, monkeypatch):
+    """A prune --keep 0 that wrote a missing marker, removed it with its other files
+    and then stops on an unexpected error does not say the marker was recreated."""
+    root, marker = make_review_root(tmp_path, "3f2a9c1e")
+    marker.unlink()
+    (root / "notes").write_text("hand-made")
+    real_children, recreated = review_scratch.prune_root_children, review_scratch.marker_recreated_warning(str(root))
+
+    def children_then_stop(*args, **kwargs):
+        assert marker.is_file() and recreated in args[6]
+        real_children(*args, **kwargs)
+        _raise()
+
+    monkeypatch.setattr(review_scratch, "prune_root_children", children_then_stop)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--session", "3f2a9c1e", "--keep", "0")
+    assert rc == review_scratch.INTERNAL_ERROR and "stopped here" in err and not marker.exists(), err
+    assert recreated not in err, err
+
+
+def test_prune_never_says_it_recreated_a_marker_someone_else_removed(tmp_path, capsys, monkeypatch):
+    """A marker prune wrote that is gone, removed by someone else, before prune
+    reaches it is not said to be recreated either."""
+    root, marker = make_review_root(tmp_path, "3f2a9c1e")
+    marker.unlink()
+    (root / "notes").write_text("hand-made")
+    real_children = review_scratch.prune_root_children
+
+    def removed_then_children(*args, **kwargs):
+        marker.unlink()
+        return real_children(*args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "prune_root_children", removed_then_children)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--session", "3f2a9c1e", "--keep", "0")
+    assert rc == review_scratch.OK and _root_lines(err) == [_keeps_line(root)], err
+    assert review_scratch.marker_recreated_warning(str(root)) not in err, err
 
 
 @pytest.mark.parametrize("again", [("end", "--label", "r01"), ("prune", "--keep", "1")], ids=["end", "prune-keep-1"])
@@ -2653,8 +2755,8 @@ def test_a_root_prune_said_is_kept_is_swept_once_its_session_marks_it_again(tmp_
     assert rc == review_scratch.OK and _root_lines(err) == [_keeps_line(root)], err
     rc, _out, err = run(capsys, again[0], "--root", str(root), "--session", "3f2a9c1e", *again[1:])
     assert rc == review_scratch.OK and marker.is_file() and _root_lines(err) == [], err
-    _sweep_long_after(capsys, monkeypatch, parent)
-    assert not root.exists()
+    _result, err = _sweep_long_after(capsys, monkeypatch, parent)
+    assert [name for name in os.listdir(parent) if "3f2a9c1e" in name] == [], err  # nor left in an aside
 
 
 def test_a_stopped_prune_with_keep_above_0_says_nothing_of_a_later_sweep(tmp_path, capsys, monkeypatch):
@@ -2698,9 +2800,12 @@ _LINUX_MOUNT_IDS = pytest.mark.skipif(
         ("begin", "r01", "tmp", 0o100, ("r01",)),
         ("begin", "r01", "sec-x/tmp", 0o100, ("r01",)),
         ("begin", "r01/sec-x", "tmp", 0o100, ("sec-x",)),
+        ("begin", "r01/sec-x", "tmp", 0o100, ("r01", "sec-x")),
+        ("begin", "r01/sec-x/tmp", "tmp", 0, ("r01", "sec-x", "tmp")),
     ],
     ids=["child-of-a-round", "the-round", "a-retained-round-tmp", "the-tmp-of-a-mounted-retained-round",
-         "a-retained-lane-tmp", "a-retained-round-with-a-tmp", "a-retained-round-with-a-lane", "a-retained-lane"],
+         "a-retained-lane-tmp", "a-retained-round-with-a-tmp", "a-retained-round-with-a-lane", "a-retained-lane",
+         "a-lane-of-a-mounted-retained-round", "the-tmp-of-a-mounted-retained-lane"],
 )
 def test_an_unreadable_mount_keeps_its_mode(tmp_path, capsys, monkeypatch, command, where, holds, mode, mounted):
     """A directory with no read permission mounted apart from the root is found before
@@ -2750,11 +2855,11 @@ def test_without_o_path_an_unreadable_directory_on_another_device_keeps_its_mode
         st = real_stat(path, *args, **kwargs)
         return _fake_stat(st, st_dev=st.st_dev + 1) if path == target.name and "dir_fd" in kwargs else st
 
-    monkeypatch.delattr(review_scratch.os, "O_PATH", raising=False)
-    monkeypatch.setattr(review_scratch.os, "stat", on_another_device)
     extra = ["--label", "r01"] if command == "end" else ["--label", "r02", "--min-free-gb", "0", "--orphan-hours", "0"]
-    rc, _out, err = run(capsys, command, "--root", str(root), "--session", "3f2a9c1e", *extra)
-    monkeypatch.undo()
+    with monkeypatch.context() as patch:
+        patch.delattr(review_scratch.os, "O_PATH", raising=False)
+        patch.setattr(review_scratch.os, "stat", on_another_device)
+        rc, _out, err = run(capsys, command, "--root", str(root), "--session", "3f2a9c1e", *extra)
     assert rc == review_scratch.DELETE_FAILED and target.is_dir(), err
     mode = stat.S_IMODE(os.lstat(target).st_mode)
     os.chmod(target, 0o700)
@@ -2801,14 +2906,14 @@ def test_prune_without_o_path_keeps_a_mode_000_round_mounted_apart(tmp_path, cap
 
         return apart
 
-    monkeypatch.delattr(review_scratch.os, "O_PATH", raising=False)
-    monkeypatch.setattr(review_scratch, "_apart_from", apart_from)
     try:
-        rc, _out, err = run(capsys, "prune", "--root", str(root), "--session", "3f2a9c1e", "--keep", "0")
+        with monkeypatch.context() as patch:
+            patch.delattr(review_scratch.os, "O_PATH", raising=False)
+            patch.setattr(review_scratch, "_apart_from", apart_from)
+            rc, _out, err = run(capsys, "prune", "--root", str(root), "--session", "3f2a9c1e", "--keep", "0")
         assert round_dir.is_dir(), err
         mode = stat.S_IMODE(os.lstat(round_dir).st_mode)
     finally:
-        monkeypatch.undo()
         if round_dir.is_dir():
             os.chmod(round_dir, 0o700)
     assert asked == [(0, None)], err
@@ -2926,6 +3031,7 @@ def test_a_begin_that_stops_before_its_sweep_names_its_other_old_aside(tmp_path,
     assert root.is_dir() and other.is_dir(), err
     named = [line for line in err.splitlines() if line.startswith(EARLIER_ROOT)]
     assert len(named) == 1 and _q(other) in named[0], err
+    assert f" while {_q(root)} holds a newer root; " in named[0], err
     assert (_q(aside) in named[0]) is (stop == "in-a-root-it-made"), err
 
 

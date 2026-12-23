@@ -193,20 +193,10 @@ class TestStep3ReviewScratchSweep:
             "example does not tell the lead how to compute the tag"
         )
         assert (
-            "Report a non-zero exit and continue the session; exit 4 names a "
+            "at any exit code, and continue the session; exit 4 names a "
             "leftover path"
         ) in step3, (
             "step 3 lost the post-failure report-and-continue rule"
-        )
-        assert (
-            "If its report line carries `root=left`, report every warning and "
-            "failure that names an entry kept, and the warning that says whether "
-            "a later sweep can remove the root or keeps it. If it exits 5, report "
-            "every warning it prints."
-        ) in step3, (
-            "step 3 no longer tells the lead to report the entries that kept the "
-            "root on disk, which can happen at exit 0, or what a later sweep does "
-            "to them"
         )
         assert (
             "That `--keep 0` prune runs only after every review round has reached "
@@ -223,7 +213,7 @@ class TestStep3ReviewScratchSweep:
             "step 3 lost the live-round keep-1 fallback or what it keeps"
         )
         assert (
-            "The sweep does not wait for the rounds to reach their scratch end state. Report a non-zero exit"
+            "The sweep does not wait for the rounds to reach their scratch end state. Run the prune"
         ) in step3, (
             "step 3 no longer says the sweep runs whatever the state of this "
             "session's own rounds"
@@ -233,8 +223,8 @@ class TestStep3ReviewScratchSweep:
             "step 3 says the sweep does not wait for 'this', which reads as the prune's wait"
         )
         assert _folded("moved-aside leftover") not in _folded(step3), (
-            "step 3 describes the sweep's moved-aside leftovers; that disclosure has one home, "
-            "the sweep's help and the changelog"
+            "step 3 uses the old name 'moved-aside leftover'; it calls these the asides a sweep that "
+            "died partway through left behind"
         )
         assert (
             "the first 8 characters of the session id), with a shell timeout of "
@@ -333,6 +323,28 @@ class TestStep3ReviewScratchSweep:
         ):
             # This absence check catches only the old wording, in any case or line wrap.
             assert _folded(gone) not in _folded(step3), f"step 3 still says {gone!r}, against the rule that {rule}"
+
+    @pytest.mark.parametrize(
+        ("command", "what"), [("wrap-up.md", "session"), ("pause.md", "pause"), ("refresh.md", "refresh")]
+    )
+    def test_the_prune_is_never_stopped_and_every_warning_it_prints_is_reported(self, command, what):
+        # DESIGN-INTENT: a prune can exit 0 with the only line that says a sweep moved
+        # the root aside, what a later sweep does to a root it left, or that the root was
+        # replaced; a prune stopped part-way leaves the root half removed.
+        line = [
+            line for line in (WRAPUP_PATH.parent / command).read_text(encoding="utf-8").splitlines()
+            if "prune --session 3f2a9c1e" in line
+        ]
+        assert len(line) == 1, f"{command} no longer has exactly one prune line"
+        assert (
+            "Run the prune with a shell timeout of at least 10 minutes and never stop it: if it is moved to the "
+            "background at its shell timeout, wait for that background task to finish. If it ended without finishing "
+            "(stopped at its shell timeout), run the same prune once more, and if that one also ends without "
+            "finishing, continue. It was moved to the background when the tool result names a background task in place "
+            "of the prune's output, and it ended without finishing when the result reports the shell timeout, names no "
+            "background task, and carries no `review-scratch: prune keep=` summary line. Report a non-zero exit and "
+            f"every warning line the prune prints, at any exit code, and continue the {what};"
+        ) in line[0], f"{command} lost the prune's shell-timeout rule or the report of every warning it prints"
 
     def test_the_sweep_runs_before_the_keep_0_prune(self, step3):
         # DESIGN-INTENT: the sweep reads its cannot-delete records from this

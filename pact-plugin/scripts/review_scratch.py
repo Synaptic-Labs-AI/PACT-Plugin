@@ -508,58 +508,62 @@ and its own files in the root (the session marker, the sweep record file and
 its temporary file, an empty directory named like that file or its temporary
 file, and in a private root a file named like a round) and then the root
 itself. Any other entry, a non-empty directory with one of those two names
-included and one put in while prune runs, keeps the root and is named in one
-warning, 'prune kept root ROOT: it holds entries that are not rounds or
-review-scratch files: PATH, ...'; when nothing else keeps the root, prune also
-removes the session marker, and no 'recreated' warning is printed for a marker
-the run removes. A child it will not remove is reported and keeps the root and
-its marker, and so does an entry named like a round or one of its own files
-still in the root once it is done, such as a round whose leftover sits under a
-link swapped in above it (not named in failed=); the root's removal then fails
-and is named in failed=. Each reports root=left, exit 0 unless a deletion
-failed. A directory at the session marker's name makes prune refuse (exit 2). A
-root --keep 0 leaves gets one line on what a later sweep does to it, read from
-the root after prune tried to remove it. When the root holds a session marker
-or an rNN directory, is empty or cannot be listed, the line is 'a later sweep
-can remove root ROOT with everything in it once it is idle past the orphan age,
-so move what you want to keep to a place outside it'; a prune --keep 0 that
-stops with exit 5 after it opened the root and before that reading prints that
-line too. Otherwise it is 'root ROOT has no session marker, so a later sweep
-keeps it until this session marks it again (begin, end and a prune with --keep
-above 0 re-create the marker); remove it by hand once what it holds is no
-longer needed'. A root moved aside or replaced by another directory gets
-neither. If the root's name is gone by the time prune removes the emptied root
-(another session's sweep moved it aside), it reports root=gone with a warning
-and leaves the emptied directory for that sweep to remove; a root moved aside
-with something still left in it reports root=gone too, with a warning, and
-names the entries that kept it as above; another directory at the name is left
-alone (root=left, exit 4, 'root changed before removal'). With --keep 0 it also
-names each file named like a round it removes (only in a private root;
-elsewhere such a file keeps the root, with a 'not a directory' warning) on its
-own line after the summary line, as 'review-scratch: prune removed PATH (not a
-round)'; the session marker and the sweep record files go unnamed. prune
-removes only the very directories it listed. A round made after it listed the
-root, at a new name or at the name of a round it removed, is never removed;
-with --keep 0 it is kept with 'prune kept PATH: a round made after prune listed
-the root, so the root is kept', one put in just before prune removes the root
-included; with --keep above 0 it is kept without a warning. A listed round that
-changed before prune starts to remove it (its name removed and made again, even
-on the same inode, or entries added or removed in it: its ctime differs from
-the listing's) is kept with 'prune kept PATH: it changed after prune listed the
-root, so the root is kept'. In both cases, with --keep 0, the root stays
-(root=left), and so does its marker unless prune had already removed it. A
-listed round it cannot hold open to check is kept the same way, with 'prune
-kept PATH: cannot hold it open to check it is the round listed: ERROR, so the
-root is kept', where ERROR is the open's error or, for a round past half the
-soft RLIMIT_NOFILE, 'N rounds are held open already, half the descriptor limit;
-a later run removes it'. A listed round already gone counts as pruned. A root
-that is absent reports kept=- pruned=- skipped=- and exits 0; when a sweep
-moved it aside and the aside's own marker names this session, a warning names
-every such aside that has no group or other permission: once no sweep is
-running, renaming one aside back to the root keeps its rounds (copy what is
-needed out of any other), while once an aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a
-begin that finds the root absent renames the most recently used such aside
-back, and a sweep can discard any other when it judges it idle.
+included and one put in while prune runs (unless the root is moved aside or
+replaced, see below), keeps the root and is named in one warning, 'prune kept
+root ROOT: it holds entries that are not rounds or review-scratch files: PATH,
+...'; when nothing else keeps the root, prune also removes the session marker,
+and no 'recreated' warning is printed for a marker the run removes. A child it
+will not remove is reported and keeps the root and its marker, and so does an
+entry named like a round or one of its own files still in the root once it is
+done, such as a round whose leftover sits under a link swapped in above it (not
+named in failed=); the root's removal then fails and is named in failed=. Each
+reports root=left, exit 0 unless a deletion failed. A directory at the session
+marker's name makes prune refuse (exit 2). A root --keep 0 leaves gets one line
+on what a later sweep does to it, read from the root after prune tried to
+remove it. When the root holds a session marker or an rNN directory, is empty
+or cannot be listed, the line is 'a later sweep can remove root ROOT with
+everything in it once it is idle past the orphan age, so move what you want to
+keep to a place outside it'; a prune --keep 0 that stops with exit 5 after it
+opened the root and before that reading prints that line too. Otherwise it is
+'root ROOT has no session marker, so a later sweep keeps it until this session
+marks it again (begin, end and a prune with --keep above 0 re-create the
+marker); remove it by hand once what it holds is no longer needed'. A root
+moved aside or replaced by another directory gets neither. If the root's name
+is gone by the time prune removes the root (another session's sweep moved it
+aside), it reports root=gone with a warning: that sweep judges what is in it,
+and can delete an entry put in after prune last listed the root, which is not
+named; a root moved aside with something still left in it reports root=gone
+too, with a warning, and names the entries that kept it as above. When another
+directory or file holds the root's name, prune leaves that alone (root=left)
+and warns that anything it left, named or not, is no longer at that path; when
+prune finds it there as it goes to remove the root, it also exits 4, with 'root
+changed before removal' in failed=. With --keep 0 it also names each file named
+like a round it removes (only in a private root; elsewhere such a file keeps
+the root, with a 'not a directory' warning) on its own line after the summary
+line, as 'review-scratch: prune removed PATH (not a round)'; the session marker
+and the sweep record files go unnamed. prune removes only the very directories
+it listed. A round made after it listed the root, at a new name or at the name
+of a round it removed, is never removed; with --keep 0 it is kept with 'prune
+kept PATH: a round made after prune listed the root, so the root is kept', one
+put in just before prune removes the root included; with --keep above 0 it is
+kept without a warning. A listed round that changed before prune starts to
+remove it (its name removed and made again, even on the same inode, or entries
+added or removed in it: its ctime differs from the listing's) is kept with
+'prune kept PATH: it changed after prune listed the root, so the root is kept'.
+In both cases, with --keep 0, the root stays (root=left), and so does its
+marker unless prune had already removed it. A listed round it cannot hold open
+to check is kept the same way, with 'prune kept PATH: cannot hold it open to
+check it is the round listed: ERROR, so the root is kept', where ERROR is the
+open's error or, for a round past half the soft RLIMIT_NOFILE, 'N rounds are
+held open already, half the descriptor limit; a later run removes it'. A listed
+round already gone counts as pruned. A root that is absent reports kept=-
+pruned=- skipped=- and exits 0; when a sweep moved it aside and the aside's own
+marker names this session, a warning names every such aside that has no group
+or other permission: once no sweep is running, renaming one aside back to the
+root keeps its rounds (copy what is needed out of any other), while once an
+aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds the root absent renames
+the most recently used such aside back, and a sweep can discard any other when
+it judges it idle.
 Prints no JSON.
 """
 
@@ -1190,6 +1194,12 @@ def marker_recreated_warning(root_display):
     return f"review-scratch: warning: root had no usable session marker; recreated: {quoted(root_display)}"
 
 
+def _drop_recreated_warning(warnings, root_display):
+    """Forget the recreated-marker warning: this run's marker is gone again."""
+    recreated = marker_recreated_warning(root_display)
+    warnings[:] = [item for item in warnings if item != recreated]
+
+
 def _unlink_at(parent_fd, name):
     try:
         os.unlink(name, dir_fd=parent_fd)
@@ -1271,7 +1281,8 @@ def confirm_registered_lane(round_fd, lane, lane_dir, made):
     """After this run created the lane's marker, refuse a lane that gained anything
     but an empty tmp since it was judged: remove this run's own marker (never
     another begin's) so the content is never cleared as a lane's tmp. made: this
-    run made the lane, so its rollback decides, and says, whether the lane stays."""
+    run made the lane, so its rollback decides, and says, whether the lane stays;
+    one it found is said to stay only while its name is still there."""
     try:
         residue = unmarked_lane_is_residue(round_fd, lane)
         error = None
@@ -1287,10 +1298,11 @@ def confirm_registered_lane(round_fd, lane, lane_dir, made):
     except OSError as exc:
         removed = f"begin could not remove its own marker ({_error_text(exc)}), so remove it by hand"
     what = f"cannot inspect it: {_error_text(error)}" if error is not None else "it gained content"
+    stays = " and left the lane in place" if not made and _name_taken_at(round_fd, lane) else ""
     raise LaneRefusal(
         f"lane directory {quoted(lane_dir)} changed before begin registered it ({what}); "
-        f"{removed}{'' if made else ' and left the lane in place'}; choose another --lane name, or move that "
-        f"directory out of the round and re-run"
+        f"{removed}{stays}; if that directory is still there, choose another --lane name or move it "
+        f"out of the round, then re-run"
     )
 
 
@@ -5464,11 +5476,11 @@ def cmd_prune(args, progress=None):
         raise Refusal(f"cannot open root {quoted(root_real)}: {_error_text(exc)}")
     pins = {}  # label: descriptor holding a round prune is about to remove; see remove_listed_rounds
     try:
-        check_dir_safety_fd(root_fd, "root", root_real)
-        check_session_at(root_fd, root_real, args.session)
         root_st = os.fstat(root_fd)
         if args.keep == 0:
             progress.left_root = (root_real, root_st)
+        check_dir_safety_fd(root_fd, "root", root_real)
+        check_session_at(root_fd, root_real, args.session)
         refresh_session_marker_at(root_fd, root_real, args.session, warnings)
         private = root_is_private(root_fd)
         try:
@@ -5533,10 +5545,8 @@ def cmd_prune(args, progress=None):
                     (os.path.join(root_real, SESSION_MARKER), f"{type(exc).__name__}: {_error_text(exc)}")
                 )
         if args.keep == 0 and not _name_taken_at(root_fd, SESSION_MARKER):
-            # A marker this run wrote and then removed again (with the root or
-            # alone) is no recreation.
-            recreated = marker_recreated_warning(root_real)
-            warnings[:] = [item for item in warnings if item != recreated]
+            # Removed just above, or by anyone else since this run wrote it.
+            _drop_recreated_warning(warnings, root_real)
         if foreign:
             unsafe_left = True  # the root stays, with or without its marker
     finally:
@@ -5555,6 +5565,12 @@ def cmd_prune(args, progress=None):
             _name_left_entries(root_real, entries or [], listed, pruned, failures, foreign, warnings)
             if place == "here":
                 root_line = left_root_warning(root_real, entries)
+            elif place == "replaced":
+                root_line = (
+                    f"review-scratch: warning: root {quoted(root_real)} was replaced during the prune: another "
+                    "directory or file is at that name now, so anything this prune left is no longer at that "
+                    "path; if a sweep moved the root aside, that sweep judges it"
+                )
         if foreign:
             warnings.append(
                 f"review-scratch: warning: prune kept root {quoted(root_real)}: it holds entries "
@@ -5576,8 +5592,8 @@ def cmd_prune(args, progress=None):
             root_report = " root=gone"
             warnings.append(
                 f"review-scratch: warning: root {quoted(root_real)} was moved aside during the prune"
-                " (another session's sweep); its emptied directory is left for that sweep"
-                " to remove"
+                " (another session's sweep); that sweep judges what is in it, and can delete"
+                " anything put there after prune last listed it"
             )
         else:
             root_report = " root=removed"
@@ -5784,6 +5800,8 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
         except OSError as exc:
             failures.append((path, f"{type(exc).__name__}: {_error_text(exc)}"))
         else:
+            if name == SESSION_MARKER:
+                _drop_recreated_warning(warnings, root_real)  # now, so no later error prints it
             if removed is not None and not _is_marker_or_cache(name):
                 removed.append(path)
     return unsafe_left
@@ -5807,10 +5825,11 @@ def _name_left_entries(root_real, entries, listed, pruned, failures, foreign, wa
     still there is not late, unless its name was pruned and made again or holds
     another directory."""
     pruned_names = {os.path.basename(path) for path in pruned}
+    known = set(foreign)
     for name, st in entries:
         path = os.path.join(root_real, name)
         is_dir = stat.S_ISDIR(st.st_mode)
-        if path in foreign or any(failed == path or failed.startswith(path + os.sep) for failed, _ in failures):
+        if path in known or any(failed == path or failed.startswith(path + os.sep) for failed, _ in failures):
             continue
         if not ROUND_RE.fullmatch(name):
             if is_dir or not _is_marker_or_cache(name):
@@ -6500,8 +6519,9 @@ def cmd_begin(args, progress=None):
 
 
 class _Progress:
-    """What begin or prune has done so far, kept current by the command, for the
-    report main writes when the command stops on an unexpected error (exit 5)."""
+    """What begin or prune has done so far, kept current by the command, for what
+    main writes when the command stops: its warnings on a refusal or usage error
+    (exits 2 and 1), and the whole report on an unexpected error (exit 5)."""
 
     def __init__(self):
         self.warnings = []
@@ -6525,7 +6545,7 @@ class _Progress:
 
     def _older_asides(self):
         """The warning naming this session's older asides when begin stops before it
-        looked for them: the next begin finds the root there and does not look. None
+        looked for them: the next begin finds the root there and does not look. Empty
         when the root is no longer at its name; an error here never hides the stop's own."""
         if self.new_root is None:
             return []
