@@ -846,7 +846,7 @@ def _refused_repeat(capsys, argv, flag):
 
 
 def test_the_repeat_table_names_every_value_flag_of_every_subcommand():
-    """The table below covers exactly the flags that take a value, so a new one is
+    """The table above covers exactly the flags that take a value, so a new one is
     pinned too; --help and --dry-run take none."""
     parser = review_scratch.build_parser()
     [subparsers] = [action for action in parser._actions if isinstance(action, argparse._SubParsersAction)]
@@ -9148,7 +9148,7 @@ def _hint_sites():
     error text of a .fail(path, text) call, a keep reason (the reason given to
     kept_on_error, or the detail beside _error_verdict), the text of a Refusal or
     UsageError or of any class the script derives from them, or a warning (text holding 'warning:', or
-    one appended to a warnings list). Its handler is an `except` naming OSError, or a
+    one appended to a warnings list). Its handler is an `except` naming OSError or Exception, or a
     helper handed the error as its exc parameter (as _failure and inspect_warning
     are). A text a handler returns for its caller to print (an f-string, str() of
     the error, or _error_text of it, alone or as an item of a returned tuple) is a
@@ -9165,7 +9165,7 @@ def _hint_sites():
     hold a non-OSError's text; a text
     built from the error in the handler and held in a local that a message later in
     the function names is that message's site. Not followed: a handler that does not
-    name OSError, an alias of an alias's alias, a local reassigned in a loop or
+    name OSError or Exception, an alias of an alias, a local reassigned in a loop or
     passed through a call, and match-capture, walrus or augmented bindings."""
     tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
     main = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
@@ -9401,7 +9401,7 @@ def test_every_failure_and_keep_reason_shows_its_error_through_the_open_file_hin
     assert {kind: counts[kind] >= floor for kind, floor in _HINT_FLOORS.items()} == dict.fromkeys(_HINT_FLOORS, True), counts
 
 
-_HINT_FLOORS = {"failure": 16, "keep": 11, "refusal": 28, "warning": 12, "returned": 3}
+_HINT_FLOORS = {"failure": 16, "keep": 11, "refusal": 30, "warning": 12, "returned": 3}
 
 
 _EMFILE_ERROR = OSError(errno.EMFILE, os.strerror(errno.EMFILE))
@@ -12290,7 +12290,6 @@ def test_group_writable_lane_is_deleted_inside_a_private_root(tmp_path, capsys, 
     lane.mkdir()
     os.chmod(lane, 0o775)
     (lane / "f.txt").write_text("x", encoding="utf-8")
-    os.utime(old, (1_000, 1_000))  # adding the lane bumped r00; retention orders by mtime
     argv = {
         "end": ("end", "--root", str(root), "--label", "r01"),
         "prune": ("prune", "--root", str(root), "--keep", "1"),
@@ -13403,7 +13402,7 @@ def test_an_unmarked_root_needs_a_round_directory(tmp_path, capsys, clock):
 
 def test_an_unmarked_leftover_without_rounds_is_still_removed(tmp_path, capsys, clock):
     """The rNN rule for an unmarked root is for roots only: a leftover whose marker and rounds a half-finished
-    deletion took is still removed when stale and its sweeper is dead."""
+    deletion took is still removed when stale."""
     parent = sweep_parent_dir(tmp_path)
     leftover = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-424242-{LEFTOVER_SUFFIX}"
     leftover.mkdir(mode=0o700)
@@ -13695,6 +13694,7 @@ def test_more_activity_at_the_root_keeps_its_live_record(tmp_path, capsys, monke
     still neither walks the root nor warns about it."""
     _now_box(monkeypatch)
     parent, big, record = _record_live_big_root(tmp_path, capsys, monkeypatch, trigger)
+    _past_a_ctime_tick()  # so the root's new times differ from the ones the record holds
     if change == "new-entry":
         (big / "new.txt").write_text("x", encoding="utf-8")
         _age(big / "new.txt", 200)
@@ -13967,8 +13967,8 @@ def test_a_live_records_walk_stops_past_the_first_fresh_entry_plus_the_bound(tmp
 
 @pytest.mark.parametrize("caller", ["sweep-command", "begin"])
 def test_a_walk_that_records_nothing_still_stops_at_the_first_fresh_entry(tmp_path, capsys, monkeypatch, caller):
-    """Only a walk whose live verdict the sweep command will record goes on to
-    the end: the sweep command's walk of a root it will not record, and every
+    """Only a walk whose live verdict the sweep command will record goes on
+    past it: the sweep command's walk of a root it will not record, and every
     round-start begin's walk, stop at the first fresh entry, so a.txt at the
     top level ends the walk before r01 is listed."""
     _now_box(monkeypatch)
@@ -14567,7 +14567,8 @@ def test_the_free_space_hint_offers_a_re_check_only_for_a_root_it_can_change(tmp
     assert all(root.is_dir() for root in kept)
 
 
-# The errnos a later sweep would likely not hit again; any other keeps a root for good.
+# The errnos a later sweep would likely not hit again. A keep for one is judged again, as is
+# one for a race with a change to the tree (WALK_RACE_ERRNOS); any other counts as lasting.
 _TRANSIENT = {errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EINTR, errno.EAGAIN}
 
 
@@ -19350,9 +19351,11 @@ def test_a_link_swapped_in_for_a_listed_directory_is_kept_once_the_aside_was_ren
 ):
     """The delete checks the aside's name before it removes a link found in place of
     a directory it listed, at any depth: renamed back with a listed directory
-    swapped for a link, the restored root keeps that link and the delete stops."""
+    swapped for a link, the restored root keeps that link and the delete stops. A file
+    directly in r01 goes first, so r01 is marked, with that step's own check, before the swap."""
     monkeypatch.setattr(review_scratch, "TOUCH_EVERY_ENTRIES", 1000)
     parent_fd, name, fd, aside, root = _restored_aside(tmp_path, "r01/a/b")
+    (aside / "r01" / "first.txt").write_text("x", encoding="utf-8")
     target = tmp_path / "target"
     target.mkdir()
     (target / "kept.txt").write_text("x", encoding="utf-8")  # gone if the delete emptied it through the link
@@ -19411,17 +19414,18 @@ def test_a_delete_resumed_after_its_aside_was_renamed_back_keeps_most_files_of_t
 
 
 def test_a_delete_checks_the_aside_before_its_first_file_below_the_top_level(tmp_path, monkeypatch):
-    """Renamed back after the delete entered a round and before it removed any of
-    that round's files, the delete stops at the check before its first file below
-    the top level: the restored root keeps every file of that round."""
-    parent_fd, name, fd, aside, root = _restored_aside(tmp_path)
-    r01 = os.lstat(aside / "r01")
+    """Renamed back after the delete entered a directory and before it removed any of
+    that directory's files, the delete stops at the check before its first file below
+    the top level: the restored root keeps every one. The directory is not named like
+    a round, since marking a round checks the aside's name too."""
+    parent_fd, name, fd, aside, root = _restored_aside(tmp_path, "clone")
+    held = os.lstat(aside / "clone")
     real_scandir, renamed = os.scandir, []
 
     def scandir(path=".", *args, **kwargs):
         if isinstance(path, int) and not renamed:
             st = os.fstat(path)
-            if (st.st_dev, st.st_ino) == (r01.st_dev, r01.st_ino):
+            if (st.st_dev, st.st_ino) == (held.st_dev, held.st_ino):
                 os.rename(aside, root)  # its session's begin took the root back
                 renamed.append(path)
         return real_scandir(path, *args, **kwargs)
@@ -19432,14 +19436,14 @@ def test_a_delete_checks_the_aside_before_its_first_file_below_the_top_level(tmp
             failures = review_scratch.remove_pinned_tree(parent_fd, name, fd, str(aside), [], touch=lambda: None)
     finally:
         os.close(parent_fd)
-    assert renamed, "the delete never listed the round"
+    assert renamed, "the delete never listed the directory"
     assert [tuple(item) for item in failures] == [(str(aside), review_scratch.ASIDE_MOVED)], failures
-    assert len(list((root / "r01").iterdir())) == 25
+    assert len(list((root / "clone").iterdir())) == 25
 
 
 def _restored_aside(tmp_path, rounds="r01"):
     """A parent holding a session's aside (marker, a top-level file, and 25 files in
-    rounds, r01 or a deeper chain such as r01/a/b/c) and that aside opened as a
+    rounds: r01, a deeper chain such as r01/a/b/c, or another name) and that aside opened as a
     sweep's delete holds it; returns (parent_fd, aside name, fd, aside path, root path)."""
     parent = tmp_path / "parent"
     parent.mkdir(mode=0o700)
@@ -19447,7 +19451,8 @@ def _restored_aside(tmp_path, rounds="r01"):
     name = f"{review_scratch.SWEEPING_PREFIX}{OWN}-424242-0badc0de"
     aside = parent / name
     aside.mkdir(mode=0o700)
-    make_round(aside, "r01", files=tuple(f"{rounds[4:]}/f{i:02}.txt".lstrip("/") for i in range(25)))
+    top, _, below = rounds.partition("/")
+    make_round(aside, top, files=tuple(f"{below}/f{i:02}.txt".lstrip("/") for i in range(25)))
     (aside / review_scratch.SESSION_MARKER).write_text(OWN + "\n", encoding="utf-8")
     (aside / "notes.txt").write_text("n", encoding="utf-8")
     parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
@@ -23834,8 +23839,6 @@ def test_the_low_space_refusal_names_what_the_prune_before_it_did(tmp_path, caps
         )
         assert rc == 0, err
     (root / "r01" / "stuck.txt").write_text("x", encoding="utf-8")
-    for i, label in enumerate(("r01", "r02", "r03", "r04"), start=1):
-        os.utime(root / label, (i * 1000, i * 1000))  # r01 oldest, so the regular prune reaches it
     real_unlink = os.unlink
 
     def stuck_unlink(path, *args, **kwargs):
@@ -24074,8 +24077,8 @@ def test_the_name_is_checked_before_and_after_the_delete(tmp_path, capsys, clock
 
 def _moving_root_at(monkeypatch, step, how):
     """Patch begin's STEP ("ensure_private_root", "check_session" or "scan_rounds") so another
-    session's sweep takes the root there; returns a dict that holds, once the root is
-    taken, the aside path it moved to under "aside"."""
+    session's sweep takes the root at each call; returns a dict that holds, once the root
+    is taken, the aside path it moved to under "aside" and how often under "times"."""
     real = getattr(review_scratch, step)
     taken = {}
 
@@ -24085,7 +24088,7 @@ def _moving_root_at(monkeypatch, step, how):
             shutil.rmtree(root)
         else:
             os.rename(root, aside)
-        taken["aside"] = aside
+        taken["aside"], taken["times"] = aside, taken.get("times", 0) + 1
 
     def patched(root, *args, **kwargs):
         if step == "check_session":
@@ -24114,16 +24117,16 @@ def _moving_root_at(monkeypatch, step, how):
         ("check_session", "renamed"),
         ("scan_rounds", "raises"),
     ],
-    ids=["removed-before-check", "moved-before-check", "moved-during-scan"],
+    ids=["removed-at-every-open", "moved-after-check", "moved-during-scan"],
 )
 def test_begin_refuses_a_root_taken_while_it_was_opening_or_reading_it(tmp_path, capsys, monkeypatch, step, how):
-    """A root another session's sweep removes right after begin opens it, or moves
-    aside while begin's round scan reads it, so that begin's marker check or round
-    scan fails, is refused (exit 2) with the 'while begin was opening or reading it'
-    re-run advice, never a bare read or open error. One moved aside right after
-    begin locks it is still read through the open root, and is refused (exit 2)
-    at begin's path check before any prune, with the 'before begin could create
-    the round' re-run advice."""
+    """A root another session's sweep removes after each of begin's five opens (after
+    one, begin makes the root again and goes on), or moves aside while begin's round
+    scan reads it, so that the scan fails, is refused (exit 2) with the 'while begin
+    was opening or reading it' re-run advice, never a bare read or open error. One
+    moved aside right after begin's marker check is still read through the open
+    root, and is refused (exit 2) at begin's path check before any prune, with the
+    'before begin could create the round' re-run advice."""
     parent = sweep_parent_dir(tmp_path)
     root = parent / f"pact-review-{OWN}"
     taken = _moving_root_at(monkeypatch, step, how)
@@ -24136,7 +24139,7 @@ def test_begin_refuses_a_root_taken_while_it_was_opening_or_reading_it(tmp_path,
     else:
         assert f"review-scratch: refused: {_moved_while_opening(str(root))}\n" in err, err
         assert f"review-scratch: refused: {_peer_review_trigger('root moved')} while " in err, err
-    assert "aside" in taken and not root.exists()
+    assert taken["times"] == (5 if how == "removed" else 1) and not root.exists()
     assert how == "removed" or not (taken["aside"] / "r01").exists()
 
 
