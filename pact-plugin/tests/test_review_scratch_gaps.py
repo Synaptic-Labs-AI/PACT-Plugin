@@ -64,6 +64,7 @@ def no_root_lock(monkeypatch):
         raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP))
 
     monkeypatch.setattr(fcntl, "flock", flock)
+    monkeypatch.setattr(review_scratch, "ROOT_LOCK_SECONDS", 0)  # so an error taken for a held lock fails at once
 
 
 @pytest.fixture(autouse=True)
@@ -2925,8 +2926,8 @@ def test_begin_names_a_kept_round_that_is_a_mount_once_in_failed(tmp_path, capsy
 def test_prune_without_o_path_keeps_a_mode_000_round_mounted_apart(tmp_path, capsys, monkeypatch):
     """Without O_PATH, prune holds a listed round open through open_dir_at's repair;
     a mode-000 round on another device than the root is found before that chmod,
-    kept with the 'cannot hold it open' warning naming the mount point, and its
-    mode is left as it was."""
+    kept with the 'cannot hold it open' warning naming the mount point, its mode is
+    left as it was, and so is the root (root=left, exit 0)."""
     root, _marker = make_review_root(tmp_path, "3f2a9c1e")
     round_dir = root / "r01"
     round_dir.mkdir(mode=0o700)
@@ -2957,7 +2958,7 @@ def test_prune_without_o_path_keeps_a_mode_000_round_mounted_apart(tmp_path, cap
         f"review-scratch: warning: prune kept {_q(round_dir)}: cannot hold it open to check it is the round "
         f"listed: {review_scratch.MOUNT_POINT}, so the root is kept"
     ) in err, err
-    assert rc != review_scratch.INTERNAL_ERROR, err
+    assert rc == review_scratch.OK and " root=left\n" in err, err
     assert (round_dir / "inside.txt").read_text() == "not this tool's"
 
 
@@ -3298,7 +3299,7 @@ def _killed_at(step, work, calls=("unlink", "rmdir", "fchmod")):
             os._exit(1)
         os._exit(0)
 
-    process = multiprocessing.get_context("fork").Process(target=child)
+    process = multiprocessing.get_context("fork").Process(target=child, daemon=True)
     process.start()
     process.join(60)
     assert process.exitcode in (0, 9), process.exitcode
@@ -3522,7 +3523,8 @@ def test_a_sweep_that_backs_out_leaves_a_whole_round_unmarked(tmp_path, monkeypa
     unmarked, since its root can be live again: a begin renames the aside back as the
     delete enters the round (its first, or one after a round it deleted) or just before
     the call that marks it, the round or
-    its only entry is a mount point, or the first removal in it fails."""
+    its only entry is a mount point, or the first removal in it fails. Only the last
+    two instants, the mark's own and the failed removal's, ever set the mark."""
     root = _whole_rounds(tmp_path, labels=("r01", "r02") if back_out == "renamed-back-later" else ("r01",))
     if back_out == "mount-in-the-round":
         shutil.rmtree(root / "r01" / "tmp")
@@ -3540,10 +3542,12 @@ def test_a_sweep_that_backs_out_leaves_a_whole_round_unmarked(tmp_path, monkeypa
             round_dir[0] = root / "r01"
 
     real_apart, real_unlink, real_scandir = review_scratch._other_mount, os.unlink, os.scandir
-    real_fchmod = os.fchmod
+    real_fchmod, marks = os.fchmod, []
 
     def fchmod(fd, mode):
         if mode & stat.S_ISVTX:
+            marks.append(os.fstat(fd).st_ino)
+        if mode & stat.S_ISVTX and back_out == "renamed-back-at-the-mark":
             os.rename(aside, root)
             round_dir[0] = root / "r01"
         real_fchmod(fd, mode)
@@ -3574,11 +3578,12 @@ def test_a_sweep_that_backs_out_leaves_a_whole_round_unmarked(tmp_path, monkeypa
         mp.setattr(os, "unlink", unlink)
         if back_out == "renamed-back-later":
             mp.setattr(os, "scandir", scandir)
-        if back_out == "renamed-back-at-the-mark":
-            mp.setattr(os, "fchmod", fchmod)
+        mp.setattr(os, "fchmod", fchmod)
         failures = _delete_aside(aside, touch)
     assert failures, "the delete was meant to back out"
     assert _tree(round_dir[0]) == before and not _marked(round_dir[0]), failures
+    set_at = ("renamed-back-at-the-mark", "first-removal-fails")
+    assert (os.lstat(round_dir[0]).st_ino in marks) == (back_out in set_at), marks
 
 
 def test_a_sweep_leaves_the_mark_when_another_delete_took_the_first_entry(tmp_path, monkeypatch):
@@ -4053,6 +4058,24 @@ def test_a_begin_adding_a_lane_makes_an_older_round_the_newest_only_at_its_end(t
     assert ranks == sorted(ranks, reverse=True) and ranks[0] == "r03" and ranks[-1] == "r02" and len(ranks) > 10, ranks
 
 
+def test_a_begin_refused_after_its_last_step_leaves_an_older_round_the_newest(tmp_path, capsys, monkeypatch):
+    """A lane begin whose lane tmp goes just after it wrote the round's record is refused, but the
+    round was there before it: it keeps that record, and the next prune --keep 1 keeps the round."""
+    root, real_replace = _whole_rounds(tmp_path), os.replace
+
+    def replace(src, dst, **kwargs):
+        real_replace(src, dst, **kwargs)
+        if dst == BEGUN:
+            (root / "r02" / "sec-x" / "tmp").rmdir()
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "replace", replace)
+        rc, out, err = run(capsys, *_begin_argv(root, "r02", "--lane", "sec-x", "--keep", "9"))
+    assert (rc, out) == (review_scratch.REFUSED, ""), err
+    _prunes_to(capsys, root, "r02")
+    assert (root / "r02" / "report").is_file()
+
+
 def test_a_killed_begin_of_a_new_round_never_displaces_a_whole_one(tmp_path, capsys):
     """What a begin killed before its last step leaves holds nothing, ranks last and
     blocks no later begin; a temporary record left behind is never taken for one."""
@@ -4251,9 +4274,18 @@ def test_a_begin_whose_round_a_delete_takes_around_its_record_refuses(tmp_path, 
 @pytest.mark.parametrize("when", ["listed", "held", "just-before-the-mark", "at-the-mark"])
 def test_a_round_begun_again_before_its_first_removal_is_kept(tmp_path, capsys, monkeypatch, command, when, no_root_lock):
     """A real begin that adds a lane to an older round after prune or begin listed it,
-    up to the instant the round is marked, keeps the round whole and unmarked."""
+    up to the instant the round is marked, keeps the round whole and unmarked; when it
+    came before that instant the mark is never set, so no kill can leave it."""
     root = _whole_rounds(tmp_path)
     ran, inode = [], os.lstat(root / "r01").st_ino
+    marks, real_fchmod = [], os.fchmod
+
+    def fchmod(fd, mode):
+        if os.fstat(fd).st_ino == inode:
+            marks.append(bool(mode & stat.S_ISVTX))
+        real_fchmod(fd, mode)
+
+    monkeypatch.setattr(os, "fchmod", fchmod)
 
     def begin_again():
         if not ran:
@@ -4286,7 +4318,7 @@ def test_a_round_begun_again_before_its_first_removal_is_kept(tmp_path, capsys, 
     assert ran[0].returncode == review_scratch.OK, ran[0].stderr
     assert rc == review_scratch.OK and f"{command} kept {_q(root / 'r01')}: it changed after" in err, err
     assert set(WHOLE) - {"tmp/t"} <= set(_tree(root / "r01")) and (root / "r01" / "sec-x" / "tmp").is_dir(), err
-    assert not _marked(root / "r01"), err
+    assert not _marked(root / "r01") and marks == ([True, False] if when == "at-the-mark" else []), marks
 
 
 # begin, prune and end take one lock on the root for the whole command.
@@ -4571,6 +4603,7 @@ def test_without_lock_support_a_command_works_as_before_and_says_nothing(tmp_pat
         with monkeypatch.context() as mp:
             if supported == "not":
                 mp.setattr(fcntl, "flock", flock)
+                mp.setattr(review_scratch, "ROOT_LOCK_SECONDS", 0)  # an error taken for a held lock fails at once
             rc, _out, err = run(capsys, *_COMMANDS[command](root))
         assert rc == review_scratch.OK, err
         outputs.append((re.sub(r"free=\S+ tmpdir_len=\d+", "", err.replace(str(base), "")), _tree(root) if root.exists() else None))
@@ -4660,15 +4693,16 @@ def test_begin_that_cannot_set_the_mode_of_its_locked_root_exits_1_and_changes_n
 
 
 @pytest.mark.parametrize("mode", [0o770, 0o707], ids=["group", "other"])
-def test_begin_refuses_a_root_opened_to_other_writers_while_it_waited_for_the_lock(tmp_path, capsys, monkeypatch, mode):
+@pytest.mark.parametrize("step", ["_lock_root", "scan_rounds"], ids=["at-the-lock", "after-the-first-check"])
+def test_begin_refuses_a_root_opened_to_other_writers_before_its_first_removal(tmp_path, capsys, monkeypatch, step, mode):
     root = _whole_rounds(tmp_path)
-    before, real_lock = _tree(root), review_scratch._lock_root
+    before, real = _tree(root), getattr(review_scratch, step)
 
-    def lock_root(fd, *args):
+    def opened(*args, **kwargs):
         os.chmod(root, mode)
-        return real_lock(fd, *args)
+        return real(*args, **kwargs)
 
-    monkeypatch.setattr(review_scratch, "_lock_root", lock_root)
+    monkeypatch.setattr(review_scratch, step, opened)
     rc, out, err = run(capsys, *_begin_argv(root, "r04", "--keep", "1"))
     assert (rc, out) == (review_scratch.REFUSED, "") and "no group/other write bit" in err, err
     assert _tree(root) == before and stat.S_IMODE(os.lstat(root).st_mode) == mode, err
@@ -4787,6 +4821,8 @@ def test_the_changelog_and_command_files_state_the_root_lock():
     assert ("A `sweep` takes no lock, and where the filesystem has none the commands work without it, as before."
             in changelog)
     assert f"Another command waits up to {limit}, then refuses with exit 2" in changelog
+    assert ("A root removed or moved during the wait is opened again, and `begin` refuses (exit 2) one that became group- "
+            "or other-writable during it.") in changelog
     assert f"COMMAND waited {limit} and removed and made no round; re-run COMMAND once that command has ended`" in changelog
     refusal = "`another review-scratch command is working in root`"
     wait = "wait for every review-scratch command of this session still running in the background to finish, then "

@@ -3778,14 +3778,15 @@ def test_session_marker_is_created_with_mode_0600(tmp_path, capsys):
     assert stat.S_IMODE(os.stat(marker).st_mode) == 0o600
 
 
-@pytest.mark.parametrize("made", ["lane-marker", "sweep-record"])
+@pytest.mark.parametrize("made", ["lane-marker", "begin-record", "sweep-record"])
 def test_the_files_the_tool_writes_are_0600_under_a_permissive_umask(tmp_path, capsys, monkeypatch, made):
-    """Under umask 0, a lane begin's lane marker and the sweep record file are
-    created 0o600, as the session marker is: their modes never come from the umask."""
-    if made == "lane-marker":
+    """Under umask 0, a lane begin's lane marker and begin record and the sweep record
+    file are created 0o600, as the session marker is: their modes never come from the umask."""
+    if made in ("lane-marker", "begin-record"):
         root = make_root(tmp_path)
         argv = ["begin", "--root", str(root), "--label", "r01", "--lane", "cold", "--min-free-gb", "0"]
-        path = root / "r01" / (review_scratch.LANE_MARKER_PREFIX + "cold")
+        name = review_scratch.BEGIN_RECORD if made == "begin-record" else review_scratch.LANE_MARKER_PREFIX + "cold"
+        path = root / "r01" / name
     else:
         parent, own, _stale, _walked = _cache_fixture(tmp_path, monkeypatch)
         argv = ["sweep", "--session", OWN, "--parent", str(parent)]
@@ -5160,7 +5161,8 @@ def sweep_parent_dir(tmp_path, name="parent"):
 
 def make_session_root(parent, tag, age_hours=None, marker=True, files=("r01/lane/f.txt",)):
     """A hex-named root whose files and subdirectories are aged, since directory
-    times count as evidence too; the root's own time is never evidence and is not aged."""
+    times count as evidence too; the root's own times count only in a root with no
+    marker and no round, so they are not aged."""
     root = parent / f"pact-review-{tag}"
     root.mkdir(mode=0o700)
     paths = []
@@ -5174,7 +5176,7 @@ def make_session_root(parent, tag, age_hours=None, marker=True, files=("r01/lane
         paths.append(target)
     if age_hours is not None:
         stamp = NOW - age_hours * HOUR
-        # Subdirectory times are evidence too; the root's own time never is.
+        # Subdirectory times are evidence too; the root's own count only with no marker and no round.
         for dirpath, _dirs, _files in os.walk(root):
             if dirpath != str(root):
                 os.utime(dirpath, (stamp, stamp))
@@ -5190,8 +5192,8 @@ def _date_subdirs(root, stamp):
             os.utime(dirpath, (stamp, stamp))
 
 
-AHEAD = 2 * HOUR  # past FUTURE_SLACK_SECONDS: a time this far ahead is ignored
-FUTURE_REASON = "no-evidence: contents dated in the future"  # a no-evidence root that skipped entries dated ahead
+AHEAD = 2 * HOUR  # past FUTURE_SLACK_SECONDS: an entry dated this far ahead is never fresh, but keeps its root
+FUTURE_REASON = "no-evidence: contents dated in the future"  # a root kept only for entries dated ahead
 
 
 def test_sweep_removes_stale_and_keeps_own_fresh_and_no_evidence(tmp_path, capsys, monkeypatch):
@@ -6569,7 +6571,7 @@ def test_a_begin_holding_a_root_the_sweep_deleted_as_an_empty_aside_refuses(tmp_
     def deleted_after_the_open(fd, role, display_path):
         real_check(fd, role, display_path)
         checks.append(os.fspath(display_path))
-        if checks.count(real) == 2 and os.path.isdir(real):  # the check after the prune, not the one at the lock
+        if checks.count(real) == 2 and os.path.isdir(real):  # the check before the first removal, not the one at the lock
             aside = parent / f"{review_scratch.SWEEPING_PREFIX}{OWN}-424242-0badc0de"
             os.rename(real, aside)  # another session's sweep moves it, finds it empty and deletes it
             for child in os.listdir(aside):
@@ -12466,7 +12468,7 @@ def test_sweep_judges_a_root_whose_only_files_are_hardlinks_by_its_directory_alo
         source.write_text(name, encoding="utf-8")
         os.link(source, root / "r01" / name)
         os.utime(source, (stamp, stamp))
-    _date_subdirs(linked_only, NOW + AHEAD)  # its only directory is ignored too
+    _date_subdirs(linked_only, NOW + AHEAD)  # its only directory is ahead
     _date_subdirs(ahead_only, NOW - 200 * HOUR)
     control = make_session_root(parent, "0a1b2c3e", age_hours=200)
     rc, payload, err = _sweep(capsys, parent)
@@ -14323,7 +14325,7 @@ def test_an_unreadable_subdirectory_outranks_contents_dated_ahead(tmp_path, caps
     is kept as 'cannot judge: unreadable directory', not no-evidence."""
     parent = sweep_parent_dir(tmp_path)
     root = make_session_root(parent, "0a1b2c3d", marker=False, files=("r01/locked/f.txt",))
-    _date_subdirs(root, NOW + AHEAD)  # ignored when listed and when judged unreadable
+    _date_subdirs(root, NOW + AHEAD)  # ahead when listed and when judged unreadable
     os.chmod(root / "r01" / "locked", 0o300)
     try:
         rc, payload, err = _sweep(capsys, parent)
@@ -14936,7 +14938,8 @@ def test_a_disabled_sweep_still_checks_its_parent_argument(tmp_path, capsys, mon
 
 def test_a_disabled_begin_sweep_says_nothing_about_a_refusable_parent(tmp_path, capsys, monkeypatch):
     """Begin --orphan-hours 0 under a parent the sweep gate
-    would refuse prints no sweep warning and never opens the parent."""
+    would refuse prints no sweep warning and never opens the parent for a sweep; it only
+    lists it, for its look for asides of its own session."""
     parent = tmp_path / "open"
     parent.mkdir()
     os.chmod(parent, 0o777)
@@ -21405,7 +21408,7 @@ def test_an_aside_moved_since_its_failed_delete_is_walked_before_its_record_keep
         (root / "new.txt").write_text("x", encoding="utf-8")
         os.utime(root / "new.txt", (now, now))
     first, _warnings = sweep()
-    assert first["failed"] and tried == ["stuck"] * len(tried) != [], first
+    assert first["failed"] and tried, first
     (name,) = [name for name, record in _own_cache(parent).items() if record["reason"].startswith("cannot delete")]
     assert (name == root.name) is (record_under == "the-root"), name
     if name != root.name:
@@ -21454,9 +21457,9 @@ def _held_entry_on_a_moved_clock(tmp_path, monkeypatch, kind):
         (entry / "r01" / "live.txt").write_text("x", encoding="utf-8")
         os.utime(entry / "r01" / "live.txt", (now, now))
 
-    def sweep():
+    def sweep(deadline=None):
         warnings = []
-        return review_scratch.sweep_parent(str(parent), OWN, 96, False, warnings, deadline=None, left=[]), warnings
+        return review_scratch.sweep_parent(str(parent), OWN, 96, False, warnings, deadline=deadline, left=[]), warnings
 
     return root, entry, shift, write_at_the_clock, sweep
 
@@ -21504,13 +21507,13 @@ def test_an_error_on_a_live_held_entry_never_calls_it_stale(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("code", [errno.EMFILE, errno.EIO], ids=["EMFILE", "EIO"])
-@pytest.mark.parametrize("lookup", [1, 2])
-@pytest.mark.parametrize("kind", ["root", "aside"])
+@pytest.mark.parametrize("kind, lookup", [("root", 1), ("aside", 1), ("aside", 2)])
+@pytest.mark.parametrize("by", ["sweep", "begin"])
 def test_a_one_off_error_finding_a_held_entrys_stuck_entry_never_keeps_it_unwalked(
-    tmp_path, monkeypatch, kind, lookup, code
+    tmp_path, monkeypatch, by, kind, lookup, code
 ):
-    """The sweep can look for the record's stuck entry more than once; whichever lookup a
-    one-off error fails, a live root or moved aside is walked and goes on or back as its root."""
+    """The sweep, begin's own with its time limit included, looks for the record's stuck entry again
+    in an aside; whichever lookup a one-off error fails, a live root or moved aside is walked and goes on or back as its root."""
     root, entry, shift, write_at_the_clock, sweep = _held_entry_on_a_moved_clock(tmp_path, monkeypatch, kind)
     shift[0] += 2 * HOUR
     write_at_the_clock()
@@ -21525,8 +21528,8 @@ def test_a_one_off_error_finding_a_held_entrys_stuck_entry_never_keeps_it_unwalk
         return real(dir_fd, rel, *args)
 
     monkeypatch.setattr(review_scratch, "_lstat_beneath", lstat_beneath)
-    result, warnings = sweep()
-    assert len(calls) >= (1 if kind == "root" else lookup) and result["swept"] == [] == result["failed"], (calls, result)
+    result, warnings = sweep(review_scratch._monotonic() + 100 if by == "begin" else None)
+    assert len(calls) >= lookup and result["swept"] == [] == result["failed"], (calls, result)
     assert not any("by hand" in line for line in warnings), warnings
     assert (root / "r01" / "live.txt").is_file() and (kind == "root" or not entry.exists()), warnings
 
@@ -25197,7 +25200,9 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)  # as the
         "next sweep that judges the root stale tries the delete again, and a delete that fails again exits 4 again "
         "and starts a new record.",
         "The record holds while the entry it could not remove is unchanged (the same device, inode and change "
-        "time), so a root and entry made again on reused inodes are judged afresh, as is one fixed in place.",
+        "time), so a root and entry made again on reused inodes are judged afresh, as is one fixed in place. "
+        "A root renamed back, or an aside another sweeper has moved since, is walked before the record keeps it, "
+        "and is kept so only when that walk judges it stale.",
         "Every directory a delete has emptied is checked, while still open, to be the one its name holds "
         "just before it is removed, so an empty directory renamed into that name meanwhile fails with "
         "`changed before removal` and is kept; a rename between that check and the removal is not covered. "
@@ -26277,7 +26282,7 @@ def test_each_help_states_the_rules_the_cut_docstring_moved_there(capsys, argv, 
     text = " ".join(capsys.readouterr().out.split())
     missing = [phrase for phrase in phrases if phrase not in text]
     assert missing == [], text
-    assert "1 usage or environment error" not in text, text
+    assert "usage or environment error" not in text, text
 
 
 @pytest.mark.parametrize("argv", [[], ["begin"], ["end"], ["prune"], ["sweep"]], ids=["main", "begin", "end", "prune", "sweep"])
