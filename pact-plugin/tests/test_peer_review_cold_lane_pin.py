@@ -1059,8 +1059,8 @@ class TestReviewScratchLifecycle:
         )
 
     def test_the_sweep_is_never_said_to_leave_this_sessions_root_untouched(self):
-        """A sweep writes its record file into this session's own root, so the
-        lead is told it deletes nothing there, never that it touches nothing.
+        """A sweep writes its record file into this session's own root, so
+        peer-review.md must not say that it touches nothing there.
         Only the old wording is caught, in any case or line wrap."""
         assert _folded("never touches this session's own root") not in _folded(_peer_review_text()), (
             "peer-review.md says the sweep touches nothing in this session's root; it writes its "
@@ -2248,7 +2248,8 @@ class TestLeadFacingRules:
         # Only bold text that opens its paragraph is a heading; one inside a sentence is a reference.
         headings = set(re.findall(r"(?m)^\*\*([A-Z][^*:\n]*: [^*\n]+)\.\*\*", text))
         kinds = "|".join(sorted(re.escape(heading.split(": ", 1)[0]) for heading in headings))
-        references = set(re.findall(rf"\*\*((?:{kinds}): [^*\n]+?)[.:]?\*\*", text))
+        body = re.sub(r"(?m)^\*\*[A-Z][^*:\n]*: [^*\n]+\.\*\*", "", text)  # without the headings themselves
+        references = set(re.findall(rf"\*\*((?:{kinds}): [^*\n]+?)[.:]?\*\*", body))
         assert {reference.split(": ", 1)[0] for reference in references} >= {"Dispatch", "Review scratch"}, references
         assert references <= headings, sorted(references - headings)
 
@@ -3052,8 +3053,9 @@ def _one_printed(marker: str) -> list[str]:
 ])
 def test_each_sweep_warning_the_lead_reports_is_worded_as_the_helper_prints_it(warning):
     """The **Dispatch: `begin` created its round.** paragraph quotes each sweep
-    warning in the words review_scratch.py prints it, every fixed part in order inside
-    one quoted line, so rewording the helper's text without the command file reds here."""
+    warning in the words review_scratch.py prints it: the fixed parts taken below from the
+    helper, in order inside one quoted line, so rewording one of those without the command
+    file reds here. A part not taken below is not checked here."""
     stopped = {fragments[0] for fragments in _printed("review-scratch: warning: sweep stopped: ")}
     assert len(stopped) == 1, stopped
     [prefix] = stopped

@@ -819,9 +819,9 @@ def test_a_running_delete_keeps_its_aside_active(tmp_path, capsys, monkeypatch, 
     stamp at the directory entered after it makes the second read active.
 
     Each listing order is forced, so the arm does not depend on the filesystem's
-    own order. Only unlinks inside r01/a and r01/b are judged: in some orders the
-    marker is unlinked after r01 is removed, which sets the aside's mtime to the
-    real time, and the fake clock reads that as hours old."""
+    own order. Only unlinks inside r01/a and r01/b are judged: the marker is
+    unlinked last, after r01 is removed, which sets the aside's mtime to the real
+    time, and the fake clock reads that as hours old."""
     parent = tmp_path / "parent"
     parent.mkdir(mode=0o700)
     make_session_root(parent, "0a1b2c3d", files=("r01/a/f1.txt", "r01/b/f2.txt"))
@@ -2720,7 +2720,7 @@ def test_what_prune_says_of_a_root_it_leaves_is_what_a_later_sweep_does(
     for a root moved aside or replaced; a replaced one gets a line that its name
     holds something else now. A real sweep by another session then never removes a
     root prune said it keeps; one prune said a sweep can remove, it removes unless it
-    cannot list what is in it or others can write to it."""
+    cannot list what is in it or its mode gives group or others any permission."""
     with monkeypatch.context() as patch:
         left = _LeftRoot(tmp_path, patch)
         state(left)
@@ -4014,7 +4014,7 @@ def test_another_delete_of_a_round_just_before_this_ones_first_open_is_no_error(
     def then_other(root_fd, label, *args):
         held = real(root_fd, label, *args)
         if label == "r01":
-            time.sleep(0.02)  # past a ctime tick
+            time.sleep(0.05)  # past a ctime tick
             if other == "started":
                 os.chmod(root / label, 0o1700)
             elif other == "finished":
@@ -4256,7 +4256,8 @@ def test_a_begin_adding_a_lane_makes_an_older_round_the_newest_only_at_its_end(t
         root = _whole_rounds(base)
         argv = _begin_argv(root, "r02", "--lane", "sec-x", "--keep", "9")
         died = _killed_at(step, lambda: review_scratch.main(argv), _BEGIN_CALLS)
-        assert set(WHOLE) - {"tmp/t"} <= set(_tree(root / "r02")) and not _marked(root / "r02"), step
+        for label in ("r02", "r03"):
+            assert set(WHOLE) - {"tmp/t"} <= set(_tree(root / label)) and not _marked(root / label), (step, label)
         newest = max(("r02", "r03"), key=lambda label: os.lstat(root / label / BEGUN).st_mtime_ns)
         ranks.append(newest)
         lane = {"sec-x", "sec-x/tmp", review_scratch.LANE_MARKER_PREFIX + "sec-x"}
@@ -4603,6 +4604,7 @@ def test_a_changed_round_prune_kept_that_is_gone_by_its_report_is_not_called_pru
 
     def scan(*args, **kwargs):
         listed = real_scan(*args, **kwargs)
+        time.sleep(0.05)  # so the write's ctime differs from the listing's
         (root / "r01" / "late").touch()
         return listed
 
