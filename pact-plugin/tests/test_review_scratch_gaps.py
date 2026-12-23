@@ -1000,7 +1000,7 @@ def test_begin_lane_refuses_a_lane_directory_made_after_its_check(lane_root, cap
 @pytest.mark.parametrize("help_text, clause", [
     ("HELP_SWEEP", "deleted like any other, including one that carries the sweeping session's own tag"),
     ("HELP_BEGIN", "writing no marker and clearing nothing in that lane"),
-    ("HELP_BEGIN", "warning once its marker is written"),
+    ("HELP_BEGIN", "that one is registered, with a warning once its marker is written"),
     ("HELP_BEGIN", "one made or filled after that check is refused once begin has pruned, and the refusal names the rounds pruned= already"),
     ("HELP_BEGIN", "begin removes the marker it wrote, never another begin's, and leaves the lane in place"),
 ])
@@ -1562,3 +1562,178 @@ def test_an_exit_5_begin_never_names_a_directory_under_a_link_swapped_in(tmp_pat
     assert stops[0].endswith(f"; made={_q(root / 'r01')}"), err
     assert "root moved since begin opened it" not in err, err
     assert (elsewhere / "tmp").is_dir()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root opens and searches a mode-000 directory")
+def test_present_at_judges_each_intermediate_without_following_a_link(tmp_path, monkeypatch):
+    """present_at walks the directories above the last component from the root
+    descriptor: a nested hit is present, a missing intermediate and a link swapped in
+    at one are not, and a directory it cannot search (mode 000), as an intermediate or
+    as the last one's parent, counts as present (fail closed). The second arm runs
+    without O_PATH and with an open that refuses a link with ELOOP, as Darwin's does
+    (Linux refuses it with ENOTDIR), so the link takes the ELOOP branch to the same
+    answer. No descriptor stays open."""
+    root = tmp_path / "root"
+    (root / "a" / "b").mkdir(parents=True)
+    (root / "a" / "b" / "c").write_text("x")
+    (root / "locked" / "inner").mkdir(parents=True)
+    (root / "link").symlink_to(root / "a")
+    real = os.path.realpath(root)
+    cases = [
+        (os.path.join(real, "a", "b", "c"), True),
+        (os.path.join(real, "gone", "b", "c"), False),
+        (os.path.join(real, "link", "b", "c"), False),
+        (os.path.join(real, "locked", "inner", "f"), True),
+        (os.path.join(real, "locked", "f"), True),
+    ]
+    real_open = os.open
+
+    def darwin_open(path, flags, mode=0o777, *, dir_fd=None):
+        if flags & os.O_NOFOLLOW and dir_fd is not None:
+            try:
+                os.readlink(path, dir_fd=dir_fd)
+            except OSError:
+                pass
+            else:
+                raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), path)
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    os.chmod(root / "locked", 0)
+    proc = "/proc/self/fd"
+    try:
+        for darwin in (False, True):
+            if darwin:
+                monkeypatch.delattr(os, "O_PATH", raising=False)
+                monkeypatch.setattr(os, "open", darwin_open)
+            root_fd = real_open(real, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                before = sorted(os.listdir(proc)) if os.path.isdir(proc) else None
+                got = [review_scratch.present_at(root_fd, real, path) for path, _ in cases]
+                after = sorted(os.listdir(proc)) if os.path.isdir(proc) else None
+            finally:
+                os.close(root_fd)
+            assert got == [want for _, want in cases], (darwin, got)
+            assert before == after, (darwin, before, after)
+    finally:
+        os.chmod(root / "locked", 0o700)
+
+
+def test_begin_closes_its_descriptors_when_the_moved_root_check_raises(tmp_path, capsys, monkeypatch):
+    """The cleanup in begin's finally (round and lane descriptors, pins, the root
+    descriptor) runs even when judging whether the root moved raises: the command
+    stops with exit 5 and no descriptor stays open."""
+    proc = "/proc/self/fd"
+    if not os.path.isdir(proc):
+        pytest.skip("needs /proc/self/fd to count open descriptors")
+
+    def broken(*_args):
+        raise RuntimeError("check failed")
+
+    monkeypatch.setattr(review_scratch, "root_moved_line", broken)
+    before = sorted(os.listdir(proc))
+    rc, out, err = run(
+        capsys, "begin", "--root", str(tmp_path / "pact-review-3f2a9c1e"), "--session", "3f2a9c1e",
+        "--label", "r01", "--min-free-gb", "0", "--orphan-hours", "0",
+    )
+    after = sorted(os.listdir(proc))
+    assert rc == review_scratch.INTERNAL_ERROR, err
+    assert out == "", out
+    assert err.endswith('review-scratch: error: begin stopped on an unexpected error: "RuntimeError: check failed"\n'), err
+    assert before == after, (before, after)
+
+
+def test_an_exit_5_begin_warns_of_a_link_left_at_the_roots_name(tmp_path, capsys, monkeypatch):
+    """A link at the root's name pointing at the root begin holds is not the root:
+    begin judges the name without following it, so its exit-5 report warns that the
+    root moved and names the aside it is in."""
+    root = tmp_path / "pact-review-3f2a9c1e"
+    aside = tmp_path / f"{review_scratch.SWEEPING_PREFIX}3f2a9c1e-{os.getpid()}-0badc0de"
+    real_check = review_scratch.ensure_root_at_path
+
+    def move_link_then_stop(*args, **kwargs):
+        if kwargs.get("creating"):
+            root.rename(aside)
+            root.symlink_to(aside)
+            raise RuntimeError("stopped")
+        return real_check(*args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "ensure_root_at_path", move_link_then_stop)
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--session", "3f2a9c1e", "--label", "r01",
+        "--min-free-gb", "0", "--orphan-hours", "0",
+    )
+    assert rc == review_scratch.INTERNAL_ERROR, err
+    assert (
+        f"review-scratch: warning: root moved since begin opened it: {_q(root)} is at {_q(aside)}; "
+        "the paths below name it as it was"
+    ) in err.splitlines(), err
+
+
+def test_prune_keep_0_keeps_the_marker_of_a_root_still_holding_a_round(tmp_path, capsys, monkeypatch):
+    """A round whose failed leftover sits under a link swapped in above it drops out
+    of failed= (that path is not in the root), yet the round stays in the root. The
+    marker stays with it, so a later sweep still judges the root as this session's
+    instead of keeping it as unmarked; the root is reported left, not removed."""
+    root, marker = make_review_root(tmp_path, "3f2a9c1e")
+    x = root / "r01" / "a" / "x"
+    x.mkdir(parents=True, mode=0o700)
+    (x / "y").write_text("left")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    real_remove = review_scratch.safe_remove_at
+
+    def fail_under_a_link(parent_fd, name, display_path, warnings, **kwargs):
+        if name != "r01":
+            return real_remove(parent_fd, name, display_path, warnings, **kwargs)
+        if not x.is_symlink():
+            x.rename(tmp_path / "x-moved")
+            x.symlink_to(elsewhere)
+        return [(os.path.join(display_path, "a", "x", "y"), "PermissionError: denied")]
+
+    monkeypatch.setattr(review_scratch, "safe_remove_at", fail_under_a_link)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0", "--session", "3f2a9c1e")
+    assert marker.is_file(), err
+    assert (root / "r01").is_dir()
+    lines = [line for line in err.splitlines() if line.startswith("review-scratch: prune keep=")]
+    assert len(lines) == 1 and " root=left" in lines[0], err
+    assert rc == review_scratch.DELETE_FAILED, err
+
+
+@pytest.mark.parametrize("platform, libc_has_it", [
+    ("sunos5", True), ("linux", False), ("darwin", False),
+], ids=["other-platform", "linux-libc-without-renameat2", "darwin-libc-without-renameatx_np"])
+def test_no_native_no_replace_rename_makes_callers_fall_back(monkeypatch, platform, libc_has_it):
+    """Where no native no-replace rename exists (another platform, or a libc lacking
+    renameat2 or renameatx_np), the lookup gives None and the rename reports False, so
+    each caller takes its own fallback; nothing is renamed."""
+    class Libc:
+        def __getattr__(self, name):
+            if libc_has_it:
+                return lambda *_a: 0
+            raise AttributeError(name)
+
+    monkeypatch.setattr(review_scratch, "_noreplace_call", [])
+    monkeypatch.setattr(review_scratch.sys, "platform", platform)
+    monkeypatch.setattr(ctypes, "CDLL", lambda *_a, **_k: Libc())
+    assert review_scratch._native_noreplace() is None
+    assert review_scratch._rename_noreplace_at("a", "b", -1) is False
+
+
+@pytest.mark.parametrize("code, outcome", [
+    (errno.ENOSYS, False), (errno.EINVAL, False), (errno.EOPNOTSUPP, False),
+    (errno.EEXIST, FileExistsError), (errno.EACCES, PermissionError),
+], ids=["enosys", "einval", "eopnotsupp", "eexist", "eacces"])
+def test_an_unsupported_native_no_replace_rename_falls_back(monkeypatch, code, outcome):
+    """A native call that fails because it or its flag is unsupported (ENOSYS, EINVAL,
+    EOPNOTSUPP) reports False so the caller falls back; an existing target raises
+    FileExistsError and any other errno raises it."""
+    def failing(*_args):
+        ctypes.set_errno(code)
+        return -1
+
+    monkeypatch.setattr(review_scratch, "_noreplace_call", [(failing, 0)])
+    if outcome is False:
+        assert review_scratch._rename_noreplace_at("a", "b", -1) is False
+    else:
+        with pytest.raises(outcome):
+            review_scratch._rename_noreplace_at("a", "b", -1)

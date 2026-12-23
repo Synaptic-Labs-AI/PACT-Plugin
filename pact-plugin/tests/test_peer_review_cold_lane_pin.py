@@ -92,6 +92,7 @@ maintenance: the rows are exact substrings, so a punctuation-only edit inside a
 pinned span (a semicolon replaced by a period, say) reds a row even though the
 meaning is unchanged, and the row must be updated with the prose.
 """
+import ast
 import re
 from pathlib import Path
 
@@ -742,7 +743,6 @@ class TestReviewScratchLifecycle:
          "the two cold end states the delete follows")),
         ("Dispatch: round end", "every warm reviewer of that round has been accepted or stopped", (
          "the warm-release half of the end state")),
-        ("Dispatch: round end", "after any same-round re-check", "the same-round re-check exception"),
         ("Dispatch: round end", "after any same-round re-check; never at spawn return, because the same-round re-check "
          "resumes against the clone inside `{scratch_dir}`, and never while", "the spawn-return prohibition"),
         ("Dispatch: round end", "the same script's `end` with the same session tag, root and label", (
@@ -1161,27 +1161,23 @@ class TestReviewScratchLifecycle:
         )
 
     def test_the_moved_root_advice_names_what_each_route_does_to_the_rounds(self):
-        """Both moved-root aside instructions say that the begin renames the aside back
+        """The moved-root aside instruction says that the begin renames the aside back
         once it has been unchanged for the hour, keeping its rounds unless a sweep
-        discarded it first, and that the rename-back keeps them; the wording that said
-        the begin itself discards them, or that a sweep then discards them, is gone."""
+        discarded it first, and that the rename-back keeps them, once, in the Dispatch
+        step, which the warm lane's step points to; the wording that said the begin
+        itself discards them, or that a sweep then discards them, is gone."""
         text = " ".join(_peer_review_text().split())
-        steps = {
-            label: " ".join(_substep(block, label).split())
-            for block, label in (
-                (_dispatch_block(), "Dispatch: aside still there"),
-                (_review_scratch_block(), "Review scratch: aside still there"),
-            )
-        }
+        step = " ".join(_substep(_dispatch_block(), "Dispatch: aside still there").split())
+        warm = " ".join(_substep(_review_scratch_block(), "Review scratch: aside still there").split())
+        assert "tell the user what **Dispatch: aside still there** says to tell them" in warm, warm
         for phrase in (
             "then renames it back to the root's name, keeping its rounds unless a sweep has discarded the aside first",
             "renaming the aside back to the root's name keeps them",
         ):
-            for label, step in steps.items():
-                found = step.count(phrase)
-                assert found == 1, f"the **{label}.** step states {phrase!r} {found} times, not once"
+            found = step.count(phrase)
+            assert found == 1, f"the **Dispatch: aside still there.** step states {phrase!r} {found} times, not once"
             found = text.count(phrase)
-            assert found == 2, f"peer-review.md states {phrase!r} {found} times, not only once in each moved-root aside step"
+            assert found == 1, f"peer-review.md states {phrase!r} {found} times, not only in the Dispatch step"
         for gone in (
             "discard the rounds in the aside once it judges the aside idle",
             "a `begin` with `--lane` does not sweep but a later sweep can discard",
@@ -1292,8 +1288,6 @@ class TestReviewScratchLifecycle:
          "When an exit-2 refusal other than `root moved` names the round's own path — the root, the session marker "
          "or the round directory — rather than the lane's",
          "the exit-2 round-path qualifier, with root moved excluded"),
-        ("Review scratch: refusals", "Exit 3 is not this case",
-         "the exit-3 carve-out from the round's-own-path stop"),
         ("Review scratch: root moved",
          "when the refusal names an aside path (`root moved aside by a sweep`), wait until that path is gone, up to "
          "10 minutes, then re-run it once.",
@@ -1313,11 +1307,9 @@ class TestReviewScratchLifecycle:
         ("Review scratch: root moved", "a `recreated it empty` warning on that re-run is covered by this step.", (
          "the recreated warning on the re-run covered by root moved")),
         ("Review scratch: aside still there",
-         "If the path is still there after 10 minutes, treat it as a re-run that still fails and tell the user the "
-         f"aside path, that `begin` proceeds once the aside has been unchanged for {LEFTOVER_AGE} and then renames it back "
-         "to the root's name, keeping its rounds unless a sweep has discarded the aside first, and that if no sweep "
-         "is running, renaming the aside back to the root's name keeps them.",
-         "what to tell the user when the aside stays"),
+         "If the path is still there after 10 minutes, treat it as a re-run that still fails and tell the user what "
+         "**Dispatch: aside still there** says to tell them.",
+         "what to tell the user when the aside stays, by the Dispatch step that states it"),
         ("Review scratch: round recreated", "When a warm-lane `begin` warns that it `recreated it empty`", (
          "the trigger for the recreated-round recovery")),
         ("Review scratch: round recreated",
@@ -1328,8 +1320,8 @@ class TestReviewScratchLifecycle:
          "dispatched and send every reviewer already dispatched the rebuild message, each as **Review scratch: root "
          "moved** defines",
          "the rebuild message to every dispatched reviewer"),
-        ("Review scratch: round recreated", "then dispatch this reviewer.", (
-         "dispatching the reviewer whose begin recreated the round")),
+        ("Review scratch: round recreated", "each as **Review scratch: root moved** defines, then dispatch this reviewer.", (
+         "dispatching the reviewer whose begin recreated the round, after the rebuild messages")),
         ("Review scratch: round recreated",
          "A warning on the re-run after a `root moved` refusal follows **Review scratch: root moved** instead.",
          "the post-refusal warning routed to root moved"),
@@ -2214,13 +2206,16 @@ class TestLeadFacingRules:
         assert token in _step(step), f"the {step!r} step lost {lost} ({token!r})"
 
     def test_no_reference_points_at_the_bare_dispatch_step(self):
-        """Every bold reference to a Dispatch sub-step names one that exists: the
-        rules once under the bare **Dispatch** step now live in its sub-steps."""
+        """Every bold reference to a sub-step, of any kind a sub-step heading uses
+        (**Dispatch: ...**, **Review scratch: ...**), names one that exists: the rules
+        once under the bare **Dispatch** step now live in its sub-steps."""
         text = _peer_review_text()
         assert "**Dispatch**" not in text, "peer-review.md points at the bare **Dispatch** step"
-        headings = set(re.findall(r"\*\*(Dispatch: [^*]+)\.\*\*", text))
-        references = set(re.findall(r"\*\*(Dispatch: [^*]+[^.*])\*\*", text))
-        assert references and references <= headings, sorted(references - headings)
+        headings = set(re.findall(r"\*\*([A-Z][^*:\n]*: [^*\n]+)\.\*\*", text))
+        kinds = "|".join(sorted(re.escape(heading.split(": ", 1)[0]) for heading in headings))
+        references = set(re.findall(rf"\*\*((?:{kinds}): [^*\n]+[^.*:\n])\*\*", text))
+        assert {reference.split(": ", 1)[0] for reference in references} >= {"Dispatch", "Review scratch"}, references
+        assert references <= headings, sorted(references - headings)
 
     @pytest.mark.parametrize("label, token", [
         ("Review scratch: refusals", "the round is ended as **Dispatch: round end** defines."),
@@ -2978,6 +2973,69 @@ def test_the_documented_failed_shape_is_what_the_helper_prints():
             '"<error>"', review_scratch.quoted(error))
         assert "<" not in filled, f"{form!r} keeps a placeholder outside quotes"
         assert printed == "; " + filled, (printed, form)
+
+
+def _printed(marker: str) -> list[list[str]]:
+    """The literal fragments, in order, of each distinct string expression
+    review_scratch.py builds holding marker (an f-string, a + chain or a constant),
+    a module string constant read as its value and any other formatted field taken
+    as a cut, so rewording the helper's text changes them."""
+    tree = ast.parse(Path(review_scratch.__file__).read_text(encoding="utf-8"))
+
+    def render(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.Name) and isinstance(getattr(review_scratch, node.id, None), str):
+            return getattr(review_scratch, node.id)
+        if isinstance(node, ast.JoinedStr):
+            return "".join(render(v.value) if isinstance(v, ast.FormattedValue) else render(v) for v in node.values)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return render(node.left) + render(node.right)
+        return "\0"
+
+    found, inside = [], set()
+    for node in ast.walk(tree):  # outer expressions first, so a part of a match is not a match again
+        if id(node) in inside or not isinstance(node, (ast.JoinedStr, ast.BinOp, ast.Constant)):
+            continue
+        text = render(node)
+        if marker in text:
+            inside |= {id(n) for n in ast.walk(node)}
+            fragments = [fragment for fragment in text.split("\0") if fragment.strip()]
+            if fragments not in found:
+                found.append(fragments)
+    assert found, f"review_scratch.py builds no text holding {marker!r}"
+    return found
+
+
+def _one_printed(marker: str) -> list[str]:
+    [fragments] = _printed(marker)
+    return fragments
+
+
+@pytest.mark.parametrize("warning", [
+    "time-budget", "skipped-roots", "entry-limit", "cannot-delete", "sweep-failed", "parent-refusal",
+])
+def test_each_sweep_warning_the_lead_reports_is_worded_as_the_helper_prints_it(warning):
+    """The **Dispatch: `begin` created its round.** paragraph quotes each sweep
+    warning in the words review_scratch.py prints it, so rewording the helper's text
+    without the command file reds here."""
+    stopped = {fragments[0] for fragments in _printed("review-scratch: warning: sweep stopped: ")}
+    assert len(stopped) == 1, stopped
+    texts = {
+        "time-budget": lambda: _one_printed("time budget; left for the next sweep: "),
+        "skipped-roots": lambda: _one_printed("sweep skipped roots"),
+        "entry-limit": lambda: [
+            review_scratch.UNJUDGED_PREFIX, review_scratch.UNJUDGED_MARK, review_scratch.ENTRY_LIMIT_REASON,
+            f"; {review_scratch.ENTRY_LIMIT_TAIL}",
+        ],
+        "cannot-delete": lambda: [
+            *_one_printed("could not delete it, so remove"), f"{review_scratch.CANNOT_DELETE_REASON}: ",
+        ],
+        "sweep-failed": lambda: _one_printed("review-scratch: warning: sweep failed "),
+        "parent-refusal": lambda: [f"{stopped.pop()}{fragment}" for fragment in _one_printed("sweep parent must be owned")],
+    }[warning]()
+    paragraph = _folded(_substep(_dispatch_block(), "Dispatch: `begin` created its round"))
+    assert [text for text in texts if _folded(text) not in paragraph] == [], texts
 
 
 def _peer_review_paragraph(marker: str) -> str:

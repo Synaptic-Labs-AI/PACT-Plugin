@@ -353,12 +353,17 @@ def test_the_status_lines_quote_their_paths_so_a_newline_cannot_forge_one(tmp_pa
     parent = tmp_path / "p\nreview-scratch: end r01 removed=forged"
     parent.mkdir(mode=0o700)
     root = parent / f"pact-review-{OWN}"
-    rc, _out, err = run(
+    rc, out, err = run(
         capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r01", "--min-free-gb", "0"
     )
     assert rc == 0, err
     status = [line for line in err.splitlines() if line.startswith("review-scratch: begin r01 ")]
     assert len(status) == 1 and f" root={_q(root)} kept=" in status[0], err
+    # Every line begin writes is its status line or a warning: none is a fragment of a path.
+    assert [
+        line for line in err.splitlines() if not line.startswith(("review-scratch: begin r01 ", "review-scratch: warning: "))
+    ] == [], err
+    assert json.loads(out)["root"] == str(root) and out.count("\n") == 1, out
     rc, _out, err = run(capsys, "end", "--root", str(root), "--session", OWN, "--label", "r01")
     assert rc == 0, err
     assert err.splitlines() == [f"review-scratch: end r01 removed={_q(root / 'r01')}"], err
@@ -9117,7 +9122,9 @@ def _hint_sites():
     UsageError or of any class the script derives from them, or a warning (text holding 'warning:', or
     one appended to a warnings list). Its handler is an `except` naming OSError, or a
     helper handed the error as its exc parameter (as _failure and inspect_warning
-    are), and an error kept in a local (error = exc) is followed through the rest of
+    are). A text a handler returns for its caller to print (an f-string, str() of
+    the error, or _error_text of it, alone or as an item of a returned tuple) is a
+    message of kind 'returned', and an error kept in a local (error = exc) is followed through the rest of
     its function, as is one rebuilt from it (error = OSError(exc.errno, ...)). A
     message held in a local is read from that local's assignments in the same scope.
     Bare is the name itself, str(name), or its errno or strerror, given as the whole
@@ -9208,6 +9215,12 @@ def _hint_sites():
             and getattr(node.elts[0].func, "id", None) == "_error_verdict"
         ):
             yield "keep", node.elts[1]
+        if isinstance(node, ast.Return) and node.value is not None:  # a text returned for the caller to print
+            for value in node.value.elts if isinstance(node.value, ast.Tuple) else [node.value]:
+                if is_text(value) or isinstance(value, ast.Call) and getattr(value.func, "id", None) in (
+                    "str", "_error_text"
+                ):
+                    yield "returned", value
 
     scopes = [
         (handler.name, handler.body) for handler in ast.walk(tree)
@@ -9266,7 +9279,9 @@ def _hint_sites():
             isinstance(text, ast.Call) and getattr(text.func, "id", None) == "str" and bool(text.args)
             and shows(text.args[0], name)
         )
-        if not whole and not any(is_text(v) for v in used):
+        if not whole and not any(is_text(v) for v in used) and not (
+            isinstance(text, ast.Call) and getattr(text.func, "id", None) == "_error_text"
+        ):
             return  # not a text built here
         # A followed local counts toward the hint only: what it shows bare is judged at
         # its own text, which may hold a non-OSError (str(exc) of a LaneRefusal).
@@ -9283,7 +9298,9 @@ def _hint_sites():
         )
         if bare or hinted:
             old_kind, old_bare, old_hinted = sites.get(text.lineno, (kind, False, False))
-            sites[text.lineno] = (kind if old_kind == "other" else old_kind, old_bare or bare, old_hinted or hinted)
+            # A returned text that is also another kind's message counts as that kind.
+            kind = kind if old_kind in ("other", "returned") else old_kind
+            sites[text.lineno] = (kind, old_bare or bare, old_hinted or hinted)
 
     for name, body in scopes:
         # A text that rebuilds the OSError (raise OSError(exc.errno, f"...{exc.strerror}"))
@@ -9351,7 +9368,7 @@ def test_every_failure_and_keep_reason_shows_its_error_through_the_open_file_hin
     assert {kind: counts[kind] >= floor for kind, floor in _HINT_FLOORS.items()} == dict.fromkeys(_HINT_FLOORS, True), counts
 
 
-_HINT_FLOORS = {"failure": 14, "keep": 11, "refusal": 28, "warning": 10}
+_HINT_FLOORS = {"failure": 14, "keep": 11, "refusal": 28, "warning": 10, "returned": 3}
 
 
 _EMFILE_ERROR = OSError(errno.EMFILE, os.strerror(errno.EMFILE))
@@ -11167,7 +11184,8 @@ _REASON_PRODUCERS = ("_candidate_unsafe",)
 
 def _censused_reason_name(function, name):
     """Whether name, passed as a reason in function, is a reason the census covers:
-    the function's own parameter, rebound (if at all) only to an f-string it leads,
+    the own parameter of a function in _REASON_PARAMETER_FUNCTIONS (whose every call
+    the census checks), rebound (if at all) only to an f-string it leads,
     such as f"{reason} (cached)"; or a local every binding of which is a call to one
     of _REASON_PRODUCERS. A name bound to anything else, or bound in any other way
     (a loop target, an unpacking, an except name, a match capture, an import's name,
@@ -11191,7 +11209,7 @@ def _censused_reason_name(function, name):
     ]
     other = len(stores) != len(bindings)
     if name in {a.arg for a in [*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs]}:
-        return not other and all(
+        return function.name in _REASON_PARAMETER_FUNCTIONS and not other and all(
             isinstance(value, ast.JoinedStr) and isinstance(value.values[0], ast.FormattedValue)
             and isinstance(value.values[0].value, ast.Name) and value.values[0].value.id == name
             for value in bindings
@@ -11216,6 +11234,15 @@ def test_the_reason_census_refuses_a_name_bound_any_other_way(extra, censused):
     capture, an import, a def, or declared global (bound elsewhere) is not."""
     function = ast.parse(f"def f(x):\n    reason = _candidate_unsafe(x)\n{extra}    use(reason)\n").body[0]
     assert _censused_reason_name(function, "reason") is censused
+
+
+@pytest.mark.parametrize("name, censused", [("recorded", True), ("kept_why", False)])
+def test_the_reason_census_takes_a_parameter_only_from_a_reason_parameter_function(name, censused):
+    """A parameter passed on as a reason is censused only in a function of
+    _REASON_PARAMETER_FUNCTIONS, whose callers the census checks; another
+    function's parameter could carry any text."""
+    function = ast.parse(f"def {name}(self, why):\n    return self.kept_unsafe(why, None)\n").body[0]
+    assert _censused_reason_name(function, "why") is censused
 
 
 def test_every_reason_a_record_is_compared_with_is_a_census_constant():
@@ -12293,69 +12320,106 @@ def test_sweep_and_begin_survive_an_oversized_leftover_pid(tmp_path, capsys, clo
     assert "Traceback" not in err
 
 
+_KILL, _PIDFD, _PROC = "ki" + "ll", "pidfd_" + "open", "/" + "proc"  # split, so the PID scan never flags itself
+_PID_PROBES = {"get" + "pgid", "get" + "sid", "wait" + "pid", "wait" + "id", "pid_" + "exists", "sched_" + "getaffinity",
+               "get" + "priority", "pidfd_" + "send_signal", "sched_" + "getscheduler", "sched_" + "getparam",
+               "sched_" + "rr_get_interval"}
+_PSUTIL, _PS, _PRLIMIT = "p" + "sutil", "p" + "s", "pr" + "limit"
+
+
+def _pid_probe_findings(source):
+    """(line, what) for each way source fakes or reads a PID's liveness: a call or
+    import of the signal call or another call that probes a PID (its process group
+    or session, a wait on it, its scheduling or psutil's pid_exists) by attribute,
+    from-import or getattr, a pidfd open, a numbered or interpolated, formatted or
+    joined /proc/PID path (/proc/self is not a PID), a use of psutil, a string
+    constant naming the process-status command as a command word (at the start or
+    after whitespace, "/", ";", "&", "|", "(", a backtick or a quote, and before
+    whitespace, the end, ";", "&", "|", ")", a backtick or a quote), or a call of
+    resource.prlimit, under any name the source imports it as, with a PID,
+    positional or pid=, other than the literal 0 (itself)."""
+    banned = {_KILL, _KILL + "pg", _PIDFD} | _PID_PROBES
+    proc_pid = re.compile(re.escape(_PROC) + r"/[\d%{]")  # a numbered, %-formatted or str.format path
+    ps_word = re.compile(r"(?:^|[\s/;&|(`'\"])" + _PS + r"(?:[\s;&|)`'\"]|$)")
+    tree = ast.parse(source)
+    prlimits = {_PRLIMIT} | {  # each name prlimit is imported under, with or without an alias
+        alias.asname or alias.name
+        for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module == "resource"
+        for alias in node.names if alias.name == _PRLIMIT
+    }
+    found = []
+    for node in ast.walk(tree):
+        line = getattr(node, "lineno", 0)
+        if isinstance(node, ast.Attribute) and node.attr in banned:
+            found.append((line, f".{node.attr}"))
+        elif isinstance(node, ast.Import) and any(alias.name.split(".")[0] == _PSUTIL for alias in node.names):
+            found.append((line, f"import {_PSUTIL}"))
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == _PSUTIL:
+            found.append((line, f"from {_PSUTIL} import"))
+        elif isinstance(node, ast.Call) and (
+            node.func.attr == _PRLIMIT if isinstance(node.func, ast.Attribute)
+            else getattr(node.func, "id", "") in prlimits
+        ):
+            pids = node.args[:1] + [kw.value for kw in node.keywords if kw.arg in ("pid", None)]
+            if not pids or not all(isinstance(pid, ast.Constant) and pid.value == 0 for pid in pids):
+                found.append((line, f"{_PRLIMIT} on a PID"))
+        elif isinstance(node, ast.ImportFrom) and any(alias.name in banned for alias in node.names):
+            found.append((line, f"from {node.module} import"))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and (
+            node.value in banned or proc_pid.search(node.value) or node.value.rstrip("/") == _PROC
+        ):  # a bare /proc or /proc/ is joined or concatenated with a PID
+            found.append((line, repr(node.value)))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and (
+            ps_word.search(node.value)
+        ):  # ps as a command word: an argv element, a path ending /ps, or within a command string
+            found.append((line, f"runs {_PS}: {node.value!r}"))
+        elif isinstance(node, ast.JoinedStr):
+            for left, right in zip(node.values, node.values[1:]):
+                if (
+                    isinstance(left, ast.Constant) and isinstance(left.value, str)
+                    and left.value.endswith(_PROC + "/") and isinstance(right, ast.FormattedValue)
+                ):
+                    found.append((line, "an interpolated /proc/PID path"))
+    return found
+
+
 def test_no_review_scratch_test_patches_os_kill():
     """Whether a leftover's sweeper still runs is read from its times alone, so no
-    test fakes or reads a PID's liveness: none calls or imports the signal call or
-    another call that probes a PID (its process group or session, a wait on it, its
-    scheduling or psutil's pid_exists) by attribute, from-import or getattr, opens a
-    pidfd, or reads a numbered or interpolated, formatted or joined /proc/PID path
-    (/proc/self is not a PID); none uses psutil, holds a string constant naming the
-    process-status command as a command word (at the start or after whitespace, "/", ";", "&",
-    "|", "(", a backtick or a quote, and before whitespace, the end, ";", "&", "|", ")", a
-    backtick or a quote), or calls resource.prlimit, under any name a module imports it
-    as, with a PID, positional or pid=, other than the literal 0 (itself), and the
-    script never does any of these either."""
-    kill, pidfd, proc = "ki" + "ll", "pidfd_" + "open", "/" + "proc"  # split, so this scan never flags itself
-    probes = {"get" + "pgid", "get" + "sid", "wait" + "pid", "wait" + "id", "pid_" + "exists", "sched_" + "getaffinity",
-              "get" + "priority", "pidfd_" + "send_signal", "sched_" + "getscheduler", "sched_" + "getparam",
-              "sched_" + "rr_get_interval"}
-    psutil, ps, prlimit = "p" + "sutil", "p" + "s", "pr" + "limit"
-    banned = {kill, kill + "pg", pidfd} | probes
-    proc_pid = re.compile(re.escape(proc) + r"/[\d%{]")  # a numbered, %-formatted or str.format path
-    ps_word = re.compile(r"(?:^|[\s/;&|(`'\"])" + ps + r"(?:[\s;&|)`'\"]|$)")
+    test fakes or reads a PID's liveness in any way _pid_probe_findings names, and
+    the script never does either."""
     tests = Path(__file__).resolve().parent
-    found = []
-    for path in (tests / "test_review_scratch.py", tests / "test_review_scratch_gaps.py", Path(review_scratch.__file__)):
-        module = path.name
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        prlimits = {prlimit} | {  # each name prlimit is imported under, with or without an alias
-            alias.asname or alias.name
-            for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module == "resource"
-            for alias in node.names if alias.name == prlimit
-        }
-        for node in ast.walk(tree):
-            line = getattr(node, "lineno", 0)
-            if isinstance(node, ast.Attribute) and node.attr in banned:
-                found.append(f"{module}:{line}: .{node.attr}")
-            elif isinstance(node, ast.Import) and any(alias.name.split(".")[0] == psutil for alias in node.names):
-                found.append(f"{module}:{line}: import {psutil}")
-            elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == psutil:
-                found.append(f"{module}:{line}: from {psutil} import")
-            elif isinstance(node, ast.Call) and (
-                node.func.attr == prlimit if isinstance(node.func, ast.Attribute)
-                else getattr(node.func, "id", "") in prlimits
-            ):
-                pids = node.args[:1] + [kw.value for kw in node.keywords if kw.arg in ("pid", None)]
-                if not pids or not all(isinstance(pid, ast.Constant) and pid.value == 0 for pid in pids):
-                    found.append(f"{module}:{line}: {prlimit} on a PID")
-            elif isinstance(node, ast.ImportFrom) and any(alias.name in banned for alias in node.names):
-                found.append(f"{module}:{line}: from {node.module} import")
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and (
-                node.value in banned or proc_pid.search(node.value) or node.value.rstrip("/") == proc
-            ):  # a bare /proc or /proc/ is joined or concatenated with a PID
-                found.append(f"{module}:{line}: {node.value!r}")
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and (
-                ps_word.search(node.value)
-            ):  # ps as a command word: an argv element, a path ending /ps, or within a command string
-                found.append(f"{module}:{line}: runs {ps}: {node.value!r}")
-            elif isinstance(node, ast.JoinedStr):
-                for left, right in zip(node.values, node.values[1:]):
-                    if (
-                        isinstance(left, ast.Constant) and isinstance(left.value, str)
-                        and left.value.endswith(proc + "/") and isinstance(right, ast.FormattedValue)
-                    ):
-                        found.append(f"{module}:{line}: an interpolated /proc/PID path")
+    found = [
+        f"{path.name}:{line}: {what}"
+        for path in (tests / "test_review_scratch.py", tests / "test_review_scratch_gaps.py", Path(review_scratch.__file__))
+        for line, what in _pid_probe_findings(path.read_text(encoding="utf-8"))
+    ]
     assert found == [], found
+
+
+def test_the_pid_probe_scan_finds_each_form_it_bans():
+    """The scan the no-PID-probe test relies on finds every banned form, one per
+    line, and passes a PID-free near miss of each."""
+    probes = [
+        f"os.{_KILL}(pid, 0)", f"os.{_KILL}pg(pid, 0)", f"os.{_PIDFD}(pid)",
+        *(f"os.{name}(pid)" for name in sorted(_PID_PROBES)),
+        f"from os import {_KILL}", f"getattr(os, '{_KILL}')(pid, 0)",
+        f"import {_PSUTIL}", f"import {_PSUTIL}.x as q", f"from {_PSUTIL} import Process",
+        f"resource.{_PRLIMIT}(pid, 7)", f"resource.{_PRLIMIT}(pid=pid)", f"resource.{_PRLIMIT}(0, pid=pid)",
+        f"from resource import {_PRLIMIT} as _pl; _pl(pid, 7)", f"{_PRLIMIT}(pid, 7)",
+        f"open('{_PROC}/1/stat')", f"open('{_PROC}/%d/stat' % pid)", f"open('{_PROC}/{{}}/stat'.format(pid))",
+        f"os.path.join('{_PROC}', str(pid))", f"open('{_PROC}/' + str(pid))", f"open(f'{_PROC}/{{pid}}/stat')",
+        f"run(f'cat {_PROC}/{{pid}}/stat')",
+        f"run(['{_PS}', '-p', str(pid)])", f"run('/bin/{_PS} -p 1')", f"run('true; {_PS} -p 1')",
+        f"run(\"'{_PS}' -p 1\")", f"run('\"{_PS}\" -p 1')", f"run('{_PS}|grep x')", f"run('({_PS})')",
+        f"run('{_PS};')", f"run('`{_PS}`')",
+    ]
+    near = [
+        f"resource.{_PRLIMIT}(0, 7)", f"from resource import {_PRLIMIT} as _pl; _pl(0, 7)",
+        f"open('{_PROC}/self/stat')", f"run('{_PS}-1 steps {_PS}2')", "os.getpid()",
+    ]
+    lines = [*probes, *near]
+    hits = {line for line, _what in _pid_probe_findings("\n".join(lines) + "\n")}
+    assert [text for number, text in enumerate(lines, 1) if (number in hits) != (text in probes)] == []
 
 
 def test_leftover_owner_mode_gate_runs_before_the_activity_check(tmp_path, capsys, clock, monkeypatch):
@@ -13868,16 +13932,10 @@ class _SortedScandir:
         return False
 
 
-def test_walk_limit_is_one_million():
-    """The cap is high enough for a real dead root (261294 entries measured)."""
-    assert review_scratch.WALK_LIMIT == 1_000_000
-
-
-def test_the_walk_on_limit_constant_is_pinned_at_one_hundred_thousand():
-    """The help text states this bound, how far past the first fresh entry the walk
-    keeps reading, through WALK_ON_LIMIT; this pins its value (the CHANGELOG does not
-    state it)."""
-    assert review_scratch.WALK_ON_LIMIT == 100_000
+def test_the_changelog_states_the_walk_limit_in_use():
+    """The release note states the entry limit as a literal number, so it must be
+    the one the walk uses (the help formats it from WALK_LIMIT)."""
+    assert f"more than {review_scratch.WALK_LIMIT} entries" in " ".join(_changelog_entry().split())
 
 
 def test_the_walk_stops_at_the_first_fresh_entry(tmp_path, capsys, clock, monkeypatch):
@@ -14360,7 +14418,8 @@ _TRANSIENT = {errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EINTR, errno.EAGAI
 
 
 def test_the_transient_errnos_are_exactly_the_one_off_ones():
-    """The pre-walk keep sites treat exactly these errnos as one-off."""
+    """The pre-walk keep sites treat exactly these errnos as one-off, so _TRANSIENT,
+    on which the keep-for-its-errno tests branch their expectations, is the script's set."""
     assert review_scratch.TRANSIENT_ERRNOS == _TRANSIENT
 
 
@@ -15935,7 +15994,10 @@ def test_the_exit3_hint_runs_as_printed(tmp_path, capsys, clock, monkeypatch):
     assert argv[argv.index("--parent") + 1] == str(parent), argv
     # The child runs on the real clock, so it keeps the root (dated in the future)
     # rather than removing it; it is named either way.
-    child = subprocess.run(argv, cwd=tmp_path, capture_output=True, text=True, check=False, timeout=60)
+    # Run as printed but under the suite's interpreter: the printed python3 is whatever is first on PATH.
+    child = subprocess.run(
+        [CHILD_PYTHON, *argv[1:]], cwd=tmp_path, capture_output=True, text=True, check=False, timeout=60
+    )
     assert child.returncode == 0, child.stderr
     assert json.dumps(str(stale)) in child.stdout, child.stdout
     rc, _payload_out, sweep_err = run(capsys, *argv[2:])
@@ -24738,7 +24800,8 @@ def test_the_changelog_drops_the_wording_its_rules_replaced(phrase):
 def test_no_instruction_or_release_note_says_the_sweep_deletes_nothing_in_this_sessions_root():
     """The sweep replaces and removes its own record and temporary files in this
     session's own root, so no command file and no v4.9.10 note may say it deletes
-    nothing there; the rule is that it never deletes a round there."""
+    nothing there (these two word-for-word phrasings are caught); the note states
+    the rule instead, that the sweep never removes this session's own root."""
     phrases = ("never deletes anything in this session's own root", "deletes nothing in this session's own root")
     commands = sorted((Path(__file__).resolve().parents[1] / "commands").glob("*.md"))
     assert commands, "no command files found"
@@ -24747,6 +24810,7 @@ def test_no_instruction_or_release_note_says_the_sweep_deletes_nothing_in_this_s
         assert [phrase for phrase in phrases if phrase in text] == [], path.name
     entry = _changelog_entry()
     assert [phrase for phrase in phrases if phrase in entry] == []
+    assert "The sweep never removes this session's own root," in " ".join(entry.split()), entry
 
 
 def test_the_sweep_help_cache_paragraph_has_no_stray_short_line(capsys):
@@ -25057,7 +25121,9 @@ def test_the_cache_writer_measures_the_limit_in_encoded_bytes(tmp_path, monkeypa
         kwargs["ensure_ascii"] = False
         return real_dumps(obj, **kwargs)
 
-    monkeypatch.setattr(review_scratch.json, "dumps", unescaped_dumps)
+    # The script's own json binding, so json.dumps elsewhere (pytest, other modules) is untouched.
+    monkeypatch.setattr(review_scratch, "json", types.SimpleNamespace(**{**vars(json), "dumps": unescaped_dumps}))
+    assert json.dumps is real_dumps
     monkeypatch.setattr(review_scratch, "SWEEP_CACHE_MAX_BYTES", 2048)
     records = {}
     for i in range(60):
@@ -25483,8 +25549,6 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "limit, it gives the sweep command that re-checks it instead.",
             "If another session's sweep moved or removed the root after begin saw it and before begin opened it, or "
             "another directory took its name, begin refuses",
-            "A root that was not there when begin started and vanishes right after begin made it is a creation "
-            "failure instead (exit 1, 'cannot create root').",
             "A begin without --lane prunes this session's surplus rounds and clears the retained rounds' tmp "
             "directories, then sweeps the root's parent (see sweep --help).",
             "An invalid PACT_REVIEW_ORPHAN_HOURS, or a --session that is well-formed but not 8 lowercase hex "
@@ -25554,7 +25618,9 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "no-marker, and the warning adds 'it removed the session marker, so a later sweep keeps the root until "
             "this session marks it again' (begin, end and a prune with --keep above 0 re-create the marker), and no "
             "'recreated' warning is printed for a marker the run removes. A child it will not remove is reported and "
-            "keeps the root and its marker. Both report root=left, exit 0 unless a deletion failed. A directory at "
+            "keeps the root and its marker, and so does an entry of its own still in the root once it is done, such as a "
+            "round whose leftover sits under a link swapped in above it (not named in failed=); the root's removal then "
+            "fails and is named in failed=. Each reports root=left, exit 0 unless a deletion failed. A directory at "
             "the session marker's name makes prune refuse (exit 2).",
             "Keep the newest --keep rounds under --root and remove the others. It names each path it could not "
             "remove once in failed=, and only while that path is still in the root, even one a sweep has moved aside "
@@ -25778,7 +25844,6 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "a round-start begin then skips a no-marker, marker-mismatch, unusable-marker, "
             "group/other-writable, other-device or mounted root without the warning",
             "one replaced by another directory between the sweep's stat and open is skipped without a warning ('changed during check')",
-            "It reaches only entries directly under --parent.",
             "A moved-aside leftover that an interrupted sweep left behind (.pact-review-sweeping-*) is also a candidate: it is judged and, "
             "when idle, deleted like any other, including one that carries the sweeping session's own tag.",
             "An empty one is dated by the later of its own modification and change times instead: until that is "
@@ -26046,8 +26111,8 @@ def test_an_empty_unmarked_root_that_receives_a_tree_before_the_re_check_is_kept
             os.rename(tree / name, os.path.join(display, name))
             moved.append(display)
         result = real_judge(fd, display, *args, **kwargs)
-        if into == "root" and not aside and not moved:
-            os.rename(tree / name, root / name)  # after its walk, before the move aside
+        if into == "root" and os.path.basename(display) == root.name and not moved:
+            os.rename(tree / name, root / name)  # after the target's walk, before its move aside
             moved.append(display)
         return result
 
@@ -26785,8 +26850,10 @@ def test_a_sweep_keeps_a_root_whose_mount_it_cannot_check_with_that_errno(tmp_pa
     reason = f"cannot judge: {_q(target)}: {_shown(OSError(code, f'cannot check its mount: {os.strerror(code)}'))}"
     assert rc == 0 and _reasons(payload).get(root.name) == reason, (payload, err)
     tail = (
+        # A transient or race errno is judged again, at the root's check as in the walk;
+        # any other keeps the root with the remove-by-hand advice.
         "not recorded, so a later sweep judges it again" if code == errno.EMFILE or code in _RACE_CODES
-        else _PERSISTENT_TAIL  # a transient or race errno is judged again, at the root's check as in the walk
+        else _PERSISTENT_TAIL
     )
     assert f"{review_scratch.UNJUDGED_PREFIX}{_q(root)} without judging it: {reason}; {tail}" in err, err
     assert "mount point" not in err, err

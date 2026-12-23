@@ -496,8 +496,11 @@ sweep keeps the root as no-marker, and the warning adds 'it removed the session
 marker, so a later sweep keeps the root until this session marks it again'
 (begin, end and a prune with --keep above 0 re-create the marker), and no
 'recreated' warning is printed for a marker the run removes. A child it will
-not remove is reported and keeps the root and its marker. Both report
-root=left, exit 0 unless a deletion failed. A directory at the session marker's
+not remove is reported and keeps the root and its marker, and so does an entry
+of its own still in the root once it is done, such as a round whose leftover
+sits under a link swapped in above it (not named in failed=); the root's
+removal then fails and is named in failed=. Each reports root=left, exit 0
+unless a deletion failed. A directory at the session marker's
 name makes prune refuse (exit 2). If the root's name is gone by the time prune
 removes the emptied root (another session's sweep moved it aside), it reports
 root=gone with a warning and leaves the emptied directory for that sweep to
@@ -5355,7 +5358,7 @@ def cmd_prune(args, progress=None):
             if label in listed and path not in pruned[:main_pruned]
             and not present_at(root_fd, root_real, path)
         ]
-        if args.keep == 0 and not unsafe_left and not failures:
+        if args.keep == 0 and not unsafe_left and not failures and not _left_unmarkable(root_fd, foreign):
             # The children pass kept the marker for a failure that is gone by now.
             try:
                 os.unlink(SESSION_MARKER, dir_fd=root_fd)
@@ -5459,6 +5462,20 @@ def _holds_listed(root_fd, name, listed_id):
     return _listed_identity(st)[: len(listed_id)] == listed_id
 
 
+def _left_unmarkable(root_fd, foreign):
+    """True when the root still holds an entry other than the marker and the
+    hand-made ones in foreign (such as a round a failure under a swapped-in link
+    left), or cannot be listed: removing the marker then would make a later sweep
+    keep, as unmarked, a root still holding this tool's entries.
+    """
+    names = {os.path.basename(path) for path in foreign} | {SESSION_MARKER}
+    try:
+        with os.scandir(root_fd) as entries:
+            return any(entry.name not in names for entry in entries)
+    except OSError:
+        return True
+
+
 def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, warnings,
                         listed=None, removed=None, foreign=None, pins=None):
     """At --keep 0, remove the remaining children this tool makes in a root; the
@@ -5502,6 +5519,7 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
         path = os.path.join(root_real, name)
         if name == SESSION_MARKER and (
             unsafe_left or leftovers_still_present(failures, root_fd, root_real)
+            or _left_unmarkable(root_fd, foreign)
         ):
             continue
         try:
@@ -6165,15 +6183,17 @@ def cmd_begin(args, progress=None):
         kept_rounds = [path for path, _, _ in safe_others if present_at(root_fd, root_real, path)]
         kept_rounds.append(round_dir)
     finally:
-        # What this begin made, judged through the root it holds while it still holds
-        # it: a root moved aside meanwhile still holds them, though their paths read gone.
-        progress.made = [path for path in progress.made if present_at(root_fd, root_real, path)]
-        progress.root_moved = root_moved_line(root_fd, root_real, args.session)
-        for fd in (lane_tmp_fd, lane_fd, tmp_fd, round_fd):
-            if fd is not None:
-                os.close(fd)
-        release_pins(pins)
-        os.close(root_fd)
+        try:
+            # What this begin made, judged through the root it holds while it still holds
+            # it: a root moved aside meanwhile still holds them, though their paths read gone.
+            progress.made = [path for path in progress.made if present_at(root_fd, root_real, path)]
+            progress.root_moved = root_moved_line(root_fd, root_real, args.session)
+        finally:
+            for fd in (lane_tmp_fd, lane_fd, tmp_fd, round_fd):
+                if fd is not None:
+                    os.close(fd)
+            release_pins(pins)
+            os.close(root_fd)
 
     tmpdir_len = len(os.fsencode(tmp_dir))
     lane_tmp_len = len(os.fsencode(lane_tmp)) if lane_tmp is not None else None
