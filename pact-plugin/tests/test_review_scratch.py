@@ -11996,7 +11996,7 @@ def test_a_file_that_vanishes_before_its_unlink_counts_as_gone(tmp_path, monkeyp
     victim.mkdir(mode=0o700)
     (victim / "d").mkdir(mode=0o700)
     real_open = review_scratch.open_dir_at
-    swapped = []
+    swapped, vanished = [], []
 
     def open_then_lose(dir_fd, name, expected=None, check=None):
         if name == "d" and not swapped:
@@ -12007,6 +12007,7 @@ def test_a_file_that_vanishes_before_its_unlink_counts_as_gone(tmp_path, monkeyp
                 return real_open(dir_fd, name, expected, check)
             except NotADirectoryError:
                 os.unlink(name, dir_fd=dir_fd)  # another process removes it now
+                vanished.append(name)
                 raise
         return real_open(dir_fd, name, expected, check)
 
@@ -12018,6 +12019,7 @@ def test_a_file_that_vanishes_before_its_unlink_counts_as_gone(tmp_path, monkeyp
     finally:
         os.close(fd)
     assert swapped == ["d"], "the walk never opened the listed directory"
+    assert vanished == ["d"], "the open never failed with ENOTDIR, so the file never vanished"
     assert failures == []
     assert os.listdir(victim) == []
 
@@ -12297,11 +12299,12 @@ def test_no_review_scratch_test_patches_os_kill():
     another call that probes a PID (its process group or session, a wait on it, its
     scheduling or psutil's pid_exists) by attribute, from-import or getattr, opens a
     pidfd, or reads a numbered or interpolated, formatted or joined /proc/PID path
-    (/proc/self is not a PID); none uses psutil, holds a string constant naming "ps"
-    as a command word (at the start or after whitespace, "/", ";", "&", "|", "(", a
-    backtick or a quote, and followed by whitespace or the end), or calls resource.prlimit with a
-    PID, positional or pid=, other than the literal 0 (itself), and the script never
-    does any of these either."""
+    (/proc/self is not a PID); none uses psutil, holds a string constant naming the
+    process-status command as a command word (at the start or after whitespace, "/", ";", "&",
+    "|", "(", a backtick or a quote, and before whitespace, the end, ";", "&", "|", ")", a
+    backtick or a quote), or calls resource.prlimit, under any name a module imports it
+    as, with a PID, positional or pid=, other than the literal 0 (itself), and the
+    script never does any of these either."""
     kill, pidfd, proc = "ki" + "ll", "pidfd_" + "open", "/" + "proc"  # split, so this scan never flags itself
     probes = {"get" + "pgid", "get" + "sid", "wait" + "pid", "wait" + "id", "pid_" + "exists", "sched_" + "getaffinity",
               "get" + "priority", "pidfd_" + "send_signal", "sched_" + "getscheduler", "sched_" + "getparam",
@@ -12309,12 +12312,17 @@ def test_no_review_scratch_test_patches_os_kill():
     psutil, ps, prlimit = "p" + "sutil", "p" + "s", "pr" + "limit"
     banned = {kill, kill + "pg", pidfd} | probes
     proc_pid = re.compile(re.escape(proc) + r"/[\d%{]")  # a numbered, %-formatted or str.format path
-    ps_word = re.compile(r"(?:^|[\s/;&|(`'\"])" + ps + r"(?:\s|$)")
+    ps_word = re.compile(r"(?:^|[\s/;&|(`'\"])" + ps + r"(?:[\s;&|)`'\"]|$)")
     tests = Path(__file__).resolve().parent
     found = []
     for path in (tests / "test_review_scratch.py", tests / "test_review_scratch_gaps.py", Path(review_scratch.__file__)):
         module = path.name
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        prlimits = {prlimit} | {  # each name prlimit is imported under, with or without an alias
+            alias.asname or alias.name
+            for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module == "resource"
+            for alias in node.names if alias.name == prlimit
+        }
         for node in ast.walk(tree):
             line = getattr(node, "lineno", 0)
             if isinstance(node, ast.Attribute) and node.attr in banned:
@@ -12324,8 +12332,9 @@ def test_no_review_scratch_test_patches_os_kill():
             elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == psutil:
                 found.append(f"{module}:{line}: from {psutil} import")
             elif isinstance(node, ast.Call) and (
-                node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
-            ) == prlimit:
+                node.func.attr == prlimit if isinstance(node.func, ast.Attribute)
+                else getattr(node.func, "id", "") in prlimits
+            ):
                 pids = node.args[:1] + [kw.value for kw in node.keywords if kw.arg in ("pid", None)]
                 if not pids or not all(isinstance(pid, ast.Constant) and pid.value == 0 for pid in pids):
                     found.append(f"{module}:{line}: {prlimit} on a PID")
@@ -12725,7 +12734,7 @@ def test_peer_review_tells_the_lead_what_a_begin_stopped_by_an_unexpected_error_
     sentence = (
         "Its `begin stopped before it finished` line names the rounds it pruned before the stop as "
         "`pruned=<labels>` (treat them as gone), each leftover as `failed=\"<path>\": \"<error>\"`, and each "
-        "round, `tmp`, lane or lane `tmp` directory it made as `made=`. Re-run the same `begin` once and handle the "
+        "round, `tmp`, lane or lane `tmp` directory it made and still holds as `made=`. Re-run the same `begin` once and handle the "
         "re-run's exit as for a first `begin`: 0 or 4 as **Dispatch: `begin` created its round**, 1 or 2 as this "
         "paragraph (a `root moved` refusal as **Dispatch: root moved**), and 3 as **Dispatch: exit 3**. On a second "
         "exit 5, record the round as not started as the \"Cold lane did not run\" line with the error named."
@@ -24455,8 +24464,10 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)  # as the
         "on an unexpected error: \"TYPE: MESSAGE\"`, and no traceback; before it, `begin` and `prune` print their "
         "warnings and `COMMAND stopped before it finished: pruned=LABELS` with any `failed=` and, for `begin`, "
         "`made=` entries (each round, `tmp`, lane or lane `tmp` directory it made and still holds, judged through "
-        "the root it holds, so a root moved aside meanwhile still names them; a root it made stays, as on any "
-        "refusal), and a re-run completes the rest. That line names a round `prune --keep 0`'s later pass removed "
+        "the root it holds, so a root moved aside meanwhile still names them, and a path under a link swapped in "
+        "above it does not; a root it made stays, as on any refusal), after a `root moved since begin opened it: "
+        "ROOT is at ASIDE; the paths below name it as it was` warning when the root lost its name, with ASIDE found "
+        "among this session's asides by the held root's identity, or `an unknown place`, and a re-run completes the rest. That line names a round `prune --keep 0`'s later pass removed "
         "as pruned, with no `failed=` for it, and `begin`'s carries the warnings its sweep gave before the stop; a "
         "`prune` that finds its root absent prints no summary line before it.",
         "Inside a private root, `begin`, `end` and `prune` no longer refuse or skip a round that is "
@@ -25377,13 +25388,14 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "error, shown as one last line, 'review-scratch: error: COMMAND stopped on an unexpected error: "
             "\"TYPE: MESSAGE\"'; before it, begin and prune print their warnings and 'COMMAND stopped before it "
             "finished: pruned=LABELS', with failed= for each leftover and, for begin, made= for each round, tmp, lane "
-            "or lane tmp directory it made (a root it made stays, as on any refusal), naming what was done before the "
-            "stop; a re-run completes the rest. Reports and warnings go to stderr.",
+            "or lane tmp directory it made and still holds (a root it made stays, as on any refusal), naming what was "
+            "done before the stop, after a warning naming where the root now is when it was moved since begin opened "
+            "it; a re-run completes the rest. Reports and warnings go to stderr.",
         ], ["Exit codes: 0 ok;", "removal opens it);", "made= for each directory it made",
             "or the command ends (without O_PATH", "or to the end of the command when that open finds", "\"TYPE: MESSAGE\"'. Reports", "traceback); 2 a safety refusal", "or an internal error (with a traceback)",
             "to the end of the command when that open fails",
             "A tree deeper than RLIMIT_NOFILE allows (one descriptor per directory level)",
-            "changes the mode of the entry it checked, never a link swapped in at its name", "disabled); 3 ", "or the round or lane above it", "when the delete lists it again", re.compile(r"(?<!\d)20 s"), "1 usage or environment error", "2 safety refusal;", "non-directory, unsafe or unreadable root",
+            "changes the mode of the entry it checked, never a link swapped in at its name", "disabled); 3 ", "or the round or lane above it", "when the delete lists it again", re.compile(r"(?<![\d.])20 s"), "1 usage or environment error", "2 safety refusal;", "non-directory, unsafe or unreadable root",
             "and a missing, unopenable or unsafe sweep parent", "session, and a missing, unopenable", "or an invalid flag or PACT_REVIEW_* value), a root",
             "or an invalid flag or PACT_REVIEW_* value, except that", "allows reports leftovers (exit 4)"]),
         (["begin"], [

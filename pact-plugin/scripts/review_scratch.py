@@ -331,9 +331,10 @@ unexpected error, shown as one last line, 'review-scratch: error: COMMAND
 stopped on an unexpected error: "TYPE: MESSAGE"'; before it, begin and prune
 print their warnings and 'COMMAND stopped before it finished: pruned=LABELS',
 with failed= for each leftover and, for begin, made= for each round, tmp, lane
-or lane tmp directory it made (a root it made stays, as on any refusal), naming
-what was done before the stop; a re-run completes the rest. Reports and
-warnings go to stderr.
+or lane tmp directory it made and still holds (a root it made stays, as on any
+refusal), naming what was done before the stop, after a warning naming where
+the root now is when it was moved since begin opened it; a re-run completes the
+rest. Reports and warnings go to stderr.
 """
 
 HELP_BEGIN = f"""\
@@ -911,18 +912,36 @@ def present_at(root_fd, root_real, path):
 
     Checked through the descriptor, not the path: a root renamed meanwhile (a sweep
     moving it aside) makes every absolute path read gone while its entries remain.
-    The root itself, a path outside it and any error other than not-found count as
-    present (fail closed).
+    Each directory above the last component is opened without following a link, so
+    a path under a link or non-directory swapped in at one is not in that root. The
+    root itself, a path outside it and any other error than those count as present
+    (fail closed).
     """
     rel = os.path.relpath(path, root_real)
     if rel == os.curdir or rel == os.pardir or rel.startswith(os.pardir + os.sep):
         return True
+    *parents, leaf = rel.split(os.sep)
+    flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = root_fd
     try:
-        os.stat(rel, dir_fd=root_fd, follow_symlinks=False)
+        for name in parents:
+            try:
+                child_fd = os.open(name, flags, dir_fd=fd)
+            except (FileNotFoundError, NotADirectoryError):
+                return False
+            except OSError as exc:
+                return exc.errno != errno.ELOOP
+            if fd != root_fd:
+                os.close(fd)
+            fd = child_fd
+        os.stat(leaf, dir_fd=fd, follow_symlinks=False)
     except FileNotFoundError:
         return False
     except OSError:
         return True
+    finally:
+        if fd != root_fd:
+            os.close(fd)
     return True
 
 
@@ -4775,6 +4794,34 @@ def _own_tag_asides(root_real, session):
     return asides
 
 
+def root_moved_line(root_fd, root_real, session):
+    """A warning naming where the root begin holds now is, when root_real no longer
+    names it, else None. The new place is found among this session's asides by the
+    held directory's identity; another name is reported as unknown.
+    """
+    try:
+        held = os.fstat(root_fd)
+    except OSError:
+        return None
+    try:
+        named = os.lstat(root_real)
+        if (named.st_dev, named.st_ino) == (held.st_dev, held.st_ino):
+            return None
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return None
+    where = next(
+        (quoted(aside) for aside, st in _own_tag_asides(root_real, session)
+         if (st.st_dev, st.st_ino) == (held.st_dev, held.st_ino)),
+        "an unknown place",
+    )
+    return (
+        f"review-scratch: warning: root moved since begin opened it: {quoted(root_real)} is at {where}; "
+        f"the paths below name it as it was"
+    )
+
+
 def _active_own_aside(root_real, session):
     """The path of an aside a sweep made of this session's root and changed lately, or None.
 
@@ -6121,6 +6168,7 @@ def cmd_begin(args, progress=None):
         # What this begin made, judged through the root it holds while it still holds
         # it: a root moved aside meanwhile still holds them, though their paths read gone.
         progress.made = [path for path in progress.made if present_at(root_fd, root_real, path)]
+        progress.root_moved = root_moved_line(root_fd, root_real, args.session)
         for fd in (lane_tmp_fd, lane_fd, tmp_fd, round_fd):
             if fd is not None:
                 os.close(fd)
@@ -6183,6 +6231,7 @@ class _Progress:
         self.pruned = []
         self.failures = []
         self.made = []  # directories this begin created, in order; begin drops any gone from its root
+        self.root_moved: str | None = None  # begin's warning that its root no longer has its name
 
     def stopped_lines(self, command):
         """The warnings so far and one line naming what was pruned, left and made."""
@@ -6192,7 +6241,8 @@ class _Progress:
         )
         if self.made:
             line += "; made=" + ", ".join(quoted(path) for path in self.made)
-        return [*self.warnings, *self.sweep_lines, line]
+        moved = [self.root_moved] if self.root_moved else []
+        return [*self.warnings, *self.sweep_lines, *moved, line]
 
 
 def main(argv=None):

@@ -1494,16 +1494,22 @@ def test_begin_counts_kept_rounds_through_the_root_it_holds(lane_root, capsys, m
     assert " kept=2 pruned=0 " in lines[0], err
 
 
-def test_an_exit_5_begin_names_what_it_made_in_a_root_moved_aside(tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize("swept", [True, False], ids=["sweep-aside", "other-name"])
+def test_an_exit_5_begin_names_what_it_made_in_a_root_moved_aside(tmp_path, capsys, monkeypatch, swept):
     """made= is judged through the root begin holds, not the absolute paths: a root a
     sweep moved aside before begin stopped on an unexpected error still holds the
-    directories begin made, so its exit-5 report names them."""
+    directories begin made, so its exit-5 report names them, after a warning naming
+    where the root now is (found by the held root's identity among this session's
+    asides; any other new name is unknown)."""
     root = tmp_path / "pact-review-3f2a9c1e"
-    aside = root.with_name(root.name + "-aside")
+    name = f"{review_scratch.SWEEPING_PREFIX}3f2a9c1e-{os.getpid()}-0badc0de" if swept else root.name + "-aside"
+    aside = root.with_name(name)
     real_check = review_scratch.ensure_root_at_path
 
     def move_then_stop(*args, **kwargs):
         if kwargs.get("creating"):  # the check after the round and its tmp are made
+            # Another aside of this session, first in name order, which the report must not name.
+            (tmp_path / f"{review_scratch.SWEEPING_PREFIX}3f2a9c1e-1-00000000").mkdir(mode=0o700)
             root.rename(aside)  # a sweep moves the root aside
             raise RuntimeError("stopped")
         return real_check(*args, **kwargs)
@@ -1514,7 +1520,45 @@ def test_an_exit_5_begin_names_what_it_made_in_a_root_moved_aside(tmp_path, caps
         "--min-free-gb", "0", "--orphan-hours", "0",
     )
     assert rc == review_scratch.INTERNAL_ERROR, err
+    lines = err.splitlines()
+    stops = [n for n, line in enumerate(lines) if "begin stopped before it finished" in line]
+    assert len(stops) == 1, err
+    assert lines[stops[0]].endswith(f"; made={_q(root / 'r01')}, {_q(root / 'r01' / 'tmp')}"), err
+    where = _q(aside) if swept else "an unknown place"
+    assert lines[stops[0] - 1] == (
+        f"review-scratch: warning: root moved since begin opened it: {_q(root)} is at {where}; "
+        "the paths below name it as it was"
+    ), err
+    assert sum("root moved since begin opened it" in line for line in lines) == 1, err
+    assert (aside / "r01" / "tmp").is_dir()
+
+
+def test_an_exit_5_begin_never_names_a_directory_under_a_link_swapped_in(tmp_path, capsys, monkeypatch):
+    """A link swapped in at the round's name before begin stopped on an unexpected
+    error leads to another tmp, which begin never made: made= still names the round's
+    name (an entry is there) but not the tmp under the link, and no root-moved warning
+    is given for a root that kept its name."""
+    root = tmp_path / "pact-review-3f2a9c1e"
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "tmp").mkdir(parents=True)
+    real_check = review_scratch.ensure_root_at_path
+
+    def swap_then_stop(*args, **kwargs):
+        if kwargs.get("creating"):
+            os.rmdir(root / "r01" / "tmp")
+            os.rmdir(root / "r01")
+            (root / "r01").symlink_to(elsewhere)
+            raise RuntimeError("stopped")
+        return real_check(*args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "ensure_root_at_path", swap_then_stop)
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--session", "3f2a9c1e", "--label", "r01",
+        "--min-free-gb", "0", "--orphan-hours", "0",
+    )
+    assert rc == review_scratch.INTERNAL_ERROR, err
     stops = [line for line in err.splitlines() if "begin stopped before it finished" in line]
     assert len(stops) == 1, err
-    assert stops[0].endswith(f"; made={_q(root / 'r01')}, {_q(root / 'r01' / 'tmp')}"), err
-    assert (aside / "r01" / "tmp").is_dir()
+    assert stops[0].endswith(f"; made={_q(root / 'r01')}"), err
+    assert "root moved since begin opened it" not in err, err
+    assert (elsewhere / "tmp").is_dir()
