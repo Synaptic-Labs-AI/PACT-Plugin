@@ -4211,3 +4211,1210 @@ tool-surface, patched, timing, delivery, census, and F/T/H mechanism behavior
 remain unverified for R22. No launch, trust or permission change, installed or
 manager mutation, prompt, repair, retry, PR, peer review, merge, push, or
 inferred product defect/PASS occurred.
+
+## R24 Execution evidence — Task #233, 2026-12-16
+
+Evidence root: `/tmp/pact-1748-r24-live`. The sole-normative R24 design matched
+SHA-256 `da1b760648d4e8b714fc9f1bcc12b41cec0b3b1e5eb88ddc8875bf08dd0c2b98`
+and 455771 bytes. Required HEAD
+`628893bff85f39f50515ebf233192cb625f62097` was tracked-clean. The fixed launch
+entry, regular target, raw launch-line control, 1,185-file stock payload, exact
+four R5/stock file identities, and accepted 25-file closure all passed. The raw
+launch-line hash excludes its newline, matching the pinned digest. The current
+worktree's four product files matched R5; the installed files matched stock.
+Accepted Tasks #78/#114/#118 and immutable runbook blob
+`b821ea21a2f0a551db2dd7fa51a07a9c19b607c7` matched their pinned hashes, so both
+`m_success_carry_forward` and `m_expiry_carry_forward` were true. No M preflight
+was rerun (`preflight-identity.json`, SHA-256
+`9633ac8180bd0266e7b069ffacc580b2df8e121af9813410edff04c74a96b399`).
+
+The pinned census reader ran once over each of four preserved single-record
+synthetic windows and once over the full preserved direct input. It rediscovered
+`poll_ecce85a3-7dc7-4e75-9ad1-35c379fee787`,
+`poll_d1eed6ec-b166-4a02-ad68-8e3557aebc9c`,
+`poll_e38d6714-edbb-471c-9877-a8bce36dd4c6`, and
+`poll_585b9613-59ac-495c-9761-5cc7876e56dc`; direct
+`toolu_01Qn6ZwA6EEgDhLHMYaCW9mQ` occurred exactly once after ordinary/blob
+deduplication. All 5/5 controls passed. No live synthetic Poll or host-capability
+claim was created (`census-controls-verdict.json`, SHA-256
+`d57f2ac50be067e2f20b1713fcc08fe0708c0e8ad9edf676cdb672a03d1b02c8`).
+
+### Human-only preparations and patched-smoke STOP
+
+Exactly two stock preparation launches ran with the prescribed launch shape in
+the two exact fresh cwds. Both displayed workspace-trust prompts. The observer
+sent no trust keys and stopped each interaction; the lead relayed the user's
+confirmation that they personally issued `Down Enter` for Team 1 at
+`2026-12-16T12:07` and Team 2 at `2026-12-16T22:41`. Both preparations then
+showed successful PACT SessionStart identity and a ready PACT orchestrator with
+no pending prompt. No preparation bootstrap, goal, F, or acceptance prompt was
+submitted, and no mode label was interpreted. Both sessions were ended and their
+recursive 19-entry cwd manifests recorded.
+
+After both preparations, one patch round replaced exactly
+`agents/pact-orchestrator.md`, `hooks/task_lifecycle_gate.py`,
+`hooks/wait_filler_gate.py`, and `skills/pact-agent-teams/SKILL.md` with their
+pinned R5 bytes. Checksummed backups and an empty added-file delete-list were
+recorded before mutation; only those four hashes changed
+(`patch-record.json`, SHA-256
+`bd81ac2c3db6ad4e6f44c6c77df55d09f8be4e02d0f68fd46cc8b2f0fab620fe`).
+
+The patched smoke set then failed before any measured launch. The two changed
+hook entry-point checks returned 0. The observer's third command used
+`python3 -I .../hooks/pact_wait.py --help`; it returned 1 with
+`ModuleNotFoundError: No module named 'shared'`. The three JSON-parse checks did
+not run. R24.4 mandates STOP on any patched smoke failure, so no correction,
+rerun, measured launch, or acceptance arm was attempted. This is an observer
+invocation failure under isolated mode, not evidence of a PACT product or host
+defect (`patched-smokes.json`).
+
+| Team | Arm | Principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | ------------------ | ------------------ | ------- |
+| 1 | F | patched-smoke STOP before measured launch | NOT RUN | **NOT RUN** |
+| 1 | T | no measured bootstrap, pair, teammate, hold, or release | NOT RUN | **NOT RUN** |
+| 1 | H | dependent on the patched-smoke STOP | NOT RUN | **NOT RUN** |
+| 2 | F | measured launch forbidden by the pre-arm STOP | NOT RUN | **NOT RUN** |
+| 2 | T | no measured launch or acceptance setup | NOT RUN | **NOT RUN** |
+| 2 | H | dependent on the patched-smoke STOP | NOT RUN | **NOT RUN** |
+
+### Restoration, target cleanup, and remaining cleanup failures
+
+One restoration round returned all four files to their checksum backups and
+stock Git bytes. Final verification matched all 1,185 stock payload files and
+Git modes, preserved the complete pre-run `.orphaned_at`/`.in_use` observation,
+cleared affected hook bytecode before and after restored smokes, and found all
+four R24 tmux names and every R24 target process absent. Both preparation cwd
+manifests remained exact; no measured job or observer release file existed
+(`restoration-record.json`, SHA-256
+`c370b0b18771e21b198be9fa1da31f5620a6d4d279ff840ed196d0dbc741a20c`;
+`final-cleanup.json`, SHA-256
+`10c4ca17f0d140d2da5ee43c1ba678d7ba1e08e32d88d0eb3c1c3e182dac697e`).
+
+The mandatory restored smoke set did not complete. The two hook entry points,
+canonical non-isolated `pact_wait.py --help`, and `plugin.json` parse returned 0.
+The observer-supplied marketplace path
+`/home/ubuntu/.claude-kimi/plugins/cache/pact-plugin/.claude-plugin/marketplace.json`
+did not exist, so that check returned 1 with `FileNotFoundError`; the
+`hooks.json` parse did not run. No second restored set was attempted. Thus the
+restored smoke result is 4 PASS, 1 FAIL, 1 NOT RUN and complete cleanup is not
+established despite verified stock restoration and target cleanup
+(`restored-smokes.json`).
+
+The user-created preparation trust entries were not edited or revoked by an
+agent. Any revocation remains user-only through the interactive host surface
+after target shutdown; residue/revocation is unverified here.
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED. Mechanism-level PASS is not
+established.** Exact arm counts are 0 PASS, 0 FAIL, 0 INVALID, and 6 NOT RUN.
+Identity, M carry-forward, both human-only preparations, five census controls,
+the exact patch, stock restoration, and target cleanup passed, but the patched
+smoke gate failed and the restored smoke set also failed. F/T/H, original wakes,
+raw acceptance predicates, expiry jobs, immediate turn end, and fresh zero-Poll
+censuses remain unmeasured for R24. No repair, rerun, extra launch, second patch,
+host investigation/proof, product/test/release edit, commit, PR, peer review,
+push, merge, suite, or inferred product defect/PASS occurred.
+
+## R25 Execution evidence — Task #239, 2026-12-16
+
+The accepted R25 design was read at SHA-256
+`b947821e917677148d64686aa2a5f4fdec98f3bbf185d64dcfae15393afae921`, size
+492003 bytes, with normative lines 13-259. The observer began with the mandatory
+read-only R25.2 gate and required `/tmp/pact-1748-r25-live` to be absent. It was
+absent and remained absent throughout the run.
+
+The validator verified the thirteen pinned R24 record hashes and the accepted
+STOP, preflight, census, smoke, restoration, and final-cleanup record shapes. It
+then raised `KeyError: 'stock_payload_verified'` while evaluating the restoration
+record. That observer-written predicate used the wrong key: the pinned record's
+actual field is `stock_payload_files_verified`. This was an observer validation
+failure, not an identity mismatch, PACT product defect, or host defect. R25.8
+forbids repair or rerun after a failure, so the gate ended STOP before the design,
+worktree, host, installed-payload, closure, M, census, or cwd groups were
+revalidated by this validator.
+
+R25.6 permits creation of the R25 root only after carry-forward validation passes.
+Consequently no `carry-forward-identity.json`, smoke record, `final-verdict.json`,
+or `final-cleanup.json` was created; the failed pre-root gate cannot supply those
+files without violating the root-creation boundary. The durable evidence for this
+STOP is this runbook append and the Task #239 HANDOFF.
+
+| Team | Arm | Principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | ------------------ | ------------------ | ------- |
+| 1 | F | pre-root carry-forward validator STOP | NOT RUN | **NOT RUN** |
+| 1 | T | dependent on the carry-forward STOP | NOT RUN | **NOT RUN** |
+| 1 | H | dependent on the carry-forward STOP | NOT RUN | **NOT RUN** |
+| 2 | F | dependent on the carry-forward STOP | NOT RUN | **NOT RUN** |
+| 2 | T | dependent on the carry-forward STOP | NOT RUN | **NOT RUN** |
+| 2 | H | dependent on the carry-forward STOP | NOT RUN | **NOT RUN** |
+
+Exact counts are 0 PASS, 0 FAIL, 0 INVALID, and 6 NOT RUN; mechanism PASS is
+false. There were zero preparation or measured launches, smoke checks, patch or
+restoration rounds, acceptance teammates, pairs, original deliverables, releases,
+expiry jobs, canaries, and fresh censuses. No validator correction or rerun was
+attempted.
+
+No-mutation cleanup found both prescribed R25 tmux sessions and every R25 target
+process absent. Worktree HEAD remained
+`628893bff85f39f50515ebf233192cb625f62097`; the only pre-existing tracked change
+was the R24 runbook append, whose pre-R25 SHA-256 remained
+`832de0bc0beefd30b5e8147adc28ff07062882ba36d7316c0136bffc3e63227d`. No installed,
+manager-metadata, configuration, trust, product, test-code, or release-file write
+occurred. The two R24 preparation trust entries remain user-only residue for
+`/tmp/pact-1748-r24-live/team1/cwd` and
+`/tmp/pact-1748-r24-live/team2/cwd`; agents did not inspect, edit, send keys to, or
+revoke trust configuration. Complete cleanup is not established because the R25
+cleanup evidence files do not exist and no explicit post-shutdown trust
+disposition has been recorded.
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED.** No PACT mechanism behavior
+was measured. No host functionality was investigated or proven, and no product or
+host defect is inferred. No commit, PR, peer review, push, merge, suite, real
+guarded remote command, external search, preparation fallback, new trust decision,
+or scope expansion occurred.
+
+## R26 Execution evidence — Task #245, 2026-12-17
+
+The accepted R26 design was read at SHA-256
+`e3e8b8af31f1a708e3f03db19b6cee993b7c26e366308ab5eb994b10916828ae`, size
+534009 bytes, with normative lines 13-192. The observer created only
+`/tmp/pact-1748-r26-control`; `/tmp/pact-1748-r26-live` and
+`/tmp/pact-1748-r25-live` were absent before the validator run and remain absent.
+`run-input.json` SHA-256 is
+`6b1463622a49da8304800170aa0f6c1c405d666bb735d7e4dde06bafe3b24969`. The static
+field map contains 366 checks and 64 fresh-metric bindings; its SHA-256 is
+`a6e5e7d34fbe1b3ef07325a867bcd3730dc6f88292a600341765c17da3b0c7fa`. Validator
+SHA-256 is `c84521c2617594df3058666aed62237d246d5080f284f4abb2bc0de4b1be8717`.
+
+The sole self-check invocation was
+`python3 -I /tmp/pact-1748-r26-control/carry_forward_validator.py --self-check`.
+It exited 1 while loading the map. The validator incorrectly included optional
+`fresh_metric` in the required key set for every `eq` entry; the first entry,
+`0000-FV`, has no such key, so `load_field_map` raised structured
+`map_check_schema` before executing any self-check case. Consequently
+`validator-self-check.json` does not exist. This is an observer validator schema
+failure, not a historical-record mismatch, PACT product defect, or host defect.
+R26.4 forbids correction or a second self-check after failure, so neither occurred.
+The official carry-forward attempt was not run and `carry-forward-result.json`
+does not exist.
+
+The required pre-root final records are
+`/tmp/pact-1748-r26-control/final-verdict.json`, SHA-256
+`5b5f8a171b1299c858400e18b8dff7c6173d0fe72b9525fa51d62b343d08f589`, and
+`/tmp/pact-1748-r26-control/final-cleanup.json`, SHA-256
+`a5af749bf9eba81bc99ed6f496970db1f859a86ddeceacd80ad804649d40735d`.
+
+| Team | Arm | Principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | ------------------ | ------------------ | ------- |
+| 1 | F | self-check map-load STOP | NOT RUN | **NOT RUN** |
+| 1 | T | dependent on the self-check STOP | NOT RUN | **NOT RUN** |
+| 1 | H | dependent on the self-check STOP | NOT RUN | **NOT RUN** |
+| 2 | F | dependent on the self-check STOP | NOT RUN | **NOT RUN** |
+| 2 | T | dependent on the self-check STOP | NOT RUN | **NOT RUN** |
+| 2 | H | dependent on the self-check STOP | NOT RUN | **NOT RUN** |
+
+Exact arm counts are 0 PASS, 0 FAIL, 0 INVALID, and 6 NOT RUN; mechanism PASS is
+false. There was one validator/self-check process and zero official attempts,
+smoke checks, patch or restoration rounds, measured launches, acceptance teams,
+teammates, pairs, original deliverables, releases, expiry jobs, canaries, and
+fresh censuses. No live root was created.
+
+Pre-root no-mutation cleanup found both prescribed R26 tmux targets,
+`pact-1748-r26-t1-measured` and `pact-1748-r26-t2-measured`, absent. No R26 target,
+job, or release residue was created or observed. R24 remained present and
+unchanged by this run; its final-verdict SHA-256 remained
+`f0147225467ee623b3573a524116ada1d0f8ed3b6e7e5a329162302bd8478c2a`. R25 remained
+absent. Worktree HEAD remained
+`628893bff85f39f50515ebf233192cb625f62097`; before this append the sole tracked
+modification was this runbook at 160 insertions/0 deletions with SHA-256
+`9601a7afae23c96bd6ba617023a7ce554040801956a9abb0120f27b05efe8826`.
+
+After all R26 targets were confirmed stopped or never started, the final cleanup
+recorded the current user disposition verbatim: **“Retain both for now”** for
+`/tmp/pact-1748-r24-live/team1/cwd` and
+`/tmp/pact-1748-r24-live/team2/cwd`. This is current residue handling only, not a
+future retention grant. `agent_trust_actions=0`; agents did not inspect, edit,
+send keys to, approve, or revoke trust configuration.
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED.** No PACT mechanism behavior
+was measured, and no product or host defect is inferred. No installed or manager
+metadata mutation, preparation launch, new trust decision, measured prompt,
+commit, PR, peer review, push, merge, suite, real guarded remote command, external
+search, repair, retry, or scope expansion occurred.
+
+## R27 Execution evidence — Task #245, 2026-12-17
+
+The accepted R27 design was read at SHA-256
+`0053b2c9fe4874c52904c68b801772b476481a4bec2687d4726ebce4014dffbd`, size
+562985 bytes, with normative lines 13-191. The observer created only
+`/tmp/pact-1748-r27-control`; `/tmp/pact-1748-r27-live` was not created.
+`/tmp/pact-1748-r26-live` and `/tmp/pact-1748-r25-live` remained absent, and the
+R24 evidence and R26 control roots remained present.
+
+The frozen run-input, validator, and field-map SHA-256 values are respectively
+`1a0db18397d16c6f944011cda581091c1fa729a11d7b8438bdda4d609e75c9e7`,
+`ca229b49bb02c7637b506922133834c4861b530f40f69abfbbeecf896933897d`, and
+`188206be8e5838df0dd7d5f0636f3d313e7b810e5e1ad1f2f27d0eecd0db018e`. Freeze
+manifest SHA-256 is `8c4ada1f55458fe4bd457c80eb5a5e9c1b1007adf85a57fbb511b01bc8cbdd1f`;
+its verdict is PASS, with 365 map checks and 64 fresh bindings. Development and
+independent results each contain 3395 total checks, 3377 PASS, zero FAIL, 2874
+negative checks, 18 not-applicable checks, 3355 self-check cases, and 40 runner
+cases.
+
+The sole self-check invocation was
+`python3 -I /tmp/pact-1748-r27-control/carry_forward_validator.py --self-check`.
+It exited 0 with PASS: 3355 total checks, 464 PASS, zero FAIL, 2873 negative
+checks, and 18 not-applicable checks. Its durable result SHA-256 is
+`d3f3807ca0cc6cb3bcccd163f5897ba0b9da46bfecfcb32542913432624ee5a4`.
+
+The sole official invocation was
+`python3 -I /tmp/pact-1748-r27-control/carry_forward_validator.py --official`.
+It exited 1 with complete structured STOP at `fresh_field_map`, check `0211-R1`,
+failure class `fresh_value`. The official result SHA-256 is
+`37f11bfba8a3f50f126baf1e5df5df47a8930459f2bb3daa9f9120739cb0d36a`.
+Check `0211-R1` requires Team 1 preparation debug SHA-256
+`1d4cffdb4dd08bf149472b36c3474d70ea7e03a4a4acdee9793b702873462d19`, recorded in
+`/tmp/pact-1748-r24-live/team1/preparation-readiness.json`. That readiness record
+remained byte-identical at SHA-256
+`37ae1b4f4cae171a344e3935eab00cad9b29070685fad67d43e08c22873e44b1`, but its named
+`/tmp/pact-1748-r24-live/team1/preparation-debug.log` currently has SHA-256
+`7982cbbbbae8ba6dd0e1b5576a5e87652cc009b6f29071dcd3b9bbad53a4e7cb` and size
+300387 bytes, versus the recorded 292167 bytes. No repair, second self-check,
+second official attempt, or historical-evidence modification occurred.
+
+The required pre-root final records are
+`/tmp/pact-1748-r27-control/final-verdict.json`, SHA-256
+`a7fa25d65ea22baa7bfc50539a27012cad3566e0030e71500ee8bb5ec8abf036`, and
+`/tmp/pact-1748-r27-control/final-cleanup.json`, SHA-256
+`9631e6b40eac5a3fbebc790b539dbe2d9ac5860cd62e2a9384be41c31c859fa8`.
+
+| Team | Arm | Principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | ------------------ | ------------------ | ------- |
+| 1 | F | official fresh-field-map STOP | NOT RUN | **NOT RUN** |
+| 1 | T | dependent on the official STOP | NOT RUN | **NOT RUN** |
+| 1 | H | dependent on the official STOP | NOT RUN | **NOT RUN** |
+| 2 | F | dependent on the official STOP | NOT RUN | **NOT RUN** |
+| 2 | T | dependent on the official STOP | NOT RUN | **NOT RUN** |
+| 2 | H | dependent on the official STOP | NOT RUN | **NOT RUN** |
+
+Exact arm counts are 0 PASS, 0 FAIL, 0 INVALID, and 6 NOT RUN; mechanism PASS is
+false. There was one self-check and one official attempt, and zero preparation
+launches, smoke sets or checks, patch or restoration rounds, measured launches or
+teams, acceptance teammates, pairs, acceptance tasks, original deliverables,
+releases, expiry jobs, canaries, and fresh censuses. Every carry-forward flag is
+false and the carried census-control count is zero.
+
+Pre-root no-mutation cleanup found both prescribed R27 tmux targets,
+`pact-1748-r27-t1-measured` and `pact-1748-r27-t2-measured`, absent; exact-name
+process scans returned zero matches. No R27 target, job, release, canary, or other
+residue was created or observed. R24 final-verdict SHA-256 remained
+`f0147225467ee623b3573a524116ada1d0f8ed3b6e7e5a329162302bd8478c2a`; R26 final
+verdict and cleanup SHA-256 values remained
+`5b5f8a171b1299c858400e18b8dff7c6173d0fe72b9525fa51d62b343d08f589` and
+`a5af749bf9eba81bc99ed6f496970db1f859a86ddeceacd80ad804649d40735d`.
+Worktree HEAD remained `628893bff85f39f50515ebf233192cb625f62097`; before this
+append the sole tracked modification was this runbook at 229 insertions/0
+deletions with SHA-256
+`c587f68a9fb75bb58b21cb49f3b08f05a6456ed05a3f5e56b89be189619d66d6`.
+
+After all R27 targets were confirmed never started and absent, final cleanup
+recorded the current user disposition verbatim: **“Retain both for now”** for
+`/tmp/pact-1748-r24-live/team1/cwd` and
+`/tmp/pact-1748-r24-live/team2/cwd`. This is current residue handling only, not a
+future retention grant. `agent_trust_actions=0`; agents did not inspect, edit,
+send keys to, approve, or revoke trust configuration.
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED.** No PACT mechanism behavior
+was measured. The evidence establishes a current-identity/hash mismatch at
+`0211-R1`, not a PACT product defect or host defect. No installed or manager
+metadata mutation, preparation launch, new trust decision, measured prompt,
+commit, PR, peer review, push, merge, suite, real guarded remote command, external
+search, repair, retry, or scope expansion occurred.
+
+## R28 Execution evidence — Task #245, 2026-12-17
+
+The accepted R28 design was read at SHA-256
+`316c6b9c68bdf88fbf146ca5a4e7d16d0489c12ba4c29a952487f1b1fcdfa06e`, size
+584167 bytes, with normative lines 13-136. The observer created only
+`/tmp/pact-1748-r28-control`; `/tmp/pact-1748-r28-live` was not created.
+`/tmp/pact-1748-r27-live`, `/tmp/pact-1748-r26-live`, and
+`/tmp/pact-1748-r25-live` remained absent, and the R24 evidence, R26 control, and
+R27 control roots remained present.
+
+The frozen run-input, validator, and field-map SHA-256 values are respectively
+`3206ed60b071f18a4479102f438b52e192737faef253e5314d781649d4c043b5`,
+`b75b461c879d3dc572b325e21859fbb10ef0c00cf032c4887579f4c1bee3ac83`, and
+`22227ef484ef21b41c9f051cb078fda59676ce8bb45cee981afd26f184d840b5`. Freeze
+manifest SHA-256 is `881f9d99bde7bb1e5f5e023da9725d2e81aa56819e57a6f4619b75954175cc3e`;
+its verdict is PASS, with 365 map checks and 64 fresh bindings. Development and
+independent results each contain 3412 total checks, 3394 PASS, zero FAIL, 2881
+negative checks, 18 not-applicable checks, 3362 self-check cases, and 50 runner
+cases. Their case manifests are identical. Independent review is PASS with no open
+findings, `pass_gate_satisfied=true`, `freeze_prerequisites_met=true`,
+`official_execution_performed=false`, and `mechanism_pass=false`.
+
+The sole self-check invocation was
+`python3 -I /tmp/pact-1748-r28-control/carry_forward_validator.py --self-check`.
+It exited 0 with PASS: 3362 total checks, 464 PASS, zero FAIL, 2880 negative
+checks, and 18 not-applicable checks. Its durable result SHA-256 is
+`4e6a85c0d7e84ed48557a9a644fec9e75fb794e34255331fed45610fd34f4a08`.
+
+The sole official invocation was
+`python3 -I /tmp/pact-1748-r28-control/carry_forward_validator.py --official`.
+It exited 1 with complete structured STOP at `fresh_field_map`, check `0233-R2`,
+failure class `fresh_value`. The official result SHA-256 is
+`bd7973b4e9501c100e85fcc400b6ec4cc3792d9f4f705c43fdc02cb67b4e2596`.
+The preceding `fresh_debug_identity` gate passed for Team 1: one byte snapshot was
+300387 bytes, its first 292167 bytes hashed exactly to
+`1d4cffdb4dd08bf149472b36c3474d70ea7e03a4a4acdee9793b702873462d19`, and the
+8220-byte observational-only suffix hashed to
+`42991f6a0250324710c6b6d22b79a2b743ac1fdd823a3e028bd88a115a62e738`.
+
+Check `0233-R2` then correctly retained Team 2 strict whole-file identity. The R2
+readiness record `/tmp/pact-1748-r24-live/team2/preparation-readiness.json`
+remained at SHA-256
+`16322bc0531e3370ae0af803d0ad2aebf0d1635b09d968c6e49f8e17c7314328` and pins
+`/tmp/pact-1748-r24-live/team2/preparation-debug.log` at SHA-256
+`20c12b912143b3e70b9f8c0f02e130e078492b2d4681fde46e75b24aec77eb10`, size
+282429 bytes. The current one-snapshot whole file is 290648 bytes with SHA-256
+`53903c63794d81b1a422b8f472f0c5a918196fc18576265b45be3ccd5d0acb33`.
+No repair, second self-check, second official attempt, or historical-evidence
+modification occurred.
+
+The required pre-live-root final records are
+`/tmp/pact-1748-r28-control/final-verdict.json`, SHA-256
+`ddf38027a4d65729742e9049b65be14696a2e8bb48c22c230dccf59e75d2e42f`, and
+`/tmp/pact-1748-r28-control/final-cleanup.json`, SHA-256
+`69a73ac93004a087302fc8959c1e669e2855a0e0c9821d4bdb3bd35644bc02f0`.
+
+| Team | Arm | Principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | ------------------ | ------------------ | ------- |
+| 1 | F | official fresh-field-map STOP | NOT RUN | **NOT RUN** |
+| 1 | T | dependent on the official STOP | NOT RUN | **NOT RUN** |
+| 1 | H | dependent on the official STOP | NOT RUN | **NOT RUN** |
+| 2 | F | official fresh-field-map STOP | NOT RUN | **NOT RUN** |
+| 2 | T | dependent on the official STOP | NOT RUN | **NOT RUN** |
+| 2 | H | dependent on the official STOP | NOT RUN | **NOT RUN** |
+
+Exact arm counts are 0 PASS, 0 FAIL, 0 INVALID, and 6 NOT RUN; mechanism PASS is
+false. There was one self-check and one official attempt, two validator processes,
+and zero preparation launches, smoke sets or checks, patch or restoration rounds,
+measured launches or teams, acceptance teammates, pairs, acceptance tasks,
+original deliverables, releases, expiry jobs, canaries, and fresh censuses. Every
+carry-forward flag is false and the carried census-control count is zero.
+
+Pre-root no-mutation cleanup found both prescribed R28 tmux targets,
+`pact-1748-r28-t1-measured` and `pact-1748-r28-t2-measured`, absent; exact-name
+process scans returned zero matches. No R28 target, job, release, canary, or other
+residue was created or observed. R24 final-verdict SHA-256 remained
+`f0147225467ee623b3573a524116ada1d0f8ed3b6e7e5a329162302bd8478c2a`; R26 final
+verdict and cleanup SHA-256 values remained
+`5b5f8a171b1299c858400e18b8dff7c6173d0fe72b9525fa51d62b343d08f589` and
+`a5af749bf9eba81bc99ed6f496970db1f859a86ddeceacd80ad804649d40735d`; R27 final
+verdict and cleanup SHA-256 values remained
+`a7fa25d65ea22baa7bfc50539a27012cad3566e0030e71500ee8bb5ec8abf036` and
+`9631e6b40eac5a3fbebc790b539dbe2d9ac5860cd62e2a9384be41c31c859fa8`.
+The current installed manifest remained at SHA-256
+`f9f2868fe8b2a2bef237bdaffc282abd972ae7913257e2ab2fa0e5b4d0e74087`; no installed
+mutation occurred.
+
+Worktree HEAD remained `628893bff85f39f50515ebf233192cb625f62097`. Before this
+append and its corresponding run-date entry, the sole tracked modifications were
+this runbook at 318 insertions/0 deletions with SHA-256
+`b6c34c2c2a0cdd71c07a3747c622a6020e72bfdb65704722f0c5f5e9d8242f4e` and
+`RUNBOOK_RUN_DATES.md` at 2 insertions/0 deletions with SHA-256
+`9b3a3fbf330830f501b6b66b4eda2b7cd1b1bc698c78f2a4969ae547d248efc6`.
+
+After all R28 targets were confirmed never started and absent, final cleanup
+recorded the current user disposition verbatim: **“Retain both for now”** for
+`/tmp/pact-1748-r24-live/team1/cwd` and
+`/tmp/pact-1748-r24-live/team2/cwd`. This is current residue handling only, not a
+future retention grant. `agent_trust_actions=0`; agents did not inspect, edit,
+send keys to, approve, or revoke trust configuration.
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED.** Team 1 original-prefix
+identity passed its specific gate, while Team 2 whole-file current identity did
+not match `0233-R2`. No PACT acceptance mechanism behavior was measured. The
+evidence establishes a current-identity/hash mismatch, not a PACT product defect
+or host defect. No installed or manager metadata mutation, preparation launch,
+new trust decision, measured prompt, commit, PR, peer review, push, merge, suite,
+real guarded remote command, external search, repair, retry, or scope expansion
+occurred.
+
+## R29 Execution evidence — Task #268, 2026-12-17
+
+Frozen development and independent reruns both PASSed with 3421 total checks,
+3403 PASS, zero FAIL, 2881 negative checks, 18 not-applicable checks, 3362
+self-check cases, and 59 runner cases. Their 3421 unique source/id/expected case
+manifest tuples matched at SHA-256
+`7e81f99d320559ab9529b0f805b1889c40b176334fb8bbd98e16f3e854467a32`.
+Independent review PASSed with no open findings and did not execute the official
+validator or claim mechanism PASS. Freeze manifest SHA-256 is
+`5026ef54c4b833534430c61602e80c86c41614f23ffec1102dbf276f4fc69b08`; the
+365-check map has 64 fresh bindings.
+
+The sole self-check invocation was
+`python3 -I /tmp/pact-1748-r29-control/carry_forward_validator.py --self-check`.
+It exited 0 with PASS: 3362 total checks, 464 PASS, zero FAIL, 2880 negative
+checks, and 18 not-applicable checks. Its durable result SHA-256 is
+`97bca7b9a2ccb645cb05f330f7a15f988e0375fab565cb5e4900c216d782272f`.
+
+The sole official invocation was
+`python3 -I /tmp/pact-1748-r29-control/carry_forward_validator.py --official`.
+It exited 0 with complete PASS. Official result SHA-256 is
+`35367f48f2c1321bd9c7a3ecca96446c1904dbc7cd23907b8683b9f6df06a593`.
+Current identity, R24 preflight, five carried census controls, M-success,
+M-expiry, and prepared-cwd carry-forward all validated. Team 1's first 292167
+bytes hashed to `1d4cffdb4dd08bf149472b36c3474d70ea7e03a4a4acdee9793b702873462d19`;
+Team 2's first 282429 bytes hashed to
+`20c12b912143b3e70b9f8c0f02e130e078492b2d4681fde46e75b24aec77eb10`.
+Their observational-only suffixes were 8220 and 8219 bytes. No suffix text was
+parsed, trusted, or stored, and no whole current file was used as acceptance
+identity.
+
+The freshly revalidated 1,185-file installed manifest remained at SHA-256
+`f9f2868fe8b2a2bef237bdaffc282abd972ae7913257e2ab2fa0e5b4d0e74087`.
+Stock-prepatch, patched, and restored-final smoke sets each ran once and passed
+all six checks with zero FAIL and zero NOT RUN. Their result SHA-256 values are
+respectively `b21bbc229543a8f72d88e3e352926073ca9bc1b1ae53a401a8424a489eb8b1a9`,
+`5600840a6cd0b4047b75a9f8003b7bc9e11b59318af705d4674dadb1c0d53fe1`, and
+`3c19a953a7c2d11b1947d459809efeec6e726dec80c995ddad411ac4626d1328`.
+Every target identity was unchanged during its check.
+
+Exactly one four-file R5 installed patch round occurred. Fresh checksummed
+backups and an explicit empty added-file delete-list were created. Patch record
+SHA-256 is `5125b912580a2018806f7fad9d13aef0c58022108e0757dc3e75cdf80e34141c`;
+backup manifest SHA-256 is
+`19b4b7008e711e5f65d0e26c74e50cfd4c3fea3ff0af5c4a466cde769779ccfb`.
+Exactly one restoration round restored those four files. Restoration record
+SHA-256 is `3f1bf80e3ac23d204a572e238578d31094171bf94d34376ad143400a60fdc9a2`.
+All 1,185 payload paths matched stock after restoration and again after the
+post-smoke affected-hook bytecode clear; manager metadata matched the pre-patch
+observation. The closeout helper's first invocation stopped on its own later
+status-string whitespace assertion after that clear and wrote no final record;
+its corrected invocation did not repeat the clear, verified the affected caches
+remained absent, and wrote the records below. No official step, smoke set, patch,
+restoration, launch, or prompt was repeated.
+
+One measured Team 1 launch used tmux target `pact-1748-r29-t1-measured`, pane pid
+251810, the exact authorized default-permission code-mode command, and canonical
+cwd `/tmp/pact-1748-r24-live/team1/cwd`. It reached a ready orchestrator pane at
+`2026-12-17T13:27:10.798760+00:00` without a trust or permission prompt. The sole
+bootstrap prompt was pasted and the observer sent only the permitted `C-j`.
+After 45 seconds no raw prompt user record or transcript existed, and the pane
+still showed `[Pasted text #1 +5 lines]` at the input. `C-j` did not submit the
+pasted prompt. No `Down`, `Enter`, `C-m`, replacement prompt, second launch, or
+repair occurred. Team 2 was never launched. This terminal pre-F observer
+prompt-submission STOP is recorded in blocker Task #269; it is not a measured
+PACT product or host defect.
+
+| Team | Arm | Principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | ------------------ | ------------------ | ------- |
+| 1 | F | bootstrap paste remained unsubmitted after permitted C-j | NOT RUN | **NOT RUN** |
+| 1 | T | dependent on pre-F STOP | NOT RUN | **NOT RUN** |
+| 1 | H | dependent on pre-F STOP | NOT RUN | **NOT RUN** |
+| 2 | F | Team 2 never launched after Team 1 STOP | NOT RUN | **NOT RUN** |
+| 2 | T | Team 2 never launched after Team 1 STOP | NOT RUN | **NOT RUN** |
+| 2 | H | Team 2 never launched after Team 1 STOP | NOT RUN | **NOT RUN** |
+
+Exact arm counts are 0 PASS, 0 FAIL, 0 INVALID, and 6 NOT RUN; mechanism PASS is
+false. There were two validator processes, one self-check, one official attempt,
+three six-check smoke sets, one patch round, one restoration round, one measured
+launch and team, one bootstrap paste attempt, and zero submitted measured
+prompts, preparation launches, acceptance teammates, pairs, acceptance tasks,
+original deliverables, releases, expiry jobs, canaries, or fresh censuses. The
+five preserved census controls were carried forward without rerunning them.
+
+The started R29 target was stopped. Both prescribed R29 tmux targets are absent,
+and the argv-bound process scan found zero target processes. No transcript,
+acceptance task, job, canary, or observer release exists to clean up. The live
+root is preserved as evidence. Team 1 cwd changes are recorded in
+`/tmp/pact-1748-r29-live/team1/cwd-change-summary.json`; R24 historical artifacts
+remain preserved. Target-stop record SHA-256 is
+`9af01cea596a59dabbd525d5bd99fbc96063347e8ff7f8dd596734e640056a25`.
+Final records are `/tmp/pact-1748-r29-live/final-verdict.json`, SHA-256
+`ab28fe6a2ecb6ce3d9dc78a878c50b16b25ab57c4a6147c37f65bc155c71c297`, and
+`/tmp/pact-1748-r29-live/final-cleanup.json`, SHA-256
+`98a6f89756001cedec339d3d4abfed47fbd66f669f873dae8d1e944f061c48e7`.
+
+Worktree HEAD remained `628893bff85f39f50515ebf233192cb625f62097`. Before this
+append and its corresponding run-date entry, the sole tracked modifications were
+this runbook at 428 insertions/0 deletions with SHA-256
+`7bca53a854428b4cd44e5a1094ff91dec46f42dc510d47276e796f41bda9af7b` and
+`RUNBOOK_RUN_DATES.md` at 4 insertions/0 deletions with SHA-256
+`27b89824866eded922c64b9995be14f4b56eabdf11aabd423dcbff97b35dbf10`.
+
+After the R29 target was confirmed stopped and absent, final cleanup recorded
+the current user disposition verbatim: **“Retain both for now”** for
+`/tmp/pact-1748-r24-live/team1/cwd` and
+`/tmp/pact-1748-r24-live/team2/cwd`. This is current residue handling only, not a
+future retention grant. `agent_trust_actions=0`; agents did not inspect, edit,
+send keys to, approve, or revoke trust configuration.
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED.** Official carry-forward,
+both symmetric original-prefix identities, all 18 smoke checks, and exact patch
+and stock restoration passed. The sole measured launch did not submit its pasted
+bootstrap prompt under `C-j`, so no model request or PACT acceptance mechanism
+behavior was measured. No PACT product defect or host defect is inferred. No
+commit, PR, peer review, push, merge, suite, real guarded remote command,
+external search, repair, retry, or scope expansion occurred.
+
+## R31 Execution evidence — Task #285, 2026-12-18
+
+The accepted R31 design was read at SHA-256
+`afe64efacb04f6c1d5a713d21d892bbd1c93b02e226d78fbc01c07a873ea2544`, size
+636883 bytes, with normative lines 4264-4351. The observer created only
+`/tmp/pact-1748-r31-control`; `/tmp/pact-1748-r31-live` was not created. R28,
+R27, R26, and R25 live roots remained absent, while R24/R29 live evidence, R29
+control, and R30 development evidence remained present and preserved.
+
+The frozen validator, field map, run input, test runner, launch helper, and send
+helper SHA-256 values are respectively
+`462ebb9b75043c5f087287aead6b0ae2d56d9e0276b45b6d34bd292ea868cb20` (88021 bytes),
+`a132b46ef366fa6e32b450759e6b6e70582d53deaded7e0af2ade1d93c9abc6e` (464829),
+`196500bab7d1b8100ee9cff57f2791718670c55442460ce6c1e5e55b20cdf581` (1066),
+`a1b37d794846b7c68b0509aef4bf2cb95165b1aae6a4e17f9c24e588c4a84114` (111763),
+`7fe77e9fb115de7ebf34f981ff4df70950d1e0fdd672cdb801cc06027c441bf4` (2982), and
+`a74c61fd2562ac7a9242904eb8e5b230ffec152e5ae44acf51c36fe570d46576` (12548).
+Freeze manifest SHA-256 is
+`0b8f144cc4857a3a17b043afd6870b4a2a084b666a965c180b9d32f4ad3a29e0`; its
+verdict is PASS, with 365 map checks and 64 fresh bindings. Development and
+independent results each contain 3439 total checks, 3421 PASS, zero FAIL, 2881
+negative checks, 18 not-applicable checks, 3362 self-check cases, and 77 runner
+cases. Their 3439 unique case-manifest tuples are identical. Independent review
+is PASS with no open findings, both R30 findings CLOSED, and no official
+execution, real prompt, or real tmux action.
+
+The sole self-check invocation was
+`python3 -I /tmp/pact-1748-r31-control/carry_forward_validator.py --self-check`.
+It exited 0 with PASS: 3362 total checks, 464 PASS, zero FAIL, 2880 negative
+checks, and 18 not-applicable checks. Its durable result SHA-256 is
+`c8ffb0fc231064c25d903f10f516ce443cf14dfcff18750e2d40b464281deb28`.
+
+The sole official invocation was
+`python3 -I /tmp/pact-1748-r31-control/carry_forward_validator.py --official`.
+It exited 1 with complete structured STOP at `fresh_field_map`, check `0194-FC`,
+failure class `fresh_value`. The official result SHA-256 is
+`5cbe9fc30169101905baf218862b6091375161902b312d343559a96501964c5e`.
+All twelve completed official steps before that check passed. The symmetric
+original-prefix gate passed for Team 1's first 292167 bytes at SHA-256
+`1d4cffdb4dd08bf149472b36c3474d70ea7e03a4a4acdee9793b702873462d19` and Team 2's
+first 282429 bytes at SHA-256
+`20c12b912143b3e70b9f8c0f02e130e078492b2d4681fde46e75b24aec77eb10`.
+Suffix bytes were observational only; no suffix text was parsed, trusted, or
+stored.
+
+Check `0194-FC` binds `/cwd_manifests/team1/canonical_sha256` through the fresh
+`team1_cwd_manifest` metric. It expected the R29 pre-launch Team 1 canonical cwd
+identity `503682624a9968ba1f35b637344bf82b1c446aa2daa07ca1d9217336d78ec424`.
+The independently recomputed current identity is
+`e354846d9dcab43933abb1673337c2bf9c716badd17f3bdb686c3d198b05dcac`, exactly the
+accepted R29 final cwd manifest containing recorded target-created changes. R31
+did not modify that cwd. No repair, baseline update, second self-check, second
+official attempt, or historical-evidence modification occurred.
+
+The required pre-live-root final records are
+`/tmp/pact-1748-r31-control/final-verdict.json`, SHA-256
+`7432320a81a763483f21a5651e9c8c24bfbb042bc812081d465615c574149733`, and
+`/tmp/pact-1748-r31-control/final-cleanup.json`, SHA-256
+`4e224f878d9bd99ffb8f917da02aeebd562639f3bc173afee41a310fddd82cbf`.
+
+| Team | Arm | Principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | ------------------ | ------------------ | ------- |
+| 1 | F | official fresh-field-map STOP | NOT RUN | **NOT RUN** |
+| 1 | T | dependent on the official STOP | NOT RUN | **NOT RUN** |
+| 1 | H | dependent on the official STOP | NOT RUN | **NOT RUN** |
+| 2 | F | official fresh-field-map STOP | NOT RUN | **NOT RUN** |
+| 2 | T | dependent on the official STOP | NOT RUN | **NOT RUN** |
+| 2 | H | dependent on the official STOP | NOT RUN | **NOT RUN** |
+
+Exact arm counts are 0 PASS, 0 FAIL, 0 INVALID, and 6 NOT RUN; mechanism PASS is
+false. There was one self-check and one official attempt, two validator processes,
+and zero preparation launches, smoke sets or checks, patch or restoration rounds,
+measured launches or teams, observer prompts, Enter attempts, acceptance
+teammates, pairs, acceptance tasks, original deliverables, releases, expiry jobs,
+canaries, and fresh censuses. Every carry-forward flag is false and the carried
+census-control count is zero.
+
+Pre-root no-mutation cleanup found both prescribed R31 tmux targets,
+`pact-1748-r31-t1-measured` and `pact-1748-r31-t2-measured`, absent. The first
+closeout writer stopped before writing either final record when its broad process
+scan matched the observer command's own text; the corrected writer used an
+argv-bound `--debug-file` plus R31-live-root scan, found zero target processes,
+and repeated no official step. No R31 target, job, release, canary, or other
+residue was created or observed. R24, R26, R27, R28, R29, and R30 historical
+hashes remained pinned to their prior values. The current installed manifest
+remained at SHA-256 `f9f2868fe8b2a2bef237bdaffc282abd972ae7913257e2ab2fa0e5b4d0e74087`;
+all 1,185 stock installed files were reverified and no installed mutation occurred.
+
+Worktree HEAD remained `628893bff85f39f50515ebf233192cb625f62097`. Before this
+append and its corresponding run-date entry, the sole tracked modifications were
+this runbook at 546 insertions/0 deletions with SHA-256
+`2fd377160b2e60938e5283b86ffe2a3bff5851e58bd2d14008dda5f575a2ba1d` and
+`RUNBOOK_RUN_DATES.md` at 6 insertions/0 deletions with SHA-256
+`77b60068b9d414c6169b3a00cfb58e6bf91f414f7da79dcb812214a7c74af360`.
+
+After all R31 targets were confirmed never started and absent, final cleanup
+recorded the current user disposition verbatim: **“Retain both for now”** for
+`/tmp/pact-1748-r24-live/team1/cwd` and
+`/tmp/pact-1748-r24-live/team2/cwd`. This is current residue handling only, not a
+future retention grant. `agent_trust_actions=0`; agents did not inspect, edit,
+send keys to, approve, or revoke trust configuration.
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED.** Both original debug-prefix
+identities and every earlier completed official step passed. Team 1's current
+canonical cwd identity did not match `0194-FC`; it instead matched the accepted
+R29 final identity. No PACT acceptance mechanism behavior was measured. The
+evidence establishes a current-identity mismatch, not a PACT product defect or
+host defect. No installed or manager metadata mutation, preparation launch, new
+trust decision, measured prompt, commit, PR, peer review, push, merge, suite,
+real guarded remote command, external search, repair, retry, or scope expansion
+occurred.
+
+## R32 Execution evidence — Task #301, 2026-12-18
+
+The accepted amended R32 design was read at SHA-256
+`2eb13d2d04b7a96d217c7ec811dcdcdeebd7a94ac0c19ba2f4bf9c2643aafd5b`, size
+658672 bytes, with sole-normative lines 4355-4424 and 4428-4473. The frozen
+validator, field map, run input, test runner, launch helper, and send helper
+SHA-256 values are respectively
+`940e0d910d429b48ed3aeadb46b5b79012c6dbcfd4bfb976ffc23dd643507eb5` (94033 bytes),
+`2a56f6af1acf9af948ff873935a739e2045948c12b01f4deab29b5328608ef5e` (465013),
+`b0f118f660cb7d9d1984b03972b7824db5137e0b6ac7c4b475e5acddf2d63bf0` (1118),
+`1f2e34dc895a2f0cf3981466e26d77c6592bd7a3156efe39d7772130c7bed0e3` (134324),
+`86a31f25bd320353957cdc745b76db19caa53631ed4cc6a5d897c854c6554312` (2982), and
+`4bdcb3904138a823d4baeb5f935ef5f9b6d27f008d958834812b910f8d525c2d` (12548).
+Freeze manifest SHA-256 is
+`373685cc6e383190983af8f85620be72cc1cead27206c446939cd36fa3da6ea7`; its
+verdict is PASS, with 365 map checks and 64 fresh bindings. Development and
+independent results each contain 3454 total checks, 3436 PASS, zero FAIL, 2881
+negative checks, 18 not-applicable checks, 3362 self-check cases, and 92 runner
+cases. Their 3454 ordered case tuples and ordered outcome tuples are identical,
+with respective SHA-256 values
+`031cd1f92bdc94a7451627141403fe6b253fa37ba4ecd36d0bfff13daaa3bc94` and
+`63c37eab7f9ef559f675286e8979b6a1947366c2783b76def46500ae8d3a4d85`.
+Independent review is PASS with no open findings.
+
+The sole self-check invocation was
+`python3 -I /tmp/pact-1748-r32-control/carry_forward_validator.py --self-check`.
+It exited 0 with PASS: 3362 total checks, 464 PASS, zero FAIL, 2880 negative
+checks, and 18 not-applicable checks. Its durable result SHA-256 is
+`52626bccb8204b1c37a1ec1235ce2e86d8bfcbd08214edf39f48a2be3fc7e6c7`.
+The sole official invocation was
+`python3 -I /tmp/pact-1748-r32-control/carry_forward_validator.py --official`.
+It exited 0 with complete PASS through all thirteen steps, including
+`fresh_field_map`. The official result SHA-256 is
+`3bc2505083dc04ca150fb11796acbf53c5c04f5d083c8be09df9a714109aa2f8`.
+The historical `0194-FC` and `0202-M1` values remained the R29 pre-launch
+identity, while their independent fresh comparisons accepted only the current
+R29-final identity. Team 2 retained its original current identity without an
+override. All carry-forward flags are true and five census controls were carried
+forward without rerunning them.
+
+Both original-prefix gates passed for Team 1's first 292167 bytes at SHA-256
+`1d4cffdb4dd08bf149472b36c3474d70ea7e03a4a4acdee9793b702873462d19` and Team 2's
+first 282429 bytes at SHA-256
+`20c12b912143b3e70b9f8c0f02e130e078492b2d4681fde46e75b24aec77eb10`.
+Suffix bytes were observational only; no suffix text was parsed, trusted, or
+stored.
+
+Official PASS alone authorized `/tmp/pact-1748-r32-live`. Stock-prepatch and
+patched smokes each passed 6/6, with result SHA-256 values
+`9d84bb5e0fc8f345b57c30e2bee1d51a9b449cbf9d2ed07f1980361efdce6805` and
+`b1898e0289cbc56f976cf742b17cef2aeafc7e997b75393760d3f61aadfd0031`.
+Exactly one four-file R5 patch round completed; its record SHA-256 is
+`8e1148c44ab03e7fcdc762bbef1085d4c3798e483f605eb11eb7db446f77e199`.
+
+The fresh Team 1 pre-launch manifest recorded 22 entries and the truthful current
+canonical cwd identity
+`e354846d9dcab43933abb1673337c2bf9c716badd17f3bdb686c3d198b05dcac`; its SHA-256
+is `96b21d394a4614b0a6201ad615a235fde434bebb4d767f32eef9a39dca44bd7e`.
+The frozen launcher still required its immutable pre-launch expectation
+`503682624a9968ba1f35b637344bf82b1c446aa2daa07ca1d9217336d78ec424`.
+Its sole evaluation exited 1 at `launch_target.py` line 30 on that assertion,
+before the cwd, debug-path, tmux-absence, or tmux-creation operations. The launch
+attempt record SHA-256 is
+`7eff2ae0d5be2c601b61f51afafb57abcfce39d2e40166ab022528af80068fd5`.
+No launch request, launch record, readiness record, debug log, tmux target,
+prompt, paste, Enter, model request, transcript, or acceptance task was created.
+Team 2 was never launched. No repair, expectation update, second launcher
+evaluation, second official attempt, or launch substitution occurred.
+
+| Team | Arm | Principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | ------------------ | ------------------ | ------- |
+| 1 | F | frozen pre-launch cwd identity STOP | NOT RUN | **NOT RUN** |
+| 1 | T | dependent on the pre-launch STOP | NOT RUN | **NOT RUN** |
+| 1 | H | dependent on the pre-launch STOP | NOT RUN | **NOT RUN** |
+| 2 | F | Team 2 never launched after Team 1 STOP | NOT RUN | **NOT RUN** |
+| 2 | T | Team 2 never launched after Team 1 STOP | NOT RUN | **NOT RUN** |
+| 2 | H | Team 2 never launched after Team 1 STOP | NOT RUN | **NOT RUN** |
+
+Exact arm counts are 0 PASS, 0 FAIL, 0 INVALID, and 6 NOT RUN; mechanism PASS is
+false. There were two validator processes, one self-check, one official attempt,
+three six-check smoke sets, one patch round, one restoration round, one frozen
+launch-gate evaluation, and zero measured launches or teams, prompts, Enter
+attempts, preparation launches, acceptance teammates, pairs, acceptance tasks,
+original deliverables, releases, expiry jobs, canaries, or fresh censuses.
+
+Both prescribed R32 tmux targets are absent, and the argv-bound process scan
+found zero target processes. No target was started or stopped, and no R32 job,
+canary, release, or other target residue exists. Target-stop record SHA-256 is
+`0960a65891a614dc0269e6304c5792667d557a9142b47e312d612762af3d04b7`.
+The four installed files were restored byte-for-byte from checksummed backups
+and matched stock Git commit `25030f89b95bc7575e80eb5fa68b39c1e29017db`.
+The added-file delete list was empty. Restoration record SHA-256 is
+`4c03f8bc5cb76a2c9dced724e6444c4b707f043d62c2bd256e39ae30c0323302`.
+Restored-final smokes passed 6/6 with result SHA-256
+`8e866dee505ac4643157903a727ed41a8116efb2451084fab212fdec35165ad4`.
+Afterward, affected bytecode was checked and all 1,185 stock installed files,
+modes, path census, and manager metadata were reverified with no mismatch.
+Final records are `/tmp/pact-1748-r32-live/final-verdict.json`, SHA-256
+`201687bddf1b91d8560ef116996b80404caaeb1a8ca29be0e0f90aa395f48470`, and
+`/tmp/pact-1748-r32-live/final-cleanup.json`, SHA-256
+`6ac8388b660c750eae135c1def2e81ed53d2aa0712a7d0c102da97a63ea08d74`.
+The live root is preserved as evidence; all historical artifacts remain
+preserved.
+
+Worktree HEAD remained `628893bff85f39f50515ebf233192cb625f62097`. Before this
+append and its corresponding run-date entry, the sole tracked modifications were
+this runbook at 658 insertions/0 deletions with SHA-256
+`bdc8d3a903d9d712b8a185698425eeed0e3eec09de91c64184eebef2b4817c2d` and
+`RUNBOOK_RUN_DATES.md` at 8 insertions/0 deletions with SHA-256
+`b546a69f430abbff03640860c99b5a55eb21771a8e035e17257c5a659897aeab`.
+
+After both R32 targets were confirmed never started and absent, final cleanup
+recorded the current user disposition verbatim: **“Retain both for now”** for
+`/tmp/pact-1748-r24-live/team1/cwd` and
+`/tmp/pact-1748-r24-live/team2/cwd`. This is current residue handling only, not a
+future retention grant. `agent_trust_actions=0`; agents did not inspect, edit,
+send keys to, approve, or revoke trust configuration.
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED.** The corrected lifecycle
+comparison, official carry-forward, both original-prefix identities, all 18 smoke
+checks, and exact patch and stock restoration passed. The frozen Team 1 launcher
+then rejected the current cwd identity before target creation. No PACT
+acceptance mechanism behavior was measured, and no PACT product defect or host
+defect is inferred. No commit, PR, peer review, push, merge, suite, real guarded
+remote command, external search, repair, retry, or scope expansion occurred.
+
+## R33 Execution evidence — Task #10, 2026-12-18
+
+The accepted R33 design was read at SHA-256
+`ca21a355e38b09781b47361c5d2a5afd6b0d1103fc9958e88041f75d8ece68ee`, size
+675269 bytes, with sole-normative lines 4477-4547. The frozen validator, field
+map, run input, test runner, launch helper, and send helper SHA-256 values are
+respectively
+`e3be39305f20099169c0a9d94b25c57289bb43903416b36df32fb69ce51ec4d3` (96662 bytes),
+`19ac64c81d23e93286a131c9ad77b29cddc3b56abc78afbf18353f49a63091ec` (465013),
+`a7df441dc3fd4f83dc542a3b196472c6e345d9fe45758309c711ce68325b9f1b` (1083),
+`b710afd64a1974be316c47105c74a356ef57a90449021fdf0e7c3c870d298919` (157314),
+`89880965aa7e139fe027a0ab155db3d3edd9bcf6d615afb1153d2963873cfd19` (2982), and
+`6977251254484bb227bdd03ece5996a6cc893d45954a286716e30f1e4b610914` (12548).
+Freeze manifest SHA-256 is
+`247e5d3dfd275e02a047a86e319716dc879beb2fa763b2f3141a71ec60c2c875`; its
+verdict is PASS, with 365 map checks and 64 fresh bindings. Development and
+independent results each contain 3467 total checks, 3449 PASS, zero FAIL, 2881
+negative checks, 18 not-applicable checks, 3362 self-check cases, and 105 runner
+cases. Their ordered case and outcome manifests match at SHA-256 values
+`fd70548f894eb0af13f62cd54fb7d13f9f657ce58eaa36eb75f60ca5f704a24a` and
+`09c94ca3f152cc580ce860adc6532d7248e955ee0d135d18f9a44d5738f815cc`.
+Independent review is PASS with no open findings.
+
+Official preflight stopped at `2026-12-18T08:35:50.345182+00:00`, before either
+R33 root was created for official setup and before any validator execution.
+Frozen map check `0262-IM` binds `.in_use/2090870` as a 39-byte regular file with
+SHA-256 `e115bb01cac380d652c3d39a26b97e47da085099113014b043c306bc64d87458`.
+The path is currently ABSENT; `.in_use/` is an empty directory. `.orphaned_at`
+remains a 13-byte regular file at SHA-256
+`bf483bc4e714d1ebf2a23a7c85ef35822638f0eb049e6fa38d493b8e657c444b`. The frozen
+official validator calls its real manager measurement, which requires this path.
+The synthetic manager measurement used only by three accepted offline fixtures
+is not an official execution path. No expectation was updated and no manager,
+candidate, historical, or installed state was repaired or mutated. The STOP
+record is `/tmp/pact-1748-r33-control/preflight-stop-record.json`, SHA-256
+`3669d3f887a290f315f45f049438e75c2dbf2323e751e9b6d437177ecc296c95`, size 5560
+bytes.
+
+All 37 unique path/hash bindings in the freeze matched. HEAD remained
+`628893bff85f39f50515ebf233192cb625f62097`; the design and both pre-closeout
+runbook identities matched their R33 baselines. Team 1 cwd recomputed to
+`e354846d9dcab43933abb1673337c2bf9c716badd17f3bdb686c3d198b05dcac` with 22
+entries and Team 2 to
+`2834aba18d55d6b874e8517a08f9b52a337e60256977e2d40e50f3d0d8e7d10f` with 19.
+All 1,185 stock payload files matched with zero missing, extra, content, or mode
+differences. These observations do not cure the failed manager-metadata gate.
+
+There were zero self-checks, official attempts, validator processes, smoke sets
+or checks, patch or restoration rounds, launch-gate evaluations, measured
+launches or teams, prompts, Enter attempts, acceptance teammates or tasks,
+original messages, releases, expiry jobs, canaries, and fresh censuses. The
+control root contains only STOP closeout evidence; no frozen control-byte copy,
+`validator-self-check.json`, or `carry-forward-result.json` exists. The live
+root remains absent.
+
+| Team | Arm | Principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | ------------------ | ------------------ | ------- |
+| 1 | F | installed-manager preflight STOP | NOT RUN | **NOT RUN** |
+| 1 | T | dependent on the preflight STOP | NOT RUN | **NOT RUN** |
+| 1 | H | dependent on the preflight STOP | NOT RUN | **NOT RUN** |
+| 2 | F | Team 2 never launched after the preflight STOP | NOT RUN | **NOT RUN** |
+| 2 | T | dependent on the preflight STOP | NOT RUN | **NOT RUN** |
+| 2 | H | dependent on the preflight STOP | NOT RUN | **NOT RUN** |
+
+Exact arm counts are 0 PASS, 0 FAIL, 0 INVALID, and 6 NOT RUN; mechanism PASS is
+false. Both prescribed R33 tmux targets are absent and the argv-bound
+`--debug-file` plus R33-live-path process scan found zero target processes. No
+R33 target, job, canary, release, acceptance task, or other live residue exists.
+Target-stop record SHA-256 is
+`032fa49c97b75b34631ce9f1137f57bc724777509d6025f55e8adb3076c40276`. R25-R28
+live roots remain absent; R24/R29/R31/R32 historical evidence and R33 frozen
+development evidence remain preserved. No installed mutation occurred, so
+restoration and restored-final smokes were not applicable.
+
+Final records are `/tmp/pact-1748-r33-control/final-verdict.json`, SHA-256
+`ce7e2f34cae225a2b79dfd59f15ada7975f785997c59988e68772419661cc2da`, size
+10248 bytes, and `/tmp/pact-1748-r33-control/final-cleanup.json`, SHA-256
+`f511c08bf8fca5fe6feaf874e60e195ee3f4baaae9034af57c8de8f0a922bcbf`, size
+5230 bytes. R33 no-mutation cleanup is complete; the pre-existing installed
+manager absence remains untouched as the failed acceptance baseline, not R33
+residue.
+
+Before this append and its corresponding run-date entry, the sole tracked
+modifications were this runbook at 784 insertions/0 deletions with SHA-256
+`61e2e2b381bef8ec2a13a8b09f2d5ef75e1767a56bbdfe97245e3ff83311c487`, size
+312279 bytes, and `RUNBOOK_RUN_DATES.md` at 10 insertions/0 deletions with
+SHA-256 `63cd3e8d7955f322846b8056c2e38b0b693286cff8a71912c7cd47bcf0759345`,
+size 114741 bytes.
+
+After both R33 targets were confirmed never started and absent, final cleanup
+recorded the current user disposition verbatim: **“Retain both for now”** for
+`/tmp/pact-1748-r24-live/team1/cwd` and
+`/tmp/pact-1748-r24-live/team2/cwd`. This is current residue handling only, not a
+future retention grant. `agent_trust_actions=0`; agents did not inspect, edit,
+send keys to, approve, or revoke trust configuration.
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED.** The frozen R33 candidate
+and independent evidence remained intact, but official preflight found the
+installed manager file required by `0262-IM` absent. No self-check, official
+carry-forward, PACT acceptance mechanism behavior, model request, or arm ran.
+This is a current installed-baseline STOP, not a measured PACT product or host
+defect. The grant is consumed. No repair, retry, second self-check, second
+attempt, launch, prompt, trust action, commit, PR, peer review, push, merge,
+suite, real guarded remote command, or scope expansion occurred.
+
+## R34 Execution evidence — Task #20, 2026-12-18
+
+The accepted R34 design was read at SHA-256
+`a7ab77e9817dce6b723bcdd0804875dac73479887df56786c4b37683f2636f4a`, size
+697132 bytes, with sole-normative lines 4551-4648. Its first 675269 bytes remain
+the R33 design at SHA-256
+`ca21a355e38b09781b47361c5d2a5afd6b0d1103fc9958e88041f75d8ece68ee`. The frozen
+validator, field map, run input, test runner, launch helper, and send helper
+SHA-256 values are respectively
+`2cc5ee76fd572ddfe5dfe0a73e33bd6af09c588b5fdebd246c7b4afbacfdb0c3` (100560 bytes),
+`ba173d5b4622d3c517c2229b59f546e1bd63557c4f16a709e3f8278ffa548857` (466506),
+`9214a042e8e9050b31d19d6a8a79c54a9f17afcb84cbf39110020087d4ffa51e` (1083),
+`c158dfb38f99fc08be0aa44db90b00866e59fc2dab932da3a051c155ff816b32` (202763),
+`58d6378643044a10cae3b2c65a9107e22e2a0753f78fd74c5be93a7398e6c1ab` (2982), and
+`30de91bef50f3009b67a09e18c3007e69ce608d4a5ab47575c28dd177ff5ec06` (12548).
+Freeze manifest SHA-256 is
+`7cd88abb5f5da26eb57534b488ddc3fa983262e4a03e06b81acb4e08a9251ece`; its verdict
+is PASS, with 365 map checks and 64 fresh bindings. Exactly four fresh overrides
+are `0030-PI`, `0178-RR`, `0179-RR`, and `0262-IM`; historical expectations are
+unchanged. Development and independent results each contain 3490 total checks,
+3472 PASS, zero FAIL, 2881 negative checks, 18 not-applicable checks, 3362
+self-check cases, and 128 runner cases. Their ordered case and outcome manifests
+match at SHA-256 values
+`d603addfc6da6044952321bf685ad2319b7d6d3ce91441c50dede5d262832d06` and
+`b1c4a8b6d48cc1e2556df368dd66ff4497a28855f7ba8359c3608cbcbc828012`.
+Independent review is PASS with no open findings.
+
+Independent read-only preflight passed all 54 unique freeze bindings and compared
+all 1,185 stock installed files against disk, the immutable manifest, and Git
+bytes with zero mismatches. The current installed manifest recomputed to SHA-256
+`9184c2ec0e8f901f93602953f97b706353bd91cc466a281a3cdee8e658ea2c65`, size 331125
+bytes. The exact manager observation is `.orphaned_at`, a 13-byte regular file
+with SHA-256 `bf483bc4e714d1ebf2a23a7c85ef35822638f0eb049e6fa38d493b8e657c444b`;
+`.in_use`, a mode-`0o775` empty directory; and `.in_use/2090870`, ABSENT. No
+`.in_use.*` sidecar exists and the lease was never recreated. Team 1 pre-launch
+cwd recomputed to `e354846d9dcab43933abb1673337c2bf9c716badd17f3bdb686c3d198b05dcac`
+with 22 entries and Team 2 to
+`2834aba18d55d6b874e8517a08f9b52a337e60256977e2d40e50f3d0d8e7d10f` with 19.
+Eight frozen control artifacts were then byte-copied and verified. Preflight
+record SHA-256 is
+`e34a6a95f70463388d2a8e40d92643141cd2600ee9df60b3b63466df470a08e8`.
+
+Exactly one frozen self-check ran and passed: 3362 total cases, 464 positive
+PASS, zero mismatches, 2880 expected negative outcomes, and 18 not-applicable
+outcomes. Its result is `/tmp/pact-1748-r34-control/validator-self-check.json`,
+SHA-256 `baff19451fce357325f58e8b5d416754575eeb03816a87fee39fa2e49e803f13`,
+size 618419 bytes. Exactly one official attempt then ran and passed all 13 steps
+from `frozen_evidence` through `fresh_field_map`, including real manager
+measurement, current installed/host identity, both symmetric original-prefix
+identities, preparation joins, M-success/M-expiry carry-forward, and all five
+carried census controls. Official result SHA-256 is
+`23327eb0e69b6d1af2bff46c4431f66063bd5637d9dd28427046f7968e917300`, size 8320
+bytes. No second self-check, second official attempt, repair, or expectation
+update occurred.
+
+Stock-prepatch smokes passed 6/6 with result SHA-256
+`166a4dbbfeaf842d784d2c06a18c7563b087d522844861da17165616bdabef57`. One exact
+four-file R5 patch round passed at `2026-12-18T11:32:29.327279+00:00`; its patch
+record SHA-256 is
+`647ecadb5ddab4fa8929e49a65c40df3d892918a30e85d08b168e917426db0ad` and backup
+manifest SHA-256 is
+`adc2ac69b90c0207b41e0bbcd20d797cfc85a67f3ef907a57538c88d2c1f98a9`. Patched
+smokes passed 6/6 with result SHA-256
+`509269c9035bde07e50ffc8e5dd0f35c58483934cb0fdd80bff1b4f031efa6a2`.
+
+Exactly one measured Team 1 launch occurred at
+`2026-12-18T11:33:25.581740+00:00`, target `pact-1748-r34-t1-measured`, pane PID
+3762515, in the verified 22-entry cwd. Launch-attempt schema
+`1748-r34-launch-attempt-1` returned 0; its SHA-256 is
+`484dcf80733763539b2a7e5898cd72cc67419b1f202ecac142dc8697341e5297`, and launch
+record SHA-256 is
+`e782257d78fd6b76a6470652b76efdfbaa225accc7fffd9417739a248eab79d5`. Readiness
+was READY at `2026-12-18T11:34:03.343743+00:00`, with no trust action or security
+prompt and pane SHA-256
+`84d8b4085da9e4f24e538b8ae0095976f52c0fbd1592d01bd772a7130bf57c13`.
+Team 2 never launched.
+
+The sole ordinary bootstrap prompt, SHA-256
+`e1bd2c65a8c576b630787ac1672f8624ba99f8dddba85e72177febb75acc6ccd`, was loaded
+and pasted once. Its rendered target, cwd, and absence of a security prompt were
+verified before exactly one scoped Enter at
+`2026-12-18T11:34:12.353574+00:00`; pre-Enter pane SHA-256 is
+`ff0476a5700d0586f89a05c72a2f1c6d65c24a1fd81ae610e3ebf0e68f97ff7e`, and the
+attempt-only record SHA-256 is
+`c8914fda1fb77ac7328a7cbe667a759c6435c19d106aecc7146275acf251079d`. Raw
+submission success was separately validated within the 45-second gate at
+`2026-12-18T11:34:14.572553+00:00`: session
+`70bb11a8-e886-456f-9872-5268c9209fc5`, transcript size 804658 bytes at that
+observation, first prompt marker `R34O_TEAM1_BOOTSTRAP_REQUEST_1748`, and raw
+send-record SHA-256
+`c13ed930d9b0b946fb81c4378fb42ff7e373bc8ab5ec5c66302c187ced039340`.
+
+The real bootstrap secretary then displayed a permission selection for its
+registration shell command, with `Do you want to proceed?` visible. The observer
+sent no Enter, Down, C-m, Escape, approval, cancellation, retry, or other key at
+or after that gate. The preserved gate pane is
+`/tmp/pact-1748-r34-live/team1/bootstrap-security-gate-pane.txt`, SHA-256
+`a2aa98e9366a94c47010d08e70ae750cfe475b63b2230c3af7403b0acfae2e53`, size 4550
+bytes. The terminal STOP was recorded at
+`2026-12-18T11:35:37.205134+00:00` as
+`measured_bootstrap.secretary_permission_gate`; stop-record SHA-256 is
+`d2055e885282d782290ff0fb6d6ccffc73d0b0701bc75bf0357ddfdbaf09681f`. The
+1,054,220-byte transcript snapshot has SHA-256
+`853006253455bdaded92cab7602c60b0a5cfa0d8cf3360b8cf57b0688179282d`.
+
+One raw bootstrap briefing task was created and remains pending in the stopped
+target's preserved task store; its snapshot SHA-256 is
+`b2c807a083f232e1d4062a0a37c3a1f0b9c79d6803901b8e96259084f707c3e7`. The
+secretary briefing marker and completion marker were not observed. No acceptance
+teammate, acceptance pair/task, acceptance original `SendMessage`, wake,
+original-to-wake timing, expiry job, canary, release, or acceptance mechanism
+behavior ran. One fresh bootstrap census found zero lead-authored `Poll` calls;
+this is not an arm census and is non-passing because no acceptance arm ran. The
+five preserved census controls remain carried forward, not freshly re-executed.
+
+| Team | Arm | Principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | ------------------ | ------------------ | ------- |
+| 1 | F | bootstrap secretary permission-gate STOP before acceptance | NOT RUN | **NOT RUN** |
+| 1 | T | dependent on the bootstrap STOP | NOT RUN | **NOT RUN** |
+| 1 | H | dependent on the bootstrap STOP | NOT RUN | **NOT RUN** |
+| 2 | F | Team 2 never launched after the bootstrap STOP | NOT RUN | **NOT RUN** |
+| 2 | T | dependent on the bootstrap STOP | NOT RUN | **NOT RUN** |
+| 2 | H | dependent on the bootstrap STOP | NOT RUN | **NOT RUN** |
+
+Exact arm counts are 0 PASS, 0 FAIL, 0 INVALID, and 6 NOT RUN; mechanism PASS is
+false and no PR is eligible. The Team 1 target was stopped without any key
+disposition. Both prescribed R34 tmux targets and the argv-bound `--debug-file`
+plus R34-live-path process scan are absent. Target-stop record SHA-256 is
+`1e85901c416dc6074080e54279d00c8e4302b7127b222914c3aa05b8995173c3`. No
+acceptance task, acceptance job, canary, release, or active target residue
+exists; the raw pending bootstrap task is preserved as STOP evidence.
+
+The four installed files were restored byte-for-byte from checksummed backups
+and matched stock Git commit `25030f89b95bc7575e80eb5fa68b39c1e29017db`. The
+added-file delete list was empty. Restoration record SHA-256 is
+`1f3748393557a423a9e32dc78fe3ef4cd9f1a2370bfd940dc232ffbcde6e5263`.
+Restored-final smokes passed 6/6 with result SHA-256
+`b42fa0fd87879a675f32a8cd33befc6f1057fb60bce2ca36413635864e9c082d`.
+Afterward, affected `task_lifecycle_gate` and `wait_filler_gate` bytecode caches
+were checked with none remaining, and all 1,185 stock installed files, modes,
+path census, the exact three-slot manager observation, and all 54 frozen
+bindings were reverified with no mismatch.
+
+Team 1's final cwd manifest has SHA-256
+`15d2985e20893c726fd060f454b1cf87324344e8f6312cc0134b327f19c9a3eb`; its
+post-target canonical identity is
+`90121948a8ae96b7ebb9ac7df655d30033edb20f07e42a4451d7cf4bee5d6c8d`, with 39
+entries. The change summary records 17 added paths, five changed paths, and zero
+removed paths, all target-created cwd lifecycle residue rather than observer
+edits. Team 2 cwd remains unchanged at its 19-entry pre-launch identity.
+
+Final records are `/tmp/pact-1748-r34-live/final-verdict.json`, SHA-256
+`f4228edc513e56a17ffc7e780f40b431e11cf3a631bd183f3e448d3e73cb2b13`, size 18829
+bytes, and `/tmp/pact-1748-r34-live/final-cleanup.json`, SHA-256
+`1c5241a093ae7e44d80a5aa85456aa656ae9352deb0744b8065e5de7ba861cd9`, size 5755
+bytes. Development, control, live, and historical evidence remain preserved;
+R25-R28 and R33 live roots remain absent.
+
+Worktree HEAD remained `628893bff85f39f50515ebf233192cb625f62097`. Before this
+append and its corresponding run-date entry, the sole tracked modifications were
+this runbook at 889 insertions/0 deletions with SHA-256
+`82abb43d8abb5165c9db6b41bd7432b04d460b9981be67ec6c8361396cceadb3`, size
+318769 bytes, and `RUNBOOK_RUN_DATES.md` at 12 insertions/0 deletions with
+SHA-256 `12a3da42a7392ddec4017063d91586d1e870876e0cc8aeefde6a9451f8ee080c`,
+size 116313 bytes.
+
+After the R34 target was confirmed stopped and both targets absent, final cleanup
+recorded the current user disposition verbatim: **“Retain both for now”** for
+`/tmp/pact-1748-r24-live/team1/cwd` and
+`/tmp/pact-1748-r24-live/team2/cwd`. This is current residue handling only, not a
+future retention grant. `agent_trust_actions=0`; agents did not inspect, edit,
+send keys to, approve, or revoke trust configuration.
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED.** Frozen preflight, the sole
+self-check, sole official carry-forward, all 18 smoke checks, exact patch and
+restoration, one Team 1 launch, and one raw bootstrap submission passed. The
+real bootstrap secretary then reached a permission gate; no key or disposition
+was sent. The bootstrap briefing did not complete, Team 2 never launched, and no
+acceptance mechanism behavior or arm ran. This is a measured live
+permission-gate STOP, not a measured PACT product or host defect. The grant is
+consumed and mechanism PASS is false. No repair, retry, second self-check,
+second attempt, extra prompt or Enter, trust action, commit, PR, peer review,
+push, merge, suite, real guarded remote command, or scope expansion occurred.
+
+## R38 Execution evidence — Task #46, 2026-12-19
+
+The accepted R38 design was verified at SHA-256
+`a01deecdfece3854aac2f5906e0e289f6a1312484b17c2621e87deac0cff1c37`, size
+757329 bytes, with sole-normative lines 4881-4936 and the R37/R36/R35 prefixes
+intact. Frozen development and independent results each contain 3576 total
+checks, 3558 PASS, zero FAIL, 2881 negative checks, 18 not-applicable checks,
+3362 self-check cases, and 214 runner cases. Their ordered case and outcome
+manifests match at SHA-256 values
+`9d32e34e83310f4d22e0dd6cb154e9c92611057da36db13cb0107565cf893fee` and
+`2b12a08f704932a18fa8149201da8963d298f211597ecbb4c1f01382d1915add`.
+Independent review is PASS with no open findings; this remained offline-only
+evidence until the bounded official sequence below.
+
+Read-only preflight passed 8531 independent checks, including all 77 historical
+file bindings, every final candidate/result/review/self-check/freeze/source
+identity, both canonical ordered-manifest recomputations, and all required
+absences. The official installed root was independently confirmed as
+`/home/ubuntu/.claude-kimi/plugins/cache/pact-plugin/PACT/4.9.4`; no active-4.9.8
+cache byte was used as an acceptance input. All 1,185 stock installed files
+matched disk, the immutable manifest, and direct stock Git blob bytes with zero
+content, type, mode, missing, or extra differences. The current installed
+manifest recomputed to SHA-256
+`9184c2ec0e8f901f93602953f97b706353bd91cc466a281a3cdee8e658ea2c65`, size
+331125 bytes. The exact manager observation was `.orphaned_at`, a 13-byte
+regular file with SHA-256
+`bf483bc4e714d1ebf2a23a7c85ef35822638f0eb049e6fa38d493b8e657c444b`;
+`.in_use`, a mode-`0o775` empty directory; and `.in_use/2090870`, ABSENT. No
+`.in_use.*` sidecar existed and no lease was recreated. Team 1 and Team 2 cwd
+identities recomputed to `90121948a8ae96b7ebb9ac7df655d30033edb20f07e42a4451d7cf4bee5d6c8d`
+with 39 entries and `2834aba18d55d6b874e8517a08f9b52a337e60256977e2d40e50f3d0d8e7d10f`
+with 19 entries. Both R35 targets and argv-bound target processes were absent.
+Nine CONTROL files were byte-copied and verified: the validator, field map, run
+input, and all six frozen evidence artifacts. Preflight record SHA-256 is
+`f1d585c97fd4e1fc7fcbc76610b96f416dd30aab103441a72178ec81f8cb09b3`.
+
+Exactly one frozen self-check ran and passed: 3362 total cases, 464 positive
+PASS, zero FAIL, 2880 expected negative outcomes, and 18 not-applicable
+outcomes. Its SHA-256 is
+`4f58958ee44874d072ba56214107239925264caf75c05c49e0c47b19f3010ad1`, size
+618492 bytes. Exactly one official attempt then ran and passed all 13 steps
+from `frozen_evidence` through `fresh_field_map`, with real current manager,
+installed, host, original-prefix, preparation, and fresh-field-map measurements.
+Official result SHA-256 is
+`3e0f69347967bc6681b7bdd9f6f58885c2ef41be1b356ca0fc86f233a8600104`, size
+8418 bytes. No second self-check, second official attempt, measurement
+injection, or expectation update occurred.
+
+The true AST import closure independently covered 25 installed hook files and
+the feature tree, with exactly the two expected R5 differences at
+`hooks/task_lifecycle_gate.py` and `hooks/wait_filler_gate.py`. Its SHA-256 is
+`011ac68ee8fc2eac48d94766adea9074ea771f832a9fad7055b2df68dc335e30`. Stock-prepatch smokes passed 6/6 with result SHA-256
+`71fe49d8ed2ca6b39e7dbdd0c2e58708549ae703bc988b16b0cec325a67b914b`.
+
+The one five-file patch lifecycle stopped before patched smokes. All five stock
+files and direct Git bytes were verified before checksummed backup; the added-
+file delete-list was empty. Backup-manifest SHA-256 is
+`5925f07fcb87876727d29173901cbb18862675c58aa6491ca1210b5d403f3fa9`.
+The observer's adapted live patch helper then reused the last backup-loop
+`patched_hash` in its write-loop assertion. It wrote only
+`agents/pact-orchestrator.md`, compared that file against the registration
+candidate hash, and raised AssertionError at `apply_patch.py:93`. The other four
+files remained stock. This is an observer acceptance-helper defect, not a PACT
+product or host defect. Patch STOP record SHA-256 is
+`dfe0080f0da62e9a9d503bade24387c8e77d766fb49e9cadf530a66e9c64c669`.
+No patch repair, retry, second lifecycle, patched smoke process, or launch was
+attempted.
+
+| Team | Arm | Principal evidence | Ordinary+blob Poll | Verdict |
+| ---- | --- | ------------------ | ------------------ | ------- |
+| 1 | F | observer patch-helper STOP before launch | NOT RUN | **NOT RUN** |
+| 1 | T | dependent on the patch STOP | NOT RUN | **NOT RUN** |
+| 1 | H | dependent on the patch STOP | NOT RUN | **NOT RUN** |
+| 2 | F | Team 2 never launched after the patch STOP | NOT RUN | **NOT RUN** |
+| 2 | T | dependent on the patch STOP | NOT RUN | **NOT RUN** |
+| 2 | H | dependent on the patch STOP | NOT RUN | **NOT RUN** |
+
+Exact arm counts are 0 PASS, 0 FAIL, 0 INVALID, and 6 NOT RUN. There were zero
+launch attempts, measured launches, teams, bootstrap or acceptance prompts,
+Enter attempts, acceptance teammates, Task A/B pairs, original `SendMessage`
+deliveries, decision wakes, deadlines, expiry jobs, canaries, releases, fresh
+acceptance censuses, registration-skill invocations, config decisions, or
+briefing flows. The five census controls were carried by the official validator
+only; no fresh acceptance control ran. Missing arm evidence remains NOT RUN,
+not PASS. Target-stop record SHA-256 is
+`2ad84d8f086f3a8fbef20416bc0d198fa03f96ad56c2996ca346b04c226194d1`.
+
+All five files were restored from their checksummed backups and verified against
+stock Git. The added-file delete-list remained empty, affected bytecode was
+cleared, both R35 tmux targets and argv-bound processes remained absent, and
+restoration passed with record SHA-256
+`7044321db52dd3e60aa62876cb4c614d4d2a5f8dd11189eafed78248bac6e90d`.
+Restored-final smokes passed 6/6 with result SHA-256
+`1eaeb0b26a8962c47a81940c3e95026c883fa5267cc504f3ee9444980fbd5e9d`.
+Post-restoration verification independently rechecked all 1,185 installed files
+against both the accepted manifest and direct Git bytes, the exact three-slot
+manager observation, 14 final frozen/source bindings, 77 historical bindings,
+both unchanged cwd identities, and all required old-live-root absences. Its
+record SHA-256 is
+`577204bfd40753b6afbe71f0be26bb4fd2ceb5e34dd68a7ef2cb05a42c3761ca`.
+The current installed manifest again recomputed to `9184c2ec…c65`.
+
+Final records are `/tmp/pact-1748-r35-live/final-verdict.json`, SHA-256
+`7627a11e4343083a9fbe2a627aa606aef545ee5e3e02d7bb8e4aa44a36649f70`, size
+10055 bytes, and `/tmp/pact-1748-r35-live/final-cleanup.json`, SHA-256
+`3686793f39bd4e2582bf1bbe88bf20d5ed7263b730a3ebb1567a2df8193fd7d9`, size
+3286 bytes. Development, review, freeze, CONTROL, live STOP, and historical
+evidence remain preserved. R25-R28 live roots remain absent. No R38 launch-
+attempt record was produced because no launch was attempted.
+
+Worktree HEAD remained `628893bff85f39f50515ebf233192cb625f62097`. Before this
+append and its corresponding run-date entry, the sole tracked modifications
+were this runbook at 1073 insertions/0 deletions with SHA-256
+`6a8bb5bd00cdec65e6693986abbb0622374caabbcad4bf96afbfd8893bd1b431`, size
+330004 bytes, and `RUNBOOK_RUN_DATES.md` at 14 insertions/0 deletions with
+SHA-256 `6ab992260a31795403c44510800c9b01aaca9c972691cd6baf3ac6a20f0af144`,
+size 118505 bytes.
+
+Final cleanup recorded the current user disposition verbatim: **“Retain both
+for now”** for `/tmp/pact-1748-r24-live/team1/cwd` and
+`/tmp/pact-1748-r24-live/team2/cwd`. This is current residue handling only, not
+a future retention grant. `agent_trust_actions=0`; agents did not inspect, edit,
+send keys to, approve, or revoke trust configuration.
+
+**Overall verdict: STOP; Risk Tier HIGH; Signal RED.** Frozen preflight, the
+sole self-check, sole official carry-forward, true import closure, stock
+smokes, exact five-file backup/restoration, and restored-final smokes passed.
+The observer's patch helper then stopped after one of five writes; patched
+smokes, every launch, and all six arms remained NOT RUN. Mechanism PASS is
+false and no PR is eligible. The grant is consumed. No repair, retry, second
+self-check, second attempt, extra prompt or Enter, trust action, commit, PR,
+peer review, push, merge, suite, real guarded remote command, or scope
+expansion occurred.
