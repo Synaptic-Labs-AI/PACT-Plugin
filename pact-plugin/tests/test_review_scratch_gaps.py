@@ -16,6 +16,7 @@ the usage and task-template text these depend on.
 import contextlib
 import ctypes
 import errno
+import fcntl
 import json
 import multiprocessing
 import os
@@ -52,6 +53,16 @@ def _q(text):
 NOW = int(time.time()) + 365 * 24 * 3600  # a year past the real clock, so real ctimes read old on any date
 HOUR = 3600
 OWN = "11111111"
+
+
+@pytest.fixture
+def no_root_lock(monkeypatch):
+    """This process's commands find no lock support on the root's filesystem, so another
+    command, here or in its own process, can work in the root in the middle of them."""
+    def flock(_fd, _operation):
+        raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP))
+
+    monkeypatch.setattr(fcntl, "flock", flock)
 
 
 @pytest.fixture(autouse=True)
@@ -1112,7 +1123,7 @@ def test_begin_lane_refuses_a_lane_filled_just_after_its_marker(lane_root, capsy
     assert RESIDUE_WARNING not in err
 
 
-def test_begin_lane_never_removes_another_begins_marker(lane_root, capsys, monkeypatch):
+def test_begin_lane_never_removes_another_begins_marker(lane_root, capsys, monkeypatch, no_root_lock):
     """Two lane begins for one lane: A creates the marker, content lands in the lane,
     then B finds A's marker and proceeds without re-checking a lane it did not
     register, so it keeps its exit 0 and A's marker; A finds the content and refuses,
@@ -3370,7 +3381,7 @@ def test_a_killed_second_delete_never_takes_the_mark_off(tmp_path):
     assert step > 20, step
 
 
-def test_a_prune_run_while_another_deletes_never_loses_the_newest_round(tmp_path, capsys, monkeypatch):
+def test_a_prune_run_while_another_deletes_never_loses_the_newest_round(tmp_path, capsys, monkeypatch, no_root_lock):
     """A second prune --keep 1, a real process, that lists the root when the first has
     removed one entry of an older round keeps the newest whole round, as the first does."""
     root = _whole_rounds(tmp_path)
@@ -4076,7 +4087,7 @@ def test_a_begin_that_cannot_record_itself_fails_and_leaves_nothing_of_its_own(t
     _prunes_to(capsys, root, label)
 
 
-def test_a_prune_beside_a_begin_never_leaves_it_handing_out_a_round_that_is_gone(tmp_path, capsys, monkeypatch):
+def test_a_prune_beside_a_begin_never_leaves_it_handing_out_a_round_that_is_gone(tmp_path, capsys, monkeypatch, no_root_lock):
     """A prune --keep 1, a real process, run before or after any step of a begin that
     makes a round: begin either fails, printing no JSON, or its round and lane are
     whole, unmarked and the newest; the round that was the newest stays unless begin's is."""
@@ -4165,7 +4176,7 @@ def test_a_begin_whose_round_a_delete_takes_around_its_record_refuses(tmp_path, 
 
 @pytest.mark.parametrize("command", ["prune", "begin"])
 @pytest.mark.parametrize("when", ["listed", "held", "just-before-the-mark", "at-the-mark"])
-def test_a_round_begun_again_before_its_first_removal_is_kept(tmp_path, capsys, monkeypatch, command, when):
+def test_a_round_begun_again_before_its_first_removal_is_kept(tmp_path, capsys, monkeypatch, command, when, no_root_lock):
     """A real begin that adds a lane to an older round after prune or begin listed it,
     up to the instant the round is marked, keeps the round whole and unmarked."""
     root = _whole_rounds(tmp_path)
@@ -4193,8 +4204,8 @@ def test_a_round_begun_again_before_its_first_removal_is_kept(tmp_path, capsys, 
     elif when == "held":
         monkeypatch.setattr(review_scratch, "_holds_listed", then("holds", review_scratch._holds_listed))
     elif when == "just-before-the-mark":
-        # The delete's own owner-only chmod of the round it opened; the walk to its first removal follows.
-        monkeypatch.setattr(os, "fchmod", then("fchmod", os.fchmod, only=lambda fd, _mode: os.fstat(fd).st_ino == inode))
+        # The delete's first listing of the round it opened; its first removal follows.
+        monkeypatch.setattr(os, "scandir", then("scandir", os.scandir, only=lambda fd: isinstance(fd, int) and os.fstat(fd).st_ino == inode))
     else:
         monkeypatch.setattr(os, "fchmod", then("fchmod", os.fchmod, True, lambda _fd, mode: mode & stat.S_ISVTX))
     argv = ["prune", *_ARGS, str(root), "--keep", "2"] if command == "prune" else _begin_argv(root, "r04", "--keep", "3")
@@ -4203,6 +4214,394 @@ def test_a_round_begun_again_before_its_first_removal_is_kept(tmp_path, capsys, 
     assert rc == review_scratch.OK and f"{command} kept {_q(root / 'r01')}: it changed after" in err, err
     assert set(WHOLE) - {"tmp/t"} <= set(_tree(root / "r01")) and (root / "r01" / "sec-x" / "tmp").is_dir(), err
     assert not _marked(root / "r01"), err
+
+
+# begin, prune and end take one lock on the root for the whole command.
+
+def _until(check, seconds=20):
+    end = time.monotonic() + seconds
+    while not check():
+        assert time.monotonic() < end, "never happened"
+        time.sleep(0.005)
+
+
+class _Held:
+    """prune --keep 1 in a forked child that stops just before, and again just after, its
+    first call of the os function named whose arguments fit, until let go."""
+
+    def __init__(self, root, flags, name, fits=lambda *args: True):
+        self.flags = flags
+        flags.mkdir()
+
+        def child():
+            real, seen = getattr(os, name), []
+
+            def hold(point):
+                (flags / f"{point}.at").touch()
+                while not (flags / point).exists():
+                    time.sleep(0.002)
+
+            def call(*args, **kwargs):
+                first = not seen and fits(*args)
+                if first:
+                    seen.append(args)
+                    hold("before")
+                real(*args, **kwargs)
+                if first:
+                    hold("after")
+
+            setattr(os, name, call)
+            sys.stdout = sys.stderr = open(os.devnull, "w")
+            os._exit(review_scratch.main(["prune", *_ARGS, str(root), "--keep", "1"]))
+
+        self.process = multiprocessing.get_context("fork").Process(target=child, daemon=True)
+        self.process.start()
+
+    def reached(self, name):
+        _until((self.flags / f"{name}.at").exists)
+
+    def let_go(self, name):
+        (self.flags / name).touch()
+
+
+def _start(*argv):
+    return subprocess.Popen(
+        [sys.executable, "-B", review_scratch.__file__, *argv],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+
+
+def _give_time(process):
+    """Let a command finish if nothing holds it up: it does in well under this, without the lock."""
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        process.wait(2)
+
+
+@pytest.mark.parametrize("case", ["a-second-prune", "killed-after-the-mark", "a-second-begin", "a-second-delete"])
+def test_no_third_command_or_kill_loses_a_round_begun_beside_a_prune(tmp_path, capsys, case):
+    """Real processes: prune X stops just before it marks r02, or repairs its mode, a
+    begin of a lane in r02 runs, and another prune or begin runs or X is killed. Each lane a begin
+    handed out is still there at the end, in an unmarked round every later prune keeps."""
+    root = _whole_rounds(tmp_path, labels=("r02", "r03"))
+    first = _Held(
+        root, tmp_path / "x", "fchmod", lambda _fd, mode: case == "a-second-delete" or mode & stat.S_ISVTX
+    )
+    lane = lambda name: _start(*_begin_argv(root, "r02", "--lane", name, "--keep", "9"))  # noqa: E731
+    prune = ["prune", *_ARGS, str(root), "--keep", "1"]
+    first.reached("before")
+    other = None
+    if case == "a-second-delete":
+        # X is about to repair the round's mode when Y marks it and removes a file: X's older
+        # mode wipes the mark, so the begin takes the round for a whole one.
+        second = _Held(root, tmp_path / "y", "unlink", lambda name: name in ("report", BEGUN))
+        second.let_go("before")
+        with contextlib.suppress(AssertionError):
+            _until((second.flags / "after.at").exists, 2)
+        first.let_go("before")
+        first.reached("after")
+        begins = [lane("z")]
+        _give_time(begins[0])
+        second.let_go("after")
+        second.process.join(2)
+        first.let_go("after")
+        second.process.join(60)
+    else:
+        begins = [lane("z")]
+        _give_time(begins[0])
+        first.let_go("before")
+        first.reached("after")
+        if case == "killed-after-the-mark":
+            first.process.terminate()
+        else:
+            other = lane("y") if case == "a-second-begin" else _start(*prune)
+            _give_time(other)
+            if case == "a-second-begin":
+                begins.append(other)
+        first.let_go("after")
+    first.process.join(60)
+    lane_tmps = []
+    for begin in begins:
+        out, err = begin.communicate(timeout=60)
+        assert begin.returncode == review_scratch.OK, err
+        lane_tmps.append(Path(json.loads(out)["lane_tmp"]))
+    if other is not None:
+        other.wait(60)
+    assert run(capsys, *prune)[0] == review_scratch.OK
+    assert all(path.is_dir() for path in lane_tmps) and not _marked(root / "r02"), _tree(root)
+
+
+_COMMANDS = {
+    "begin": lambda root: _begin_argv(root, "r04", "--keep", "2"),
+    "begin-lane": lambda root: _begin_argv(root, "r02", "--lane", "sec-x", "--keep", "2"),
+    "prune": lambda root: ["prune", *_ARGS, str(root), "--keep", "1"],
+    "prune-0": lambda root: ["prune", *_ARGS, str(root), "--keep", "0"],
+    "end": lambda root: ["end", *_ARGS, str(root), "--label", "r01"],
+}
+
+
+def _lock(path):
+    fd = os.open(path, os.O_RDONLY)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return fd
+
+
+def _snapshot(root):
+    # Without the root's own ctime: begin sets the mode of any root it opens.
+    return sorted(
+        (str(path), st.st_ino, st.st_mode, st.st_mtime_ns, 0 if path == root else st.st_ctime_ns)
+        for path in [root, *root.rglob("*")] for st in [os.lstat(path)]
+    )
+
+
+@pytest.mark.parametrize("command", _COMMANDS)
+def test_a_command_waits_for_the_root_then_refuses_and_changes_nothing(tmp_path, capsys, monkeypatch, command):
+    root = _whole_rounds(tmp_path)
+    argv = _COMMANDS[command](root)
+    before = _snapshot(root)
+    fd = _lock(root)
+    slept = []
+    now = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+
+    def sleep(seconds):
+        slept.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(time, "sleep", sleep)
+    try:
+        rc, out, err = run(capsys, *argv)
+    finally:
+        os.close(fd)
+    name = argv[0]
+    assert rc == review_scratch.REFUSED and out == "", err
+    assert err == (
+        f"review-scratch: refused: another review-scratch command is working in root {_q(root)}; {name} waited "
+        f"90 s and removed and made no round; re-run {name} once that command has ended\n"
+    )
+    assert 89 < sum(slept) < 90.5 and _snapshot(root) == before, sum(slept)
+    rc, _out, err = run(capsys, *argv)
+    assert rc == review_scratch.OK, err
+
+
+@pytest.mark.parametrize("command", _COMMANDS)
+def test_a_command_goes_on_with_what_it_finds_once_the_root_is_free(tmp_path, capsys, monkeypatch, command):
+    """What it decides on is read after the wait: here the round it would have kept or
+    removed was begun again, or made, by the command it waited for."""
+    root = _whole_rounds(tmp_path)
+    held = [_lock(root)]
+
+    def sleep(_seconds):
+        if held:
+            _date(root / "r01", begun=9_000)
+            (root / "r05").mkdir(mode=0o700)
+            _date(root / "r05", begun=8_000)
+            os.close(held.pop())
+
+    monkeypatch.setattr(time, "sleep", sleep)
+    rc, _out, err = run(capsys, *_COMMANDS[command](root))
+    assert rc == review_scratch.OK and not held, err
+    left = {"begin": ["r01", "r04"], "begin-lane": ["r01", "r02"], "prune": ["r01"], "prune-0": None, "end": ["r02", "r03", "r05"]}[command]
+    assert (_rounds(root) if root.exists() else None) == left, err
+
+
+@pytest.mark.parametrize("command", _COMMANDS)
+@pytest.mark.parametrize("free", [True, False], ids=["then-free", "still-held"])
+@pytest.mark.parametrize("what", ["removed", "moved-aside", "made-again"])
+def test_a_root_gone_during_the_wait_is_never_worked_in(tmp_path, capsys, monkeypatch, command, free, what):
+    """The lock of a directory that is no longer the root is not the root's: the command
+    opens what is at the path, or finds the root absent, and leaves the old one alone."""
+    root = _whole_rounds(tmp_path)
+    old = root.parent / (f"{review_scratch.SWEEPING_PREFIX}{TAG}-424242-0badc0de" if what == "moved-aside" else "old")
+    held = [_lock(root)]
+    before = []
+
+    def sleep(_seconds):
+        if before:
+            return
+        os.rename(root, old)
+        if what == "removed":
+            shutil.rmtree(old)
+        else:
+            if what == "made-again":
+                shutil.copytree(old, root)
+                _date(root / "r02", begun=9_000)
+            before.append(_tree(old))
+        before.append(None)
+        if free:
+            os.close(held.pop())
+
+    monkeypatch.setattr(time, "sleep", sleep)
+    fds = len(os.listdir("/proc/self/fd")) if os.path.isdir("/proc/self/fd") else None
+    rc, out, err = run(capsys, *_COMMANDS[command](root))
+    if fds is not None:
+        assert len(os.listdir("/proc/self/fd")) == fds - free, "a root descriptor was left open"
+    for fd in held:
+        os.close(fd)
+    assert "another review-scratch command" not in err, err
+    if what != "removed":
+        assert _tree(old) == before[0], err
+    if what == "moved-aside" and command.startswith("begin"):
+        assert rc == review_scratch.REFUSED and "root moved aside by a sweep" in err and not root.exists(), err
+        return
+    assert rc == review_scratch.OK, err
+    if what == "made-again":
+        left = {"begin": ["r02", "r04"], "begin-lane": ["r02", "r03"], "prune": ["r02"], "prune-0": None, "end": ["r02", "r03"]}[command]
+        assert (_rounds(root) if root.exists() else None) == left, err
+    elif command.startswith("begin"):
+        assert _rounds(root) == [{"begin": "r04", "begin-lane": "r02"}[command]] and json.loads(out), err
+    else:
+        assert not root.exists() and ("absent=" in err or "kept=- pruned=- skipped=-" in err), err
+
+
+@pytest.mark.parametrize("command", _COMMANDS)
+def test_a_root_that_moves_at_every_open_is_refused_in_the_end(tmp_path, capsys, monkeypatch, command):
+    root = _whole_rounds(tmp_path)
+    before, asked = _tree(root), []
+    monkeypatch.setattr(review_scratch, "_root_moved", lambda *_args: asked.append(1) or True)
+    rc, out, err = run(capsys, *_COMMANDS[command](root))
+    assert rc == review_scratch.REFUSED and out == "" and "refused: root moved while " in err, err
+    assert len(asked) == 5 and _tree(root) == before, asked
+
+
+@pytest.mark.parametrize("command", _COMMANDS)
+@pytest.mark.parametrize("name", ["ENOTSUP", "ENOLCK", "EINVAL", "EBADF", "ENOSYS", "EACCES", "EIO"])
+def test_without_lock_support_a_command_works_as_before_and_says_nothing(tmp_path, capsys, monkeypatch, command, name):
+    outputs = []
+    for supported in ("yes", "not"):
+        base = tmp_path / supported
+        base.mkdir()
+        root = _whole_rounds(base)
+
+        def flock(_fd, _operation):
+            raise OSError(getattr(errno, name), os.strerror(getattr(errno, name)))
+
+        with monkeypatch.context() as mp:
+            if supported == "not":
+                mp.setattr(fcntl, "flock", flock)
+            rc, _out, err = run(capsys, *_COMMANDS[command](root))
+        assert rc == review_scratch.OK, err
+        outputs.append((re.sub(r"free=\S+ tmpdir_len=\d+", "", err.replace(str(base), "")), _tree(root) if root.exists() else None))
+    assert outputs[0] == outputs[1]
+
+
+@pytest.mark.parametrize("command", _COMMANDS)
+def test_the_root_stays_locked_until_the_last_change_and_is_free_after(tmp_path, capsys, monkeypatch, command):
+    """At each change of the disk after the lock is taken, the removal of the root
+    included, another command finds the root locked; no child process inherits the
+    lock, and taking it changes no time."""
+    if sys.platform == "darwin" and command == "prune-0":
+        pytest.skip("an open directory cannot be removed there, so prune lets the root go first")
+    root = _whole_rounds(tmp_path)
+    ino = os.lstat(root).st_ino
+    probe = os.open(root, os.O_RDONLY)
+    real_lock, seen, taken = review_scratch._lock_root, [], []
+
+    def lock_root(fd, *args):
+        before = os.fstat(fd)
+        done = real_lock(fd, *args)
+        after = os.fstat(fd)
+        taken.append((
+            done, os.get_inheritable(fd),
+            (before.st_atime_ns, before.st_mtime_ns, before.st_ctime_ns) == (after.st_atime_ns, after.st_mtime_ns, after.st_ctime_ns),
+        ))
+        return done
+
+    def busy():
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(probe, fcntl.LOCK_UN)
+        return False
+
+    def around(name, real):
+        def call(*args, **kwargs):
+            if taken:
+                seen.append((name, busy()))
+            return real(*args, **kwargs)
+        return call
+
+    with monkeypatch.context() as mp:
+        mp.setattr(review_scratch, "_lock_root", lock_root)
+        for name in ("mkdir", "replace", "unlink", "rmdir", "utime"):
+            mp.setattr(os, name, around(name, getattr(os, name)))
+        rc, _out, err = run(capsys, *_COMMANDS[command](root))
+    assert rc == review_scratch.OK, err
+    assert taken == [(True, False, True)] and seen and all(held for _name, held in seen), (taken, seen)
+    assert not busy() and (command == "prune-0") == (not root.exists()) and os.fstat(probe).st_ino == ino
+    os.close(probe)
+
+
+def test_a_sweep_takes_no_lock(tmp_path, capsys):
+    """The age rule and the marker's heartbeat protect a root in use from a sweep, not the
+    lock: a stopped command that keeps it does not keep an idle root for ever."""
+    root = _whole_rounds(tmp_path)
+    fd = _lock(root)
+    try:
+        rc, _out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(tmp_path), "--orphan-hours", "24")
+        assert rc == review_scratch.OK and root.exists(), err  # just made, so in use
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(review_scratch, "_now", lambda: time.time() + 200 * HOUR)
+            rc, _out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(tmp_path), "--orphan-hours", "24")
+        assert rc == review_scratch.OK and not root.exists(), err
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.parametrize("mode, repairs", [(0o700, 0), (0o750, 0), (0o500, 1)])
+def test_a_delete_changes_a_rounds_mode_only_when_the_owner_bits_are_missing(tmp_path, capsys, monkeypatch, mode, repairs):
+    """A mode written back would wipe a mark another delete set since it was read."""
+    root = _whole_rounds(tmp_path, labels=("r01",))
+    os.chmod(root / "r01", mode)
+    ino, modes, real = os.lstat(root / "r01").st_ino, [], os.fchmod
+
+    def fchmod(fd, new):
+        if os.fstat(fd).st_ino == ino:
+            modes.append(new)
+        real(fd, new)
+
+    monkeypatch.setattr(os, "fchmod", fchmod)
+    rc, _out, err = run(capsys, *_COMMANDS["end"](root))
+    assert rc == review_scratch.OK and not (root / "r01").exists(), err
+    assert [bool(new & stat.S_ISVTX) for new in modes] == [False] * repairs + [True], [oct(new) for new in modes]
+
+
+@pytest.mark.parametrize("help_text, clause", [
+    ("HELP_MAIN", f"another waits up to {review_scratch.ROOT_LOCK_SECONDS} s, then is refused (exit 2, 'another review-scratch "
+                  "command is working in root'), having removed and made no round; re-run it once the other has ended."),
+    ("HELP_MAIN", "A sweep neither takes the lock nor waits for it."),
+    ("HELP_MAIN", "Where the filesystem has no such lock (some network filesystems), or beside a command of an older "
+                  "version, commands can overlap"),
+    ("HELP_MAIN", "opens what is then at the path, up to 5 times, or finds the root absent."),
+])
+def test_help_states_the_root_lock(help_text, clause):
+    assert review_scratch.ROOT_LOCK_OPENS == 5
+    assert clause in " ".join(getattr(review_scratch, help_text).split())
+
+
+def test_the_changelog_and_command_files_state_the_root_lock():
+    repo = Path(__file__).resolve().parents[2]
+    changelog = " ".join((repo / "CHANGELOG.md").read_text(encoding="utf-8").split())
+    assert "`begin`, `prune` and `end` lock the root while they work, so one of them at a time works in it." in changelog
+    assert "COMMAND waited 90 s and removed and made no round; re-run COMMAND once that command has ended`" in changelog
+    refusal = "`another review-scratch command is working in root`"
+    wait = "wait for every review-scratch command of this session still running in the background to finish, then "
+    commands = repo / "pact-plugin" / "commands"
+    for name in ("pause", "refresh", "wrap-up"):
+        text = (commands / f"{name}.md").read_text(encoding="utf-8")
+        assert (f"If the prune is refused with {refusal}, {wait}run the same prune once more, and if it is refused the "
+                "same way again, continue.") in text, name
+    review = (commands / "peer-review.md").read_text(encoding="utf-8")
+    for clause in (
+        f"and an {refusal} refusal follows **Dispatch: root in use**. If the re-run cannot proceed",
+        f"**Dispatch: root in use.** Nothing is wrong with the root when a `begin` is refused with {refusal}: {wait}re-run "
+        "the same `begin` once. If it is refused the same way again, the re-run cannot proceed: record the round as not "
+        "started",
+        f"and an {refusal} refusal follows **Dispatch: root in use** up to its one re-run; if the re-run still fails",
+        f"When an exit-2 refusal other than `root moved` or {refusal} names the round's own path",
+        f"If `end` is refused with {refusal}, {wait}run the same `end` once more.",
+    ):
+        assert clause in review, clause
 
 
 @pytest.mark.parametrize("help_text, clause", [

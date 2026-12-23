@@ -259,6 +259,7 @@ DISPATCH_SUBSTEPS = (
     "Dispatch: running the sweep",
     "Dispatch: `begin` refused",
     "Dispatch: root moved",
+    "Dispatch: root in use",
     "Dispatch: aside still there",
     "Dispatch: exit 3",
     "Dispatch: round end",
@@ -769,7 +770,7 @@ class TestReviewScratchLifecycle:
          "the open-round warning with the hard-link disclosure, placed where the round's end state is defined")),
         ("Dispatch: round end", "If `end` exits 4, record the leftover path it reports in the review doc and continue", (
          "the exit-4 non-fatal path")),
-        ("Dispatch: round end", "If `end` exits 1 or 2, record the refusal and the round path in the "
+        ("Dispatch: round end", "If `end` exits 1 or 2 otherwise, or is refused the same way again, record the refusal and the round path in the "
          "review doc and continue; the refusal leaves the round in place", (
          "the end exit-1/2 record-and-continue rule")),
         ("Dispatch: round end", "`end` refuses on an untrusted root before it can report `absent=` — "
@@ -858,8 +859,9 @@ class TestReviewScratchLifecycle:
          "how to tell a backgrounded sweep and one that ended without finishing from the tool result"),
         ("Dispatch: `begin` refused",
          "On exit 1 or 2, fix the flag, root, round, session, label or environment setting the message names and "
-         "re-run, except that a `root moved` refusal follows **Dispatch: root moved**.",
-         "the root-moved exception to the exit-1/2 fix-and-rerun route"),
+         "re-run, except that a `root moved` refusal follows **Dispatch: root moved** and an "
+         "`another review-scratch command is working in root` refusal follows **Dispatch: root in use**.",
+         "the root-moved and root-in-use exceptions to the exit-1/2 fix-and-rerun route"),
         ("Dispatch: `begin` refused",
          'If the re-run cannot proceed, record the round as not started as the '
          '"Cold lane did not run" line with the refusal named.',
@@ -873,7 +875,8 @@ class TestReviewScratchLifecycle:
          "If that path is still there after 10 minutes, the re-run cannot proceed: tell the user the "
          f"aside path, that `begin` proceeds once the aside has been unchanged for {LEFTOVER_AGE} and then renames it back "
          "to the root's name, keeping its rounds unless a sweep has discarded the aside first, and that if no sweep "
-         "is running, renaming the aside back to the root's name keeps them.",
+         "is running, renaming the aside back to the root's name keeps them, except any the sweep had started to "
+         "delete.",
          "what to tell the user when the aside stays"),
         ("Dispatch: aside still there",
          "Then record the round as not started as **Dispatch: `begin` refused** says: the \"Cold lane did not run\" "
@@ -1287,12 +1290,14 @@ class TestReviewScratchLifecycle:
          "the order of a warm lane begin after the round-start begin"),
         ("Review scratch: refusals",
          "On exit 1 or 2, fix the lane flag or path and re-run that `begin` once, except that a `root moved` refusal "
-         "follows **Review scratch: root moved**;",
-         "the root-moved exception to the warm re-run-once route"),
+         "follows **Review scratch: root moved** and an `another review-scratch command is working in root` refusal follows "
+         "**Dispatch: root in use** up to its one re-run;",
+         "the root-moved and root-in-use exceptions to the warm re-run-once route"),
         ("Review scratch: refusals",
-         "When an exit-2 refusal other than `root moved` names the round's own path — the root, the session marker "
+         "When an exit-2 refusal other than `root moved` or `another review-scratch command is working in root` "
+         "names the round's own path — the root, the session marker "
          "or the round directory — rather than the lane's",
-         "the exit-2 round-path qualifier, with root moved excluded"),
+         "the exit-2 round-path qualifier, with root moved and root in use excluded"),
         ("Review scratch: root moved",
          "when the refusal names an aside path (`root moved aside by a sweep`), wait until that path is gone, up to "
          "10 minutes, then re-run it once.",

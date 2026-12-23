@@ -5378,7 +5378,7 @@ def test_only_begin_reads_the_min_free_gb_variable(tmp_path, capsys, monkeypatch
 
 
 ABSENT_ASIDE_TAIL = (
-    f"; a begin run after the aside has been unchanged for {review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h "
+    f", except any the sweep had started to delete; a begin run after the aside has been unchanged for {review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h "
     "renames it back itself, unless a sweep has discarded it first"
 )
 SEVERAL_ABSENT_ASIDES_TAIL = (
@@ -5580,7 +5580,8 @@ def test_every_own_aside_is_named_when_a_session_has_several(tmp_path, capsys, m
         expected = (
             f"review-scratch: warning: root moved aside by a sweep: earlier roots of this session are at {_q(first)}, "
             f"{_q(second)} while {_q(root)} is absent; the sweeps may still be running, or may have died or failed; once "
-            f"no sweep is running, rename the one you need back to {_q(root)} to keep its rounds, copy what you need "
+            f"no sweep is running, rename the one you need back to {_q(root)} to keep its rounds, except any the sweep "
+            f"had started to delete, copy what you need "
             f"out of the others and never rename one over {_q(root)} once it exists{SEVERAL_ABSENT_ASIDES_TAIL}"
         )
     assert [line for line in err.splitlines() if "root moved aside" in line] == [expected], err
@@ -5846,7 +5847,7 @@ def test_a_begin_whose_root_sits_aside_refuses_as_root_moved(tmp_path, capsys, m
             f"root moved aside by a sweep: {_q(root)} is at {_q(aside)}; the sweep may still be running, or may have died "
             f"or failed; re-run begin once that path is gone or has been unchanged for {hours} h, when begin "
             f"renames it back to {_q(root)} to keep this session's rounds unless a sweep has discarded it first, or, "
-            f"if no sweep is running, rename it back to {_q(root)} yourself"
+            f"if no sweep is running, rename it back to {_q(root)} yourself; a round the sweep had started to delete is not kept"
         ) in err, err
         assert not root.exists()
     elif case in ("own-tag-stale", "own-tag-future-beyond-slack", "own-tag-just-over-the-hour"):
@@ -6145,7 +6146,7 @@ def test_a_begin_refuses_when_a_sweep_takes_the_aside_it_was_renaming_back(tmp_p
         "still be running, or may have died or failed; re-run begin once that path is gone or has been unchanged "
         f"for {review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h, when begin renames it back to {_q(root)} to keep "
         f"this session's rounds unless a sweep has discarded it first, or, if no sweep is running, rename it back "
-        f"to {_q(root)} yourself"
+        f"to {_q(root)} yourself; a round the sweep had started to delete is not kept"
     ], err
     assert not os.path.lexists(root)
     assert (taken / "r01" / "work.txt").is_file()
@@ -8085,6 +8086,7 @@ def test_prune_removes_its_rounds_where_rmdir_refuses_a_directory_a_process_hold
     with monkeypatch.context() as mp:
         if not o_path:
             mp.delattr(os, "O_PATH", raising=False)
+        mp.setattr(sys, "platform", "darwin")  # where prune lets its root go before the root's rmdir
         mp.setattr(os, "rmdir", rmdir)
         mp.setattr(review_scratch, "safe_remove_at", safe_remove_at)
         rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
@@ -24004,7 +24006,7 @@ def test_the_name_is_checked_before_and_after_the_delete(tmp_path, capsys, clock
 
 
 def _moving_root_at(monkeypatch, step, how):
-    """Patch begin's STEP ("ensure_private_root" or "scan_rounds") so another
+    """Patch begin's STEP ("ensure_private_root", "check_session" or "scan_rounds") so another
     session's sweep takes the root there; returns a dict that holds, once the root is
     taken, the aside path it moved to under "aside"."""
     real = getattr(review_scratch, step)
@@ -24019,6 +24021,10 @@ def _moving_root_at(monkeypatch, step, how):
         taken["aside"] = aside
 
     def patched(root, *args, **kwargs):
+        if step == "check_session":
+            result = real(root, *args, **kwargs)
+            take(args[0])
+            return result
         if step == "ensure_private_root":
             result = real(root, *args, **kwargs)
             take(root)
@@ -24038,7 +24044,7 @@ def _moving_root_at(monkeypatch, step, how):
     "step, how",
     [
         ("ensure_private_root", "removed"),
-        ("ensure_private_root", "renamed"),
+        ("check_session", "renamed"),
         ("scan_rounds", "raises"),
     ],
     ids=["removed-before-check", "moved-before-check", "moved-during-scan"],
@@ -24048,7 +24054,7 @@ def test_begin_refuses_a_root_taken_while_it_was_opening_or_reading_it(tmp_path,
     aside while begin's round scan reads it, so that begin's marker check or round
     scan fails, is refused (exit 2) with the 'while begin was opening or reading it'
     re-run advice, never a bare read or open error. One moved aside right after
-    begin opens it is still read through the open root, and is refused (exit 2)
+    begin locks it is still read through the open root, and is refused (exit 2)
     at begin's path check before any prune, with the 'before begin could create
     the round' re-run advice."""
     parent = sweep_parent_dir(tmp_path)

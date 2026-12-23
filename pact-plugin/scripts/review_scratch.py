@@ -16,6 +16,7 @@ review_scratch.py SUBCOMMAND --help for each one.
 
 import argparse
 import errno
+import fcntl
 import json
 import math
 import os
@@ -120,6 +121,9 @@ CLOCK_EVERY_ENTRIES = 256  # a walk checks its time budget and offers to re-stam
 GUARD_EVERY_UNLINKS = 64  # a deleting sweeper re-checks its aside before its first unlink below the top, then after every 64
 SWEEP_CACHE = ".pact-review-sweep-cache"  # in the sweeper's own root; never a round
 SWEEP_CACHE_MAX_BYTES = 1 << 20
+ROOT_LOCK_SECONDS = 90  # how long begin, prune and end wait for another of them to leave the root
+ROOT_LOCK_RETRY_SECONDS = 0.1
+ROOT_LOCK_OPENS = 5  # a root removed or moved while one waits for it is opened again this often
 SWEEP_BUDGET_SECONDS = 20  # a round-start begin's sweep stops starting work after this
 ENTRY_LIMIT_REASON = "entry-limit"  # a round-start walk past WALK_LIMIT entries
 BUDGET_REASON = "budget"  # a cache record a round-start begin skips; the sweep command walks it
@@ -330,6 +334,17 @@ dated by the round directory's own modification time. A round begun again after
 prune or begin listed it is kept as one changed since. After a clock was set
 back by more than 1 h, a file dated ahead keeps the root from a sweep until the
 clock has caught up.
+
+One at a time. begin, prune and end lock the root while they work, so that one
+of them at a time works in it: another waits up to 90 s, then is refused (exit
+2, 'another review-scratch command is working in root'), having removed and
+made no round; re-run it once the other has ended. A killed command leaves no
+lock; a suspended one keeps it. When the root was removed or moved while a
+command waited, the command opens what is then at the path, up to 5 times, or
+finds the root absent. A sweep neither takes the lock nor waits for it. Where
+the filesystem has no such lock (some network filesystems), or beside a command
+of an older version, commands can overlap: a third command, or one killed at
+the wrong moment, can then delete a round that was just begun again.
 
 Unfinished deletes. Just before a delete by end, prune, begin or a sweep
 removes the first thing from a round, it sets the sticky bit on the round's
@@ -2210,7 +2225,10 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
     in_use, when given with "self", is called with fd just before the mark is set and
     just after; when true the mark is taken off and _IdentityChanged raised, with
     nothing removed. begin writes its record and then looks for the mark, so of a
-    begin and a delete at once at least one sees the other.
+    begin and a delete at once at least one sees the other. That holds for two
+    commands only. The root's lock (_lock_root) keeps any others out; in a root that
+    cannot be locked, one killed before it takes the mark off again leaves the round
+    marked, and one that lists it meanwhile takes the round for a started delete.
 
     keep, when given, names a top-level entry the walk leaves in place.
 
@@ -2608,7 +2626,9 @@ def _remove_tree_at(parent_fd, name, display_path, failures, warnings, seen, con
         if _mounted_apart(fd, parent_fd):
             failures.append(_Failure((display_path, MOUNT_POINT)))  # a mount at the target: nothing in it is touched
             return
-        os.fchmod(fd, _owner_mode(os.fstat(fd)))
+        st = os.fstat(fd)
+        if st.st_mode & 0o700 != 0o700:  # else left alone: a mark set between the two calls would be lost
+            os.fchmod(fd, _owner_mode(st))
         try:
             clear_dir_fd(fd, display_path, failures, warnings, rounds="self", in_use=in_use)
         except _IdentityChanged:  # a begin recorded itself in it: nothing was removed
@@ -5155,6 +5175,61 @@ def sweep_parent(parent, own_session, orphan_hours, dry_run, warnings, result=No
     return result
 
 
+def _lock_root(root_fd, root_real, command, deadline):
+    """Take the lock that lets one begin, prune or end at a time work in a root, held
+    until root_fd is closed or the process ends; False when root_real no longer names
+    the open root, so the caller opens it again. Everything a command decides on must
+    be read after this. Where the filesystem has no such lock (any error but a busy
+    one) the command goes on without it."""
+    while True:
+        busy = False
+        try:
+            fcntl.flock(root_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            busy = True
+        except OSError:
+            pass
+        try:
+            if _root_moved(root_fd, root_real):
+                return False
+        except OSError as exc:
+            raise Refusal(f"cannot check root {quoted(root_real)}: {_error_text(exc)}")
+        if not busy:
+            return True
+        if time.monotonic() >= deadline:
+            raise Refusal(
+                f"another review-scratch command is working in root {quoted(root_real)}; {command} waited "
+                f"{ROOT_LOCK_SECONDS:g} s and removed and made no round; re-run {command} once that command has ended"
+            )
+        time.sleep(ROOT_LOCK_RETRY_SECONDS)
+
+
+def _open_locked_root(root_real, command):
+    """Open and lock the root for end or prune; None when it is absent."""
+    deadline = time.monotonic() + ROOT_LOCK_SECONDS
+    for _ in range(ROOT_LOCK_OPENS):
+        root_state = path_state(root_real)
+        if root_state is None:
+            return None
+        if not stat.S_ISDIR(root_state.st_mode):
+            raise Refusal(f"root exists and is not a directory: {quoted(root_real)}")
+        check_dir_safety(root_real, "root")
+        try:
+            root_fd = os.open(root_real, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise Refusal(f"cannot open root {quoted(root_real)}: {_error_text(exc)}")
+        try:
+            if _lock_root(root_fd, root_real, command, deadline):
+                return root_fd
+        except BaseException:
+            os.close(root_fd)
+            raise
+        os.close(root_fd)
+    raise Refusal(f"root moved while {command} was opening it: {quoted(root_real)}; re-run {command}")
+
+
 def _root_moved(root_fd, root_real):
     """True unless root_real still names the root begin holds open (a path it
     cannot stat counts as moved); raises OSError when the open root cannot be read."""
@@ -5318,7 +5393,7 @@ def own_aside_warning(root_real, session, root_present=False):
             f"review-scratch: warning: root moved aside by a sweep: earlier roots of this "
             f"session are at {listed} while {quoted(root_real)} is absent; the sweeps may still be "
             f"running, or may have died or failed; once no sweep is running, rename the one "
-            f"you need back to {quoted(root_real)} to keep its rounds, copy what you need out of the "
+            f"you need back to {quoted(root_real)} to keep its rounds, except any the sweep had started to delete, copy what you need out of the "
             f"others and never rename one over {quoted(root_real)} once it exists; a begin run "
             f"after they have been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h renames the most "
             f"recently used one back itself, and a sweep can discard the others when it "
@@ -5337,7 +5412,8 @@ def own_aside_warning(root_real, session, root_present=False):
     return (
         f"review-scratch: warning: root moved aside by a sweep: {quoted(root_real)} is at {quoted(aside)}; "
         f"the sweep may still be running, or may have died or failed; once no sweep is "
-        f"running, rename it back to {quoted(root_real)} to keep this session's rounds; a begin "
+        f"running, rename it back to {quoted(root_real)} to keep this session's rounds, except "
+        f"any the sweep had started to delete; a begin "
         f"run after the aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h renames it "
         f"back itself, unless a sweep has discarded it first"
     )
@@ -5405,7 +5481,8 @@ def root_moved_aside_refusal(root, aside):
         f"running, or may have died or failed; re-run begin once that path is gone or "
         f"has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, when begin renames it back to "
         f"{quoted(root)} to keep this session's rounds unless a sweep has discarded it first, "
-        f"or, if no sweep is running, rename it back to {quoted(root)} yourself"
+        f"or, if no sweep is running, rename it back to {quoted(root)} yourself; a round the sweep "
+        f"had started to delete is not kept"
     )
 
 
@@ -5654,54 +5731,39 @@ def cmd_end(args):
     round_dir = os.path.join(root_real, args.label)
     warnings = []
     failures = []
-    root_state = path_state(root_real)
-    if root_state is None:
+    root_fd = _open_locked_root(root_real, "end")
+    if root_fd is None:
         status = f"absent={quoted(round_dir)}"
         aside_warning = own_aside_warning(root_real, args.session)
         if aside_warning is not None:
             warnings.append(aside_warning)
     else:
-        if not stat.S_ISDIR(root_state.st_mode):
-            raise Refusal(f"root exists and is not a directory: {quoted(root_real)}")
-        check_dir_safety(root_real, "root")
         try:
-            root_fd = os.open(root_real, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        except FileNotFoundError:
-            root_fd = None
-        except OSError as exc:
-            raise Refusal(f"cannot open root {quoted(root_real)}: {_error_text(exc)}")
-        if root_fd is None:
-            status = f"absent={quoted(round_dir)}"
-            aside_warning = own_aside_warning(root_real, args.session)
-            if aside_warning is not None:
-                warnings.append(aside_warning)
-        else:
-            try:
-                check_dir_safety_fd(root_fd, "root", root_real)
-                check_session_at(root_fd, root_real, args.session)
-                refresh_session_marker_at(root_fd, root_real, args.session, warnings)
-                private = root_is_private(root_fd)
-                round_state = path_state_at(root_fd, args.label, round_dir)
-                if round_state is None:
-                    status = f"absent={quoted(round_dir)}"
-                    # A fresh root may have taken the name of one a sweep moved aside.
-                    aside_warning = own_aside_warning(root_real, args.session, root_present=True)
-                    if aside_warning is not None:
-                        warnings.append(aside_warning)
-                else:
-                    if not stat.S_ISDIR(round_state.st_mode):
-                        raise Refusal(
-                            f"round is not a plain directory inside the root: {quoted(round_dir)}"
-                        )
-                    check_dir_safety(round_dir, "round", private_root=private, dir_fd=root_fd)
-                    failures = safe_remove_at(
-                        root_fd, args.label, round_dir, warnings
+            check_dir_safety_fd(root_fd, "root", root_real)
+            check_session_at(root_fd, root_real, args.session)
+            refresh_session_marker_at(root_fd, root_real, args.session, warnings)
+            private = root_is_private(root_fd)
+            round_state = path_state_at(root_fd, args.label, round_dir)
+            if round_state is None:
+                status = f"absent={quoted(round_dir)}"
+                # A fresh root may have taken the name of one a sweep moved aside.
+                aside_warning = own_aside_warning(root_real, args.session, root_present=True)
+                if aside_warning is not None:
+                    warnings.append(aside_warning)
+            else:
+                if not stat.S_ISDIR(round_state.st_mode):
+                    raise Refusal(
+                        f"round is not a plain directory inside the root: {quoted(round_dir)}"
                     )
-                    status = (
-                        f"removed={quoted(round_dir)}" if not failures else f"left={quoted(round_dir)}"
-                    )
-            finally:
-                os.close(root_fd)
+                check_dir_safety(round_dir, "round", private_root=private, dir_fd=root_fd)
+                failures = safe_remove_at(
+                    root_fd, args.label, round_dir, warnings
+                )
+                status = (
+                    f"removed={quoted(round_dir)}" if not failures else f"left={quoted(round_dir)}"
+                )
+        finally:
+            os.close(root_fd)
     sys.stderr.write(f"review-scratch: end {args.label} {status}{format_failures(failures)}\n")
     for warning in warnings:
         sys.stderr.write(warning + "\n")
@@ -5713,19 +5775,10 @@ def cmd_prune(args, progress=None):
     validate_keep(args.keep)  # usage errors (exit 1) before any safety refusal
     root = validate_root(args.root, args.session)
     root_real = os.path.realpath(root)
-    root_state = path_state(root_real)
-    if root_state is None:
+    root_fd = _open_locked_root(root_real, "prune")
+    if root_fd is None:
         return prune_absent_root(root_real, args.session, args.keep)
-    if not stat.S_ISDIR(root_state.st_mode):
-        raise Refusal(f"root exists and is not a directory: {quoted(root_real)}")
-    check_dir_safety(root_real, "root")
     warnings = progress.warnings
-    try:
-        root_fd = os.open(root_real, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        return prune_absent_root(root_real, args.session, args.keep)
-    except OSError as exc:
-        raise Refusal(f"cannot open root {quoted(root_real)}: {_error_text(exc)}")
     pins = {}  # label: descriptor holding a round prune is about to remove; see remove_listed_rounds
     try:
         root_st = os.fstat(root_fd)
@@ -5806,15 +5859,22 @@ def cmd_prune(args, progress=None):
             _drop_recreated_warning(warnings, root_real)
         if foreign:
             unsafe_left = True  # the root stays, with or without its marker
-    finally:
-        release_pins(pins)
-        os.close(root_fd)
-    root_report = ""
-    if args.keep == 0:
         gone = False
-        if not unsafe_left and not failures:
+        if args.keep == 0 and not unsafe_left and not failures:
+            if sys.platform == "darwin":
+                # An open directory cannot be removed there, so the lock ends here: a begin
+                # that waited for it can write its marker first, and the root is then left,
+                # or finds the root gone and opens it again or refuses. No round is lost.
+                os.close(root_fd)
+                root_fd = None
             root_failures, gone = rmdir_root(root_real, root_st)
             failures.extend(root_failures)
+    finally:
+        release_pins(pins)
+        if root_fd is not None:
+            os.close(root_fd)
+    root_report = ""
+    if args.keep == 0:
         root_line = None
         if unsafe_left or failures:
             place, entries = look_at_left_root(root_real, root_st)
@@ -6096,6 +6156,56 @@ def _name_left_entries(root_real, entries, listed, pruned, failures, foreign, wa
             warnings.append(_late_round_warning(path))
 
 
+def _open_begin_root(root_real, session, progress):
+    """Open the root for begin, making it or renaming this session's aside back to its
+    name when it is absent: its descriptor and whether it was private as found."""
+    root_state = path_state(root_real)
+    if root_state is not None:
+        if not stat.S_ISDIR(root_state.st_mode):
+            raise Refusal(f"root exists and is not a directory: {quoted(root_real)}")
+        check_dir_safety(root_real, "root")
+    else:
+        progress.new_root = (root_real, session, None)
+        # A fresh root made here would take the name the sweeper renames the root back to.
+        aside = _active_own_aside(root_real, session)
+        if aside is not None:
+            raise Refusal(root_moved_aside_refusal(root_real, aside))
+        # A dead sweeper's aside of this root goes back first, so its rounds are kept.
+        restored = restore_own_aside(root_real, session)
+        if restored is None:
+            # A sweeper that took the aside meanwhile makes the rename fail: wait for it.
+            aside = _active_own_aside(root_real, session)
+            if aside is not None:
+                raise Refusal(root_moved_aside_refusal(root_real, aside))
+        else:
+            progress.restored = (  # printed on every exit from here on
+                f"review-scratch: warning: begin renamed {quoted(restored)}, an earlier root of "
+                f"this session that a sweep moved aside, back to {quoted(root_real)}"
+            )
+            root_state = path_state(root_real)
+            progress.new_root = (root_real, session, root_state)
+            if root_state is not None:
+                if not stat.S_ISDIR(root_state.st_mode):
+                    raise Refusal(f"root exists and is not a directory: {quoted(root_real)}")
+                check_dir_safety(root_real, "root")
+    # Same relaxation as end/prune, judged on the root as found (ensure_private_root
+    # then tightens it): inside a private root only a child's owner counts. A root
+    # found open to group or other is not private on this run, so children made
+    # while it was open are judged by their own mode, not trusted.
+    private = root_state is None or (root_state.st_mode & 0o077) == 0
+    try:
+        return ensure_private_root(
+            root_real,
+            seen=None if root_state is None else (root_state.st_dev, root_state.st_ino),
+        ), private
+    except RootVanished:
+        raise Refusal(root_moved_refusal(root_real))
+    except OSError as exc:
+        # Still exit 1, as documented; a root the attempt found (not made) is one it could not open.
+        verb = "open" if getattr(exc, "found_existing", False) else "create"
+        raise UsageError(f"cannot {verb} root {quoted(root_real)}: {_error_text(exc)}")
+
+
 def cmd_begin(args, progress=None):
     progress = _Progress() if progress is None else progress
     threshold_gb = resolve_min_free_gb(args.min_free_gb)
@@ -6125,57 +6235,23 @@ def cmd_begin(args, progress=None):
     # move the prune or the retained-tmp clears to another tree.
     root_real = os.path.realpath(root)
 
-    root_state = path_state(root_real)
-    restore_warning = None
-    if root_state is not None:
-        if not stat.S_ISDIR(root_state.st_mode):
-            raise Refusal(f"root exists and is not a directory: {quoted(root_real)}")
-        check_dir_safety(root_real, "root")
+    deadline = time.monotonic() + ROOT_LOCK_SECONDS
+    for _ in range(ROOT_LOCK_OPENS):
+        root_fd, private = _open_begin_root(root_real, args.session, progress)
+        try:
+            locked = _lock_root(root_fd, root_real, "begin", deadline)
+        except BaseException:
+            os.close(root_fd)
+            raise
+        if locked:
+            break
+        os.close(root_fd)
     else:
-        progress.new_root = (root_real, args.session, None)
-        # A fresh root made here would take the name the sweeper renames the root back to.
-        aside = _active_own_aside(root_real, args.session)
-        if aside is not None:
-            raise Refusal(root_moved_aside_refusal(root_real, aside))
-        # A dead sweeper's aside of this root goes back first, so its rounds are kept.
-        restored = restore_own_aside(root_real, args.session)
-        if restored is None:
-            # A sweeper that took the aside meanwhile makes the rename fail: wait for it.
-            aside = _active_own_aside(root_real, args.session)
-            if aside is not None:
-                raise Refusal(root_moved_aside_refusal(root_real, aside))
-        else:
-            restore_warning = (
-                f"review-scratch: warning: begin renamed {quoted(restored)}, an earlier root of "
-                f"this session that a sweep moved aside, back to {quoted(root_real)}"
-            )
-            progress.restored = restore_warning  # printed on every exit from here on
-            root_state = path_state(root_real)
-            progress.new_root = (root_real, args.session, root_state)
-            if root_state is not None:
-                if not stat.S_ISDIR(root_state.st_mode):
-                    raise Refusal(f"root exists and is not a directory: {quoted(root_real)}")
-                check_dir_safety(root_real, "root")
-    # Same relaxation as end/prune, judged on the root as found (ensure_private_root
-    # then tightens it): inside a private root only a child's owner counts. A root
-    # found open to group or other is not private on this run, so children made
-    # while it was open are judged by their own mode, not trusted.
-    private = root_state is None or (root_state.st_mode & 0o077) == 0
-    try:
-        root_fd = ensure_private_root(
-            root_real,
-            seen=None if root_state is None else (root_state.st_dev, root_state.st_ino),
-        )
-    except RootVanished:
         raise Refusal(root_moved_refusal(root_real))
-    except OSError as exc:
-        # Still exit 1, as documented; a root the attempt found (not made) is one it could not open.
-        verb = "open" if getattr(exc, "found_existing", False) else "create"
-        raise UsageError(f"cannot {verb} root {quoted(root_real)}: {_error_text(exc)}")
     try:
         warnings = progress.warnings
-        if restore_warning is not None:
-            warnings.append(restore_warning)
+        if progress.restored is not None:
+            warnings.append(progress.restored)
         if progress.new_root is not None:
             progress.new_root = (root_real, args.session, os.fstat(root_fd))
         stats = {}  # each listed round's lstat, for remove_listed_rounds

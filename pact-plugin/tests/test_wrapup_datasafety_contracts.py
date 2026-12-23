@@ -334,7 +334,10 @@ class TestStep3ReviewScratchSweep:
             "(stopped at its shell timeout), run the same prune once more, and if that one also ends without "
             "finishing, continue. It was moved to the background when the tool result names a background task in place "
             "of the prune's output, and it ended without finishing when the result reports the shell timeout, names no "
-            "background task, and carries no `review-scratch: prune keep=` summary line. Report a non-zero exit and "
+            "background task, and carries no `review-scratch: prune keep=` summary line. If the prune is refused with "
+            "`another review-scratch command is working in root`, wait for every review-scratch command of this "
+            "session still running in the background to finish, then run the same prune once more, and if it is "
+            "refused the same way again, continue. Report a non-zero exit and "
             f"every warning line the prune prints, at any exit code, and continue the {what};"
         ) in line[0], f"{command} lost the prune's shell-timeout rule or the report of every warning it prints"
 
