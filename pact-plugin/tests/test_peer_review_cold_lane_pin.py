@@ -2211,9 +2211,10 @@ class TestLeadFacingRules:
         once under the bare **Dispatch** step now live in its sub-steps."""
         text = _peer_review_text()
         assert "**Dispatch**" not in text, "peer-review.md points at the bare **Dispatch** step"
-        headings = set(re.findall(r"\*\*([A-Z][^*:\n]*: [^*\n]+)\.\*\*", text))
+        # Only bold text that opens its paragraph is a heading; one inside a sentence is a reference.
+        headings = set(re.findall(r"(?m)^\*\*([A-Z][^*:\n]*: [^*\n]+)\.\*\*", text))
         kinds = "|".join(sorted(re.escape(heading.split(": ", 1)[0]) for heading in headings))
-        references = set(re.findall(rf"\*\*((?:{kinds}): [^*\n]+[^.*:\n])\*\*", text))
+        references = set(re.findall(rf"\*\*((?:{kinds}): [^*\n]+?)[.:]?\*\*", text))
         assert {reference.split(": ", 1)[0] for reference in references} >= {"Dispatch", "Review scratch"}, references
         assert references <= headings, sorted(references - headings)
 

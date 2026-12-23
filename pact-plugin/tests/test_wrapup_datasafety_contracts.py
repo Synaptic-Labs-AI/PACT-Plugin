@@ -199,11 +199,14 @@ class TestStep3ReviewScratchSweep:
             "step 3 lost the post-failure report-and-continue rule"
         )
         assert (
-            "If its report line carries `root=left`, report the warning or "
-            "failure that names the entry kept."
+            "If its report line carries `root=left`, report every warning and "
+            "failure that names an entry kept, and the warning that says whether "
+            "a later sweep can remove the root or keeps it. If it exits 5, report "
+            "every warning it prints."
         ) in step3, (
-            "step 3 no longer tells the lead to report the entry that kept the "
-            "root on disk, which can happen at exit 0"
+            "step 3 no longer tells the lead to report the entries that kept the "
+            "root on disk, which can happen at exit 0, or what a later sweep does "
+            "to them"
         )
         assert (
             "That `--keep 0` prune runs only after every review round has reached "
