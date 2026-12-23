@@ -768,8 +768,9 @@ class TestReviewScratchLifecycle:
          "session's sweep, and that writes only to hard-linked files in it (such as git objects a clone shares with "
          "another checkout) do not keep it alive.", (
          "the open-round warning with the hard-link disclosure, placed where the round's end state is defined")),
-        ("Dispatch: round end", "If `end` exits 4, record the leftover path it reports in the review doc and continue", (
-         "the exit-4 non-fatal path")),
+        ("Dispatch: round end", "If `end` exits 4, record the leftover path it reports in the review doc and continue; record "
+         "with it any warning that the root was moved aside or replaced.", (
+         "the exit-4 non-fatal path, with the moved-root warning")),
         ("Dispatch: round end", "If `end` exits 1 or 2 otherwise, or is refused the same way again, record the refusal and the round path in the "
          "review doc and continue; the refusal leaves the round in place", (
          "the end exit-1/2 record-and-continue rule")),
@@ -790,9 +791,10 @@ class TestReviewScratchLifecycle:
         ("Dispatch: `begin` killed or in the background",
          "If `begin` keeps running in the background past the timeout, never stop it and do not re-run it: wait for "
          "that background task to finish and use its result. If `begin` is killed before it prints its JSON, in the "
-         "background or not, re-run the same `begin` with the same label and use the round it prints. Never run "
+         "background or not, re-run the same `begin` once with the same label and use the round it prints; if that one is "
+         "killed too, record the round as not started as **Dispatch: `begin` refused** says. Never run "
          "`end` for that round while a `begin` of it still runs.",
-         "the killed-begin re-run rule, the background-begin wait and the wait before end"),
+         "the killed-begin re-run-once rule, the background-begin wait and the wait before end"),
         ("Dispatch: `begin` killed or in the background",
          "It keeps running in the background when the tool result names a background task in place of "
          "`begin`'s output.",
@@ -816,9 +818,11 @@ class TestReviewScratchLifecycle:
          "to report each warning the first time it names a path, a list line whenever it names a new one"),
         ("Dispatch: `begin` created its round",
          'The same rule covers `review-scratch: warning: sweep kept "<path>" although it is stale: '
-         '"<reason>"; an earlier sweep could not delete it, so remove "<path>" by hand`, where `<reason>` '
+         '"<reason>"; an earlier sweep could not delete it, so remove "<path>" by hand once its session is dead`, '
+         'where `<reason>` '
          "is `cannot delete: <error> (cached)` (an aside's line adds ` (the session root it came from: \"<root>\")` "
-         "after its first path), keyed on the path it says to remove.",
+         "after its first path), keyed on the path it says to remove, and `review-scratch: warning: sweep kept "
+         '"<path>" without judging it: cannot delete: <error> (cached); remove it by hand once its session is dead`.',
          "the cached cannot-delete warning under the same first-report rule, keyed on the path to remove"),
         ("Dispatch: `begin` created its round",
          "Treat the repeats of a path already reported in the session as expected and do not report them, and report "
