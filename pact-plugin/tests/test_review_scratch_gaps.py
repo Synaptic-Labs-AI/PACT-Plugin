@@ -29,7 +29,7 @@ import review_scratch  # pyright: ignore[reportMissingImports]  # conftest adds 
 from test_review_scratch import _changelog_entry, _past_a_ctime_tick
 
 # Root ignores directory permission bits, so a chmod-based denial arm would fail there.
-needs_non_root = pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses directory permissions")
+needs_non_root = pytest.mark.requires_non_root
 
 
 def _skipped_reasons(payload):
@@ -1136,7 +1136,7 @@ def test_begin_lane_never_removes_another_begins_marker(lane_root, capsys, monke
     assert (lane / "notes.txt").read_text() == "written before B"
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 directory")
+@needs_non_root
 def test_begin_lane_refuses_an_unmarked_lane_it_cannot_inspect(lane_root, capsys):
     lane = lane_root / "r01" / "sec-x"
     (lane / "tmp").mkdir(parents=True)
@@ -1240,7 +1240,7 @@ def test_a_marker_that_cannot_be_checked_counts_as_present(lane_root, capsys, mo
     assert (lane / "f2").read_text() == "keep"
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root opens a mode-000 directory")
+@needs_non_root
 @pytest.mark.parametrize("refusal", [
     ValueError("chmod: cannot use dir_fd and follow_symlinks together"),
     NotImplementedError("chmod: follow_symlinks unavailable on this platform"),
@@ -1280,7 +1280,7 @@ def _refusal_line(err):
     return lines[0]
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 directory")
+@needs_non_root
 def test_begin_lane_refuses_a_lane_it_cannot_inspect_after_its_marker(lane_root, capsys, monkeypatch):
     """An error re-checking the lane after this run's marker write refuses as a
     change: the marker is removed, the lane and its content left in place."""
@@ -1587,7 +1587,7 @@ def test_an_exit_5_begin_never_names_a_directory_under_a_link_swapped_in(tmp_pat
     assert (elsewhere / "tmp").is_dir()
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root opens and searches a mode-000 directory")
+@needs_non_root
 def test_present_at_judges_each_intermediate_without_following_a_link(tmp_path, monkeypatch):
     """present_at walks the directories above the last component from the root
     descriptor: a nested hit is present, a missing intermediate and a link swapped in
@@ -1689,13 +1689,16 @@ def test_prune_keep_0_keeps_the_marker_of_a_root_still_holding_a_round(tmp_path,
             x.symlink_to(elsewhere)
         return [(os.path.join(display_path, "a", "x", "y"), "PermissionError: denied")]
 
-    monkeypatch.setattr(review_scratch, "safe_remove_at", fail_under_a_link)
-    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0", "--session", "3f2a9c1e")
+    with monkeypatch.context() as patch:
+        patch.setattr(review_scratch, "safe_remove_at", fail_under_a_link)
+        rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0", "--session", "3f2a9c1e")
     assert marker.is_file(), err
     assert (root / "r01").is_dir()
     lines = [line for line in err.splitlines() if line.startswith("review-scratch: prune keep=")]
     assert len(lines) == 1 and " root=left" in lines[0], err
     assert rc == review_scratch.DELETE_FAILED, err
+    result, err = _sweep_long_after(capsys, monkeypatch, tmp_path)
+    assert result["swept"] == [str(root)], err
 
 
 @pytest.mark.parametrize("platform, libc_has_it", [
@@ -1785,6 +1788,7 @@ def test_an_entry_put_in_during_prune_keep_0_leaves_the_root_unmarked_for_the_sw
         rc, out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(parent), "--orphan-hours", "24")
         assert rc == review_scratch.OK, err
         assert json.loads(out)["swept"] == [], out
+        assert _skipped_reasons(json.loads(out)).get(root.name) == review_scratch.NO_MARKER_REASON, out
         assert os.path.lexists(notes), err
     finally:
         if kind == "dir-000" and os.path.lexists(notes):
@@ -2078,6 +2082,7 @@ def test_a_late_full_directory_at_a_cache_name_leaves_the_root_unmarked_for_the_
     assert _judged_foreign(err, entry), err
     result, err = _sweep_long_after(capsys, monkeypatch, root.parent)
     assert result["swept"] == [], err
+    assert _skipped_reasons(result).get(root.name) == review_scratch.NO_MARKER_REASON, result
     assert (entry / "inner.txt").read_text() == "hand-made"
 
 

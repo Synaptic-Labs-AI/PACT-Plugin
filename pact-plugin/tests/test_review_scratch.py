@@ -40,7 +40,7 @@ REAL_REMOVE_PINNED_TREE = review_scratch.remove_pinned_tree
 
 
 # Root ignores directory permission bits, so a chmod-based denial arm would pass vacuously.
-needs_non_root = pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses directory permissions")
+needs_non_root = pytest.mark.requires_non_root
 
 
 def _q(path):
@@ -2571,7 +2571,8 @@ def test_without_a_no_follow_repair_the_chmod_is_skipped_only_in_a_parent_anothe
     "arm",
     [
         "tmp-file", "tmp-link", "lane-file", "lane-link", "lane-tmp-file", "lane-marker-directory",
-        "round-unsearchable", "lane-round-unsearchable",
+        pytest.param("round-unsearchable", marks=needs_non_root),
+        pytest.param("lane-round-unsearchable", marks=needs_non_root),
     ],
 )
 def test_begin_refuses_a_bad_target_entry_though_another_tree_stands_at_its_path_during_the_checks(
@@ -2582,8 +2583,6 @@ def test_begin_refuses_a_bad_target_entry_though_another_tree_stands_at_its_path
     round is clean put at its path after the round's own check and left there
     while begin refuses, still refuses with the same text and exit code as with no
     swap, and prunes nothing; the test puts both trees back after begin returns."""
-    if arm.endswith("round-unsearchable") and os.geteuid() == 0:
-        pytest.skip("root bypasses directory permissions")
     if o_path == "without-o-path":
         monkeypatch.delattr(os, "O_PATH", raising=False)
     root = make_root(tmp_path)
@@ -5253,7 +5252,6 @@ def test_ensure_private_child_reports_whether_it_made_the_directory(tmp_path):
 
 # ---------------------------------------------------------------------------
 # Dead-session sweep, heartbeat, private-root relaxation and whole-root removal.
-# Smoke arms, one per new path; the exhaustive matrix lives elsewhere.
 # ---------------------------------------------------------------------------
 
 NOW = int(time.time()) + 365 * 24 * 3600  # a year past the real clock, so real ctimes read old on any date
@@ -7663,7 +7661,7 @@ def test_concurrent_ctime_ticks_do_not_share_a_probe(monkeypatch):
     [
         "keep-0-made-again-before-the-main-pass", "keep-1-made-again-before-the-main-pass",
         "keep-0-made-again-before-the-children-pass", "swapped-between-its-check-and-its-open",
-        "swapped-between-its-check-and-its-open-at-mode-000", "cannot-hold-it-open",
+        pytest.param("swapped-between-its-check-and-its-open-at-mode-000", marks=needs_non_root), "cannot-hold-it-open",
         "keep-0-made-again-before-the-main-pass-at-the-freed-inode",
         "keep-1-made-again-before-the-main-pass-at-the-freed-inode",
         "keep-0-made-again-before-the-children-pass-at-the-freed-inode",
@@ -7696,8 +7694,6 @@ def test_prune_never_removes_a_round_made_again_under_a_listed_name(tmp_path, ca
     still kept, because prune never removes a name it already pruned."""
     if arm == "cannot-hold-it-open" and not hasattr(os, "O_PATH"):
         pytest.skip("needs O_PATH: this arm fails the pin's own O_PATH open")
-    if arm.endswith("mode-000") and os.geteuid() == 0:
-        pytest.skip("root bypasses directory permissions, so the open never reaches its repair")
     root = make_root(tmp_path)
     (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
     r01 = make_round(root, "r01", mtime=1_000, files=("old.txt",))
@@ -8157,7 +8153,7 @@ def test_prune_retries_a_failed_round_only_while_it_is_the_directory_its_failed_
     assert (root / review_scratch.SESSION_MARKER).is_file() and " root=left" in err, err
 
 
-@pytest.mark.parametrize("mode", ["readable", "mode-000"])
+@pytest.mark.parametrize("mode", ["readable", pytest.param("mode-000", marks=needs_non_root)])
 @pytest.mark.parametrize("o_path", [True, False], ids=["with-o-path", "without-o-path"])
 def test_prune_keeps_a_round_written_to_between_the_two_tries_of_its_removal(tmp_path, capsys, monkeypatch, o_path, mode):
     """A listed round whose first try failed (its rmdir refused) and that a reviewer
@@ -8165,8 +8161,6 @@ def test_prune_keeps_a_round_written_to_between_the_two_tries_of_its_removal(tmp
     removal is kept: the second try takes only the directory as the first try left
     it, so it fails with 'changed before removal' (exit 4), with the new work and
     the round's mode untouched, with or without O_PATH."""
-    if mode == "mode-000" and os.geteuid() == 0:
-        pytest.skip("root bypasses directory permissions")
     if o_path and not hasattr(os, "O_PATH"):
         pytest.skip("needs O_PATH")
     root = make_root(tmp_path)
@@ -8321,15 +8315,13 @@ def test_prune_without_o_path_gives_a_round_its_mode_back_when_its_pin_cannot_be
     assert left == 0o000, left
 
 
-@pytest.mark.parametrize("mode", ["readable", "mode-000"])
+@pytest.mark.parametrize("mode", ["readable", pytest.param("mode-000", marks=needs_non_root)])
 def test_prune_without_o_path_keeps_a_round_written_to_between_its_pins_check_and_open(tmp_path, capsys, monkeypatch, mode):
     """Without O_PATH, a doomed round a reviewer writes in (or also makes mode 000)
     after the pin's lstat check and before the pin's own open is kept with 'it
     changed after prune listed the root': the open is checked against the whole
     listed identity before any repair, and the opened round's ctime after it when
     no repair ran. Its work and mode survive."""
-    if mode == "mode-000" and os.geteuid() == 0:
-        pytest.skip("root bypasses directory permissions")
     root = make_root(tmp_path)
     (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
     r01 = make_round(root, "r01", mtime=1_000, files=("old.txt",))
@@ -8833,12 +8825,8 @@ def test_sweep_ignores_hardlinked_entries_when_judging(tmp_path, capsys, monkeyp
 
 
 # ---------------------------------------------------------------------------
-# Test-phase sweep arms: the liveness rule, the candidate and parent gates,
-# the rename/re-check/rename-back sequence, leftovers, begin ordering, mode
-# relaxation and isolation. Every arm asserts which paths exist afterwards,
-# and every refusal arm has a stale root removed as its positive control: in the
-# same run, or, where the refusal stops the whole run, in a second run without the
-# refused input, so "nothing was deleted" cannot pass for "the gate held".
+# The liveness rule, the candidate and parent gates, the rename/re-check/rename-back
+# sequence, leftovers, begin ordering, mode relaxation and isolation.
 # ---------------------------------------------------------------------------
 
 OWN = "11111111"
@@ -11555,6 +11543,7 @@ def test_a_lasting_marker_error_keeps_a_cannot_delete_record_without_judging_the
         f"({_q(record['reason'])}) is kept, so a later sweep acts on that record: "
         "remove it by hand once its session is dead"
     ) in err.splitlines(), err
+    assert "although it is stale" not in err, err
     assert _own_cache(parent)[root.name] == record
     assert (root / "r01" / "f.txt").is_file()
 
@@ -13133,7 +13122,7 @@ def test_a_fresh_hardlink_is_no_evidence_of_activity(tmp_path, capsys, clock):
 
 
 # ---------------------------------------------------------------------------
-# One regression arm per behaviour change.
+# More regression arms for sweep, begin, prune and end.
 # ---------------------------------------------------------------------------
 
 
@@ -24562,7 +24551,11 @@ def test_begin_refuses_a_root_moved_after_it_refreshed_its_marker(tmp_path, caps
 
 
 @pytest.mark.parametrize(
-    "case", ["created-by-this-begin", "already-there", "back-before-the-check", "unwritable-parent"]
+    "case",
+    [
+        "created-by-this-begin", "already-there", "back-before-the-check",
+        pytest.param("unwritable-parent", marks=needs_non_root),
+    ],
 )
 def test_begin_refuses_a_root_that_vanished_before_its_open(tmp_path, capsys, monkeypatch, case):
     """A root that was already there and is gone at begin's open was taken by
@@ -24587,8 +24580,6 @@ def test_begin_refuses_a_root_that_vanished_before_its_open(tmp_path, capsys, mo
         return real_fchmod(path, *args, **kwargs)
 
     if case == "unwritable-parent":
-        if os.geteuid() == 0:
-            pytest.skip("root ignores directory permissions")
         os.chmod(parent, 0o500)
     else:
         monkeypatch.setattr(review_scratch, "_fchmod_private_dir", taken_before_the_open)
@@ -25415,6 +25406,18 @@ def test_a_cannot_delete_record_whose_stuck_entry_is_well_formed_holds(tmp_path)
         "holding": {**_cache_record(reason=review_scratch.LIVE_REASON), "held": _cache_record(entry=_ENTRY)},
     }
     assert _read_cache_with(tmp_path, stored) == stored
+
+
+@pytest.mark.parametrize(
+    "change", [{"extra": 1}, {"dev": "1"}, {"path": "../x"}, {"ctime_ns": None}],
+    ids=["extra-key", "str-dev", "dotdot", "null-ctime"],
+)
+def test_a_malformed_unreadable_directory_is_dropped_from_its_record(tmp_path, change):
+    """A record whose unreadable directory is not in the shape the sweep writes is read
+    without it; the record beside it, whose directory is well formed, is read as stored."""
+    live = _cache_record(reason=review_scratch.LIVE_REASON)
+    stored = {"good": {**live, "dir": _ENTRY}, "bad": {**live, "dir": {**_ENTRY, **change}}}
+    assert _read_cache_with(tmp_path, stored) == {"good": stored["good"], "bad": live}
 
 
 @pytest.mark.parametrize("contents", ["idle", "fresh", "int-control"])
@@ -28287,8 +28290,8 @@ def test_begin_does_not_clear_a_tmp_on_another_mount(tmp_path, capsys, monkeypat
 
 
 # --- One odd item never ends a loop: the items after it are still handled ----
-# Each listing is in name order with the odd item first, so a loop that stopped at it
-# would leave the item after it.
+# A test that lists in name order puts the odd item before one that must still be
+# handled, so a loop that stopped at it would leave that one.
 
 def _list_in_order(monkeypatch):
     real_scandir = os.scandir
