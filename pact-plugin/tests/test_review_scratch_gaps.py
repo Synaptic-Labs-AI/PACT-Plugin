@@ -1405,7 +1405,7 @@ def test_the_refusal_route_reads_the_refused_path_not_failed_entries():
     failed= entry (what a rolled-back begin left) never sends a reader there."""
     text = " ".join((COMMANDS / "peer-review.md").read_text(encoding="utf-8").split())
     assert (
-        "end the round as **Dispatch: round end** defines. Judge this by the path the refusal itself refuses, never by a "
+        "Judge (5) by the path the refusal itself refuses, never by a "
         "leftover it lists from a rolled-back `begin`."
     ) in text
 
@@ -5245,7 +5245,7 @@ def test_the_changelog_and_command_files_state_the_root_lock():
         f"**Dispatch: root moved** and an {refusal} refusal follows **Dispatch: root in use**. `begin` exits 5",
         f"**Dispatch: root in use.** Nothing is wrong with the root when a `begin` is refused with {refusal}: {wait}re-run "
         "the same `begin` as **Dispatch: re-run limits** allows.",
-        f"**Review scratch: root moved** and an {refusal} refusal follows **Dispatch: root in use**. Do not",
+        f"**Review scratch: root moved**; (2) {refusal}: follow **Dispatch: root in use**; (3)",
         f"If `end` is refused with {refusal}, {wait}run the same `end` once more.",
     ):
         assert clause in review, clause

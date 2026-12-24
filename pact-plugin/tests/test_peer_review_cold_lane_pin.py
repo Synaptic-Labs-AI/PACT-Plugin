@@ -1230,14 +1230,6 @@ class TestReviewScratchLifecycle:
              "the warm-lane duty to report every begin warning and to act on a recreated round"),
             ("Review scratch", "An exit-4 warm-lane `begin` is usable: dispatch that reviewer and "
              "record the leftover path it reports", "the warm exit-4 usable case"),
-            ("Review scratch: refusals", "On exit 1 or 2, fix the lane flag or path and re-run that `begin` "
-             "as **Dispatch: re-run limits** allows", "the warm exit-1/2 fix-and-retry rule"),
-            ("Review scratch: refusals", "removes nothing: fix what the refusal names — make an unsafe path private and "
-             "owned by the current user — and retry `end` once; if it still "
-             "exits 2, or the refusal is a session marker mismatch that a "
-             "permission change cannot fix, record the refusal and the round "
-             "path in the review doc and continue, leaving the round on disk "
-             "named in that record", "the end recovery fallback"),
             ("Review scratch: lane paths", "The reviewer writes probe copies and clones under that lane "
              "directory", "the reviewer's write-location rule"),
             ("Review scratch: lane paths", "A later `begin` clears a retained round's `tmp/` and, only for a "
@@ -1272,28 +1264,43 @@ class TestReviewScratchLifecycle:
          "`--lane`) has printed its `scratch_dir`.",
          "the order of a warm lane begin after the round-start begin"),
         ("Review scratch: refusals",
-         "On exit 1 or 2, fix the lane flag or path and re-run that `begin` as **Dispatch: re-run limits** allows, except "
-         "that a `root moved` refusal follows **Review scratch: root moved** and an `another review-scratch command is "
-         "working in root` refusal follows **Dispatch: root in use**.",
-         "the root-moved and root-in-use exceptions to the warm re-run route"),
+         "When a `begin` exits 1 or 2, act on the first of these that its refusal or error fits:",
+         "the order in which a refusal is matched"),
         ("Review scratch: refusals",
-         "Do not re-run a `begin` for a reviewer already dispatched that refuses with `lane directory exists without its "
-         "marker`.",
+         "(1) `root moved`: follow **Review scratch: root moved**;",
+         "the root-moved route"),
+        ("Review scratch: refusals",
+         "(2) `another review-scratch command is working in root`: follow **Dispatch: root in use**;",
+         "the root-in-use route"),
+        ("Review scratch: refusals",
+         "(3) `lane directory exists without its marker`, for a reviewer already dispatched: do not re-run;",
          "the bar on re-running a begin whose reviewer made its lane again"),
         ("Review scratch: refusals",
-         "When any other exit-2 refusal, except one that says `another command started to delete this round` or `another "
-         "command removed this round`, names the round's own path — the root, the session marker or the round directory — "
-         "rather than the lane's, do not re-run: stop every reviewer still running with `TaskStop` and end the round as "
-         "**Dispatch: round end** defines.",
-         "the round-path refusal, with the refusals that are re-run excluded"),
+         "(4) `another command started to delete this round` or `another command removed this round`: re-run "
+         "that `begin` as **Dispatch: re-run limits** allows;",
+         "the re-run after another command's delete"),
+        ("Review scratch: refusals",
+         "(5) an exit-2 refusal that names the round's own path — the root, the session marker or the round "
+         "directory — rather than the lane's: do not re-run, and act as on `GONE` below;",
+         "the round-path refusal that ends the round"),
+        ("Review scratch: refusals",
+         "(6) anything else: fix the lane flag or path and re-run as in (4).",
+         "the route of every other exit 1 or 2"),
+        ("Review scratch: refusals",
+         "Judge (5) by the path the refusal itself refuses, never by a leftover it lists from a rolled-back "
+         "`begin`.",
+         "judging by the refused path, not a leftover"),
         ("Review scratch: refusals",
          "When a `begin` stops for good (`lane directory exists without its marker` for a dispatched reviewer, exit 3 or 5, no re-run left, or an aside still there), record its "
          "refusal or error in the review doc and run `test -d '<scratch_dir>' && ! test -k '<scratch_dir>' && echo ROUND || "
          f"echo GONE; test -f '<scratch_dir>/{review_scratch.LANE_MARKER_PREFIX}<lane>' && echo LANE || echo NO-LANE` with its lane.",
          "the one check for every begin that stops for good"),
         ("Review scratch: refusals",
-         "On `GONE`, stop every reviewer still running with `TaskStop` and end the round as **Dispatch: round end** defines.",
-         "the end of a round that is gone"),
+         "On `GONE`, stop every running warm reviewer with `TaskStop` and a running cold one as **While it "
+         'runs** defines; without a valid cold report, record the "Cold lane did not run" line with the '
+         "refusal or error named, and make no fresh cold dispatch in the round; then end the round as **Dispatch: "
+         "round end** defines.",
+         "the end of a round that is gone, with what becomes of a running cold reviewer"),
         ("Review scratch: refusals",
          "On `ROUND`, when that reviewer is not yet dispatched, do not dispatch it or any later warm reviewer of the round, and "
          "leave the reviewers already dispatched to reach their own end state;",
@@ -1303,8 +1310,9 @@ class TestReviewScratchLifecycle:
          "round, and let it go on on `LANE`. Then follow **Review scratch: round recreated**.",
          "the disposition of a dispatched reviewer whose begin stopped for good"),
         ("Review scratch: refusals",
-         "An `end` that refuses for the round's own path removes nothing:",
-         "the end-fallback lead-in"),
+         "When an `end` refuses for an unsafe root or round directory, make that path private and owned by the "
+         "current user and retry `end` once, then go on as **Dispatch: round end** defines.",
+         "the end recovery fallback"),
         ("Review scratch: refusals",
          "Run a `begin` for a reviewer already dispatched with `--min-free-gb 0`; when the cold `begin` used an explicit "
          "`--min-free-gb` (or the round was started under `PACT_REVIEW_MIN_FREE_GB`), carry the same threshold to every "
@@ -1329,12 +1337,12 @@ class TestReviewScratchLifecycle:
          "before you continue.`, with `<path>` the scratch path that reviewer was given (`{scratch_dir}` for "
          "the cold reviewer, its lane path for a warm one): each warm reviewer with `SendMessage`, and the cold "
          "reviewer, while it is still running, with `SendMessage` to its recorded agentId, as for a HALT. A cold "
-         "reviewer that has already returned gets no message; if it is "
-         "resumed for the same-round re-check, that re-check message starts with the rebuild message.",
+         "reviewer that has already returned gets no message; a same-round "
+         "re-check message to it starts with the rebuild message.",
          "the lanes registered again and the rebuild message"),
         ("Review scratch: round recreated",
-         "A reviewer stopped with `TaskStop` gets no message and no further `begin` in the round.",
-         "the bar on reaching a stopped reviewer again"),
+         "A reviewer accepted or stopped with `TaskStop` gets no check, message or further `begin` in the round.",
+         "the bar on reaching an accepted or stopped reviewer again"),
         ("Review scratch: round recreated",
          "Then dispatch this reviewer if it is not yet dispatched, its `begin` succeeded and the remaining warm dispatches "
          "were not stopped.",

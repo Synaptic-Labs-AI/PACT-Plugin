@@ -1419,7 +1419,7 @@ def lane_marker_present_at(round_fd, lane):
 
 def check_unmarked_lane(round_fd, lane, lane_dir):
     """Refuse an existing lane directory with no marker unless it is a stopped
-    lane begin's residue; return True when it is that residue."""
+    lane begin's residue."""
     try:
         residue = unmarked_lane_is_residue(round_fd, lane)
     except OSError as exc:
@@ -1430,7 +1430,6 @@ def check_unmarked_lane(round_fd, lane, lane_dir):
             f"place and cleared nothing in it; it registers only a lane it made, so choose "
             f"another --lane name, or move that directory out of the round and re-run"
         )
-    return True
 
 
 def _still_at(parent_fd, name, st):
