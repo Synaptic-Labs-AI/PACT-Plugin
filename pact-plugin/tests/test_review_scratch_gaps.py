@@ -5266,11 +5266,10 @@ def test_the_changelog_and_command_files_state_the_root_lock():
                 "same way again, continue.") in text, name
     review = (commands / "peer-review.md").read_text(encoding="utf-8")
     for clause in (
-        f"and an {refusal} refusal follows **Dispatch: root in use**. Count the re-runs",
+        f"**Dispatch: root moved** and an {refusal} refusal follows **Dispatch: root in use**. `begin` exits 5",
         f"**Dispatch: root in use.** Nothing is wrong with the root when a `begin` is refused with {refusal}: {wait}re-run "
-        "the same `begin` once. If it is refused the same way again, the re-run cannot proceed: record the round as not "
-        "started",
-        f"and an {refusal} refusal follows **Dispatch: root in use** up to its one re-run, the three counted separately",
+        "the same `begin` as **Dispatch: re-run limits** allows.",
+        f"**Review scratch: root moved** and an {refusal} refusal follows **Dispatch: root in use**; when it has no re-run left,",
         f"When an exit-2 refusal other than `root moved` or {refusal} names the round's own path",
         f"If `end` is refused with {refusal}, {wait}run the same `end` once more.",
     ):

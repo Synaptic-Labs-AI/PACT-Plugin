@@ -893,23 +893,24 @@ between), is walked first and kept so only when it is judged stale; a
 round-start begin whose time budget is spent before its walk, or whose walk
 stops at its entry limit or time budget, keeps a root with no line, with the
 record unchanged, and neither lists it among the roots left for a later sweep
-nor asks for the sweep command; only when that begin exits 3 does it name the
-root, as one an earlier sweep could not delete and this sweep did not finish
-checking, to remove by hand once its session is dead. Those walks count only
-changes made after the record's date; the record holds for two orphan ages
-after the failed delete, and no sweep renews it: a dead root stays kept, with
-the remove-by-hand line at each sweep, until the entry it could not remove is
-removed, replaced or changed (one fixed in place, as by a chmod, changes its
-change time, so the next sweep judges the root again) or cannot be looked up by
-a sweep, its times change (when the aside itself could not be removed), or
-those two orphan ages end. The next sweep that then judges it stale tries the
-delete again; one that fails again exits 4 again and starts a new record. That
-record is written only when you have your own root (pact-review-SESSION under
---parent), so without one every sweep exits 4 on it again, and the record of an
-aside not moved since lapses at the orphan age. All of the sweep's records live
-in that root, so they last only for the session that wrote them: wrap-up
-removes them with the root, so a new session's first round can warn about the
-entry limit again and try again a root that cannot be deleted.
+nor asks for the sweep command; only when that begin is refused or fails after
+its sweep (exit 1, 2 or 3) does it name the root, as one an earlier sweep could
+not delete and this sweep did not finish checking, to remove by hand once its
+session is dead. Those walks count only changes made after the record's date;
+the record holds for two orphan ages after the failed delete, and no sweep
+renews it: a dead root stays kept, with the remove-by-hand line at each sweep,
+until the entry it could not remove is removed, replaced or changed (one fixed
+in place, as by a chmod, changes its change time, so the next sweep judges the
+root again) or cannot be looked up by a sweep, its times change (when the aside
+itself could not be removed), or those two orphan ages end. The next sweep that
+then judges it stale tries the delete again; one that fails again exits 4 again
+and starts a new record. That record is written only when you have your own
+root (pact-review-SESSION under --parent), so without one every sweep exits 4
+on it again, and the record of an aside not moved since lapses at the orphan
+age. All of the sweep's records live in that root, so they last only for the
+session that wrote them: wrap-up removes them with the root, so a new session's
+first round can warn about the entry limit again and try again a root that
+cannot be deleted.
 
 Not closed: what a process inside the tree writes after the re-check, or during
 it into a directory the re-check has already listed, can be deleted; without
@@ -1364,17 +1365,6 @@ def _unlink_at(parent_fd, name):
     return True
 
 
-def lane_marker_state(round_dir, lane):
-    """Return the marker path and its lstat (None when absent); other errors refuse."""
-    path = os.path.join(round_dir, LANE_MARKER_PREFIX + lane)
-    try:
-        return path, os.lstat(path)
-    except FileNotFoundError:
-        return path, None
-    except OSError as exc:
-        raise Refusal(f"cannot verify lane marker {quoted(path)}: {_error_text(exc)}")
-
-
 def check_lane_marker(path, st):
     """Refuse an existing lane marker that is not a regular file."""
     if st is not None and not stat.S_ISREG(st.st_mode):
@@ -1475,43 +1465,32 @@ def confirm_registered_lane(round_fd, lane, lane_dir, made, lane_st):
     )
 
 
-def write_lane_marker(round_dir, lane, parent_fd=None):
+def write_lane_marker(round_dir, lane, parent_fd):
     """Register a lane so a later begin clears only registered lane tmp; return
     True when this call created the marker, False when one was already there.
 
     One zero-length marker per lane: creation is atomic, so no registry file can
-    be left truncated, and the lane name is the file name's suffix. With
-    parent_fd the marker name is opened relative to the pinned round descriptor,
-    so a swapped round path cannot redirect it.
+    be left truncated, and the lane name is the file name's suffix. The
+    marker name is opened relative to parent_fd, the pinned round descriptor, so a
+    swapped round path cannot redirect it.
     """
     marker_name = LANE_MARKER_PREFIX + lane
     path = os.path.join(round_dir, marker_name)
     try:
-        if parent_fd is None:
-            fd = os.open(
-                path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
-            )
-        else:
-            fd = os.open(
-                marker_name,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                0o600,
-                dir_fd=parent_fd,
-            )
+        fd = os.open(
+            marker_name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=parent_fd,
+        )
     except FileExistsError:
-        if parent_fd is None:
-            marker_path, st = lane_marker_state(round_dir, lane)
-        else:
-            marker_path = path
-            try:
-                st = os.stat(marker_name, dir_fd=parent_fd, follow_symlinks=False)
-            except FileNotFoundError:
-                st = None
-            except OSError as exc:
-                raise Refusal(f"cannot verify lane marker {quoted(marker_path)}: {_error_text(exc)}")
-        if st is None:
-            raise Refusal(f"cannot verify lane marker {quoted(marker_path)}: vanished")
-        check_lane_marker(marker_path, st)
+        try:
+            st = os.stat(marker_name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            raise Refusal(f"cannot verify lane marker {quoted(path)}: vanished")
+        except OSError as exc:
+            raise Refusal(f"cannot verify lane marker {quoted(path)}: {_error_text(exc)}")
+        check_lane_marker(path, st)
         return False
     except OSError as exc:
         # An environmental create failure (quota, I/O, an odd NAME_MAX), not a
@@ -1522,10 +1501,7 @@ def write_lane_marker(round_dir, lane, parent_fd=None):
     except OSError as exc:
         # It made this marker, so it removes it: a failed begin leaves no marker of its own.
         try:
-            if parent_fd is None:
-                os.unlink(path)
-            else:
-                os.unlink(marker_name, dir_fd=parent_fd)
+            os.unlink(marker_name, dir_fd=parent_fd)
         except OSError:
             pass
         raise UsageError(f"cannot write lane marker {quoted(path)}: {_error_text(exc)}")
@@ -4395,7 +4371,8 @@ class _SweepCandidate:
 
     def quiet_skip(self, reason, tail=None):
         """Skip a cached keep without a warning; the line a fresh keep prints rides on
-        the skip, for a begin that refuses with exit 3 to list and count."""
+        the skip, for a begin refused or failed after its sweep to list (exit 1, 2 or 3)
+        and an exit 3 to count."""
         self.result["skipped"].append(
             {"path": self.display, "reason": reason, "quiet": unjudged_warning(self.display, reason, False, tail)}
         )
@@ -4403,7 +4380,8 @@ class _SweepCandidate:
 
     def held_skip(self, stopped):
         """Skip a root an earlier delete failed on, whose walk stopped short: no line,
-        since the root may be live, except when begin refuses with exit 3."""
+        since the root may be live, except when begin is refused or fails after its
+        sweep (exit 1, 2 or 3)."""
         kept = f"an earlier sweep could not delete it, and this sweep did not finish checking it: {stopped}"
         self.result["skipped"].append({
             "path": self.display,
@@ -4904,7 +4882,8 @@ class _SweepCandidate:
             and not (verdict == "entry-limit" and self.kind == "leftover")
         ):
             # A round-start begin stopped short of a verdict: the held record keeps the
-            # root silently and unchanged; the root may be live, so no stale line.
+            # root unchanged; the root may be live, so no stale line, and only a begin
+            # refused or failed after its sweep (exit 1, 2 or 3) names it.
             limit = "entry limit" if verdict == "entry-limit" else "time budget"
             if verdict == "budget" and self.kind == "leftover":
                 # A later sweep renames a held aside back once it finds it live.

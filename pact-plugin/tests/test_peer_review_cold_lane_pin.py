@@ -262,6 +262,7 @@ DISPATCH_SUBSTEPS = (
     "Dispatch: root in use",
     "Dispatch: aside still there",
     "Dispatch: exit 3",
+    "Dispatch: re-run limits",
     "Dispatch: round end",
 )
 REVIEW_SCRATCH_SUBSTEPS = (
@@ -705,12 +706,12 @@ class TestReviewScratchLifecycle:
         ("Dispatch", "Report every warning line `begin` prints to the user and continue, except the repeats that "
          "**Dispatch: `begin` created its round** says not to report.",
          "the rule to report every warning begin prints, and its exception for the repeats not reported"),
-        ("Dispatch: `begin` refused", "`begin` exits 1 (a usage error, including a malformed session, label or lane, or a relative root, or "
-         "a root it cannot create, including one it cannot open, such as an unreadable one), 2 (a refused "
-         "root: unsafe, misnamed, holding another session's marker, opened but not listable, which the message "
+        ("Dispatch: `begin` refused", "`begin` exits 1 (such as a usage error, including a malformed session, label or lane, or a "
+         "relative root, or a root it cannot create, including one it cannot open, such as an unreadable one), 2 (a refused "
+         "root, such as one unsafe, misnamed, holding another session's marker, opened but not listable, which the message "
          "names as `cannot read root`, or moved by another session's sweep, which the message names as `root "
-         "moved`; or a refused round: unsafe, not a plain directory inside the root, partly deleted by another command "
-         "and not removable, removed by another command while `begin` was creating it, or holding a `tmp` that "
+         "moved`; or a refused round, such as one unsafe, not a plain directory inside the root, partly deleted by another "
+         "command and not removable, removed by another command while `begin` was creating it, or holding a `tmp` that "
          "is not a directory or cannot be inspected or a `.pact-review-begun` that is not a regular file or cannot "
          "be inspected) or 3 (free space below the threshold or unmeasurable) "
          "without creating a usable round and prints no JSON", (
@@ -792,11 +793,9 @@ class TestReviewScratchLifecycle:
         ("Dispatch: `begin` killed or in the background",
          "If `begin` keeps running in the background past the timeout, never stop it and do not re-run it: wait for "
          "that background task to finish and use its result. If `begin` is killed before it prints its JSON, in the "
-         "background or not, re-run the same `begin` once with the same label and use the round it prints; if that one is "
-         "killed too, record the round as not started as **Dispatch: `begin` refused** says when it was the "
-         "round-start `begin`, and follow **Review scratch: refusals** when it was a warm lane's. Never run "
-         "`end` for that round while a `begin` of it still runs.",
-         "the killed-begin re-run-once rule, the background-begin wait and the wait before end"),
+         "background or not, re-run the same `begin` with the same label as **Dispatch: re-run limits** allows and use the "
+         "round it prints. Never run `end` for that round while a `begin` of it still runs.",
+         "the killed-begin re-run rule, the background-begin wait and the wait before end"),
         ("Dispatch: `begin` killed or in the background",
          "It keeps running in the background when the tool result names a background task in place of "
          "`begin`'s output.",
@@ -864,28 +863,16 @@ class TestReviewScratchLifecycle:
          "how to tell a backgrounded sweep and one that ended without finishing from the tool result"),
         ("Dispatch: `begin` refused",
          "On exit 1 or 2, fix the flag, root, round, session, label or environment setting the message names and "
-         "re-run once, except that a `root moved` refusal follows **Dispatch: root moved** and an "
-         "`another review-scratch command is working in root` refusal follows **Dispatch: root in use**.",
-         "the one re-run of an exit-1/2 refusal and its root-moved and root-in-use exceptions"),
-        ("Dispatch: `begin` refused",
-         "Count the re-runs of one `begin` separately for these three kinds of refusal: a re-run refused with another "
-         "kind follows that kind's rule and limit.",
-         "the separate re-run limit of each kind of refusal"),
-        ("Dispatch: `begin` refused",
-         'If `begin` is refused with no re-run left for that kind, or the re-run cannot proceed, record the round as '
-         'not started as the '
-         '"Cold lane did not run" line with the refusal named.',
-         "the exit-1/2 round-not-started fallback"),
-        ("Dispatch: root moved", "Re-run the same `begin` with the same label, at most twice;",
-         "the two cold root-moved re-runs, with or without an aside path"),
+         "re-run as **Dispatch: re-run limits** allows, except that a `root moved` refusal follows **Dispatch: root moved** "
+         "and an `another review-scratch command is working in root` refusal follows **Dispatch: root in use**.",
+         "the re-run of an exit-1/2 refusal and its root-moved and root-in-use exceptions"),
+        ("Dispatch: root moved", "Re-run the same `begin` with the same label as **Dispatch: re-run limits** allows;",
+         "the cold root-moved re-run, with or without an aside path"),
         ("Dispatch: root moved",
          "before each re-run, when the refusal names an aside path, wait until that path is gone, up to 10 minutes.",
          "the cold wait for a named aside before each re-run"),
-        ("Dispatch: root moved",
-         "If this `begin` is refused with `root moved` a third time, no re-run is left: record the round as not started as **Dispatch: `begin` refused** says.",
-         "the end of the cold root-moved re-runs"),
         ("Dispatch: aside still there",
-         "If that path is still there after 10 minutes, the re-run cannot proceed: tell the user the "
+         "If that path is still there after 10 minutes, do not re-run: tell the user the "
          f"aside path, that `begin` proceeds once the aside has been unchanged for {LEFTOVER_AGE} and then renames it back "
          "to the root's name, keeping its rounds unless a sweep has discarded the aside first, that if no sweep "
          "is running, renaming the aside back to the root's name keeps them, and that neither keeps a round the sweep "
@@ -897,19 +884,17 @@ class TestReviewScratchLifecycle:
          "needed out of it once no sweep is running. Then record",
          "what to tell the user when begin will not rename the aside back"),
         ("Dispatch: aside still there",
-         "Then record the round as not started as **Dispatch: `begin` refused** says: the \"Cold lane did not run\" "
-         "line with the refusal named.",
+         "Then record the round as not started as **Dispatch: re-run limits** says.",
          "the record step when the aside stays"),
         ("Dispatch: exit 3",
-         "When the exit-3 message says `to finish it run:` or `to re-check them run:`, run the sweep as "
-         "**Dispatch: running the sweep** defines, then retry the same `begin` with the same label.",
+         "When the exit-3 message says `to finish it run:` or `to re-check them run:`, and **Dispatch: re-run limits** "
+         "leaves a retry after the sweep, run the sweep as **Dispatch: running the sweep** defines, then retry the same `begin` with the same label.",
          "the exit-3 sweep-then-retry step"),
         ("Dispatch: exit 3",
-         "When the message says neither, or that retry also exits 3, either retry the same `begin` once "
-         "with an explicit `--min-free-gb` override, recording why the override is justified, or record the "
-         '"Cold lane did not run" line and stop the round; when the override retry exits 3 too, record that line and stop '
-         "the round;",
-         "the exit-3 retry-or-record alternatives, only after the sweep retry, and the end of the override retry"),
+         "Otherwise, when it leaves a retry with the override, either retry the same `begin` with an explicit "
+         "`--min-free-gb` override, recording why the override is justified, or record the round as not started as that "
+         "paragraph says;",
+         "the exit-3 retry-or-record alternatives, only after the sweep retry"),
         ("Dispatch",
          "The cold call omits `--lane`.",
          "the cold call's lane rule"),
@@ -1026,7 +1011,7 @@ class TestReviewScratchLifecycle:
         appended after it can narrow or reverse it."""
         exit3 = " ".join(_substep(_dispatch_block(), "Dispatch: exit 3").split())
         assert exit3.endswith(
-            'or record the "Cold lane did not run" line and stop the round; when the override retry exits 3 too, record that line and stop the round; never improvise a scratch path outside the root.'
+            'or record the round as not started as that paragraph says; never improvise a scratch path outside the root.'
         ), (
             "the **Dispatch: exit 3.** paragraph no longer ends on its no-improvised-scratch bar"
         )
@@ -1246,7 +1231,7 @@ class TestReviewScratchLifecycle:
             ("Review scratch", "An exit-4 warm-lane `begin` is usable: dispatch that reviewer and "
              "record the leftover path it reports", "the warm exit-4 usable case"),
             ("Review scratch: refusals", "On exit 1 or 2, fix the lane flag or path and re-run that `begin` "
-             "once", "the warm exit-1/2 fix-and-retry rule"),
+             "as **Dispatch: re-run limits** allows", "the warm exit-1/2 fix-and-retry rule"),
             ("Review scratch: refusals", "stop the remaining warm dispatches and record the refusal in the "
              "review doc", "the mid-round stop-and-record rule"),
             ("Review scratch: refusals", "— do not dispatch that reviewer or any later warm reviewer of the round, "
@@ -1254,10 +1239,10 @@ class TestReviewScratchLifecycle:
              "the live-lane disposition")),
             ("Review scratch: refusals", "the round's scratch end state then covers every warm reviewer "
              "actually dispatched", "the mid-round end-state definition"),
-            ("Review scratch: refusals", "rather than the lane's, stop the reviewers already running with `TaskStop` first and end "
+            ("Review scratch: refusals", "rather than the lane's, do not re-run: stop the reviewers already running with `TaskStop` first and end "
              "the round at that end state", "the round-path refusal recovery"),
             ("Review scratch: root moved", "A `root moved` refusal is not the round's-own-path case above: re-run "
-             "that `begin` at most twice;", (
+             "that `begin` as **Dispatch: re-run limits** allows;", (
              "the moved-root refusal re-runs begin instead of stopping the reviewers")),
             ("Review scratch: refusals", "Exit 3 is not this case: its free-space message names the root, "
              "but it keeps the exit-3 disposition above, so the reviewers "
@@ -1313,11 +1298,11 @@ class TestReviewScratchLifecycle:
          "`--lane`) has printed its `scratch_dir`.",
          "the order of a warm lane begin after the round-start begin"),
         ("Review scratch: refusals",
-         "On exit 1 or 2, fix the lane flag or path and re-run that `begin` once, except that a `root moved` refusal "
-         "follows **Review scratch: root moved** and an `another review-scratch command is working in root` refusal follows "
-         "**Dispatch: root in use** up to its one re-run, the three counted separately as **Dispatch: `begin` refused** "
-         "says; if the last re-run left for a refusal still fails, or on exit 3 or 5, stop the remaining warm dispatches",
-         "the root-moved and root-in-use exceptions to the warm re-run-once route"),
+         "On exit 1 or 2, fix the lane flag or path and re-run that `begin` as **Dispatch: re-run limits** allows, except "
+         "that a `root moved` refusal follows **Review scratch: root moved** and an `another review-scratch command is "
+         "working in root` refusal follows **Dispatch: root in use**; when it has no re-run left, or on exit 3 or 5, stop "
+         "the remaining warm dispatches",
+         "the root-moved and root-in-use exceptions to the warm re-run route, and its end"),
         ("Review scratch: refusals",
          "When an exit-2 refusal other than `root moved` or `another review-scratch command is working in root` "
          "names the round's own path — the root, the session marker "
@@ -1325,14 +1310,12 @@ class TestReviewScratchLifecycle:
          "the exit-2 round-path qualifier, with root moved and root in use excluded"),
         ("Review scratch: refusals",
          "A refusal that says `another command removed this round` or `another command started to delete this round` "
-         "is this case only when the re-run is refused with either of these two texts again: re-run that `begin` once first and leave the "
-         "reviewers running until then.",
-         "the one re-run before a round another command removed stops the reviewers"),
+         "is this case only when it has no re-run left; until then, re-run that `begin` and leave the reviewers running.",
+         "the re-run before a round another command removed stops the reviewers"),
         ("Review scratch: root moved",
-         "re-run that `begin` at most twice; before each re-run, when the refusal names an aside path (`root moved aside "
-         "by a sweep`), wait until that path is gone, up to 10 minutes. A third `root moved` refusal of that `begin` is a "
-         "last re-run that still fails.",
-         "the two warm root-moved re-runs, the aside wait before each, and their end"),
+         "re-run that `begin` as **Dispatch: re-run limits** allows; before each re-run, when the refusal names an aside path "
+         "(`root moved aside by a sweep`), wait until that path is gone, up to 10 minutes. After a re-run succeeds,",
+         "the warm root-moved re-run and the aside wait before each"),
         ("Review scratch: root moved",
          "After a re-run succeeds, re-run `begin` with the "
          "same label and `--lane` for every warm reviewer of the round already dispatched, then send every "
@@ -1348,8 +1331,8 @@ class TestReviewScratchLifecycle:
         ("Review scratch: root moved", "a `recreated it empty` warning on that re-run is covered by this step.", (
          "the recreated warning on the re-run covered by root moved")),
         ("Review scratch: aside still there",
-         "If the path is still there after 10 minutes, treat it as a last re-run that still fails and tell the user what "
-         "**Dispatch: aside still there** says to tell them.",
+         "If the path is still there after 10 minutes, do not re-run: stop the remaining warm dispatches as **Review "
+         "scratch: refusals** says and tell the user what **Dispatch: aside still there** says to tell them.",
          "what to tell the user when the aside stays, by the Dispatch step that states it"),
         ("Review scratch: round recreated", "When a warm-lane `begin` warns that it `recreated it empty`", (
          "the trigger for the recreated-round recovery")),
@@ -2263,7 +2246,7 @@ class TestLeadFacingRules:
     @pytest.mark.parametrize("label, token", [
         ("Review scratch: refusals", "the round is ended as **Dispatch: round end** defines."),
         ("Review scratch: refusals", (
-         "A mid-round refusal is never the round-not-started case **Dispatch: `begin` refused** describes for the cold call.")),
+         "A mid-round refusal is never the round-not-started case **Dispatch: re-run limits** describes for the cold call.")),
         ("Review scratch: lane paths", (
          "The round's scratch end state, defined in **Dispatch: round end**, removes every lane with the round.")),
     ])
@@ -3096,11 +3079,10 @@ def _peer_review_paragraph(marker: str) -> str:
 
 @pytest.mark.parametrize("marker, clause", [
     ("**Review scratch: refusals.**",
-     "if the last re-run left for a refusal still fails, or on exit 3 or 5, stop the remaining warm dispatches and record the refusal "
+     "when it has no re-run left, or on exit 3 or 5, stop the remaining warm dispatches and record the refusal "
      "in the review doc — do not dispatch that reviewer or any later warm reviewer of the round,"),
-    ("**Review scratch: refusals.**",
-     "and the round is ended as **Dispatch: round end** defines. A warm-lane `begin` killed again on the one re-run "
-     "**Dispatch: `begin` killed or in the background** gives it is a last re-run that still fails. When an exit-2"),
+    ("**Dispatch: re-run limits.**",
+     "for a warm-lane `begin`, follow **Review scratch: refusals**."),
     ("If `end` exits 4,",
      ". if `end` exits 5, record the error and the round path in the review doc and continue."),
     ("**Dispatch: `begin` refused.**",
@@ -3108,15 +3090,77 @@ def _peer_review_paragraph(marker: str) -> str:
      "`stopped on an unexpected error`: it prints no json either, so do not dispatch into the round and "
      "surface the error to the user."),
 ], ids=[
-    "warm-begin-exit-3-or-5-stops-the-warm-dispatches", "warm-begin-killed-twice-is-a-failed-re-run",
+    "warm-begin-exit-3-or-5-stops-the-warm-dispatches", "warm-begin-with-no-re-run-left-follows-the-warm-refusals",
     "end-exit-5-is-recorded-and-the-round-goes-on",
     "cold-begin-exit-5-is-not-dispatched-into-and-is-surfaced",
 ])
 def test_peer_review_says_what_the_lead_does_on_a_begin_or_end_exit_5(marker, clause):
-    """A warm lane's begin that exits 3 or 5, or is killed twice, stops the remaining warm dispatches,
+    """A warm lane's begin that exits 3 or 5, or has no re-run left, stops the remaining warm dispatches,
     an end that exits 5 is recorded with the round path while the round goes on, and
     the cold lane's begin that exits 5 prints no JSON, is not dispatched into, and is
     surfaced to the user:
     each rule is bound from its sentence start through its action, so deleting the
     exit code, inverting the action or negating it reds here."""
     assert _folded(clause) in _peer_review_paragraph(marker), clause
+
+
+RE_RUN_LIMITS = (
+    "**Dispatch: re-run limits.** Each `begin` of a round, by label and lane, gets these re-runs: after a `root moved` "
+    "refusal, two; after an `another review-scratch command is working in root` refusal, one; after any other exit 1 or "
+    "2, one; after a kill, one; and, for the round-start `begin` only, after an exit 5, one; after the exit-3 sweep, one; "
+    "with the exit-3 override, one. Count each of these on its own for the whole round, whatever came between. The "
+    "`--lane` `begin` that **Review scratch: root moved** or **Review scratch: round recreated** runs for a reviewer "
+    "already dispatched is not a re-run, but its own re-runs use that lane's counts. When the way `begin` just stopped has "
+    "no re-run left: for the round-start `begin`, record the round as not started, as the \"Cold lane did not run\" line "
+    "with the refusal or error named, and stop the round; for a warm-lane `begin`, follow **Review scratch: refusals**."
+)
+# The ways a sentence can say how often a begin is re-run.
+RE_RUN_COUNT = re.compile(
+    r"\b(?:re-?run|retr(?:y|ied))\b[^.;:]{0,60}?\b(?:once|twice|at most|again)\b(?! (?:the aside|no sweep))"
+    r"|\b(?:one|two|second|third|last) (?:re-?runs?|retry|retries)\b"
+    r"|\b(?:second|third) (?:`[^`]*` )?(?:refusal|exit|kill|time)\b"
+    r"|\b(?:killed|refused|exits \d)\b[^.;:]{0,60}?\b(?:again|too|twice)\b"
+    r"|\bfirst `begin`",
+    re.IGNORECASE,
+)
+
+
+def _begin_re_run_counts(text: str) -> list[str]:
+    """Each count of a begin's re-runs in text, one paragraph at a time; an `end` or a sweep run again is not one."""
+    return [
+        hit.group()
+        for block in re.split(r"\n[ \t]*\n", text)
+        for sentence in re.split(r"(?<=[.;:]) ", " ".join(block.split()))
+        if "`begin`" in block and "`end`" not in sentence
+        for hit in RE_RUN_COUNT.finditer(sentence)
+    ]
+
+
+def test_the_limits_on_re_running_begin_stand_in_one_paragraph():
+    """How often a begin is re-run is stated in **Dispatch: re-run limits** only: its
+    text is bound whole, so a changed count reds here, and so does a count in any other
+    paragraph of the cold or warm steps."""
+    dispatch = _dispatch_block()
+    limits = _substep(dispatch, "Dispatch: re-run limits")
+    assert " ".join(limits.split()) == RE_RUN_LIMITS
+    rest = dispatch.replace(limits, "\n\n") + "\n\n" + _review_scratch_block()
+    assert _begin_re_run_counts(rest) == []
+
+
+@pytest.mark.parametrize("old", [
+    "re-run the same `begin` once with the same label",
+    "if that one is killed too, record the round as not started when it was the round-start `begin`",
+    "fix the flag the message names and re-run once, except that a `begin` refused with `root moved` waits",
+    "Re-run the same `begin` and handle the re-run's exit as for a first `begin`",
+    "On a second exit 5 of `begin`, record the round as not started",
+    "Re-run the same `begin` with the same label, at most twice",
+    "If this `begin` is refused with `root moved` a third time, no re-run is left",
+    "re-run the same `begin`. If it is refused the same way again, record the round",
+    "either retry the same `begin` once with an explicit `--min-free-gb` override",
+    "when the override retry of `begin` exits 3 too, record that line",
+    "if the last re-run left for a refused `begin` still fails",
+    "A third `root moved` refusal of that `begin` stops them",
+])
+def test_the_re_run_count_search_finds_each_earlier_wording(old):
+    """The search above is not blind: each wording these limits had before is found."""
+    assert _begin_re_run_counts(old) != [], old

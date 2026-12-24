@@ -9931,7 +9931,7 @@ def test_every_failure_and_keep_reason_shows_its_error_through_the_open_file_hin
     assert {kind: counts[kind] >= floor for kind, floor in _HINT_FLOORS.items()} == dict.fromkeys(_HINT_FLOORS, True), counts
 
 
-_HINT_FLOORS = {"failure": 16, "keep": 11, "refusal": 30, "warning": 12, "returned": 4}
+_HINT_FLOORS = {"failure": 16, "keep": 11, "refusal": 29, "warning": 12, "returned": 4}
 
 
 _EMFILE_ERROR = OSError(errno.EMFILE, os.strerror(errno.EMFILE))
@@ -10060,18 +10060,14 @@ def _hint_case(case, tmp_path, monkeypatch, capsys, hold):
         return _refused(lambda: rs.check_dir_safety(str(root), "root"))
     if case.startswith("lane-marker"):
         round_dir = make_round(root, "r01")
-        path = str(round_dir / lane_marker)
-        if case == "lane-marker-state":
-            _emfile_on(monkeypatch, "lstat", lambda p, *a, **k: os.fspath(p) == path)
-            return _refused(lambda: rs.lane_marker_state(str(round_dir), "cold"))
+        fd = hold(round_dir)
         if case == "lane-marker-verify":
             (round_dir / lane_marker).write_text("", encoding="utf-8")
-            fd = hold(round_dir)
             _emfile_on(monkeypatch, "stat", lambda p, *a, **k: p == lane_marker and k.get("dir_fd") == fd)
             return _refused(lambda: rs.write_lane_marker(str(round_dir), "cold", parent_fd=fd))
         if case == "lane-marker-create":
-            _emfile_on(monkeypatch, "open", lambda p, *a, **k: os.fspath(p) == path)
-            return _refused(lambda: rs.write_lane_marker(str(round_dir), "cold"), rs.UsageError)
+            _emfile_on(monkeypatch, "open", lambda p, *a, **k: p == lane_marker and k.get("dir_fd") == fd)
+            return _refused(lambda: rs.write_lane_marker(str(round_dir), "cold", parent_fd=fd), rs.UsageError)
         opened = _fds_opened_for(monkeypatch, lane_marker)
         real_close = os.close
 
@@ -10081,7 +10077,7 @@ def _hint_case(case, tmp_path, monkeypatch, capsys, hold):
                 raise OSError(errno.EMFILE, _EMFILE_TEXT)
 
         monkeypatch.setattr(rs.os, "close", closing)
-        return _refused(lambda: rs.write_lane_marker(str(round_dir), "cold"), rs.UsageError)
+        return _refused(lambda: rs.write_lane_marker(str(round_dir), "cold", parent_fd=fd), rs.UsageError)
     if case == "scan_rounds":
         make_round(root, "r01")
         fd = hold(root)
@@ -10170,7 +10166,7 @@ def _hint_case(case, tmp_path, monkeypatch, capsys, hold):
 
 @pytest.mark.parametrize("case", [
     "pin-open", "pin-fstat", "state_beneath", "path_state", "path_state_at", "marker-fstat", "marker-read", "marker-replace-unlink", "marker-create",
-    "marker-write", "refresh-open", "refresh-utime", "refresh-unlink", "lane-marker-state", "lane-marker-verify",
+    "marker-write", "refresh-open", "refresh-utime", "refresh-unlink", "lane-marker-verify",
     "lane-marker-create", "lane-marker-close", "check_dir_safety", "dir_unsafe_reason", "scan_rounds",
     "sweep-parent-open", "sweep-parent-fstat", "sweep-parent-scandir", "aside-stamp", "rename-back",
     "aside-name-stat", "aside-rename", "aside-restat", "ensure_root_at_path", "end-open", "prune-open",
@@ -13579,10 +13575,8 @@ def test_peer_review_tells_the_lead_what_a_begin_stopped_by_an_unexpected_error_
     sentence = (
         "Its `begin stopped before it finished` line names the rounds it pruned before the stop as "
         "`pruned=<labels>` (treat them as gone), each leftover as `failed=\"<path>\": \"<error>\"`, and each "
-        "round, `tmp`, lane or lane `tmp` directory it made and still holds as `made=`. Re-run the same `begin` once and handle the "
-        "re-run's exit as for a first `begin`: 0 or 4 as **Dispatch: `begin` created its round**, 1 or 2 as this "
-        "paragraph (a `root moved` refusal as **Dispatch: root moved**), and 3 as **Dispatch: exit 3**. On a second "
-        "exit 5, record the round as not started as the \"Cold lane did not run\" line with the error named."
+        "round, `tmp`, lane or lane `tmp` directory it made and still holds as `made=`. Re-run the same `begin` as "
+        "**Dispatch: re-run limits** allows. **Dispatch: root moved.**"
     )
     assert "5 when it stopped on an unexpected error, which the message names as `stopped on an unexpected error`" in text
     assert sentence in text
@@ -25654,7 +25648,7 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)  # as the
         "hand once their sessions are dead, names among those kept without judging them a root an earlier sweep could not "
         "delete and whose check this sweep did not finish (`sweep kept \"PATH\" without judging it: an earlier sweep could not "
         "delete it, and this sweep did not finish checking it: walk stopped at the entry limit; remove it by hand once its "
-        "session is dead`; a `begin` that goes on gives such a root no line), and counts the roots left aside because their names were taken (`a sweep run "
+        "session is dead`; a `begin` refused or failed after its sweep with exit 1 or 2 names it too, and one that goes on gives such a root no line), and counts the roots left aside because their names were taken (`a sweep run "
         f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h or more later judges them again`) and the "
         "roots kept for a passing reason, and it says when the sweep did not run, was disabled, or found "
         "its parent refused for its owner, mode or permissions and what that directory needs; any other error on the parent "
@@ -25823,29 +25817,28 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)  # as the
         "Inside a private root, `begin`, `end` and `prune` no longer refuse or skip a round that is "
         "group- or other-writable.",
         "Peer review: give each round a label no earlier round used and use it for every `begin` of that "
-        "round. Run the cold-lane `begin` with a shell timeout of at least 10 minutes, re-run it once with the "
+        "round. Run the cold-lane `begin` with a shell timeout of at least 10 minutes, re-run it with the "
         "same label if it is killed before printing its JSON, never stop it, and wait for it before "
         "running `end`. Run `end` with a shell timeout of at least 10 minutes, never stop it, wait for it "
         "before the next `begin` with that root, and run it once more if it ended without finishing. Build every "
         "sweep command from the session tag and the root's "
         "directory; the one `begin` prints is for a person at a terminal. When a round-start `begin`'s sweep left "
         "work, run the `sweep` command after dispatching the round's reviewers, without stopping it. A warm-lane `begin` "
-        "gets the same timeout and rules; one killed again on its one re-run stops the remaining warm dispatches, and "
+        "gets the same timeout and rules; one killed with no re-run left stops the remaining warm dispatches, and "
         "the reviewers already dispatched go on.",
         "Peer review, exit 3: when the refusal names the sweep command, run the sweep (built from the "
         "session tag and the root's directory, with the round-start `begin`'s `--orphan-hours` when it was "
         "given one), run it once more if it did not finish, then retry the same `begin`; only when no "
-        "command is named, or the retry exits 3 again, choose the free-space override or stop the round.",
+        "command is named, or no retry after the sweep is left, choose the free-space override or stop the round.",
         "Peer review, a moved root or a recreated round: wait up to 10 minutes for a named aside to go, "
         "otherwise tell the user the path, the one-hour wait and the rename-back (or, when `begin` will not "
         "rename it back, to copy what is needed out of it). Re-run `begin` with the "
         "same label (and `--lane` for each warm reviewer already dispatched), and send each reviewer "
-        "already dispatched a message to rebuild its scratch. A `begin` refused with `root moved` is re-run at most twice, "
-        "each time after that wait when the refusal names an aside; a third such refusal leaves the round not started or, for "
-        "a warm lane, stops the remaining warm dispatches. A round-start `begin` refused with exit 1 or 2 for another reason "
-        "is re-run once, and one that exits 3 again under a `--min-free-gb` override is not retried. A warm-lane `begin` "
-        "refused because another command removed its round, or started to, is re-run once before any reviewer is stopped, and "
-        "only a second refusal with either text stops them. On `end`'s aside warning, record the aside "
+        "already dispatched a message to rebuild its scratch. How often one `begin` of a round is re-run after each "
+        "kind of refusal, a kill, an exit 5 or an exit 3 is stated in one place, the **Dispatch: re-run limits** paragraph of "
+        "`peer-review.md`. With no re-run left the round is recorded as not started or, for a warm lane, the remaining warm "
+        "dispatches stop; the reviewers already dispatched are stopped too when the refusal says another command removed the "
+        "round, or started to. On `end`'s aside warning, record the aside "
         "and tell the user it may still hold the round. Record `end`'s warning that the root was moved aside or "
         "replaced during it, whatever its exit.",
         "Peer review, waiting on the user: say that a round with nothing written under its root for the "
@@ -25883,9 +25876,8 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)  # as the
         "differs), before `begin` starts to remove it is kept with `begin kept \"PATH\": it changed after begin listed the "
         "root`, and one it cannot hold open with `begin kept \"PATH\": cannot hold it open to check it is the round "
         "listed: ERROR`; neither counts as pruned or failed. One already gone counts as pruned.",
-        "- Peer review, exit 5: a round-start `begin` that stopped on an unexpected error is re-run once, and the "
-        "re-run's exit is handled as for a first `begin`; only a second exit 5 leaves the round not started, "
-        "recorded with the error (its `begin stopped before it finished` line names what was pruned and left). A "
+        "- Peer review, exit 5: a round-start `begin` that stopped on an unexpected error is re-run; with no re-run "
+        "left, the round is recorded as not started with the error (its `begin stopped before it finished` line names what was pruned and left). A "
         "warm-lane `begin` that exits 5 stops the remaining warm dispatches; an `end` that did is recorded with "
         "the error and the round path.",
         "A sweep error prints `sweep stopped: ERROR` and `begin` still creates its round. An error message "
@@ -25923,8 +25915,8 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)  # as the
         "removed the round, and prints the `root had no usable session marker; recreated` warning also when it then "
         "refuses.",
         "a `begin` that then fails removes that marker and does not print the warning, which it prints only when it "
-        "could not remove the marker. A failed `begin` names in `failed=` a lane marker it wrote and could not remove, in a "
-        "round it made or one that was there, and a `.pact-review-begun` it wrote in a round it made.",
+        "could not remove the marker. A `begin` that fails after it registered the lane names in `failed=` a lane marker it wrote and "
+        "could not remove, in a round it made or one that was there, and a `.pact-review-begun` it wrote in a round it made.",
         "Every directory a delete has emptied is checked, while still open, to be the one its name holds "
         "just before it is removed, so an empty directory renamed into that name meanwhile fails with "
         "`changed before removal` and is kept; a rename between that check and the removal is not covered. "
@@ -26939,8 +26931,8 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "is walked first and kept so only when it is judged stale; a round-start begin whose "
             "time budget is spent before its walk, or whose walk stops at its entry limit or time budget, keeps a root with "
             "no line, with the record unchanged, and neither lists it among the roots left for a later sweep nor "
-            "asks for the sweep command; only when that begin exits 3 does it name the root, as one an earlier sweep could "
-            "not delete and this sweep did not finish checking, to remove by hand once its session is dead.",
+            "asks for the sweep command; only when that begin is refused or fails after its sweep (exit 1, 2 or 3) does it "
+            "name the root, as one an earlier sweep could not delete and this sweep did not finish checking, to remove by hand once its session is dead.",
             "All of the sweep's records live in that root, so they last only for the session that wrote them: wrap-up "
             "removes them with the root, so a new session's first round can warn about the entry limit again and try "
             "again a root that cannot be deleted.",
