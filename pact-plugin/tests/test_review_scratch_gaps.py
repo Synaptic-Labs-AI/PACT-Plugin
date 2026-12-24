@@ -14,6 +14,7 @@ import multiprocessing
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -26,7 +27,7 @@ import pytest
 from helpers import CHILD_PYTHON
 
 import review_scratch  # pyright: ignore[reportMissingImports]  # conftest adds scripts/ to sys.path
-from test_review_scratch import _changelog_entry, _past_a_ctime_tick
+from test_review_scratch import _changelog_entry, _past_a_ctime_tick, _skip_where_an_open_directory_must_stay
 
 # Root ignores directory permission bits, so a chmod-based denial arm would fail there.
 needs_non_root = pytest.mark.requires_non_root
@@ -1562,6 +1563,7 @@ def test_an_exit_5_begin_never_names_a_directory_under_a_link_swapped_in(tmp_pat
     error leads to another tmp, which begin never made: made= still names the round's
     name (an entry is there) but not the tmp under the link, and no root-moved warning
     is given for a root that kept its name."""
+    _skip_where_an_open_directory_must_stay()
     root = tmp_path / "pact-review-3f2a9c1e"
     elsewhere = tmp_path / "elsewhere"
     (elsewhere / "tmp").mkdir(parents=True)
@@ -4023,6 +4025,8 @@ def test_another_delete_of_a_round_just_before_this_ones_first_open_is_no_error(
     first open is kept with a warning, and one it finished counts as pruned, both
     exit 0; a reviewer's change in that window still fails as before. So too when this
     command has opened another round it removes before it ('two')."""
+    if other == "finished":
+        _skip_where_an_open_directory_must_stay()
     command, _, two = command.partition("-")
     root = _whole_rounds(tmp_path)
     real = review_scratch._holds_listed
@@ -4291,6 +4295,7 @@ def test_a_begin_adding_a_lane_makes_an_older_round_the_newest_only_at_its_end(t
 def test_a_begin_refused_after_its_last_step_leaves_an_older_round_the_newest(tmp_path, capsys, monkeypatch):
     """A lane begin whose lane tmp goes just after it wrote the round's record is refused, but the
     round was there before it: it keeps that record, and the next prune --keep 1 keeps the round."""
+    _skip_where_an_open_directory_must_stay()
     root, real_replace = _whole_rounds(tmp_path), os.replace
 
     def replace(src, dst, **kwargs):
@@ -4596,6 +4601,8 @@ def test_a_begin_whose_round_a_delete_takes_around_its_record_refuses(tmp_path, 
     another begin, or one whose tmp, lane or lane's tmp is gone, is never handed out;
     another begin's round at the name, and the record another begin wrote in this one,
     are left alone."""
+    if what not in ("marked", "moved", "lane-moved"):
+        _skip_where_an_open_directory_must_stay()
     root = _whole_rounds(tmp_path)
     real = os.replace
 
@@ -4827,6 +4834,8 @@ def test_no_third_command_or_kill_loses_a_round_begun_beside_a_prune(tmp_path, c
     if other is not None:
         assert first.process.exitcode == review_scratch.OK
         assert other.result()[0] == review_scratch.OK, other.result()
+    else:
+        assert first.process.exitcode == -signal.SIGTERM
     assert run(capsys, *prune)[0] == review_scratch.OK
     assert all(path.is_dir() for path in lane_tmps) and not _marked(root / "r02"), _tree(root)
 
@@ -4921,6 +4930,8 @@ def test_a_root_gone_before_it_is_locked_is_never_worked_in(tmp_path, capsys, mo
     """The lock of a directory that is no longer the root is not the root's: the command
     opens what is at the path, or finds the root absent, and leaves the old one alone.
     The root goes while the command waits, or between its open and the lock it gets at once."""
+    if what == "removed":
+        _skip_where_an_open_directory_must_stay()
     root = _whole_rounds(tmp_path)
     old = root.parent / (f"{review_scratch.SWEEPING_PREFIX}{TAG}-424242-0badc0de" if what == "moved-aside" else "old")
     held = [] if when == "just-before-the-lock" else [_lock(root)]
@@ -5162,12 +5173,14 @@ def test_a_sweeps_failed_first_removal_leaves_the_round_unmarked(tmp_path, monke
 
 def test_a_sweep_takes_no_lock(tmp_path, capsys):
     """The age rule and the marker's heartbeat protect a root in use from a sweep, not the
-    lock: a stopped command that keeps it does not keep an idle root for ever."""
+    lock: where an open directory can be removed, a stopped command that keeps it does not
+    keep an idle root for ever."""
     root = _whole_rounds(tmp_path)
     fd = _lock(root)
     try:
         rc, _out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(tmp_path), "--orphan-hours", "24")
         assert rc == review_scratch.OK and root.exists(), err  # just made, so in use
+        _skip_where_an_open_directory_must_stay()
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(review_scratch, "_now", lambda: time.time() + 200 * HOUR)
             rc, _out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(tmp_path), "--orphan-hours", "24")
