@@ -3131,18 +3131,22 @@ RE_RUN_COUNT = re.compile(
     r"|\b(?:one|two|second|third|last) (?:re-?runs?|retry|retries)\b"
     r"|\b(?:second|third) (?:`[^`]*` )?(?:refusal|exit|kill|time)\b"
     r"|\b(?:killed|refused|exits \d)\b[^.;:]{0,60}?\b(?:again|too|twice)\b"
-    r"|\bfirst `begin`",
+    r"|\bfirst `begin`"
+    r"|\bonce more\b"
+    r"|\b(?:two|three|\d+) (?:more )?(?:times|attempts|tries|re-?runs|retries)\b"
+    r"|\bre-?run it once\b",
     re.IGNORECASE,
 )
 
 
 def _begin_re_run_counts(text: str) -> list[str]:
-    """Each count of a begin's re-runs in text, one paragraph at a time; an `end` or a sweep run again is not one."""
+    """Each count of a begin's re-runs in text, one paragraph at a time; a sentence about an `end` or the same sweep is
+    skipped, any other is searched whether or not its paragraph names `begin`."""
     return [
         hit.group()
         for block in re.split(r"\n[ \t]*\n", text)
         for sentence in re.split(r"(?<=[.;:]) ", " ".join(block.split()))
-        if "`begin`" in block and "`end`" not in sentence
+        if "`end`" not in sentence and "same sweep" not in sentence
         for hit in RE_RUN_COUNT.finditer(sentence)
     ]
 
@@ -3171,7 +3175,13 @@ def test_the_limits_on_re_running_begin_stand_in_one_paragraph():
     "when the override retry of `begin` exits 3 too, record that line",
     "if the last re-run left for a refused `begin` still fails",
     "A third `root moved` refusal of that `begin` stops them",
+    "If it is still refused, run the same `begin` once more, then stop.",
+    "Once the path is gone, re-run it once, then stop.",
+    "Run the same `begin` up to three times.",
+    "Run each `--lane` `begin` of this step no more than two times.",
+    "Then run that `begin` once more if it is refused.",
 ])
-def test_the_re_run_count_search_finds_each_earlier_wording(old):
-    """The search above is not blind: each wording these limits had before is found."""
+def test_the_re_run_count_search_finds_each_earlier_or_likely_wording(old):
+    """The search above is not blind: it finds each wording these limits had before and
+    others a later edit could bring back."""
     assert _begin_re_run_counts(old) != [], old

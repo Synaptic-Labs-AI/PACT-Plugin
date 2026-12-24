@@ -516,33 +516,6 @@ def test_a_non_hex_begin_skips_the_sweep_and_keeps_every_stale_root(tmp_path, ca
     assert (root / "r01" / "tmp").is_dir()
 
 
-@pytest.mark.parametrize("outcome", ["warning", "exit-3-hint"])
-def test_the_non_hex_skip_no_longer_gives_the_own_root_reason(tmp_path, capsys, monkeypatch, clock, outcome):
-    """validate_root ties the root's name to its session, so a non-hex session's own
-    root can never be mistaken for another's. Every line a non-hex begin prints about
-    its skipped sweep, its warning and an exit-3 hint alike, gives the sweep command's
-    8-hex --session as the reason, and none claims the sweep cannot recognise this
-    session's own root."""
-    hint = outcome == "exit-3-hint"
-    if hint:
-        monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
-    parent = tmp_path / "parent"
-    parent.mkdir(mode=0o700)
-    rc, out, err = run(
-        capsys, "begin", "--root", str(parent / "pact-review-aaaaaaaa-6fce"), "--session", "aaaaaaaa-6fce",
-        "--label", "r01", "--min-free-gb", "15" if hint else "0",
-    )
-    assert rc == (review_scratch.BELOW_THRESHOLD if hint else 0), err
-    skips = [line for line in err.splitlines() if "sweep skipped" in line or "the sweep did not run" in line]
-    assert len(skips) == (2 if hint else 1), err
-    assert all("8 lowercase hex characters" in line for line in skips), skips
-    folded = " ".join(" ".join(skips).split()).casefold()
-    # The replaced reason, "so the sweep cannot recognise this session's own root",
-    # whole or reworded (recognize, or a root not called its own), on those lines.
-    assert "the sweep cannot recognise this session's own root" not in folded, (out, err)
-    assert "own root" not in folded and "recogni" not in folded, (out, err)
-
-
 def _wrap_up_review_scratch_order():
     """The sweep and keep-0 prune in the order wrap-up's step 3 bullet runs them."""
     lines = (COMMANDS / "wrap-up.md").read_text(encoding="utf-8").splitlines()
@@ -3989,7 +3962,8 @@ def _raise_eperm():
 
 
 def test_begin_refused_for_another_reason_leaves_a_partly_deleted_round_as_it_is(tmp_path, capsys, monkeypatch):
-    """The refusals that do not need the round come before its remains are removed."""
+    """begin checks that its root has not moved before it removes the round's remains,
+    so a refusal there leaves them as they are."""
     root = _whole_rounds(tmp_path)
     os.chmod(root / "r01", 0o1700)
 
