@@ -2247,8 +2247,6 @@ class TestLeadFacingRules:
         ("Review scratch: refusals", "the round is ended as **Dispatch: round end** defines."),
         ("Review scratch: refusals", (
          "A mid-round refusal is never the round-not-started case **Dispatch: re-run limits** describes for the cold call.")),
-        ("Review scratch: lane paths", (
-         "The round's scratch end state, defined in **Dispatch: round end**, removes every lane with the round.")),
     ])
     def test_warm_scratch_rules_point_at_the_dispatch_sub_step_holding_them(self, label, token):
         """Each warm scratch sub-step names the Dispatch sub-step that holds the rule

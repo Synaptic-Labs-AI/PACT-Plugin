@@ -26,6 +26,7 @@ import pytest
 from helpers import CHILD_PYTHON
 
 import review_scratch  # pyright: ignore[reportMissingImports]  # conftest adds scripts/ to sys.path
+from test_review_scratch import _changelog_entry, _past_a_ctime_tick
 
 # Root ignores directory permission bits, so a chmod-based denial arm would fail there.
 needs_non_root = pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses directory permissions")
@@ -1009,7 +1010,9 @@ def test_begin_lane_refuses_a_lane_directory_made_after_its_check(lane_root, cap
     monkeypatch.setattr(review_scratch, "ensure_private_child", racing)
     rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
     assert rc == review_scratch.REFUSED, err
-    assert UNMARKED in err
+    line = _refusal_line(err)  # the lane's own refusal: one naming the round is read as the whole round's
+    assert line.startswith(f"review-scratch: refused: {UNMARKED}{_q(lane)}; ") and "; pruned=" in line, line
+    assert _q(lane_root / "r01") not in line, line
     assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
     assert (lane / "f2").read_text() == "keep"
 
@@ -1111,8 +1114,10 @@ def test_begin_lane_refuses_a_lane_filled_just_after_its_marker(lane_root, capsy
     monkeypatch.setattr(review_scratch, "write_lane_marker", filling)
     rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
     assert rc == review_scratch.REFUSED, err
-    assert f"{_q(lane)} {CHANGED} (it gained content); begin removed its own marker; if that directory" in err
-    assert "; begin left the lane it made in place; pruned=-" in err
+    line = _refusal_line(err)  # the lane's own refusal: one naming the round is read as the whole round's
+    assert line.startswith(f"review-scratch: refused: lane directory {_q(lane)} {CHANGED} (it gained content); "), line
+    assert "; begin removed its own marker; if that directory" in line, line
+    assert "; begin left the lane it made in place; pruned=-" in line and _q(lane_root / "r01") not in line, line
     assert not (lane_root / "r01" / ".pact-review-lane-sec-x").exists()
     assert (lane / "clone.txt").read_text() == "keep"
     assert f"failed={_q(lane)}" in err
@@ -1300,43 +1305,6 @@ def _refusal_line(err):
     lines = [line for line in err.splitlines() if line.startswith("review-scratch: refused: ")]
     assert len(lines) == 1, err
     return lines[0]
-
-
-@pytest.mark.parametrize("site", ["after-mkdir", "after-marker"])
-def test_a_lane_refusal_inside_begins_create_names_only_the_lane(lane_root, capsys, monkeypatch, site):
-    """The lane refusals raised while begin creates its directories reach the lead
-    as the lane's own refusal, never as 'cannot create scratch directory' naming the
-    round, which peer-review.md reads as a refusal for the whole round."""
-    round_dir, lane = lane_root / "r01", lane_root / "r01" / "sec-x"
-    if site == "after-mkdir":
-        real = review_scratch.ensure_private_child
-
-        def make_lane(parent_fd, name, display_path):
-            if name == "sec-x" and not lane.exists():
-                lane.mkdir()
-                (lane / "f2").write_text("keep")
-            return real(parent_fd, name, display_path)
-
-        monkeypatch.setattr(review_scratch, "ensure_private_child", make_lane)
-        head = f"review-scratch: refused: {UNMARKED}{_q(lane)}; "
-    else:
-        real = review_scratch.write_lane_marker
-
-        def fill_lane(*args, **kwargs):
-            created = real(*args, **kwargs)
-            (lane / "f2").write_text("keep")
-            return created
-
-        monkeypatch.setattr(review_scratch, "write_lane_marker", fill_lane)
-        head = f"review-scratch: refused: lane directory {_q(lane)} {CHANGED} (it gained content); "
-    rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
-    assert rc == review_scratch.REFUSED, err
-    line = _refusal_line(err)
-    assert line.startswith(head), line
-    assert "; pruned=" in line, line
-    assert "cannot create scratch directory" not in line, line
-    assert _q(round_dir) not in line, line
-    assert (lane / "f2").read_text() == "keep"
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 directory")
@@ -3443,6 +3411,8 @@ def test_a_killed_second_delete_never_takes_the_mark_off(tmp_path):
             break
         assert not (root / "r03").exists() or _marked(root / "r03"), step
         assert _tree(root / "r02") == WHOLE and not _marked(root / "r02"), step
+        if (root / "r03").exists():
+            os.chmod(root / "r03", 0o700)  # so an rm -r of the temp directory can remove it
     assert step > 20, step
 
 
@@ -3724,6 +3694,47 @@ def test_a_round_that_cannot_be_marked_loses_nothing_and_is_reported(tmp_path, c
     assert (root / "r02").exists() is (command == "end")
 
 
+@pytest.mark.parametrize("command, begun", [
+    ("end", False), ("prune", False), ("begin", False), ("prune", True), ("begin", True),
+], ids=["end-unmarkable", "prune-unmarkable", "begin-unmarkable", "prune-begun-again", "begin-begun-again"])
+def test_a_round_another_command_empties_as_its_delete_gives_up_is_kept(
+    tmp_path, capsys, monkeypatch, no_root_lock, command, begun
+):
+    """A delete that removes nothing from a round, since neither try could mark it or since
+    a begin recorded itself in it just after the mark, leaves the round there though
+    another command has emptied it by then."""
+    root = _whole_rounds(tmp_path)
+    r01, inode = root / "r01", os.lstat(root / "r01").st_ino
+    real, marks = os.fchmod, []
+
+    def empty():
+        for path in r01.iterdir():
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+
+    def fchmod(fd, mode):
+        if os.fstat(fd).st_ino != inode:
+            return real(fd, mode)
+        marks.append(bool(mode & stat.S_ISVTX))
+        if not begun:
+            if len(marks) == 2:
+                empty()
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        if not marks[-1]:
+            empty()
+        real(fd, mode)
+        if marks[-1]:
+            os.utime(r01 / BEGUN, (time.time(), time.time()))
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "fchmod", fchmod)
+        rc, _out, err = run(capsys, *_COMMANDS[command](root))
+    assert marks == ([True, False] if begun else [True, True]) and r01.is_dir() and _tree(r01) == [], (marks, err)
+    if begun:
+        assert rc == review_scratch.OK and f"{command} kept {_q(r01)}: it changed after" in err, err
+    else:
+        assert rc == review_scratch.DELETE_FAILED and f"failed={_q(r01)}: " in err, err
+
+
 @pytest.mark.parametrize("mode", [0o1700, 0o1500], ids=["owner-bits-set", "owner-write-missing"])
 def test_a_delete_that_enters_a_marked_round_keeps_its_mark(tmp_path, mode):
     """A sweep that enters a round an earlier delete marked, and stops there, leaves
@@ -3829,6 +3840,7 @@ def test_begin_refusing_a_partly_deleted_round_says_when_its_root_moved(tmp_path
     lines = [line for line in err.splitlines() if " during the begin command" in line]
     was = {"here": [], "gone": ["moved aside"], "replaced": ["replaced"]}[place]
     assert len(lines) == len(was), err
+    assert err.partition("review-scratch: refused: ")[0].count(" during the begin command") == len(was), err  # before the refusal
     for line, how in zip(lines, was):
         assert line.startswith(f"review-scratch: warning: root {_q(root)} was {how} during the begin command"), err
 
@@ -3927,7 +3939,7 @@ def test_a_round_its_own_delete_started_is_a_failure_when_its_state_cannot_be_re
         blind[:] = [item for item in blind if item != fd]
         real_close(fd)
 
-    time.sleep(0.05)  # so the delete's ctime differs from the listing's
+    _past_a_ctime_tick()  # so the delete's ctime differs from the listing's
     with monkeypatch.context() as mp:
         mp.setattr(os, "unlink", unlink)
         mp.setattr(os, "fstat", fstat)
@@ -3962,7 +3974,7 @@ def test_a_round_begun_again_after_a_try_that_removed_nothing_is_kept(tmp_path, 
                 (r01 / "LIVE-WORK").write_text("x", encoding="utf-8")
                 os.utime(r01 / BEGUN, (time.time(), time.time()))
 
-    time.sleep(0.05)  # so the write's ctime differs from the listing's
+    _past_a_ctime_tick()  # so the write's ctime differs from the listing's
     with monkeypatch.context() as mp:
         mp.setattr(os, "fchmod", fchmod)
         mp.setattr(review_scratch, "_remove_tree_at", remove_tree_at)
@@ -4044,7 +4056,7 @@ def test_another_delete_of_a_round_just_before_this_ones_first_open_is_no_error(
     def then_other(root_fd, label, *args):
         held = real(root_fd, label, *args)
         if label == "r01":
-            time.sleep(0.05)  # past a ctime tick
+            _past_a_ctime_tick()  # so its ctime differs from the listing's
             if other == "started":
                 os.chmod(root / label, 0o1700)
             elif other == "finished":
@@ -4717,7 +4729,7 @@ def test_a_changed_round_prune_kept_that_is_gone_by_its_report_is_not_called_pru
 
     def scan(*args, **kwargs):
         listed = real_scan(*args, **kwargs)
-        time.sleep(0.05)  # so the write's ctime differs from the listing's
+        _past_a_ctime_tick()  # so the write's ctime differs from the listing's
         (root / "r01" / "late").touch()
         return listed
 
@@ -4839,6 +4851,7 @@ def test_no_third_command_or_kill_loses_a_round_begun_beside_a_prune(tmp_path, c
         assert rc == review_scratch.OK, err
         lane_tmps.append(Path(json.loads(out)["lane_tmp"]))
     if other is not None:
+        assert first.process.exitcode == review_scratch.OK
         assert other.result()[0] == review_scratch.OK, other.result()
     assert run(capsys, *prune)[0] == review_scratch.OK
     assert all(path.is_dir() for path in lane_tmps) and not _marked(root / "r02"), _tree(root)
@@ -5248,15 +5261,14 @@ def test_help_states_the_root_lock(help_text, clause):
 
 def test_the_changelog_and_command_files_state_the_root_lock():
     repo = Path(__file__).resolve().parents[2]
-    changelog = " ".join((repo / "CHANGELOG.md").read_text(encoding="utf-8").split())
+    changelog = _changelog_entry()
     assert "`begin`, `prune` and `end` lock the root while they work, so one of them at a time works in it." in changelog
-    limit = f"{review_scratch.ROOT_LOCK_SECONDS:g} s"
     assert ("A `sweep` takes no lock, and where the filesystem has none the commands work without it, as before."
             in changelog)
-    assert f"Another command waits up to {limit}, then refuses with exit 2" in changelog
+    assert "Another command waits up to 90 s, then refuses with exit 2" in changelog
     assert ("A root removed or moved during the wait is opened again, and `begin` refuses (exit 2) one that became group- "
             "or other-writable during it.") in changelog
-    assert f"COMMAND waited {limit} and removed and made no round; re-run COMMAND once that command has ended`" in changelog
+    assert "COMMAND waited 90 s and removed and made no round; re-run COMMAND once that command has ended`" in changelog
     refusal = "`another review-scratch command is working in root`"
     wait = "wait for every review-scratch command of this session still running in the background to finish, then "
     commands = repo / "pact-plugin" / "commands"
@@ -5326,7 +5338,7 @@ def test_help_states_the_unfinished_delete_rules(help_text, clause):
 
 
 def test_the_changelog_states_the_unfinished_delete_rules():
-    text = " ".join((Path(__file__).resolve().parents[2] / "CHANGELOG.md").read_text(encoding="utf-8").split())
+    text = _changelog_entry()
     for clause in (
         "it sets the sticky bit on the round's directory (when it cannot, it removes nothing from that round and reports "
         "it), and `prune` and `begin` remove every round that carries it, outside the `--keep` count, also when you set or "
