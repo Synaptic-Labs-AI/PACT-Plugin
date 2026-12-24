@@ -370,9 +370,10 @@ made no round; re-run it once the other has ended. A killed command leaves no
 lock; a suspended one keeps it. When the root was removed or moved while a
 command waited, the command opens what is then at the path, up to {ROOT_LOCK_OPENS} times, or
 finds the root absent. A sweep neither takes the lock nor waits for it. Where
-the filesystem has no such lock (some network filesystems), or beside a command
-of an older version, commands can overlap: a third command, or one killed at
-the wrong moment, can then delete a round that was just begun again.
+the lock cannot be taken (some network filesystems have none), a command goes
+on without it. There, or beside a command of an older version, commands can
+overlap: a third command, or one killed at the wrong moment, can then delete a
+round that was just begun again.
 
 Unfinished deletes. Just before a delete by end, prune, begin or a sweep
 removes the first thing from a round, it sets the sticky bit on the round's
@@ -498,12 +499,13 @@ When a delete of the round --label names was started and not finished (see
 Unfinished deletes in review-scratch --help), begin removes what is left of it
 together with the rounds it prunes, once its first checks (its arguments, the
 root and the root's marker) have passed, lists it in pruned= and makes the
-round afresh. A later refusal can still follow the removal (exit 3 for free
-space, or a root that has moved by then): the remains are gone, and pruned= in
-the refusal names the round. When it cannot remove it, or, where commands can
-overlap (see One at a time there) or beside a sweep, another command starts to
-delete the round before begin has opened it, begin refuses (exit 2) and does
-not use it; a warning says when the root was moved aside or replaced by then.
+round afresh. A later refusal can still follow the removal (such as exit 3 for
+free space, or a root that has moved by then): the remains are gone, and
+pruned= in the refusal names the round. When it cannot remove it, or, where
+commands can overlap (see One at a time there) or beside a sweep, another
+command starts to delete the round before begin has opened it, begin refuses
+(exit 2) and does not use it; a warning says when the root was moved aside or
+replaced by then.
 
 Begin's last step is the .pact-review-begun file that makes its round the
 newest (see Newest rounds in review-scratch --help). When it cannot write that
@@ -520,8 +522,12 @@ round, or started to, while begin was creating it'); a removal that makes an
 earlier step fail is refused with that step's error. Either way, re-run begin.
 
 A begin with --lane that finds its round missing, or removes what a started
-delete left of it, creates it empty and warns ('recreated it empty'): send the
-rebuild message to the round's reviewers already dispatched.
+delete left of it, creates it empty and warns ('recreated it empty'). One that
+finds its round there without a .pact-review-begun file (removed and made again
+by something other than begin, made by an older version, or left by a begin
+stopped before its last step) uses it and warns that the file was not there.
+After either warning, send the rebuild message to the round's reviewers already
+dispatched.
 
 Begin removes only the rounds it listed, each checked to be the very directory
 listed and held open until its removal (see Deletion in review-scratch --help):
@@ -4085,14 +4091,7 @@ def _valid_unreadable_dir(item):
 def _unreadable_dir_unchanged(record, fd):
     """True unless record names an unreadable directory that is gone or changed
     (its permissions restored, or another directory now at its path)."""
-    item = record.get("dir")
-    if item is None:
-        return True
-    try:
-        st = _lstat_beneath(fd, item["path"])
-    except (OSError, TypeError, KeyError, ValueError):
-        return False
-    return (st.st_dev, st.st_ino, st.st_ctime_ns) == (item["dev"], item["ino"], item["ctime_ns"])
+    return _unchanged_beneath(record.get("dir"), fd)
 
 
 def _stuck_entry_matches(record, fd):
@@ -4102,18 +4101,21 @@ def _stuck_entry_matches(record, fd):
     gone; the entry the delete could not remove pins the match to that aside. A
     record with no entry (the aside itself would not go) is matched by its four
     stamps in _sweep_cache_hit instead. Its change time must match too, so an entry
-    re-made on a reused inode does not inherit the record. An entry that cannot be
-    looked up does not match, whatever the error.
+    re-made on a reused inode does not inherit the record.
     """
-    entry = record.get("entry")
-    if entry is None:
+    return _unchanged_beneath(record.get("entry"), fd)
+
+
+def _unchanged_beneath(item, fd):
+    """True when a record names no item, or its path below fd still has the device,
+    inode and change time stored. One that cannot be looked up has changed, whatever the error."""
+    if item is None:
         return True
     try:
-        rel, *stored = entry["path"], entry["dev"], entry["ino"], entry["ctime_ns"]
-        st = _lstat_beneath(fd, rel)
+        st = _lstat_beneath(fd, item["path"])
+        return (st.st_dev, st.st_ino, st.st_ctime_ns) == (item["dev"], item["ino"], item["ctime_ns"])
     except (OSError, TypeError, KeyError, ValueError):
         return False
-    return [st.st_dev, st.st_ino, st.st_ctime_ns] == stored
 
 
 def _lstat_beneath(dir_fd, rel, open_flag=os.O_RDONLY):
@@ -5284,8 +5286,8 @@ def _lock_root(root_fd, root_real, command, deadline):
     """Take the lock that lets one begin, prune or end at a time work in a root, held
     until root_fd is closed or the process ends; False when root_real no longer names
     the open root, so the caller opens it again. Everything a command decides on must
-    be read after this. Where the filesystem has no such lock (any error but a busy
-    one) the command goes on without it."""
+    be read after this. Where the lock cannot be taken (any error but a busy one)
+    the command goes on without it."""
     while True:
         busy = False
         try:
@@ -6543,6 +6545,7 @@ def cmd_begin(args, progress=None):
         # Set from this call's own mkdirs below, never from a check made before the
         # sweep: a same-label begin can create the round while the sweep runs.
         created_round = created_tmp = created_lane = created_lane_tmp = made_marker = False
+        no_record = False  # a round begin found, not made, had no begin record
         registered = None  # the warning that begin registered a lane it found, taken back with the marker
         round_fd = tmp_fd = lane_fd = lane_tmp_fd = lane_st = round_st = record_st = None
     except BaseException:
@@ -6910,6 +6913,11 @@ def cmd_begin(args, progress=None):
                         f"its marker leaves; begin registered it"
                     )
                     warnings.append(registered)
+            # Judged in the round begin holds, so one removed and made again since the
+            # checks above is seen too.
+            no_record = not created_round and _state_beneath(
+                round_fd, BEGIN_RECORD, os.path.join(round_dir, BEGIN_RECORD), "cannot verify begin record"
+            ) is None
             # Last, so a begin that stops before it never makes its round the newest. Until
             # it is there a prune that overlaps this begin (no lock, or an older version) can
             # remove the round, so what begin hands out is judged after it.
@@ -7126,6 +7134,11 @@ def cmd_begin(args, progress=None):
             f"review-scratch: warning: round {args.label} {found} this --lane "
             f"begin recreated it empty: {quoted(round_dir)}; send the rebuild message to the "
             f"round's reviewers already dispatched\n"
+        )
+    elif args.lane is not None and no_record:
+        sys.stderr.write(
+            f"review-scratch: warning: round {args.label} was there without a {BEGIN_RECORD} file: "
+            f"{quoted(round_dir)}; send the rebuild message to the round's reviewers already dispatched\n"
         )
     return DELETE_FAILED if failures else OK
 

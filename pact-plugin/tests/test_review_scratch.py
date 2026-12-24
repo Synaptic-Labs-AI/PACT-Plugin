@@ -14911,9 +14911,73 @@ def test_a_lane_begin_that_recreates_its_round_warns(tmp_path, capsys, monkeypat
         f"{_q(payload['round_dir'])}; {RECREATED_ROUND_TAIL}"
     )
     assert (line in err) is warns, err
-    assert (f"this --lane begin {_peer_review_trigger('recreated it empty')}: " in err) is warns, err
-    if not warns:
-        assert "recreated it empty" not in err, err
+    trigger = _peer_review_trigger("send the rebuild message")
+    assert err.count(trigger) == warns, err
+
+
+@pytest.mark.parametrize("case, warns", [
+    ("made-again-by-a-reviewer", True),
+    ("record-missing", True),
+    ("record-gone-after-the-first-checks", True),
+    ("round-start", False),
+])
+def test_a_lane_begin_that_finds_its_round_without_a_begin_record_warns_once(tmp_path, capsys, monkeypatch, case, warns):
+    """The warning says only what was found, ends in the phrase peer-review.md acts on, and
+    is gone once a begin has written the record. The record is looked for in the round begin
+    holds, so one that goes after begin's first checks is noticed too."""
+    root = tmp_path / f"pact-review-{OWN}"
+    base = ["begin", "--root", str(root), "--session", OWN, "--label", "r01", "--min-free-gb", "0"]
+    assert run(capsys, *base)[0] == 0
+    record = root / "r01" / review_scratch.BEGIN_RECORD
+    if case == "made-again-by-a-reviewer":
+        shutil.rmtree(root / "r01")
+        (root / "r01" / "one" / "notes").mkdir(parents=True)
+    elif case == "record-gone-after-the-first-checks":
+        real_measure = review_scratch.measure_free
+
+        def drop_record(path):
+            record.unlink(missing_ok=True)
+            return real_measure(path)
+
+        monkeypatch.setattr(review_scratch, "measure_free", drop_record)
+    else:
+        record.unlink()
+    args = base if case == "round-start" else [*base, "--lane", "two"]
+    rc, _, err = run(capsys, *args)
+    assert rc == 0, err
+    line = (
+        f"review-scratch: warning: round r01 was there without a {review_scratch.BEGIN_RECORD} file: "
+        f"{_q(root / 'r01')}; {RECREATED_ROUND_TAIL}\n"
+    )
+    assert (line in err) is warns, err
+    assert err.count(_peer_review_trigger("send the rebuild message")) == warns, err
+    monkeypatch.undo()
+    rc, _, err = run(capsys, *base, "--lane", "three")
+    assert rc == 0 and "send the rebuild message" not in err, err
+
+
+def test_a_begin_record_that_cannot_be_inspected_late_refuses_and_takes_back_the_lane(tmp_path, capsys, monkeypatch):
+    root = tmp_path / f"pact-review-{OWN}"
+    base = ["begin", "--root", str(root), "--session", OWN, "--min-free-gb", "0"]
+    assert run(capsys, *base, "--label", "r01")[0] == 0
+    assert run(capsys, *base, "--label", "r02")[0] == 0
+    record = root / "r02" / review_scratch.BEGIN_RECORD
+    before = record.stat()
+    real_state = review_scratch._state_beneath
+
+    def fail_late(dir_fd, rel, *args):
+        if rel == review_scratch.BEGIN_RECORD:  # the late look, from the round itself
+            raise review_scratch.Refusal(f"cannot verify begin record {_q(record)}: boom")
+        return real_state(dir_fd, rel, *args)
+
+    monkeypatch.setattr(review_scratch, "_state_beneath", fail_late)
+    rc, out, err = run(capsys, *base, "--label", "r02", "--lane", "two", "--keep", "1")
+    assert (rc, out) == (review_scratch.REFUSED, ""), err
+    assert f"cannot verify begin record {_q(record)}: boom; pruned=r01" in err, err
+    assert "send the rebuild message" not in err, err
+    assert sorted(p.name for p in (root / "r02").iterdir()) == [review_scratch.BEGIN_RECORD, "tmp"]
+    after = record.stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
 
 
 @needs_non_root
@@ -25786,7 +25850,10 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)
         "and this --lane begin recreated it empty: \"ROUND\"; send the rebuild message to the round's "
         "reviewers already dispatched`. When the round was there but its delete had been started, the warning says "
         "`round LABEL was marked as being deleted, so begin removed what was left of it and this --lane begin recreated "
-        "it empty` instead.",
+        "it empty` instead. One that finds its round there without a `.pact-review-begun` file (made again by something "
+        "other than `begin`, made by an older version, or left by a stopped `begin`) uses it and warns `round LABEL was there "
+        "without a .pact-review-begun file: \"ROUND\"; send the rebuild message to the round's reviewers already "
+        "dispatched`. The lead acts on both warnings by their `send the rebuild message`.",
         "A `begin` that fails while creating its round removes only the directories it made that are "
         "still empty, and names any other in `failed=`, so a concurrent same-label `begin` never loses "
         "the other run's round.",
@@ -25909,7 +25976,8 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)
         "A caller mistake is a usage error (exit 1), checked before any safety refusal: a malformed or "
         "too-long `--session`, `--label` or `--lane`, a flag that takes a value given more than once "
         "(such as `prune --keep 5 --keep 0`), or a relative `--root` or `--parent` or one with a `..` "
-        "component.",
+        "component. Before, the malformed or too-long values and such a `--root` were refusals (exit 2), and a repeated "
+        "flag took its last value.",
         "An unexpected error in any command exits 5 with one last line, `review-scratch: error: COMMAND stopped "
         "on an unexpected error: \"TYPE: MESSAGE\"`, and no traceback; before it, `begin` and `prune` print their "
         "warnings and `COMMAND stopped before it finished: pruned=LABELS` with any `failed=` and, for `begin`, "
@@ -25939,14 +26007,15 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)
         "Peer review, a moved root or a recreated round: wait up to 10 minutes for a named aside to go, "
         "otherwise tell the user the path, the one-hour wait and the rename-back (or, when `begin` will not "
         "rename it back, to copy what is needed out of it). Re-run `begin` with the "
-        "same label (and `--lane` for each warm reviewer already dispatched), and send each reviewer "
+        "same label (and `--lane` for each warm reviewer already dispatched whose lane marker is gone, with "
+        "`--min-free-gb 0`), and send each reviewer "
         "already dispatched a message to rebuild its scratch. How often one `begin` of a round is re-run after each "
         "kind of refusal, a kill, an exit 5 or an exit 3 is stated in one place, the **Dispatch: re-run limits** paragraph of "
         "`peer-review.md`. With no re-run left the round is recorded as not started or, for a warm lane, the remaining warm "
-        "dispatches stop; the reviewers already dispatched are stopped too when the refusal says another command started to "
-        "delete the round, or removed it and its directory is gone. A dispatched reviewer whose lane cannot be registered "
+        "dispatches stop; the reviewers already dispatched are stopped too when the round is gone or its delete was "
+        "started. A dispatched reviewer whose lane cannot be registered "
         "again is stopped, and the others still get the rebuild message; reviewers already dispatched also get it after a "
-        "warm-lane `begin` was killed, or exited 5 after making the round. On `end`'s aside warning, record the aside "
+        "warm-lane `begin` needed a re-run, or stopped for good with the round still there. On `end`'s aside warning, record the aside "
         "and tell the user it may still hold the round. Record `end`'s warning that the root was moved aside or "
         "replaced during it, whatever its exit.",
         "Peer review, waiting on the user: say that a round with nothing written under its root for the "
@@ -26749,8 +26818,10 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "'begin kept PATH: it changed after begin listed the root', and one it cannot hold open with 'begin kept "
             "PATH: cannot hold it open to check it is the round listed: ERROR'; neither counts as pruned or failed. "
             "One already gone counts as pruned.",
-            "A begin with --lane that finds its round missing, or removes what a started delete left of it, creates it empty and warns ('recreated it empty'): send "
-            "the rebuild message to the round's reviewers already dispatched.",
+            "A begin with --lane that finds its round missing, or removes what a started delete left of it, creates it empty and warns ('recreated it empty'). "
+            "One that finds its round there without a .pact-review-begun file (removed and made again by something other than "
+            "begin, made by an older version, or left by a begin stopped before its last step) uses it and warns that the file "
+            "was not there. After either warning, send the rebuild message to the round's reviewers already dispatched.",
             "Missing parent components of the root are created 0o700",
             "never a reviewer's clone that happens to contain a tmp/ directory",
             "begin refuses (exit 2, 'root moved while begin was opening or reading it ... re-run begin'), as it does "

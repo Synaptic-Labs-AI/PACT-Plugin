@@ -1400,27 +1400,12 @@ def test_a_begin_with_an_underflowing_orphan_age_is_refused(tmp_path, capsys):
     assert not (tmp_path / "pact-review-3f2a9c1e").exists()
 
 
-def test_root_moved_stops_a_reviewer_whose_lane_rerun_finds_its_lane_unmarked():
-    """After a root moved, a dispatched warm reviewer can recreate its lane by writing
-    into it before the lead's --lane re-run, which then refuses it as unmarked; the
-    lead stops that reviewer and redispatches it next round, the other dispatches go on."""
-    text = " ".join((COMMANDS / "peer-review.md").read_text(encoding="utf-8").split())
-    assert (
-        "A `--lane` `begin` for a reviewer already dispatched, in this step or in **Review scratch: round "
-        "recreated**, that refuses with `lane directory exists without its marker` means that "
-        "reviewer recreated its lane by writing into it: stop that reviewer with `TaskStop` instead of sending "
-        "it the rebuild message, record the refusal and its lane path in the review doc, and dispatch that "
-        "reviewer again in the next round, so no reviewer goes on working in a lane no marker registers; the "
-        "remaining warm dispatches go ahead."
-    ) in text
-
-
 def test_the_refusal_route_reads_the_refused_path_not_failed_entries():
     """peer-review.md's round-path stop keys on the path the refusal itself names; a
     failed= entry (what a rolled-back begin left) never sends a reader there."""
     text = " ".join((COMMANDS / "peer-review.md").read_text(encoding="utf-8").split())
     assert (
-        "end the round at that end state. Judge this by the path the refusal itself refuses, never by a "
+        "end the round as **Dispatch: round end** defines. Judge this by the path the refusal itself refuses, never by a "
         "leftover it lists from a rolled-back `begin`."
     ) in text
 
@@ -5224,8 +5209,8 @@ def test_a_begin_changes_the_mode_of_a_round_it_opens_only_when_it_is_not_0700(t
     ("HELP_MAIN", "begin, prune and end lock the root while they work, so that one of them at a time works in it: "),
     ("HELP_MAIN", "A killed command leaves no lock; a suspended one keeps it."),
     ("HELP_MAIN", "A sweep neither takes the lock nor waits for it."),
-    ("HELP_MAIN", "Where the filesystem has no such lock (some network filesystems), or beside a command of an older "
-                  "version, commands can overlap: a third command, or one killed at the wrong moment, can then delete a "
+    ("HELP_MAIN", "Where the lock cannot be taken (some network filesystems have none), a command goes on without it. There, "
+                  "or beside a command of an older version, commands can overlap: a third command, or one killed at the wrong moment, can then delete a "
                   "round that was just begun again."),
     ("HELP_MAIN", f"opens what is then at the path, up to {review_scratch.ROOT_LOCK_OPENS} times, or finds the root absent."),
 ])
@@ -5237,8 +5222,8 @@ def test_the_changelog_and_command_files_state_the_root_lock():
     repo = Path(__file__).resolve().parents[2]
     changelog = _changelog_entry()
     assert "`begin`, `prune` and `end` lock the root while they work, so one of them at a time works in it." in changelog
-    assert ("A `sweep` takes no lock, and where the filesystem has none the commands work without it, as before."
-            in changelog)
+    assert ("A `sweep` takes no lock, and where the lock cannot be taken (some network filesystems have none) the commands work without "
+            "it, as before." in changelog)
     assert "Another command waits up to 90 s, then refuses with exit 2" in changelog
     assert ("A root removed or moved during the wait is opened again, and `begin` refuses (exit 2) one that became group- "
             "or other-writable during it.") in changelog
@@ -5255,8 +5240,7 @@ def test_the_changelog_and_command_files_state_the_root_lock():
         f"**Dispatch: root moved** and an {refusal} refusal follows **Dispatch: root in use**. `begin` exits 5",
         f"**Dispatch: root in use.** Nothing is wrong with the root when a `begin` is refused with {refusal}: {wait}re-run "
         "the same `begin` as **Dispatch: re-run limits** allows.",
-        f"**Review scratch: root moved** and an {refusal} refusal follows **Dispatch: root in use**; when it has no re-run left,",
-        f"When an exit-2 refusal other than `root moved` or {refusal} names the round's own path",
+        f"**Review scratch: root moved** and an {refusal} refusal follows **Dispatch: root in use**. Do not",
         f"If `end` is refused with {refusal}, {wait}run the same `end` once more.",
     ):
         assert clause in review, clause
@@ -5301,7 +5285,7 @@ def test_the_changelog_and_command_files_state_the_root_lock():
                   "back to the root's name is not kept."),
     ("HELP_BEGIN", "begin removes what is left of it together with the rounds it prunes, once its first checks (its arguments, "
                    "the root and the root's marker) have passed, lists it in pruned= and makes the round afresh. A later "
-                   "refusal can still follow the removal (exit 3 for free space, or a root that has moved by then): the "
+                   "refusal can still follow the removal (such as exit 3 for free space, or a root that has moved by then): the "
                    "remains are gone, and pruned= in the refusal names the round. When it cannot remove it, or, where "
                    "commands can overlap (see One at a time there) or beside a sweep, another command starts to delete the "
                    "round before begin has opened it, begin refuses (exit 2) and "
