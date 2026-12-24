@@ -682,20 +682,25 @@ class TestArmAShellShapeLint:
         # A runner can slow down for part of a second. One short run fits between two such
         # phases and one long run does not, so the two sides are never compared run by run:
         # both take the same time, four short runs go before each long one and four after,
-        # and the sums of five rounds are compared. The first size only stops a scan that
-        # is quadratic in every word before the second size keeps it busy for hours; the
-        # limit of the second is below the 2.3 of a scan that rereads for a tenth of its words.
+        # and the sums of five rounds are compared. A core that slows down a lot can still
+        # tip one try over the limit, so only three tries in a row fail. The first size only
+        # stops a scan that is quadratic in every word before the second size keeps it busy
+        # for hours; the limit of the second is below the 2.3 of a scan that rereads for a
+        # tenth of its words.
         for size, limit in ((3_000, 4), (30_000, 1.5)):
             short_unit = word * (size // len(word))
             long_unit = short_unit * 8
-            short = long = 0.0
-            for _ in range(5):
-                short += sum(scan_cpu_time(short_unit) for _ in range(4))
-                long += scan_cpu_time(long_unit)
-                short += sum(scan_cpu_time(short_unit) for _ in range(4))
-            assert long / short < limit, (
-                f"{long / short:.2f}x the CPU time for the same words in one text of {len(long_unit):,} "
-                f"characters ({short:.4f} s in eighths, {long:.4f} s in one)"
+            ratios = []
+            while len(ratios) < 3 and min(ratios, default=limit) >= limit:
+                short = long = 0.0
+                for _ in range(5):
+                    short += sum(scan_cpu_time(short_unit) for _ in range(4))
+                    long += scan_cpu_time(long_unit)
+                    short += sum(scan_cpu_time(short_unit) for _ in range(4))
+                ratios.append(long / short)
+            assert min(ratios) < limit, (
+                f"{', '.join(f'{ratio:.2f}' for ratio in ratios)}x the CPU time for the same words in one "
+                f"text of {len(long_unit):,} characters as in eighths of it, limit {limit}"
             )
 
     @pytest.mark.parametrize("enabled", [True, False])
