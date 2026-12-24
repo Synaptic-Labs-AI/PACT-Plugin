@@ -2611,6 +2611,28 @@ def _state_unlistable_notes(left):
     left.at("rmdir_root", before=left.notes, after=left.unlistable)
 
 
+def _state_late_entry_that_cannot_be_inspected(left):
+    real = os.scandir
+
+    class Unreadable:
+        name = "z-note"
+
+        def stat(self, **_kwargs):
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    def scandir(path):
+        with real(path) as found:
+            entries = sorted(found, key=lambda entry: entry.name)
+        return contextlib.nullcontext([Unreadable() if entry.name == "z-note" else entry for entry in entries])
+
+    def late():
+        left.notes("a-note")
+        left.notes("z-note")
+
+    left.at("rmdir_root", before=late)
+    left.at("look_at_left_root", before=lambda: left.patch.setattr(review_scratch.os, "scandir", scandir))
+
+
 def _state_unlistable_once_opened(left):
     def denied(*_args, **_kwargs):
         raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
@@ -2692,6 +2714,7 @@ _LEFT_STATES = [
     (_state_empty, 4, "can", True, [], []),
     (_state_unlistable_round, 4, "can", True, [], []),
     (_state_unlistable_notes, 4, "can", False, [], []),
+    (_state_late_entry_that_cannot_be_inspected, 4, "can", False, [], []),
     (_state_unlistable_once_opened, 0, "can", False, ["notes"], []),
     (_state_shared, 0, "can", False, [], []),
     (_state_moved_aside, 0, None, None, ["notes"], []),
@@ -2938,20 +2961,26 @@ def test_without_o_path_an_unreadable_directory_on_another_device_keeps_its_mode
 @needs_non_root
 def test_begin_names_a_kept_round_that_is_a_mount_once_in_failed(tmp_path, capsys, monkeypatch):
     """A kept round that is itself a mount, found by the tmp clear, is not cleared
-    for lanes too, so failed= names it once."""
+    for lanes too, so failed= names it once, also when free space cannot be measured
+    and begin lists its failures as they were found."""
     root, _marker = make_review_root(tmp_path, "3f2a9c1e")
     round_dir = root / "r01"
     (round_dir / "tmp").mkdir(mode=0o700, parents=True)
     os.chmod(round_dir, 0o100)
     _mounted_apart_at(monkeypatch, "r01")
+
+    def unmeasurable(_path):
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    monkeypatch.setattr(shutil, "disk_usage", unmeasurable)
     try:
         rc, _out, err = run(
             capsys, "begin", "--root", str(root), "--session", "3f2a9c1e", "--label", "r02",
-            "--min-free-gb", "0", "--orphan-hours", "0",
+            "--min-free-gb", "1", "--orphan-hours", "0",
         )
     finally:
         os.chmod(round_dir, 0o700)
-    assert rc == review_scratch.DELETE_FAILED, err
+    assert rc == review_scratch.BELOW_THRESHOLD, err
     assert err.count(f"{_q(round_dir)}: {_q(review_scratch.MOUNT_POINT)}") == 1, err
 
 
@@ -3345,8 +3374,9 @@ _ARGS = ("--session", TAG, "--root")
 def test_a_round_a_killed_command_started_to_delete_never_displaces_a_whole_one(tmp_path, capsys, killed):
     """Whatever the instant a prune, begin, end or sweep dies, the next prune --keep 1
     keeps the newest round nothing was removed from, whole, and removes every round
-    a delete was started in; begin does the same beside its own round, after its own
-    killed run or a killed prune."""
+    a delete was started in. After its own killed run or a killed prune, begin keeps
+    r03 beside its own round; r03 is whole each time there, so this does not show begin
+    passing over a newer round a delete was started in."""
     # begin also clears the tmp of a round it keeps, which makes that round no less whole.
     begins = killed in ("begin", "prune-then-begin")
     whole_tree = [name for name in WHOLE if not begins or name != "tmp/t"]
@@ -5037,7 +5067,7 @@ def test_the_root_stays_locked_until_the_last_change_and_is_free_after(tmp_path,
     os.close(probe)
 
 
-def test_begin_judges_and_sets_the_roots_mode_only_once_it_holds_the_lock(tmp_path, capsys, monkeypatch):
+def test_begin_judges_the_roots_mode_as_it_is_once_it_holds_the_lock(tmp_path, capsys, monkeypatch):
     """A root private at begin's first look and opened to others while begin waited is
     judged as it is under the lock: an others-writable round in it is not trusted."""
     root = _whole_rounds(tmp_path)
