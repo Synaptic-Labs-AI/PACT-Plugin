@@ -12171,7 +12171,9 @@ def test_no_record_moves_or_deletes_a_live_root(tmp_path, capsys, monkeypatch, k
         extra["root"] = str(live)
     if kind == "cannot-delete-entry":
         st = os.stat(stuck)
-        extra["entry"] = {"path": "r01/lane/f.txt", "dev": st.st_dev, "ino": st.st_ino}
+        extra["entry"] = {
+            "path": "r01/lane/f.txt", "dev": st.st_dev, "ino": st.st_ino, "ctime_ns": st.st_ctime_ns,
+        }
     before_ino = os.stat(live).st_ino
     before = sorted(str(p.relative_to(live)) for p in live.rglob("*"))
     _write_own_cache(parent, {live.name: _record_for(live, _RECORD_KINDS[kind], **extra)})
@@ -23608,7 +23610,9 @@ def test_a_record_entry_is_not_found_through_a_symlinked_directory(tmp_path):
     stuck = aside / "sub" / "f.txt"
     stuck.write_text("x", encoding="utf-8")
     st = stuck.stat()
-    record = {"entry": {"path": os.path.join("sub", "f.txt"), "dev": st.st_dev, "ino": st.st_ino}}
+    record = {"entry": {
+        "path": os.path.join("sub", "f.txt"), "dev": st.st_dev, "ino": st.st_ino, "ctime_ns": st.st_ctime_ns,
+    }}
     fd = os.open(aside, os.O_RDONLY | os.O_DIRECTORY)
     try:
         assert review_scratch._stuck_entry_matches(record, fd) is True, "control: the real path did not match"
@@ -24384,8 +24388,8 @@ def test_a_cannot_delete_record_holds_only_while_its_stuck_entry_keeps_its_chang
     and inode, and holds only while all three still match: an entry made again on a
     reused inode (a new change time with the same device and inode, set here by
     shifting the stored one) or fixed in place (a chmod) makes the next sweep judge
-    the aside afresh and sweep it, while an unchanged entry, or a record stored
-    without the change time, still keeps it from the cache."""
+    the aside afresh and sweep it, and so does a record stored without the change
+    time, which the sweep never writes; an unchanged entry still keeps it from the cache."""
     box = _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
@@ -24423,7 +24427,7 @@ def test_a_cannot_delete_record_holds_only_while_its_stuck_entry_keeps_its_chang
     box[0] = NOW + 2 * HOUR  # past the aside's active window, inside the orphan age
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
-    if arm in ("unchanged", "stored-without-change-time"):
+    if arm == "unchanged":
         assert payload["swept"] == [] and aside.is_dir(), err
         assert _reasons(payload)[aside_name].endswith("(cached)"), payload
     else:
@@ -25253,7 +25257,7 @@ def test_a_refusal_for_a_root_still_at_its_path_keeps_its_own_text(tmp_path, cap
         assert os.listdir(real) == [], "begin wrote into the directory now at the name"
 
 
-_ENTRY = {"path": "r01/stuck.txt", "dev": 1, "ino": 2}
+_ENTRY = {"path": "r01/stuck.txt", "dev": 1, "ino": 2, "ctime_ns": 5}
 
 
 def _cache_record(**extra):
@@ -25286,13 +25290,14 @@ def _read_cache_with(tmp_path, records):
         {**_ENTRY, "path": "."},
         {**_ENTRY, "dev": True},
         {**_ENTRY, "ino": "2"},
-        {"path": "r01/stuck.txt", "dev": 1},
+        {key: value for key, value in _ENTRY.items() if key != "ino"},
+        {key: value for key, value in _ENTRY.items() if key != "ctime_ns"},
         {**_ENTRY, "ctime_ns": "x"},
         {**_ENTRY, "ctime_ns": True},
     ],
     ids=[
         "not-a-dict", "int-path", "nul", "absolute", "dotdot", "inner-dotdot", "empty", "dot", "bool-dev", "str-ino",
-        "no-ino", "str-ctime", "bool-ctime",
+        "no-ino", "no-ctime", "str-ctime", "bool-ctime",
     ],
 )
 @pytest.mark.parametrize("record", ["cannot-delete", "held-in-a-live-record", "other-kind"])
@@ -25311,14 +25316,12 @@ def test_a_cannot_delete_record_whose_stuck_entry_is_malformed_lapses(tmp_path, 
     assert _read_cache_with(tmp_path, {"r": stored, "z": live}) == {**expected, "z": live}
 
 
-@pytest.mark.parametrize("entry", [_ENTRY, {**_ENTRY, "ctime_ns": 5}], ids=["without-change-time", "with-change-time"])
-def test_a_cannot_delete_record_whose_stuck_entry_is_well_formed_holds(tmp_path, entry):
-    """A cannot-delete record whose stuck entry is in the shape the sweep writes (its
-    change time optional) is read as it was stored, on its own and held inside a
-    live record."""
+def test_a_cannot_delete_record_whose_stuck_entry_is_well_formed_holds(tmp_path):
+    """A cannot-delete record whose stuck entry is in the shape the sweep writes is
+    read as it was stored, on its own and held inside a live record."""
     stored = {
-        "stuck": _cache_record(entry=entry),
-        "holding": {**_cache_record(reason=review_scratch.LIVE_REASON), "held": _cache_record(entry=entry)},
+        "stuck": _cache_record(entry=_ENTRY),
+        "holding": {**_cache_record(reason=review_scratch.LIVE_REASON), "held": _cache_record(entry=_ENTRY)},
     }
     assert _read_cache_with(tmp_path, stored) == stored
 
@@ -25684,7 +25687,9 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)  # as the
         "when the sweep is disabled.",
         "Deleting a root whose session has since made a fresh root at its name warns `sweep deleted "
         "\"ASIDE\", judged idle past the orphan age, while its session has made a fresh root at \"ROOT\"; "
-        "that session's earlier rounds are lost`.",
+        "that session's earlier rounds are lost`. When no fresh root was seen there and that name cannot be inspected, "
+        "it says so, with the error: `while the name \"ROOT\" could not be inspected: ERROR; if its session made a fresh root there, that "
+        "session's earlier rounds are lost`.",
         "The sweep remembers, in this session's own root, roots it kept or could not finish. A round-start "
         "`begin` skips without a warning the recorded no-marker, marker-mismatch, unusable-marker, "
         "group/other-writable, group/other-accessible, other-device, mounted (`mount point`) and found-live roots, "
@@ -25916,8 +25921,10 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)  # as the
         "already dispatched a message to rebuild its scratch. How often one `begin` of a round is re-run after each "
         "kind of refusal, a kill, an exit 5 or an exit 3 is stated in one place, the **Dispatch: re-run limits** paragraph of "
         "`peer-review.md`. With no re-run left the round is recorded as not started or, for a warm lane, the remaining warm "
-        "dispatches stop; the reviewers already dispatched are stopped too when the refusal says another command removed the "
-        "round, or started to. On `end`'s aside warning, record the aside "
+        "dispatches stop; the reviewers already dispatched are stopped too when the refusal says another command started to "
+        "delete the round, or removed it and its directory is gone. A dispatched reviewer whose lane cannot be registered "
+        "again is stopped, and the others still get the rebuild message; reviewers already dispatched also get it after a "
+        "warm-lane `begin` was killed, or exited 5 after making the round. On `end`'s aside warning, record the aside "
         "and tell the user it may still hold the round. Record `end`'s warning that the root was moved aside or "
         "replaced during it, whatever its exit.",
         "Peer review, waiting on the user: say that a round with nothing written under its root for the "
@@ -26909,7 +26916,8 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "a heartbeat that reaches the moved root itself before the re-check (its session already held it open) "
             "renames it back; an aside that is empty at the re-check is deleted, not renamed back; when a fresh root "
             "is at the name, the aside is still deleted, with a warning that the old root's rounds are lost when a directory is at the name just "
-            "before or just after the delete (the warning names a non-directory there as one instead)",
+            "before or just after the delete (when neither check saw a directory, the warning names a non-directory "
+            "there as one, or gives the error when that name cannot be inspected)",
             "when the aside itself could not be removed, while its device, inode and times are unchanged",
             "A root is idle when no single-link file below it was modified or changed (its modification or change "
             "time) and no directory below it was modified (its modification time) within the orphan age",
@@ -29169,22 +29177,90 @@ def test_an_aside_whose_name_cannot_be_read_once_it_is_empty_is_a_failed_delete(
     assert os.strerror(errno.EIO) in payload["failed"][0]["error"], payload
 
 
-def test_a_sweep_reports_an_entry_it_cannot_inspect_at_the_name_of_the_root_it_deleted(
-    tmp_path, capsys, clock, monkeypatch
+_LOST = "that session's earlier rounds are lost"
+_AT_THE_NAME = {
+    "nothing": None,
+    "root-there": f"its session has made a fresh root at NAME; {_LOST}",
+    "root-gone": f"its session had made a fresh root at NAME; {_LOST}",
+    "file-there": "a non-directory entry is at NAME",
+    "file-gone": "a non-directory entry was at NAME",
+    "error": (
+        f"the name NAME could not be inspected: [Errno {errno.EIO}] {os.strerror(errno.EIO)}; "
+        f"if its session made a fresh root there, {_LOST}"
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "before, after, said",
+    [
+        ("nothing", "nothing", "nothing"),
+        ("nothing", "directory", "root-there"),
+        ("nothing", "file", "file-there"),
+        ("nothing", "error", "error"),
+        ("directory", "nothing", "root-gone"),
+        ("directory", "directory", "root-there"),
+        ("directory", "file", "root-gone"),
+        ("directory", "error", "root-gone"),
+        ("file", "nothing", "file-gone"),
+        ("file", "directory", "root-there"),
+        ("file", "file", "file-there"),
+        ("file", "error", "error"),
+        ("error", "nothing", "error"),
+        ("error", "directory", "root-there"),
+        ("error", "file", "file-there"),
+        ("error", "error", "error"),
+    ],
+)
+def test_a_sweep_reports_what_it_saw_at_the_name_of_the_root_it_deleted(
+    tmp_path, capsys, clock, monkeypatch, before, after, said
 ):
+    """The deleted root's name is checked just before and just after the delete. A
+    directory seen at either check is reported as a fresh root whose session lost its
+    rounds, whatever the other check saw; otherwise the later sighting is reported,
+    then the earlier. An error (EIO, injected) is reported as one, never as a
+    non-directory."""
     parent = sweep_parent_dir(tmp_path)
     root = make_session_root(parent, "0a1b2c3d", age_hours=200)
-    real_stat = os.stat
+    real_stat, real_judge, real_remove = os.stat, review_scratch.judge_liveness_fd, review_scratch.remove_pinned_tree
+    judged, state = [], ["nothing"]
+
+    def put(what):
+        if root.is_dir():
+            root.rmdir()
+        root.unlink(missing_ok=True)
+        if what == "directory":
+            root.mkdir(mode=0o700)
+        elif what == "file":
+            root.write_text("keep", encoding="utf-8")
+        state[0] = what
+
+    def judge(*args, **kwargs):
+        judged.append(args[1])
+        if len(judged) == 2:  # the re-check, once the root is moved aside
+            put(before)
+        return real_judge(*args, **kwargs)
+
+    def remove(*args, **kwargs):
+        failures = real_remove(*args, **kwargs)
+        put(after)
+        return failures
 
     def stat_failing(path, *args, **kwargs):
-        if path == root.name and not root.exists():
+        if path == root.name and state[0] == "error":
             _raiser(errno.EIO)()
         return real_stat(path, *args, **kwargs)
 
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge)
+    monkeypatch.setattr(review_scratch, "remove_pinned_tree", remove)
     monkeypatch.setattr(review_scratch.os, "stat", stat_failing)
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0 and payload["swept"] == [str(root)], err
-    assert review_scratch.fresh_root_warning(str(root), str(root), "other") in err.splitlines(), err
+    head = f"review-scratch: warning: sweep deleted the earlier root at {_q(root)}, judged idle past the orphan age, while "
+    line = _AT_THE_NAME[said]
+    assert [entry for entry in err.splitlines() if "judged idle past the orphan age" in entry] == (
+        [] if line is None else [head + line.replace("NAME", _q(root))]
+    ), err
 
 
 def test_an_undeleted_aside_that_cannot_be_opened_is_not_said_to_be_renamed_back(tmp_path, capsys, clock, monkeypatch):

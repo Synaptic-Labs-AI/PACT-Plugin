@@ -1433,7 +1433,7 @@ def test_root_moved_stops_a_reviewer_whose_lane_rerun_finds_its_lane_unmarked():
     lead stops that reviewer and redispatches it next round, the other dispatches go on."""
     text = " ".join((COMMANDS / "peer-review.md").read_text(encoding="utf-8").split())
     assert (
-        "A `--lane` re-run for a reviewer already dispatched, in this step or in **Review scratch: round "
+        "A `--lane` `begin` for a reviewer already dispatched, in this step or in **Review scratch: round "
         "recreated**, that refuses with `lane directory exists without its marker` means that "
         "reviewer recreated its lane by writing into it: stop that reviewer with `TaskStop` instead of sending "
         "it the rebuild message, record the refusal and its lane path in the review doc, and dispatch that "
@@ -5325,8 +5325,10 @@ def test_the_changelog_and_command_files_state_the_root_lock():
     ("HELP_MAIN", "A command killed right after it set the bit, before its first removal, leaves a whole round with the bit "
                   "set, and the next prune or begin deletes it all the same: such a round in an aside that begin renames "
                   "back to the root's name is not kept."),
-    ("HELP_BEGIN", "begin removes what is left of it together with the rounds it prunes, after every check that does not "
-                   "concern that round, lists it in pruned= and makes the round afresh. When it cannot remove it, or, where "
+    ("HELP_BEGIN", "begin removes what is left of it together with the rounds it prunes, once its first checks (its arguments, "
+                   "the root and the root's marker) have passed, lists it in pruned= and makes the round afresh. A later "
+                   "refusal can still follow the removal (exit 3 for free space, or a root that has moved by then): the "
+                   "remains are gone, and pruned= in the refusal names the round. When it cannot remove it, or, where "
                    "commands can overlap (see One at a time there) or beside a sweep, another command starts to delete the "
                    "round before begin has opened it, begin refuses (exit 2) and "
                    "does not use it; a warning says when the root was moved aside or replaced by then."),

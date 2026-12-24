@@ -794,7 +794,7 @@ class TestReviewScratchLifecycle:
          "If `begin` keeps running in the background past the timeout, never stop it and do not re-run it: wait for "
          "that background task to finish and use its result. If `begin` is killed before it prints its JSON, in the "
          "background or not, re-run the same `begin` with the same label as **Dispatch: re-run limits** allows and use the "
-         "round it prints. Never run `end` for that round while a `begin` of it still runs.",
+         "round it prints; for a warm-lane `begin`, follow **Review scratch: round recreated** too. Never run `end` for that round while a `begin` of it still runs.",
          "the killed-begin re-run rule, the background-begin wait and the wait before end"),
         ("Dispatch: `begin` killed or in the background",
          "It keeps running in the background when the tool result names a background task in place of "
@@ -891,8 +891,8 @@ class TestReviewScratchLifecycle:
          "leaves a retry after the sweep, run the sweep as **Dispatch: running the sweep** defines, then retry the same `begin` with the same label.",
          "the exit-3 sweep-then-retry step"),
         ("Dispatch: exit 3",
-         "Otherwise, when it leaves a retry with the override, either retry the same `begin` with an explicit "
-         "`--min-free-gb` override, recording why the override is justified, or record the round as not started as that "
+         "Otherwise, either retry the same `begin` with an explicit `--min-free-gb` override, when **Dispatch: re-run "
+         "limits** leaves that retry, recording why the override is justified, or record the round as not started as that "
          "paragraph says;",
          "the exit-3 retry-or-record alternatives, only after the sweep retry"),
         ("Dispatch",
@@ -1309,9 +1309,19 @@ class TestReviewScratchLifecycle:
          "or the round directory — rather than the lane's",
          "the exit-2 round-path qualifier, with root moved and root in use excluded"),
         ("Review scratch: refusals",
-         "A refusal that says `another command removed this round` or `another command started to delete this round` "
-         "is this case only when it has no re-run left; until then, re-run that `begin` and leave the reviewers running.",
-         "the re-run before a round another command removed stops the reviewers"),
+         "With no re-run left, a refusal that says `another command started to delete this round` is this case too, and so is "
+         "one that says `another command removed this round` when `test -e '<scratch_dir>' -o -L '<scratch_dir>' && echo "
+         "PRESENT || echo ABSENT` prints `ABSENT`; otherwise, treat either as any other exit-2 refusal.",
+         "the re-run and the check of the round directory before a removed round stops the reviewers"),
+        ("Review scratch: refusals",
+         "and leave the reviewers already dispatched to reach their own end state, after what **Review scratch: root moved** "
+         "and **Review scratch: round recreated** say for a `begin` that stops for good;",
+         "the steps for the dispatched reviewers when a begin stops for good"),
+        ("Review scratch: root moved",
+         "When such a `begin` otherwise stops for good (exit 3 or 5, no re-run left, or an aside still there) and the round "
+         "is not ended, stop its reviewer with `TaskStop`, record that in the review doc, and still send the rebuild message "
+         "to every other reviewer already dispatched.",
+         "the reviewer whose lane cannot be registered again, and the message to the others"),
         ("Review scratch: root moved",
          "re-run that `begin` as **Dispatch: re-run limits** allows; before each re-run, when the refusal names an aside path "
          "(`root moved aside by a sweep`), wait until that path is gone, up to 10 minutes. After a re-run succeeds,",
@@ -1326,7 +1336,8 @@ class TestReviewScratchLifecycle:
          "reviewer that has already returned gets no message; if it is "
          "resumed for the same-round re-check, that re-check message starts with the rebuild message.",
          "the rebuild message after a moved-root re-run"),
-        ("Review scratch: root moved", "Then dispatch the warm reviewer whose `--lane` `begin` was refused;", (
+        ("Review scratch: root moved", "Then, unless the remaining warm dispatches were stopped, dispatch the warm reviewer whose `--lane` "
+         "`begin` was refused;", (
          "dispatching the refused reviewer after the root-moved recovery")),
         ("Review scratch: root moved", "a `recreated it empty` warning on that re-run is covered by this step.", (
          "the recreated warning on the re-run covered by root moved")),
@@ -1337,14 +1348,16 @@ class TestReviewScratchLifecycle:
         ("Review scratch: round recreated", "When a warm-lane `begin` warns that it `recreated it empty`", (
          "the trigger for the recreated-round recovery")),
         ("Review scratch: round recreated",
-         "`recreated it empty`, re-run `begin` with the same label and `--lane` for every other warm reviewer of the "
+         "`recreated it empty`, is killed, or exits 5 with a `made=` that names the round directory, then, once that `begin` "
+         "succeeds, or stops for good without ending the round, re-run `begin` with the same label and `--lane` for every other warm reviewer of the "
          "round already "
          "dispatched", "the lane re-run for the other dispatched warm reviewers"),
         ("Review scratch: round recreated",
          "dispatched and send every reviewer already dispatched the rebuild message, each as **Review scratch: root "
          "moved** defines",
          "the rebuild message to every dispatched reviewer"),
-        ("Review scratch: round recreated", "each as **Review scratch: root moved** defines, then dispatch this reviewer.", (
+        ("Review scratch: round recreated", "each as **Review scratch: root moved** defines, then dispatch this "
+         "reviewer if it is not yet dispatched, its `begin` succeeded and the remaining warm dispatches were not stopped.", (
          "dispatching the reviewer whose begin recreated the round, after the rebuild messages")),
         ("Review scratch: round recreated",
          "A warning on the re-run after a `root moved` refusal follows **Review scratch: root moved** instead.",
@@ -3103,8 +3116,8 @@ def test_peer_review_says_what_the_lead_does_on_a_begin_or_end_exit_5(marker, cl
 
 
 RE_RUN_LIMITS = (
-    "**Dispatch: re-run limits.** Each `begin` of a round, by label and lane, gets these re-runs: after a `root moved` "
-    "refusal, two; after an `another review-scratch command is working in root` refusal, one; after any other exit 1 or "
+    "**Dispatch: re-run limits.** Each `begin` of a round, still the same one when re-run with a corrected label "
+    "or lane, gets these re-runs: after a `root moved` refusal, two; after an `another review-scratch command is working in root` refusal, one; after any other exit 1 or "
     "2, one; after a kill, one; and, for the round-start `begin` only, after an exit 5, one; after the exit-3 sweep, one; "
     "with the exit-3 override, one. Count each of these on its own for the whole round, whatever came between. The "
     "`--lane` `begin` that **Review scratch: root moved** or **Review scratch: round recreated** runs for a reviewer "

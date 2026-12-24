@@ -164,8 +164,8 @@ OVERRUN_SKIP = "walk overran an earlier begin's time budget (cached)"
 #                                                                re-dated), _held_record
 # cannot delete, with    dev+ino, then the       one age under   _cached_record (dev+ino
 #   a stuck entry        entry's dev+ino+ctime   the aside's own lookup; from another name
-#                        (_stuck_entry_matches;  name; two under it marks it from_root),
-#                        ctime when stored)      a root's name   _precheck, _cached_keep,
+#                        (_stuck_entry_matches)  name; two under it marks it from_root),
+#                                                a root's name   _precheck, _cached_keep,
 #                                                or from_root    _held_record, _first_walk
 # cannot delete, no      all four stamps         as above        as above
 #   stuck entry
@@ -496,12 +496,14 @@ creation failure instead (exit 1, 'cannot create root').
 
 When a delete of the round --label names was started and not finished (see
 Unfinished deletes in review-scratch --help), begin removes what is left of it
-together with the rounds it prunes, after every check that does not concern
-that round, lists it in pruned= and makes the round afresh. When it cannot
-remove it, or, where commands can overlap (see One at a time there) or beside a
-sweep, another command starts to delete the round before begin has opened it,
-begin refuses (exit 2) and does not use it; a warning says when the root was
-moved aside or replaced by then.
+together with the rounds it prunes, once its first checks (its arguments, the
+root and the root's marker) have passed, lists it in pruned= and makes the
+round afresh. A later refusal can still follow the removal (exit 3 for free
+space, or a root that has moved by then): the remains are gone, and pruned= in
+the refusal names the round. When it cannot remove it, or, where commands can
+overlap (see One at a time there) or beside a sweep, another command starts to
+delete the round before begin has opened it, begin refuses (exit 2) and does
+not use it; a warning says when the root was moved aside or replaced by then.
 
 Begin's last step is the .pact-review-begun file that makes its round the
 newest (see Newest rounds in review-scratch --help). When it cannot write that
@@ -862,8 +864,9 @@ and deleted; a heartbeat that reaches the moved root itself before the re-check
 (its session already held it open) renames it back; an aside that is empty at
 the re-check is deleted, not renamed back; when a fresh root is at the name,
 the aside is still deleted, with a warning that the old root's rounds are lost
-when a directory is at the name just before or just after the delete (the
-warning names a non-directory there as one instead); and when its name was
+when a directory is at the name just before or just after the delete (when
+neither check saw a directory, the warning names a non-directory there as one,
+or gives the error when that name cannot be inspected); and when its name was
 taken meanwhile it stays aside with a warning. A leftover aside is skipped
 ('sweeper running') while it changed within {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, whatever the PID in its name;
 one left by a killed sweeper is taken over once that time has passed. One that
@@ -3755,22 +3758,23 @@ def _rename_noreplace_at(src, dst, dir_fd):
 
 
 def _entry_at(dir_fd, name):
-    """What is at name, not followed: "directory", "other" (a file, a symlink or
-    an entry that cannot be inspected), or None when the name is free."""
+    """What is at name, not followed: "directory", "other" (a file or a symlink),
+    None when the name is free, or the error when it cannot be inspected."""
     try:
         st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
     except FileNotFoundError:
         return None
-    except OSError:
-        return "other"
+    except OSError as exc:
+        return exc
     return "directory" if stat.S_ISDIR(st.st_mode) else "other"
 
 
 def fresh_root_warning(deleted, path, kind, present=True):
     """The sweep's warning for an aside it deleted while its original name was
-    taken again: by a fresh root (kind "directory") or by anything else. deleted
-    is the name the sweep found it under (path itself for a root it moved aside).
-    present is False when only the check before the delete saw the entry."""
+    taken again: by a fresh root (kind "directory") or by anything else, or could
+    not be inspected (kind is the error). deleted is the name the sweep found it
+    under (path itself for a root it moved aside). present is False when only the
+    check before the delete saw the entry."""
     # A root moved aside by this sweep is named by its own path, which the new entry now holds.
     what = f"the earlier root at {quoted(deleted)}" if deleted == path else quoted(deleted)
     head = f"review-scratch: warning: sweep deleted {what}, judged idle past the orphan age"
@@ -3779,6 +3783,11 @@ def fresh_root_warning(deleted, path, kind, present=True):
         return (
             f"{head}, while its session {made} a fresh root at {quoted(path)}; "
             f"that session's earlier rounds are lost"
+        )
+    if isinstance(kind, OSError):
+        return (
+            f"{head}, while the name {quoted(path)} could not be inspected: {_error_text(kind)}; "
+            f"if its session made a fresh root there, that session's earlier rounds are lost"
         )
     return f"{head}, while a non-directory entry {'is' if present else 'was'} at {quoted(path)}"
 
@@ -4019,14 +4028,14 @@ def _valid_when(when):
 
 
 def _valid_entry(entry):
-    """A stuck entry: a relative path inside the aside, its int device and inode and,
-    when stored, its int change time."""
+    """A stuck entry: a relative path inside the aside and its int device, inode and
+    change time."""
     if not (
         isinstance(entry, dict)
         and isinstance(entry.get("path"), str)
         and type(entry.get("dev")) is int
         and type(entry.get("ino")) is int
-        and ("ctime_ns" not in entry or type(entry["ctime_ns"]) is int)
+        and type(entry.get("ctime_ns")) is int
     ):
         return False
     path = entry["path"]
@@ -4069,8 +4078,8 @@ def _unreadable_keep(verdict, facts):
 
 
 def _valid_unreadable_dir(item):
-    """A stored unreadable directory: a stuck-entry shape plus an int ctime_ns."""
-    return _valid_entry(item) and type(item.get("ctime_ns")) is int and set(item) == {"path", "dev", "ino", "ctime_ns"}
+    """A stored unreadable directory: a stuck entry's shape and no other key."""
+    return _valid_entry(item) and set(item) == {"path", "dev", "ino", "ctime_ns"}
 
 
 def _unreadable_dir_unchanged(record, fd):
@@ -4092,22 +4101,19 @@ def _stuck_entry_matches(record, fd):
     The aside's own device and inode can be reused by a new directory once it is
     gone; the entry the delete could not remove pins the match to that aside. A
     record with no entry (the aside itself would not go) is matched by its four
-    stamps in _sweep_cache_hit instead. Its change time, where stored, must match
-    too, so an entry re-made on a reused inode does not inherit the record; one
-    stored without it matches on device and inode alone. An entry that cannot be
+    stamps in _sweep_cache_hit instead. Its change time must match too, so an entry
+    re-made on a reused inode does not inherit the record. An entry that cannot be
     looked up does not match, whatever the error.
     """
     entry = record.get("entry")
     if entry is None:
         return True
     try:
-        rel, dev, ino = entry["path"], entry["dev"], entry["ino"]
+        rel, *stored = entry["path"], entry["dev"], entry["ino"], entry["ctime_ns"]
         st = _lstat_beneath(fd, rel)
     except (OSError, TypeError, KeyError, ValueError):
         return False
-    if "ctime_ns" in entry and st.st_ctime_ns != entry["ctime_ns"]:
-        return False
-    return (st.st_dev, st.st_ino) == (dev, ino)
+    return [st.st_dev, st.st_ino, st.st_ctime_ns] == stored
 
 
 def _lstat_beneath(dir_fd, rel, open_flag=os.O_RDONLY):
@@ -5131,11 +5137,11 @@ class _SweepCandidate:
         else:
             self.result["swept"].append(self.display)
             taken_after = _entry_at(self.parent_fd, fresh_root)
-            taken = taken_after or taken_before
+            taken = "directory" if "directory" in (taken_before, taken_after) else taken_after or taken_before
             if taken is not None:
                 self.warnings.append(fresh_root_warning(
                     self.display, os.path.join(self.pdisp, fresh_root), taken,
-                    present=taken_after is not None,
+                    present=taken == taken_after,
                 ))
         return None
 
