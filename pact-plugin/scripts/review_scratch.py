@@ -60,11 +60,11 @@ SWEEP_ROOT_RE = re.compile(r"pact-review-([0-9a-f]{8})")
 UNJUDGED_PREFIX = "review-scratch: warning: sweep kept "
 UNJUDGED_MARK = " without judging it: "
 JUDGED_AGAIN_TAIL = "a later sweep judges it again"  # ends every keep a later sweep re-judges
-# This and ASIDE_AGAIN_TAIL end a stale root that a delete stopped by a passing error left and no
-# sweep can delete at once.
+# This and ASIDE_AGAIN_TAIL end a stale root that a delete stopped by a passing error left, when
+# the next sweep may not delete it; not JUDGED_AGAIN_TAIL, so exit 3 names no command for it.
 IDLE_AGAIN_TAIL = (
-    "a later sweep deletes it once nothing in it has changed for the orphan age, counting what this "
-    "delete removed"
+    "a later sweep judges it again once nothing in it has changed for the orphan age, counting "
+    "anything this delete removed"
 )
 ENTRY_LIMIT_TAIL = "run the sweep command, which has no entry limit, to judge it"
 STALE_RETRY_TAIL = "; the next sweep retries it"  # ends every stale root a failed move kept
@@ -146,6 +146,7 @@ ROOT_LOCK_SECONDS = 90  # how long begin, prune and end wait for another of them
 ROOT_LOCK_RETRY_SECONDS = 0.1
 ROOT_LOCK_OPENS = 5  # a root removed or moved while one waits for it is opened again this often
 SWEEP_BUDGET_SECONDS = 20  # a round-start begin's sweep stops starting work after this
+REST_WALK_SECONDS = 3  # at least this long to judge what a stopped delete left, past the budget too
 ENTRY_LIMIT_REASON = "entry-limit"  # a round-start walk past WALK_LIMIT entries
 BUDGET_REASON = "budget"  # a cache record a round-start begin skips; the sweep command walks it
 # A root the sweep command found live past WALK_LIMIT entries, after a budget
@@ -426,13 +427,13 @@ unsafe sweep parent (not checked when the sweep is disabled). Exit 3 means free
 space below the threshold or unmeasurable (begin, fail closed). Exit 4 means a
 deletion failed (most are retried once first). Exit 5 means the command stopped
 on an unexpected error, shown as one last line, 'review-scratch: error: COMMAND
-stopped on an unexpected error: "TYPE: MESSAGE"'; before it, begin and prune
-print their warnings and 'COMMAND stopped before it finished: pruned=LABELS',
-with failed= for each leftover and, for begin, made= for each round, tmp, lane
-or lane tmp directory it made and still holds (a root it made stays, as on any
-refusal), naming what was done before the stop, after a warning naming where
-the root now is when it was moved since begin opened it; a re-run completes the
-rest. Reports and warnings go to stderr.
+stopped on an unexpected error: "TYPE: MESSAGE"'; before it, each command
+prints its warnings, and begin and prune add 'COMMAND stopped before it
+finished: pruned=LABELS', with failed= for each leftover and, for begin, made=
+for each round, tmp, lane or lane tmp directory it made and still holds (a root
+it made stays, as on any refusal), naming what was done before the stop, after
+a warning naming where the root now is when it was moved since begin opened it;
+a re-run completes the rest. Reports and warnings go to stderr.
 """
 
 HELP_BEGIN = f"""\
@@ -548,58 +549,62 @@ counts as pruned or failed. One already gone counts as pruned.
 Every begin prunes this session's surplus rounds and clears the retained
 rounds' tmp directories; one without --lane then sweeps the root's parent (see
 sweep --help). Its {SWEEP_BUDGET_SECONDS:g} s time budget bounds the whole sweep: once it is spent no
-walk starts and no root is moved aside, a running walk stops, keeping its root,
-and a running re-check of a root already moved aside stops and moves it back;
-each such root is left for a later sweep. A delete that has started always
-finishes, so the sweep can take the budget plus at most one root's delete,
-plus, for each root it does not walk, a few fixed-size metadata reads, a marker
-read and, when there is no marker, one top-level listing (for an aside an
-earlier delete could not finish, also a lookup of the entry that stopped it);
-the listing of the parent, the read and write of the sweep's record file, and
-the prune of this session's own rounds and the clearing of their tmp
-directories before it are not bounded by the budget. A root whose walk needs
-more than the budget, or visits more than {WALK_LIMIT} entries, is never finished by
-begin, only by the sweep command; one that command finds live past {WALK_LIMIT}
-entries, or after a begin's time budget left it and recorded it, or after an
-earlier such record, is recorded instead (again on each such run), dated by the
-newest counted entry that command reaches within {WALK_ON_LIMIT} entries past the first
-fresh one, unless a directory it cannot read that someone may search, a mount
-point, a walk deeper than {WALK_DEPTH_LIMIT} directories or an error stops it sooner (or by
-the time of the sweep when that entry is dated ahead), and begin then skips it
-without a walk or a warning while it is the same directory (device and inode),
-whatever its own times, and that date is within the orphan age. A root that
-turns stale sooner (its evidence hard-linked or removed) is left by begin until
-the record lapses, at most one orphan age after that entry; the sweep command
-removes it at once. A root the budget leaves after walking it (its walk
-stopped, it was judged stale after the budget was spent, or its re-check
-stopped and it was moved back) is recorded in this session's own root: while
-the root's own times are unchanged and the record is within the orphan age,
-this session's next begin skips it without a walk, and after that visits it
-last; a sweep command without --dry-run that finishes judges it and drops the
-record (an error on that root before its walk keeps the record, except that a
-lasting one reading its marker replaces it; --dry-run, or a sweep stopped by an
-error, writes no cache, so the record stays until a sweep that finishes drops
-it or it lapses at the orphan age). One warning lists the roots the budget left
-(not one that holds a cannot-delete record) and another the roots skipped as
-recorded overruns, and an exit-3 refusal gives the sweep command that finishes
-them, as it does for a stale root the sweep could not move aside, for a stale
-root whose delete stopped only on a transient error (such as running out of
-descriptors), and when the sweep stopped on an error, except a parent refused
-for its owner, mode or permissions, for which it says what to fix instead; when
-none of these happened but the sweep kept a root without judging it at its
-entry limit, it gives the sweep command that re-checks it instead. That command
-repeats --orphan-hours only when this begin was given it; otherwise the age
-comes from PACT_REVIEW_ORPHAN_HOURS, as for sweep and wrap-up. When the parent
-or the script path holds a non-printable character, it prints no runnable
-command: it names the sweep command with that --session and the JSON-quoted
---parent instead, so the line stays whole. It also counts the stale roots an
-earlier sweep could not delete and says to remove them by hand once their
-sessions are dead, as their lines below say, and names among the roots kept
-without judging them one an earlier sweep could not delete and whose check this
-sweep did not finish. It counts the roots a sweep left aside because their
-names were taken and says that a sweep run 1 h or more later judges them again,
-or to remove them by hand once their sessions are dead. An invalid
-PACT_REVIEW_ORPHAN_HOURS, or a --session that is well-formed but not 8
+further root is walked and none is moved aside, a running walk stops, keeping
+its root, and a running re-check of a root already moved aside stops and moves
+it back; each such root is left for a later sweep. A delete that has started
+always finishes, and what one stopped by a transient error left is judged
+again, for up to {REST_WALK_SECONDS:g} s past the budget, so the sweep can take the budget plus at
+most one root's delete and that judging, plus, for each root it does not walk,
+a few fixed-size metadata reads, a marker read and, when there is no marker,
+one top-level listing (for an aside an earlier delete could not finish, also a
+lookup of the entry that stopped it); the listing of the parent, the read and
+write of the sweep's record file, and the prune of this session's own rounds
+and the clearing of their tmp directories before it are not bounded by the
+budget. A root whose walk needs more than the budget, or visits more than
+{WALK_LIMIT} entries, is never finished by begin, only by the sweep command; one
+that command finds live past {WALK_LIMIT} entries, or after a begin's time budget
+left it and recorded it, or after an earlier such record, is recorded instead
+(again on each such run), dated by the newest counted entry that command
+reaches within {WALK_ON_LIMIT} entries past the first fresh one, unless a directory it
+cannot read that someone may search, a mount point, a walk deeper than {WALK_DEPTH_LIMIT}
+directories or an error stops it sooner (or by the time of the sweep when that
+entry is dated ahead), and begin then skips it without a walk or a warning
+while it is the same directory (device and inode), whatever its own times, and
+that date is within the orphan age. A root that turns stale sooner (its
+evidence hard-linked or removed) is left by begin until the record lapses, at
+most one orphan age after that entry; the sweep command removes it at once. A
+root the budget leaves after walking it (its walk stopped, it was judged stale
+after the budget was spent, or its re-check stopped and it was moved back) is
+recorded in this session's own root: while the root's own times are unchanged
+and the record is within the orphan age, this session's next begin skips it
+without a walk, and after that visits it last; a sweep command without
+--dry-run that finishes judges it and drops the record (an error on that root
+before its walk keeps the record, except that a lasting one reading its marker
+replaces it; --dry-run, or a sweep stopped by an error, writes no cache, so the
+record stays until a sweep that finishes drops it or it lapses at the orphan
+age). One warning lists the roots the budget left (not one that holds a
+cannot-delete record) and another the roots skipped as recorded overruns, and
+an exit-3 refusal gives the sweep command that finishes them, as it does for a
+stale root the sweep could not move aside, for a stale root whose delete
+stopped only on a transient error (such as running out of descriptors) when the
+next sweep can delete it, and when the sweep stopped on an error, except a
+parent refused for its owner, mode or permissions, for which it says what to
+fix instead; when none of these happened but the sweep kept a root without
+judging it at its entry limit, it gives the sweep command that re-checks it
+instead. That command repeats --orphan-hours only when this begin was given it;
+otherwise the age comes from PACT_REVIEW_ORPHAN_HOURS, as for sweep and
+wrap-up. When the parent or the script path holds a non-printable character, it
+prints no runnable command: it names the sweep command with that --session and
+the JSON-quoted --parent instead, so the line stays whole. It counts the stale
+roots whose stopped delete has to wait, names no command for them, and points
+to their lines below for when a later sweep judges them again. It also counts
+the stale roots an earlier sweep could not delete and says to remove them by
+hand once their sessions are dead, as their lines below say, and names among
+the roots kept without judging them one an earlier sweep could not delete and
+whose check this sweep did not finish. It counts the roots a sweep left aside
+because their names were taken and says that a sweep run 1 h or more later
+judges them again, or to remove them by hand once their sessions are dead. An
+invalid PACT_REVIEW_ORPHAN_HOURS, or a --session that is well-formed but not 8
 lowercase hex characters, skips the sweep with a warning; any error inside the
 sweep stops it with a warning, and begin goes on to create the round and keeps
 its own exit.
@@ -885,8 +890,10 @@ taken meanwhile it stays aside with a warning. A leftover aside is skipped
 ('sweeper running') while it changed within {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, whatever the PID in its name;
 one left by a killed sweeper is taken over once that time has passed. One that
 this session's own cannot-delete record matches is skipped under that record's
-reason ('cannot delete: ... (cached)') instead. One dated more than {FUTURE_SLACK_SECONDS / 3600:g} h ahead
-is judged instead, with a warning naming it. One found live is renamed back to
+reason ('cannot delete: ... (cached)') instead; when the record was made under
+the aside's present name and the entry the delete could not remove is
+unchanged, a warning names the aside too. One dated more than {FUTURE_SLACK_SECONDS / 3600:g} h ahead is
+judged instead, with a warning naming it. One found live is renamed back to
 pact-review-TAG when its own marker names TAG, the run is not --dry-run and
 that name is free. The delete removes the aside's marker last, once everything
 else is gone, so an aside whose delete fails keeps it; a directory on another
@@ -898,39 +905,42 @@ by hand once its session is dead. Such an aside exits 4; when its own marker
 still names TAG and pact-review-TAG is free it is renamed back to that name,
 with a warning; otherwise it stays aside. When only transient errors (such as
 running out of descriptors or memory) stopped the delete, nothing is recorded,
-and its line says when a later sweep can delete it: at once ('not recorded, so
-a later sweep judges it again'), once nothing in it has changed for the orphan
-age when the delete had already removed something that re-dated what is left,
-or, for one still aside with nothing re-dated, when run {LEFTOVER_ACTIVE_SECONDS / 3600:g} h or more later.
-Otherwise, either way, it is kept while the entry it could not remove remains
-unchanged (the same device, inode and change time) or, when the aside itself
-could not be removed, while its device, inode and times are unchanged. An aside
-not moved since is not walked while the record holds, so its line does not call
-it stale: 'sweep kept PATH without judging it: cannot delete: ERROR (cached);
-remove it by hand once its session is dead'. A root renamed back, or an aside
-moved since that record was made (its session may have used it in between), is
-walked first and kept so only when it is judged stale; a round-start begin
-whose time budget is spent before its walk, or whose walk stops at its entry
-limit or time budget, keeps a root with no line, with the record unchanged, and
-neither lists it among the roots left for a later sweep nor asks for the sweep
-command; only when that begin is refused or fails after its sweep (exit 1, 2 or
-3) does it name the root, as one an earlier sweep could not delete and this
-sweep did not finish checking, to remove by hand once its session is dead.
-Those walks count only changes made after the record's date; the record holds
-for two orphan ages after the failed delete, and no sweep renews it: a dead
-root stays kept, with the remove-by-hand line at each sweep, until the entry it
-could not remove is removed, replaced or changed (one fixed in place, as by a
-chmod, changes its change time, so the next sweep judges the root again) or
-cannot be looked up by a sweep, its times change (when the aside itself could
-not be removed), or those two orphan ages end. The next sweep that then judges
-it stale tries the delete again; one that fails again exits 4 again and starts
-a new record. That record is written only when you have your own root
-(pact-review-SESSION under --parent), so without one every sweep exits 4 on it
-again, and the record of an aside not moved since lapses at the orphan age. All
-of the sweep's records live in that root, so they last only for the session
-that wrote them: wrap-up removes them with the root, so a new session's first
-round can warn about the entry limit again and try again a root that cannot be
-deleted.
+and its line says when a later sweep judges it again: the next one, for one
+renamed back whose rest is still stale ('not recorded, so a later sweep judges
+it again'); one run {LEFTOVER_ACTIVE_SECONDS / 3600:g} h or more later, for one still aside whose rest is still
+stale or holds nothing to date; otherwise one run once nothing in it has
+changed for the orphan age, as when the delete had removed something, which
+re-dates the directory that held it, or when the rest could not be judged stale
+(such as when that took longer than both begin's time budget and {REST_WALK_SECONDS:g} s, or the
+error was still there). Otherwise, either way, it is kept while the entry it
+could not remove remains unchanged (the same device, inode and change time) or,
+when the aside itself could not be removed, while its device, inode and times
+are unchanged. An aside not moved since is not walked while the record holds,
+so its line does not call it stale: 'sweep kept PATH without judging it: cannot
+delete: ERROR (cached); remove it by hand once its session is dead'. A root
+renamed back, or an aside moved since that record was made (its session may
+have used it in between), is walked first and kept so only when it is judged
+stale; a round-start begin whose time budget is spent before its walk, or whose
+walk stops at its entry limit or time budget, keeps a root with no line, with
+the record unchanged, and neither lists it among the roots left for a later
+sweep nor asks for the sweep command; only when that begin is refused or fails
+after its sweep (exit 1, 2 or 3) does it name the root, as one an earlier sweep
+could not delete and this sweep did not finish checking, to remove by hand once
+its session is dead. Those walks count only changes made after the record's
+date; the record holds for two orphan ages after the failed delete, and no
+sweep renews it: a dead root stays kept, with the remove-by-hand line at each
+sweep, until the entry it could not remove is removed, replaced or changed (one
+fixed in place, as by a chmod, changes its change time, so the next sweep
+judges the root again) or cannot be looked up by a sweep, its times change
+(when the aside itself could not be removed), or those two orphan ages end. The
+next sweep that then judges it stale tries the delete again; one that fails
+again exits 4 again and starts a new record. That record is written only when
+you have your own root (pact-review-SESSION under --parent), so without one
+every sweep exits 4 on it again, and the record of an aside not moved since
+lapses at the orphan age. All of the sweep's records live in that root, so they
+last only for the session that wrote them: wrap-up removes them with the root,
+so a new session's first round can warn about the entry limit again and try
+again a root that cannot be deleted.
 
 Not closed: what a process inside the tree writes after the re-check, or during
 it into a directory the re-check has already listed, can be deleted; without
@@ -4606,7 +4616,7 @@ class _SweepCandidate:
     def renamed_away(self):
         """Report an aside taken back under another name while this sweep held it."""
         self.warnings.append(
-            f"{WARNING_PREFIX}sweep stopped deleting {quoted(self.new_display)}: its name no "
+            f"{WARNING_PREFIX}sweep gave up on {quoted(self.new_display)}: its name no "
             "longer holds the directory it judged idle, so what that directory still holds "
             "is kept where it now is"
         )
@@ -4678,8 +4688,15 @@ class _SweepCandidate:
         if self.leftover_match and _leftover_active(self.st):
             cached = self.keep_record(self.st)
             if cached is not None and cached["reason"].startswith(CANNOT_DELETE_REASON):
-                # This session's own failed delete left it, not a running sweeper.
-                return self.skip(f"{cached['reason']} (cached)")
+                kept, entry = f"{cached['reason']} (cached)", cached.get("entry")
+                if entry is not None:  # looked up from the parent: the aside is not open yet
+                    entry = {**entry, "path": os.path.join(self.name, entry["path"])}
+                # Its own name on the record: this session's own failed delete left it. Under
+                # another name it was moved since, maybe by a sweeper still running. Once the
+                # stuck entry has changed, the error is out of date: a later sweep tries again.
+                if self._rooted(cached) or not _unchanged_beneath(entry, self.parent_fd):
+                    return self.skip(kept)
+                return self.unjudged(kept)
             return self.skip("sweeper running")
         if (
             self.leftover_match
@@ -5237,7 +5254,7 @@ class _SweepCandidate:
             # After the rename-back, so the line names where the remainder is now.
             reason = f"{CANNOT_DELETE_REASON}: {failures[0][1]}"
             left = restored or self.new_display
-            if not self._still_stale(left):
+            if not self._still_stale(left, aside=restored is None):
                 tail = IDLE_AGAIN_TAIL
             else:
                 tail = ASIDE_AGAIN_TAIL if restored is None else JUDGED_AGAIN_TAIL
@@ -5245,10 +5262,12 @@ class _SweepCandidate:
                 f"{UNJUDGED_PREFIX}{quoted(left)}{STALE_MARK}{quoted(reason)}; not recorded, so {tail}"
             )
 
-    def _still_stale(self, path):
-        """Whether what a failed delete left at path is still judged stale, or holds nothing to
-        date: each entry the delete removed re-dated the directory that held it, so the rest
-        may read as live. False too when that cannot be told."""
+    def _still_stale(self, path, aside):
+        """Whether what a failed delete left at path is still judged stale: each entry the
+        delete removed re-dated the directory that held it, so the rest may read as live. One
+        with nothing to date counts only while aside: a sweep deletes such an aside, but keeps
+        such a root. False too when that cannot be told. The delete may have outlasted begin's
+        budget, so the walk gets REST_WALK_SECONDS of its own; no other root is walked after it."""
         try:
             fd = os.open(
                 os.path.basename(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=self.parent_fd
@@ -5256,7 +5275,11 @@ class _SweepCandidate:
         except OSError:
             return False
         try:
-            return self.judge(fd, path, self.deadline) in (("stale", ""), ("no-evidence", ""))
+            deadline = self.deadline
+            if deadline is not None:
+                deadline = max(deadline, _monotonic() + REST_WALK_SECONDS)
+            verdict = self.judge(fd, path, deadline)
+            return verdict == ("stale", "") or (aside and verdict == ("no-evidence", ""))
         finally:
             os.close(fd)
 
@@ -5827,7 +5850,7 @@ def _is_left_aside_line(line):
 def kept_line_kind(line):
     """The kind of a sweep line that names a kept root: "unjudged", "stale-transient"
     (a stale root whose delete stopped only on transient errors), "stale-later" (such a
-    root that no sweep can delete at once), "stale-retry", "undeletable", "left-aside",
+    root that the next sweep may not delete), "stale-retry", "undeletable", "left-aside",
     or None for any other line.
 
     It decodes the quoted path after UNJUDGED_PREFIX and reads what follows it, so
@@ -6864,7 +6887,7 @@ def cmd_begin(args, progress=None):
                     if stale_later:
                         sweep_hint += (
                             f"; the sweep could not finish deleting {stale_later} stale root(s) (listed "
-                            "below); each line below says when a later sweep can"
+                            "below); each line below says when a later sweep judges it again"
                         )
                     if undeletable:
                         sweep_hint += (
@@ -7192,8 +7215,8 @@ def cmd_begin(args, progress=None):
 class _Progress:
     """What begin, prune or end has done so far, kept current by the command, for what
     main writes when the command stops: its warnings on a refusal or usage error
-    (exits 2 and 1), and for begin and prune the whole report on an unexpected error
-    (exit 5)."""
+    (exits 2 and 1), and on an unexpected error (exit 5) those warnings for end and
+    the whole report for begin and prune."""
 
     def __init__(self):
         self.warnings = []
@@ -7232,7 +7255,7 @@ class _Progress:
         return [] if warning is None else [warning]
 
     def write_collected(self):
-        """Print the collected warnings before the line of a refusal or usage error."""
+        """Print the collected warnings before the line that says why the command stopped."""
         for warning in self.collected():
             sys.stderr.write(warning + "\n")
 
@@ -7275,6 +7298,8 @@ def main(argv=None):
         if args.command in ("begin", "prune"):
             for line in progress.stopped_lines(args.command):
                 sys.stderr.write(line + "\n")
+        else:
+            progress.write_collected()  # end's; the sweep command has printed its own
         error = quoted(f"{type(exc).__name__}: {_error_text(exc)}")
         sys.stderr.write(f"review-scratch: error: {args.command} stopped on an unexpected error: {error}\n")
         return INTERNAL_ERROR

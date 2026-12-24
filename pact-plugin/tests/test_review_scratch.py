@@ -12348,7 +12348,9 @@ def test_a_cannot_delete_record_survives_a_sweeper_running_skip(tmp_path, capsys
     it reads 'sweeper running'. A record that came from the root (from_root) holds
     for two orphan ages, the window that found it, so one aged between one and two
     ages still labels the aside; a plain record of that age, or a from_root one past
-    two ages, does not."""
+    two ages, does not. Only a record made under the aside's present name also prints
+    the remove-by-hand line: one found under another name may be of an aside a sweeper
+    has just moved."""
     parent = sweep_parent_dir(tmp_path)
     aside = parent / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-{os.getpid()}-{LEFTOVER_SUFFIX}"
     aside.mkdir(mode=0o700)  # an aside is a moved root, private as begin makes it
@@ -12384,10 +12386,62 @@ def test_a_cannot_delete_record_survives_a_sweeper_running_skip(tmp_path, capsys
     cached = case in ("recorded", "from-root-past-one-age", "held-past-one-age", "from-root-just-inside-two-ages")
     expected = f"{record['reason']} (cached)" if cached else "sweeper running"
     assert _reasons(payload)[aside.name] == expected, payload
+    # Only the record made under the aside's present name shows no sweeper is running on it.
+    assert (review_scratch.unjudged_warning(str(aside), expected) in err.splitlines()) == (case == "recorded"), err
+    assert (_q(aside) in err) == (case == "recorded"), err
     if cached and not case.startswith("held-"):
         assert _own_cache(parent)[aside.name] == record
     elif cached:  # the held one, carried forward under the aside's own name
         assert _own_cache(parent)[aside.name] == {**record, "from_root": True}, _own_cache(parent)
+
+
+@pytest.mark.parametrize("case", ["in-the-first-hour", "after-it", "entry-fixed", "entry-gone", "entry-behind-a-link"])
+def test_begins_free_space_refusal_names_an_aside_its_sessions_failed_delete_left(tmp_path, capsys, monkeypatch, case):
+    """An aside a failed delete left gets the same remove-by-hand line, and the same
+    count in begin's exit-3 refusal, while it changed within the hour as later. Once
+    the entry that stopped the delete is fixed by a chmod, is gone or cannot be looked
+    up within that hour, the error is out of date: no line and no count."""
+    box = _now_box(monkeypatch)
+    parent = _parent_with_own_root(tmp_path)
+    make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("r01/f.txt",))
+
+    def fails(_parent_fd, _name, fd, display, _warnings, touch=None):
+        os.close(fd)
+        return [(os.path.join(display, "r01", "f.txt"), PROBE_ERROR)]
+
+    monkeypatch.setattr(review_scratch, "remove_pinned_tree", fails)
+    rc, _payload, err = _sweep(capsys, parent)
+    assert rc == review_scratch.DELETE_FAILED, err
+    [aside] = [path for path in parent.iterdir() if path.name.startswith(review_scratch.SWEEPING_PREFIX)]
+    assert _own_cache(parent)[aside.name]["entry"]["path"] == os.path.join("r01", "f.txt")
+    stuck = aside / "r01" / "f.txt"
+    if case == "entry-fixed":
+        before = os.stat(stuck).st_ctime_ns
+        while os.stat(stuck).st_ctime_ns == before:  # until the filesystem's clock ticks
+            stuck.chmod(0o600)
+    elif case == "entry-gone":
+        stuck.unlink()
+    elif case == "entry-behind-a-link":
+        os.rename(aside / "r01", aside / "moved")  # the entry itself stays as recorded
+        os.symlink("moved", aside / "r01")
+        os.utime(aside, (NOW, NOW))
+    box[0] = NOW + (2 if case == "after-it" else 0.5) * HOUR
+    assert review_scratch._leftover_active(os.stat(aside)) is (case != "after-it")
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _path: types.SimpleNamespace(free=1))
+    rc, out, err = run(
+        capsys, "begin", "--root", str(parent / f"pact-review-{OWN}"), "--session", OWN, "--label", "r01",
+        "--min-free-gb", "15",
+    )
+    assert (rc, out) == (review_scratch.BELOW_THRESHOLD, ""), err
+    if case.startswith("entry-"):
+        assert "without judging" not in err and len(err.splitlines()) == 2, err
+        assert f"{review_scratch.CANNOT_DELETE_REASON}: {PROBE_ERROR} (cached)" in err.splitlines()[1], err
+        return
+    assert err.splitlines()[0].endswith(_LASTING_HINT.format(n=1)), err
+    assert err.splitlines()[2:] == [  # after the refusal and the sweep summary
+        f"{review_scratch.UNJUDGED_PREFIX}{_q(aside)} without judging it: {review_scratch.CANNOT_DELETE_REASON}: "
+        f"{PROBE_ERROR} (cached); remove it by hand once its session is dead"
+    ], err
 
 
 @pytest.mark.parametrize("case", ["lapsed", "times-changed", "named-holds"])
@@ -14011,6 +14065,26 @@ def test_end_and_sweep_stopped_by_an_unexpected_error_print_no_stopped_before_li
     assert rc == review_scratch.INTERNAL_ERROR, err
     assert err.splitlines()[-1] == f'review-scratch: error: {command} stopped on an unexpected error: "RuntimeError: boom"', err
     assert "stopped before it finished" not in err, err
+
+
+def test_end_stopped_by_an_unexpected_error_still_prints_its_warnings(tmp_path, capsys, monkeypatch):
+    """An end that recreated a missing session marker and removed the round before an
+    unexpected error prints the marker warning, then the error line."""
+    root = sweep_parent_dir(tmp_path) / f"pact-review-{OWN}"
+    root.mkdir(mode=0o700)
+    make_round(root, "r01")
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(review_scratch, "_root_at_name", boom)
+    rc, out, err = run(capsys, "end", "--root", str(root), "--session", OWN, "--label", "r01")
+    assert (rc, out) == (review_scratch.INTERNAL_ERROR, ""), err
+    assert not (root / "r01").exists() and (root / review_scratch.SESSION_MARKER).is_file()
+    assert err.splitlines() == [
+        f"review-scratch: warning: root had no usable session marker; recreated: {_q(root)}",
+        'review-scratch: error: end stopped on an unexpected error: "RuntimeError: boom"',
+    ], err
 
 
 @pytest.mark.parametrize("command", ["begin", "end", "prune"])
@@ -16148,7 +16222,7 @@ def test_a_sweeper_stopped_mid_delete_stops_once_a_begin_renamed_its_aside_back(
     assert swept["swept"] == [] and swept["failed"] == [], swept
     assert _reasons(swept) == {root.name: review_scratch.ASIDE_MOVED}, swept
     assert warnings == [
-        f"review-scratch: warning: sweep stopped deleting {_q(aside_display)}: its name no longer holds the "
+        f"review-scratch: warning: sweep gave up on {_q(aside_display)}: its name no longer holds the "
         "directory it judged idle, so what that directory still holds is kept where it now is"
     ], warnings
 
@@ -17136,7 +17210,8 @@ def test_a_delete_a_passing_error_stopped_says_when_a_later_sweep_deletes_the_re
     assert left.name.startswith(review_scratch.SWEEPING_PREFIX) != marker, left
     refusal = err.splitlines()[0]
     assert "to finish it run:" not in refusal and refusal.endswith(
-        "; the sweep could not finish deleting 1 stale root(s) (listed below); each line below says when a later sweep can"
+        "; the sweep could not finish deleting 1 stale root(s) (listed below); each line below says when a later "
+        "sweep judges it again"
     ), err
     [line] = [x for x in err.splitlines() if x.startswith(f"{review_scratch.UNJUDGED_PREFIX}{_q(left)}")]
     assert line.endswith(f"; not recorded, so {getattr(review_scratch, tail)}"), err
@@ -17149,13 +17224,106 @@ def test_a_delete_a_passing_error_stopped_says_when_a_later_sweep_deletes_the_re
         assert (rc, payload["swept"], left.exists()) == (0, swept, not swept), (hours, payload, err)
 
 
+@pytest.mark.parametrize(
+    "spent, step, judged", [(0, 0, True), (0, 4, True), (1, 0, True), (1, 4, False)],
+    ids=["time-left", "time-left-slow-judging", "budget-spent", "allowance-spent-too"],
+)
+def test_a_stopped_delete_that_spent_begins_budget_still_gets_its_rest_judged(
+    tmp_path, capsys, monkeypatch, spent, step, judged
+):
+    """The same root and error, with nothing removed: begin judges the rest and names the sweep
+    command, also when the delete outlasted its time budget. Only when that judging outlasts its
+    own few seconds too does begin print the waiting line and name no command."""
+    _now_box(monkeypatch)
+    clock, steps = [0.0], [0]
+
+    def monotonic():
+        clock[0] += steps[0]
+        return clock[0]
+
+    monkeypatch.setattr(review_scratch, "_monotonic", monotonic)
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
+    parent = sweep_parent_dir(tmp_path)
+    stale = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
+    real_unlink = os.unlink
+
+    def failing(path, *args, **kwargs):
+        if path == "f.txt":
+            clock[0], steps[0] = spent * review_scratch.SWEEP_BUDGET_SECONDS, step
+            raise OSError(errno.EMFILE, os.strerror(errno.EMFILE), path)
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, "unlink", failing)
+    own = parent / f"pact-review-{OWN}"
+    rc, _out, err = run(capsys, "begin", "--root", str(own), "--label", "r01", "--min-free-gb", "15")
+    assert rc == review_scratch.BELOW_THRESHOLD and (stale / "r01" / "f.txt").is_file(), err
+    assert ("to finish it run:" in err) == judged, err
+    [line] = [x for x in err.splitlines() if x.startswith(f"{review_scratch.UNJUDGED_PREFIX}{_q(stale)}")]
+    tail = review_scratch.JUDGED_AGAIN_TAIL if judged else review_scratch.IDLE_AGAIN_TAIL
+    assert line.endswith(f"; not recorded, so {tail}"), err
+
+
 def test_a_remainder_that_cannot_be_opened_is_not_called_ready_to_delete(tmp_path):
     candidate = object.__new__(review_scratch._SweepCandidate)
     candidate.parent_fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        assert candidate._still_stale(str(tmp_path / "gone")) is False
+        assert candidate._still_stale(str(tmp_path / "gone"), aside=True) is False
     finally:
         os.close(candidate.parent_fd)
+
+
+@needs_non_root
+@pytest.mark.parametrize("rest", ["hard-linked-marker", "unreadable-directory"])
+def test_the_rest_of_a_stopped_delete_that_a_later_sweep_keeps_is_not_promised_a_delete(
+    tmp_path, capsys, monkeypatch, rest
+):
+    """A renamed-back root left with only a hard-linked marker, or with a directory that turned
+    out unreadable, is kept by every later sweep. Its line says only that one judges it again,
+    begin's exit-3 refusal names no command for it, and the sweep after that wait keeps it."""
+    box = _now_box(monkeypatch)
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
+    parent = sweep_parent_dir(tmp_path)
+    left = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/locked/inner/f.txt",))
+    locked = left / "r01" / "locked"
+    if rest == "hard-linked-marker":
+        os.link(left / review_scratch.SESSION_MARKER, tmp_path / "second-name")
+        call, stopped_at = "unlink", review_scratch.SESSION_MARKER
+    else:
+        os.chmod(locked / "inner", 0o311)
+        os.chmod(locked, 0)  # nothing below it is walked until the delete gives it owner bits
+        call, stopped_at = "open", "inner"
+    real_call, deleting = getattr(os, call), []
+
+    def failing(path, *args, **kwargs):
+        if deleting and path == stopped_at:
+            raise OSError(errno.EMFILE, os.strerror(errno.EMFILE), path)
+        return real_call(path, *args, **kwargs)
+
+    def remove(*args, **kwargs):
+        deleting.append(None)
+        try:
+            return REAL_REMOVE_PINNED_TREE(*args, **kwargs)
+        finally:
+            deleting.clear()
+
+    monkeypatch.setattr(review_scratch.os, call, failing)
+    monkeypatch.setattr(review_scratch, "remove_pinned_tree", remove)
+    own = parent / f"pact-review-{OWN}"
+    rc, _out, err = run(capsys, "begin", "--root", str(own), "--label", "r01", "--min-free-gb", "15")
+    assert rc == review_scratch.BELOW_THRESHOLD and "to finish it run:" not in err, err
+    [line] = [x for x in err.splitlines() if x.startswith(f"{review_scratch.UNJUDGED_PREFIX}{_q(left)}")]
+    assert line.endswith(
+        "; not recorded, so a later sweep judges it again once nothing in it has changed for the orphan age, "
+        "counting anything this delete removed"
+    ), err
+
+    box[0] = NOW + 97 * HOUR
+    rc, payload, err = _sweep(capsys, parent)
+    assert (rc, payload["swept"], left.is_dir()) == (0, [], True), (payload, err)
+    [line] = [x for x in err.splitlines() if x.startswith(f"{review_scratch.UNJUDGED_PREFIX}{_q(left)}")]
+    assert review_scratch.UNJUDGED_MARK in line and "by hand" in line, err
+    if rest == "unreadable-directory":
+        os.chmod(locked / "inner", 0o700)  # so pytest can remove it
 
 
 def test_an_exit3_after_a_budget_stop_and_a_failed_move_names_both_and_one_command(
@@ -19826,7 +19994,7 @@ def test_a_delete_whose_aside_cannot_be_checked_stops_as_a_failed_delete(tmp_pat
     """A deleting sweeper whose check of the aside's name fails (not as gone) stops
     there as a failed delete, whether at its first check or a later one: exit 4,
     failed= names the check's error after the failures of its own pass or, when that
-    pass had none yet, of the one before, the rest of the aside is kept, and no 'stopped deleting' warning claims
+    pass had none yet, of the one before, the rest of the aside is kept, and no 'gave up on' warning claims
     the name moved."""
     earlier, same_pass = case == "after-a-failed-pass", case == "after-a-failure-in-the-same-pass"
     _now_box(monkeypatch)
@@ -19868,7 +20036,7 @@ def test_a_delete_whose_aside_cannot_be_checked_stops_as_a_failed_delete(tmp_pat
         name = unlinked[0]
         expected.insert(0, {"path": str(aside / "r01" / name), "error": f"PermissionError: [Errno 13] {os.strerror(errno.EACCES)}: {name!r}"})
     assert payload["failed"] == expected, payload
-    assert payload["swept"] == [] and "stopped deleting" not in err, err
+    assert payload["swept"] == [] and "gave up on" not in err, err
     if not earlier:
         # As at the moved-root delete above: the count skips the marker, so r01 itself is entry 1
         # and its files are entries 2 on; the first later check comes at the TOUCH_EVERY_ENTRIES-th
@@ -19991,7 +20159,7 @@ def test_a_re_check_that_finds_its_aside_taken_back_skips_it_as_renamed_away(tmp
     """A sweeper stopped in its re-check after the rename, whose aside a begin has
     since renamed back to its root, finds the aside's name free and the root
     holding the directory it pinned when it tries to rename it back: it skips the
-    root as renamed away with the 'sweep stopped deleting' warning, exit 0, rather
+    root as renamed away with the 'sweep gave up on' warning, exit 0, rather
     than failing the rename back."""
     # Each arm counts the name checks of the rename back alone: without a native
     # no-replace rename the move aside makes one too, outside rename_back.
@@ -20085,7 +20253,7 @@ def test_a_re_check_that_finds_its_aside_taken_back_skips_it_as_renamed_away(tmp
     assert rc == 0 and payload["failed"] == [], err
     assert _reasons(payload)[root.name] == review_scratch.ASIDE_MOVED, payload
     assert (
-        f"review-scratch: warning: sweep stopped deleting {_q(asides[0])}: its name no longer holds the "
+        f"review-scratch: warning: sweep gave up on {_q(asides[0])}: its name no longer holds the "
         "directory it judged idle, so what that directory still holds is kept where it now is"
     ) in err.splitlines(), err
     assert "rename back failed" not in err and " because " not in err, err
@@ -20116,7 +20284,7 @@ def test_a_root_taken_back_from_an_aside_name_another_directory_holds_is_reporte
     rc, payload, err = _sweep(capsys, parent)
     assert asides and rc == 0 and payload["failed"] == [], (payload, err)
     assert _reasons(payload)[root.name].endswith(f"; left as {asides[0]} because {root.name} exists"), payload
-    assert f"; left as {_q(asides[0])} because {_q(root.name)} exists" in err and "stopped deleting" not in err, err
+    assert f"; left as {_q(asides[0])} because {_q(root.name)} exists" in err and "gave up on" not in err, err
     assert os.path.isdir(asides[0]) and (root / "r01" / "f.txt").is_file()
 
 
@@ -20284,7 +20452,7 @@ def test_an_aside_gone_once_its_marker_went_is_renamed_away_only_while_its_direc
     was deleting still exists under another name (its session's begin renamed it
     back and wrote a round, or after that someone moved the root by hand, a fresh
     root made at the root name or not), it reports the root 'renamed away during
-    the delete' with the 'sweep stopped deleting' warning, not swept, and no
+    the delete' with the 'sweep gave up on' warning, not swept, and no
     'earlier rounds are lost' warning; the directory keeps the round. Once another
     sweeper has removed the emptied aside, the root is swept, even when a fresh
     root at the root name reports the removed directory's device and inode (as a
@@ -20353,7 +20521,7 @@ def test_an_aside_gone_once_its_marker_went_is_renamed_away_only_while_its_direc
         assert _reasons(payload)[root.name] == review_scratch.ASIDE_MOVED, payload
         assert payload["swept"] == [], payload
         assert (
-            f"review-scratch: warning: sweep stopped deleting {_q(hooked[0])}: its name no longer holds the "
+            f"review-scratch: warning: sweep gave up on {_q(hooked[0])}: its name no longer holds the "
             "directory it judged idle, so what that directory still holds is kept where it now is"
         ) in err.splitlines(), err
         kept = root if after == "taken-back" else moved
@@ -20361,7 +20529,7 @@ def test_an_aside_gone_once_its_marker_went_is_renamed_away_only_while_its_direc
     else:
         fresh = after == "removed-and-a-fresh-root-at-its-inode"
         assert [os.path.basename(path) for path in payload["swept"]] == [root.name], payload
-        assert "sweep stopped deleting" not in err, err
+        assert "sweep gave up on" not in err, err
         assert root.exists() is fresh
 
 
@@ -25907,9 +26075,11 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)
         "One whose delete stopped only on a transient error (such as running out of descriptors or "
         "memory) gets `... although it is stale: \"cannot delete: ERROR\"; not recorded, so a later sweep "
         "judges it again` when the next sweep can delete it.",
-        "When that delete had already removed something, which gives the directory that held it a new date, the line "
-        "ends in `a later sweep deletes it once nothing in it has changed for the orphan age, counting what this "
-        "delete removed` instead; otherwise, for a root still aside, in `a sweep run 1 h or more later judges it again`.",
+        "When that delete had already removed something, which gives the directory that held it a new date, or what is "
+        "left could not be judged stale (such as when that took longer than both `begin`'s time budget and 3 s, or the "
+        "error was still there), "
+        "the line ends in `a later sweep judges it again once nothing in it has changed for the orphan age, counting "
+        "anything this delete removed` instead; otherwise, for a root still aside, in `a sweep run 1 h or more later judges it again`.",
         "A half-deleted root is renamed back to its session root's name when its own marker names that "
         "session and the name is free: `sweep could not delete \"ASIDE\" and renamed it back to \"ROOT\", "
         "since its own marker names that session`.",
@@ -25928,7 +26098,8 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)
         "and lists the "
         "recorded budget roots in its skipped-roots warning; a recorded walk keep (no-evidence, walk-limit, "
         "`cannot judge: ...`, and entry-limit, which the `sweep` command judges again) still prints its line "
-        "on every `begin`, as does an aside kept under its own name for a failed delete, and a recorded cannot-delete "
+        "on every `begin`, as does an aside kept under its own name for a failed delete, also while it "
+        "changed within the last hour, until the entry that stopped the delete changes, and a recorded cannot-delete "
         "root prints its remove-by-hand line when that `begin`'s walk judges it stale; a recorded "
         "unreadable-directory keep lapses once that directory changes (as when its permissions are restored), "
         "so the next sweep judges the root again; wrap-up removes those records with the root, so a new "
@@ -25950,7 +26121,8 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)
         "The `end` and `begin` status lines JSON-quote their paths too (`absent=\"PATH\"`, `removed=\"PATH\"`, "
         "`left=\"PATH\"`, `root=\"PATH\"`), so a newline in the parent cannot forge a line there either.",
         "A `begin` without `--lane` also runs the sweep, within a 20 "
-        "s time budget that stops its walks and moves; a delete already started finishes past it.",
+        "s time budget that stops its walks and moves; a delete already started finishes past it, and "
+        "judging what a delete stopped by a transient error left can take up to 3 s past it.",
         "What the budget leaves, except a root that holds a cannot-delete record, is named in `sweep stopped at its 20 "
         "s time budget; left for the next sweep: \"PATH\"` or `sweep skipped roots whose walk overran an "
         "earlier begin's time budget; left for the sweep command: \"PATH\"`.",
@@ -25961,7 +26133,7 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)
         "it could not move aside, a stale root whose delete stopped only on a transient error and that the next sweep "
         "can delete (`could not delete N stale root(s) for a passing reason`), or a sweep stopped on an error. For one "
         "that must wait it names no command and says `the sweep could not finish deleting N stale root(s) (listed "
-        "below); each line below says when a later sweep can`. When none of these happened "
+        "below); each line below says when a later sweep judges it again`. When none of these happened "
         "but it kept a root at its entry limit, it names it after `to re-check them run:` instead. It counts the roots to remove by "
         "hand once their sessions are dead, names among those kept without judging them a root an earlier sweep could not "
         "delete and whose check this sweep did not finish (`sweep kept \"PATH\" without judging it: an earlier sweep could not "
@@ -26023,7 +26195,7 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)
         "neither;",
         "A directory at the session marker's name makes `prune` refuse (exit 2).",
         "A delete whose aside's name no longer holds the root it judged (its session's `begin` renamed it back "
-        "while the sweep was stopped) stops, is not counted as swept, and warns `sweep stopped deleting "
+        "while the sweep was stopped) stops, is not counted as swept, and warns `sweep gave up on "
         "\"ASIDE\": its name no longer holds the directory it judged idle, so what that directory still holds is "
         "kept where it now is`; one whose aside cannot be checked stops as a failed delete that names the error.",
         "The delete checks before each directory it removes, before each entry it removes at the top level, the "
@@ -26127,8 +26299,8 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)
         "component. Before, the malformed or too-long values and such a `--root` were refusals (exit 2), and a repeated "
         "flag took its last value.",
         "An unexpected error in any command exits 5 with one last line, `review-scratch: error: COMMAND stopped "
-        "on an unexpected error: \"TYPE: MESSAGE\"`, and no traceback; before it, `begin` and `prune` print their "
-        "warnings and `COMMAND stopped before it finished: pruned=LABELS` with any `failed=` and, for `begin`, "
+        "on an unexpected error: \"TYPE: MESSAGE\"`, and no traceback; before it, each command prints its "
+        "warnings, and `begin` and `prune` add `COMMAND stopped before it finished: pruned=LABELS` with any `failed=` and, for `begin`, "
         "`made=` entries (each round, `tmp`, lane or lane `tmp` directory it made and still holds, judged through "
         "the root it holds, so a root moved aside meanwhile still names them, and a path under a link swapped in "
         "above it does not; a root it made stays, as on any refusal), after a `root moved since begin opened it: "
@@ -26955,7 +27127,7 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "Exit 3 means free space below the threshold or unmeasurable (begin, fail closed).",
             "Exit 4 means a deletion failed (most are retried once first). Exit 5 means the command stopped on an unexpected "
             "error, shown as one last line, 'review-scratch: error: COMMAND stopped on an unexpected error: "
-            "\"TYPE: MESSAGE\"'; before it, begin and prune print their warnings and 'COMMAND stopped before it "
+            "\"TYPE: MESSAGE\"'; before it, each command prints its warnings, and begin and prune add 'COMMAND stopped before it "
             "finished: pruned=LABELS', with failed= for each leftover and, for begin, made= for each round, tmp, lane "
             "or lane tmp directory it made and still holds (a root it made stays, as on any refusal), naming what was "
             "done before the stop, after a warning naming where the root now is when it was moved since begin opened "
@@ -27004,8 +27176,8 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "cannot be read or is not a session tag. An aside may hold later rounds than the root: once no sweep is running, copy what is needed out of "
             "them and never rename one over the root. A root that was not there when begin started and vanishes "
             "right after begin made it is a creation failure instead (exit 1, 'cannot create root').",
-            f"Its {review_scratch.SWEEP_BUDGET_SECONDS:g} s time budget bounds the whole sweep: once it is spent no walk starts and no root is "
-            "moved aside, a running walk stops, keeping its root, and a running re-check of a root already moved aside "
+            f"Its {review_scratch.SWEEP_BUDGET_SECONDS:g} s time budget bounds the whole sweep: once it is spent no further root is "
+            "walked and none is moved aside, a running walk stops, keeping its root, and a running re-check of a root already moved aside "
             "stops and moves it back; each such root is left for a later sweep.",
             "A root the budget leaves after walking it (its walk stopped, it was judged stale after the budget was "
             "spent, or its re-check stopped and it was moved back) is recorded in this session's own root: while the "
@@ -27043,17 +27215,20 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "within the orphan age. A root that turns stale sooner (its evidence hard-linked or removed) "
             "is left by begin until the record lapses, at most one orphan age after that entry; the sweep command "
             "removes it at once.",
-            "A delete that has started always finishes, so the sweep can take the budget plus at most one root's "
-            "delete, plus, for each root it does not walk, a few fixed-size metadata reads, a marker read and, when "
+            "A delete that has started always finishes, and what one stopped by a transient error left is judged again, for "
+            "up to 3 s past the budget, so the sweep can take the budget plus at most one root's "
+            "delete and that judging, plus, for each root it does not walk, a few fixed-size metadata reads, a marker read and, when "
             "there is no marker, one top-level listing (for an aside an earlier delete could not finish, also a "
             "lookup of the entry that stopped it); the listing of the parent, the read and write of the sweep's record "
             "file, and the prune of this session's own rounds and the clearing of their tmp directories before it are "
             "not bounded by the budget.",
             "an exit-3 refusal gives the sweep command that finishes them, as it does for a stale root the sweep could "
             "not move aside, for a stale root whose delete stopped only on a transient error (such as running out of "
-            "descriptors), and when the sweep stopped on an error, except a parent refused for its owner, mode or permissions, for which it says what "
+            "descriptors) when the next sweep can delete it, and when the sweep stopped on an error, except a parent refused for its owner, mode or permissions, for which it says what "
             "to fix instead; when none of these happened but the sweep kept a root without judging it at its entry "
             "limit, it gives the sweep command that re-checks it instead.",
+            "It counts the stale roots whose stopped delete has to wait, names no command for them, and points to their "
+            "lines below for when a later sweep judges them again.",
             "If another session's sweep moved or removed the root after begin saw it and before begin opened it, or "
             "another directory took its name, begin refuses",
             "Every begin prunes this session's surplus rounds and clears the retained rounds' tmp "
@@ -27153,7 +27328,8 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "A leftover aside is skipped ('sweeper running') while it changed within "
             f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h, whatever the PID in its name",
             "One that this session's own cannot-delete record matches is skipped under that record's reason "
-            "('cannot delete: ... (cached)') instead.",
+            "('cannot delete: ... (cached)') instead; when the record was made under the aside's present name and the "
+            "entry the delete could not remove is unchanged, a warning names the aside too.",
             "The delete removes the aside's marker last, once everything else is gone, so an aside whose "
             "delete fails keeps it; a directory on another device or mount inside it is an entry the delete "
             "does not remove ('mount point'), so it keeps the marker too.",
@@ -27249,10 +27425,12 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "Such an aside exits 4; when its own marker still names TAG and pact-review-TAG is free it "
             "is renamed back to that name, with a warning; otherwise it stays "
             "aside. When only transient errors (such as running out of descriptors or memory) stopped the delete, "
-            "nothing is recorded, and its line says when a later sweep can delete it: at once ('not recorded, so a "
-            "later sweep judges it again'), once nothing in it has changed for the orphan age when the delete had "
-            "already removed something that re-dated what is left, or, for one still aside with nothing re-dated, "
-            "when run 1 h or more later. Otherwise, either way, it is kept while the entry it could not remove remains unchanged (the "
+            "nothing is recorded, and its line says when a later sweep judges it again: the next one, for one renamed "
+            "back whose rest is still stale ('not recorded, so a later sweep judges it again'); one run 1 h or more "
+            "later, for one still aside whose rest is still stale or holds nothing to date; otherwise one run once "
+            "nothing in it has changed for the orphan age, as when the delete had removed something, which re-dates the "
+            "directory that held it, or when the rest could not be judged stale (such as when that took longer than "
+            "both begin's time budget and 3 s, or the error was still there). Otherwise, either way, it is kept while the entry it could not remove remains unchanged (the "
             "same device, inode and change time) or, when the aside itself could not be removed, while its device, "
             "inode and times are unchanged.",
             "An aside not moved since is not walked while the record holds, so its line does not call it stale: 'sweep kept "
