@@ -1197,7 +1197,7 @@ def test_begin_lane_names_the_path_it_could_not_open_for_the_lane_check(lane_roo
     rc, _out, err = _lane_begin(capsys, lane_root, "sec-x", keep="1")
     assert failed == [None]
     assert rc == review_scratch.REFUSED, err
-    # The class routes the refusal: a LaneRefusal is the lane's, a plain Refusal the round's.
+    # The class routes the refusal: a LaneRefusal is about a path in the round, a plain Refusal about the round.
     assert raised == [review_scratch.LaneRefusal if arm == "lane" else review_scratch.Refusal], raised
     line = _refusal_line(err)
     assert line.startswith(head), line
@@ -1407,7 +1407,7 @@ def test_the_refusal_route_reads_the_refused_path_not_failed_entries():
     text = " ".join((COMMANDS / "peer-review.md").read_text(encoding="utf-8").split())
     assert (
         "Judge (5) by the path the refusal itself refuses, never by a "
-        "leftover it lists from a rolled-back `begin`."
+        "leftover it lists."
     ) in text
 
 

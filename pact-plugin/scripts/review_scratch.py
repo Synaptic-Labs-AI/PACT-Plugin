@@ -60,6 +60,12 @@ SWEEP_ROOT_RE = re.compile(r"pact-review-([0-9a-f]{8})")
 UNJUDGED_PREFIX = "review-scratch: warning: sweep kept "
 UNJUDGED_MARK = " without judging it: "
 JUDGED_AGAIN_TAIL = "a later sweep judges it again"  # ends every keep a later sweep re-judges
+# This and ASIDE_AGAIN_TAIL end a stale root that a delete stopped by a passing error left and no
+# sweep can delete at once.
+IDLE_AGAIN_TAIL = (
+    "a later sweep deletes it once nothing in it has changed for the orphan age, counting what this "
+    "delete removed"
+)
 ENTRY_LIMIT_TAIL = "run the sweep command, which has no entry limit, to judge it"
 STALE_RETRY_TAIL = "; the next sweep retries it"  # ends every stale root a failed move kept
 STALE_MARK = " although it is stale: "  # follows the path on a judged-stale kept root's line
@@ -124,6 +130,7 @@ MOUNT_ROOT_REASON = "mount point"  # a root or aside on another mount than the p
 SWEEP_LEFTOVER_RE = re.compile(r"\.pact-review-sweeping-([0-9a-f]{8})-([0-9]{1,10})-([0-9a-f]{8})")
 MIN_ORPHAN_HOURS = 24.0  # a nonzero orphan age below this is a usage error
 LEFTOVER_ACTIVE_SECONDS = 3600  # a live sweeper's leftover changed within this
+ASIDE_AGAIN_TAIL = f"a sweep run {LEFTOVER_ACTIVE_SECONDS / 3600:g} h or more later judges it again"
 STAMP_EVERY_SECONDS = LEFTOVER_ACTIVE_SECONDS / 4  # a re-check walk re-stamps its aside this often
 WALK_LIMIT = 1000000  # entries a liveness walk visits before it keeps the root
 # Entries a walk that goes on past its first fresh entry to date a found-live record
@@ -214,7 +221,8 @@ class Refusal(Exception):
 
 
 class LaneRefusal(Refusal):
-    """A lane begin refused for its lane alone; the refusal names only the lane path."""
+    """A begin refused for a path in the round (a lane, its marker or a tmp), not for the
+    round itself; the refusal names only that path."""
 
 
 class SweepParentRefusal(Refusal):
@@ -889,37 +897,40 @@ aside stays; later sweeps keep it without judging it, and it has to be removed
 by hand once its session is dead. Such an aside exits 4; when its own marker
 still names TAG and pact-review-TAG is free it is renamed back to that name,
 with a warning; otherwise it stays aside. When only transient errors (such as
-running out of descriptors or memory) stopped the delete, nothing is recorded
-('not recorded, so a later sweep judges it again') and a later sweep judges it
-again. Otherwise, either way, it is kept while the entry it could not remove
-remains unchanged (the same device, inode and change time) or, when the aside
-itself could not be removed, while its device, inode and times are unchanged.
-An aside not moved since is not walked while the record holds, so its line does
-not call it stale: 'sweep kept PATH without judging it: cannot delete: ERROR
-(cached); remove it by hand once its session is dead'. A root renamed back, or
-an aside moved since that record was made (its session may have used it in
-between), is walked first and kept so only when it is judged stale; a
-round-start begin whose time budget is spent before its walk, or whose walk
-stops at its entry limit or time budget, keeps a root with no line, with the
-record unchanged, and neither lists it among the roots left for a later sweep
-nor asks for the sweep command; only when that begin is refused or fails after
-its sweep (exit 1, 2 or 3) does it name the root, as one an earlier sweep could
-not delete and this sweep did not finish checking, to remove by hand once its
-session is dead. Those walks count only changes made after the record's date;
-the record holds for two orphan ages after the failed delete, and no sweep
-renews it: a dead root stays kept, with the remove-by-hand line at each sweep,
-until the entry it could not remove is removed, replaced or changed (one fixed
-in place, as by a chmod, changes its change time, so the next sweep judges the
-root again) or cannot be looked up by a sweep, its times change (when the aside
-itself could not be removed), or those two orphan ages end. The next sweep that
-then judges it stale tries the delete again; one that fails again exits 4 again
-and starts a new record. That record is written only when you have your own
-root (pact-review-SESSION under --parent), so without one every sweep exits 4
-on it again, and the record of an aside not moved since lapses at the orphan
-age. All of the sweep's records live in that root, so they last only for the
-session that wrote them: wrap-up removes them with the root, so a new session's
-first round can warn about the entry limit again and try again a root that
-cannot be deleted.
+running out of descriptors or memory) stopped the delete, nothing is recorded,
+and its line says when a later sweep can delete it: at once ('not recorded, so
+a later sweep judges it again'), once nothing in it has changed for the orphan
+age when the delete had already removed something that re-dated what is left,
+or, for one still aside with nothing re-dated, when run {LEFTOVER_ACTIVE_SECONDS / 3600:g} h or more later.
+Otherwise, either way, it is kept while the entry it could not remove remains
+unchanged (the same device, inode and change time) or, when the aside itself
+could not be removed, while its device, inode and times are unchanged. An aside
+not moved since is not walked while the record holds, so its line does not call
+it stale: 'sweep kept PATH without judging it: cannot delete: ERROR (cached);
+remove it by hand once its session is dead'. A root renamed back, or an aside
+moved since that record was made (its session may have used it in between), is
+walked first and kept so only when it is judged stale; a round-start begin
+whose time budget is spent before its walk, or whose walk stops at its entry
+limit or time budget, keeps a root with no line, with the record unchanged, and
+neither lists it among the roots left for a later sweep nor asks for the sweep
+command; only when that begin is refused or fails after its sweep (exit 1, 2 or
+3) does it name the root, as one an earlier sweep could not delete and this
+sweep did not finish checking, to remove by hand once its session is dead.
+Those walks count only changes made after the record's date; the record holds
+for two orphan ages after the failed delete, and no sweep renews it: a dead
+root stays kept, with the remove-by-hand line at each sweep, until the entry it
+could not remove is removed, replaced or changed (one fixed in place, as by a
+chmod, changes its change time, so the next sweep judges the root again) or
+cannot be looked up by a sweep, its times change (when the aside itself could
+not be removed), or those two orphan ages end. The next sweep that then judges
+it stale tries the delete again; one that fails again exits 4 again and starts
+a new record. That record is written only when you have your own root
+(pact-review-SESSION under --parent), so without one every sweep exits 4 on it
+again, and the record of an aside not moved since lapses at the orphan age. All
+of the sweep's records live in that root, so they last only for the session
+that wrote them: wrap-up removes them with the root, so a new session's first
+round can warn about the entry limit again and try again a root that cannot be
+deleted.
 
 Not closed: what a process inside the tree writes after the re-check, or during
 it into a directory the re-check has already listed, can be deleted; without
@@ -1377,7 +1388,7 @@ def _unlink_at(parent_fd, name):
 def check_lane_marker(path, st):
     """Refuse an existing lane marker that is not a regular file."""
     if st is not None and not stat.S_ISREG(st.st_mode):
-        raise Refusal(f"lane marker must be a regular file: {quoted(path)}")
+        raise LaneRefusal(f"lane marker must be a regular file: {quoted(path)}")
 
 
 def unmarked_lane_is_residue(round_fd, lane):
@@ -1495,9 +1506,9 @@ def write_lane_marker(round_dir, lane, parent_fd):
         try:
             st = os.stat(marker_name, dir_fd=parent_fd, follow_symlinks=False)
         except FileNotFoundError:
-            raise Refusal(f"cannot verify lane marker {quoted(path)}: vanished")
+            raise LaneRefusal(f"cannot verify lane marker {quoted(path)}: vanished")
         except OSError as exc:
-            raise Refusal(f"cannot verify lane marker {quoted(path)}: {_error_text(exc)}")
+            raise LaneRefusal(f"cannot verify lane marker {quoted(path)}: {_error_text(exc)}")
         check_lane_marker(path, st)
         return False
     except OSError as exc:
@@ -1769,6 +1780,14 @@ def ensure_private_child(parent_fd, name, display_path):
             except OSError:
                 pass
         raise OSError(exc.errno, exc.strerror, display_path) from exc
+
+
+def ensure_child_in_round(parent_fd, name, display_path):
+    """ensure_private_child for a lane or tmp: its refusal names that path, not the round."""
+    try:
+        return ensure_private_child(parent_fd, name, display_path)
+    except Refusal as exc:
+        raise LaneRefusal(str(exc)) from exc
 
 
 def validate_label(label):
@@ -5217,10 +5236,29 @@ class _SweepCandidate:
         if transient:
             # After the rename-back, so the line names where the remainder is now.
             reason = f"{CANNOT_DELETE_REASON}: {failures[0][1]}"
+            left = restored or self.new_display
+            if not self._still_stale(left):
+                tail = IDLE_AGAIN_TAIL
+            else:
+                tail = ASIDE_AGAIN_TAIL if restored is None else JUDGED_AGAIN_TAIL
             self.warnings.append(
-                f"{UNJUDGED_PREFIX}{quoted(restored or self.new_display)}{STALE_MARK}"
-                f"{quoted(reason)}; not recorded, so {JUDGED_AGAIN_TAIL}"
+                f"{UNJUDGED_PREFIX}{quoted(left)}{STALE_MARK}{quoted(reason)}; not recorded, so {tail}"
             )
+
+    def _still_stale(self, path):
+        """Whether what a failed delete left at path is still judged stale, or holds nothing to
+        date: each entry the delete removed re-dated the directory that held it, so the rest
+        may read as live. False too when that cannot be told."""
+        try:
+            fd = os.open(
+                os.path.basename(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=self.parent_fd
+            )
+        except OSError:
+            return False
+        try:
+            return self.judge(fd, path, self.deadline) in (("stale", ""), ("no-evidence", ""))
+        finally:
+            os.close(fd)
 
 
 def sweep_parent(parent, own_session, orphan_hours, dry_run, warnings, result=None,
@@ -5788,8 +5826,9 @@ def _is_left_aside_line(line):
 
 def kept_line_kind(line):
     """The kind of a sweep line that names a kept root: "unjudged", "stale-transient"
-    (a stale root whose delete stopped only on transient errors), "stale-retry",
-    "undeletable", "left-aside", or None for any other line.
+    (a stale root whose delete stopped only on transient errors), "stale-later" (such a
+    root that no sweep can delete at once), "stale-retry", "undeletable", "left-aside",
+    or None for any other line.
 
     It decodes the quoted path after UNJUDGED_PREFIX and reads what follows it, so
     a path, reason or error that holds another kind's mark or tail counts once; a
@@ -5807,6 +5846,8 @@ def kept_line_kind(line):
         return "unjudged"
     if line.startswith(STALE_MARK, end) and line.endswith(JUDGED_AGAIN_TAIL):
         return "stale-transient"
+    if line.startswith(STALE_MARK, end) and line.endswith((IDLE_AGAIN_TAIL, ASIDE_AGAIN_TAIL)):
+        return "stale-later"
     if line.endswith(STALE_RETRY_TAIL):
         return "stale-retry"
     if line.endswith(UNDELETABLE_TAIL):
@@ -6804,6 +6845,7 @@ def cmd_begin(args, progress=None):
                             f"could not delete {stale_transient} stale root(s) for a passing reason"
                         )
                     # Not among parts: the sweep command only keeps these again.
+                    stale_later = kinds.count("stale-later")
                     undeletable = kinds.count("undeletable")
                     left_aside = kinds.count("left-aside")
                     if sweep_stopped:
@@ -6818,6 +6860,11 @@ def cmd_begin(args, progress=None):
                         sweep_hint += (
                             f"; the sweep {' and '.join(parts)}; to finish it run: "
                             f"{sweep_command}"
+                        )
+                    if stale_later:
+                        sweep_hint += (
+                            f"; the sweep could not finish deleting {stale_later} stale root(s) (listed "
+                            "below); each line below says when a later sweep can"
                         )
                     if undeletable:
                         sweep_hint += (
@@ -6884,11 +6931,11 @@ def cmd_begin(args, progress=None):
             elif _being_deleted(os.fstat(round_fd)):
                 raise Refusal("another command started to delete this round")
             round_st = os.fstat(round_fd)
-            tmp_fd, created_tmp = ensure_private_child(round_fd, "tmp", tmp_dir)
+            tmp_fd, created_tmp = ensure_child_in_round(round_fd, "tmp", tmp_dir)
             if created_tmp:
                 progress.made.append(tmp_dir)
             if lane_dir is not None:
-                lane_fd, created_lane = ensure_private_child(round_fd, args.lane, lane_dir)
+                lane_fd, created_lane = ensure_child_in_round(round_fd, args.lane, lane_dir)
                 lane_st = os.fstat(lane_fd)
                 if created_lane:
                     progress.made.append(lane_dir)
@@ -6896,7 +6943,7 @@ def cmd_begin(args, progress=None):
                     # Made since the check above, and not registered by another begin:
                     # judged again before the marker.
                     check_unmarked_lane(round_fd, args.lane, lane_dir)
-                lane_tmp_fd, created_lane_tmp = ensure_private_child(lane_fd, "tmp", lane_tmp)
+                lane_tmp_fd, created_lane_tmp = ensure_child_in_round(lane_fd, "tmp", lane_tmp)
                 if created_lane_tmp:
                     progress.made.append(lane_tmp)
             # A sweep that moved the root aside since the check above would delete what
@@ -7017,7 +7064,7 @@ def cmd_begin(args, progress=None):
             ]
             failing = getattr(exc, "filename", None) or round_dir
             # The sweep already ran: its report rides on the refusal, one line each.
-            # A lane refusal names only its lane, so the lead never reads it as the round's.
+            # One about a path in the round names only that path, so the lead never reads it as the round's.
             head = (
                 str(exc) if isinstance(exc, LaneRefusal)
                 else f"cannot create scratch directory {quoted(failing)}: {_error_text(exc)}"
