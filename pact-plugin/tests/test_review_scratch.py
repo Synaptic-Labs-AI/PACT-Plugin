@@ -640,7 +640,7 @@ def test_end_warns_when_its_root_moved_while_it_removed_the_round(tmp_path, caps
         was = "moved aside" if place == "gone" else "replaced"
         assert len(lines) == 1, err
         assert lines[0].startswith(f"review-scratch: warning: root {_q(real)} was {was} during the end command"), err
-        assert "prune" not in lines[0], err
+        assert "prune" not in lines[0].replace(_q(real), ""), err
 
 
 def test_begin_refuses_a_symlinked_target_round(tmp_path, capsys):
@@ -6337,13 +6337,14 @@ def test_a_begin_renames_an_inactive_own_aside_back_and_keeps_its_rounds(tmp_pat
 
 @pytest.mark.parametrize("lane", [False, True], ids=["round-start", "lane"])
 @pytest.mark.parametrize("case", ["other-marker", "rename-fails", "name-taken-before-the-fallback-check"])
-def test_a_begin_makes_a_fresh_root_when_no_own_aside_goes_back(tmp_path, capsys, monkeypatch, case, lane):
+def test_a_begin_works_in_a_fresh_root_when_no_own_aside_goes_back(tmp_path, capsys, monkeypatch, case, lane):
     """An aside whose own marker names another session is never renamed back, and
     an own aside whose rename fails stays where it is, as does one whose root name
     is taken after begin found it free and before the check that a begin with no
-    native no-replace rename makes just before its plain rename:
-    each time begin makes a fresh root as before, and names an own aside left
-    beside it, before a lane begin's 'recreated it empty' warning."""
+    native no-replace rename makes just before its plain rename: each time begin works
+    in a fresh root, one it makes or, in the last case, the empty directory that took
+    the name, and names an own aside left beside it, before a lane begin's 'recreated it
+    empty' warning."""
     monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "0")
     parent, root, aside = _own_aside(tmp_path, capsys)
     if case == "other-marker":
@@ -7965,8 +7966,8 @@ def test_prune_holds_each_doomed_round_open_from_its_pin_until_its_removal_may_l
     def open_(path, flags, *args, **kwargs):
         if kwargs.get("dir_fd") is not None:
             events.append(("open", path))
-            if path == "r02":
-                opened.append(path)
+        if os.path.basename(path) == "r02":  # by its name in the root, or by its full path
+            opened.append(path)
         return real_open(path, flags, *args, **kwargs)
 
     with monkeypatch.context() as mp:
@@ -8158,9 +8159,11 @@ def test_prune_retries_a_failed_round_only_while_it_is_the_directory_its_failed_
 def test_prune_keeps_a_round_written_to_between_the_two_tries_of_its_removal(tmp_path, capsys, monkeypatch, o_path, mode):
     """A listed round whose first try failed (its rmdir refused) and that a reviewer
     then writes in, or also makes mode 000, before the second try of the same
-    removal is kept: the second try takes only the directory as the first try left
-    it, so it fails with 'changed before removal' (exit 4), with the new work and
-    the round's mode untouched, with or without O_PATH."""
+    removal is kept by this prune: the second try takes only the directory as the
+    first try left it, so it fails with 'changed before removal' (exit 4), with the
+    new work still in it, with or without O_PATH. That is no lasting keep of the
+    readable round: it still has the deletion mark the first try set, so the next
+    prune removes it and the new work."""
     if o_path and not hasattr(os, "O_PATH"):
         pytest.skip("needs O_PATH")
     root = make_root(tmp_path)
@@ -8896,7 +8899,7 @@ def clock(monkeypatch):
 
 
 def test_isolation_fixture_points_temp_at_tmp_path(tmp_path):
-    """Criterion 5: no arm can reach the real temp directory by default."""
+    """No arm can reach the real temp directory by default."""
     assert os.environ["TMPDIR"] == str(tmp_path)
     assert tempfile.gettempdir() == str(tmp_path)
     assert "PACT_REVIEW_ORPHAN_HOURS" not in os.environ
@@ -9518,7 +9521,7 @@ def test_each_help_says_a_mount_id_it_cannot_read_keeps_the_directory_on_that_er
 
 def _record_table_read_by(first_cell):
     """The last column ("read by") of the record-kind table row whose first column, its
-    continuation lines joined, is first_cell (a piece ending in - joins without a space)."""
+    continuation lines joined, is first_cell (a piece ending in - or / joins without a space)."""
     lines = Path(review_scratch.__file__).read_text(encoding="utf-8").splitlines()
     start = next(i for i, line in enumerate(lines) if line.startswith("# reason ") and "identity" in line)
     col = lines[start].index("read by")
@@ -9756,8 +9759,9 @@ def _hint_sites():
     hold a non-OSError's text; a text
     built from the error in the handler and held in a local that a message later in
     the function names is that message's site. Not followed: a handler that does not
-    name OSError or Exception, an alias of an alias, a local reassigned in a loop or
-    passed through a call, and match-capture, walrus or augmented bindings."""
+    name OSError or Exception, an alias of an alias, a local reassigned in a loop, an
+    error passed to another function under a name other than exc (kind in
+    fresh_root_warning), and match-capture, walrus or augmented bindings."""
     tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
     main = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
     in_main = {id(node) for node in ast.walk(main)}
@@ -9981,9 +9985,12 @@ def _hint_sites():
 def test_every_failure_and_keep_reason_shows_its_error_through_the_open_file_hint():
     """Every failure line, keep reason, refusal and warning the script builds from an
     error that is or may be an OSError shows that error through _error_text, so an
-    EMFILE or ENFILE one names the open-file limit: none shows the error bare. main's generic error line (any
-    exception) and _error_text itself are the only exceptions, by name. The scan must
-    find the sites it checks: each kind's floor is its census."""
+    EMFILE or ENFILE one names the open-file limit: none that the scan finds shows the
+    error bare. The scan leaves out main's generic error line (any exception) and
+    _error_text itself, by name, and does not follow what _hint_sites lists, an error
+    passed to another function among them: fresh_root_warning gets its error so, and
+    test_a_sweep_reports_what_it_saw_at_the_name_of_the_root_it_deleted covers it. The
+    scan must find the sites it checks: each kind's floor is its census."""
     sites = _hint_sites()
     bare = sorted(f"{line} ({kind})" for line, (kind, shown_bare, _hinted) in sites.items() if shown_bare)
     assert bare == [], bare
@@ -14328,7 +14335,7 @@ def test_a_root_live_within_the_entry_limit_gets_no_live_record(tmp_path, capsys
 
 @pytest.mark.parametrize(
     "reason, stale_stamps",
-    [("no-marker", False), ("entry-limit", False), ("no-evidence: nothing to date", True)],
+    [("no-marker", False), ("entry-limit", False), ("no-evidence: contents dated in the future", True)],
     ids=["no-marker", "entry-limit", "no-evidence-changed"],
 )
 def test_a_record_of_another_reason_gives_a_root_found_live_no_live_record(tmp_path, capsys, clock, reason, stale_stamps):
@@ -14908,12 +14915,17 @@ def test_a_lane_begin_that_recreates_its_round_warns(tmp_path, capsys, monkeypat
     ("made-again-by-a-reviewer", True),
     ("record-missing", True),
     ("record-gone-after-the-first-checks", True),
+    ("made-again-with-the-lane-in-it", True),
+    ("lane-already-registered", True),
+    ("begin-prunes-a-round", True),
+    ("begin-fails-to-prune-a-round", True),
     ("round-start", False),
 ])
 def test_a_lane_begin_that_finds_its_round_without_a_begin_record_warns_once(tmp_path, capsys, monkeypatch, case, warns):
     """The warning says only what was found, ends in the phrase peer-review.md acts on, and
     is gone once a begin has written the record. The record is looked for in the round begin
-    holds, so one that goes after begin's first checks is noticed too."""
+    holds, so one that goes after begin's first checks is noticed too. A begin that prunes a
+    round, or fails to and exits 4, still warns."""
     root = tmp_path / f"pact-review-{OWN}"
     base = ["begin", "--root", str(root), "--session", OWN, "--label", "r01", "--min-free-gb", "0"]
     assert run(capsys, *base)[0] == 0
@@ -14921,6 +14933,25 @@ def test_a_lane_begin_that_finds_its_round_without_a_begin_record_warns_once(tmp
     if case == "made-again-by-a-reviewer":
         shutil.rmtree(root / "r01")
         (root / "r01" / "one" / "notes").mkdir(parents=True)
+    elif case == "made-again-with-the-lane-in-it":
+        shutil.rmtree(root / "r01")
+        (root / "r01" / "two" / "tmp").mkdir(parents=True)
+    elif case == "lane-already-registered":
+        assert run(capsys, *base, "--lane", "two")[0] == 0
+        record.unlink()
+    elif "prune" in case:
+        make_round(root, "r00", mtime=1_000, files=("old.txt",))
+        base += ["--keep", "1"]
+        record.unlink()
+        if case == "begin-fails-to-prune-a-round":
+            real_unlink = os.unlink
+
+            def unlink(path, *args, **kwargs):
+                if path == "old.txt":
+                    _raiser(errno.EPERM)()
+                return real_unlink(path, *args, **kwargs)
+
+            monkeypatch.setattr(review_scratch.os, "unlink", unlink)
     elif case == "record-gone-after-the-first-checks":
         real_measure = review_scratch.measure_free
 
@@ -14933,7 +14964,8 @@ def test_a_lane_begin_that_finds_its_round_without_a_begin_record_warns_once(tmp
         record.unlink()
     args = base if case == "round-start" else [*base, "--lane", "two"]
     rc, _, err = run(capsys, *args)
-    assert rc == 0, err
+    assert rc == (review_scratch.DELETE_FAILED if case == "begin-fails-to-prune-a-round" else 0), err
+    assert (" pruned=1 " in err) is (case == "begin-prunes-a-round"), err
     line = (
         f"review-scratch: warning: round r01 was there without a {review_scratch.BEGIN_RECORD} file: "
         f"{_q(root / 'r01')}; {RECREATED_ROUND_TAIL}\n"
@@ -14954,10 +14986,10 @@ def test_a_begin_record_that_cannot_be_inspected_late_refuses_and_takes_back_the
     before = record.stat()
     real_state = review_scratch._state_beneath
 
-    def fail_late(dir_fd, rel, *args):
+    def fail_late(dir_fd, rel, display_path, *what):
         if rel == review_scratch.BEGIN_RECORD:  # the late look, from the round itself
-            raise review_scratch.Refusal(f"cannot verify begin record {_q(record)}: boom")
-        return real_state(dir_fd, rel, *args)
+            raise review_scratch.Refusal(f"{what[0]} {_q(display_path)}: boom")
+        return real_state(dir_fd, rel, display_path, *what)
 
     monkeypatch.setattr(review_scratch, "_state_beneath", fail_late)
     rc, out, err = run(capsys, *base, "--label", "r02", "--lane", "two", "--keep", "1")
@@ -15500,9 +15532,10 @@ def test_an_error_reading_the_open_root_is_refused_not_raised(tmp_path, capsys, 
         real_ensure = review_scratch.ensure_root_at_path
         calls = []
 
-        # Keyed on call order: the checks before the round pass before_round=True and the last,
-        # once the round is made, creating=True; with --min-free-gb 0 the first is the one before
-        # the prune, the second the one before the round.
+        # Keyed on call order: the checks before the round pass before_round=True and the two
+        # after it is made, before and after the begin record, creating=True; with
+        # --min-free-gb 0 the first is the one before the prune, the second the one before
+        # the round.
         def ensure(root_fd, root_real, before_round=False, creating=False):
             calls.append(root_fd)
             if len(calls) == (2 if caller == "before-round" else 1):
@@ -22377,7 +22410,9 @@ def test_a_held_entry_is_judged_afresh_two_orphan_ages_after_its_failed_delete(t
 @pytest.mark.parametrize("value", ["yes", 1, None, [True]])
 def test_the_cache_reader_drops_a_record_whose_root_origin_is_not_a_boolean(tmp_path, value):
     """A record or a held record whose from_root mark is not exactly a boolean is
-    dropped, so a forged mark cannot give a record the root's two-orphan-age hold."""
+    dropped, so what the reader returns has a boolean there or nothing. This is not what
+    limits the root's two-orphan-age hold: the code that grants it tests the mark with
+    'is True', and a record that says true is believed."""
     parent = sweep_parent_dir(tmp_path)
     root = make_session_root(parent, "0a1b2c3d", age_hours=200)
     record = {**_stamps(root, f"{review_scratch.CANNOT_DELETE_REASON}: {PROBE_ERROR}", NOW), "from_root": value}
@@ -29282,6 +29317,10 @@ _AT_THE_NAME = {
         f"the name NAME could not be inspected: [Errno {errno.EIO}] {os.strerror(errno.EIO)}; "
         f"if its session made a fresh root there, {_LOST}"
     ),
+    "out-of-descriptors": (
+        f"the name NAME could not be inspected: {_shown(_EMFILE_ERROR)}; "
+        f"if its session made a fresh root there, {_LOST}"
+    ),
 }
 
 
@@ -29304,6 +29343,7 @@ _AT_THE_NAME = {
         ("error", "directory", "root-there"),
         ("error", "file", "file-there"),
         ("error", "error", "error"),
+        ("nothing", "out-of-descriptors", "out-of-descriptors"),
     ],
 )
 def test_a_sweep_reports_what_it_saw_at_the_name_of_the_root_it_deleted(
@@ -29312,8 +29352,8 @@ def test_a_sweep_reports_what_it_saw_at_the_name_of_the_root_it_deleted(
     """The deleted root's name is checked just before and just after the delete. A
     directory seen at either check is reported as a fresh root whose session lost its
     rounds, whatever the other check saw; otherwise the later sighting is reported,
-    then the earlier. An error (EIO, injected) is reported as one, never as a
-    non-directory."""
+    then the earlier. An error (EIO or EMFILE, injected) is reported as one, never as a
+    non-directory, and running out of descriptors names the open-file limit."""
     parent = sweep_parent_dir(tmp_path)
     root = make_session_root(parent, "0a1b2c3d", age_hours=200)
     real_stat, real_judge, real_remove = os.stat, review_scratch.judge_liveness_fd, review_scratch.remove_pinned_tree
@@ -29341,8 +29381,8 @@ def test_a_sweep_reports_what_it_saw_at_the_name_of_the_root_it_deleted(
         return failures
 
     def stat_failing(path, *args, **kwargs):
-        if path == root.name and state[0] == "error":
-            _raiser(errno.EIO)()
+        if path == root.name and state[0] in ("error", "out-of-descriptors"):
+            _raiser(errno.EIO if state[0] == "error" else errno.EMFILE)()
         return real_stat(path, *args, **kwargs)
 
     monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge)

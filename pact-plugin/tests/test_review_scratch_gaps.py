@@ -792,10 +792,11 @@ def test_a_running_delete_keeps_its_aside_active(tmp_path, capsys, monkeypatch, 
     first, after its directory was entered, so that stat reads stale, and only the
     stamp at the directory entered after it makes the second read active.
 
-    Each listing order is forced, so the arm does not depend on the filesystem's
-    own order. Only unlinks inside r01/a and r01/b are judged: the marker is
-    unlinked last, after r01 is removed, which sets the aside's mtime to the real
-    time, and the fake clock reads that as hours old."""
+    One arm takes the filesystem's own listing order and the other its reverse, so the
+    two delete r01/a and r01/b in both orders, whatever that order is. Only unlinks
+    inside r01/a and r01/b are judged: the marker is unlinked last, after r01 is
+    removed, which sets the aside's mtime to the real time, and the fake clock reads
+    that as about a year old."""
     parent = tmp_path / "parent"
     parent.mkdir(mode=0o700)
     make_session_root(parent, "0a1b2c3d", files=("r01/a/f1.txt", "r01/b/f2.txt"))
@@ -2673,8 +2674,9 @@ def test_what_prune_says_of_a_root_it_leaves_is_what_a_later_sweep_does(
     with exit 5) and prints one line on what a later sweep does to that root, or none
     for a root moved aside or replaced; a replaced one gets a line that its name
     holds something else now. A real sweep by another session then never removes a
-    root prune said it keeps; one prune said a sweep can remove, it removes unless it
-    cannot list what is in it or its mode gives group or others any permission."""
+    root prune said it keeps; one prune said a sweep can remove, it removes unless the
+    root's mode gives group or others any permission, or it has no marker and holds a
+    hand-made entry that prune, when it last looked, could not list or inspect."""
     with monkeypatch.context() as patch:
         left = _LeftRoot(tmp_path, patch)
         state(left)
@@ -3426,8 +3428,8 @@ def test_a_round_one_prune_could_not_fully_delete_is_not_kept_by_the_next(tmp_pa
 
 def test_a_lane_begin_that_finds_its_round_partly_swept_says_it_recreated_it(tmp_path, capsys, monkeypatch):
     """Whatever the instant another session's sweep dies in a live round, the lane begin
-    that brings the root back hands the lane out either whole, or empty with the
-    warning that has the round's reviewers told to rebuild."""
+    that brings the root back hands the lane out either whole, or empty but for a new
+    tmp with the warning that has the round's reviewers told to rebuild."""
     monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "0")  # the begins here sweep nothing themselves
     lost = kept = 0
     for step in range(400):
@@ -3454,6 +3456,7 @@ def test_a_lane_begin_that_finds_its_round_partly_swept_says_it_recreated_it(tmp
         assert rc == review_scratch.OK, (step, err)
         intact = _tree(root / "r01") == whole
         assert intact is ("begin recreated it empty" not in err), (step, err)
+        assert intact or _tree(root / "r01" / "sec-x") == ["tmp"], (step, err)
         assert not _marked(root / "r01"), step
         lost, kept = lost + (not intact), kept + intact
     assert lost > 5 and kept, (lost, kept)
