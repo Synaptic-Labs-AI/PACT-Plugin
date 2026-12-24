@@ -3639,11 +3639,18 @@ def _refuse_the_mark(monkeypatch):
     return refused
 
 
+@pytest.mark.parametrize("holds", ["whole", "empty-tmp"])
 @pytest.mark.parametrize("command", ["prune", "end", "sweep"])
-def test_a_round_that_cannot_be_marked_loses_nothing_and_is_reported(tmp_path, capsys, monkeypatch, command):
+def test_a_round_that_cannot_be_marked_loses_nothing_and_is_reported(tmp_path, capsys, monkeypatch, command, holds):
     """When the mark cannot be set, nothing in that round is removed and it is
-    reported as failed; the other rounds still go."""
-    root = _whole_rounds(tmp_path)
+    reported as failed; the other rounds still go. A round that holds only an empty
+    tmp is first marked after its tmp was entered, not while the round is listed."""
+    root, tree = _whole_rounds(tmp_path), WHOLE
+    if holds == "empty-tmp":
+        shutil.rmtree(root / "r01")
+        (root / "r01" / "tmp").mkdir(mode=0o700, parents=True)
+        _date(root / "r01", changed=1_000)
+        tree = ["tmp"]
     refused = _refuse_the_mark(monkeypatch)
     refused.append(os.lstat(root / "r01").st_ino)
     if command == "sweep":
@@ -3651,12 +3658,12 @@ def test_a_round_that_cannot_be_marked_loses_nothing_and_is_reported(tmp_path, c
         failures = _delete_aside(aside)
         assert [item[0] for item in failures] == [str(aside / "r01")] and "Operation not permitted" in failures[0][1]
         assert sorted(os.listdir(aside)) == [review_scratch.SESSION_MARKER, "r01"]
-        assert _tree(aside / "r01") == WHOLE
+        assert _tree(aside / "r01") == tree
         return
     argv = ["--keep", "1"] if command == "prune" else ["--label", "r01"]
     rc, _out, err = run(capsys, command, *_ARGS, str(root), *argv)
     assert rc == review_scratch.DELETE_FAILED and f"failed={_q(root / 'r01')}: \"PermissionError: " in err, err
-    assert _tree(root / "r01") == WHOLE
+    assert _tree(root / "r01") == tree
     assert (root / "r02").exists() is (command == "end")
 
 

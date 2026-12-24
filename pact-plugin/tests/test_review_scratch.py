@@ -1518,12 +1518,12 @@ def test_deep_tree_is_deleted_iteratively(tmp_path, capsys):
     under one. The tree is built and cleaned with dir_fd-relative calls because a
     1500-deep path exceeds macOS PATH_MAX. The soft RLIMIT_NOFILE is raised for
     the run because end holds one descriptor per level and has no depth cap, so
-    this recursion arm needs depth + 64 descriptors; a real end never raises it,
-    which test_end_on_a_tree_deeper_than_the_descriptor_limit_exits_4_and_keeps_it
-    covers. Skipped with the measured hard limit where the platform will not allow
-    the raise."""
+    this recursion arm needs depth + 64 descriptors beside those this process already
+    holds; a real end never raises it, which
+    test_end_on_a_tree_deeper_than_the_descriptor_limit_exits_4_and_keeps_it covers.
+    Skipped with the measured hard limit where the platform will not allow the raise."""
     depth = 1500
-    needed = depth + 64
+    needed = depth + 64 + len(_open_descriptors()[0])
     resource = pytest.importorskip("resource")
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     if hard != resource.RLIM_INFINITY and hard < needed:
@@ -16347,9 +16347,10 @@ def test_a_long_delete_inside_one_directory_is_re_stamped(tmp_path, capsys, monk
 
 
 def _stamps_during_delete(monkeypatch, parent, dirs, step=0.0):
-    """A stale root holding DIRS subdirectories of one file each; sweep it with
-    the clock moving STEP seconds at each file the delete unlinks, and return the
-    clock at each aside stamp made during the delete."""
+    """Make a stale root holding DIRS subdirectories of one file each, and patch the
+    clock to move STEP seconds at each file a delete unlinks. Returns the root and a
+    list that a later sweep fills with the clock at each aside stamp made during its
+    delete."""
     clock: list[float] = [NOW]
     monkeypatch.setattr(review_scratch, "_now", lambda: clock[0])
     root = make_session_root(
@@ -20091,6 +20092,34 @@ def test_a_re_check_that_finds_its_aside_taken_back_skips_it_as_renamed_away(tmp
     assert sorted(os.listdir(root)) == [review_scratch.SESSION_MARKER, "r01", "r02"]
 
 
+def test_a_root_taken_back_from_an_aside_name_another_directory_holds_is_reported_left_aside(
+    tmp_path, capsys, monkeypatch
+):
+    """When a begin took the aside back to its root during the re-check and another
+    directory is then at the aside's name, the rename back leaves both in place and
+    reports what is at the aside's name, not a root renamed away."""
+    _now_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
+    real_judge, asides = review_scratch.judge_liveness_fd, []
+
+    def judge(fd, display, *args, **kwargs):
+        if os.path.basename(str(display)).startswith(review_scratch.SWEEPING_PREFIX) and not asides:
+            asides.append(str(display))
+            os.rename(display, root)
+            _age(root / "r01", 0)  # live again, so the sweep renames its aside back
+            os.mkdir(display, 0o700)
+        return real_judge(fd, display, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge)
+    rc, payload, err = _sweep(capsys, parent)
+    assert asides and rc == 0 and payload["failed"] == [], (payload, err)
+    assert _reasons(payload)[root.name].endswith(f"; left as {asides[0]} because {root.name} exists"), payload
+    assert f"; left as {_q(asides[0])} because {_q(root.name)} exists" in err and "stopped deleting" not in err, err
+    assert os.path.isdir(asides[0]) and (root / "r01" / "f.txt").is_file()
+
+
 def test_a_mount_made_between_the_passes_fails_the_delete_and_keeps_the_marker(tmp_path, capsys, monkeypatch):
     """A directory on another device that appears at the aside's top level after the
     first pass is a 'mount point' failure of the second pass: the marker, which the
@@ -20869,7 +20898,7 @@ def test_a_directory_swapped_in_at_the_deletes_own_name_between_its_attempts_is_
     name it was given (the round for end, the round's tmp for clear_tmp, a lane's tmp
     for clear_lane_tmps), the delete changes nothing there: the name is kept,
     recorded as changed before removal, and the swapped-in directory keeps its file
-    and its mode. end sees the swap within its first attempt and makes no second."""
+    and its mode. end sees the swap within its first attempt."""
     round_dir = make_round(make_root(tmp_path), "r01")
     if remover == "clear_tmp":
         target = round_dir / "tmp"
@@ -28473,16 +28502,23 @@ def _begin_keeping_r00(capsys, root):
     return run(capsys, "begin", "--root", str(root), "--label", "r01", "--keep", "2", "--min-free-gb", "0")
 
 
-@pytest.mark.parametrize("odd", ["entry-gone", "directory-gone", "unsearchable"])
-def test_a_sweep_sees_live_work_after_an_entry_it_cannot_follow(tmp_path, capsys, clock, monkeypatch, odd):
+@pytest.mark.parametrize("odd", [
+    "entry-gone", "directory-gone", "unsearchable", "directory-ahead", "file-ahead", "hard-linked",
+])
+def test_a_sweep_sees_live_work_after_an_entry_it_does_not_count(tmp_path, capsys, clock, monkeypatch, odd):
     """A root whose walk meets an entry gone since the listing, a directory gone before
-    it is opened, or an old directory no one may search is still kept for the file
-    changed an hour ago in the round after it."""
+    it is opened, an old directory no one may search, a directory or file dated ahead of
+    the clock, or a hard-linked file is still kept for the file changed an hour ago that
+    is listed after it."""
     _list_in_order(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
-    root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt", "r02/f.txt", "r03/new.txt"))
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt", "r02/f.txt", "r03/a.txt", "r03/new.txt"))
     fresh, bad = root / "r03" / "new.txt", root / "r02"
     _age(fresh, 1)
+    if odd == "hard-linked":
+        os.link(root / "r03" / "a.txt", tmp_path / "other-link")
+    elif odd.endswith("-ahead"):
+        _age(bad if odd == "directory-ahead" else root / "r03" / "a.txt", -48)
     _age(root / "r03", 200)
     real_open, met = os.open, []
 
@@ -28497,7 +28533,7 @@ def test_a_sweep_sees_live_work_after_an_entry_it_cannot_follow(tmp_path, capsys
             _fail_stat_of(patch, bad, errno.ENOENT)
         elif odd == "directory-gone":
             patch.setattr(review_scratch.os, "open", open_gone)
-        else:
+        elif odd == "unsearchable":
             os.chmod(bad, 0)
         try:
             rc, payload, err = _sweep(capsys, parent)

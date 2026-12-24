@@ -1260,6 +1260,14 @@ class TestReviewScratchLifecycle:
         ):
             assert token in _substep(region, label), f"the warm **{label}.** paragraph lost {lost}"
 
+    def test_the_refusal_entries_are_printed_in_their_numbered_order(self):
+        """The lead acts on the first entry that fits, so the printed order is the rule. The list
+        is one sentence, and an entry's number opens it or follows a semicolon, unlike a mention
+        such as "as in (4)"."""
+        listed = _substep(_review_scratch_block(), "Review scratch: refusals").partition("fits:")[2]
+        entries = re.split(r"\. (?=[A-Z])", listed)[0]
+        assert re.findall(r"(?:^|;) \((\d)\) ", entries) == list("123456")
+
     @pytest.mark.parametrize("label, token, lost", [
         ("Review scratch",
          "Run each warm reviewer's `begin --lane` only after the round-start `begin` (the cold call, without "
