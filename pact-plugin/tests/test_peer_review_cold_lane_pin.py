@@ -867,10 +867,17 @@ class TestReviewScratchLifecycle:
          "re-run as **Dispatch: re-run limits** allows, except that a `root moved` refusal, or one printed with a `root moved since` warning, "
          "follows **Dispatch: root moved** and an `another review-scratch command is working in root` refusal follows **Dispatch: root in use**.",
          "the re-run of an exit-1/2 refusal and its root-moved and root-in-use exceptions"),
+        ("Dispatch: `begin` created its round",
+         "unless a `root moved since` warning sends you to **Dispatch: root moved**.",
+         "an exit-4 round whose root moved is not dispatched into"),
+        ("Dispatch: root moved",
+         "A `begin` that exits 0 or 4 with a `root moved since` warning made a round that is not at the paths it printed: "
+         "do not dispatch into it, and re-run as here.",
+         "the cold re-run of a begin that made its round in a root that moved"),
         ("Dispatch: root moved", "Re-run the same `begin` with the same label as **Dispatch: re-run limits** allows;",
          "the cold root-moved re-run, with or without an aside path"),
         ("Dispatch: root moved",
-         "before each re-run, when the refusal or a `root moved since` warning names an aside path, wait until that path is gone, up to 10 minutes.",
+         "before each re-run, when the refusal or that warning names an aside path, wait until that path is gone, up to 10 minutes.",
          "the cold wait for a named aside before each re-run"),
         ("Dispatch: aside still there",
          "If the aside path a `root moved` refusal or `root moved since` warning names is still there after 10 minutes, do not re-run: tell the user the "
@@ -1225,7 +1232,7 @@ class TestReviewScratchLifecycle:
             ("Review scratch", "Report every warning line a warm-lane `begin` prints to the user, and handle one that says "
              "`send the rebuild message`, and a `begin` that needed a re-run, as **Review scratch: round recreated** defines.",
              "the warm-lane duty to report every begin warning and to act on a recreated round"),
-            ("Review scratch", "An exit-4 warm-lane `begin` is usable: dispatch that reviewer and "
+            ("Review scratch", "An exit-4 warm-lane `begin` without a `root moved since` warning is usable: dispatch that reviewer and "
              "record the leftover path it reports", "the warm exit-4 usable case"),
             ("Review scratch: lane paths", "The reviewer writes probe copies and clones under that lane "
              "directory", "the reviewer's write-location rule"),
@@ -1282,7 +1289,7 @@ class TestReviewScratchLifecycle:
          "dispatched: do not re-run;",
          "the bar on re-running a begin whose reviewer made its lane again"),
         ("Review scratch: refusals",
-         "(4) `another command started to delete this round` or `another command removed this round`: re-run "
+         "(4) `cannot look for, or rename back, an earlier root of this session`, `another command started to delete this round` or `another command removed this round`: re-run "
          "that `begin` as **Dispatch: re-run limits** allows;",
          "the re-run after another command's delete"),
         ("Review scratch: refusals",
@@ -1324,6 +1331,9 @@ class TestReviewScratchLifecycle:
          "`--min-free-gb` (or the round was started under `PACT_REVIEW_MIN_FREE_GB`), carry the same threshold to every "
          "other warm-lane `begin` for the round.",
          "the free-space threshold of each warm-lane begin"),
+        ("Review scratch: root moved",
+         "Follow this too when a `begin` exits 0 or 4 with a `root moved since` warning: do not dispatch that reviewer yet.",
+         "the warm re-run of a begin that made its lane in a root that moved"),
         ("Review scratch: root moved",
          "Re-run that `begin` as **Dispatch: re-run limits** allows; before each re-run, when the refusal (`root moved aside by a "
          "sweep`) or a `root moved since` warning names an aside path, wait until that path is gone, up to 10 minutes.",
@@ -3023,7 +3033,7 @@ def test_peer_review_says_what_the_lead_does_on_a_begin_or_end_exit_5(marker, cl
 
 RE_RUN_LIMITS = (
     "**Dispatch: re-run limits.** Each `begin` of a round, still the same one when re-run with a corrected label "
-    "or lane, gets these re-runs: after a `root moved` refusal, two; after an `another review-scratch command is working in root` refusal, one; after any other exit 1 or "
+    "or lane, gets these re-runs: after a `root moved` refusal, or an exit 0, 1, 2 or 4 with a `root moved since` warning, two; after an `another review-scratch command is working in root` refusal, one; after any other exit 1 or "
     "2, one; after a kill, one; and, for the round-start `begin` only, after an exit 5, one; after the exit-3 sweep, one; "
     "with the exit-3 override, one. Count each of these on its own for the whole round, whatever came between. The "
     "`--lane` `begin` that **Review scratch: round recreated** runs for another lane "
