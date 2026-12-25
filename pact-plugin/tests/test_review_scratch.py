@@ -6721,11 +6721,11 @@ def test_keep_zero_reports_the_root_it_could_not_remove_truthfully(tmp_path, cap
     aside = tmp_path / f"{review_scratch.SWEEPING_PREFIX}0a1b2c3d-424242-0badc0de"
     real_rmdir_root = review_scratch.rmdir_root
 
-    def swept_first(root_real, root_st):
+    def swept_first(root_real, *args):
         os.rename(root_real, aside)
         if taken == "other-directory":
             os.mkdir(root_real, 0o700)
-        return real_rmdir_root(root_real, root_st)
+        return real_rmdir_root(root_real, *args)
 
     monkeypatch.setattr(review_scratch, "rmdir_root", swept_first)
     rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
@@ -10267,11 +10267,11 @@ def test_each_failure_line_for_running_out_of_descriptors_names_the_open_file_li
     root.mkdir(mode=0o700)
     if site == "rmdir_root-open":
         monkeypatch.setattr(review_scratch.os, "open", _raise_emfile_for(os.open, str(tmp_path)))
-        assert review_scratch.rmdir_root(str(root), os.stat(root)) == ([(str(root), _EMFILE_LINE)], False)
+        assert review_scratch.rmdir_root(str(root), os.stat(root), review_scratch._Progress()) == ([(str(root), _EMFILE_LINE)], False)
         return
     if site == "rmdir_root-rmdir":
         monkeypatch.setattr(review_scratch.os, "rmdir", _raise_emfile_for(os.rmdir, root.name))
-        assert review_scratch.rmdir_root(str(root), os.stat(root)) == ([(str(root), _EMFILE_LINE)], False)
+        assert review_scratch.rmdir_root(str(root), os.stat(root), review_scratch._Progress()) == ([(str(root), _EMFILE_LINE)], False)
         return
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -13148,9 +13148,9 @@ def test_sweep_judges_a_root_whose_only_files_are_hardlinks_by_its_directory_alo
 
 
 def test_a_fresh_hardlink_is_no_evidence_of_activity(tmp_path, capsys, clock):
-    """A file with more than one link is not counted: a root whose only file is a
-    hardlink modified at the sweep's now is judged by its old marker and directory
-    alone, and swept."""
+    """A file with more than one link is not counted: a root whose only file beside its
+    marker is a hardlink modified at the sweep's now is judged by its old marker and
+    directory alone, and swept."""
     parent = sweep_parent_dir(tmp_path)
     root = make_session_root(parent, "0a1b2c3d", files=())
     (root / "r01").mkdir(mode=0o700)
@@ -13217,7 +13217,8 @@ def _pid_probe_findings(source):
     import of the signal call or another call that probes a PID (its process group
     or session, a wait on it, its scheduling or psutil's pid_exists) by attribute,
     from-import or getattr, a pidfd open, a numbered or interpolated, formatted or
-    joined /proc/PID path (/proc/self is not a PID), a use of psutil, a string
+    joined /proc/PID path (/proc/self is not a PID), an import of psutil, also by a
+    string that names it, a string
     constant naming the process-status command as a command word (at the start or
     after whitespace, "/", ";", "&", "|", "(", a backtick or a quote, and before
     whitespace, the end, ";", "&", "|", ")", a backtick or a quote), or a call of
@@ -13251,7 +13252,7 @@ def _pid_probe_findings(source):
         elif isinstance(node, ast.ImportFrom) and any(alias.name in banned for alias in node.names):
             found.append((line, f"from {node.module} import"))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and (
-            node.value in banned or proc_pid.search(node.value) or node.value.rstrip("/") == _PROC
+            node.value in banned or node.value.split(".")[0] == _PSUTIL or proc_pid.search(node.value) or node.value.rstrip("/") == _PROC
         ):  # a bare /proc or /proc/ is joined or concatenated with a PID
             found.append((line, repr(node.value)))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and (
@@ -13289,6 +13290,7 @@ def test_the_pid_probe_scan_finds_each_form_it_bans():
         *(f"os.{name}(pid)" for name in sorted(_PID_PROBES)),
         f"from os import {_KILL}", f"getattr(os, '{_KILL}')(pid, 0)",
         f"import {_PSUTIL}", f"import {_PSUTIL}.x as q", f"from {_PSUTIL} import Process",
+        f"importlib.import_module('{_PSUTIL}').Process(pid)", f"__import__('{_PSUTIL}.x')",
         f"resource.{_PRLIMIT}(pid, 7)", f"resource.{_PRLIMIT}(pid=pid)", f"resource.{_PRLIMIT}(0, pid=pid)",
         f"from resource import {_PRLIMIT} as _pl; _pl(pid, 7)", f"{_PRLIMIT}(pid, 7)",
         f"open('{_PROC}/1/stat')", f"open('{_PROC}/%d/stat' % pid)", f"open('{_PROC}/{{}}/stat'.format(pid))",
@@ -13302,7 +13304,7 @@ def test_the_pid_probe_scan_finds_each_form_it_bans():
         f"resource.{_PRLIMIT}(0, 7)", f"from resource import {_PRLIMIT} as _pl; _pl(0, 7)",
         f"open('{_PROC}/self/stat')", f"run('{_PS}-1 steps {_PS}2')", "os.getpid()",
         f"os.{_KILL}er(pid)", f"os.{_PIDFD}er(pid)", f"getattr(os, '{_KILL}er')(pid, 0)", f"from os import {_KILL}er",
-        f"import {_PSUTIL}x", f"from x.{_PSUTIL} import Process", f"open(f'{_PROC}/self/{{name}}')",
+        f"import {_PSUTIL}x", f"importlib.import_module('{_PSUTIL}x')", f"from x.{_PSUTIL} import Process", f"open(f'{_PROC}/self/{{name}}')",
         f"os.path.join('{_PROC}/self', str(pid))", f"open('{_PROC}ess/1/stat')",
     ]
     lines = [*probes, *near]
@@ -20289,6 +20291,30 @@ def test_a_re_check_that_finds_its_aside_taken_back_skips_it_as_renamed_away(tmp
     assert sorted(os.listdir(root)) == [review_scratch.SESSION_MARKER, "r01", "r02"]
 
 
+def test_a_dead_sweepers_aside_its_begin_takes_back_during_the_re_check_is_renamed_away(tmp_path, capsys, monkeypatch):
+    """The sweep moved another sweeper's aside to its own aside name; that directory is
+    then back at its session's root name, not at the aside name the sweep found it under."""
+    _now_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, OWN)
+    leftover, root = _make_leftover(parent, "0a1b2c3d", 424242, 200), parent / "pact-review-0a1b2c3d"
+    real_judge, asides = review_scratch.judge_liveness_fd, []
+
+    def judge(fd, display, *args, **kwargs):
+        if str(display) != str(leftover) and not asides:
+            asides.append(str(display))
+            os.rename(display, root)
+            _age(root / "r01", 0)  # live again, so the sweep renames its aside back
+        return real_judge(fd, display, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge)
+    rc, payload, err = _sweep(capsys, parent)
+    assert asides and rc == 0 and payload["failed"] == [], (payload, err)
+    assert _reasons(payload)[leftover.name] == review_scratch.ASIDE_MOVED, payload
+    assert f"sweep gave up on {_q(asides[0])}: " in err and "rename back failed" not in err, err
+    assert (root / "r01" / "f.txt").is_file() and _asides(parent) == [], err
+
+
 def test_a_root_taken_back_from_an_aside_name_another_directory_holds_is_reported_left_aside(
     tmp_path, capsys, monkeypatch
 ):
@@ -23799,7 +23825,8 @@ def _owned_by_another_user(path, monkeypatch):
 
 def _unusable_cache(own, kind, monkeypatch, body=_VALID_CACHE_BODY):
     """Put at the cache name an entry the read rejects; returns a snapshot of it.
-    An oversized or foreign-owned file holds BODY, valid records on their own.
+    An oversized or foreign-owned file, or one whose open fails once with too many
+    open files, holds BODY, valid records on their own.
 
     The foreign owner is simulated: os.fstat reports another uid for the cache
     file's inode, which only gets the entry past the read."""
@@ -26209,8 +26236,8 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)
         "session marks it again (begin, end and a prune with --keep above 0 re-create the marker); remove it by "
         "hand once what it holds is no longer needed`. A `prune --keep 0` that stops with exit 5 after it opened "
         "the root and before it printed that line prints it for the root as it then is, or, when the root was moved "
-        "aside or replaced by then, a warning that says so. A root moved aside or replaced by another directory gets "
-        "none of them;",
+        "aside or replaced by then, a warning that says so, or neither once it has removed the root. A root moved "
+        "aside or replaced by another directory gets none of them;",
         "A directory at the session marker's name makes `prune` refuse (exit 2).",
         "A delete whose aside's name no longer holds the root it judged (its session's `begin` renamed it back "
         "while the sweep was stopped) stops, is not counted as swept, and warns `sweep gave up on "
@@ -26445,6 +26472,8 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)
         "`end`, `prune` and `begin` resolve the root's parent once and work on that path. Before, they resolved the whole "
         "root again after checking it, so a link put at the root's name in between was followed: `end` and `prune` could "
         "delete rounds in the link's target, and `begin` could write there. Such a link is now never followed.",
+        "A `begin` that tries to clear the lanes' `tmp`, or a round's own `tmp`, a second time no longer repeats the "
+        "warnings its first try printed, such as `skipped lane marker \"PATH\": invalid lane name`.",
     ],
     ids=[
         "sweep-candidates", "tmpdir", "orphan-hours-usage", "hardlink-liveness", "kept-without-judging-line",
@@ -26476,6 +26505,7 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)
         "held-record-walk-error", "held-record-two-orphan-ages", "held-record-change-time",
         "end-failed-moved-root-and-marker-warnings", "failed-begin-unmarks-a-residue-lane", "emptied-directory-checked-before-removal",
         "late-refusal-names-its-own-path", "a-link-put-at-the-root-is-not-followed",
+        "second-clear-repeats-no-warning",
     ],
 )
 def test_the_changelog_states_each_rule(phrase):
@@ -27298,8 +27328,8 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "sweep keeps it until this session marks it again (begin, end and a prune with --keep above 0 re-create "
             "the marker); remove it by hand once what it holds is no longer needed'. A prune --keep 0 that stops with "
             "exit 5 after it opened the root and before it printed that line prints it for the root as it then is, or, "
-            "when the root was moved aside or replaced by then, a warning that says so. A root moved aside or replaced "
-            "by another directory gets none of them.",
+            "when the root was moved aside or replaced by then, a warning that says so, or neither once prune has "
+            "removed the root. A root moved aside or replaced by another directory gets none of them.",
             "Keep the newest --keep rounds under --root and remove the others, with every round whose delete was "
             "started and not finished (see Unfinished deletes in review-scratch --help). It names each path it could not "
             "remove once in failed=, and only while that path is still in the root, even one a sweep has moved aside "
@@ -29835,7 +29865,8 @@ def test_an_error_on_its_record_file_never_stops_a_sweep(tmp_path, capsys, clock
     monkeypatch.setattr(review_scratch.os, call, failing)
     rc, payload, err = _sweep(capsys, parent)
     assert hits and rc == 0 and payload["swept"] == [str(stale)] and unmarked.is_dir(), err
-    assert cache.exists() is (odd == "cache-read")
+    # Written anew when only its read failed: the record it held is gone.
+    assert (set(_own_cache(parent)) if cache.exists() else None) == ({unmarked.name} if odd == "cache-read" else None)
 
 
 @needs_non_root

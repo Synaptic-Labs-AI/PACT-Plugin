@@ -683,8 +683,9 @@ session marks it again (begin, end and a prune with --keep above 0 re-create
 the marker); remove it by hand once what it holds is no longer needed'. A prune
 --keep 0 that stops with exit 5 after it opened the root and before it printed
 that line prints it for the root as it then is, or, when the root was moved
-aside or replaced by then, a warning that says so. A root moved aside or
-replaced by another directory gets none of them. If the root's name is gone by
+aside or replaced by then, a warning that says so, or neither once prune has
+removed the root. A root moved aside or replaced by another directory gets none
+of them. If the root's name is gone by
 the time prune removes the root (another session's sweep moved it aside), it
 reports root=gone with a warning: that sweep judges what is in it, and can
 delete an entry put in after prune last listed the root, which is not named; a
@@ -2186,14 +2187,8 @@ def remove_listed_rounds(root_fd, items, stats, pins, command, warnings, failure
             # Changed, and not known to be by this removal: when another command's delete
             # or a begin did that, it is no failure. A mark on a round this removal opened
             # counts as its own: the fstat that records how a try left it can have failed.
-            try:
-                if _being_deleted(os.stat(label, dir_fd=root_fd, follow_symlinks=False)):
-                    started = label not in opened
-                else:
-                    started = begun_again(root_fd, label)
-            except OSError:
-                started = False  # gone since: the caller drops what is no longer there
-            if started:
+            marked, begun_now = _changed_round_state(root_fd, label, begun_again)
+            if begun_now or (marked and label not in opened):
                 _release_pin(pins, label, kept=True)
                 warnings.append(_changed_round_warning(path, command, keeps_root))
                 kept.append(label)
@@ -2205,6 +2200,18 @@ def remove_listed_rounds(root_fd, items, stats, pins, command, warnings, failure
             pruned.append(path)
             _release_pin(pins, label)
     return tried, kept
+
+
+def _changed_round_state(root_fd, name, begun_again):
+    """(marked, begun) for a round whose removal found it changed: marked when it carries
+    the deletion mark, else begun when a begin recorded itself in it since it was listed.
+    Neither when it is gone or cannot be read: the caller drops what is no longer there."""
+    try:
+        if _being_deleted(os.stat(name, dir_fd=root_fd, follow_symlinks=False)):
+            return True, False
+        return False, begun_again is not None and begun_again(root_fd, name)
+    except OSError:
+        return False, False
 
 
 def _changed_round_warning(path, command, keeps_root=False):
@@ -3147,30 +3154,34 @@ def _clear_lane_tmps_once(round_path, failures, warnings, parent_fd, name, seen)
         os.close(round_fd)
 
 
-def clear_tmp(round_path, failures, warnings, parent_fd, name, seen):
-    """Clear a retained round's tmp, retrying once with the retry's failures replaced.
-    seen is the round's first-open record, shared with clear_lane_tmps."""
+def _clear_retrying(clear_once, round_path, failures, warnings, parent_fd, name, seen):
+    """Run clear_once, retrying once with the retry's failures replaced; a warning the
+    first try gave is not repeated."""
+    start = len(warnings)
     for attempt in range(2):
         attempt_failures = []
-        _clear_tmp_once(round_path, attempt_failures, warnings, parent_fd, name, seen=seen)
+        tried = len(warnings)
+        try:
+            clear_once(round_path, attempt_failures, warnings, parent_fd, name, seen=seen)
+        finally:
+            warnings[tried:] = [item for item in warnings[tried:] if item not in warnings[start:tried]]
         if not attempt_failures:
             return
         if attempt == 1 or _identity_changed(attempt_failures):
             failures.extend(attempt_failures)
             return
+
+
+def clear_tmp(round_path, failures, warnings, parent_fd, name, seen):
+    """Clear a retained round's tmp (see _clear_retrying). seen is the round's
+    first-open record, shared with clear_lane_tmps."""
+    _clear_retrying(_clear_tmp_once, round_path, failures, warnings, parent_fd, name, seen)
 
 
 def clear_lane_tmps(round_path, failures, warnings, parent_fd, name, seen):
-    """Clear retained lane tmps, retrying once with the retry's failures replaced.
-    seen is the round's first-open record, shared with clear_tmp."""
-    for attempt in range(2):
-        attempt_failures = []
-        _clear_lane_tmps_once(round_path, attempt_failures, warnings, parent_fd, name, seen=seen)
-        if not attempt_failures:
-            return
-        if attempt == 1 or _identity_changed(attempt_failures):
-            failures.extend(attempt_failures)
-            return
+    """Clear retained lane tmps (see _clear_retrying). seen is the round's first-open
+    record, shared with clear_tmp."""
+    _clear_retrying(_clear_lane_tmps_once, round_path, failures, warnings, parent_fd, name, seen)
 
 
 def nearest_existing(path):
@@ -3235,11 +3246,13 @@ def write_exit3(message, warnings, failures, root_real, root_st):
         sys.stderr.write(warning + "\n")
 
 
-def rmdir_root(root_real, root_st):
+def rmdir_root(root_real, root_st, progress):
     """rmdir the emptied root through its parent's descriptor, checking dev/ino.
 
     Returns (failures, gone): gone is True when nothing is at the name any more
     (another session's sweep moved the root aside), so nothing was removed.
+    Clears progress.left_root as soon as the root is removed, so an exit 5 on any
+    later error, the close here included, says nothing of it.
     """
     name = os.path.basename(root_real)
     try:
@@ -3257,6 +3270,7 @@ def rmdir_root(root_real, root_st):
             os.rmdir(name, dir_fd=parent_fd)
         except FileNotFoundError:
             return [], True  # moved aside since the stat
+        progress.left_root = None
     except OSError as exc:
         return [(root_real, f"{type(exc).__name__}: {_error_text(exc)}")], False
     finally:
@@ -5702,7 +5716,7 @@ def _aside_warning(root_real, asides, root_present):
     )
 
 
-def restore_own_aside(root_real, session):
+def restore_own_aside(root_real, session, progress):
     """Rename this session's most recently used aside back to the absent root's
     name, never replacing anything at that name (where no native no-replace
     rename exists (renameat2 on Linux, renameatx_np on macOS), or the
@@ -5710,6 +5724,8 @@ def restore_own_aside(root_real, session):
     that name and then renames, so an empty directory made there between the
     two is replaced): the aside's path, or None when there is none to rename
     back (_aside_to_restore) or the rename fails (begin then makes a fresh root).
+    Sets progress.restored as soon as it has renamed one, so begin's warning is
+    printed on every exit from there on, one on the close here included.
 
     Called only once no aside of this session is active, so no live sweeper is
     working in it; one that has walked it but not yet moved it finds its name
@@ -5732,6 +5748,10 @@ def restore_own_aside(root_real, session):
             if _name_taken_at(parent_fd, target):
                 return None
             os.rename(name, target, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        progress.restored = (
+            f"review-scratch: warning: begin renamed {quoted(aside)}, an earlier root of "
+            f"this session that a sweep moved aside, back to {quoted(root_real)}"
+        )
     except OSError:
         return None
     finally:
@@ -6140,9 +6160,7 @@ def cmd_prune(args, progress=None):
                 # or finds the root gone and opens it again or refuses. No round is lost.
                 os.close(root_fd)
                 root_fd = None
-            root_failures, gone = rmdir_root(root_real, root_st)
-            if not root_failures and not gone:
-                progress.left_root = None  # removed by this run: an exit 5 after this says nothing of it
+            root_failures, gone = rmdir_root(root_real, root_st, progress)
             failures.extend(root_failures)
     finally:
         release_pins(pins)
@@ -6292,7 +6310,8 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
     tried to its _listed_identity as its failed removal left it; one it failed to
     remove is tried again only while its name still holds that directory,
     unchanged since, and not begun again by its check in checks (otherwise it is
-    kept with the changed-round warning), and its pin in pins (when still open) is
+    kept with the changed-round warning, or, when it is marked as being deleted, with
+    the partly-deleted one and its failures), and its pin in pins (when still open) is
     released as remove_listed_rounds releases it. A round-named directory that is
     not such a round (a name made after the listing, a pruned name made again, or
     another directory at a failed round's name) is kept with a warning (an unsafe
@@ -6306,6 +6325,14 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
     pruned_names = {os.path.basename(path) for path in pruned}
     # A round whose removal found a directory changed before removal is kept.
     done = set(skipped) | _changed_children(failures, root_real)
+
+    def keep_changed(path, name, marked):
+        if marked:  # a removal had started: the failures stand
+            warnings.append(_partly_deleted_warning(path))
+        else:
+            warnings.append(_changed_round_warning(path, "prune", keeps_root=True))
+            _drop_failures_under(failures, root_real, name)
+
     try:
         with os.scandir(root_fd) as entries:
             names = sorted(entry.name for entry in entries if entry.name not in done)
@@ -6361,11 +6388,7 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
                 unsafe_left = True
                 continue
             if _listed_identity(st)[: len(listed[name])] != listed[name]:
-                if _being_deleted(st):  # the failed removal had started: its failures stand
-                    warnings.append(_partly_deleted_warning(path))
-                else:
-                    warnings.append(_changed_round_warning(path, "prune", keeps_root=True))
-                    _drop_failures_under(failures, root_real, name)
+                keep_changed(path, name, _being_deleted(st))
                 unsafe_left = True
                 continue
             release = None if pins is None else _pin_releaser(pins, name)
@@ -6379,12 +6402,13 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
             retry_failures = safe_remove_at(
                 root_fd, name, path, warnings, listed={name: listed[name]}, confirmed=confirmed
             )
-            if begun_again is not None and _identity_changed(retry_failures) and begun_again(root_fd, name):
-                warnings.append(_changed_round_warning(path, "prune", keeps_root=True))
-                _drop_failures_under(failures, root_real, name)
-                unsafe_left = True
-                continue
             failures.extend(retry_failures)
+            if _identity_changed(retry_failures):
+                marked, begun = _changed_round_state(root_fd, name, begun_again)
+                if marked or begun:
+                    keep_changed(path, name, marked)
+                    unsafe_left = True
+                    continue
             if not retry_failures:
                 # Gone now: an exit 5 after this names it as pruned, not as failed.
                 _drop_failures_under(failures, root_real, name)
@@ -6470,17 +6494,12 @@ def _open_begin_root(root_real, session, progress):
         if refusal is not None:
             raise Refusal(refusal)
         # A dead sweeper's aside of this root goes back first, so its rounds are kept.
-        restored = restore_own_aside(root_real, session)
-        if restored is None:
+        if restore_own_aside(root_real, session, progress) is None:
             # A sweeper that took the aside meanwhile makes the rename fail: wait for it.
             refusal = active_aside_refusal(root_real, session)
             if refusal is not None:
                 raise Refusal(refusal)
         else:
-            progress.restored = (  # printed on every exit from here on
-                f"review-scratch: warning: begin renamed {quoted(restored)}, an earlier root of "
-                f"this session that a sweep moved aside, back to {quoted(root_real)}"
-            )
             root_state = path_state(root_real)
             progress.new_root = (root_real, session, root_state)
             if root_state is not None:
