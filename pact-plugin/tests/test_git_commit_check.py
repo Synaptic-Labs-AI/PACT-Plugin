@@ -861,18 +861,20 @@ class TestGitHelpers:
         assert files == []
 
     def test_get_staged_files_timeout(self):
+        """A timeout is None, not an empty list: `main()` blocks on it."""
         from git_commit_check import get_staged_files
         import subprocess
         with patch("shared.git_helpers.subprocess.run",
                    side_effect=subprocess.TimeoutExpired(cmd=["git"], timeout=5)):
             files = get_staged_files()
-        assert files == []
+        assert files is None
 
     def test_get_staged_files_git_not_installed(self):
+        """A missing git is None too: the launch failed, so no list arrived."""
         from git_commit_check import get_staged_files
         with patch("shared.git_helpers.subprocess.run", side_effect=FileNotFoundError("git")):
             files = get_staged_files()
-        assert files == []
+        assert files is None
 
     def _undecodable_name_repo(self, tmp_path, monkeypatch):
         """A real repo with an isolated git config, cwd inside it."""
@@ -1464,3 +1466,78 @@ class TestUnreadableStagedFile:
             assert git_commit_check.check_security(["a.py"]) == []
             assert git_commit_check.check_hardcoded_secrets(["a.py"]) == []
             assert git_commit_check.check_frontend_credentials(["a.jsx"]) == []
+
+
+# ---------------------------------------------------------------------------
+# A staged-file list git does not answer for
+# ---------------------------------------------------------------------------
+
+class TestUnreadableStagedList:
+    """`git diff --name-only` did not answer. Before, that read as "no files
+    are staged" and the commit passed with nothing scanned. Now the check is
+    incomplete and blocks before any scan runs."""
+
+    def _block_lines(self, message):
+        """What stderr holds: the commit-check head, the message between two
+        rules, the fix line and the closer of this case, and nothing else."""
+        return ["Error: PACT commit check failed", "=" * 40, f"* {message}", "=" * 40,
+                "Please fix the issues above before committing.",
+                "No violation was found: the staged file list could not be read, so "
+                "no file was scanned."]
+
+    def test_a_staged_list_git_did_not_answer_blocks_before_any_scan(self, capsys):
+        """`run_git` answers None for the list. The commit is blocked with the
+        message, the list is the only question asked of git, and no scan
+        runs."""
+        import git_commit_check
+
+        def run_git(argv, **options):
+            return None if argv[0] == "diff" else MagicMock(returncode=0, stdout=b"")
+
+        input_data = {"tool_input": {"command": "git commit -m 'test'"}}
+        with (
+            patch("sys.stdin", io.StringIO(json.dumps(input_data))),
+            patch("git_commit_check.run_git", side_effect=run_git) as asked,
+            patch("git_commit_check.check_security") as scan,
+            pytest.raises(SystemExit) as exc,
+        ):
+            git_commit_check.main()
+
+        assert exc.value.code == 2
+        assert [call.args[0] for call in asked.call_args_list] == [
+            ["diff", "--name-only", "--cached", "--diff-filter=d", "-z"]]
+        scan.assert_not_called()
+        assert capsys.readouterr().err.splitlines() == self._block_lines(
+            git_commit_check._list_unreadable())
+
+    def test_a_missing_git_blocks_at_the_list(self, capsys):
+        """git is not installed: the launch fails, `run_git` answers None,
+        and the commit is blocked the same way after that one launch."""
+        import git_commit_check
+
+        input_data = {"tool_input": {"command": "git commit -m 'test'"}}
+        with (
+            patch("sys.stdin", io.StringIO(json.dumps(input_data))),
+            patch("shared.git_helpers.subprocess.run",
+                  side_effect=FileNotFoundError("git")) as launched,
+            pytest.raises(SystemExit) as exc,
+        ):
+            git_commit_check.main()
+
+        assert exc.value.code == 2
+        assert launched.call_count == 1
+        assert capsys.readouterr().err.splitlines() == self._block_lines(
+            git_commit_check._list_unreadable())
+
+    def test_the_staged_list_waits_as_long_as_its_message_says(self, monkeypatch):
+        """The list is asked with the wait the message names. The constant is
+        moved to a value `run_git`'s default wait does not have, so the arm
+        cannot pass on that default."""
+        import git_commit_check
+
+        monkeypatch.setattr(git_commit_check, "_READ_SECONDS", 7)
+        answer = MagicMock(returncode=0, stdout=b"a.py\0")
+        with patch("shared.git_helpers.subprocess.run", return_value=answer) as run:
+            assert git_commit_check.get_staged_files() == ["a.py"]
+        assert run.call_args.kwargs["timeout"] == 7
+        assert "within 7 s" in git_commit_check._list_unreadable()

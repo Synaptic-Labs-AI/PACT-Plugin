@@ -62,7 +62,11 @@ except BaseException as _module_load_error:  # noqa: BLE001 — fail-closed catc
 
 
 def get_staged_files():
-    """Returns a list of staged files, EXCLUDING deletions.
+    """Returns the list of staged files, EXCLUDING deletions, or None when git
+    did not answer (a timeout or a launch failure). None is not an empty
+    list: no list arrived, so nothing can be scanned, and an empty list here
+    would read as "nothing is staged". A non-zero exit or an empty answer is
+    git's answer and reads as an empty list.
 
     `--diff-filter=d` excludes deletion-only stagings so security scans (which
     inspect staged content for secrets / .env paths) do not flag a user's
@@ -70,8 +74,6 @@ def get_staged_files():
     content to scan and no new secret to leak — excluding at the source of
     truth keeps downstream checks (check_security, check_hardcoded_secrets,
     check_frontend_credentials, check_direct_api_calls) correct by default.
-
-    Fail-open empty list on any subprocess failure.
 
     PATH BYTES, NOT TEXT, AND NUL-SEPARATED SO GIT CANNOT QUOTE THEM. Two
     layers, and the second is the one a decode-only fix misses:
@@ -87,9 +89,12 @@ def get_staged_files():
         dropped is the final terminator.
     """
     result = run_git(
-        ["diff", "--name-only", "--cached", "--diff-filter=d", "-z"], text=False
+        ["diff", "--name-only", "--cached", "--diff-filter=d", "-z"], text=False,
+        timeout=_READ_SECONDS
     )
-    if result is None or result.returncode != 0:
+    if result is None:
+        return None
+    if result.returncode != 0:
         return []
     records = os.fsdecode(result.stdout or b"").split("\0")
     if records and records[-1] == "":
@@ -97,11 +102,18 @@ def get_staged_files():
     return records
 
 
-# How long the commit check waits for `git show` to answer one staged file.
+# How long the commit check waits for git to answer: once for the list of
+# staged files, then for `git show` on each staged file.
 _READ_SECONDS = 5
-# How each message of that wait begins. A block made of such lines and no
-# other is an incomplete check, not a violation.
-_INCOMPLETE = "COMMIT CHECK INCOMPLETE: staged file "
+# How each message of an incomplete check begins. A block made of such lines
+# and no other is an incomplete check, not a violation.
+_INCOMPLETE_HEAD = "COMMIT CHECK INCOMPLETE: "
+# How the message for one staged file that no scan could read begins.
+_INCOMPLETE = _INCOMPLETE_HEAD + "staged file "
+_UNREADABLE_CLOSER = ("No violation was found: each file named above could not be "
+                      "read, so its scans did not run.")
+_LIST_CLOSER = ("No violation was found: the staged file list could not be read, so "
+                "no file was scanned.")
 
 
 def _could_not_read(filename):
@@ -114,6 +126,15 @@ def _could_not_read(filename):
         f"(git did not answer within {_READ_SECONDS} s); "
         "its scans did not run. To commit the other changes, unstage this "
         "file: a file git cannot read in time cannot be scanned here"
+    )
+
+
+def _list_unreadable():
+    """The blocking message for a staged-file list that did not arrive:
+    `git diff --name-only` did not answer, so no file was scanned."""
+    return (
+        f"{_INCOMPLETE_HEAD}the staged file list could not be read "
+        f"(git did not answer within {_READ_SECONDS} s); no file was scanned"
     )
 
 
@@ -456,6 +477,24 @@ def check_hardcoded_secrets(staged_files, unreadable=None):
     return errors
 
 
+def _block(security_errors, incomplete_closer):
+    """Print a block of lines and stop the command. A line that does not
+    begin like an incomplete check is a violation. A block with none is an
+    incomplete check and is not headed as a violation: nothing was read, so
+    nothing was found, and it closes with the closer of its case."""
+    violation = any(not err.startswith(_INCOMPLETE_HEAD) for err in security_errors)
+    print("Error: PACT Security Violation" if violation
+          else "Error: PACT commit check failed", file=sys.stderr)
+    print("=" * 40, file=sys.stderr)
+    for err in security_errors:
+        print(f"* {err}", file=sys.stderr)
+    print("=" * 40, file=sys.stderr)
+    print("Please fix the issues above before committing.", file=sys.stderr)
+    print("See SACROSANCT rules in CLAUDE.md for guidance." if violation
+          else incomplete_closer, file=sys.stderr)
+    sys.exit(2)  # Block the tool execution
+
+
 def main():
     try:
         # Read input from stdin
@@ -470,7 +509,13 @@ def main():
 
         staged_files = get_staged_files()
 
-        # If no files are staged, let git handle the error
+        # None is not a list: git did not answer, so no file can be scanned.
+        # Nothing else is asked of git here.
+        if staged_files is None:
+            _block([_list_unreadable()], _LIST_CLOSER)
+
+        # If git's answer is an empty list, no file is staged: let git
+        # handle the error
         if not staged_files:
             print(_SUPPRESS_OUTPUT)
             sys.exit(0)
@@ -518,21 +563,7 @@ def main():
 
         # --- Block on Security Errors ---
         if security_errors:
-            # A line that does not name an unreadable file is a violation. A
-            # block with none is an incomplete check and is not headed as a
-            # violation: nothing was read for the file, so nothing was found.
-            violation = any(not err.startswith(_INCOMPLETE) for err in security_errors)
-            print("Error: PACT Security Violation" if violation
-                  else "Error: PACT commit check failed", file=sys.stderr)
-            print("=" * 40, file=sys.stderr)
-            for err in security_errors:
-                print(f"* {err}", file=sys.stderr)
-            print("=" * 40, file=sys.stderr)
-            print("Please fix the issues above before committing.", file=sys.stderr)
-            print("See SACROSANCT rules in CLAUDE.md for guidance." if violation
-                  else "No violation was found: each file named above could not be "
-                       "read, so its scans did not run.", file=sys.stderr)
-            sys.exit(2)  # Block the tool execution
+            _block(security_errors, _UNREADABLE_CLOSER)
 
         print(_SUPPRESS_OUTPUT)
         sys.exit(0)  # Allow the commit

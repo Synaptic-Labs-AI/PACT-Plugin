@@ -370,6 +370,39 @@ def test_a_staged_file_git_will_not_show_blocks_the_commit_instead_of_passing_un
     ]
 
 
+def test_a_staged_file_list_git_does_not_answer_for_blocks_the_commit(tmp_path):
+    """`git diff --name-only` never answers while `show` would. Read as an
+    empty list, that let the commit through with the key unscanned. Now the
+    check is incomplete: the commit is blocked with the message under the
+    commit-check head, the list is the only question asked of git, and no
+    file is read."""
+    world = fake_git.world(tmp_path)
+    # Built by pieces so this file, when it is staged, holds no key itself.
+    key = 'key = "' + "sk-" + "x" * 24 + '"\n'
+    for name, text in (("a.py", "a = 1\n"), ("big.py", key), (".gitignore", ".env\n")):
+        (world.project / name).write_text(text, encoding="utf-8")
+    real_git("add", "a.py", "big.py", ".gitignore", cwd=world.project)
+    fake_git.fake_git(world.bin, world.log, "real",
+                      stall="diff --name-only --cached --diff-filter=d -z")
+    frame = fake_git.frame(captured_pretooluse_lead_inprocess, world.project,
+                           tool_name="Bash", tool_input={"command": "git commit -m x"})
+
+    checked = fake_git.run_hook("git_commit_check", frame,
+                                fake_git.hook_env(world, world.project), world.project)
+
+    assert checked.out == {}, checked.out  # not a load failure, which also exits 2
+    assert checked.proc.returncode == 2, (checked.proc.returncode, checked.proc.stderr)
+    assert fake_git.launches(world.log, world.labels) == [
+        "main diff --name-only --cached --diff-filter=d -z"]
+    lines = checked.proc.stderr.splitlines()
+    assert lines[0] == "Error: PACT commit check failed", lines
+    assert lines[2] == ("* COMMIT CHECK INCOMPLETE: the staged file list could not be "
+                        "read (git did not answer within 5 s); no file was scanned"), lines
+    assert lines[-1] == ("No violation was found: the staged file list could not be "
+                         "read, so no file was scanned."), lines
+    assert not any("SACROSANCT" in line or "VIOLATION" in line for line in lines), lines
+
+
 # A main script asking what session_init asks and opting in as it does. Run
 # from outside the hooks directory, or from inside one without being
 # registered, only the guard keeps the note off; registered, the note
@@ -378,17 +411,28 @@ _ASK_THRICE = """\
 import json
 from shared import git_helpers
 
-ask = dict(timeout=1, skip_after_timeout="rev-parse")
+# One wait for the stalled question and for the two instant refusals after
+# it: a later question is answered from the note only when its wait is no
+# longer than the noted one, so the refusals cannot wait longer than the
+# stall. Three seconds leaves an instant refusal about a hundred times what
+# it takes beside two other suites.
+ask = dict(timeout=3, skip_after_timeout="rev-parse")
 answers = [git_helpers.run_git(["rev-parse", flag], **ask)
            for flag in ("--git-dir", "--git-dir", "--git-common-dir")]
 print(json.dumps([None if answer is None else answer.returncode for answer in answers]))
 """
+_ASK_AND_COUNT = _ASK_THRICE + "print(len(git_helpers._UNANSWERED))\n"
 
 
 def test_a_script_outside_the_hooks_directory_asks_git_again_after_a_timeout(tmp_path):
     """The control for every arm above: with the guard off a later question
     is still launched. Only the first launch never answers, so one short wait
-    shows each later question."""
+    shows each later question.
+
+    Load-sensitive at a 1 s wait: this arm failed once under three concurrent
+    suites, when an instant refusal outlasted its wait (cold lane r12). The
+    three asks now wait 3 s. Beside two other suites (load average 12) 150
+    instant refusals took a median of 0.007 s and at most 0.035 s."""
     log = tmp_path / "git.log"
     bin_dir = tmp_path / "bin"
     fake_git.fake_git(bin_dir, log, "first-never")
@@ -406,6 +450,37 @@ def test_a_script_outside_the_hooks_directory_asks_git_again_after_a_timeout(tmp
 
     assert (proc.returncode, proc.stderr) == (0, ""), proc.stderr
     assert json.loads(proc.stdout) == [None, 128, 128], proc.stdout
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 3
+
+
+def test_a_script_with_a_registered_name_outside_the_hooks_directory_is_not_a_hook_process(
+        tmp_path):
+    """The directory clause on its own. This script carries a basename that
+    hooks.json registers, but it sits outside the hooks directory: a process
+    merely named like a hook. The guard answers False, so after one timeout
+    the later questions are still launched, and nothing is written to the
+    note. Every other arm that answers False pairs its script with a basename
+    hooks.json does not register, or has no script at all, so only this arm
+    goes red when the directory clause is lost."""
+    log = tmp_path / "git.log"
+    bin_dir = tmp_path / "bin"
+    fake_git.fake_git(bin_dir, log, "first-never")
+    script = tmp_path / "session_init.py"
+    script.write_text(_ASK_AND_COUNT, encoding="utf-8")
+    project = tmp_path / "project"
+    project.mkdir()
+
+    proc = subprocess.run(
+        [CHILD_PYTHON, str(script)], cwd=str(project),
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path / "home"),
+             "PYTHONPATH": str(_HOOKS)},
+        capture_output=True, text=True, timeout=60,
+    )
+
+    assert (proc.returncode, proc.stderr) == (0, ""), proc.stderr
+    answers, written = proc.stdout.splitlines()
+    assert json.loads(answers) == [None, 128, 128], proc.stdout
+    assert written == "0", proc.stdout
     assert len(log.read_text(encoding="utf-8").splitlines()) == 3
 
 
