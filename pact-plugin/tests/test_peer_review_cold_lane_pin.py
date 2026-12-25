@@ -892,8 +892,8 @@ class TestReviewScratchLifecycle:
          "leaves a retry after the sweep, run the sweep as **Dispatch: running the sweep** defines, then retry the same `begin` with the same label.",
          "the exit-3 sweep-then-retry step"),
         ("Dispatch: exit 3",
-         "Otherwise, either retry the same `begin` with an explicit `--min-free-gb` override, when **Dispatch: re-run "
-         "limits** leaves that retry, recording why the override is justified, or record the round as not started as that "
+         "Otherwise, either retry the same `begin` with an explicit `--min-free-gb` override, when the refusal does not say "
+         "`cannot measure free space` and **Dispatch: re-run limits** leaves that retry, recording why the override is justified, or record the round as not started as that "
          "paragraph says;",
          "the exit-3 retry-or-record alternatives, only after the sweep retry"),
         ("Dispatch",
@@ -1284,8 +1284,9 @@ class TestReviewScratchLifecycle:
          "the re-run after another command's delete"),
         ("Review scratch: refusals",
          "(5) an exit-2 refusal, other than `root basename must be`, that names the round's own path — the root, the "
-         "session marker or the round directory — not the lane's: do not re-run; act as on `GONE` below;",
-         "the round-path refusal that ends the round"),
+         "session marker or the round directory — not the lane's: do not re-run; record the refusal in the review doc and "
+         "act as on `GONE` below;",
+         "the round-path refusal that is recorded and ends the round"),
         ("Review scratch: refusals",
          "(6) anything else: fix the flag or path and re-run as in (4).",
          "the route of every other exit 1 or 2"),

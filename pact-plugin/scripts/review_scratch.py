@@ -1063,7 +1063,8 @@ def build_parser():
 
 
 def validate_root(root, session):
-    """Return the normalized root every caller must then use.
+    """Return the checked path every caller must then use, never resolving it again: the
+    root's parent resolved, and the root's own name.
 
     Normalizing here, once, is the point: a trailing separator or a '/.' makes
     os.path.islink() look at a different path than makedirs/scandir/realpath
@@ -1083,17 +1084,20 @@ def validate_root(root, session):
     expected = f"{ROOT_PREFIX}{session}"
     if os.path.basename(root) != expected:
         raise Refusal(f"root basename must be {expected}: {quoted(root)}")
-    if os.path.realpath(root) == os.path.realpath(os.path.expanduser("~")):
+    # The name itself stays unresolved, so a link put there after these checks meets
+    # the caller's no-follow open and is refused.
+    root_real = os.path.join(os.path.realpath(os.path.dirname(root)), expected)
+    if os.path.realpath(root_real) == os.path.realpath(os.path.expanduser("~")):
         raise Refusal("root must not be the home directory")
-    if os.path.lexists(root) and os.path.islink(root):
+    if os.path.lexists(root_real) and os.path.islink(root_real):
         raise Refusal(f"root must not be a symlink: {quoted(root)}")
-    if os.path.lexists(root) and not os.path.isdir(root):
+    if os.path.lexists(root_real) and not os.path.isdir(root_real):
         raise Refusal(f"root exists and is not a directory: {quoted(root)}")
     # Last, so it cannot mask the leaf-symlink refusal above; a legitimate root
     # under a symlinked parent resolves to a different parent but the same leaf.
-    if os.path.basename(os.path.realpath(root)) != expected:
+    if os.path.basename(os.path.realpath(root_real)) != expected:
         raise Refusal(f"resolved root basename must be {expected}: {quoted(root)}")
-    return root
+    return root_real
 
 
 def path_state(path):
@@ -2097,7 +2101,8 @@ def _pin_releaser(pins, label):
     return lambda: _release_pin(pins, label)
 
 
-def remove_listed_rounds(root_fd, items, stats, pins, command, warnings, failures, pruned, keeps_root=False):
+def remove_listed_rounds(root_fd, items, stats, pins, command, warnings, failures, pruned, keeps_root=False,
+                         checks=None):
     """Remove the rounds in items ((path, label, rank) from scan_rounds) so that
     no round other than the one listed is removed. Each is compared with its
     lstat in stats (the listing's) and held open in pins, at most _pin_cap() at
@@ -2108,7 +2113,8 @@ def remove_listed_rounds(root_fd, items, stats, pins, command, warnings, failure
     each round tried, by label, as its last failed attempt left it (so a retry
     takes only that very directory, unchanged since), and the labels kept. A pin
     of a failed removal stays in pins for a retry; the caller closes what is left.
-    keeps_root for a prune --keep 0: a round kept here keeps the root, and its warning says so."""
+    keeps_root for a prune --keep 0: a round kept here keeps the root, and its warning says so.
+    checks, when given, gets each tried round's begun-again check, by label, for that retry."""
     cap = _pin_cap()
     ranks = {label: rank for _, label, rank in items}
     begun = set()  # labels a begin recorded itself in after the listing
@@ -2151,14 +2157,14 @@ def remove_listed_rounds(root_fd, items, stats, pins, command, warnings, failure
             continue
         identity = {label: pinned}
 
-        def begun_again(dir_fd, name, label=label, record=record):
+        def begun_again(dir_fd, name="", label=label, record=record):
             # A record not readable before the removal's repair chmod has its date alone to compare.
             now = _record_identity(dir_fd, name)
             replaced = record is not None and now is not None and now != record
             return replaced or _round_rank(dir_fd, name, stats[label]) > ranks[label]
 
         def begun_since(fd, label=label, again=begun_again):
-            if again(fd, ""):
+            if again(fd):
                 begun.add(label)
             return label in begun
 
@@ -2168,6 +2174,8 @@ def remove_listed_rounds(root_fd, items, stats, pins, command, warnings, failure
                 release()
             return check
 
+        if checks is not None:
+            checks[label] = begun_again
         removed = safe_remove_at(root_fd, label, path, warnings, confirmed=confirmed, listed=identity)
         if label in begun:
             _release_pin(pins, label, kept=True)
@@ -3285,8 +3293,9 @@ def _root_at_name(root_real, root_st):
 
 
 def look_at_left_root(root_real, root_st):
-    """prune --keep 0's one look at a root it leaves: (place, entries), where place
-    is _root_at_name's answer and entries lists every (name, lstat) in the root,
+    """prune --keep 0's look at a root it leaves, taken again when an exit 5 stops it
+    before its line on the root is printed: (place, entries), where place is
+    _root_at_name's answer and entries lists every (name, lstat) in the root,
     sorted by name. entries is None when the root is not at its name or on any
     error, so an unreadable root never reads as an empty one."""
     try:
@@ -5981,11 +5990,10 @@ def cmd_sweep(args):
 def cmd_end(args, progress=None):
     progress = _Progress() if progress is None else progress
     validate_label(args.label)  # usage errors (exit 1) before any safety refusal
-    root = validate_root(args.root, args.session)
-    # Pin the validated root once: every later operation uses the resolved
-    # path, so retargeting a symlinked --root component cannot move the marker
-    # read, the round check or the delete to another tree.
-    root_real = os.path.realpath(root)
+    # The checked path is resolved once: every later operation uses it, so
+    # retargeting a symlinked --root component cannot move the marker read, the
+    # round check or the delete to another tree.
+    root_real = validate_root(args.root, args.session)
     round_dir = os.path.join(root_real, args.label)
     warnings = progress.warnings
     failures = []
@@ -6036,8 +6044,7 @@ def cmd_end(args, progress=None):
 def cmd_prune(args, progress=None):
     progress = _Progress() if progress is None else progress
     validate_keep(args.keep)  # usage errors (exit 1) before any safety refusal
-    root = validate_root(args.root, args.session)
-    root_real = os.path.realpath(root)
+    root_real = validate_root(args.root, args.session)
     root_fd = _open_locked_root(root_real, "prune")
     if root_fd is None:
         return prune_absent_root(root_real, args.session, args.keep)
@@ -6088,15 +6095,17 @@ def cmd_prune(args, progress=None):
         removed_other = []
         foreign = []
         # Only the rounds it removes are held open, and only once the kept slots are known.
+        checks = {}
         listed, late = remove_listed_rounds(
-            root_fd, doomed, stats, pins, "prune", warnings, failures, pruned, keeps_root=args.keep == 0
+            root_fd, doomed, stats, pins, "prune", warnings, failures, pruned, keeps_root=args.keep == 0,
+            checks=checks,
         )
         skipped.extend(late)
         main_pruned = len(pruned)  # the children pass appends each round its retry removes
         if args.keep == 0:
             unsafe_left = prune_root_children(
                 root_fd, root_real, private, pruned, skipped, failures, warnings,
-                listed=listed, removed=removed_other, foreign=foreign, pins=pins,
+                listed=listed, removed=removed_other, foreign=foreign, pins=pins, checks=checks,
             )
         # A failed path that is gone by now (removed by the children pass's retry,
         # or by anyone else) is not a leftover.
@@ -6132,6 +6141,8 @@ def cmd_prune(args, progress=None):
                 os.close(root_fd)
                 root_fd = None
             root_failures, gone = rmdir_root(root_real, root_st)
+            if not root_failures and not gone:
+                progress.left_root = None  # removed by this run: an exit 5 after this says nothing of it
             failures.extend(root_failures)
     finally:
         release_pins(pins)
@@ -6266,7 +6277,7 @@ def _left_unmarkable(root_fd, root_real, foreign):
 
 
 def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, warnings,
-                        listed=None, removed=None, foreign=None, pins=None):
+                        listed=None, removed=None, foreign=None, pins=None, checks=None):
     """At --keep 0, remove the remaining children this tool makes in a root; the
     marker goes last.
 
@@ -6280,14 +6291,14 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
     part-way through leaves the root marked. listed maps each round the main pass
     tried to its _listed_identity as its failed removal left it; one it failed to
     remove is tried again only while its name still holds that directory,
-    unchanged since (otherwise it is kept with the changed-round warning), and its
-    pin in pins (when still open) is released as remove_listed_rounds releases it. A
-    round-named directory that is not such a round (a name made after the listing, a pruned name made again,
-    or another directory at a failed round's name) is kept with a warning (an
-    unsafe one with the unsafe warning), and keeps the root and its marker. A
-    round-named non-directory is removed in a private root and appended to
-    removed; elsewhere it is kept with the not-a-directory warning and keeps the
-    root and its marker.
+    unchanged since, and not begun again by its check in checks (otherwise it is
+    kept with the changed-round warning), and its pin in pins (when still open) is
+    released as remove_listed_rounds releases it. A round-named directory that is
+    not such a round (a name made after the listing, a pruned name made again, or
+    another directory at a failed round's name) is kept with a warning (an unsafe
+    one with the unsafe warning), and keeps the root and its marker. A round-named
+    non-directory is removed in a private root and appended to removed; elsewhere it
+    is kept with the not-a-directory warning and keeps the root and its marker.
     """
     unsafe_left = bool(skipped)
     foreign = [] if foreign is None else foreign
@@ -6357,10 +6368,22 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
                     _drop_failures_under(failures, root_real, name)
                 unsafe_left = True
                 continue
+            release = None if pins is None else _pin_releaser(pins, name)
+            begun_again = None if checks is None else checks.get(name)
+
+            def confirmed(release=release, begun_again=begun_again):
+                if release is not None:
+                    release()
+                return begun_again
+
             retry_failures = safe_remove_at(
-                root_fd, name, path, warnings, listed={name: listed[name]},
-                confirmed=None if pins is None else _pin_releaser(pins, name),
+                root_fd, name, path, warnings, listed={name: listed[name]}, confirmed=confirmed
             )
+            if begun_again is not None and _identity_changed(retry_failures) and begun_again(root_fd, name):
+                warnings.append(_changed_round_warning(path, "prune", keeps_root=True))
+                _drop_failures_under(failures, root_real, name)
+                unsafe_left = True
+                continue
             failures.extend(retry_failures)
             if not retry_failures:
                 # Gone now: an exit 5 after this names it as pruned, not as failed.
@@ -6500,11 +6523,10 @@ def cmd_begin(args, progress=None):
     validate_label(args.label)
     validate_lane(args.lane)
     validate_keep(args.keep)
-    root = validate_root(args.root, args.session)
-    # Pin the validated root once (see cmd_end): every later operation uses
-    # the resolved path, so retargeting a symlinked --root component cannot
+    # The checked path is resolved once (see cmd_end): every later operation
+    # uses it, so retargeting a symlinked --root component cannot
     # move the prune or the retained-tmp clears to another tree.
-    root_real = os.path.realpath(root)
+    root_real = validate_root(args.root, args.session)
 
     deadline = _monotonic() + ROOT_LOCK_SECONDS
     for _ in range(ROOT_LOCK_OPENS):

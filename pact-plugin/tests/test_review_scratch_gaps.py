@@ -27,7 +27,12 @@ import pytest
 from helpers import CHILD_PYTHON
 
 import review_scratch  # pyright: ignore[reportMissingImports]  # conftest adds scripts/ to sys.path
-from test_review_scratch import _changelog_entry, _past_a_ctime_tick, _skip_where_an_open_directory_must_stay
+from test_review_scratch import (
+    _changelog_entry,
+    _owner_bits_back,  # noqa: F401
+    _past_a_ctime_tick,
+    _skip_where_an_open_directory_must_stay,
+)
 
 # Root ignores directory permission bits, so a chmod-based denial arm would fail there.
 needs_non_root = pytest.mark.requires_non_root
@@ -1683,6 +1688,7 @@ def test_prune_keep_0_keeps_the_marker_of_a_root_still_holding_a_round(tmp_path,
     (x / "y").write_text("left")
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
+    (elsewhere / "y").write_text("not in the root")  # so the path is there when the link is followed
     real_remove = review_scratch.safe_remove_at
 
     def fail_under_a_link(parent_fd, name, display_path, warnings, **kwargs):
@@ -2762,6 +2768,97 @@ def test_what_prune_says_of_a_root_it_leaves_is_what_a_later_sweep_does(
         assert kept == ([] if swept else [left.root.name]), err  # nor left in an aside
 
 
+@pytest.mark.parametrize("moved", [False, True])
+def test_an_exit_5_after_the_root_went_says_a_sweep_moved_it_only_when_one_did(tmp_path, capsys, monkeypatch, moved):
+    """A prune --keep 0 stopped after it removed the root itself says nothing of the root."""
+    left = _LeftRoot(tmp_path, monkeypatch)
+    if moved:
+        left.at("rmdir_root", before=lambda: os.rename(left.root, left.aside))
+    left.at("release_pins", before=_raise)
+    rc, _out, err = run(capsys, "prune", "--root", str(left.root), "--session", "3f2a9c1e", "--keep", "0")
+    assert rc == 5 and not left.root.exists() and left.aside.exists() is moved, err
+    aside = f"review-scratch: warning: root {_q(left.root)} was moved aside during the prune (another session's sweep)"
+    lines = err.splitlines()
+    assert [line.startswith(aside) for line in lines[:-2]] == [True] * moved, err
+    assert lines[-2:] == [
+        "review-scratch: warning: prune stopped before it finished: pruned=r01",
+        'review-scratch: error: prune stopped on an unexpected error: "RuntimeError: stopped here"',
+    ], err
+
+
+_ROOT_COMMANDS = {
+    "end": ["end", "--label", "r01"],
+    "prune-0": ["prune", "--keep", "0"],
+    "prune-1": ["prune", "--keep", "1"],
+    "begin": ["begin", "--label", "r01", "--keep", "1", "--orphan-hours", "0", "--min-free-gb", "0"],
+    "begin-lane": ["begin", "--label", "r01", "--lane", "sec-x", "--min-free-gb", "0"],
+}
+
+
+def _once_the_root_is_checked(monkeypatch, change):
+    real = review_scratch.validate_root
+
+    def validate_root(*args):
+        checked = real(*args)
+        change()
+        return checked
+
+    monkeypatch.setattr(review_scratch, "validate_root", validate_root)
+
+
+def _stats(path):
+    """Every entry's identity, mode and times, so any change to the tree shows."""
+    entries = [path, *(path / name for name in _tree(path))]
+    return {str(entry): (st.st_ino, st.st_mode, st.st_mtime_ns, st.st_ctime_ns) for entry in entries for st in [os.lstat(entry)]}
+
+
+@pytest.mark.parametrize("there", [True, False], ids=["root-there", "no-root"])
+@pytest.mark.parametrize("command", list(_ROOT_COMMANDS))
+def test_a_link_put_at_the_roots_name_after_its_check_is_refused_not_followed(tmp_path, capsys, monkeypatch, command, there):
+    """The link names another root of this session holding rounds the command would delete or write in."""
+    (tmp_path / "elsewhere").mkdir(mode=0o700)
+    victim = _whole_rounds(tmp_path / "elsewhere")
+    root, moved = tmp_path / victim.name, tmp_path / "moved"
+    if there:
+        _whole_rounds(tmp_path)
+
+    def put_link():
+        if there:
+            os.rename(root, moved)
+        root.symlink_to(victim, target_is_directory=True)
+
+    before = _stats(victim)
+    _once_the_root_is_checked(monkeypatch, put_link)
+    rc, out, err = run(capsys, *_ROOT_COMMANDS[command], *_ARGS, str(root))
+    assert rc == review_scratch.REFUSED and out == "", (out, err)
+    assert _stats(victim) == before and root.is_symlink(), err
+    assert not there or _rounds(moved) == ["r01", "r02", "r03"], err
+
+
+@pytest.mark.parametrize("command", list(_ROOT_COMMANDS))
+def test_a_root_under_a_linked_parent_is_worked_on_where_it_was_checked(tmp_path, capsys, monkeypatch, command):
+    """The parent link points elsewhere once the root is checked: the command still does
+    its work in the root it checked."""
+    for name in ("real", "elsewhere"):
+        (tmp_path / name).mkdir(mode=0o700)
+    root, other = _whole_rounds(tmp_path / "real"), _whole_rounds(tmp_path / "elsewhere")
+    link = tmp_path / "link"
+    link.symlink_to(root.parent, target_is_directory=True)
+
+    def retarget():
+        link.unlink()
+        link.symlink_to(other.parent, target_is_directory=True)
+
+    before = _stats(other)
+    _once_the_root_is_checked(monkeypatch, retarget)
+    rc, out, err = run(capsys, *_ROOT_COMMANDS[command], *_ARGS, str(link / root.name))
+    assert rc == review_scratch.OK and _stats(other) == before, err
+    left = {"end": ["r02", "r03"], "prune-0": None, "prune-1": ["r03"], "begin": ["r01"], "begin-lane": ["r01", "r03"]}
+    assert (_rounds(root) if root.exists() else None) == left[command], err
+    if command.startswith("begin"):
+        assert json.loads(out)["root"] == str(root.resolve()), out
+
+
 @pytest.mark.parametrize("state", [_state_notes_only, _state_late_round, _state_shared, _state_exit_5])
 @pytest.mark.parametrize("tag", ["my-sess", "3f2a9c1", "3f2a9c1e0"])
 def test_prune_says_a_later_sweep_keeps_a_root_whose_name_holds_no_session_tag(
@@ -2952,6 +3049,7 @@ def test_an_unreadable_mount_keeps_its_mode(tmp_path, capsys, monkeypatch, comma
 
 
 @needs_non_root
+@pytest.mark.usefixtures("_owner_bits_back")
 @pytest.mark.parametrize(("command", "where"), [("end", "r01/mnt"), ("begin", "r01/tmp")])
 def test_without_o_path_an_unreadable_directory_on_another_device_keeps_its_mode(
     tmp_path, capsys, monkeypatch, command, where
@@ -2976,9 +3074,7 @@ def test_without_o_path_an_unreadable_directory_on_another_device_keeps_its_mode
         patch.setattr(review_scratch.os, "stat", on_another_device)
         rc, _out, err = run(capsys, command, "--root", str(root), "--session", "3f2a9c1e", *extra)
     assert rc == review_scratch.DELETE_FAILED and target.is_dir(), err
-    mode = stat.S_IMODE(os.lstat(target).st_mode)
-    os.chmod(target, 0o700)
-    assert mode == 0, err
+    assert stat.S_IMODE(os.lstat(target).st_mode) == 0, err
 
 
 @_LINUX_MOUNT_IDS
@@ -3458,6 +3554,7 @@ def test_a_round_a_killed_command_started_to_delete_never_displaces_a_whole_one(
     assert died > 15, died
 
 
+@pytest.mark.usefixtures("_owner_bits_back")
 def test_a_killed_second_delete_never_takes_the_mark_off(tmp_path):
     """A round an earlier delete marked and emptied in part still carries the mark
     whatever the instant the prune finishing it dies, also just after that prune gave
@@ -3473,8 +3570,6 @@ def test_a_killed_second_delete_never_takes_the_mark_off(tmp_path):
             break
         assert not (root / "r03").exists() or _marked(root / "r03"), step
         assert _tree(root / "r02") == WHOLE and not _marked(root / "r02"), step
-        if (root / "r03").exists():
-            os.chmod(root / "r03", 0o700)  # so an rm -r of the temp directory can remove it
     assert step > 20, step
 
 
@@ -3482,6 +3577,7 @@ def test_a_prune_run_while_another_deletes_an_older_round_keeps_the_newest(tmp_p
     """A second prune --keep 1, a real process, that lists the root when the first has
     removed one entry of an older round keeps the newest whole round, as the first does.
     The begin records decide that here, not the mark on the older round."""
+    _skip_where_an_open_directory_must_stay()
     root = _whole_rounds(tmp_path)
     real, ran = os.unlink, []
 
@@ -4644,6 +4740,7 @@ def test_a_prune_beside_a_begin_never_leaves_it_handing_out_a_round_that_is_gone
     date or rename a begin makes once its new round exists: begin either fails, printing
     no JSON, with r03, the newest round until then, the only one left and whole but for
     its tmp/t, or its round and lane are whole, unmarked and the newest."""
+    _skip_where_an_open_directory_must_stay()
     outcomes, step = set(), 0
     for step in _each_step(200):
         base = tmp_path / f"s{step}"
@@ -4801,33 +4898,14 @@ def test_a_round_begun_again_before_its_first_removal_is_kept(
     assert not _marked(root / "r01") and marks == ([True, False] if when == "at-the-mark" else []), marks
 
 
-@pytest.mark.parametrize("same", [None, "st_ino", "st_ctime_ns"])
-@pytest.mark.parametrize("when", ["before-the-check", "after-the-check", "before-the-delete", "just-before-the-mark"])
-def test_a_round_begun_again_with_the_same_date_is_kept_without_the_root_lock(
-    tmp_path, capsys, monkeypatch, when, same, no_root_lock
-):
-    """Another round dated ahead gives a begin on r03 the date r03 had when prune
-    --keep 0 listed it. The record begin put in place, also one with the inode of the
-    listed one (as a second begin's can have) or with its ctime (made within one clock
-    tick), still keeps the round, whole, and the root."""
-    root = _whole_rounds(tmp_path)
-    ahead = int(time.time()) + 90_000
-    _date(root / "r02", begun=ahead)
-    _date(root / "r03", begun=ahead + 1)
-    dated, round_ino, ran = os.lstat(root / "r03" / BEGUN).st_mtime_ns, os.lstat(root / "r03").st_ino, []
-    real_stat = os.stat
-
-    def one_value(path, *args, **kwargs):
-        st = real_stat(path, *args, **kwargs)
-        if isinstance(path, int) or os.path.basename(path) != BEGUN:
-            return st
-        return _fake_stat(st, **{"st_mtime_ns": st.st_mtime_ns, "st_ctime_ns": st.st_ctime_ns, same: 1})
-
-    if same:
-        monkeypatch.setattr(review_scratch.os, "stat", one_value)
+def _begin_again_at(monkeypatch, root, when):
+    """At that point of prune's removal of r03, run a real begin that adds a lane to it,
+    once; its result is put in the list returned."""
+    round_ino, ran = os.lstat(root / "r03").st_ino, []
 
     def begin_again():
         if not ran:
+            _past_a_ctime_tick()  # so the new record's ctime differs from the listed one's
             ran.append(subprocess.run(
                 [CHILD_PYTHON, "-B", review_scratch.__file__, *_begin_argv(root, "r03", "--lane", "sec-x", "--keep", "9")],
                 capture_output=True, text=True, timeout=60,
@@ -4850,12 +4928,94 @@ def test_a_round_begun_again_with_the_same_date_is_kept_without_the_root_lock(
         monkeypatch.setattr(review_scratch, "safe_remove_at", around(review_scratch.safe_remove_at, named))
     else:
         monkeypatch.setattr(os, "scandir", around(os.scandir, lambda fd: isinstance(fd, int) and os.fstat(fd).st_ino == round_ino, False))
-    rc, _out, err = run(capsys, "prune", *_ARGS, str(root), "--keep", "0")
+    return ran
+
+
+def _assert_r03_kept_by_its_begin(root, ran, rc, err):
     assert ran[0].returncode == review_scratch.OK, ran[0].stderr
     assert rc == review_scratch.OK and _rounds(root) == ["r03"], err
-    assert os.lstat(root / "r03" / BEGUN).st_mtime_ns == dated  # else the date alone would keep it
     assert f"prune kept {_q(root / 'r03')}: it changed after prune listed the root, so the root is kept\n" in err, err
     assert {*WHOLE, "sec-x/tmp"} <= set(_tree(root / "r03")) and not _marked(root / "r03"), err
+
+
+@pytest.mark.parametrize("same", [None, "st_ino", "st_ctime_ns"])
+@pytest.mark.parametrize("when", ["before-the-check", "after-the-check", "before-the-delete", "just-before-the-mark"])
+def test_a_round_begun_again_with_the_same_date_is_kept_without_the_root_lock(
+    tmp_path, capsys, monkeypatch, when, same, no_root_lock
+):
+    """Another round dated ahead gives a begin on r03 the date r03 had when prune
+    --keep 0 listed it. The record begin put in place, also one with the inode of the
+    listed one (as a second begin's can have) or with its ctime (made within one clock
+    tick), still keeps the round, whole, and the root."""
+    root = _whole_rounds(tmp_path)
+    ahead = int(time.time()) + 90_000
+    _date(root / "r02", begun=ahead)
+    _date(root / "r03", begun=ahead + 1)
+    dated, real_stat = os.lstat(root / "r03" / BEGUN).st_mtime_ns, os.stat
+
+    def one_value(path, *args, **kwargs):
+        st = real_stat(path, *args, **kwargs)
+        if isinstance(path, int) or os.path.basename(path) != BEGUN:
+            return st
+        return _fake_stat(st, **{"st_mtime_ns": st.st_mtime_ns, "st_ctime_ns": st.st_ctime_ns, same: 1})
+
+    if same:
+        monkeypatch.setattr(review_scratch.os, "stat", one_value)
+    ran = _begin_again_at(monkeypatch, root, when)
+    rc, _out, err = run(capsys, "prune", *_ARGS, str(root), "--keep", "0")
+    _assert_r03_kept_by_its_begin(root, ran, rc, err)
+    assert os.lstat(root / "r03" / BEGUN).st_mtime_ns == dated  # else the date alone would keep it
+
+
+@pytest.mark.parametrize(("record", "when"), [
+    ("absent", "before-the-delete"), ("absent", "just-before-the-mark"),
+    pytest.param("unreadable", "just-before-the-mark", marks=needs_non_root),
+])
+def test_a_round_begun_again_is_kept_when_prune_read_no_record_to_compare(
+    tmp_path, capsys, monkeypatch, record, when, no_root_lock
+):
+    """With no begin record on r03 when prune --keep 0 listed it, or one prune cannot read
+    before it repairs the round's mode, the new record's date alone keeps the round."""
+    root = _whole_rounds(tmp_path)
+    ran = _begin_again_at(monkeypatch, root, when)
+    if record == "absent":
+        (root / "r03" / BEGUN).unlink()
+    else:
+        os.chmod(root / "r03", 0)
+    rc, _out, err = run(capsys, "prune", *_ARGS, str(root), "--keep", "0")
+    _assert_r03_kept_by_its_begin(root, ran, rc, err)
+
+
+@pytest.mark.parametrize("when", [None, "before-the-delete", "just-before-the-mark"])
+def test_the_retry_of_a_failed_round_keeps_one_begun_again(tmp_path, capsys, monkeypatch, when, no_root_lock):
+    """prune --keep 0 could not open r03 at first and tries it once more after the other
+    children: a real begin on it by then keeps it, whole, and its first failure is not
+    reported; untouched, it is removed."""
+    root = _whole_rounds(tmp_path)
+    real_reopen, real_children = review_scratch._reopen_dir_at, review_scratch.prune_root_children
+    main, failed, ran = [True], [], []
+
+    def reopen(parent_fd, name, *args, **kwargs):
+        if main and name == "r03":
+            failed.append(name)
+            raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+        return real_reopen(parent_fd, name, *args, **kwargs)
+
+    def children(*args, **kwargs):
+        main.clear()
+        if when:
+            ran.append(_begin_again_at(monkeypatch, root, when))
+        return real_children(*args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "_reopen_dir_at", reopen)
+    monkeypatch.setattr(review_scratch, "prune_root_children", children)
+    rc, _out, err = run(capsys, "prune", *_ARGS, str(root), "--keep", "0")
+    assert failed == ["r03", "r03"], err
+    if when:
+        _assert_r03_kept_by_its_begin(root, ran[0], rc, err)
+        assert "failed=" not in err, err
+    else:
+        assert rc == review_scratch.OK and " skipped=- root=removed\n" in err and not root.exists(), err
 
 
 @needs_non_root
