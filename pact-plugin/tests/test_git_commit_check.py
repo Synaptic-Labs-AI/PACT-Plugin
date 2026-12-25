@@ -1328,16 +1328,17 @@ class TestUnreadableStagedFile:
 
     def test_the_message_names_the_file_the_wait_and_the_next_step(self):
         """A user whose `show` is merely slow needs to know it was a wait and
-        what to do; the message gives no way round the block."""
+        what to do: unstage the file to commit the other changes. The file
+        itself has no way round the block."""
         import git_commit_check
 
         message = git_commit_check._could_not_read("big.py")
 
         assert message == (
             "COMMIT CHECK INCOMPLETE: staged file big.py could not be read "
-            "(git did not answer within 5 s or is not installed); "
-            "its scans did not run. Retry the commit: a file git cannot read in "
-            "time cannot be scanned, so the commit stays blocked"
+            "(git did not answer within 5 s); "
+            "its scans did not run. To commit the other changes, unstage this "
+            "file: a file git cannot read in time cannot be scanned here"
         )
         assert str(git_commit_check._READ_SECONDS) + " s" in message
 

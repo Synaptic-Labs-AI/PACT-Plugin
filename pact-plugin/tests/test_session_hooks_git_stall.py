@@ -348,9 +348,10 @@ def test_a_staged_file_git_will_not_show_blocks_the_commit_instead_of_passing_un
     assert checked.out == {}, checked.out  # not a load failure, which also exits 2
     assert checked.proc.returncode == 2, checked.proc.stderr
     incomplete = ("COMMIT CHECK INCOMPLETE: staged file big.py could not be read "
-                  "(git did not answer within 5 s or is not installed); "
-                  "its scans did not run. Retry the commit: a file git cannot read in "
-                  "time cannot be scanned, so the commit stays blocked")
+                  "(git did not answer within 5 s); "
+                  "its scans did not run. To commit the other changes, unstage "
+                  "this file: a file git cannot read in time cannot be scanned "
+                  "here")
     # Two scans name a .py file; it is read once and named once.
     assert checked.proc.stderr.count(incomplete) == 1, checked.proc.stderr
     assert "Please fix the issues above before committing." in checked.proc.stderr

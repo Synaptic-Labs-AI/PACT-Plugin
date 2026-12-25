@@ -107,12 +107,13 @@ _INCOMPLETE = "COMMIT CHECK INCOMPLETE: staged file "
 def _could_not_read(filename):
     """The blocking message for a staged file no scan could read: `git show`
     did not answer for it, so going on would pass it unscanned. It names the
-    wait and the next step. There is no way round the block."""
+    wait and the action that unblocks the other changes: unstage the file.
+    The file itself cannot be scanned here."""
     return (
         f"{_INCOMPLETE}{filename} could not be read "
-        f"(git did not answer within {_READ_SECONDS} s or is not installed); "
-        "its scans did not run. Retry the commit: a file git cannot read in "
-        "time cannot be scanned, so the commit stays blocked"
+        f"(git did not answer within {_READ_SECONDS} s); "
+        "its scans did not run. To commit the other changes, unstage this "
+        "file: a file git cannot read in time cannot be scanned here"
     )
 
 
