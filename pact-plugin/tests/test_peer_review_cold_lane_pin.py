@@ -847,15 +847,14 @@ class TestReviewScratchLifecycle:
          "paragraph defines.",
          "the bar on running a command copied from the helper's output, and what the printed command is for"),
         ("Dispatch: running the sweep",
-         "When a review-scratch command of this session printed a `could not look for other roots of this session` warning, "
-         "first run the same script's `prune` with the same session tag and root and `--keep 99`, with a shell timeout of at "
-         "least 10 minutes, and report its warning lines to the user; if it is refused, exits 5 or still prints that warning, "
-         "run no sweep.",
-         "looking again for asides the sweep could delete unnamed"),
+         "Before the sweep, always run the same script's `prune` with the same session tag and root and `--keep 99`, with a "
+         "shell timeout of at least 10 minutes, and report its warning lines to the user; if it is refused, exits 5 or prints a "
+         "`could not look for other roots of this session` warning, run no sweep.",
+         "looking for asides the sweep could delete unnamed, before every sweep"),
         ("Dispatch: running the sweep",
-         "When a `root moved aside by a sweep` warning printed by a review-scratch command of this session, that prune "
-         "included, named an aside that is still there, ask the user whether anything more is needed from it, go on with the round meanwhile, and "
-         "run the sweep only once the user has said that nothing is.",
+         "When a line printed by a review-scratch command of this session, that prune included, named an aside of this session "
+         "(`.pact-review-sweeping-`, then this session's tag) that is still there, ask the user whether anything more is needed "
+         "from it, go on with the round meanwhile, and run the sweep only once the user has said that nothing is.",
          "holding the sweep, which can delete a named aside, until the user needs nothing more from it"),
         ("Dispatch: running the sweep",
          "Report the sweep's exit and warning lines to the user.",

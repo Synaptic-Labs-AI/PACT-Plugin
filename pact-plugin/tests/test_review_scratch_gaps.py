@@ -525,13 +525,13 @@ def test_wrap_up_sweeps_a_named_aside_only_once_the_user_needs_nothing_from_it()
     text = (COMMANDS / "wrap-up.md").read_text(encoding="utf-8")
     [bullet] = [line for line in text.splitlines() if line.startswith("- **Sweep review scratch**")]
     assert (
-        "Before the sweep, when a review-scratch command of this session printed a `could not look for other roots of this "
-        "session` warning, first run the prune named below with `--keep 99` in place of `--keep 0`, and report its warning "
-        "lines; if it is refused, exits 5 or still prints that warning, skip the sweep, tell the user that it was skipped and "
-        "that warning or error, and go on with the prune below. Then, when a `root moved aside by a sweep` warning printed by "
-        "a review-scratch command of this session, that prune included, named an aside that is still there, ask the user "
-        "whether anything more is needed from it; unless the user has said that nothing is, skip the sweep, tell the user "
-        "that it was skipped and the aside's path, and go on with the prune below."
+        "Before the sweep, always run the prune named below with `--keep 99` in place of `--keep 0`, and report its warning "
+        "lines; if it is refused, exits 5 or prints a `could not look for other roots of this session` warning, skip the "
+        "sweep, tell the user that it was skipped and that warning or error, and go on with the prune below. Then, when a "
+        "line printed by a review-scratch command of this session, that prune included, named an aside of this session "
+        "(`.pact-review-sweeping-`, then this session's tag) that is still there, ask the user whether anything more is needed "
+        "from it; unless the user has said that nothing is, skip the sweep, tell the user that it was skipped and the aside's "
+        "path, and go on with the prune below."
     ) in bullet
 
 
@@ -4863,7 +4863,7 @@ _MOVED_ENDINGS = {  # command, the function that ends it with an error, exit cod
 @pytest.mark.parametrize("back", [False, True], ids=["moved", "back-by-the-report"])
 @pytest.mark.parametrize("ending", _MOVED_ENDINGS)
 def test_each_exit_says_once_where_a_root_moved_aside_now_is(tmp_path, capsys, monkeypatch, ending, back):
-    """A begin on each exit, and an end or prune that stops, name the aside their root is at
+    """A begin that exits 0, 4 or 5, and an end or prune that stops, name the aside their root is at
     by then, once and beside no other line on that move; one back at its name gets no line. A
     prune --keep 0 that stops says instead what became of the root."""
     root = _whole_rounds(tmp_path)
@@ -5064,8 +5064,8 @@ def test_prune_keep_0_says_to_rename_its_root_back_only_when_something_is_left_i
 
 
 def _failing_look(monkeypatch, tmp_path, command, call, at, code=errno.EIO):
-    """command's exit code, stderr and other aside, when call fails at path at (root, parent or other)
-    while it looks for this session's other asides."""
+    """command's arguments and its other aside; call then fails at path at (root, parent or other)
+    while the command looks for this session's other asides."""
     other, root, aside, _warning, argv = _two_asides_rig(tmp_path)
     if command != "begin":
         os.rename(aside, root)
@@ -5191,6 +5191,28 @@ def test_a_begin_run_again_after_a_kill_loses_no_round_and_names_the_other_aside
         assert all(_q(path) in named for path in whole if path != root), (step, err)
         if not killed:
             assert step > 20
+            break
+
+
+def test_a_begin_run_again_after_a_kill_names_an_own_aside_no_sweep_can_judge(tmp_path, capsys, monkeypatch):
+    """Killed after its sweep recorded the aside, a begin has printed nothing; begin's own look leaves out an
+    aside with a group permission, so the next begin's sweep has to name it, record or not."""
+    later = time.time() + 100 * 3600
+    monkeypatch.setattr(review_scratch, "_now", lambda: later)
+    recorded = 0
+    for step in _each_step(1000):
+        place = tmp_path / str(step)
+        place.mkdir()
+        other, root, _aside, _warning, argv = _two_asides_rig(place)
+        os.chmod(other, 0o770)
+        argv[-1] = "24"  # the orphan age: without it no sweep runs
+        killed = _killed_at(step, lambda: review_scratch.main(argv), ("open", "mkdir", "rename", "unlink", "rmdir", "utime"))
+        recorded += killed and (root / review_scratch.SWEEP_CACHE).exists()
+        rc, _out, err = run(capsys, *argv)
+        named = [line for line in err.splitlines() if line.startswith(f"{review_scratch.UNJUDGED_PREFIX}{_q(other)} ")]
+        assert rc == review_scratch.OK and len(named) == 1 and (other / "r01").is_dir(), (step, err)
+        if not killed:
+            assert recorded
             break
 
 
@@ -6060,13 +6082,14 @@ def test_a_round_left_half_deleted_that_changed_is_called_partly_deleted_once(tm
     assert (root / "r03" / "late").is_file() and _marked(root / "r03") is not again, err
 
 
+@pytest.mark.parametrize("command", ["prune", "begin"])
 @pytest.mark.parametrize("finished", [True, False], ids=["the-other-prune-finished", "the-other-prune-stopped"])
 def test_a_round_two_prunes_delete_is_called_partly_deleted_only_while_it_is_left(
-    tmp_path, capsys, monkeypatch, no_root_lock, finished
+    tmp_path, capsys, monkeypatch, no_root_lock, finished, command
 ):
-    """Between the two tries of a prune --keep 0 on r03, another prune removes the entry it
-    failed on. When that prune then removes r03 too, r03 is pruned, the root goes and no
-    line calls r03 partly deleted; when it stops there, the line stays."""
+    """Between the two tries of a prune --keep 0, or a begin --keep 1, on r03, another prune removes
+    the entry it failed on. When that prune then removes r03 too, r03 is pruned, prune's root goes and
+    no line calls r03 partly deleted; when it stops there, the line stays."""
     root = _whole_rounds(tmp_path)
     real_unlink, real_reopen = os.unlink, review_scratch._reopen_dir_at
     real_left, opened = review_scratch.leftovers_still_present, []
@@ -6099,11 +6122,14 @@ def test_a_round_two_prunes_delete_is_called_partly_deleted_only_while_it_is_lef
     monkeypatch.setattr(os, "unlink", unlink)
     monkeypatch.setattr(review_scratch, "_reopen_dir_at", reopen)
     monkeypatch.setattr(review_scratch, "leftovers_still_present", left)
-    rc, _out, err = run(capsys, "prune", *_ARGS, str(root), "--keep", "0")
+    argv = ["prune", *_ARGS, str(root), "--keep", "0"] if command == "prune" else _begin_argv(root, "r04", "--keep", "1")
+    rc, out, err = run(capsys, *argv)
     assert len(opened) == 2 and rc == (0 if finished else review_scratch.DELETE_FAILED), err
-    assert ("r03" in err.partition(" pruned=")[2].split()[0].split(",")) is finished, err
-    assert err.count(f"round {_q(root / 'r03')} is partly deleted") == (not finished), err
-    assert root.exists() is not finished and (" root=removed" in err) is finished, err
+    pruned = err.partition(" pruned=")[2].split()[0].split(",") if command == "prune" else json.loads(out)["pruned"]
+    assert ("r03" in map(os.path.basename, pruned)) is finished, err
+    assert err.count(f"round {_q(root / 'r03')} is partly deleted and changed after {command} failed") == (not finished), err
+    removed = finished and command == "prune"
+    assert root.exists() is not removed and (" root=removed" in err) is removed, err
 
 
 @pytest.mark.parametrize("outcome", ["made-again", "not-removed"])
