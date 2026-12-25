@@ -11,6 +11,12 @@ Enforces:
 
 Input: JSON from stdin with tool_input containing the command
 Output: Exit code 2 to block, 0 to allow; errors to stderr
+
+The commands taken for a commit: a `git` whose subcommand is `commit`, with
+any options before it, after `cd` words, wrappers and variable assignments;
+and any other command the rule `git`, whitespace, `commit` inside it takes
+for one, `echo` and `printf` aside. Each commit is scanned in the repository
+it runs in (`_commits_in`).
 """
 
 from __future__ import annotations
@@ -81,16 +87,271 @@ def _first_stderr_line(stderr) -> str:
     return ""
 
 
-def get_staged_files():
+def _ask(question, where=None, **options):
+    """`run_git` for one question of the check, asked of the repository the
+    commit runs in. `where` is what the commit command says about it: the
+    words put before the question (`-C <directory>` for each `cd`, then the
+    invocation's own option words) and the variables set before `git`, as
+    (lead, variables). None asks as the hook always did, in its own directory
+    and with its own environment."""
+    lead, variables = where or ((), {})
+    if variables:
+        options["env"] = {**os.environ, **variables}
+    return run_git([*lead, *question], **options)
+
+
+# Words that run the command written after them, with options and variable
+# assignments of their own in between.
+_WRAPPERS = frozenset({"sudo", "doas", "env", "nohup", "time", "exec", "command",
+                       "nice", "ionice"})
+# Shell words that open or continue a compound command; the command follows.
+_KEYWORDS = frozenset({"if", "then", "elif", "else", "while", "until", "do", "!"})
+# Git's global options whose value is the next word (its own usage line).
+_OPTION_WITH_VALUE = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace",
+                                "--config-env"})
+# What `cd` accepts before its directory.
+_CD_OPTIONS = frozenset({"-L", "-P", "-e", "--", "-@"})
+# The commands whose words are read here.
+_COMMANDS_READ = frozenset({"git", "cd", "pushd", "popd", "echo", "printf"})
+# A variable assignment: NAME=value, as a word before the command.
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# The rule that found commits before options and directories were read.
+_LEGACY_COMMIT = re.compile(r"\bgit\s+commit\b")
+
+
+def _shell_tokens(command):
+    """A shell command as tokens. A word is ("word", text, single, bare): its
+    quotes are removed; `single` says a part of it stood in single quotes,
+    where the shell expands nothing; `bare` says it began unquoted, where the
+    shell expands a leading `~`. A separator, a bracket, a backtick or a
+    redirection is ("op", text): the file a redirection names stands alone
+    between two operators, so it is never an argument. Raises ValueError
+    when a quote is left open or a backslash ends the command: the shell
+    does not run it as written."""
+    tokens = []
+    word = []
+    single = bare = started = False
+    quote = ""
+
+    def flush():
+        nonlocal word, single, bare, started
+        if started:
+            tokens.append(("word", "".join(word), single, bare))
+        word, single, bare, started = [], False, False, False
+
+    def add(char):
+        nonlocal started, bare
+        bare = bare or not started
+        started = True
+        word.append(char)
+
+    def emit(operator):
+        flush()
+        tokens.append(("op", operator))
+
+    position = 0
+    while position < len(command):
+        char = command[position]
+        if quote == "'":
+            if char == "'":
+                quote = ""
+            else:
+                word.append(char)
+        elif quote == '"':
+            if char == '"':
+                quote = ""
+            elif char == "\\" and command[position + 1:position + 2] in '$`"\\':
+                position += 1
+                word.append(command[position])
+            elif char == "\\" and command[position + 1:position + 2] == "\n":
+                position += 1
+            else:
+                word.append(char)
+        elif char in "'\"":
+            quote = char
+            single = single or char == "'"
+            started = True
+        elif char == "\\":
+            if position + 1 == len(command):
+                raise ValueError("a backslash ends the command")
+            position += 1
+            if command[position] != "\n":
+                add(command[position])
+        elif char in " \t\r":
+            flush()
+        elif command.startswith(("&&", "||"), position):
+            emit(command[position:position + 2])
+            position += 1
+        elif char in "<>":
+            # A redirection: a file descriptor written before it is dropped,
+            # and the operator ends the command's words.
+            if started and "".join(word).isdigit():
+                word, started, bare, single = [], False, False, False
+            else:
+                flush()
+            end = position
+            while command[end:end + 1] in ("<", ">"):
+                end += 1
+            if command[end:end + 1] == "&":
+                end += 1
+            tokens.append(("op", command[position:end]))
+            position = end - 1
+        elif char in ";|&(){}\n`":
+            emit(char)
+        else:
+            add(char)
+        position += 1
+    if quote:
+        raise ValueError("a quote is left open")
+    flush()
+    return tokens
+
+
+def _expanded(word, single, bare):
+    """A word as the shell hands it to git: the variables expanded, and a
+    leading `~` when the word began unquoted. A part in single quotes gets
+    neither, as the shell leaves it. What stays unexpanded, a variable that
+    is not set or a `~` with no home directory behind it, is returned as it
+    stands: git refuses it, and the refusal blocks the commit."""
+    if single:
+        return word
+    word = os.path.expandvars(word)
+    if bare and word.startswith("~"):
+        word = os.path.expanduser(word)
+    return word
+
+
+def _read_simple(tokens, directories, found):
+    """One command between two separators. A `cd`, a `pushd` or a `popd` adds
+    where it goes to `directories`. A `git` whose subcommand is `commit` adds
+    to `found` the lead of its questions and the variables set before it. Any
+    other command that `_LEGACY_COMMIT` takes for a commit, `echo` and
+    `printf` aside, adds one entry that asks in the hook's own directory."""
+    words = [token for token in tokens if token[0] == "word"]
+    position = 0
+    variables = {}
+
+    def is_assignment(index):
+        word = words[index]
+        return word[3] and _ASSIGNMENT.match(word[1]) is not None
+
+    def assigned():
+        name, _, value = words[position][1].partition("=")
+        variables[name] = _expanded(value, words[position][2], True)
+
+    while position < len(words) and is_assignment(position):
+        assigned()
+        position += 1
+    wrapped = False
+    while position < len(words):
+        name = os.path.basename(words[position][1])
+        if name in _KEYWORDS:
+            position += 1
+        elif name in _WRAPPERS:
+            # The wrapper's options; an assignment among them is a variable
+            # the command runs with.
+            wrapped = True
+            position += 1
+            while position < len(words) and (
+                    words[position][1].startswith("-") or is_assignment(position)):
+                if is_assignment(position):
+                    assigned()
+                position += 1
+        else:
+            break
+    if position == len(words):
+        return
+    if wrapped and os.path.basename(words[position][1]) not in _COMMANDS_READ:
+        # An option of the wrapper took a value (`sudo -u user`): the command
+        # is the first `git` written after it.
+        position = next((index for index in range(position, len(words))
+                         if os.path.basename(words[index][1]) == "git"), position)
+    word = words[position][1]
+    name = os.path.basename(word)
+    rest = words[position + 1:]
+    if name == "git":
+        lead = []
+        index = 0
+        while index < len(rest) and rest[index][1].startswith("-"):
+            lead.append(_expanded(*rest[index][1:4]))
+            if rest[index][1] in _OPTION_WITH_VALUE and index + 1 < len(rest):
+                index += 1
+                lead.append(_expanded(*rest[index][1:4]))
+            index += 1
+        if index < len(rest) and rest[index][1] == "commit":
+            found.append(([part for directory in directories for part in ("-C", directory)]
+                          + lead, variables))
+            return
+    elif name in ("cd", "pushd", "popd"):
+        # The directory written after them, `~` for a `cd` alone. A `popd`,
+        # a `pushd` without one, and a `cd -` go to the shell's own directory
+        # stack or memory, which the command does not show: "-" stands for
+        # that, and git refuses it.
+        arguments = [token for token in rest if token[1] not in _CD_OPTIONS]
+        if name == "popd" or (name == "pushd" and not arguments):
+            directories.append("-")
+        elif len(arguments) == 1:
+            directories.append(_expanded(*arguments[0][1:4]))
+        elif not arguments:
+            directories.append(_expanded("~", False, True))
+    if name not in ("echo", "printf") and _LEGACY_COMMIT.search(
+            " ".join(token[1] for token in words[position:])):
+        found.append(([], variables))
+
+
+def _commits_in(command):
+    """What each commit invocation of `command` says about the repository it
+    runs in: a list of (lead, variables), in order, one per invocation; the
+    lead is the list of words put before each question the check asks.
+
+    A `git` command word is found after variable assignments, after a wrapper
+    that runs the command written after it (whose assignments are the
+    command's variables too), and after the words that open a compound
+    command. The options that follow it, a value skipped for the six global
+    options that take one, end at the subcommand; `commit` there is a
+    commit. Its lead is the chain of directories the `cd`, `pushd` and `popd`
+    words before it name, each as `-C`, then its own option words, so every
+    question is asked of the repository, the index and the work tree the
+    commit will use. A `cd` inside a bracket or a backtick pair ends with
+    it, and the variables set before `git` are set for its questions. A
+    plain `git commit` has an empty lead: its questions are asked in the
+    hook's own directory, as before.
+
+    Any other command that `_LEGACY_COMMIT` takes for a commit still does,
+    `echo` and `printf` aside: they only print their words. Raises ValueError
+    when the command cannot be read as written."""
+    tokens = _shell_tokens(command)
+    scopes = [([], "shell")]  # (the `cd` directories, what opened it), innermost last
+    found = []
+    start = 0
+    for index in range(len(tokens) + 1):
+        token = tokens[index] if index < len(tokens) else ("op", ";")
+        if token[0] != "op":
+            continue
+        _read_simple(tokens[start:index], scopes[-1][0], found)
+        start = index + 1
+        opened = scopes[-1][1]
+        if token[1] == "(" or (token[1] == "`" and opened != "backtick"):
+            scopes.append((list(scopes[-1][0]),
+                           "bracket" if token[1] == "(" else "backtick"))
+        elif (token[1] == ")" and opened == "bracket"
+              or token[1] == "`" and opened == "backtick"):
+            scopes.pop()
+    return found
+
+
+def get_staged_files(where=None):
     """Returns the list of staged files, EXCLUDING deletions; [] when git's
     answer is empty (nothing is staged); None when git did not answer (a
     timeout or a launch failure); and git's exit status when git exited
     non-zero. For this command a non-zero exit is always an error (not a
-    repository, a bad revision, a corrupt index), so no list arrived then
-    either. None and the exit status are not an empty list: nothing can be
+    repository, a bad revision, a corrupt index, a directory `-C` cannot
+    change into), so no list arrived then either. None and the exit status
+    are not an empty list: nothing can be
     scanned, and an empty list in their place would read as "nothing is
     staged". The status is a `_GitError`, which also carries git's first
-    stderr line, the reason git refused.
+    stderr line, the reason git refused. `where` names the repository the
+    commit runs in (`_ask`).
 
     `--diff-filter=d` excludes deletion-only stagings so security scans (which
     inspect staged content for secrets / .env paths) do not flag a user's
@@ -112,9 +373,9 @@ def get_staged_files():
         the decode was fixed. A record is NUL-terminated, so the only thing
         dropped is the final terminator.
     """
-    result = run_git(
-        ["diff", "--name-only", "--cached", "--diff-filter=d", "-z"], text=False,
-        timeout=_READ_SECONDS
+    result = _ask(
+        ["diff", "--name-only", "--cached", "--diff-filter=d", "-z"], where,
+        text=False, timeout=_READ_SECONDS
     )
     if result is None:
         return None
@@ -183,8 +444,9 @@ def _list_unreadable(exit_status=None):
     )
 
 
-def get_staged_file_content(filename):
-    """Returns the content of a staged file; None when git did not answer,
+def get_staged_file_content(filename, where=None):
+    """Returns the content of a staged file, read from the repository the
+    commit runs in (`where`, see `_ask`); None when git did not answer,
     by a timeout or a launch failure; and git's exit status when git exited
     non-zero. The staged list named the path, so that exit is an error (an
     object git cannot read, a corrupt index), not "the path is not in the
@@ -200,7 +462,7 @@ def get_staged_file_content(filename):
     would be the weaker trade: it leaves a real file unscanned in a security
     gate. Reading a timeout as an empty file was that same trade.
     """
-    result = run_git(["show", f":{filename}"], text=False, timeout=_READ_SECONDS)
+    result = _ask(["show", f":{filename}"], where, text=False, timeout=_READ_SECONDS)
     if result is None:
         return None
     if result.returncode != 0:
@@ -210,7 +472,7 @@ def get_staged_file_content(filename):
     return (result.stdout or b"").decode("utf-8", "surrogateescape")
 
 
-def _staged_content(filename, unreadable):
+def _staged_content(filename, unreadable, where=None):
     """The content of staged file `filename` as `git show` gives it. A readable
     file is read again by each scan that needs it. Only a file
     `get_staged_file_content` answered None or an exit status for is asked
@@ -220,13 +482,13 @@ def _staged_content(filename, unreadable):
     cost the wait once more per scan."""
     if filename in unreadable:
         return unreadable[filename]
-    content = get_staged_file_content(filename)
+    content = get_staged_file_content(filename, where)
     if not isinstance(content, str):
         unreadable[filename] = content
     return content
 
 
-def check_security(staged_files, unreadable=None):
+def check_security(staged_files, unreadable=None, where=None):
     """
     Check for basic security violations in staged files.
 
@@ -266,7 +528,7 @@ def check_security(staged_files, unreadable=None):
 
     for f in staged_files:
         if f.endswith(code_extensions):
-            content = _staged_content(f, unreadable)
+            content = _staged_content(f, unreadable, where)
             if not isinstance(content, str):
                 errors.append(_could_not_read(f, content))
                 continue
@@ -280,7 +542,7 @@ def check_security(staged_files, unreadable=None):
     return errors
 
 
-def check_frontend_credentials(staged_files, unreadable=None):
+def check_frontend_credentials(staged_files, unreadable=None, where=None):
     """
     SACROSANCT Rule 2: Check for credential exposure in frontend code.
 
@@ -323,7 +585,7 @@ def check_frontend_credentials(staged_files, unreadable=None):
         )
 
         if should_check:
-            content = _staged_content(f, unreadable)
+            content = _staged_content(f, unreadable, where)
             if not isinstance(content, str):
                 errors.append(_could_not_read(f, content))
                 continue
@@ -339,7 +601,7 @@ def check_frontend_credentials(staged_files, unreadable=None):
     return errors
 
 
-def check_direct_api_calls(staged_files, unreadable=None):
+def check_direct_api_calls(staged_files, unreadable=None, where=None):
     """
     SACROSANCT Rule 2: Warn about potential direct API calls from frontend.
 
@@ -385,7 +647,7 @@ def check_direct_api_calls(staged_files, unreadable=None):
         if is_frontend_ext and is_frontend_dir and not is_backend:
             # Taken before the read: the read itself adds the file to the set.
             already_unreadable = f in unreadable
-            content = _staged_content(f, unreadable)
+            content = _staged_content(f, unreadable, where)
             if not isinstance(content, str):
                 if already_unreadable:
                     # A warning-only scan, and no read at all if an earlier
@@ -412,7 +674,7 @@ def check_direct_api_calls(staged_files, unreadable=None):
     return warnings
 
 
-def check_env_file_in_gitignore():
+def check_env_file_in_gitignore(where=None):
     """
     Verify .env is ignored by git's full ignore chain (global excludes,
     per-repo excludes, parent-dir .gitignores, repo-root .gitignore).
@@ -430,9 +692,9 @@ def check_env_file_in_gitignore():
     Returns:
         Tuple of (is_protected, error_message or None)
     """
-    result = run_git(["check-ignore", "-q", ".env"])
+    result = _ask(["check-ignore", "-q", ".env"], where)
     if result is None:
-        # run_git collapses TimeoutExpired and FileNotFoundError into None.
+        # run_git collapses TimeoutExpired and any OSError of the launch into None.
         # Both resolve to the same user-actionable remediation
         # ("make sure git is installed and functional"), so a single merged
         # WARNING covers both cases. See arch §8 (wording-merge decision).
@@ -462,7 +724,7 @@ def check_env_file_in_gitignore():
     )
 
 
-def check_hardcoded_secrets(staged_files, unreadable=None):
+def check_hardcoded_secrets(staged_files, unreadable=None, where=None):
     """
     Check for hardcoded secrets and API keys in code.
 
@@ -522,7 +784,7 @@ def check_hardcoded_secrets(staged_files, unreadable=None):
 
     for f in staged_files:
         if f.endswith(code_extensions):
-            content = _staged_content(f, unreadable)
+            content = _staged_content(f, unreadable, where)
             if not isinstance(content, str):
                 errors.append(_could_not_read(f, content))
                 continue
@@ -563,53 +825,72 @@ def main():
         tool_input = input_data.get("tool_input", {})
         command = tool_input.get("command", "")
 
-        # Check if the command is a git commit
-        if not re.search(r'\bgit\s+commit\b', command):
+        # Where each commit of the command runs. A command that cannot be
+        # read as written gets the older rule, and the hook's own directory.
+        try:
+            invocations = _commits_in(command)
+        except ValueError:
+            invocations = [([], {})] if _LEGACY_COMMIT.search(command) else []
+
+        if not invocations:
             print(_SUPPRESS_OUTPUT)
             sys.exit(0)  # Not a commit command, allow it
 
-        staged_files = get_staged_files()
+        # Collect the errors and warnings of every commit invocation
+        security_errors = []
+        warnings = []
+        staged_anywhere = False
+        for where in invocations:
+            staged_files = get_staged_files(where)
 
-        # None is not a list: git did not answer, so no file can be scanned.
-        # Nothing else is asked of git here.
-        if staged_files is None:
-            _block([_list_unreadable()], _LIST_CLOSER)
-        # An int is git's non-zero exit: no list arrived then either.
-        if isinstance(staged_files, int):
-            _block([_list_unreadable(staged_files)], _LIST_CLOSER)
+            # None is not a list: git did not answer, so no file can be
+            # scanned. Nothing else is asked of git here.
+            if staged_files is None:
+                _block([_list_unreadable()], _LIST_CLOSER)
+            # An int is git's non-zero exit: no list arrived then either.
+            if isinstance(staged_files, int):
+                _block([_list_unreadable(staged_files)], _LIST_CLOSER)
 
-        # If git's answer is an empty list, no file is staged: let git
-        # handle the error
-        if not staged_files:
+            # If git's answer is an empty list, no file is staged there.
+            if not staged_files:
+                continue
+
+            staged_anywhere = True
+            unreadable = {}  # staged files git gave nothing to scan for, and why
+
+            # --- SACROSANCT Security Checks ---
+
+            # Basic security check (env files, logging secrets)
+            security_errors.extend(check_security(staged_files, unreadable, where))
+
+            # SACROSANCT Rule 1: Check for hardcoded secrets
+            security_errors.extend(
+                check_hardcoded_secrets(staged_files, unreadable, where))
+
+            # SACROSANCT Rule 2: Frontend credential exposure
+            security_errors.extend(
+                check_frontend_credentials(staged_files, unreadable, where))
+
+            # SACROSANCT Rule 2: Direct API call warnings (non-blocking)
+            warnings.extend(check_direct_api_calls(staged_files, unreadable, where))
+
+            # Check .gitignore protection for .env files
+            env_protected, env_error = check_env_file_in_gitignore(where)
+            if env_error:
+                if "VIOLATION" in env_error:
+                    security_errors.append(env_error)
+                else:
+                    warnings.append(env_error)
+
+        # If git's answer was an empty list for every commit, no file is
+        # staged: let git handle the error
+        if not staged_anywhere:
             print(_SUPPRESS_OUTPUT)
             sys.exit(0)
 
-        # Collect all errors and warnings
-        security_errors = []
-        unreadable = {}  # staged files git gave nothing to scan for, and why
-        warnings = []
-
-        # --- SACROSANCT Security Checks ---
-
-        # Basic security check (env files, logging secrets)
-        security_errors.extend(check_security(staged_files, unreadable))
-
-        # SACROSANCT Rule 1: Check for hardcoded secrets
-        security_errors.extend(check_hardcoded_secrets(staged_files, unreadable))
-
-        # SACROSANCT Rule 2: Frontend credential exposure
-        security_errors.extend(check_frontend_credentials(staged_files, unreadable))
-
-        # SACROSANCT Rule 2: Direct API call warnings (non-blocking)
-        warnings.extend(check_direct_api_calls(staged_files, unreadable))
-
-        # Check .gitignore protection for .env files
-        env_protected, env_error = check_env_file_in_gitignore()
-        if env_error:
-            if "VIOLATION" in env_error:
-                security_errors.append(env_error)
-            else:
-                warnings.append(env_error)
+        # Two commits on one line can ask the same question twice: a warning
+        # is reported once, as an error is.
+        warnings = list(dict.fromkeys(warnings))
 
         # --- Output Warnings (non-blocking) ---
         if warnings:

@@ -43,8 +43,8 @@ these tests left in place):
   this file alone (59 tests): 118 errors, two for each arm: its fixture
     turns the guard on and its teardown empties the note, and the pre-fix
     helper has neither.
-  with tests/test_session_hooks_git_stall.py in one session (210 tests):
-    29 failed, 10 passed, 120 errors.
+  with tests/test_session_hooks_git_stall.py in one session (105 tests):
+    30 failed, 14 passed, 120 errors.
 """
 
 from __future__ import annotations

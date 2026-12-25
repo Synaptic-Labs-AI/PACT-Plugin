@@ -15,13 +15,18 @@ Tests cover:
 8. a staged-file list git does not answer for, or answers with an error
    exit: blocked before any scan, with git's own reason when it wrote one
    (TestUnreadableStagedList)
+9. a git that cannot be launched: the launch's OSError answers None, and the
+   commit is blocked at the list (TestUnreadableStagedList)
+10. the command taken for a commit, and the repository it runs in: options
+    before `commit`, the `cd` before it, the variables set before it
+    (TestWhereTheCommitRuns)
 """
 import io
 import json
 import os
 import shutil
 import subprocess
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch, MagicMock, call
 
 import pytest
 
@@ -882,6 +887,22 @@ class TestGitHelpers:
             files = get_staged_files()
         assert files is None
 
+    @pytest.mark.parametrize("refusal", [
+        PermissionError(13, "Permission denied", "git"),
+        BlockingIOError(11, "Resource temporarily unavailable"),
+    ], ids=["not-executable", "launch-refused"])
+    def test_a_git_that_cannot_be_launched_answers_none(self, refusal):
+        """The launch fails for another reason than a missing binary: git is
+        on PATH without the exec bit, or the launch is refused. Before, that
+        OSError left `run_git` and the hook's catch-all allowed the commit
+        with nothing scanned. Now any OSError of the launch answers None, and
+        neither reader takes None for an answer."""
+        from git_commit_check import get_staged_file_content, get_staged_files
+
+        with patch("shared.git_helpers.subprocess.run", side_effect=refusal):
+            assert get_staged_files() is None
+            assert get_staged_file_content("a.py") is None
+
     def _undecodable_name_repo(self, tmp_path, monkeypatch):
         """A real repo with an isolated git config, cwd inside it."""
         if shutil.which("git") is None:
@@ -1202,7 +1223,7 @@ class TestTheScanDoesNotBlockItself:
             "tests/test_git_commit_check.py": __file__,
         }
 
-        def read_from_disk(name):
+        def read_from_disk(name, where=None):
             with open(sources[name], "rb") as handle:
                 return handle.read().decode("utf-8", "surrogateescape")
 
@@ -1489,7 +1510,8 @@ class TestUnreadableStagedFile:
         with (
             patch("sys.stdin", io.StringIO(json.dumps(input_data))),
             patch("git_commit_check.get_staged_files", return_value=list(answers)),
-            patch("git_commit_check.get_staged_file_content", side_effect=answers.__getitem__),
+            patch("git_commit_check.get_staged_file_content",
+                  side_effect=lambda name, where=None: answers[name]),
             patch("git_commit_check.check_env_file_in_gitignore",
                   return_value=(True, None)),
             pytest.raises(SystemExit) as exc,
@@ -1606,16 +1628,24 @@ class TestUnreadableStagedList:
         assert capsys.readouterr().err.splitlines() == self._block_lines(
             git_commit_check._list_unreadable())
 
-    def test_a_missing_git_blocks_at_the_list(self, capsys):
-        """git is not installed: the launch fails, `run_git` answers None,
-        and the commit is blocked the same way after that one launch."""
+    @pytest.mark.parametrize("refusal", [
+        FileNotFoundError("git"),
+        PermissionError(13, "Permission denied", "git"),
+        BlockingIOError(11, "Resource temporarily unavailable"),
+    ], ids=["absent", "not-executable", "launch-refused"])
+    def test_a_git_that_cannot_be_started_blocks_at_the_list(self, capsys, refusal):
+        """git is absent, is on PATH without the exec bit, or its launch is
+        refused: the launch fails, `run_git` answers None, and the commit is
+        blocked the same way after that one launch. For the two latter the
+        OSError used to leave `run_git`, and the hook let the commit through
+        with nothing scanned."""
         import git_commit_check
 
         input_data = {"tool_input": {"command": "git commit -m 'test'"}}
         with (
             patch("sys.stdin", io.StringIO(json.dumps(input_data))),
             patch("shared.git_helpers.subprocess.run",
-                  side_effect=FileNotFoundError("git")) as launched,
+                  side_effect=refusal) as launched,
             pytest.raises(SystemExit) as exc,
         ):
             git_commit_check.main()
@@ -1707,3 +1737,454 @@ class TestUnreadableStagedList:
         assert capsys.readouterr().err.splitlines() == self._block_lines(
             "COMMIT CHECK INCOMPLETE: the staged file list could not be read "
             "(git exited 128); no file was scanned")
+
+
+# ---------------------------------------------------------------------------
+# The command taken for a commit, and the repository it runs in
+# ---------------------------------------------------------------------------
+
+_LIST_QUESTION = ["diff", "--name-only", "--cached", "--diff-filter=d", "-z"]
+
+
+class TestWhereTheCommitRuns:
+    """What the check takes for a commit, and where it asks its questions.
+    `_commits_in` reads the command and answers, for each commit invocation,
+    the words put before every question (the `-C` of each `cd`, then the
+    invocation's own option words) and the variables set before `git`. A
+    plain `git commit` has neither: its questions are asked as before, in the
+    hook's own directory and environment."""
+
+    @pytest.mark.parametrize("command, lead", [
+        ("git commit -m x", []),
+        ("git -C /other commit -m x", ["-C", "/other"]),
+        ("git -C/other commit -m x", ["-C/other"]),
+        ("git -c user.name=x commit -m x", ["-c", "user.name=x"]),
+        ("git --git-dir=/r/.git commit -m x", ["--git-dir=/r/.git"]),
+        ("git --work-tree=/r commit -m x", ["--work-tree=/r"]),
+        ("git --git-dir /r/.git commit -m x", ["--git-dir", "/r/.git"]),
+        ("git --namespace n --config-env a.b=C commit -m x",
+         ["--namespace", "n", "--config-env", "a.b=C"]),
+        ("git --no-pager commit -m x", ["--no-pager"]),
+        ("git -P commit -m x", ["-P"]),
+        ("git --no-optional-locks commit -m x", ["--no-optional-locks"]),
+        ("git --no-verify commit -m x", ["--no-verify"]),
+        ("git -c user.name=x --no-pager -C /o commit -m x",
+         ["-c", "user.name=x", "--no-pager", "-C", "/o"]),
+    ], ids=["plain", "dash-c", "dash-c-attached", "dash-c-config", "git-dir",
+            "work-tree", "git-dir-separated", "namespace-and-config-env", "no-pager",
+            "no-pager-short", "no-optional-locks", "no-verify", "several"])
+    def test_options_before_the_subcommand_belong_to_the_commit(self, command, lead):
+        """A `git` with options before `commit` is a commit. Before, only the
+        bare `git commit` was read, and every other shape went through with
+        nothing scanned. Each option word, and the value of the six global
+        options that take one, is put before the questions, so they are asked
+        of the repository, the index and the work tree the commit will use.
+        `--no-verify` before the subcommand is refused by git; it is still
+        read as an option."""
+        import git_commit_check
+
+        assert git_commit_check._commits_in(command) == [(lead, {})]
+
+    @pytest.mark.parametrize("command", [
+        "git log --grep commit", "git status", "git help commit", "git commitish",
+        "git -c commit", "git --git-dir commit",
+        "echo git commit", "echo 'please git commit now'", 'echo "git -C /other commit"',
+        "printf 'git commit\\n'", "sudo echo git commit", "ls", "",
+    ])
+    def test_what_is_not_a_commit_subcommand_is_not_read(self, command):
+        """`commit` as an argument of another subcommand, as the value of an
+        option, or as words an echo or a printf prints, is not a commit. The
+        echo shapes matched the older rule and were scanned, so a staged
+        secret blocked an echo."""
+        import git_commit_check
+
+        assert git_commit_check._commits_in(command) == []
+
+    @pytest.mark.parametrize("command", [
+        "sh -c 'git commit -m x'", "git log --grep 'git commit'", "# git commit",
+    ])
+    def test_the_older_rule_still_holds_outside_echo(self, command):
+        """A `git commit` the reader does not place as a command, inside a
+        quoted string for one, is taken for a commit as the older rule took
+        it, and scanned in the hook's own directory, as before."""
+        import git_commit_check
+
+        assert git_commit_check._commits_in(command) == [([], {})]
+
+    @pytest.mark.parametrize("command, lead", [
+        ("cd /other && git commit -m x", ["-C", "/other"]),
+        ("cd /other; git commit -m x", ["-C", "/other"]),
+        ("cd /other\ngit commit -m x", ["-C", "/other"]),
+        ("cd a && cd b && git commit -m x", ["-C", "a", "-C", "b"]),
+        ("cd a && git -C sub commit -m x", ["-C", "a", "-C", "sub"]),
+        ("cd /other 2>/dev/null && git commit -m x", ["-C", "/other"]),
+        ("if true; then cd /other; git commit -m x; fi", ["-C", "/other"]),
+        ("cd -P /other && git commit -m x", ["-C", "/other"]),
+        ("pushd /other && git commit -m x", ["-C", "/other"]),
+    ], ids=["and", "semicolon", "newline", "two-cds", "cd-then-dash-c", "redirect",
+            "then", "cd-option", "pushd"])
+    def test_the_directories_of_the_cd_words_lead_the_questions(self, command, lead):
+        """The commit runs where the `cd` words before it went, whichever
+        separator follows them. Each directory becomes a `-C` before the
+        questions, in order, so a relative one is taken from the one before
+        it, and the invocation's own `-C` follows. Before, the questions were
+        asked in the hook's directory whatever the command said."""
+        import git_commit_check
+
+        assert git_commit_check._commits_in(command) == [(lead, {})]
+
+    @pytest.mark.parametrize("command, leads", [
+        ("(cd /o && git commit -m x) && git commit -m y", [["-C", "/o"], []]),
+        ("cd /o && (cd q && git commit -m x) && git commit -m y",
+         [["-C", "/o", "-C", "q"], ["-C", "/o"]]),
+        ("cd /o && `cd q && git commit -m x` && git commit -m y",
+         [["-C", "/o", "-C", "q"], ["-C", "/o"]]),
+    ], ids=["bracket", "bracket-in-a-cd", "backticks-in-a-cd"])
+    def test_a_cd_inside_a_bracket_or_backticks_ends_with_it(self, command, leads):
+        """A bracket or a backtick pair runs its commands in a subshell: a
+        `cd` inside changes the directory for the commits inside only."""
+        import git_commit_check
+
+        assert git_commit_check._commits_in(command) == [
+            (lead, {}) for lead in leads]
+
+    @pytest.mark.parametrize("command, lead", [
+        ("time git commit -m x", []),
+        ("sudo git commit -m x", []),
+        ("sudo git -C /o commit -m x", ["-C", "/o"]),
+        ("sudo -u user git -C /o commit -m x", ["-C", "/o"]),
+        ("env -i git -C /o commit -m x", ["-C", "/o"]),
+        ("nohup nice -n 5 git commit -m x", []),
+        ("command git -C /o commit -m x", ["-C", "/o"]),
+    ], ids=["time", "sudo", "sudo-dash-c", "sudo-option-value", "env", "nice",
+            "command"])
+    def test_a_git_after_a_wrapper_is_still_the_command(self, command, lead):
+        """A word that runs the command written after it, with options and
+        assignments of its own in between, is skipped; the `git` after it is
+        the command, and its options and directory are read as if it stood
+        first. An option of the wrapper that takes a value (`sudo -u user`)
+        does not hide it."""
+        import git_commit_check
+
+        assert git_commit_check._commits_in(command) == [(lead, {})]
+
+    def test_the_variables_set_before_git_are_set_for_its_questions(self):
+        """`GIT_DIR` and `GIT_WORK_TREE` before `git` name the index and the
+        work tree the commit uses. They are kept for the check's questions,
+        with the invocation's own lead; given to a wrapper, they reach the
+        command the same way."""
+        import git_commit_check
+
+        assert git_commit_check._commits_in(
+            "GIT_DIR=/o/.git GIT_WORK_TREE=/o git -C /p commit -m x"
+        ) == [(["-C", "/p"], {"GIT_DIR": "/o/.git", "GIT_WORK_TREE": "/o"})]
+        assert git_commit_check._commits_in(
+            "env GIT_DIR=/o/.git git commit -m x") == [([], {"GIT_DIR": "/o/.git"})]
+
+    def test_variables_and_a_home_directory_are_expanded(self, monkeypatch, tmp_path):
+        """A directory is expanded as the shell expands it before git sees
+        it: the variables, and a `~` that began the word unquoted."""
+        import git_commit_check
+
+        monkeypatch.setenv("REPO", "/set/o")
+        monkeypatch.setenv("HOME", str(tmp_path))
+        for command, lead, variables in [
+                ("cd $REPO && git commit -m x", ["-C", "/set/o"], {}),
+                ('cd "$REPO" && git commit -m x', ["-C", "/set/o"], {}),
+                ("cd ~/x && git commit -m x", ["-C", str(tmp_path / "x")], {}),
+                ("cd && git commit -m x", ["-C", str(tmp_path)], {}),
+                ("git -C $REPO commit -m x", ["-C", "/set/o"], {}),
+                ("git --git-dir=$REPO/.git commit -m x", ["--git-dir=/set/o/.git"], {}),
+                ("GIT_DIR=$REPO/.git git commit -m x", [],
+                 {"GIT_DIR": "/set/o/.git"}),
+        ]:
+            assert git_commit_check._commits_in(command) == [(lead, variables)], command
+
+    def test_what_cannot_be_expanded_or_known_is_left_for_git_to_refuse(
+            self, monkeypatch):
+        """A variable that is not set, a word in single quotes, which the
+        shell leaves as written, and the shell's own directory memory (`cd -`,
+        `popd`) name a directory the hook cannot know. It is handed to git as
+        it stands, and git's refusal is the block (the real-git arm below)."""
+        import git_commit_check
+
+        monkeypatch.delenv("REPO", raising=False)
+        for command, directory in [
+                ("cd $REPO && git commit -m x", "$REPO"),
+                ("cd '$REPO' && git commit -m x", "$REPO"),
+                ("cd - && git commit -m x", "-"),
+                ("popd && git commit -m x", "-"),
+        ]:
+            assert git_commit_check._commits_in(command) == [(
+                ["-C", directory], {})], command
+
+    def test_every_question_carries_the_lead(self, capsys):
+        """Through `main()`: the list, each staged file and the `.env` check
+        are all asked of the repository the command names."""
+        import git_commit_check
+
+        def run_git(argv, **options):
+            content = b"a.py\0" if argv[-5:] == _LIST_QUESTION else b"a = 1\n"
+            return subprocess.CompletedProcess(argv, 0, stdout=content)
+
+        input_data = {"tool_input": {
+            "command": "cd /o && git -c user.name=x commit -m 't'"}}
+        with (
+            patch("sys.stdin", io.StringIO(json.dumps(input_data))),
+            patch("git_commit_check.run_git", side_effect=run_git) as asked,
+            pytest.raises(SystemExit) as exc,
+        ):
+            git_commit_check.main()
+
+        assert exc.value.code == 0
+        lead = ["-C", "/o", "-c", "user.name=x"]
+        # Two scans read a .py file: the list, two reads, then the `.env` check.
+        assert [call.args[0] for call in asked.call_args_list] == [
+            lead + _LIST_QUESTION, lead + ["show", ":a.py"], lead + ["show", ":a.py"],
+            lead + ["check-ignore", "-q", ".env"]]
+
+    def test_the_variables_reach_the_environment_of_the_questions(self, capsys):
+        """The variables set before `git` are the environment of every
+        question, the hook's own environment with them added. A command that
+        sets none passes no environment, as before."""
+        import git_commit_check
+
+        def run_git(argv, **options):
+            return subprocess.CompletedProcess(argv, 0, stdout=b"")
+
+        for command, environment in (
+                ("GIT_DIR=/r/.git git commit -m x", {**os.environ, "GIT_DIR": "/r/.git"}),
+                ("git commit -m x", None)):
+            input_data = {"tool_input": {"command": command}}
+            with (
+                patch("sys.stdin", io.StringIO(json.dumps(input_data))),
+                patch("git_commit_check.run_git", side_effect=run_git) as asked,
+                pytest.raises(SystemExit) as exc,
+            ):
+                git_commit_check.main()
+
+            assert exc.value.code == 0
+            assert asked.call_args_list
+            assert [call.kwargs.get("env") for call in asked.call_args_list] == [
+                environment] * asked.call_count, command
+
+    def test_two_commits_in_two_repositories_are_both_scanned(self, capsys):
+        """One command line, two commits, two repositories: each is asked
+        for its staged files."""
+        import git_commit_check
+
+        input_data = {"tool_input": {"command": "git commit -m x && git -C /o commit -m y"}}
+        with (
+            patch("sys.stdin", io.StringIO(json.dumps(input_data))),
+            patch("git_commit_check.get_staged_files", return_value=[]) as listed,
+            pytest.raises(SystemExit) as exc,
+        ):
+            git_commit_check.main()
+
+        assert exc.value.code == 0
+        assert listed.call_args_list == [call(([], {})), call((["-C", "/o"], {}))]
+
+    def test_a_command_that_cannot_be_read_gets_the_older_rule(self, capsys):
+        """A quote left open: the shell would not run it as written. The
+        reader gives up, and the older rule decides whether to scan, in the
+        hook's own directory, as before."""
+        import git_commit_check
+
+        command = "git commit -m 'unbalanced"
+        with pytest.raises(ValueError):
+            git_commit_check._commits_in(command)
+        input_data = {"tool_input": {"command": command}}
+        with (
+            patch("sys.stdin", io.StringIO(json.dumps(input_data))),
+            patch("git_commit_check.get_staged_files", return_value=[]) as listed,
+            pytest.raises(SystemExit) as exc,
+        ):
+            git_commit_check.main()
+
+        assert exc.value.code == 0
+        # The hook's own directory, and its own environment: nothing is named.
+        listed.assert_called_once_with(([], {}))
+
+    @pytest.mark.parametrize("command", [
+        "echo git commit", "echo 'run git commit now'", "printf 'git commit\\n'",
+    ])
+    def test_an_echo_of_a_commit_is_not_scanned(self, capsys, command):
+        """An echo commits nothing. The older rule took it for a commit and
+        scanned the hook's directory, so a staged secret blocked it."""
+        import git_commit_check
+
+        input_data = {"tool_input": {"command": command}}
+        with (
+            patch("sys.stdin", io.StringIO(json.dumps(input_data))),
+            patch("git_commit_check.get_staged_files") as listed,
+            pytest.raises(SystemExit) as exc,
+        ):
+            git_commit_check.main()
+
+        assert exc.value.code == 0
+        listed.assert_not_called()
+
+    @pytest.mark.parametrize("command", [
+        'git commit -m "say \\"hi\\""',
+        'git commit -m "two\\\nlines"',
+        "git commit -m a\\ b",
+        "git commit \\\n -m x",
+        "git commit > out.txt",
+        "git commit -m x 2>&1 | cat",
+    ], ids=["escaped-quote", "escaped-newline", "escaped-space", "continued-line",
+            "redirect", "duplicated-descriptor"])
+    def test_quotes_escapes_and_redirections_do_not_hide_a_commit(self, command):
+        """The command is read as the shell reads it. An escaped character
+        inside double quotes, a line a backslash joins and an escaped space
+        are part of a word; the file a redirection names and a duplicated
+        descriptor are not arguments. The commit is found in each, and
+        nothing of them is kept for its questions."""
+        import git_commit_check
+
+        assert git_commit_check._commits_in(command) == [([], {})]
+
+    def test_a_backslash_that_ends_the_command_cannot_be_read(self):
+        """A backslash with nothing after it: the shell waits for more. The
+        reader gives up, and `main()` falls back to the older rule."""
+        import git_commit_check
+
+        with pytest.raises(ValueError):
+            git_commit_check._commits_in("git commit -m x \\")
+
+    def test_a_cd_with_two_directories_does_not_change_it(self):
+        """`cd` with two directories is an error in the shell, so no
+        directory changes: the commit is taken for one, and scanned where
+        the session sits."""
+        import git_commit_check
+
+        assert git_commit_check._commits_in("cd a b && git commit -m x") == [([], {})]
+
+    def test_a_home_directory_that_cannot_be_found_is_left_for_git_to_refuse(self,
+                                                                            monkeypatch):
+        """A leading `~` with no home directory behind it is not expanded:
+        the word is handed to git as it stands, and git's refusal is the
+        block. A directory must not be guessed in its place."""
+        import git_commit_check
+
+        monkeypatch.delenv("HOME")
+        with patch("pwd.getpwuid", side_effect=KeyError("no such user")):
+            assert git_commit_check._commits_in("cd ~/x && git commit") == [
+                (["-C", "~/x"], {})]
+
+    def test_a_warning_of_the_env_check_is_printed_once_for_the_line(self, capsys):
+        """The `.env` check warns, without blocking, where it cannot verify.
+        Two commits on one line ask it twice; the warning is printed once,
+        as an error would be."""
+        import git_commit_check
+
+        def run_git(argv, **options):
+            if argv[-5:] == _LIST_QUESTION:
+                return subprocess.CompletedProcess(argv, 0, stdout=b"a.py\0")
+            if argv[-3:] == ["check-ignore", "-q", ".env"]:
+                return subprocess.CompletedProcess(argv, 128, stdout=b"")
+            return subprocess.CompletedProcess(argv, 0, stdout=b"a = 1\n")
+
+        input_data = {"tool_input": {"command": "git commit -m x && git -C /o commit -m y"}}
+        with (
+            patch("sys.stdin", io.StringIO(json.dumps(input_data))),
+            patch("git_commit_check.run_git", side_effect=run_git) as asked,
+            pytest.raises(SystemExit) as exc,
+        ):
+            git_commit_check.main()
+
+        assert exc.value.code == 0
+        # Both commits asked it: once each.
+        assert [call.args[0][-3:] for call in asked.call_args_list].count(
+            ["check-ignore", "-q", ".env"]) == 2
+        assert capsys.readouterr().err.splitlines() == [
+            "PACT Security Warnings:", "-" * 30,
+            "  * SACROSANCT WARNING: 'git check-ignore' reports not in a git repo "
+            "(exit 128); cannot verify .env protection.",
+            "-" * 30, "Review these warnings before deployment.", ""]
+
+    @staticmethod
+    def _repo_with_a_staged_key(path, monkeypatch, key=True):
+        """A real repository with one staged file, a key or a plain line."""
+        if shutil.which("git") is None:
+            pytest.skip("git not available on PATH")
+        _isolated_git_env(path.parent, monkeypatch)
+        path.mkdir()
+        subprocess.run(["git", "init", "-q", "."], cwd=path, check=True,
+                       capture_output=True, timeout=30)
+        (path / ".gitignore").write_text(".env\n", encoding="utf-8")
+        (path / "k.py").write_text(_UNSCANNED_KEY if key else "k = 1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=path, check=True,
+                       capture_output=True, timeout=30)
+        return path
+
+    @staticmethod
+    def _run(command, capsys):
+        """`main()` on `command`, with the real git: its exit code and stderr."""
+        import git_commit_check
+
+        input_data = {"tool_input": {"command": command}}
+        with (
+            patch("sys.stdin", io.StringIO(json.dumps(input_data))),
+            pytest.raises(SystemExit) as exc,
+        ):
+            git_commit_check.main()
+        return exc.value.code, capsys.readouterr().err
+
+    @pytest.mark.parametrize("shape", ["git -C {other} commit -m x",
+                                       "cd {other} && git commit -m x",
+                                       "GIT_DIR={other}/.git git commit -m x"],
+                             ids=["dash-c", "cd", "git-dir"])
+    def test_a_commit_in_another_repository_is_scanned_there(
+            self, tmp_path, monkeypatch, capsys, shape):
+        """The hook sits in a directory with nothing staged; the key is staged
+        in another repository, which the command names with `-C`, reaches
+        with a `cd`, or names with `GIT_DIR`. The real git is asked there,
+        and the key blocks the commit."""
+        other = self._repo_with_a_staged_key(tmp_path / "other", monkeypatch)
+        here = tmp_path / "here"
+        here.mkdir()
+        monkeypatch.chdir(here)
+
+        code, err = self._run(shape.format(other=other), capsys)
+
+        assert code == 2, err
+        assert "SACROSANCT VIOLATION: Potential OpenAI API key in k.py" in err, err
+
+    def test_a_healthy_commit_in_another_repository_is_allowed(
+            self, tmp_path, monkeypatch, capsys):
+        """The same command with a clean file staged there: nothing is
+        found, and the commit is left to git."""
+        other = self._repo_with_a_staged_key(tmp_path / "other", monkeypatch, key=False)
+        here = tmp_path / "here"
+        here.mkdir()
+        monkeypatch.chdir(here)
+
+        code, err = self._run(f"git -C {other} commit -m x", capsys)
+
+        assert code == 0, err
+        assert "VIOLATION" not in err, err
+
+    @pytest.mark.parametrize("directory", ["/no/such/directory", "$PACT_UNSET_VARIABLE"],
+                             ids=["missing", "unexpanded"])
+    def test_a_commit_after_a_cd_nowhere_blocks_and_names_the_directory(
+            self, tmp_path, monkeypatch, capsys, directory):
+        """The `cd` names a directory that is not there, or a variable that
+        is not set. The questions are asked there all the same; git refuses
+        to change into it, and its refusal is the block: no file was scanned,
+        and the block names the directory."""
+        import git_commit_check
+
+        monkeypatch.delenv("PACT_UNSET_VARIABLE", raising=False)
+        monkeypatch.chdir(tmp_path)
+
+        code, err = self._run(f"cd {directory} && git commit -m x", capsys)
+
+        assert code == 2, err
+        lines = err.splitlines()
+        assert lines[0] == "Error: PACT commit check failed", err
+        # git's own reason, with the directory in it.
+        assert any(line.startswith(
+            "* COMMIT CHECK INCOMPLETE: the staged file list could not be read "
+            f"(git exited 128: fatal: cannot change to '{directory}'")
+            for line in lines), err
+        assert lines[-1] == git_commit_check._LIST_CLOSER, err

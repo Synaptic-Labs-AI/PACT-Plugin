@@ -15,8 +15,9 @@ directory that timed out for the callers that ask for it. Callers own:
 - fail-open default (what to return when run_git returns None)
 - return-type shape
 
-Fail-open contract: run_git returns None on TimeoutExpired or
-FileNotFoundError, and on a question its note covers for a caller that named a
+Fail-open contract: run_git returns None on TimeoutExpired and on any OSError
+of the launch (a missing binary, one that cannot be started), and on a question
+its note covers for a caller that named a
 `skip_after_timeout` family. All other exceptions propagate — this is NARROWER
 than gh_helpers.run_gh's `except Exception` catch-all. See arch §8 "two-wrapper
 rationale" for why the git and gh wrappers have deliberately different
@@ -299,9 +300,10 @@ def run_git(
 
     Returns the CompletedProcess on any invocation that reaches git (including
     non-zero exits that the caller needs to triage on `returncode`). Returns
-    None on TimeoutExpired or FileNotFoundError (fail-open), and for a skipped
-    question: a call with a `skip_after_timeout` family that an earlier wait
-    of the same family in its directory already answers (see below).
+    None on TimeoutExpired and on any OSError of the launch, a missing binary
+    or one that cannot be started (fail-open), and for a skipped question: a
+    call with a `skip_after_timeout` family that an earlier wait of the same
+    family in its directory already answers (see below).
 
     `text=True` by default so stdout/stderr are str, not bytes. Callers that
     need raw bytes (e.g., binary git output) pass `text=False`.
@@ -357,7 +359,7 @@ def run_git(
 
     Returns:
         CompletedProcess on success-path (regardless of returncode); None on
-        (TimeoutExpired, FileNotFoundError) and for a skipped question.
+        TimeoutExpired, on any OSError of the launch, and for a skipped question.
         Callers MUST check for None before touching result.returncode or
         result.stdout.
     """
@@ -408,7 +410,10 @@ def run_git(
             # wait always replaces the entry.
             _UNANSWERED[key] = timeout
         return None
-    except FileNotFoundError:
+    except OSError:
+        # git could not be launched: the binary is missing or not executable,
+        # the launch was refused or out of memory. Not an answer, and None is
+        # what every caller already declines on for a launch that failed.
         return None
 
 

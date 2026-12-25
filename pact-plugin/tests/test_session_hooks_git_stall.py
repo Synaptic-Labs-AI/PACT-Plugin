@@ -16,7 +16,10 @@ Summary: The session hooks, each run as its own process with a `git` on PATH
          once, when a read of one staged file never answers: a staged file
          git did not answer for is read once in one run, and a block that
          names only such files is headed as a failed commit check in which
-         no violation was found.
+         no violation was found; a commit the command names with `-C`,
+         reaches with a `cd` or names with `GIT_DIR` in another repository
+         is scanned there; and a git that cannot be launched blocks the
+         commit at the list.
 Used by: pytest. Real hook scripts and real repositories; the fake git is
          tests/fixtures/fake_git.py, the frames tests/fixtures/role_frames.py.
          No resolver is patched. About 54 s of real waits: eight waits of
@@ -34,7 +37,7 @@ Used by: pytest. Real hook scripts and real repositories; the fake git is
 Counter-test, measured by a source-only revert of the note (both production
 files, git_helpers.py and project_scope.py, restored from the base commit,
 these tests left in place):
-  this file alone (41 tests): 29 failed, 10 passed, 2 errors. Red: the five
+  this file alone (46 tests): 30 failed, 14 passed, 2 errors. Red: the five
     blocked or launch-count arms, which each wait more than once (the blocked
     start, the nested worktree blocked only there, the include FIFO, the
     listing that stalls alone, the first prompt); the thirteen arms of the
@@ -43,14 +46,16 @@ these tests left in place):
     neither; the three arms whose script passes the note's parameter, which
     the pre-fix helper does not take (a script outside the hooks directory,
     one with a registered name outside it, and an unregistered script at
-    process level); and the hooks.json pin, which reads hooks.json with the
-    guard's own reader, absent from the pre-fix helper.
+    process level); the hooks.json pin, which reads hooks.json with the
+    guard's own reader, absent from the pre-fix helper; and the arm of a
+    git that cannot be launched, the pre-fix helper letting that launch
+    error through to the hook.
     The errors are the two cache arms, for the hooks.json cache and for the
     note, whose fills read what the pre-fix helper does not keep. Green: the
-    healthy and fast-refusal arms and the four commit-check arms; the commit
-    check is not one of the reverted files.
-  with tests/test_git_unanswered_note.py in one session (210 tests):
-    29 failed, 10 passed, 120 errors.
+    healthy and fast-refusal arms and the eight other commit-check arms; the
+    commit check is not one of the reverted files.
+  with tests/test_git_unanswered_note.py in one session (105 tests):
+    30 failed, 14 passed, 120 errors.
 """
 
 from __future__ import annotations
@@ -66,7 +71,7 @@ from pathlib import Path
 import pytest
 
 from fixtures import fake_git
-from fixtures.identity_git import run_git as real_git
+from fixtures.identity_git import make_repo, run_git as real_git
 from fixtures.role_frames import (
     captured_lead_sessionstart_qualified,
     captured_lead_userpromptsubmit_qualified,
@@ -444,6 +449,114 @@ def test_a_staged_file_list_git_exits_non_zero_for_blocks_the_commit(tmp_path):
     assert lines[-1] == ("No violation was found: the staged file list could not be "
                          "read, so no file was scanned."), lines
     assert not any("SACROSANCT" in line or "VIOLATION" in line for line in lines), lines
+
+
+def _other_repo_with_a_staged_file(root: Path, name: str, key: bool = True) -> Path:
+    """A second repository beside the world's checkout, with one file staged
+    in it: a key, or a plain line."""
+    repo = make_repo(root / name)
+    (repo / ".gitignore").write_text(".env\n", encoding="utf-8")
+    # Built by pieces so this file, when it is staged, holds no key itself.
+    text = 'key = "' + "sk-" + "x" * 24 + '"\n' if key else "k = 1\n"
+    (repo / "k.py").write_text(text, encoding="utf-8")
+    real_git("add", "-A", cwd=repo)
+    return repo
+
+
+# What the commit check asks of a repository with the one staged file `k.py`:
+# the list, two reads (the log-secret scan and the hardcoded-secret scan),
+# then the `.env` check. `<repo>` is the label of the directory asked.
+_QUESTIONS_OF_ONE_FILE = [
+    "<repo> diff --name-only --cached --diff-filter=d -z",
+    "<repo> show :k.py", "<repo> show :k.py", "<repo> check-ignore -q .env",
+]
+
+
+@pytest.mark.parametrize("shape, asked_in", [
+    ("git -C {other} commit -m x", "other"),
+    ("cd {other} && git commit -m x", "other"),
+    ("GIT_DIR={other}/.git git commit -m x", "main"),
+], ids=["dash-c", "cd", "git-dir"])
+def test_a_commit_in_another_repository_is_scanned_there(tmp_path, shape, asked_in):
+    """The hook's own checkout has nothing staged; a key is staged in another
+    repository, which the command names with `-C`, reaches with a `cd`, or
+    names with `GIT_DIR`. Before, the first and the third were not taken for
+    a commit at all, and the second was scanned in the hook's own checkout:
+    all three went through with the key unscanned. Now every question is
+    asked where the commit runs, and the key blocks it."""
+    world = fake_git.world(tmp_path)
+    other = _other_repo_with_a_staged_file(world.root, "other")
+    fake_git.fake_git(world.bin, world.log, "real")
+    frame = fake_git.frame(captured_pretooluse_lead_inprocess, world.project,
+                           tool_name="Bash",
+                           tool_input={"command": shape.format(other=other)})
+
+    checked = fake_git.run_hook("git_commit_check", frame,
+                                fake_git.hook_env(world, world.project), world.project)
+
+    assert checked.out == {}, checked.out  # not a load failure, which also exits 2
+    assert checked.proc.returncode == 2, (checked.proc.returncode, checked.proc.stderr)
+    assert ("SACROSANCT VIOLATION: Potential OpenAI API key in k.py"
+            in checked.proc.stderr), checked.proc.stderr
+    labels = fake_git.names(main=world.project, other=other)
+    assert fake_git.launches(world.log, labels) == [
+        question.replace("<repo>", asked_in) for question in _QUESTIONS_OF_ONE_FILE]
+
+
+def test_a_healthy_commit_in_another_repository_is_left_to_git(tmp_path):
+    """The same command with a clean file staged there: every question is
+    asked in that repository, nothing is found, and the commit is left to
+    git."""
+    world = fake_git.world(tmp_path)
+    other = _other_repo_with_a_staged_file(world.root, "other", key=False)
+    fake_git.fake_git(world.bin, world.log, "real")
+    frame = fake_git.frame(captured_pretooluse_lead_inprocess, world.project,
+                           tool_name="Bash",
+                           tool_input={"command": f"git -C {other} commit -m x"})
+
+    checked = fake_git.run_hook("git_commit_check", frame,
+                                fake_git.hook_env(world, world.project), world.project)
+
+    assert checked.proc.returncode == 0, (checked.proc.returncode, checked.proc.stderr)
+    assert checked.out == {"suppressOutput": True}, checked.out
+    assert checked.proc.stderr == "", checked.proc.stderr
+    labels = fake_git.names(main=world.project, other=other)
+    assert fake_git.launches(world.log, labels) == [
+        question.replace("<repo>", "other") for question in _QUESTIONS_OF_ONE_FILE]
+
+
+def test_a_git_that_cannot_be_launched_blocks_the_commit(tmp_path):
+    """The only git on PATH is a file without the exec bit. The launch fails
+    with an OSError that is not a missing file; before, `run_git` let it
+    through and the hook's catch-all let the commit through with nothing
+    scanned. Now the launch failure answers None, and the list block fires:
+    no file was scanned."""
+    world = fake_git.world(tmp_path)
+    # Built by pieces so this file, when it is staged, holds no key itself.
+    key = 'key = "' + "sk-" + "x" * 24 + '"\n'
+    (world.project / "k.py").write_text(key, encoding="utf-8")
+    real_git("add", "-A", cwd=world.project)
+    unlaunchable = world.root / "unlaunchable"
+    unlaunchable.mkdir()
+    (unlaunchable / "git").write_text("", encoding="utf-8")
+    assert not os.access(unlaunchable / "git", os.X_OK)
+    frame = fake_git.frame(captured_pretooluse_lead_inprocess, world.project,
+                           tool_name="Bash", tool_input={"command": "git commit -m x"})
+    env = fake_git.hook_env(world, world.project)
+    env["PATH"] = str(unlaunchable)
+
+    checked = fake_git.run_hook("git_commit_check", frame, env, world.project)
+
+    assert checked.out == {}, checked.out  # not a load failure, which also exits 2
+    assert checked.proc.returncode == 2, (checked.proc.returncode, checked.proc.stderr)
+    assert "Hook Error" not in checked.proc.stderr, checked.proc.stderr
+    lines = checked.proc.stderr.splitlines()
+    assert lines[0] == "Error: PACT commit check failed", lines
+    assert lines[2] == ("* COMMIT CHECK INCOMPLETE: the staged file list could not be "
+                        "read (git did not answer within 5 s or could not be started); "
+                        "no file was scanned"), lines
+    assert lines[-1] == ("No violation was found: the staged file list could not be "
+                         "read, so no file was scanned."), lines
 
 
 # A main script asking what session_init asks and opting in as it does. Run
