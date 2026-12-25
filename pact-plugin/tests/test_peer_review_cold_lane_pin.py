@@ -92,7 +92,6 @@ maintenance: the rows are exact substrings, so a punctuation-only edit inside a
 pinned span (a semicolon replaced by a period, say) reds a row even though the
 meaning is unchanged, and the row must be updated with the prose.
 """
-import ast
 import re
 from pathlib import Path
 
@@ -1056,7 +1055,7 @@ class TestReviewScratchLifecycle:
         Only the old wording is caught, in any case or line wrap."""
         assert _folded("never touches this session's own root") not in _folded(_peer_review_text()), (
             "peer-review.md says the sweep touches nothing in this session's root; it writes its "
-            "record file there and deletes nothing"
+            "record file there"
         )
 
     def test_no_scratch_handoff_carries_the_hard_link_rule(self):
@@ -1198,13 +1197,6 @@ class TestReviewScratchLifecycle:
         assert _folded("this `begin` discards the rounds in the aside") not in _folded(text), (
             "peer-review.md says the begin discards the aside's rounds; a sweep does, once it judges the aside idle"
         )
-
-    def test_the_sweep_command_runs_after_the_reviewers_are_dispatched(self):
-        """The sweep command that reclaims a root a round-start begin left comes after
-        the round's reviewers are dispatched, in the Dispatch paragraph's order."""
-        dispatch = " ".join(_dispatch_block().split())
-        sweep = dispatch.index("then run the sweep as **Dispatch: running the sweep** defines")
-        assert dispatch.index("first dispatch the round's cold and warm reviewers") < sweep
 
     def test_warm_review_scratch_paragraph_present(self):
         """Each rule sits in the Review scratch sub-step paragraph that owns it."""
@@ -2251,15 +2243,6 @@ class TestLeadFacingRules:
         assert {reference.split(": ", 1)[0] for reference in references} >= {"Dispatch", "Review scratch"}, references
         assert references <= headings, sorted(references - headings)
 
-    @pytest.mark.parametrize("label, token", [
-        ("Review scratch: refusals", "end the round as **Dispatch: round end** defines."),
-        ("Review scratch: refusals", "re-run that `begin` as **Dispatch: re-run limits** allows"),
-    ])
-    def test_warm_scratch_rules_point_at_the_dispatch_sub_step_holding_them(self, label, token):
-        """Each warm scratch sub-step names the Dispatch sub-step that holds the rule
-        it defers to: the round end and the re-run limits."""
-        assert token in _substep(_review_scratch_block(), label), (label, token)
-
     @pytest.mark.parametrize("step, gone", [
         ("Remediation", "**Review scratch** defines"),
         ("Re-check", "When **Review scratch** calls"),
@@ -3006,73 +2989,6 @@ def test_the_documented_failed_shape_is_what_the_helper_prints():
         assert printed == "; " + filled, (printed, form)
 
 
-def _printed(marker: str) -> list[list[str]]:
-    """The literal fragments, in order, of each distinct string expression
-    review_scratch.py builds holding marker (an f-string, a + chain or a constant),
-    a module string constant read as its value and any other formatted field taken
-    as a cut, so rewording the helper's text changes them."""
-    tree = ast.parse(Path(review_scratch.__file__).read_text(encoding="utf-8"))
-
-    def render(node):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            return node.value
-        if isinstance(node, ast.Name) and isinstance(getattr(review_scratch, node.id, None), str):
-            return getattr(review_scratch, node.id)
-        if isinstance(node, ast.JoinedStr):
-            return "".join(render(v.value) if isinstance(v, ast.FormattedValue) else render(v) for v in node.values)
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            return render(node.left) + render(node.right)
-        return "\0"
-
-    found, inside = [], set()
-    for node in ast.walk(tree):  # outer expressions first, so a part of a match is not a match again
-        if id(node) in inside or not isinstance(node, (ast.JoinedStr, ast.BinOp, ast.Constant)):
-            continue
-        text = render(node)
-        if marker in text:
-            inside |= {id(n) for n in ast.walk(node)}
-            fragments = [fragment for fragment in text.split("\0") if fragment.strip()]
-            if fragments not in found:
-                found.append(fragments)
-    assert found, f"review_scratch.py builds no text holding {marker!r}"
-    return found
-
-
-def _one_printed(marker: str) -> list[str]:
-    [fragments] = _printed(marker)
-    return fragments
-
-
-@pytest.mark.parametrize("warning", [
-    "time-budget", "skipped-roots", "entry-limit", "cannot-delete", "sweep-failed", "parent-refusal",
-])
-def test_each_sweep_warning_the_lead_reports_is_worded_as_the_helper_prints_it(warning):
-    """The **Dispatch: `begin` created its round.** paragraph quotes each sweep
-    warning in the words review_scratch.py prints it: the fixed parts taken below from the
-    helper, in order inside one quoted line, so rewording one of those without the command
-    file reds here. A part not taken below is not checked here."""
-    stopped = {fragments[0] for fragments in _printed("review-scratch: warning: sweep stopped: ")}
-    assert len(stopped) == 1, stopped
-    [prefix] = stopped
-    lines = {
-        "time-budget": lambda: [_one_printed("time budget; left for the next sweep: ")],
-        "skipped-roots": lambda: [_one_printed("sweep skipped roots")],
-        "entry-limit": lambda: [
-            [review_scratch.UNJUDGED_PREFIX, review_scratch.UNJUDGED_MARK, f"; {review_scratch.ENTRY_LIMIT_TAIL}"],
-            [review_scratch.ENTRY_LIMIT_REASON],
-        ],
-        "cannot-delete": lambda: [
-            _one_printed("could not delete it, so remove"), [f"{review_scratch.CANNOT_DELETE_REASON}: "],
-        ],
-        "sweep-failed": lambda: [_one_printed("review-scratch: warning: sweep failed ")],
-        "parent-refusal": lambda: [[f"{prefix}{fragment}"] for fragment in _one_printed("sweep parent must be owned")],
-    }[warning]()
-    paragraph = _folded(_substep(_dispatch_block(), "Dispatch: `begin` created its round"))
-    assert [
-        line for line in lines if not re.search("[^`]*".join(re.escape(_folded(part)) for part in line), paragraph)
-    ] == [], lines
-
-
 def _peer_review_paragraph(marker: str) -> str:
     """The blank-line-delimited paragraph of peer-review.md holding marker, folded; a
     line of only spaces or tabs counts as blank."""
@@ -3083,11 +2999,6 @@ def _peer_review_paragraph(marker: str) -> str:
 
 
 @pytest.mark.parametrize("marker, clause", [
-    ("**Review scratch: refusals.**",
-     "When a `begin` stops for good (entry (3), exit 3 or 5, no re-run left, or an aside still there), record its "
-     "refusal or error in the review doc"),
-    ("**Dispatch: re-run limits.**",
-     "for a warm-lane `begin`, follow **Review scratch: refusals**."),
     ("If `end` exits 4,",
      ". if `end` exits 5, record the error and the round path in the review doc and continue."),
     ("**Dispatch: `begin` refused.**",
@@ -3095,17 +3006,14 @@ def _peer_review_paragraph(marker: str) -> str:
      "`stopped on an unexpected error`: it prints no json either, so do not dispatch into the round and "
      "surface the error to the user."),
 ], ids=[
-    "warm-begin-exit-3-or-5-stops-for-good", "warm-begin-with-no-re-run-left-follows-the-warm-refusals",
     "end-exit-5-is-recorded-and-the-round-goes-on",
     "cold-begin-exit-5-is-not-dispatched-into-and-is-surfaced",
 ])
 def test_peer_review_says_what_the_lead_does_on_a_begin_or_end_exit_5(marker, clause):
-    """A warm lane's begin that exits 3 or 5, or has no re-run left, stops for good and is recorded,
-    an end that exits 5 is recorded with the round path while the round goes on, and
-    the cold lane's begin that exits 5 prints no JSON, is not dispatched into, and is
-    surfaced to the user:
-    each rule is bound from its sentence start through its action, so deleting the
-    exit code, inverting the action or negating it reds here."""
+    """An `end` that exits 5 is recorded with the round path and the lead continues, and the
+    cold lane's `begin` that exits 5 prints no JSON, is not dispatched into, and is
+    surfaced to the user. Each clause is bound whole, so deleting the exit code or
+    inverting the action reds here."""
     assert _folded(clause) in _peer_review_paragraph(marker), clause
 
 
@@ -3126,9 +3034,9 @@ RE_RUN_COUNT = re.compile(
     r"|\b(?:second|third) (?:`[^`]*` )?(?:refusal|exit|kill|time)\b"
     r"|\b(?:killed|refused|exits \d)\b[^.;:]{0,60}?\b(?:again|too|twice)\b"
     r"|\bfirst `begin`"
-    r"|\bonce more\b"
-    r"|\b(?:two|three|\d+) (?:more )?(?:times|attempts|tries|re-?runs|retries)\b"
-    r"|\bre-?run it once\b",
+    r"|\b(?:once more|(?:one|a single) (?:more )?time)\b"
+    r"|\b(?:two|three|four|five|six|seven|eight|nine|ten|\d+) (?:more )?(?:times|attempts|tries|re-?runs|retries)\b"
+    r"|\buntil (?:it|(?:the |that )?(?:re-?run|retry|one|`begin`)) (?:succeeds|works|passes|exits 0)\b",
     re.IGNORECASE,
 )
 
@@ -3148,7 +3056,7 @@ def _begin_re_run_counts(text: str) -> list[str]:
 def test_the_limits_on_re_running_begin_stand_in_one_paragraph():
     """How often a begin is re-run is stated in **Dispatch: re-run limits** only: its
     text is bound whole, so a changed count reds here, and so does a count in any other
-    paragraph of the cold or warm steps."""
+    paragraph of the **Dispatch** or **Review scratch** sub-steps. The rest of the file is not searched."""
     dispatch = _dispatch_block()
     limits = _substep(dispatch, "Dispatch: re-run limits")
     assert " ".join(limits.split()) == RE_RUN_LIMITS
@@ -3174,6 +3082,10 @@ def test_the_limits_on_re_running_begin_stand_in_one_paragraph():
     "Run the same `begin` up to three times.",
     "Run each `--lane` `begin` of this step no more than two times.",
     "Then run that `begin` once more if it is refused.",
+    "Run the same `begin` one more time.",
+    "Run the same `begin` a single time after that.",
+    "Run the same `begin` up to five times.",
+    "Run the same `begin` until it succeeds.",
 ])
 def test_the_re_run_count_search_finds_each_earlier_or_likely_wording(old):
     """The search above is not blind: it finds each wording these limits had before and

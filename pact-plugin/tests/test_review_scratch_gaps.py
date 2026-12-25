@@ -581,7 +581,8 @@ def test_a_disabled_non_hex_begin_says_nothing_about_the_sweep(tmp_path, capsys,
         "--label", "r01", "--min-free-gb", "0", "--orphan-hours", "0",
     )
     assert rc == 0, err
-    assert [line for line in err.splitlines() if "sweep" in line] == [], err
+    # begin prints paths under parent, whose own name can hold the word.
+    assert [line for line in err.splitlines() if "sweep" in line.replace(str(parent), "")] == [], err
     assert json.loads(out)["swept"] == []
     assert other_root.is_dir()
 
@@ -2378,6 +2379,13 @@ def _keeps_line(root):
     )
 
 
+def _unjudged_line(root, reason="group/other-accessible"):
+    return (
+        f"review-scratch: warning: a later sweep keeps root {_q(root)} without judging it: {reason}; remove it by "
+        "hand once what it holds is no longer needed"
+    )
+
+
 def _root_lines(err):
     """The lines that say what a later sweep does to the root."""
     return [line for line in err.splitlines() if "a later sweep can remove" in line or "a later sweep keeps" in line]
@@ -2580,6 +2588,16 @@ def _state_shared(left):
     left.notes("r99")
 
 
+def _state_shared_notes_only(left):
+    os.chmod(left.root, 0o750)
+    left.notes()
+
+
+def _state_shared_exit_5(left):
+    os.chmod(left.root, 0o750)
+    left.at("prune_root_children", before=_raise)
+
+
 def _state_moved_aside(left):
     left.notes()
     left.at("leftovers_still_present", before=lambda: os.rename(left.root, left.aside))
@@ -2650,7 +2668,9 @@ _LEFT_STATES = [
     (_state_unlistable_notes, 4, "can", False, [], []),
     (_state_late_entry_that_cannot_be_inspected, 4, "can", False, [], []),
     (_state_unlistable_once_opened, 0, "can", False, ["notes"], []),
-    (_state_shared, 0, "can", False, [], []),
+    (_state_shared, 0, "unjudged", False, [], []),
+    (_state_shared_notes_only, 0, "unjudged", False, ["notes"], []),
+    (_state_shared_exit_5, 5, "unjudged", False, None, []),
     (_state_moved_aside, 0, None, None, ["notes"], []),
     (_state_moved_aside_after_the_removal_failed, 4, None, None, [], []),
     (_state_moved_aside_with_a_late_entry, 0, None, None, [], []),
@@ -2676,15 +2696,18 @@ def test_what_prune_says_of_a_root_it_leaves_is_what_a_later_sweep_does(
     with exit 5) and prints one line on what a later sweep does to that root, or none
     for a root moved aside or replaced; a replaced one gets a line that its name
     holds something else now. A real sweep by another session then never removes a
-    root prune said it keeps; one prune said a sweep can remove, it removes unless the
-    root's mode gives group or others any permission, or it has no marker and holds a
+    root prune said it keeps, a root shared with group or others included; one prune
+    said a sweep can remove, it removes unless the root has no marker and holds a
     hand-made entry that prune, when it last looked, could not list or inspect."""
     with monkeypatch.context() as patch:
         left = _LeftRoot(tmp_path, patch)
         state(left)
         rc, _out, err = run(capsys, "prune", "--root", str(left.root), "--session", "3f2a9c1e", "--keep", "0")
     assert rc == code, err
-    lines = {"can": [_can_remove_line(left.root)], "keeps": [_keeps_line(left.root)], None: []}[says]
+    lines = {
+        "can": [_can_remove_line(left.root)], "keeps": [_keeps_line(left.root)],
+        "unjudged": [_unjudged_line(left.root)], None: [],
+    }[says]
     assert _root_lines(err) == lines, err
     head = f"review-scratch: warning: prune kept root {_q(left.root)}: it holds entries that are not rounds or "
     named = [line for line in err.splitlines() if line.startswith(head)]
@@ -2716,6 +2739,19 @@ def test_what_prune_says_of_a_root_it_leaves_is_what_a_later_sweep_does(
         _result, err = _sweep_long_after(capsys, monkeypatch, left.parent)
         kept = [name for name in os.listdir(left.parent) if "3f2a9c1e" in name]
         assert kept == ([] if swept else [left.root.name]), err  # nor left in an aside
+
+
+def test_prune_says_a_later_sweep_keeps_a_root_on_another_device_than_its_parent(tmp_path, monkeypatch):
+    """The line gives the sweep's own reason, whatever it is."""
+    root, _marker = make_review_root(tmp_path, "3f2a9c1e")
+    real = os.stat
+
+    def other_device(path, *args, **kwargs):
+        st = real(path, *args, **kwargs)
+        return _fake_stat(st, st_dev=st.st_dev + 1) if path == str(tmp_path) else st
+
+    monkeypatch.setattr(review_scratch.os, "stat", other_device)
+    assert review_scratch.left_root_warning(str(root), None) == _unjudged_line(root, "other device")
 
 
 def test_a_stopped_prune_never_says_it_recreated_a_marker_it_removed(tmp_path, capsys, monkeypatch):
@@ -3266,6 +3302,12 @@ def _date(path, begun=None, changed=None):
         os.utime(path, (changed, changed))
 
 
+def _each_step(limit):
+    """0, 1, ... for a loop that breaks once its command ran to its end; running out fails."""
+    yield from range(limit)
+    pytest.fail(f"the command had not reached its end at step {limit}")
+
+
 def _killed_at(step, work, calls=("unlink", "rmdir", "fchmod")):
     """Run work() in a forked child that dies, with no cleanup, at its step-th point,
     a point being just before or just after one of the os calls named. True when it
@@ -3316,7 +3358,7 @@ def test_a_round_a_killed_command_started_to_delete_never_displaces_a_whole_one(
     begins = killed in ("begin", "prune-then-begin")
     whole_tree = [name for name in WHOLE if not begins or name != "tmp/t"]
     died = 0
-    for step in range(400):
+    for step in _each_step(400):
         base = tmp_path / f"s{step}"
         base.mkdir()
         root = _whole_rounds(base)
@@ -3368,7 +3410,7 @@ def test_a_killed_second_delete_never_takes_the_mark_off(tmp_path):
     whatever the instant the prune finishing it dies, also just after that prune gave
     its owner the permissions the round lacks."""
     step = 0
-    for step in range(400):
+    for step in _each_step(400):
         base = tmp_path / f"s{step}"
         base.mkdir()
         root = _whole_rounds(base)
@@ -3434,7 +3476,7 @@ def test_a_lane_begin_that_finds_its_round_partly_swept_says_it_recreated_it(tmp
     tmp with the warning that has the round's reviewers told to rebuild."""
     monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "0")  # the begins here sweep nothing themselves
     lost = kept = 0
-    for step in range(400):
+    for step in _each_step(400):
         parent = tmp_path / f"s{step}"
         parent.mkdir(mode=0o700)
         root = parent / f"pact-review-{TAG}"
@@ -4270,7 +4312,7 @@ def test_a_begin_adding_a_lane_makes_an_older_round_the_newest_only_at_its_end(t
     its old rank or, with its lane complete, has the new one, both rounds stay whole, and
     the same begin run again finishes and makes the round the newest."""
     ranks = []
-    for step in range(200):
+    for step in _each_step(200):
         base = tmp_path / f"s{step}"
         base.mkdir()
         root = _whole_rounds(base)
@@ -4315,7 +4357,7 @@ def test_a_killed_begin_of_a_new_round_never_displaces_a_whole_one(tmp_path, cap
     """What a begin killed before its last step leaves holds nothing, ranks last and
     blocks no later begin; a temporary record left behind is never taken for one."""
     left = set()
-    for step in range(200):
+    for step in _each_step(200):
         base = tmp_path / f"s{step}"
         base.mkdir()
         root = _whole_rounds(base)
@@ -4544,11 +4586,12 @@ def test_a_failed_begin_whose_lane_marker_is_already_gone_does_not_say_it_regist
 
 
 def test_a_prune_beside_a_begin_never_leaves_it_handing_out_a_round_that_is_gone(tmp_path, capsys, monkeypatch, no_root_lock):
-    """A prune --keep 1, a real process, run before or after any step of a begin that
-    makes a round: begin either fails, printing no JSON, or its round and lane are
-    whole, unmarked and the newest; the round that was the newest stays unless begin's is."""
+    """A prune --keep 1, a real process, run just before or after each directory, open,
+    date or rename a begin makes once its new round exists: begin either fails, printing
+    no JSON, with r03, the newest round until then, the only one left and whole but for
+    its tmp/t, or its round and lane are whole, unmarked and the newest."""
     outcomes, step = set(), 0
-    for step in range(200):
+    for step in _each_step(200):
         base = tmp_path / f"s{step}"
         base.mkdir()
         root = _whole_rounds(base)

@@ -669,31 +669,35 @@ link swapped in above it (not named in failed=); the root's removal then fails
 and is named in failed=. Each reports root=left, exit 0 unless a deletion
 failed. A directory at the session marker's name makes prune refuse (exit 2). A
 root --keep 0 leaves gets one line on what a later sweep does to it, read from
-the root after prune tried to remove it. When the root holds a session marker
-or an rNN directory, is empty or cannot be listed, the line is 'a later sweep
-can remove root ROOT with everything in it once it is idle past the orphan age,
-so move what you want to keep to a place outside it'; a prune --keep 0 that
-stops with exit 5 after it opened the root and before that reading prints that
-line too, or, when the root was moved aside or replaced by then, a warning that
-says so. Otherwise it is 'root ROOT has no session marker, so a later sweep
-keeps it until this session marks it again (begin, end and a prune with --keep
-above 0 re-create the marker); remove it by hand once what it holds is no
-longer needed'. A root moved aside or replaced by another directory gets
-neither. If the root's name is gone by the time prune removes the root (another
-session's sweep moved it aside), it reports root=gone with a warning: that
-sweep judges what is in it, and can delete an entry put in after prune last
-listed the root, which is not named; a root moved aside with something still
-left in it reports root=gone too, with a warning, and names the entries that
-kept it as above. When another directory or file holds the root's name, prune
-leaves that alone (root=left) and warns that anything it left, named or not, is
-no longer at that path; when prune finds it there as it goes to remove the
-root, it also exits 4, with 'root changed before removal' in failed=. A prune
-with --keep above 0 warns too when its root was moved aside or replaced by the
-time it ends. With --keep 0 it also names each file named like a round it
-removes (only in a private root; elsewhere such a file keeps the root, with a
-'not a directory' warning) on its own line after the summary line, as
-'review-scratch: prune removed PATH (not a round)'; the session marker and the
-sweep record files go unnamed. prune removes only the very directories it
+the root after prune tried to remove it. When a sweep refuses the root for its
+group or other permissions or for being on another device than its parent, the
+line is 'a later sweep keeps root ROOT without judging it: REASON; remove it by
+hand once what it holds is no longer needed'. When any other root holds a
+session marker or an rNN directory, is empty or cannot be listed, the line is
+'a later sweep can remove root ROOT with everything in it once it is idle past
+the orphan age, so move what you want to keep to a place outside it'; a prune
+--keep 0 that stops with exit 5 after it opened the root and before that
+reading prints one of those two lines too, or, when the root was moved aside or
+replaced by then, a warning that says so. Otherwise it is 'root ROOT has no
+session marker, so a later sweep keeps it until this session marks it again
+(begin, end and a prune with --keep above 0 re-create the marker); remove it by
+hand once what it holds is no longer needed'. A root moved aside or replaced by
+another directory gets none of them. If the root's name is gone by the time
+prune removes the root (another session's sweep moved it aside), it reports
+root=gone with a warning: that sweep judges what is in it, and can delete an
+entry put in after prune last listed the root, which is not named; a root moved
+aside with something still left in it reports root=gone too, with a warning,
+and names the entries that kept it as above. When another directory or file
+holds the root's name, prune leaves that alone (root=left) and warns that
+anything it left, named or not, is no longer at that path; when prune finds it
+there as it goes to remove the root, it also exits 4, with 'root changed before
+removal' in failed=. A prune with --keep above 0 warns too when its root was
+moved aside or replaced by the time it ends. With --keep 0 it also names each
+file named like a round it removes (only in a private root; elsewhere such a
+file keeps the root, with a 'not a directory' warning) on its own line after
+the summary line, as 'review-scratch: prune removed PATH (not a round)'; the
+session marker and the sweep record files go unnamed. prune removes only the
+very directories it
 listed. A round made after it listed the root, at a new name or at the name of
 a round it removed, is never removed; with --keep 0 it is kept with 'prune kept
 PATH: a round made after prune listed the root, so the root is kept', one put
@@ -1906,7 +1910,10 @@ def _round_rank(dir_fd, round_name, st):
     (0, 0) without a plain file there, when the round number alone decides (what an
     older version's killed delete left has a fresh directory mtime). A record that
     cannot be read counts as one dated by the directory's mtime (st), so the error
-    never makes the newest round the oldest. round_name "" is dir_fd itself."""
+    never makes the newest round the oldest. A prune that can read the record only
+    after its repair chmod can keep a round that did not change, which the next prune
+    removes: a test on the change times would delete a round begun since when the clock
+    was set back. round_name "" is dir_fd itself."""
     try:
         record = os.stat(os.path.join(round_name, BEGIN_RECORD), dir_fd=dir_fd, follow_symlinks=False)
     except (FileNotFoundError, NotADirectoryError):
@@ -3285,22 +3292,27 @@ def look_at_left_root(root_real, root_st):
     return "here", sorted(entries, key=lambda item: item[0])
 
 
-def _left_root_can_go(root_real):
-    """The warning for a left root a later sweep can select, or whose state is unknown."""
-    return (
-        f"review-scratch: warning: a later sweep can remove root {quoted(root_real)} with everything in it "
-        "once it is idle past the orphan age, so move what you want to keep to a place outside it"
-    )
-
-
 def left_root_warning(root_real, entries):
     """What a later sweep does to a root prune --keep 0 leaves holding entries, as
-    look_at_left_root gives them. The sweep selects a root by its marker or, with
-    no marker, by an rNN directory or by being empty."""
+    look_at_left_root gives them (None when they are not known). The sweep keeps a
+    root _candidate_unsafe refuses; it selects any other by its marker or, with no
+    marker, by an rNN directory or by being empty."""
+    try:
+        unsafe = _candidate_unsafe(os.lstat(root_real), os.stat(os.path.dirname(root_real)).st_dev)
+    except OSError:
+        unsafe = None
+    if unsafe is not None:
+        return (
+            f"review-scratch: warning: a later sweep keeps root {quoted(root_real)} without judging it: {unsafe}; "
+            "remove it by hand once what it holds is no longer needed"
+        )
     if not entries or any(
         name == SESSION_MARKER or (ROUND_RE.fullmatch(name) and stat.S_ISDIR(st.st_mode)) for name, st in entries
     ):
-        return _left_root_can_go(root_real)
+        return (
+            f"review-scratch: warning: a later sweep can remove root {quoted(root_real)} with everything in it "
+            "once it is idle past the orphan age, so move what you want to keep to a place outside it"
+        )
     return (
         f"review-scratch: warning: root {quoted(root_real)} has no session marker, so a later sweep keeps it "
         "until this session marks it again (begin, end and a prune with --keep above 0 re-create the marker); "
@@ -5005,7 +5017,7 @@ class _SweepCandidate:
                     "when": min(facts["newest_dated"], _now()),
                 }
                 if self.undeletable is not None:
-                    # Kept inside, undated, so a later stale verdict keeps the root again.
+                    # Kept inside, not re-dated, so a later stale verdict keeps the root again.
                     self.cache_out[self.name]["held"] = self.undeletable
         return self.skip(f"live: {detail}")
 
@@ -7271,7 +7283,7 @@ class _Progress:
         left = []
         if self.left_root is not None:
             root_real, place = self.left_root[0], _root_at_name(*self.left_root)
-            left = [_left_root_can_go(root_real) if place == "here" else _moved_root_warning(root_real, place)]
+            left = [left_root_warning(root_real, None) if place == "here" else _moved_root_warning(root_real, place)]
         return [*self.collected(), *self.sweep_lines, *moved, *left, line]
 
 
