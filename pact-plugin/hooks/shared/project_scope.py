@@ -830,7 +830,8 @@ def _worktree_list_paths(checkout: Path) -> Optional[list[str]]:
     cannot be read either, git could not answer `rev-parse` for the
     directory, so it cannot list its worktrees and the answer is None. A
     timeout, a missing git, or a question the note answers after an earlier
-    timeout in this directory, of a worktree listing or of a rev-parse,
+    timeout of a worktree listing in this directory (the note answers only
+    its own family; a rev-parse wait answers no listing),
     answers None at once and the admin records are not tried: after a
     listing's own timeout they would ask git again, 5 s more on a hang. They
     stay untried when only the listing stalled and a rev-parse could still

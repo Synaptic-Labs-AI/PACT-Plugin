@@ -9,8 +9,12 @@ Tests cover:
 4. check_env_file_in_gitignore: .gitignore validation for .env entries
 5. check_hardcoded_secrets: API key patterns, Stripe keys, GitHub tokens, etc.
 6. main: stdin JSON parsing, exit codes, error/warning routing
-7. a staged file `git show` does not answer for: named by each scan that
-   reads it, blocking, one line per file (TestUnreadableStagedFile)
+7. a staged file `git show` gives nothing for, by not answering or by an
+   error exit: named by each scan that reads it, blocking, one line per
+   file (TestUnreadableStagedFile)
+8. a staged-file list git does not answer for, or answers with an error
+   exit: blocked before any scan, with git's own reason when it wrote one
+   (TestUnreadableStagedList)
 """
 import io
 import json
@@ -47,7 +51,8 @@ class TestCheckSecurity:
 
     def test_allows_non_env_files(self):
         from git_commit_check import check_security
-        errors = check_security(["src/app.py", "README.md"])
+        with patch("git_commit_check.get_staged_file_content", return_value="x = 1\n"):
+            errors = check_security(["src/app.py", "README.md"])
         assert errors == []
 
     def test_detects_console_log_process_env(self):
@@ -1024,13 +1029,16 @@ class TestGitHelpers:
         assert content == "file content here"
 
     def test_get_staged_file_content_non_zero_returncode(self):
-        """Post-F4: non-zero returncode is the fail-open path (no CalledProcessError)."""
+        """A non-zero exit of `show` is an error, not an empty file: the exit
+        status is answered, as the list's is (no CalledProcessError), and the
+        scans name the file with it (TestUnreadableStagedFile)."""
         from git_commit_check import get_staged_file_content
         mock_result = MagicMock()
         mock_result.returncode = 128
+        mock_result.stderr = b"fatal: bad object :missing.py\n"
         with patch("shared.git_helpers.subprocess.run", return_value=mock_result):
             content = get_staged_file_content("missing.py")
-        assert content == ""
+        assert content == 128
 
     def test_get_staged_file_content_timeout(self):
         """A timeout is not an empty read: git did not answer, so no scan
@@ -1293,12 +1301,12 @@ _INCOMPLETE_BLOCK = ("Error: PACT commit check failed",
 
 
 class TestUnreadableStagedFile:
-    """What each scan does with a staged file whose content is None: that is
-    not an empty file. No scan read it, so each blocking scan that reads the
-    file names it and goes on to the next, the warning-only scan skips it,
-    the file is read once in one run, and the commit is blocked. A non-zero
-    exit from `show` is git's answer (the path is not in the index) and stays
-    an empty read, as before.
+    """What each scan does with a staged file `git show` gave nothing for:
+    None (git did not answer), or the exit status of a `show` that exited
+    non-zero. Neither is an empty file. No scan read it, so each blocking
+    scan that reads the file names it, with the wait or the exit code as the
+    cause, and goes on to the next; the warning-only scan skips it, the file
+    is read once in one run, and the commit is blocked.
 
     The arms here inject None by patching `get_staged_file_content`, so they
     do not show that a `show` git does not answer for comes out of that
@@ -1351,7 +1359,7 @@ class TestUnreadableStagedFile:
         a read, and the blocking ones still name it."""
         import git_commit_check
 
-        unreadable = set()
+        unreadable = {}
         read = MagicMock(return_value=None)
         with patch("git_commit_check.get_staged_file_content", read):
             logged = git_commit_check.check_security(["a.py", "Card.jsx"], unreadable)
@@ -1361,7 +1369,8 @@ class TestUnreadableStagedFile:
 
         # The first scan reads both; the three after it read neither.
         assert read.call_count == 2, read.call_args_list
-        assert unreadable == {"a.py", "Card.jsx"}
+        # Each file is kept with the reason git gave nothing for it.
+        assert unreadable == {"a.py": None, "Card.jsx": None}
         both = [git_commit_check._could_not_read(name) for name in ("a.py", "Card.jsx")]
         assert logged == secrets == both, (logged, secrets)
         assert credentials == both[1:], credentials
@@ -1399,17 +1408,21 @@ class TestUnreadableStagedFile:
 
         for name in ("src/api.js", "pages/home.tsx", "ui/button.vue",
                      "Card.svelte", "lib/a.jsx"):
-            unreadable = set()
+            unreadable = {}
             with patch("git_commit_check.get_staged_file_content", return_value=None):
                 named = git_commit_check.check_frontend_credentials([name], unreadable)
                 assert git_commit_check.check_direct_api_calls([name], unreadable) == [], name
             assert named == [git_commit_check._could_not_read(name)], (name, named)
 
+    @pytest.mark.parametrize("reason, cause", [
+        (None, "git did not answer"), (128, "git exited 128")],
+        ids=["no-answer", "error-exit"])
     def test_the_warning_only_scan_names_a_file_only_its_own_read_could_not_get(
-            self, capsys):
+            self, capsys, reason, cause):
         """The three blocking scans read the file; the warning-only scan's own
-        read does not answer. Nothing blocks, and the file is still named, in
-        a warning that says which scan did not run."""
+        read gives nothing, by not answering or by an error exit. Nothing
+        blocks, and the file is still named, in a warning that says which
+        scan did not run and why."""
         import git_commit_check
 
         content = "export const answer = 42;\n"
@@ -1418,7 +1431,7 @@ class TestUnreadableStagedFile:
             patch("sys.stdin", io.StringIO(json.dumps(input_data))),
             patch("git_commit_check.get_staged_files", return_value=["src/app.js"]),
             patch("git_commit_check.get_staged_file_content",
-                  side_effect=[content, content, content, None]) as read,
+                  side_effect=[content, content, content, reason]) as read,
             patch("git_commit_check.check_env_file_in_gitignore",
                   return_value=(True, None)),
             pytest.raises(SystemExit) as exc,
@@ -1432,7 +1445,7 @@ class TestUnreadableStagedFile:
         assert captured.err.splitlines() == [
             "PACT Security Warnings:", "-" * 30,
             "  * SACROSANCT WARNING: staged file src/app.js could not be read by "
-            "the direct-API scan (git did not answer); that scan did not run",
+            f"the direct-API scan ({cause}); that scan did not run",
             "-" * 30, "Review these warnings before deployment.", ""], captured.err
 
     def test_main_blocks_and_names_each_file_once(self, capsys):
@@ -1490,15 +1503,65 @@ class TestUnreadableStagedFile:
         named = [line for line in _VIOLATION_BLOCK + _INCOMPLETE_BLOCK if line in lines]
         assert named == [head, pointer], lines
 
-    def test_a_show_git_answers_with_a_nonzero_exit_is_still_an_empty_read(self):
-        """The path is not in the index: git answered, there is nothing to
-        scan, and the commit is not blocked for it."""
+    def test_a_show_that_exited_non_zero_is_named_by_each_scan_that_reads_the_file(
+            self):
+        """The list named the path, so a non-zero `show` exit is an error (an
+        object git cannot read), not "the path is not in the index". Nothing
+        was scanned: each blocking scan that reads the file names it with
+        the exit code, under the text that tells the user what to do."""
         import git_commit_check
 
-        with patch("git_commit_check.get_staged_file_content", return_value=""):
-            assert git_commit_check.check_security(["a.py"]) == []
-            assert git_commit_check.check_hardcoded_secrets(["a.py"]) == []
-            assert git_commit_check.check_frontend_credentials(["a.jsx"]) == []
+        with patch("git_commit_check.get_staged_file_content", return_value=128):
+            assert git_commit_check.check_security(["a.py"]) == [
+                "COMMIT CHECK INCOMPLETE: staged file a.py could not be read "
+                "(git exited 128); its scans did not run. To commit the other "
+                "changes, unstage this file: a file git cannot read cannot be "
+                "scanned here"]
+            assert git_commit_check.check_hardcoded_secrets(["a.py"]) == [
+                git_commit_check._could_not_read("a.py", 128)]
+            assert git_commit_check.check_frontend_credentials(["a.jsx"]) == [
+                git_commit_check._could_not_read("a.jsx", 128)]
+
+    def test_a_show_that_exits_non_zero_for_a_listed_file_blocks_and_names_it_once(
+            self, capsys):
+        """`git show` exits 128 for a.py, a path the list just named: an
+        object git cannot read. Read as an empty file, that passed a.py
+        unscanned and printed nothing. Now the commit is blocked, a.py is
+        named once with the exit code and read once, and the other file is
+        still read by every scan that reads it."""
+        import git_commit_check
+
+        def run_git(argv, **options):
+            if argv[0] == "diff":
+                return subprocess.CompletedProcess(argv, 0, stdout=b"a.py\0b.py\0")
+            if argv == ["show", ":a.py"]:
+                return subprocess.CompletedProcess(
+                    argv, 128, stdout=b"", stderr=b"fatal: bad object :a.py\n")
+            return subprocess.CompletedProcess(argv, 0, stdout=b"b = 2\n")
+
+        input_data = {"tool_input": {"command": "git commit -m 'test'"}}
+        with (
+            patch("sys.stdin", io.StringIO(json.dumps(input_data))),
+            patch("git_commit_check.run_git", side_effect=run_git) as asked,
+            patch("git_commit_check.check_env_file_in_gitignore",
+                  return_value=(True, None)),
+            pytest.raises(SystemExit) as exc,
+        ):
+            git_commit_check.main()
+
+        assert exc.value.code == 2
+        shown = [call.args[0] for call in asked.call_args_list
+                 if call.args[0][0] == "show"]
+        # Two scans read a .py file: a.py once, then remembered; b.py twice.
+        assert shown == [["show", ":a.py"], ["show", ":b.py"], ["show", ":b.py"]], shown
+        lines = capsys.readouterr().err.splitlines()
+        assert lines[0] == "Error: PACT commit check failed", lines
+        assert lines[2] == ("* COMMIT CHECK INCOMPLETE: staged file a.py could not be "
+                            "read (git exited 128); its scans did not run. To commit the "
+                            "other changes, unstage this file: a file git cannot read "
+                            "cannot be scanned here"), lines
+        assert lines[-1] == _INCOMPLETE_BLOCK[1], lines
+        assert sum("staged file a.py" in line for line in lines) == 1, lines
 
 
 # ---------------------------------------------------------------------------
@@ -1559,8 +1622,50 @@ class TestUnreadableStagedList:
 
         assert exc.value.code == 2
         assert launched.call_count == 1
-        assert capsys.readouterr().err.splitlines() == self._block_lines(
+        err = capsys.readouterr().err
+        assert err.splitlines() == self._block_lines(
             git_commit_check._list_unreadable())
+        # The cause names a git that could not be started, not only a slow one.
+        assert ("* COMMIT CHECK INCOMPLETE: the staged file list could not be read "
+                "(git did not answer within 5 s or could not be started); no file was "
+                "scanned") in err.splitlines(), err
+
+    @pytest.mark.parametrize("stderr, line", [
+        (b"fatal: detected dubious ownership in repository at '/srv/app'\n",
+         "fatal: detected dubious ownership in repository at '/srv/app'"),
+        (b"\nwarning: a first line\n"
+         b"usage: git diff --no-index [<options>] <path> <path>\n", "warning: a first line"),
+    ], ids=["one-line", "blank-line-then-several"])
+    def test_gits_own_reason_for_its_error_exit_is_in_the_block(
+            self, capsys, stderr, line):
+        """git answered the list with an error exit and wrote why. The block
+        carries git's first stderr line after the code, so the user reads
+        git's reason and not the code alone. One line of it, whatever else
+        git wrote: outside a repository git follows its error with a usage
+        text."""
+        import git_commit_check
+
+        def run_git(argv, **options):
+            if argv[0] == "diff":
+                return subprocess.CompletedProcess(argv, 128, stdout=b"", stderr=stderr)
+            return subprocess.CompletedProcess(argv, 0, stdout=b"")
+
+        input_data = {"tool_input": {"command": "git commit -m 'test'"}}
+        with (
+            patch("sys.stdin", io.StringIO(json.dumps(input_data))),
+            patch("git_commit_check.run_git", side_effect=run_git) as asked,
+            patch("git_commit_check.check_security") as scan,
+            pytest.raises(SystemExit) as exc,
+        ):
+            git_commit_check.main()
+
+        assert exc.value.code == 2
+        assert [call.args[0] for call in asked.call_args_list] == [
+            ["diff", "--name-only", "--cached", "--diff-filter=d", "-z"]]
+        scan.assert_not_called()
+        assert capsys.readouterr().err.splitlines() == self._block_lines(
+            "COMMIT CHECK INCOMPLETE: the staged file list could not be read "
+            f"(git exited 128: {line}); no file was scanned")
 
     def test_the_staged_list_waits_as_long_as_its_message_says(self, monkeypatch):
         """The list is asked with the wait the message names. The constant is

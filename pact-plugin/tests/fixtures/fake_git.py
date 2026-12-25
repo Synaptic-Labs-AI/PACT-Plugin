@@ -4,11 +4,11 @@ Summary: A `git` first on a hook child's PATH that writes each launch to a log
          before it answers: never (it outlasts the hook's timeout), a refusal
          at once, never on its first launch only, or the real git, behind one
          slow answer, or behind a stall on one command at every launch, when a
-         test asks for it. Also the two ways to stall the
-         REAL git inside a checkout (a FIFO the config includes, a FIFO in a
-         worktree's admin dir). The same
-         file builds the child environment, runs a hook as its own process and
-         lays out the repositories the git-stall arms start from.
+         test asks for it. Also the two ways to stall the REAL git inside a
+         checkout (a FIFO the config includes, a FIFO in a worktree's admin
+         dir). The same file builds the child environment, runs a hook as its
+         own process and lays out the repositories the git-stall arms start
+         from.
 Used by: tests/test_session_hooks_git_stall.py and
          tests/test_git_unanswered_note.py. Direct import, per the
          thin-conftest rule.

@@ -1,35 +1,35 @@
 """
 Location: pact-plugin/tests/test_git_unanswered_note.py
-Summary: In a hook process, after one timeout in a directory `run_git`
-         answers the later questions of that directory and question family
-         with None without launching git, for the callers that ask it (a
+Summary: In a hook process, after one timeout in a directory `run_git` answers
+         the later questions of that directory and question family with None
+         without launching git, for the callers that ask it (a
          `skip_after_timeout` family: project_scope's three rev-parse readers
          and its worktree-listing reader, whose callers turn None into
-         "unknown"). A rev-parse wait also answers a worktree listing in that
-         directory; a listing's wait answers only listings, because a listing
-         can stall alone while rev-parse still answers and recovers the root.
-         A question about another directory, or with a longer wait, still
-         launches. A refusal, a missing git and a timeout inside a
-         `git_results_pass` record nothing (and inside a pass the guard is not
-         even consulted), a command with git's own `--git-dir` or `--work-tree`
-         option, before the subcommand or attached, is never skipped while
-         `rev-parse --git-dir` stays a question about the directory, nor is
-         one whose
-         `-C` is attached, later or doubled (such a command is never answered
-         from the note and never writes it), a call that does not ask for it
-         is never answered from the note and never writes it, a success does
-         not clear the note, a zero or negative timeout is asked where nothing
-         is noted, outside a hook process nothing is read or written, and a
-         helper without a file of its own is never in one. Three layouts also run the real
+         "unknown"). A wait answers only the later questions of its own family:
+         a listing's wait answers no rev-parse question, and a rev-parse wait
+         answers no listing, because a listing can stall alone while rev-parse
+         still answers and recovers the root. A question about another
+         directory, or with a longer wait, still launches. A refusal, a missing
+         git and a timeout inside a `git_results_pass` record nothing (and
+         inside a pass the guard is not even consulted), a command with git's
+         own `--git-dir` or `--work-tree` option, before the subcommand or
+         attached, is never skipped while `rev-parse --git-dir` stays a
+         question about the directory, nor is one whose `-C` is attached, later
+         or doubled (such a command is never answered from the note and never
+         writes it), a call that does not ask for it is never answered from the
+         note and never writes it, a family the note does not know raises
+         ValueError before git is asked, a success does not clear the note, a
+         zero or negative timeout is asked where nothing is noted, outside a
+         hook process nothing is read or written, and a helper without a file
+         of its own is never in one. Three layouts also run the real
          `session_init.main()` here (one with only the worktree listing
-         stalled: 11 launches and the root recovered; one of them again
-         through a symlinked directory), and one census names every module
-         that can arm the note for a later test: one that names a way to
-         deliver a timeout to `run_git`, runs a hook in this process or
-         turns the guard on, and does not empty the note. A reset in
-         tests/conftest.py empties the note before every test, so a leak
-         changes no later test whatever the order; the census is what names
-         the module that can leak.
+         stalled: 11 launches and the root recovered; one of them again through
+         a symlinked directory), and one census names every module that can arm
+         the note for a later test: one that names a way to deliver a timeout
+         to `run_git`, runs a hook in this process or turns the guard on, and
+         does not empty the note. A reset in tests/conftest.py empties the note
+         before every test, so a leak changes no later test whatever the order;
+         the census is what names the module that can leak.
 Used by: pytest. A fake `subprocess.run` answers every git launch at once, so
          no arm waits; the child-process arms with a real wait and the arms of
          the guard itself are in tests/test_session_hooks_git_stall.py.
@@ -40,11 +40,11 @@ Used by: pytest. A fake `subprocess.run` answers every git launch at once, so
 Counter-test, measured by a source-only revert of the note (both production
 files, git_helpers.py and project_scope.py, restored from the base commit,
 these tests left in place):
-  this file alone (57 tests): 114 errors, two for each arm: its fixture
+  this file alone (59 tests): 118 errors, two for each arm: its fixture
     turns the guard on and its teardown empties the note, and the pre-fix
     helper has neither.
-  with tests/test_session_hooks_git_stall.py in one session (97 tests):
-    29 failed, 10 passed, 115 errors.
+  with tests/test_session_hooks_git_stall.py in one session (210 tests):
+    29 failed, 10 passed, 120 errors.
 """
 
 from __future__ import annotations
@@ -265,9 +265,11 @@ def test_a_command_with_gits_own_git_dir_option_is_never_answered_from_the_note(
     """Such a command names its repository itself, so it asks about no
     directory: a note on the directory it runs in, or on the one it was
     switched to, must not answer it, and its own timeout is kept nowhere. The
-    option counts wherever git's can stand: before the subcommand, separated
-    or attached, and beside a subcommand that has no such flag. `--work-tree`
-    names the work tree the same way and is treated the same. A rule that
+    option counts wherever git takes it: before the subcommand, separated or
+    attached. Beside a subcommand git refuses it and runs nothing (exit 129,
+    `error: unknown option`); the rule keeps that placement unskipped too,
+    the safe direction. `--work-tree` names the work tree the same way and is
+    treated the same. A rule that
     counted the token anywhere, rev-parse's own flag included, turned the
     note off for `rev-parse --git-dir`, the first question of every hook
     start: measured, the blocked main-checkout start made 3 launches instead
@@ -282,7 +284,7 @@ def test_a_command_with_gits_own_git_dir_option_is_never_answered_from_the_note(
     assert git_helpers.run_git(["-C", str(there), "rev-parse", "--git-dir"],
                               once_per_pass=True, skip_after_timeout="rev-parse") is None
     noted = dict(git_helpers._UNANSWERED)
-    assert len(noted) == 2  # the cwd and `there`; the first also answers a listing
+    assert len(noted) == 2  # the cwd and `there`, each of the rev-parse family
 
     for _ in range(2):
         assert git_helpers.run_git(question(there, own), once_per_pass=True,
@@ -462,9 +464,10 @@ def test_a_timeout_that_is_not_a_number_neither_skips_nor_records(tmp_path, monk
 
 def test_the_four_readers_that_ask_for_the_note_are_answered_after_one_wait(tmp_path, monkeypatch):
     """`project_scope`'s four readers turn None into "unknown", and each names
-    a family in the note. After the first has waited in a directory, the
-    other three are not asked there again: two are of its family, and a
-    rev-parse wait also answers the worktree listing."""
+    a family in the note. After the first rev-parse reader has waited in a
+    directory, the other two of its family are not asked there again. The
+    worktree listing is of another family: it is asked once, and its own
+    wait then answers it. A rev-parse wait answers no listing."""
     from shared import project_scope
 
     here = _in(tmp_path, monkeypatch)
@@ -472,8 +475,32 @@ def test_the_four_readers_that_ask_for_the_note_are_answered_after_one_wait(tmp_
     assert project_scope._raw_rev_parse(here, "--show-toplevel") == (None, False)
     assert project_scope._inside_a_git_dir(here) is None
     assert project_scope._git_dir_answers(here) is False
-    assert project_scope._worktree_list_paths(here) is None
     assert launched == [["git", "-C", str(here), "rev-parse", "--show-toplevel"]], launched
+    assert project_scope._worktree_list_paths(here) is None  # of another family: asked
+    assert launched == [
+        ["git", "-C", str(here), "rev-parse", "--show-toplevel"],
+        ["git", "-C", str(here), "worktree", "list", "--porcelain", "-z"]], launched
+    assert project_scope._worktree_list_paths(here) is None  # its own note answers it
+    assert len(launched) == 2, launched
+
+
+@pytest.mark.parametrize("family", ["rev_parse", "worktree_list", "Worktree-list"])
+def test_a_family_the_note_does_not_know_is_refused_before_git_is_asked(
+        tmp_path, monkeypatch, family):
+    """`skip_after_timeout` takes two families, or "" for none. Any other
+    value raises ValueError before anything is asked or written: a family
+    misspelt at a call site is loud, in every arm that reaches the call, and
+    not a family no note answers, whose calls would each wait out their
+    timeout in silence."""
+    _in(tmp_path, monkeypatch)
+    launched = _git_never_answers(monkeypatch)
+
+    with pytest.raises(ValueError) as refused:
+        git_helpers.run_git(["rev-parse", "--git-dir"], skip_after_timeout=family)
+
+    assert repr(family) in str(refused.value), refused.value
+    assert launched == [], launched
+    assert git_helpers._UNANSWERED == {}
 
 
 # The three readers of the rev-parse family, each asked for one answer, and
@@ -527,22 +554,6 @@ def test_a_worktree_listing_that_timed_out_does_not_cover_a_rev_parse_question(
     assert git_helpers._UNANSWERED == {
         (os.path.realpath(here), "worktree-list"): 5, (os.path.realpath(here), "rev-parse"): 5,
     }
-
-
-def test_a_rev_parse_wait_also_answers_a_worktree_listing_in_that_directory(tmp_path, monkeypatch):
-    """The one way a family covers another: a rev-parse that does not answer
-    means the repository's own git files cannot be read, so its listing would
-    not answer either. The listing is not launched, and the note still holds
-    the one entry that was written: a listing's wait is read by no other
-    family."""
-    here = _in(tmp_path, monkeypatch)
-    launched = _git_never_answers(monkeypatch)
-    listing = ["-C", str(here), "worktree", "list", "--porcelain", "-z"]
-
-    assert _asked_by_the_hooks(["rev-parse", "--git-dir"]) is None
-    assert _asked_by_the_listing(listing) is None
-    assert len(launched) == 1, launched  # the listing is answered from the rev-parse note
-    assert git_helpers._UNANSWERED == {(os.path.realpath(here), "rev-parse"): 5}
 
 
 def test_a_zero_or_negative_wait_is_asked_where_nothing_is_noted(tmp_path, monkeypatch):

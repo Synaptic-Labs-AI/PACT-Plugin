@@ -61,6 +61,26 @@ except BaseException as _module_load_error:  # noqa: BLE001 — fail-closed catc
     _emit_load_failure_deny("module imports", _module_load_error)
 
 
+class _GitError(int):
+    """git's non-zero exit status from the staged-file list, carrying git's
+    first stderr line in `detail` ("" when git wrote none), so the block can
+    say why git refused. It compares as its status."""
+    def __new__(cls, status, detail=""):
+        self = super().__new__(cls, status)
+        self.detail = detail
+        return self
+
+
+def _first_stderr_line(stderr) -> str:
+    """git's first line on stderr, stripped, or "" when it wrote none. The
+    list is read as bytes, and the line is decoded as the staged names are,
+    with surrogateescape: no byte git prints can raise here."""
+    for line in (stderr or b"").decode("utf-8", "surrogateescape").splitlines():
+        if line.strip():
+            return line.strip()
+    return ""
+
+
 def get_staged_files():
     """Returns the list of staged files, EXCLUDING deletions; [] when git's
     answer is empty (nothing is staged); None when git did not answer (a
@@ -69,7 +89,8 @@ def get_staged_files():
     repository, a bad revision, a corrupt index), so no list arrived then
     either. None and the exit status are not an empty list: nothing can be
     scanned, and an empty list in their place would read as "nothing is
-    staged".
+    staged". The status is a `_GitError`, which also carries git's first
+    stderr line, the reason git refused.
 
     `--diff-filter=d` excludes deletion-only stagings so security scans (which
     inspect staged content for secrets / .env paths) do not flag a user's
@@ -98,7 +119,7 @@ def get_staged_files():
     if result is None:
         return None
     if result.returncode != 0:
-        return result.returncode
+        return _GitError(result.returncode, _first_stderr_line(result.stderr))
     records = os.fsdecode(result.stdout or b"").split("\0")
     if records and records[-1] == "":
         records.pop()
@@ -119,25 +140,43 @@ _LIST_CLOSER = ("No violation was found: the staged file list could not be read,
                 "no file was scanned.")
 
 
-def _could_not_read(filename):
+def _git_gave_nothing(reason):
+    """Why git gave nothing to scan for a staged file, for a message: `reason`
+    is None when git did not answer, or the exit status of a `show` that
+    exited non-zero."""
+    return "git did not answer" if reason is None else f"git exited {reason}"
+
+
+def _could_not_read(filename, reason=None):
     """The blocking message for a staged file no scan could read: `git show`
-    did not answer for it, so going on would pass it unscanned. It names the
-    wait and the action that unblocks the other changes: unstage the file.
-    The file itself cannot be scanned here."""
+    gave nothing to scan for it, by not answering (`reason` None) or by
+    exiting non-zero (`reason` is its code), so going on would pass it
+    unscanned. It names the cause and the action that unblocks the other
+    changes: unstage the file. The file itself cannot be scanned here."""
+    if reason is None:
+        cause = f"{_git_gave_nothing(reason)} within {_READ_SECONDS} s"
+        cannot = "a file git cannot read in time"
+    else:
+        cause = _git_gave_nothing(reason)
+        cannot = "a file git cannot read"
     return (
-        f"{_INCOMPLETE}{filename} could not be read "
-        f"(git did not answer within {_READ_SECONDS} s); "
-        "its scans did not run. To commit the other changes, unstage this "
-        "file: a file git cannot read in time cannot be scanned here"
+        f"{_INCOMPLETE}{filename} could not be read ({cause}); "
+        f"its scans did not run. To commit the other changes, unstage this "
+        f"file: {cannot} cannot be scanned here"
     )
 
 
 def _list_unreadable(exit_status=None):
     """The blocking message for a staged-file list that did not arrive, so
-    no file was scanned: git did not answer, or exited non-zero and
-    `exit_status` is its code."""
-    reason = (f"git did not answer within {_READ_SECONDS} s" if exit_status is None
-              else f"git exited {exit_status}")
+    no file was scanned: git did not answer or could not be started, or
+    exited non-zero and `exit_status` is its code, a `_GitError` that
+    carries git's first stderr line, named after the code when git wrote
+    one."""
+    if exit_status is None:
+        reason = f"git did not answer within {_READ_SECONDS} s or could not be started"
+    else:
+        detail = getattr(exit_status, "detail", "")
+        reason = f"git exited {exit_status}" + (f": {detail}" if detail else "")
     return (
         f"{_INCOMPLETE_HEAD}the staged file list could not be read "
         f"({reason}); no file was scanned"
@@ -145,11 +184,13 @@ def _list_unreadable(exit_status=None):
 
 
 def get_staged_file_content(filename):
-    """Returns the content of a staged file; "" when git answers with a
-    non-zero exit (the path is not in the index, so there is nothing staged
-    to scan); None when git did not answer, by a timeout or a launch failure.
-    None is not an empty file: no scan read it, so each scan that reads the
-    file names it in a blocking message instead of passing it unscanned.
+    """Returns the content of a staged file; None when git did not answer,
+    by a timeout or a launch failure; and git's exit status when git exited
+    non-zero. The staged list named the path, so that exit is an error (an
+    object git cannot read, a corrupt index), not "the path is not in the
+    index": git gave nothing to scan. None and the status are not an empty
+    file: no scan read it, so each scan that reads the file names it in a
+    blocking message instead of passing it unscanned.
 
     CONTENT BYTES ARE DECODED WITH surrogateescape. `run_git`'s text=True
     raised UnicodeDecodeError on a staged BINARY file, and the caller's
@@ -163,7 +204,7 @@ def get_staged_file_content(filename):
     if result is None:
         return None
     if result.returncode != 0:
-        return ""
+        return result.returncode
     # Explicit codec, not os.fsdecode: on Windows fsdecode uses surrogatepass,
     # which raises on an invalid byte and would bring the abort back.
     return (result.stdout or b"").decode("utf-8", "surrogateescape")
@@ -172,15 +213,16 @@ def get_staged_file_content(filename):
 def _staged_content(filename, unreadable):
     """The content of staged file `filename` as `git show` gives it. A readable
     file is read again by each scan that needs it. Only a file
-    `get_staged_file_content` answered None for is asked once: it is kept in
-    `unreadable`, and every scan after the first gets None for it without
-    asking git again: a read that did not answer blocks the commit either
-    way, and asking again would cost the wait once more per scan."""
+    `get_staged_file_content` answered None or an exit status for is asked
+    once: it is kept in `unreadable` with that reason, and every scan after
+    the first gets the reason without asking git again: a read that gave
+    nothing to scan blocks the commit either way, and asking again would
+    cost the wait once more per scan."""
     if filename in unreadable:
-        return None
+        return unreadable[filename]
     content = get_staged_file_content(filename)
-    if content is None:
-        unreadable.add(filename)
+    if not isinstance(content, str):
+        unreadable[filename] = content
     return content
 
 
@@ -195,7 +237,7 @@ def check_security(staged_files, unreadable=None):
         List of error messages for any violations found
     """
     errors = []
-    unreadable = set() if unreadable is None else unreadable
+    unreadable = {} if unreadable is None else unreadable
 
     # 1. Check for .env files being committed
     for f in staged_files:
@@ -225,8 +267,8 @@ def check_security(staged_files, unreadable=None):
     for f in staged_files:
         if f.endswith(code_extensions):
             content = _staged_content(f, unreadable)
-            if content is None:
-                errors.append(_could_not_read(f))
+            if not isinstance(content, str):
+                errors.append(_could_not_read(f, content))
                 continue
             for pattern in risky_patterns:
                 if re.search(pattern, content, re.IGNORECASE):
@@ -252,7 +294,7 @@ def check_frontend_credentials(staged_files, unreadable=None):
         List of error messages for any violations found
     """
     errors = []
-    unreadable = set() if unreadable is None else unreadable
+    unreadable = {} if unreadable is None else unreadable
 
     # Patterns indicating credential usage in frontend env vars
     credential_patterns = [
@@ -282,8 +324,8 @@ def check_frontend_credentials(staged_files, unreadable=None):
 
         if should_check:
             content = _staged_content(f, unreadable)
-            if content is None:
-                errors.append(_could_not_read(f))
+            if not isinstance(content, str):
+                errors.append(_could_not_read(f, content))
                 continue
             for pattern in credential_patterns:
                 matches = re.findall(pattern, content, re.IGNORECASE)
@@ -311,7 +353,7 @@ def check_direct_api_calls(staged_files, unreadable=None):
         List of warning messages (non-blocking)
     """
     warnings = []
-    unreadable = set() if unreadable is None else unreadable
+    unreadable = {} if unreadable is None else unreadable
 
     # Patterns suggesting direct external API calls
     direct_api_patterns = [
@@ -344,18 +386,20 @@ def check_direct_api_calls(staged_files, unreadable=None):
             # Taken before the read: the read itself adds the file to the set.
             already_unreadable = f in unreadable
             content = _staged_content(f, unreadable)
-            if content is None:
+            if not isinstance(content, str):
                 if already_unreadable:
                     # A warning-only scan, and no read at all if an earlier
-                    # scan found git would not answer for this file: the
+                    # scan found git would give nothing for this file: the
                     # credential scan reads every file this one reads, and
                     # names it.
                     continue
-                # This scan's own read did not answer, after the scans before
-                # it read the file: nothing else names it.
+                # This scan's own read gave nothing, by a timeout or an error
+                # exit, after the scans before it read the file: nothing else
+                # names it.
                 warnings.append(
                     f"SACROSANCT WARNING: staged file {f} could not be read by the "
-                    "direct-API scan (git did not answer); that scan did not run")
+                    f"direct-API scan ({_git_gave_nothing(content)}); "
+                    "that scan did not run")
                 continue
             for pattern, description in direct_api_patterns:
                 if re.search(pattern, content, re.IGNORECASE):
@@ -429,7 +473,7 @@ def check_hardcoded_secrets(staged_files, unreadable=None):
         List of error messages for any violations found
     """
     errors = []
-    unreadable = set() if unreadable is None else unreadable
+    unreadable = {} if unreadable is None else unreadable
 
     # Patterns that suggest hardcoded secrets
     secret_patterns = [
@@ -479,8 +523,8 @@ def check_hardcoded_secrets(staged_files, unreadable=None):
     for f in staged_files:
         if f.endswith(code_extensions):
             content = _staged_content(f, unreadable)
-            if content is None:
-                errors.append(_could_not_read(f))
+            if not isinstance(content, str):
+                errors.append(_could_not_read(f, content))
                 continue
             for pattern, description in secret_patterns:
                 matches = re.findall(pattern, content, re.IGNORECASE)
@@ -542,7 +586,7 @@ def main():
 
         # Collect all errors and warnings
         security_errors = []
-        unreadable = set()  # staged files git did not answer for
+        unreadable = {}  # staged files git gave nothing to scan for, and why
         warnings = []
 
         # --- SACROSANCT Security Checks ---

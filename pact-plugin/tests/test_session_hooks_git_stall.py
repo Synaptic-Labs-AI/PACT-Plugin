@@ -10,13 +10,13 @@ Summary: The session hooks, each run as its own process with a `git` on PATH
          spelling a registered hook is launched with, and off again for a
          script that sits in the hooks directory without being registered,
          or beside a hooks.json that cannot be read or cannot be walked; the
-         guard's hooks.json cache does not carry over from one test to the
-         next; and the commit check asks every question about the other
-         files after one slow answer, and blocks, naming the file once, when
-         a read of one staged file never answers: a staged file git did not
-         answer for is read once in one run, and a block that names only
-         such files is headed as a failed commit check in which no violation
-         was found.
+         guard's hooks.json cache and the note do not carry over from one
+         test to the next; and the commit check asks every question about
+         the other files after one slow answer, and blocks, naming the file
+         once, when a read of one staged file never answers: a staged file
+         git did not answer for is read once in one run, and a block that
+         names only such files is headed as a failed commit check in which
+         no violation was found.
 Used by: pytest. Real hook scripts and real repositories; the fake git is
          tests/fixtures/fake_git.py, the frames tests/fixtures/role_frames.py.
          No resolver is patched. About 54 s of real waits: eight waits of
@@ -34,10 +34,10 @@ Used by: pytest. Real hook scripts and real repositories; the fake git is
 Counter-test, measured by a source-only revert of the note (both production
 files, git_helpers.py and project_scope.py, restored from the base commit,
 these tests left in place):
-  this file alone (40 tests): 29 failed, 10 passed, 1 error. Red: the five
+  this file alone (41 tests): 29 failed, 10 passed, 2 errors. Red: the five
     blocked or launch-count arms, which each wait more than once (the blocked
     start, the nested worktree blocked only there, the include FIFO, the
-    listing that stalls alone, the first prompt); the fourteen arms of the
+    listing that stalls alone, the first prompt); the thirteen arms of the
     guard that answer it, the pre-fix helper having none; the seven
     scratch-tree hooks.json arms of the membership check, which it has
     neither; the three arms whose script passes the note's parameter, which
@@ -45,11 +45,12 @@ these tests left in place):
     one with a registered name outside it, and an unregistered script at
     process level); and the hooks.json pin, which reads hooks.json with the
     guard's own reader, absent from the pre-fix helper.
-    The error is the cache arm, whose fill reads a cache the pre-fix helper
-    does not keep. Green: the healthy and fast-refusal arms and the four
-    commit-check arms; the commit check is not one of the reverted files.
-  with tests/test_git_unanswered_note.py in one session (97 tests):
-    29 failed, 10 passed, 115 errors.
+    The errors are the two cache arms, for the hooks.json cache and for the
+    note, whose fills read what the pre-fix helper does not keep. Green: the
+    healthy and fast-refusal arms and the four commit-check arms; the commit
+    check is not one of the reverted files.
+  with tests/test_git_unanswered_note.py in one session (210 tests):
+    29 failed, 10 passed, 120 errors.
 """
 
 from __future__ import annotations
@@ -399,7 +400,8 @@ def test_a_staged_file_list_git_does_not_answer_for_blocks_the_commit(tmp_path):
     lines = checked.proc.stderr.splitlines()
     assert lines[0] == "Error: PACT commit check failed", lines
     assert lines[2] == ("* COMMIT CHECK INCOMPLETE: the staged file list could not be "
-                        "read (git did not answer within 5 s); no file was scanned"), lines
+                        "read (git did not answer within 5 s or could not be started); "
+                        "no file was scanned"), lines
     assert lines[-1] == ("No violation was found: the staged file list could not be "
                          "read, so no file was scanned."), lines
     assert not any("SACROSANCT" in line or "VIOLATION" in line for line in lines), lines
@@ -408,16 +410,22 @@ def test_a_staged_file_list_git_does_not_answer_for_blocks_the_commit(tmp_path):
 def test_a_staged_file_list_git_exits_non_zero_for_blocks_the_commit(tmp_path):
     """The commit is run in a directory that is not a repository. git answers
     the list with an error exit (129 for `git diff` on 2.56.1; 128 for
-    `rev-parse`), which before read as an empty list and let the commit
-    through. Now the commit is blocked with that exit code named, and the
-    list is the only question asked of git."""
+    `rev-parse`) and writes its reason, which before read as an empty list
+    and let the commit through. Now the commit is blocked with that exit
+    code named and git's own first stderr line after it, and the list is the
+    only question asked of git."""
     world = fake_git.world(tmp_path)
     plain = world.root / "plain"
     plain.mkdir()
     fake_git.fake_git(world.bin, world.log, "real")
     question = ["diff", "--name-only", "--cached", "--diff-filter=d", "-z"]
-    code = subprocess.run(["git", *question], cwd=str(plain), capture_output=True).returncode
+    asked = subprocess.run(["git", *question], cwd=str(plain), capture_output=True)
+    code = asked.returncode
     assert code != 0
+    # git's reason is the first line it wrote; this arm needs one to carry.
+    written = asked.stderr.decode("utf-8", "surrogateescape").splitlines()
+    reason = next((line.strip() for line in written if line.strip()), "")
+    assert reason, "git wrote no reason for its error exit"
     frame = fake_git.frame(captured_pretooluse_lead_inprocess, plain,
                            tool_name="Bash", tool_input={"command": "git commit -m x"})
 
@@ -431,7 +439,8 @@ def test_a_staged_file_list_git_exits_non_zero_for_blocks_the_commit(tmp_path):
     lines = checked.proc.stderr.splitlines()
     assert lines[0] == "Error: PACT commit check failed", lines
     assert lines[2] == ("* COMMIT CHECK INCOMPLETE: the staged file list could not be "
-                        f"read (git exited {code}); no file was scanned"), lines
+                        f"read (git exited {code}: {reason}); "
+                        "no file was scanned"), lines
     assert lines[-1] == ("No violation was found: the staged file list could not be "
                          "read, so no file was scanned."), lines
     assert not any("SACROSANCT" in line or "VIOLATION" in line for line in lines), lines
@@ -769,6 +778,27 @@ def test_the_hooks_json_cache_is_empty_at_the_start_of_every_test(_hooks_json_ca
     and the order of the tests is immaterial for it too."""
     assert _hooks_json_cache_filled not in git_helpers._REGISTERED_HOOKS
     assert git_helpers._REGISTERED_HOOKS == {}
+
+
+@pytest.fixture(scope="module")
+def _note_armed(tmp_path_factory) -> tuple:
+    """Write one entry to the note, for a directory no test asks about, and
+    name the entry. A fixture of the module's scope is set up before the
+    reset of the function's scope that every test gets, so that reset is all
+    that stands between this entry and the first line of the test that asks
+    for it."""
+    entry = (str(tmp_path_factory.mktemp("asked-by-no-test")), "rev-parse")
+    git_helpers._UNANSWERED[entry] = 5
+    return entry
+
+
+def test_the_note_is_empty_at_the_start_of_every_test(_note_armed):
+    """What an earlier setup left in the note, a test does not see. The reset
+    tests/conftest.py gives every test empties the note beside the hooks.json
+    cache, so an entry one test armed is gone before the next test starts,
+    and the order of the tests is immaterial for it too."""
+    assert _note_armed not in git_helpers._UNANSWERED
+    assert git_helpers._UNANSWERED == {}
 
 
 def _unregistered_scripts() -> list[str]:

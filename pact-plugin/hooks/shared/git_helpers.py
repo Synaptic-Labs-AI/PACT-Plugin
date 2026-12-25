@@ -206,9 +206,12 @@ def _asking_directory(args: Sequence[str]) -> "Optional[str]":
     one, or one given no directory. So do git's own `--git-dir` and
     `--work-tree` options, separated or attached (`--git-dir=<path>`,
     `--work-tree=<path>`): such a command names its repository, or its work
-    tree, itself and asks about no directory. The options are git's own
-    only before the subcommand, or beside a subcommand that has no such
-    flag; after `rev-parse`, `--git-dir` is that command's flag, which asks
+    tree, itself and asks about no directory. The options are git's own only
+    before the subcommand. Beside one, git refuses them and runs nothing
+    (`git worktree list --git-dir=<path>` exits 129 with `error: unknown
+    option`); this rule answers None for that placement as well, so such a
+    command is never answered from the note, whichever way git treats it
+    later. After `rev-parse`, `--git-dir` is that command's flag, which asks
     which repository the directory is in, so `rev-parse --git-dir` stays
     keyed. A call answered None here is keyed nowhere, so the note neither
     answers it nor records its timeout: it is launched every time."""
@@ -274,9 +277,12 @@ def _hook_commands(node: Any) -> Iterator[str]:
 # waited}. Only the timeout of a call that names a family in
 # `skip_after_timeout` writes an entry, and only a later call in that
 # directory, in a hook process and while no pass is open, is answered from
-# it: a call of the same family, or a worktree listing after a rev-parse
-# wait (see `run_git`).
+# it: a call of the same family (see `run_git`).
 _UNANSWERED: "dict[tuple[str, str], float]" = {}
+
+# The question families `skip_after_timeout` takes. "" is not one of them: it
+# leaves the note off.
+_SKIP_FAMILIES = frozenset({"rev-parse", "worktree-list"})
 
 
 def run_git(
@@ -295,8 +301,7 @@ def run_git(
     non-zero exits that the caller needs to triage on `returncode`). Returns
     None on TimeoutExpired or FileNotFoundError (fail-open), and for a skipped
     question: a call with a `skip_after_timeout` family that an earlier wait
-    in its directory already answers, of the same family or (for a worktree
-    listing) of a rev-parse (see below).
+    of the same family in its directory already answers (see below).
 
     `text=True` by default so stdout/stderr are str, not bytes. Callers that
     need raw bytes (e.g., binary git output) pass `text=False`.
@@ -314,25 +319,28 @@ def run_git(
              repository.
         skip_after_timeout: the question family of a READ that answers
              "unknown" on None, or whose callers do, asked in a hook process
-             ("rev-parse", "worktree-list"). "" leaves the note off. Lets a
-             later call of the same family in the same directory be answered
-             from the note (a rev-parse wait also answers a worktree listing),
-             and lets this call's own timeout be written there. Leave "" for a
-             reader that treats None as anything else.
+             ("rev-parse", "worktree-list"). "" leaves the note off. Any
+             other value raises ValueError before git is asked, so a family
+             misspelt at a call site is loud there and not a family no note
+             answers. Lets a later call of the same family in the same
+             directory be answered from the note, and lets this call's own
+             timeout be written there. Leave "" for a reader that treats None
+             as anything else.
 
     Outside a pass in a hook process, a call with a `skip_after_timeout`
     family asked in a directory where an earlier call of the same family
     already ran out of a wait at least as long as `timeout` is not launched:
-    None is returned at once, the value a timeout gives. One family covers
-    another, one way: a rev-parse wait also answers a later worktree listing
-    in that directory. A listing's wait answers only listings: a listing can
-    stall alone, on a linked worktree that does not respond, while rev-parse
-    in the same checkout answers, so it must not silence the rev-parse
-    questions that recover the root. A call with no family is never answered
-    from the note and never writes it. A command with git's own `--git-dir`
-    option, before the subcommand or attached as `--git-dir=<path>`, names
-    its repository and is never skipped; `rev-parse --git-dir` is that
-    command's flag and is asked about the directory like any other question.
+    None is returned at once, the value a timeout gives. The note answers
+    only its own family: a rev-parse wait answers no worktree listing, and a
+    listing's wait answers no rev-parse question. A listing can stall alone,
+    on a linked worktree that does not respond, while rev-parse in the same
+    checkout answers, so its wait must not silence the rev-parse questions
+    that recover the root. A call with no family is never answered from the
+    note and never writes it. A command with git's own `--git-dir` or
+    `--work-tree` option, before the subcommand or attached as
+    `--git-dir=<path>`, names its repository, or its work tree, and is never
+    skipped; `rev-parse --git-dir` is that command's flag and is asked about
+    the directory like any other question.
     The directory is the working directory, or the one named by a single
     leading, separated `-C <dir>`: any other `-C` (attached to its directory,
     after another argument, or a second one) has no key, so the call is
@@ -362,11 +370,16 @@ def run_git(
             env=env,
         )
 
+    if skip_after_timeout != "" and skip_after_timeout not in _SKIP_FAMILIES:
+        raise ValueError(
+            f"skip_after_timeout takes a question family or an empty string, "
+            f"not {skip_after_timeout!r}")
+
     # The asking directory while the note applies, else None: the caller
     # named no family, the timeout is not a number, a pass is open, the
     # process is not a hook, the command names its own repository with a
-    # `--git-dir` option, the asking directory does not resolve, or the
-    # command does not name one directory (the last three in
+    # `--git-dir` or `--work-tree` option, the asking directory does not
+    # resolve, or the command does not name one directory (the last three in
     # `_asking_directory`). Such a call is never answered from the note and
     # writes nothing. The pass comes before the guard, which costs two stats
     # and is not needed inside a pass.
@@ -379,20 +392,11 @@ def run_git(
     ):
         where = _asking_directory(args)
     key = None if where is None else (where, skip_after_timeout)
-    notes = [key] if key is not None else []
-    if key is not None and skip_after_timeout == "worktree-list":
-        # One family covers another, one way only: a rev-parse that does not
-        # answer means the repository's own git files cannot be read, so its
-        # listing would not answer either. A listing can stall alone, on a
-        # linked worktree that does not respond, so its wait is read by no
-        # other family.
-        notes.append((where, "rev-parse"))
     # A skip needs a positive noted wait: a call with a zero or negative
     # `timeout` is asked even where nothing is noted (0 <= 0).
-    for note in notes:
-        noted = _UNANSWERED.get(note, 0)
-        if 0 < noted and timeout <= noted:
-            return None
+    noted = _UNANSWERED.get(key, 0) if key is not None else 0
+    if 0 < noted and timeout <= noted:
+        return None
 
     try:
         if once_per_pass:
