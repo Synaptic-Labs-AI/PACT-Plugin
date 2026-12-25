@@ -864,16 +864,16 @@ class TestReviewScratchLifecycle:
          "how to tell a backgrounded sweep and one that ended without finishing from the tool result"),
         ("Dispatch: `begin` refused",
          "On exit 1 or 2, fix the flag, root, round, session, label or environment setting the message names and "
-         "re-run as **Dispatch: re-run limits** allows, except that a `root moved` refusal follows **Dispatch: root moved** "
-         "and an `another review-scratch command is working in root` refusal follows **Dispatch: root in use**.",
+         "re-run as **Dispatch: re-run limits** allows, except that a `root moved` refusal, or one printed with a `root moved since` warning, "
+         "follows **Dispatch: root moved** and an `another review-scratch command is working in root` refusal follows **Dispatch: root in use**.",
          "the re-run of an exit-1/2 refusal and its root-moved and root-in-use exceptions"),
         ("Dispatch: root moved", "Re-run the same `begin` with the same label as **Dispatch: re-run limits** allows;",
          "the cold root-moved re-run, with or without an aside path"),
         ("Dispatch: root moved",
-         "before each re-run, when the refusal names an aside path, wait until that path is gone, up to 10 minutes.",
+         "before each re-run, when the refusal or a `root moved since` warning names an aside path, wait until that path is gone, up to 10 minutes.",
          "the cold wait for a named aside before each re-run"),
         ("Dispatch: aside still there",
-         "If the aside path a `root moved` refusal names is still there after 10 minutes, do not re-run: tell the user the "
+         "If the aside path a `root moved` refusal or `root moved since` warning names is still there after 10 minutes, do not re-run: tell the user the "
          f"aside path, that `begin` proceeds once the aside has been unchanged for {LEFTOVER_AGE} and then renames it back "
          "to the root's name, keeping its rounds unless a sweep has discarded the aside first, that if no sweep "
          "is running, renaming the aside back to the root's name and at once running the same script's `prune` with the "
@@ -1272,7 +1272,7 @@ class TestReviewScratchLifecycle:
          "When a `begin` exits 1 or 2, act on the first of these that its refusal or error fits:",
          "the order in which a refusal is matched"),
         ("Review scratch: refusals",
-         "(1) `root moved`: follow **Review scratch: root moved**;",
+         "(1) `root moved`, or any refusal printed with a `root moved since` warning: follow **Review scratch: root moved**;",
          "the root-moved route"),
         ("Review scratch: refusals",
          "(2) `another review-scratch command is working in root`: follow **Dispatch: root in use**;",
@@ -1325,8 +1325,8 @@ class TestReviewScratchLifecycle:
          "other warm-lane `begin` for the round.",
          "the free-space threshold of each warm-lane begin"),
         ("Review scratch: root moved",
-         "Re-run that `begin` as **Dispatch: re-run limits** allows; before each re-run, when the refusal names an aside path "
-         "(`root moved aside by a sweep`), wait until that path is gone, up to 10 minutes.",
+         "Re-run that `begin` as **Dispatch: re-run limits** allows; before each re-run, when the refusal (`root moved aside by a "
+         "sweep`) or a `root moved since` warning names an aside path, wait until that path is gone, up to 10 minutes.",
          "the warm root-moved re-run and the aside wait before each"),
         ("Review scratch: aside still there",
          "If the path is still there after 10 minutes, do not re-run: tell the user what **Dispatch: aside still there** says "
@@ -3046,21 +3046,22 @@ RE_RUN_COUNT = re.compile(
 
 
 def _begin_re_run_counts(text: str) -> list[str]:
-    """Each count of a begin's re-runs in text, one paragraph at a time; a sentence about an `end` or the same sweep is
-    skipped, any other is searched whether or not its paragraph names `begin`."""
+    """Each count of a begin's re-runs in text, one paragraph at a time; a sentence that names `end` or the same sweep and
+    not `begin` is skipped, any other is searched whether or not its paragraph names `begin`."""
     return [
         hit.group()
         for block in re.split(r"\n[ \t]*\n", text)
         for sentence in re.split(r"(?<=[.;:]) ", " ".join(block.split()))
-        if "`end`" not in sentence and "same sweep" not in sentence
+        if "`begin" in sentence or ("`end`" not in sentence and "same sweep" not in sentence)
         for hit in RE_RUN_COUNT.finditer(sentence)
     ]
 
 
 def test_the_limits_on_re_running_begin_stand_in_one_paragraph():
     """How often a begin is re-run is stated in **Dispatch: re-run limits** only: its
-    text is bound whole, so a changed count reds here, and so does a count in any other
-    paragraph of the **Dispatch** or **Review scratch** sub-steps. The rest of the file is not searched."""
+    text is bound whole, so a changed count reds here, and so does a count that
+    _begin_re_run_counts finds in any other paragraph of the **Dispatch** or **Review
+    scratch** sub-steps. The rest of the file is not searched."""
     dispatch = _dispatch_block()
     limits = _substep(dispatch, "Dispatch: re-run limits")
     assert " ".join(limits.split()) == RE_RUN_LIMITS
@@ -3090,6 +3091,8 @@ def test_the_limits_on_re_running_begin_stand_in_one_paragraph():
     "Run the same `begin` a single time after that.",
     "Run the same `begin` up to five times.",
     "Run the same `begin` until it succeeds.",
+    "Re-run the same `begin` up to five times before you run `end`.",
+    "Re-run the same `begin` twice, then run the same sweep.",
 ])
 def test_the_re_run_count_search_finds_each_earlier_or_likely_wording(old):
     """The search above is not blind: it finds each wording these limits had before and
