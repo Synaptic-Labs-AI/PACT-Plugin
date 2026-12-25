@@ -502,23 +502,23 @@ last, which no sweep changes; one with a marker dated over {FUTURE_SLACK_SECONDS
 used before all of those, and one with no marker as used least recently) back
 to the root's name, so its rounds are kept, except any the sweep had started to
 delete ('begin renamed ASIDE ... back to ROOT'); it makes a new root only when
-there is none or the rename fails for a lasting error. The sweep of a begin
-that makes a root or renames one back leaves every aside of this session's tag
-in place; a later begin's sweep deletes one it judges idle, so copy what is
-needed out of it first. When begin makes a new root, or renames one back, while
-another aside of this session's tag remains, unless its own marker names
-another session (looked for after the sweep, when begin runs one, or as begin
-stops, when it stops before that), it warns 'root moved aside by a sweep ...
+there is none or the rename fails for a lasting error. A begin's sweep leaves
+every aside of this session's tag in place, without a line; the sweep command
+or another session's sweep can delete one it judges idle. When another aside of
+this session's tag remains, unless its own marker names another session (looked
+for as begin ends), every begin whose arguments and --root are accepted warns,
+unless nothing is at the root's name by then, 'root moved aside by a sweep ...
 holds a different root', naming every such aside that has no group or other
 permission, with the reason when its marker cannot be read or is not a session
-tag. An aside may hold later rounds than the root: once no sweep is running,
-copy what is needed out of them, to a place outside any review root, and never
-rename one over the root. A root that begin makes and that vanishes before
-begin opens it is a creation failure (exit 1, 'cannot create root'). One that
-vanishes between that open and its lock is made again, and refused like a moved
-root (exit 2) once that has happened {ROOT_LOCK_OPENS} times; one that vanishes later, before
-begin's last check of it, stops begin with exit 1, 2 or, when free space is
-short, 3.
+tag; when that look fails, it warns 'could not look for other roots of this
+session: ERROR'. An aside may hold later rounds than the root: once no sweep is
+running, copy what is needed out of them, to a place outside any review root,
+and never rename one over the root. A root that begin makes and that vanishes
+before begin opens it is a creation failure (exit 1, 'cannot create root'). One
+that vanishes between that open and its lock is made again, and refused like a
+moved root (exit 2) once that has happened {ROOT_LOCK_OPENS} times; one that vanishes later,
+before begin's last check of it, stops begin with exit 1, 2 or, when free space
+is short, 3.
 
 When a delete of the round --label names was started and not finished (see
 Unfinished deletes in review-scratch --help), begin removes what is left of it
@@ -638,8 +638,7 @@ then ('root moved since begin opened it', except on exit 3), unless the refusal
 says so; a round made by a begin that exits 0 or 4 with that warning is not at
 the paths it prints, so do not use it and re-run begin. A begin refused because
 its root moved names every such aside, its own root's included, when another
-directory is at the root's name by then, since the re-run uses that one and
-does not look for them.
+directory is at the root's name by then.
 
 Output: one JSON object on stdout when the round is created (also on exit 4),
 none on exit 1, 2, 3 or 5. Keys: root, round_dir, scratch_dir, tmp, tmpdir_len,
@@ -653,19 +652,21 @@ that is still there is named in failed= (exit 4); a warning says when the root
 was moved or replaced. A round missing under --root reports absent= (exit 0);
 when a sweep moved this session's root aside, a warning names every such aside
 that has no group or other permission, unless the aside's own marker names
-another session. One whose marker cannot be read, or is not a session tag, is
-named, when the root is absent, as one 'begin will not rename back': copy what
-is needed out of it, to a place outside any review root, once no sweep is
-running. When the root is absent, renaming one aside back to the root once no
-sweep is running and at once running {REFRESH_COMMAND} on it (until then another
-session's sweep can delete it as idle) keeps what it holds, except any round
-the sweep had started to delete, and what is needed is copied out of any other
-the same way; when a different root holds the root's name, an aside may hold
-later rounds than it, so copy what is needed out of the asides the same way
-once no sweep is running and never rename one over the root. Once no such aside
-has changed for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds the root absent renames the most
-recently used one back; a sweep can discard any aside it judges idle, that one
-too until a begin has renamed it back.
+another session. A warning 'could not look for other roots of this session:
+ERROR' says that an aside may be there unnamed. One whose marker cannot be
+read, or is not a session tag, is named, when the root is absent, as one 'begin
+will not rename back': copy what is needed out of it, to a place outside any
+review root, once no sweep is running. When the root is absent, renaming one
+aside back to the root once no sweep is running and at once running
+{REFRESH_COMMAND} on it (until then another session's sweep can delete it as
+idle) keeps what it holds, except any round the sweep had started to delete,
+and what is needed is copied out of any other the same way; when a different
+root holds the root's name, an aside may hold later rounds than it, so copy
+what is needed out of the asides the same way once no sweep is running and
+never rename one over the root. Once no such aside has changed for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin
+that finds the root absent renames the most recently used one back; a sweep can
+discard any aside it judges idle, that one too until a begin has renamed it
+back.
 """
 
 HELP_PRUNE = f"""\
@@ -720,40 +721,42 @@ not, is no longer at that path; when prune finds it there as it goes to remove
 the root, it also exits 4, with 'root changed before removal' in failed=. A
 prune with --keep above 0 warns too when its root was moved aside or replaced
 by the time it ends, and a refused one says where it now is. Every prune that
-is not refused and finds other asides of this session's tag names them, as end
-does. With --keep 0 it also names each file named like a round it removes (only
-in a private root; elsewhere such a file keeps the root, with a 'not a
-directory' warning) on its own line after the summary line, as 'review-scratch:
-prune removed PATH (not a round)'; the session marker and the sweep record
-files go unnamed. prune removes only the very directories it listed. A round
-made after it listed the root, at a new name or at the name of a round it
-removed, is never removed; with --keep 0 it is kept with 'prune kept PATH: a
-round made after prune listed the root, so the root is kept', one put in just
-before prune removes the root included (unless the root is moved aside or
-replaced first, see above); with --keep above 0 it is kept without a warning. A
-listed round that changed before prune starts to remove it (its name removed
-and made again, even on the same inode, or entries added or removed in it: its
-ctime differs from the listing's) is kept with 'prune kept PATH: it changed
-after prune listed the root', to which --keep 0 adds ', so the root is kept';
-one that changed while prune listed the root takes no kept slot. In both cases,
-with --keep 0, the root stays (root=left), and so does its marker unless prune
-had already removed it. A listed round it cannot hold open to check is kept the
-same way, with 'prune kept PATH: cannot hold it open to check it is the round
-listed: ERROR', with the same addition under --keep 0, where ERROR is the
-open's error or, for a round past half the soft RLIMIT_NOFILE, 'N rounds are
-held open already, half the descriptor limit; a later run removes it'. A listed
-round already gone counts as pruned. A root that is absent reports kept=-
-pruned=- skipped=- and exits 0; when a sweep moved it aside, a warning names
-every such aside that has no group or other permission, unless the aside's own
-marker names another session (one whose marker cannot be read, or is not a
-session tag, is named as one 'begin will not rename back', to copy out of):
-once no sweep is running, renaming one aside back to the root and at once
-running {REFRESH_COMMAND} on it (until then another session's sweep can delete it
-as idle) keeps its rounds, except any the sweep had started to delete (copy
-what is needed out of any other, to a place outside any review root). Once no
-such aside has changed for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds the root absent renames the
-most recently used one back; a sweep can discard any aside it judges idle, that
-one too until a begin has renamed it back. Prints no JSON.
+is not refused and does not exit 5 names the asides of this session's tag it
+finds, or warns that it could not look for them, as end does, except its own
+root moved aside with nothing left in it. With --keep 0 it also names each file
+named like a round it removes (only in a private root; elsewhere such a file
+keeps the root, with a 'not a directory' warning) on its own line after the
+summary line, as 'review-scratch: prune removed PATH (not a round)'; the
+session marker and the sweep record files go unnamed. prune removes only the
+very directories it listed. A round made after it listed the root, at a new
+name or at the name of a round it removed, is never removed; with --keep 0 it
+is kept with 'prune kept PATH: a round made after prune listed the root, so the
+root is kept', one put in just before prune removes the root included (unless
+the root is moved aside or replaced first, see above); with --keep above 0 it
+is kept without a warning. A listed round that changed before prune starts to
+remove it (its name removed and made again, even on the same inode, or entries
+added or removed in it: its ctime differs from the listing's) is kept with
+'prune kept PATH: it changed after prune listed the root', to which --keep 0
+adds ', so the root is kept'; one that changed while prune listed the root
+takes no kept slot. In both cases, with --keep 0, the root stays (root=left),
+and so does its marker unless prune had already removed it. A listed round it
+cannot hold open to check is kept the same way, with 'prune kept PATH: cannot
+hold it open to check it is the round listed: ERROR', with the same addition
+under --keep 0, where ERROR is the open's error or, for a round past half the
+soft RLIMIT_NOFILE, 'N rounds are held open already, half the descriptor limit;
+a later run removes it'. A listed round already gone counts as pruned. A root
+that is absent reports kept=- pruned=- skipped=- and exits 0; when a sweep
+moved it aside, a warning names every such aside that has no group or other
+permission, unless the aside's own marker names another session (one whose
+marker cannot be read, or is not a session tag, is named as one 'begin will not
+rename back', to copy out of): once no sweep is running, renaming one aside
+back to the root and at once running {REFRESH_COMMAND} on it (until then another
+session's sweep can delete it as idle) keeps its rounds, except any the sweep
+had started to delete (copy what is needed out of any other, to a place outside
+any review root). Once no such aside has changed for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds
+the root absent renames the most recently used one back; a sweep can discard
+any aside it judges idle, that one too until a begin has renamed it back.
+Prints no JSON.
 """
 
 HELP_SWEEP = f"""\
@@ -771,11 +774,11 @@ device' or 'mount point', recorded, to remove by hand once its session is dead.
 A moved-aside leftover that an interrupted sweep left behind
 (.pact-review-sweeping-*) is also a candidate: it is judged and, when idle,
 deleted like any other, including one that carries the sweeping session's own
-tag, except in the sweep of a begin that made its root or renamed it back. It
-reaches only entries directly under --parent. A session whose TMPDIR is another
-directory has its root there, out of this sweep's reach, so its leftovers stay
-until a session using that TMPDIR sweeps. --session must be exactly 8 lowercase
-hex characters; anything else exits 1.
+tag, except in a begin's sweep. It reaches only entries directly under
+--parent. A session whose TMPDIR is another directory has its root there, out
+of this sweep's reach, so its leftovers stay until a session using that TMPDIR
+sweeps. --session must be exactly 8 lowercase hex characters; anything else
+exits 1.
 
 A root is idle when no single-link file below it was modified or changed (its
 modification or change time) and no directory below it was modified (its
@@ -955,33 +958,34 @@ judge, the line says to remove it by hand once its session is dead. Otherwise
 the line says to remove it by hand once its session is dead, and, either way,
 it is kept while the entry it could not remove remains unchanged (the same
 device, inode and change time) or, when the aside itself could not be removed,
-while its device, inode and times are unchanged. An aside not moved since is
-not walked while the record holds, so its line does not call it stale: 'sweep
-kept PATH without judging it: cannot delete: ERROR (cached); remove it by hand
-once its session is dead'. A root renamed back, or an aside moved since that
-record was made (its session may have used it in between), is walked first and
-kept so only when it is judged stale; a round-start begin whose time budget is
-spent before its walk, or whose walk stops at its entry limit or time budget,
-keeps a root with no line, with the record unchanged, and neither lists it
-among the roots left for a later sweep nor asks for the sweep command; only
-when that begin is refused or fails after its sweep (exit 1, 2 or 3) does it
-name the root, as one an earlier sweep could not delete and this sweep did not
-finish checking, to remove by hand once its session is dead. Those walks count
-only changes made after the record's date; the record holds for two orphan ages
-after the failed delete, and no sweep renews it: a dead root stays kept, with
-the remove-by-hand line at each sweep, until the entry it could not remove is
-removed, replaced or changed (one fixed in place, as by a chmod, changes its
-change time, so the next sweep judges the root again) or cannot be looked up by
-a sweep, its times change (when the aside itself could not be removed), or
-those two orphan ages end. The next sweep that then judges it stale tries the
-delete again; one that fails again exits 4 again and starts a new record. That
-record is written only when you have your own root (pact-review-SESSION under
---parent), so without one each sweep that judges it stale tries the delete
-again, and the record of an aside not moved since lapses at the orphan age. All
-of the sweep's records live in that root, so they last only for the session
-that wrote them: wrap-up removes them with the root, so a new session's first
-round can warn about the entry limit again and try again a root that cannot be
-deleted.
+while its device, inode and times are unchanged. No such line comes when the
+directory the sweep judged is no longer at the aside's name by then. An aside
+not moved since is not walked while the record holds, so its line does not call
+it stale: 'sweep kept PATH without judging it: cannot delete: ERROR (cached);
+remove it by hand once its session is dead'. A root renamed back, or an aside
+moved since that record was made (its session may have used it in between), is
+walked first and kept so only when it is judged stale; a round-start begin
+whose time budget is spent before its walk, or whose walk stops at its entry
+limit or time budget, keeps a root with no line, with the record unchanged, and
+neither lists it among the roots left for a later sweep nor asks for the sweep
+command; only when that begin is refused or fails after its sweep (exit 1, 2 or
+3) does it name the root, as one an earlier sweep could not delete and this
+sweep did not finish checking, to remove by hand once its session is dead.
+Those walks count only changes made after the record's date; the record holds
+for two orphan ages after the failed delete, and no sweep renews it: a dead
+root stays kept, with the remove-by-hand line at each sweep, until the entry it
+could not remove is removed, replaced or changed (one fixed in place, as by a
+chmod, changes its change time, so the next sweep judges the root again) or
+cannot be looked up by a sweep, its times change (when the aside itself could
+not be removed), or those two orphan ages end. The next sweep that then judges
+it stale tries the delete again; one that fails again exits 4 again and starts
+a new record. That record is written only when you have your own root
+(pact-review-SESSION under --parent), so without one each sweep that judges it
+stale tries the delete again, and the record of an aside not moved since lapses
+at the orphan age. All of the sweep's records live in that root, so they last
+only for the session that wrote them: wrap-up removes them with the root, so a
+new session's first round can warn about the entry limit again and try again a
+root that cannot be deleted.
 
 Not closed: what a process inside the tree writes after the re-check, or during
 it into a directory the re-check has already listed, can be deleted; without
@@ -2476,9 +2480,9 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
     as it reads it, collects the names of its subdirectories, and closes the
     listing before it descends, so each level holds one descriptor and memory
     grows with subdirectories, not entries. There is no depth cap: a tree deeper
-    than the descriptor limit allows fails with EMFILE and is kept, so end and
-    prune report it as a leftover (exit 4); the sweep only deletes a tree its walk
-    accepted (WALK_DEPTH_LIMIT levels). A subdirectory is rmdir'd once its own
+    than the descriptor limit allows fails with EMFILE once files at its upper
+    levels are gone, and end and prune report the rest as a leftover (exit 4);
+    the sweep only deletes a tree its walk accepted (WALK_DEPTH_LIMIT levels). A subdirectory is rmdir'd once its own
     subdirectories are done; when that rmdir finds it not empty (an entry the
     listing did not return, or one made since), it is reopened by name under its
     parent and listed and cleared once more before the failure is recorded. A name
@@ -3215,13 +3219,18 @@ def _clear_lane_tmps_once(round_path, failures, warnings, parent_fd, name, seen)
 
 def _clear_retrying(clear_once, round_path, failures, warnings, parent_fd, name, seen):
     """Run clear_once, retrying once with the retry's failures replaced; a warning the
-    first try gave is not repeated."""
+    first try gave is not repeated. When a try raises, the failures of every try so far
+    are kept, each path once."""
     start = len(warnings)
+    earlier = []
     for attempt in range(2):
         attempt_failures = []
         tried = len(warnings)
         try:
             clear_once(round_path, attempt_failures, warnings, parent_fd, name, seen=seen)
+        except Exception:
+            failures.extend(dict([*earlier, *attempt_failures]).items())
+            raise
         finally:
             warnings[tried:] = [item for item in warnings[tried:] if item not in warnings[start:tried]]
         if not attempt_failures:
@@ -3229,6 +3238,7 @@ def _clear_retrying(clear_once, round_path, failures, warnings, parent_fd, name,
         if attempt == 1 or _identity_changed(attempt_failures):
             failures.extend(attempt_failures)
             return
+        earlier = attempt_failures
 
 
 def clear_tmp(round_path, failures, warnings, parent_fd, name, seen):
@@ -3955,6 +3965,7 @@ def fresh_root_warning(deleted, path, kind, present=True):
 
 
 def _name_taken_at(dir_fd, name):
+    """Whether anything is at name; an error reads as taken, since it does not show the name free."""
     try:
         os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
     except FileNotFoundError:
@@ -4458,7 +4469,7 @@ def _write_sweep_cache(own_fd, records, previous, seen, warnings):
 
 def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                dry_run, warnings, result, cache_in=None, cache_out=None,
-               deadline=None, left=None, spare_own=False):
+               deadline=None, left=None):
     """Judge and, when stale, remove one parent entry; the order is fixed.
 
     cache_in holds the roots an earlier sweep kept unjudged (see
@@ -4475,7 +4486,7 @@ def _sweep_one(parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
     """
     return _SweepCandidate(
         parent_fd, pdisp, name, own_session, parent_dev, threshold_s, dry_run,
-        warnings, result, cache_in, cache_out, deadline, left, spare_own,
+        warnings, result, cache_in, cache_out, deadline, left,
     ).run()
 
 
@@ -4494,11 +4505,11 @@ class _SweepCandidate:
     new_display: str
 
     def __init__(self, parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
-                 dry_run, warnings, result, cache_in, cache_out, deadline, left, spare_own):
+                 dry_run, warnings, result, cache_in, cache_out, deadline, left):
         self.parent_fd, self.pdisp, self.name = parent_fd, pdisp, name
         self.own_session, self.parent_dev, self.threshold_s = own_session, parent_dev, threshold_s
         self.dry_run, self.warnings, self.result = dry_run, warnings, result
-        self.deadline, self.spare_own = deadline, spare_own
+        self.deadline = deadline
         self.display = os.path.join(pdisp, name)
         self.cache_in = {} if cache_in is None else cache_in
         self.cache_out = {} if cache_out is None else cache_out
@@ -4824,7 +4835,8 @@ class _SweepCandidate:
             return self.skip("vanished")
         except OSError as exc:
             return self.kept_on_error(f"unreadable: {_error_text(exc)}", _judged_again(exc))
-        if self.spare_own and self.leftover_match and self.tag == self.own_session:
+        if self.deadline is not None and self.leftover_match and self.tag == self.own_session:
+            # Only a begin's sweep has a deadline: such an aside may hold rounds nobody was told of.
             self.keep_record(self.st)
             return self.skip("own session")
         reason = _candidate_unsafe(self.st, self.parent_dev)
@@ -5343,9 +5355,13 @@ class _SweepCandidate:
         restored = None
         try:
             ast = os.stat(self.new, dir_fd=self.parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return
         except OSError:
             ast = None
-        if ast is not None and (ast.st_dev, ast.st_ino) == (self.fst.st_dev, self.fst.st_ino):
+        if ast is not None:
+            if (ast.st_dev, ast.st_ino) != (self.fst.st_dev, self.fst.st_ino):
+                return  # as above: what is at the name now, if anything, was never judged
             record = {
                 "dev": ast.st_dev, "ino": ast.st_ino, "mtime_ns": ast.st_mtime_ns,
                 "ctime_ns": ast.st_ctime_ns,
@@ -5434,16 +5450,15 @@ class _SweepCandidate:
 
 
 def sweep_parent(parent, own_session, orphan_hours, dry_run, warnings, result=None,
-                 deadline=None, left=None, spare_own=False):
+                 deadline=None, left=None):
     """Remove other sessions' review roots under parent that are idle past the age.
-    spare_own keeps every aside of own_session: for a begin that made its root or renamed
-    it back, whose other asides may hold later rounds and were not named to anyone yet.
 
     Returns {"swept": [paths], "skipped": [{path, reason}], "failed": [{path, error}]}.
     A caller-supplied result is filled in place, so it keeps what was already
     swept when the sweep raises partway. With a deadline (a _monotonic() value)
     no root's walk starts after it passes and a first walk stops at it; each
-    such root is appended to left. A root the budget leaves after walking it (a
+    such root is appended to left. Every aside of own_session is then kept too, since
+    only a begin passes one. A root the budget leaves after walking it (a
     first walk that ran out, a stale root left unmoved, a re-check that ran out
     and moved it back) is recorded so the next budgeted sweep skips it (also
     appended to left) while the record holds, and visits it last once it lapses.
@@ -5482,7 +5497,7 @@ def sweep_parent(parent, own_session, orphan_hours, dry_run, warnings, result=No
                 _sweep_one(
                     parent_fd, pdisp, name, own_session, parent_dev, threshold_s,
                     dry_run, warnings, result, cache_in, cache_out,
-                    deadline=deadline, left=left, spare_own=spare_own,
+                    deadline=deadline, left=left,
                 )
             if own_fd is not None and not dry_run:
                 _write_sweep_cache(own_fd, cache_out, cache_in, seen, warnings)
@@ -5601,19 +5616,20 @@ def _refuse_passing(exc):
         ) from exc
 
 
-def _own_tag_asides(root_real, session, strict=False):
+def _own_tag_asides(root_real, session, failed):
     """(path, lstat) of each aside of this session's tag beside root_real that a
     candidate check accepts, in name order; none when the parent cannot be read.
-    With strict a passing error refuses (_refuse_passing).
+    failed is called with each error but a missing parent or aside.
     """
     parent = os.path.dirname(root_real)
     try:
         parent_dev = os.stat(parent).st_dev
         with os.scandir(parent) as entries:
             names = sorted(entry.name for entry in entries if entry.name.startswith(SWEEPING_PREFIX))
+    except FileNotFoundError:
+        return []
     except OSError as exc:
-        if strict:
-            _refuse_passing(exc)
+        failed(exc)
         return []
     asides = []
     for name in names:
@@ -5623,9 +5639,10 @@ def _own_tag_asides(root_real, session, strict=False):
         aside = os.path.join(parent, name)
         try:
             st = os.lstat(aside)
+        except FileNotFoundError:
+            continue
         except OSError as exc:
-            if strict:
-                _refuse_passing(exc)
+            failed(exc)
             continue
         if _candidate_unsafe(st, parent_dev) is not None:
             continue
@@ -5651,7 +5668,7 @@ def root_moved_line(root_fd, root_real, session, command="begin"):
     except OSError:
         return None
     where = next(
-        (quoted(aside) for aside, st in _own_tag_asides(root_real, session)
+        (quoted(aside) for aside, st in _own_tag_asides(root_real, session, lambda _exc: None)
          if (st.st_dev, st.st_ino) == (held.st_dev, held.st_ino)),
         "an unknown place",
     )
@@ -5661,10 +5678,10 @@ def root_moved_line(root_fd, root_real, session, command="begin"):
     )
 
 
-def _own_asides(root_real, session, strict=False):
+def _own_asides(root_real, session, errors=None):
     """[(path, lstat, used, unread)] of the asides a sweep made of this session's root,
     in name order: the one rule begin's refusal, restore_own_aside and
-    own_aside_warning share. An aside whose own marker names another session is
+    own_aside_warnings share. An aside whose own marker names another session is
     not one of them.
 
     used is the marker's mtime, which only the session's own begin, end and prune
@@ -5673,18 +5690,20 @@ def _own_asides(root_real, session, strict=False):
     other date, above the -inf of an aside with no marker. unread is
     None for an aside begin can rename back (its marker names the session, or it
     has none and only its name carries the tag), else why its marker cannot be read,
-    or that it is not a session tag, which names no other session either. With strict a
-    passing error refuses (_refuse_passing).
+    or that it is not a session tag, which names no other session either. An error that
+    hides an aside goes to the list errors; without that list any passing error refuses
+    (_refuse_passing).
     """
     asides = []
-    for aside, st in _own_tag_asides(root_real, session, strict):
+    failed = _refuse_passing if errors is None else errors.append
+    for aside, st in _own_tag_asides(root_real, session, failed):
         used, unread = float("-inf"), None
         try:
             fd = os.open(aside, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         except FileNotFoundError:
             continue  # gone since the listing
         except OSError as exc:
-            if strict:
+            if errors is None:
                 _refuse_passing(exc)
             asides.append((aside, st, used, f"cannot open it: {_error_text(exc)}"))
             continue
@@ -5698,7 +5717,7 @@ def _own_asides(root_real, session, strict=False):
                 refreshed = os.stat(SESSION_MARKER, dir_fd=fd, follow_symlinks=False).st_mtime
                 used = refreshed if refreshed <= _now() + FUTURE_SLACK_SECONDS else -sys.float_info.max
         except (OSError, Refusal) as exc:
-            if strict:
+            if errors is None:
                 _refuse_passing(exc)
             unread = _error_text(exc) if isinstance(exc, OSError) else str(exc)
         finally:
@@ -5735,7 +5754,7 @@ def active_aside_refusal(root_real, session):
     listed or an entry that cannot be inspected counts as holding none, except for a
     passing error, which refuses.
     """
-    asides = _own_asides(root_real, session, strict=True)
+    asides = _own_asides(root_real, session)
     active = next(((aside, unread) for aside, st, _, unread in asides if _leftover_active(st)), None)
     if active is None:
         return None
@@ -5760,24 +5779,34 @@ def active_aside_refusal(root_real, session):
     )
 
 
-def own_aside_warning(root_real, session, root_present=False, held=None):
-    """The warning naming every aside of this session's root (_own_asides), whatever
-    its age, when a sweep left any, or None. held, the stat of the root the command holds,
-    leaves that root out while it is at its name (a sweep can move it aside and back during
-    the look), and decides root_present.
+def _look_failed_warning(exc):
+    error = quoted(f"{type(exc).__name__}: {_error_text(exc)}")
+    return f"review-scratch: warning: could not look for other roots of this session: {error}"
 
-    root_present: a different root holds the root's name, so no aside may be renamed
+
+def own_aside_warnings(root_real, session, emptied=None):
+    """The warning naming every aside of this session's root (_own_asides), whatever
+    its age, when a sweep left any, and one for each error that can hide an aside.
+    The directory at the root's name is left out (a sweep can move the root aside and back
+    during the look), and so is emptied, the stat of a root with nothing left in it.
+
+    When a different root holds the root's name, no aside may be renamed
     back over it; what is needed is copied out instead, and one whose marker cannot
     be read, or is not a session tag, is named with that reason. With several asides and
     no root, one can be renamed back and the others copied out; one whose marker
     begin cannot read, or is not a session tag, is only copied out.
     """
-    found = _own_asides(root_real, session)
-    if held is not None:
-        place = _root_at_name(root_real, held)
-        root_present = place != "gone"
-        if place == "here":
-            found = [item for item in found if (item[1].st_dev, item[1].st_ino) != (held.st_dev, held.st_ino)]
+    errors = []
+    found = _own_asides(root_real, session, errors)
+    failed = [_look_failed_warning(exc) for exc in errors]
+    root_present, left_out = True, [] if emptied is None else [emptied]
+    try:
+        left_out.append(os.lstat(root_real))
+    except FileNotFoundError:
+        root_present = False
+    except OSError:
+        pass  # no sign that the name is free
+    found = [item for item in found if not any(os.path.samestat(item[1], st) for st in left_out)]
     unreadable = [f"{quoted(aside)} ({unread})" for aside, _, _, unread in found if unread is not None]
     if root_present:
         asides = [quoted(aside) if unread is None else f"{quoted(aside)} ({unread})" for aside, _, _, unread in found]
@@ -5785,18 +5814,19 @@ def own_aside_warning(root_real, session, root_present=False, held=None):
         asides = [quoted(aside) for aside, _, _, unread in found if unread is None]
     warning = _aside_warning(root_real, asides, root_present) if asides else None
     if root_present or not unreadable:
-        return warning
+        return failed if warning is None else [warning, *failed]
     if warning is None:
         warning = f"review-scratch: warning: root moved aside by a sweep: {quoted(root_real)} is absent"
-    return (
+    return [
         f"{warning}; begin will not rename back {', '.join(unreadable)}, so once no sweep is "
         f"running, copy what you need out of {'it' if len(unreadable) == 1 else 'them'} "
-        f"to a place outside any review root"
-    )
+        f"to a place outside any review root",
+        *failed,
+    ]
 
 
 def _aside_warning(root_real, asides, root_present):
-    """own_aside_warning's text for asides, each quoted (with why its marker cannot be
+    """own_aside_warnings' text for asides, each quoted (with why its marker cannot be
     read, if so), that can be renamed back, or only copied out of when root_present.
     Begin can pass over the one with the latest rounds, so none is called older."""
     if len(asides) > 1:
@@ -5865,7 +5895,7 @@ def restore_own_aside(root_real, session, progress):
     GUARD_EVERY_UNLINKS files of the directory it was emptying, or gives the one
     directory it was entering the owner permissions it lacks (see remove_pinned_tree).
     """
-    aside = _aside_to_restore(_own_asides(root_real, session, strict=True))
+    aside = _aside_to_restore(_own_asides(root_real, session))
     if aside is None:
         return None
     try:
@@ -5876,9 +5906,11 @@ def restore_own_aside(root_real, session, progress):
     name, target = os.path.basename(aside), os.path.basename(root_real)
     try:
         if not _rename_noreplace_at(name, target, parent_fd):
-            if _name_taken_at(parent_fd, target):
+            try:  # not _name_taken_at: an error is no sign that the name is taken
+                os.stat(target, dir_fd=parent_fd, follow_symlinks=False)
                 return None
-            os.rename(name, target, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            except FileNotFoundError:
+                os.rename(name, target, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
         progress.restored = (
             f"review-scratch: warning: begin renamed {quoted(aside)}, an earlier root of "
             f"this session that a sweep moved aside, back to {quoted(root_real)}"
@@ -5893,9 +5925,9 @@ def restore_own_aside(root_real, session, progress):
 
 def prune_absent_root(root_real, session, keep):
     """prune's report for an absent root, naming this session's aside when a sweep left one."""
-    warning = own_aside_warning(root_real, session)
+    warnings = own_aside_warnings(root_real, session)
     sys.stderr.write(f"review-scratch: prune keep={keep} kept=- pruned=- skipped=-\n")
-    if warning is not None:
+    for warning in warnings:
         sys.stderr.write(warning + "\n")
     return OK
 
@@ -6153,9 +6185,7 @@ def cmd_end(args, progress=None):
     root_fd = _open_locked_root(root_real, "end")
     if root_fd is None:
         status = f"absent={quoted(round_dir)}"
-        aside_warning = own_aside_warning(root_real, args.session)
-        if aside_warning is not None:
-            warnings.append(aside_warning)
+        warnings.extend(own_aside_warnings(root_real, args.session))
     else:
         try:
             root_st = os.fstat(root_fd)  # before the delete: an error here removes nothing
@@ -6167,9 +6197,7 @@ def cmd_end(args, progress=None):
             if round_state is None:
                 status = f"absent={quoted(round_dir)}"
                 # A fresh root may have taken the name of one a sweep moved aside.
-                aside_warning = own_aside_warning(root_real, args.session, held=root_st)
-                if aside_warning is not None:
-                    warnings.append(aside_warning)
+                warnings.extend(own_aside_warnings(root_real, args.session))
             else:
                 if not stat.S_ISDIR(round_state.st_mode):
                     raise Refusal(
@@ -6297,7 +6325,8 @@ def cmd_prune(args, progress=None):
         if foreign:
             unsafe_left = True  # the root stays, with or without its marker
         gone = False
-        if args.keep == 0 and not unsafe_left and not failures:
+        emptied = args.keep == 0 and not unsafe_left and not failures
+        if emptied:
             if sys.platform == "darwin":
                 # An open directory cannot be removed there, so the lock ends here: a begin
                 # that waited for it can write its marker first, and the root is then left,
@@ -6316,7 +6345,7 @@ def cmd_prune(args, progress=None):
         if root_fd is not None:
             os.close(root_fd)
     # Before the last look at where the root is, so that look stays the last.
-    aside_warning = own_aside_warning(root_real, args.session, held=root_st)
+    aside_warnings = own_aside_warnings(root_real, args.session, root_st if emptied else None)
     root_report = ""
     if args.keep == 0:
         root_line = None
@@ -6355,8 +6384,7 @@ def cmd_prune(args, progress=None):
         place = _root_at_name(root_real, root_st)
         if place != "here":
             warnings.append(_moved_root_warning(root_real, place))
-    if aside_warning is not None:
-        warnings.append(aside_warning)
+    warnings.extend(aside_warnings)
     kept_labels = ",".join(label for _, label, _ in kept) or "-"
     pruned_labels = label_list(pruned)
     skipped_labels = ",".join(skipped) or "-"
@@ -6649,7 +6677,6 @@ def _open_begin_root(root_real, session, progress):
             raise Refusal(f"root exists and is not a directory: {quoted(root_real)}")
         check_dir_safety(root_real, "root")
     else:
-        progress.new_root = (root_real, session, None)
         # A fresh root made here would take the name the sweeper renames the root back to.
         refusal = active_aside_refusal(root_real, session)
         if refusal is not None:
@@ -6662,7 +6689,6 @@ def _open_begin_root(root_real, session, progress):
                 raise Refusal(refusal)
         else:
             root_state = path_state(root_real)
-            progress.new_root = (root_real, session, root_state)
             if root_state is not None:
                 if not stat.S_ISDIR(root_state.st_mode):
                     raise Refusal(f"root exists and is not a directory: {quoted(root_real)}")
@@ -6707,7 +6733,7 @@ def cmd_begin(args, progress=None):
     # uses it, so retargeting a symlinked --root component cannot
     # move the prune or the retained-tmp clears to another tree.
     root_real = validate_root(args.root, args.session)
-    progress.begin_root = (root_real, args.session, None)
+    progress.begin_root = (root_real, args.session)
 
     deadline = _monotonic() + ROOT_LOCK_SECONDS
     for _ in range(ROOT_LOCK_OPENS):
@@ -6726,8 +6752,6 @@ def cmd_begin(args, progress=None):
         warnings = progress.warnings
         if progress.restored is not None:
             warnings.append(progress.restored)
-        if progress.new_root is not None:
-            progress.new_root = (root_real, args.session, os.fstat(root_fd))
         # Same relaxation as end/prune, judged on the root as locked, before it is
         # tightened: inside a private root only a child's owner counts. A root found
         # open to group or other is not private on this run, so children made while it
@@ -6953,7 +6977,6 @@ def cmd_begin(args, progress=None):
                 sweep_result = sweep_parent(
                     parent, args.session, orphan_hours, False, sweep_warnings, sweep_result,
                     deadline=_monotonic() + SWEEP_BUDGET_SECONDS, left=sweep_left,
-                    spare_own=progress.new_root is not None,
                 )
             except Exception as exc:  # any failure of the sweep costs only the sweep; begin goes on
                 sweep_stop_line = sweep_stopped_warning(exc, sweep_result)
@@ -7000,17 +7023,6 @@ def cmd_begin(args, progress=None):
         exit3_sweep_lines = (
             ([] if sweep_skip else [sweep_summary]) + sweep_detail + quiet_lines if sweeps else []
         )
-        if progress.new_root is not None:
-            # Other asides of this session do not stop begin, but the root it made or
-            # renamed back takes their name; named after the sweep, which may have
-            # removed some of them. A begin that stops before this names them then.
-            # With its root off its name, those would include that root: it looks again when
-            # it prints its warnings, since a sweep can move the root back by then.
-            aside_warning = own_aside_warning(root_real, args.session, root_present=True, held=root_st)
-            if _root_at_name(root_real, progress.new_root[2]) == "here":
-                if aside_warning is not None:
-                    warnings.append(aside_warning)
-                progress.new_root = None
         settle_failures()
         try:
             free = measure_free(root_real)
@@ -7381,10 +7393,12 @@ def cmd_begin(args, progress=None):
                 cleanup_errors.append((what, exc))
 
         def judge_made_and_moved():
-            # What this begin made, judged through the root it holds while it still holds
-            # it: a root moved aside meanwhile still holds them, though their paths read gone.
+            # What this begin made and could not remove, judged through the root it holds
+            # while it still holds it: a root moved aside meanwhile still holds them, though
+            # their paths read gone.
             progress.made = [path for path in progress.made if present_at(root_fd, root_real, path, directory=True)]
             progress.root_moved = None if says_moved else root_moved_line(root_fd, root_real, args.session)
+            failures[:] = leftovers_still_present(failures, root_fd, root_real)
 
         attempt("judge what it made and whether its root moved", judge_made_and_moved)
         for fd, path in ((lane_tmp_fd, lane_tmp), (lane_fd, lane_dir), (tmp_fd, tmp_dir), (round_fd, round_dir)):
@@ -7475,10 +7489,7 @@ class _Progress:
         self.restored: str | None = None  # begin's warning that it renamed an aside back to the root
         # (path, fstat) of the root of a prune --keep 0 that has not said yet what it leaves
         self.left_root: tuple[str, os.stat_result] | None = None
-        # (path, session, stat once known) of a root begin makes or renames back, until
-        # begin has looked for this session's other asides
-        self.new_root: tuple[str, str, os.stat_result | None] | None = None
-        self.begin_root: tuple[str, str, None] | None = None  # begin's root and session, as new_root
+        self.begin_root: tuple[str, str] | None = None  # begin's root and session, once checked
 
     def collected(self):
         """Every warning so far, once each, for a command that stops, or a begin that is
@@ -7488,21 +7499,17 @@ class _Progress:
         return [*restored, *self.warnings, *self._other_asides(), *moved]
 
     def _other_asides(self):
-        """The warning naming this session's other asides when begin stops before it
-        looked for them: the next begin finds the root there and does not look. Empty
-        when nothing is at the root's name, since that begin then looks; an error here never
-        hides the stop's own."""
-        if self.new_root is None:
+        """The warnings on this session's other asides as begin ends: its sweep leaves them
+        without a line. Empty when nothing is at the root's name, since the next begin then
+        looks for them; an error here never hides the stop's own."""
+        if self.begin_root is None:
             return []
-        root_real, session, root_st = self.new_root
+        root_real, session = self.begin_root
         try:
-            warning = own_aside_warning(root_real, session, root_present=True, held=root_st)
-            if not os.path.lexists(root_real):
-                return []
+            warnings = own_aside_warnings(root_real, session)
+            return warnings if _name_taken_at(None, root_real) else []
         except Exception as exc:
-            error = quoted(f"{type(exc).__name__}: {_error_text(exc)}")
-            return [f"review-scratch: warning: begin could not look for other roots of this session: {error}"]
-        return [] if warning is None else [warning]
+            return [_look_failed_warning(exc)]
 
     def write_collected(self):
         """Print the collected warnings before the line that says why the command stopped."""
@@ -7540,9 +7547,6 @@ def main(argv=None):
             return cmd_sweep(args)
         return cmd_prune(args, progress)
     except Refusal as exc:
-        if progress.new_root is None and re.search(r"\broot moved (while|before) begin ", str(exc)):
-            # The re-run finds any fresh root at the name and does not look for the asides.
-            progress.new_root = progress.begin_root
         progress.write_collected()
         sys.stderr.write(f"review-scratch: refused: {exc}\n")
         return REFUSED

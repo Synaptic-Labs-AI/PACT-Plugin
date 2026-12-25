@@ -2762,7 +2762,8 @@ def test_what_prune_says_of_a_root_it_leaves_is_what_a_later_sweep_does(
 
 @pytest.mark.parametrize("moved", [False, True])
 def test_an_exit_5_after_the_root_went_says_a_sweep_moved_it_only_when_one_did(tmp_path, capsys, monkeypatch, moved):
-    """A prune --keep 0 stopped after it removed the root itself says nothing of the root."""
+    """A prune --keep 0 stopped after it removed the root itself says nothing of the root; one whose
+    root was moved aside first says that it was."""
     left = _LeftRoot(tmp_path, monkeypatch)
     # Raised inside prune's try, so its finally still closes the root.
     left.at("rmdir_root", before=(lambda: os.rename(left.root, left.aside)) if moved else None, after=_raise)
@@ -3248,13 +3249,15 @@ def test_a_begin_stopped_as_it_closes_the_parent_after_the_rename_back_names_it(
 @pytest.mark.parametrize("stopped", [False, True], ids=["", "second-try-stopped"])
 def test_the_second_try_of_a_tmp_clear_repeats_no_warning_of_the_first(tmp_path, monkeypatch, call, stopped):
     """Each warning of the first try is given once, twice when that try gave it twice; one
-    that only the second try gives is kept, also when an error ends that try."""
+    that only the second try gives is kept, also when an error ends that try. The second
+    try's failures stand alone, but with the first's when an error ends it, each path once."""
     given, fails = [["a", "a", "b"], ["b", "new", "a"]], []
+    only_first = (str(tmp_path / "g"), "try 1")
 
     def once(_path, failures, warnings, *_args, **_kwargs):
         warnings.extend(given[len(fails)])
         fails.append((str(tmp_path / "f"), f"try {len(fails) + 1}"))
-        failures.append(fails[-1])
+        failures.extend([fails[-1], only_first][: 3 - len(fails)])
         if stopped and len(fails) == 2:
             _raise()
 
@@ -3263,7 +3266,35 @@ def test_the_second_try_of_a_tmp_clear_repeats_no_warning_of_the_first(tmp_path,
     with pytest.raises(RuntimeError) if stopped else contextlib.nullcontext():
         getattr(review_scratch, call)(str(tmp_path), failures, warnings, None, "r01", {})
     assert warnings == ["new", "a", "a", "b", "new"] and len(fails) == 2
-    assert failures == ([] if stopped else fails[1:])
+    assert failures == fails[1:] + [only_first] * stopped
+
+
+@pytest.mark.parametrize("ends", ["exit-5", "exit-5-removed", "exit-4"])
+def test_a_begin_whose_second_try_of_a_clear_stops_names_what_is_left(tmp_path, capsys, monkeypatch, ends):
+    """What the first try could not remove is named, once, unless the second removed it before its error."""
+    root = _whole_rounds(tmp_path, ("r01",))
+    stuck, real, real_once, tries = root / "r01" / "tmp" / "t", os.unlink, review_scratch._clear_tmp_once, []
+
+    def unlink(name, *args, **kwargs):
+        return _raise_eperm() if name == "t" else real(name, *args, **kwargs)
+
+    def once(*args, **kwargs):
+        tries.append(1)
+        if len(tries) == 1:
+            return real_once(*args, **kwargs)
+        if ends == "exit-5-removed":
+            real(stuck)
+        return _raise_eperm() if ends == "exit-4" else _raise()
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    monkeypatch.setattr(review_scratch, "_clear_tmp_once", once)
+    rc, out, err = run(capsys, *_begin_argv(root, "r02", "--keep", "9"))
+    assert len(tries) == 2 and err.count(_q(stuck)) == (ends != "exit-5-removed"), err
+    if ends == "exit-4":
+        assert rc == review_scratch.DELETE_FAILED and f"{_q(stuck)}: " in err, err
+    else:
+        assert rc == review_scratch.INTERNAL_ERROR and out == "", err
+        assert ("pruned=-; failed=" if ends == "exit-5" else "pruned=-\n") in err, err
 
 
 def test_a_begin_that_retries_a_lane_clear_names_a_bad_lane_marker_once(tmp_path, capsys, monkeypatch):
@@ -3292,8 +3323,7 @@ def test_a_begin_that_retries_a_lane_clear_names_a_bad_lane_marker_once(tmp_path
 
 def test_a_begin_that_cannot_create_its_round_still_names_its_other_old_aside(tmp_path, capsys, clock, monkeypatch):
     """With two old asides and no root, begin renames one back and then cannot make
-    the round (exit 1): it still names the other aside, once, since the next begin
-    finds the root there and says nothing of it."""
+    the round (exit 1): it still names the other aside, once, as the next begin does."""
     other, root, _aside, warning, argv = _two_asides_rig(tmp_path)
     real = review_scratch.ensure_private_child
 
@@ -3310,7 +3340,7 @@ def test_a_begin_that_cannot_create_its_round_still_names_its_other_old_aside(tm
     assert [line for line in lines if line.startswith("review-scratch: error: cannot create scratch directory ")], err
     monkeypatch.setattr(review_scratch, "ensure_private_child", real)
     rc, _out, err = run(capsys, *argv)
-    assert rc == review_scratch.OK and _q(other) not in err, err
+    assert rc == review_scratch.OK and err.splitlines().count(named[0]) == 1, err
     assert root.is_dir() and other.is_dir()
 
 
@@ -3330,8 +3360,7 @@ EARLIER_ROOT = "review-scratch: warning: root moved aside by a sweep: "
 @pytest.mark.parametrize("stop", ["cannot-open-the-root", "file-at-the-label", "unexpected-error", "in-a-root-it-made"])
 def test_a_begin_that_stops_before_its_sweep_names_its_other_old_aside(tmp_path, capsys, clock, monkeypatch, stop):
     """A begin that renamed an aside back, or made a new root beside the asides, and
-    stops before it looks for other asides names them once as it stops: the next
-    begin finds the root there and says nothing of them."""
+    stops before its sweep, names its other asides once as it stops."""
     other, root, aside, _warning, argv = _two_asides_rig(tmp_path)
 
     def fail(*_args, **_kwargs):
@@ -3401,23 +3430,21 @@ def test_a_root_moved_during_begins_sweep_is_never_called_another_root(
     ), err
 
 
-@pytest.mark.parametrize("looker", ["cmd_begin", "_other_asides"])
-def test_a_root_moved_as_begin_looks_for_other_asides_is_not_called_another_root(tmp_path, capsys, clock, monkeypatch, looker):
-    """After its sweep, and as it stops before one, begin checks its root is at its name only
-    after it listed the asides, so a root moved just before that is not among them."""
+def test_a_root_moved_as_begin_looks_for_other_asides_is_not_called_another_root(tmp_path, capsys, clock, monkeypatch):
+    """As it ends, begin checks its root is at its name only after it listed the asides, so a
+    root moved just before that is not among them."""
     _other, root, _aside, _warning, argv = _two_asides_rig(tmp_path)
-    moved, real = root.with_name(f"{review_scratch.SWEEPING_PREFIX}{TAG}-4242-0badc0de"), review_scratch.own_aside_warning
+    moved, real = root.with_name(f"{review_scratch.SWEEPING_PREFIX}{TAG}-4242-0badc0de"), review_scratch.own_aside_warnings
 
     def moved_first(*args, **kwargs):
-        if not moved.exists() and sys._getframe(1).f_code.co_name == looker:
+        if root.exists():
             root.rename(moved)
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(review_scratch, "own_aside_warning", moved_first)
-    if looker == "_other_asides":
-        monkeypatch.setattr(review_scratch, "refresh_session_marker_at", lambda *_args: _raise())
+    monkeypatch.setattr(review_scratch, "own_aside_warnings", moved_first)
+    monkeypatch.setattr(review_scratch, "refresh_session_marker_at", lambda *_args: _raise())
     rc, out, err = run(capsys, *argv)
-    assert rc == (review_scratch.REFUSED if looker == "cmd_begin" else review_scratch.INTERNAL_ERROR) and out == "", err
+    assert rc == review_scratch.INTERNAL_ERROR and out == "", err
     assert moved.is_dir() and "holds a different root" not in err, err
 
 
@@ -3556,13 +3583,13 @@ def test_an_error_looking_for_earlier_roots_does_not_hide_the_refusal(tmp_path, 
     def boom(*_args, **_kwargs):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(review_scratch, "own_aside_warning", boom)
+    monkeypatch.setattr(review_scratch, "own_aside_warnings", boom)
     rc, _out, err = run(capsys, *argv)
     assert rc == review_scratch.REFUSED, err
     lines = err.splitlines()
     assert lines[-1].startswith("review-scratch: refused: target round is not a plain directory"), err
     assert lines.count(
-        'review-scratch: warning: begin could not look for other roots of this session: "RuntimeError: boom"'
+        'review-scratch: warning: could not look for other roots of this session: "RuntimeError: boom"'
     ) == 1, err
 
 
@@ -3707,6 +3734,19 @@ def _whole_rounds(tmp_path, labels=("r01", "r02", "r03")):
             (path / name).write_text(label)
         _date(path, begun=1_000 * number, changed=1_000 * number)
     return root
+
+
+def test_a_round_begin_keeps_that_another_command_removes_is_not_in_its_pruned(tmp_path, capsys, monkeypatch):
+    root, real = _whole_rounds(tmp_path), review_scratch.measure_free
+
+    def removed_meanwhile(*args):
+        shutil.rmtree(root / "r02", ignore_errors=True)
+        return real(*args)
+
+    monkeypatch.setattr(review_scratch, "measure_free", removed_meanwhile)
+    argv = ["--label", "r04", "--keep", "4", "--orphan-hours", "0", "--min-free-gb", "0"]
+    rc, out, err = run(capsys, "begin", *_ARGS, str(root), *argv)
+    assert rc == 0 and _rounds(root) == ["r01", "r03", "r04"] and json.loads(out)["pruned"] == [], (out, err)
 
 
 def _date(path, begun=None, changed=None):
@@ -4665,10 +4705,14 @@ def test_a_round_past_the_pin_cap_that_is_gone_counts_as_pruned(tmp_path, capsys
         assert sorted(err.partition(" pruned=")[2].partition(" ")[0].split(",")) == ["r01", "r02"], err
 
 
-_LOOK_STEPS = ["stat-parent", "list-parent", "stat-aside", "open-aside", "read-marker", "date-marker", "open-parent", "rename"]
+_LOOK_STEPS = ["stat-parent", "list-parent", "stat-aside", "open-aside", "read-marker", "date-marker", "open-parent", "rename",
+               "check-name", "plain-rename"]  # the last two only without a native no-replace rename
 
 
-def _fault_the_look(monkeypatch, root, aside, step, code):
+_LOOKS = ("active_aside_refusal", "restore_own_aside")
+
+
+def _fault_the_look(monkeypatch, root, aside, step, code, looks=_LOOKS):
     """Fail one call begin makes while it looks for its own asides or renames one back."""
     looking, fired = [], []
     parent, marker = str(root.parent), review_scratch.SESSION_MARKER
@@ -4676,7 +4720,10 @@ def _fault_the_look(monkeypatch, root, aside, step, code):
         "stat-parent": ("stat", parent), "list-parent": ("scandir", parent), "stat-aside": ("lstat", str(aside)),
         "open-aside": ("open", str(aside)), "read-marker": ("open", marker), "date-marker": ("stat", marker),
         "open-parent": ("open", parent), "rename": ("_rename_noreplace_at", aside.name),
+        "check-name": ("stat", root.name), "plain-rename": ("rename", aside.name),
     }[step]
+    if step in _LOOK_STEPS[-2:]:
+        monkeypatch.setattr(review_scratch, "_native_noreplace", lambda: None)
     owner = review_scratch if step == "rename" else os
     real = getattr(owner, at[0])
 
@@ -4696,23 +4743,24 @@ def _fault_the_look(monkeypatch, root, aside, step, code):
         return look
 
     monkeypatch.setattr(owner, at[0], failing)
-    for name in ("active_aside_refusal", "restore_own_aside"):
+    for name in looks:
         monkeypatch.setattr(review_scratch, name, within(getattr(review_scratch, name)))
     return fired
 
 
 @pytest.mark.parametrize(
-    ("step", "code"),
-    [(step, errno.ENOMEM) for step in _LOOK_STEPS]
-    + [("rename", code) for code in (errno.EMFILE, errno.ENFILE, errno.EINTR, errno.EAGAIN)],
+    ("step", "code", "looks"),
+    [(step, errno.ENOMEM, _LOOKS) for step in _LOOK_STEPS]
+    + [("rename", code, _LOOKS) for code in (errno.EMFILE, errno.ENFILE, errno.EINTR, errno.EAGAIN)]
+    + [("list-parent", errno.ENOMEM, (look,)) for look in _LOOKS],  # each look refuses by itself
 )
 def test_a_begin_a_passing_error_stops_looking_for_its_earlier_root_makes_no_new_one(
-    tmp_path, capsys, clock, monkeypatch, step, code
+    tmp_path, capsys, clock, monkeypatch, step, code, looks
 ):
     """A new root would leave the earlier rounds aside; the re-run renames them back."""
     other, root, aside, warning, argv = _two_asides_rig(tmp_path)
     with monkeypatch.context() as mp:
-        fired = _fault_the_look(mp, root, aside, step, code)
+        fired = _fault_the_look(mp, root, aside, step, code, looks)
         rc, out, err = run(capsys, *argv)
     assert fired and rc == review_scratch.REFUSED and out == "", err
     start = "review-scratch: refused: cannot look for, or rename back, an earlier root of this session that a sweep moved aside: "
@@ -4737,6 +4785,54 @@ def test_a_lasting_error_looking_for_an_earlier_root_stops_no_begin_and_loses_no
     assert len([path for path in (root, *left) if (path / "r01").is_dir()]) == 2, err
     [named] = [line for line in err.splitlines() if "holds a different root" in line]
     assert left and all(_q(path) in named for path in left), err
+
+
+_BEFORE_THE_ROOT_IS_OPEN = ["open", "stat", "lstat", "fstat", "scandir", "listdir", "readlink", "access", "read", "mkdir", "rename", "chmod", "fchmod", "close"]
+
+
+@pytest.mark.parametrize("native", [True, False], ids=["native-rename", "no-native-rename"])
+@pytest.mark.parametrize("code", [errno.ENOMEM, errno.EIO], ids=["passing", "lasting"])
+def test_no_error_before_begin_has_its_root_open_loses_a_round(tmp_path, capsys, clock, monkeypatch, code, native):
+    """Fail in turn each file call begin makes up to its lock on the root. No error loses a round, and
+    after a passing one no new root stands beside the aside begin would have renamed back."""
+    if not native:
+        monkeypatch.setattr(review_scratch, "_native_noreplace", lambda: None)
+    at, wrong = 0, []
+    while True:
+        at += 1
+        place = tmp_path / str(at)
+        place.mkdir()
+        other, root, aside, _warning, argv = _two_asides_rig(place)
+        calls, failed = [], []
+
+        def wrap(name, real):
+            def call(*args, **kwargs):
+                if "locked" not in calls:
+                    calls.append(name)
+                    if len(calls) == at:
+                        failed.append(f"{name}{args[:1]} in {sys._getframe(1).f_code.co_name}")
+                        if name == "close":
+                            real(*args, **kwargs)
+                        raise OSError(code, os.strerror(code))
+                return real(*args, **kwargs)
+            return call
+
+        def lock(*args, _real=review_scratch._lock_root, **kwargs):
+            calls.append("locked")
+            return _real(*args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(review_scratch, "_lock_root", lock)
+            for name in _BEFORE_THE_ROOT_IS_OPEN:
+                mp.setattr(os, name, wrap(name, getattr(os, name)))
+            mp.setattr(review_scratch, "_rename_noreplace_at", wrap("native", review_scratch._rename_noreplace_at))
+            rc, _out, err = run(capsys, *argv)
+        if not failed:
+            break
+        whole = [path for path in (root, aside, other) if (path / "r01").is_dir()]
+        if len(whole) != 2 or code == errno.ENOMEM and root.exists() and root not in whole:
+            wrong.append((failed[0], rc, [path.name for path in whole], err.splitlines()))
+    assert at > 20 and wrong == []
 
 
 _MOVED_ENDINGS = {  # command, the function that ends it with an error, exit code
@@ -4835,7 +4931,7 @@ def test_a_root_moved_aside_and_back_during_the_look_is_never_named_as_another(t
 def test_a_root_left_aside_is_named(tmp_path, capsys, clock, monkeypatch, ending, fresh):
     """The root the command holds is left out of its other asides only while at its name: moved
     aside, with a fresh root there or none, begin's line on the move names it, and prune's warning of asides does.
-    That warning names it too when begin stops with a fresh root there, before it named its other asides."""
+    That warning names it too when begin ends with a fresh root there."""
     other, root, aside, _warning, argv = _two_asides_rig(tmp_path)
     if ending.startswith("prune"):
         os.rename(aside, root)
@@ -4856,7 +4952,7 @@ def test_a_root_left_aside_is_named(tmp_path, capsys, clock, monkeypatch, ending
     rc, _out, err = run(capsys, *argv)
     assert aside.is_dir() and rc == {"begin-stops": 5, "prune-keep-0-fails": 4}.get(ending, 0), err
     *also, named = [line for line in err.splitlines() if _q(aside) in line and "begin renamed" not in line]
-    assert len(also) == (ending == "begin-stops" and fresh), err
+    assert len(also) == (ending.startswith("begin") and fresh), err
     assert all(line.startswith(EARLIER_ROOT) and _q(other) in line and "holds a different root" in line for line in also), err
     if ending.startswith("begin"):
         assert named == _moved_since("begin", root, aside), err
@@ -4887,19 +4983,146 @@ def test_a_begin_refused_since_a_fresh_root_took_the_name_names_every_aside(tmp_
     rc, out, err = run(capsys, *argv)
     assert rc == review_scratch.REFUSED and out == "", err
     how = "before begin could create the round" if step == "sweep_parent" else "while begin was creating the round"
-    assert f": root moved {how}" in err, err
+    assert f": root moved {how}" in err and "root moved since" not in err, err
     [named] = [line for line in err.splitlines() if _q(other) in line]
     assert named.startswith(EARLIER_ROOT) and _q(aside) in named and f" while {_q(root)} holds a different root; " in named, err
 
 
-def test_a_begin_refused_in_a_root_that_was_there_names_no_other_aside(tmp_path, capsys, clock):
-    """Only a refusal that says the root moved names them for a root begin found there."""
+def test_a_begin_refused_in_a_root_that_was_there_names_its_other_aside(tmp_path, capsys, clock):
+    """An earlier begin may have been killed before it named them."""
     other, root, aside, _warning, argv = _two_asides_rig(tmp_path)
     os.rename(aside, root)
     (root / "r02").write_text("x")
     rc, _out, err = run(capsys, *argv)
     assert rc == review_scratch.REFUSED and "refused: target round is not a plain directory" in err, err
-    assert other.is_dir() and _q(other) not in err, err
+    assert other.is_dir() and len([line for line in err.splitlines() if line.startswith(EARLIER_ROOT) and _q(other) in line]) == 1, err
+
+
+@pytest.mark.parametrize("fresh", [False, True], ids=["back-by-then", "fresh-root"])
+@pytest.mark.parametrize("made", [False, True], ids=["renamed-back", "made"])
+def test_a_begin_refused_after_it_looked_for_its_other_asides_names_each_once(
+    tmp_path, capsys, clock, monkeypatch, made, fresh
+):
+    """Its sweep is over when the root moves, for a moment or for good, and begin refuses."""
+    other, root, aside, _warning, argv = _two_asides_rig(tmp_path)
+    if made:
+        monkeypatch.setattr(review_scratch, "restore_own_aside", lambda *_args: None)
+    moved = root.with_name(f"{review_scratch.SWEEPING_PREFIX}{TAG}-4242-0badc0de")
+    real_free, real_moved, measured = review_scratch.measure_free, review_scratch._root_moved, []
+
+    def free(*args):
+        if fresh and not measured:
+            os.rename(root, moved)
+            root.mkdir(mode=0o700)
+        measured.append(1)
+        return real_free(*args)
+
+    monkeypatch.setattr(review_scratch, "measure_free", free)
+    monkeypatch.setattr(review_scratch, "_root_moved", lambda *args: bool(measured) or real_moved(*args))
+    rc, out, err = run(capsys, *argv)
+    assert rc == review_scratch.REFUSED and out == "" and "root moved " in err, err
+    named = [line for line in err.splitlines() if line.startswith(EARLIER_ROOT)]
+    for path, there in [(other, True), (aside, made), (moved, fresh)]:
+        assert sum(_q(path) in line for line in named) == there, err
+
+
+@pytest.mark.parametrize("left", [False, True], ids=["emptied", "file-left"])
+def test_prune_keep_0_says_to_rename_its_root_back_only_when_something_is_left_in_it(
+    tmp_path, capsys, clock, monkeypatch, left
+):
+    """The root is moved aside once its rounds are gone; the session's other aside is named either way."""
+    other, root, aside, _warning, _argv = _two_asides_rig(tmp_path)
+    os.rename(aside, root)
+    if left:
+        (root / "notes").write_text("keep")
+    real = review_scratch.leftovers_still_present
+
+    def moved_first(*args, **kwargs):
+        if root.exists():
+            os.rename(root, aside)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "leftovers_still_present", moved_first)
+    rc, _out, err = run(capsys, "prune", *_ARGS, str(root), "--keep", "0")
+    assert rc == review_scratch.OK and aside.is_dir() and not (aside / "r01").exists(), err
+    [named] = [line for line in err.splitlines() if line.startswith(EARLIER_ROOT)]
+    assert _q(other) in named and (_q(aside) in named) is left and "rename" in named, err
+
+
+def _failing_look(monkeypatch, tmp_path, command, call, at, code=errno.EIO):
+    """command's exit code, stderr and other aside, when call fails at path at (root, parent or other)
+    while it looks for this session's other asides."""
+    other, root, aside, _warning, argv = _two_asides_rig(tmp_path)
+    if command != "begin":
+        os.rename(aside, root)
+        argv = [command, "--root", str(root), "--session", TAG] + (["--keep", "1"] if command == "prune" else ["--label", "r05"])
+    path = str({"root": root, "parent": root.parent, "other": other}[at])
+    real_warnings, looking = review_scratch.own_aside_warnings, []
+
+    def fails(real):
+        def look(target, *args, **kwargs):
+            if looking and target == path:
+                raise OSError(code, os.strerror(code), target)
+            return real(target, *args, **kwargs)
+        return look
+
+    def warnings(*args, **kwargs):
+        looking.append(1)
+        try:
+            return real_warnings(*args, **kwargs)
+        finally:
+            looking.pop()
+
+    monkeypatch.setattr(review_scratch, "own_aside_warnings", warnings)
+    for name in call.split("+"):
+        monkeypatch.setattr(os, name, fails(getattr(os, name)))
+    return argv, other
+
+
+@pytest.mark.parametrize("command", ["begin", "end", "prune"])
+def test_a_root_whose_name_cannot_be_looked_up_is_not_called_absent(tmp_path, capsys, clock, monkeypatch, command):
+    """An error at that look is no sign that the name is free, so no line says to rename an aside back to it."""
+    argv, other = _failing_look(monkeypatch, tmp_path, command, "lstat+stat", "root")
+    rc, _out, err = run(capsys, *argv)
+    [named] = [line for line in err.splitlines() if line.startswith(EARLIER_ROOT)]
+    assert rc == review_scratch.OK and _q(other) in named and "holds a different root" in named, err
+
+
+@pytest.mark.parametrize("call, at", [("stat", "parent"), ("scandir", "parent"), ("lstat", "other")])
+@pytest.mark.parametrize("command", ["begin", "end", "prune"])
+@pytest.mark.parametrize("code", [errno.EIO, errno.EMFILE, errno.ENOENT])
+def test_a_command_that_cannot_look_for_its_other_asides_says_so(tmp_path, capsys, clock, monkeypatch, command, call, at, code):
+    """One line with the error, and the exit code stays; an aside or parent gone by then is no error."""
+    argv, _other = _failing_look(monkeypatch, tmp_path, command, call, at, code)
+    rc, _out, err = run(capsys, *argv)
+    said = [line for line in err.splitlines() if "could not look for other roots of this session: " in line]
+    assert rc == review_scratch.OK and len(said) == (code != errno.ENOENT), err
+    assert all(line.startswith("review-scratch: warning: ") and os.strerror(code) in line for line in said), err
+    assert EARLIER_ROOT not in err, err
+
+
+@pytest.mark.parametrize("asides", [2, 3])
+def test_a_begin_run_again_after_a_kill_loses_no_round_and_names_the_other_asides(tmp_path, capsys, monkeypatch, asides):
+    """All asides are idle past the orphan age. A begin killed after it renamed one back has named no other,
+    and the next begin finds the root there: its sweep must leave them, and it names them as it ends."""
+    later = time.time() + 100 * 3600
+    monkeypatch.setattr(review_scratch, "_now", lambda: later)
+    for step in _each_step(1000):
+        place = tmp_path / str(step)
+        place.mkdir()
+        other, root, _aside, _warning, argv = _two_asides_rig(place)
+        if asides == 3:
+            shutil.copytree(other, other.with_name(other.name[:-1] + "d"))
+        argv[-1] = "24"  # the orphan age: without it no sweep runs
+        killed = _killed_at(step, lambda: review_scratch.main(argv), ("open", "mkdir", "rename", "unlink", "rmdir", "utime"))
+        rc, _out, err = run(capsys, *argv)
+        whole = [path for path in root.parent.iterdir() if (path / "r01").is_dir()]
+        assert rc == review_scratch.OK and len(whole) == asides and root in whole, (step, whole, err)
+        [named] = [line for line in err.splitlines() if line.startswith(EARLIER_ROOT)]
+        assert all(_q(path) in named for path in whole if path != root), (step, err)
+        if not killed:
+            assert step > 20
+            break
 
 
 # What prune says when a sweep takes the root at the last step, stops on an error, or keeps rounds.
@@ -6516,7 +6739,9 @@ def test_the_changelog_and_command_files_state_the_root_lock():
     ("HELP_PRUNE", "with every round whose delete was started and not finished"),
     ("HELP_PRUNE", "A prune with --keep above 0 warns too when its root was moved aside or replaced by the time it ends, "
                    "and a refused one says where it now is."),
-    ("HELP_PRUNE", "Every prune that is not refused and finds other asides of this session's tag names them, as end does."),
+    ("HELP_PRUNE", "Every prune that is not refused and does not exit 5 names the asides of this session's tag it finds, "
+                   "or warns that it could not look for them, as end does, except its own root moved aside with nothing left in it."),
+    ("HELP_SWEEP", "No such line comes when the directory the sweep judged is no longer at the aside's name by then."),
 ])
 def test_help_states_the_unfinished_delete_rules(help_text, clause):
     assert clause in " ".join(getattr(review_scratch, help_text).split())

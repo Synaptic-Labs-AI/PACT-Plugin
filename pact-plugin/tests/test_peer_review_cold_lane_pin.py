@@ -928,7 +928,11 @@ class TestReviewScratchLifecycle:
          "it holds, except any round the sweep had started to delete, and that what is needed is copied, to a place "
          "outside any review root, out of any other, and out of any the warning says `begin will not rename back`.", "the rename-back advice when the root is absent"),
         ("Dispatch: round end",
-         "If `end` reports `absent=` without that warning for a round you began and did not end, check the label "
+         "If `end` reports `absent=` with a `could not look for other roots of this session` warning and no `root moved "
+         "aside by a sweep` one, tell the user that the round is gone or in an aside beside the root that `end` could not "
+         "look for.", "the absent round when the look for asides failed"),
+        ("Dispatch: round end",
+         "If `end` reports `absent=` without either warning for a round you began and did not end, check the label "
          "and the root, record it in the review doc and tell the user the round is most likely gone to another "
          "session's sweep after it sat idle past the orphan age.", "the absent-round disclosure without an aside"),
         ("Dispatch: `begin` created its round",
