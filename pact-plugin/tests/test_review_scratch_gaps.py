@@ -509,16 +509,17 @@ def test_a_non_hex_begin_skips_the_sweep_and_keeps_every_stale_root(tmp_path, ca
 
 
 def _wrap_up_review_scratch_order():
-    """The sweep and keep-0 prune in the order wrap-up's step 3 bullet runs them."""
+    """The keep-99 prune, sweep and keep-0 prune in the order wrap-up's step 3 bullet runs them."""
     lines = (COMMANDS / "wrap-up.md").read_text(encoding="utf-8").splitlines()
     bullet = [line for line in lines if line.startswith("- **Sweep review scratch**")]
     assert len(bullet) == 1, "wrap-up.md no longer has exactly one review-scratch bullet"
     sweeps = [m.start() for m in re.finditer(r" sweep --session 3f2a9c1e", bullet[0])]
     prunes = [m.start() for m in re.finditer(r'prune --session 3f2a9c1e --root "[^"]*" --keep 0', bullet[0])]
     assert sweeps and prunes, (sweeps, prunes)
+    assert "Before the sweep, always run the prune named below with `--keep 99`" in bullet[0]
     if max(sweeps) > min(prunes):
-        return ["prune", "sweep"]  # a sweep after the --keep 0 prune: the replay then fails
-    return ["sweep", "prune"]
+        return ["prune", "prune-keep-99", "sweep"]  # a sweep after the --keep 0 prune: the replay then fails
+    return ["prune-keep-99", "sweep", "prune"]
 
 
 def test_wrap_up_sweeps_a_named_aside_only_once_the_user_needs_nothing_from_it():
@@ -526,10 +527,10 @@ def test_wrap_up_sweeps_a_named_aside_only_once_the_user_needs_nothing_from_it()
     [bullet] = [line for line in text.splitlines() if line.startswith("- **Sweep review scratch**")]
     assert (
         "Before the sweep, always run the prune named below with `--keep 99` in place of `--keep 0`, by the timeout, "
-        "waiting, re-run and reporting rules given for it there, and start no sweep until it has finished. If it is refused, "
-        "exits 5, prints a `could not look for other roots of this session` warning or also ends without finishing when run "
-        "once more, skip the sweep, tell the user that it was skipped and why, and go on with the prune below; at exit 4, go "
-        "on with the sweep. Then, when a "
+        "waiting, re-run and reporting rules given for it there, and start no sweep until it has finished. If its last "
+        "run ends in any way other than exit 0 or 4, or prints a `could not look for other roots of this session` warning, "
+        "skip the sweep, tell the user that it was skipped and why, and go on with the prune below; exit 4 alone does not bar "
+        "the sweep. Then, when a "
         "line printed by a review-scratch command of this session, that prune included, named an aside of this session "
         "(`.pact-review-sweeping-`, then this session's tag) that is still there, ask the user whether anything more is needed "
         "from it; unless the user has said that nothing is, skip the sweep, tell the user that it was skipped and the aside's "
@@ -563,11 +564,13 @@ def test_wrap_ups_sweep_keeps_a_root_an_earlier_sweep_could_not_delete(tmp_path,
     box[0] = NOW + 2 * HOUR  # the session ends later, inside the orphan age
     steps = {
         "sweep": sweep,
+        "prune-keep-99": ("prune", "--session", OWN, "--root", str(own), "--keep", "99"),
         "prune": ("prune", "--session", OWN, "--root", str(own), "--keep", "0"),
     }
     results = {}
     for step in _wrap_up_review_scratch_order():
         results[step] = run(capsys, *steps[step])
+    assert results["prune-keep-99"][0] == 0, results["prune-keep-99"][2]
     rc, _out, err = results["sweep"]
     assert rc == 0, f"wrap-up's sweep failed on the root again: {err}"
     assert 'although it is stale: "cannot delete: ' in err and '(cached)";' in err, err
@@ -3561,8 +3564,11 @@ def test_a_refusal_that_says_the_root_moved_gets_no_second_line_on_it(tmp_path, 
 
 @pytest.mark.parametrize(
     ("window", "made"),
-    [("ensure_private_root", False), ("refresh_session_marker_at", False), ("refresh_session_marker_at", True)],
-    ids=["renamed-back-unopened", "renamed-back", "made"],
+    [
+        ("path_state", False), ("ensure_private_root", False), ("refresh_session_marker_at", False),
+        ("refresh_session_marker_at", True),
+    ],
+    ids=["renamed-back-unseen", "renamed-back-unopened", "renamed-back", "made"],
 )
 @pytest.mark.parametrize("name_after", ["absent", "another-directory"])
 def test_a_begin_whose_root_moved_again_names_its_other_aside_only_beside_a_fresh_root(
@@ -3573,12 +3579,13 @@ def test_a_begin_whose_root_moved_again_names_its_other_aside_only_beside_a_fres
     other, root, _aside, _warning, argv = _two_asides_rig(tmp_path)
     if made:
         monkeypatch.setattr(review_scratch, "restore_own_aside", lambda *_args: None)
-    real = getattr(review_scratch, window)
+    real, moved = getattr(review_scratch, window), tmp_path / "moved"
 
     def moved_then(*args, **kwargs):
-        os.rename(root, tmp_path / "moved")
-        if name_after == "another-directory":
-            root.mkdir(mode=0o700)
+        if root.exists() and not moved.exists():  # begin first looks at the name before its rename back
+            os.rename(root, moved)
+            if name_after == "another-directory":
+                root.mkdir(mode=0o700)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(review_scratch, window, moved_then)
@@ -3587,6 +3594,37 @@ def test_a_begin_whose_root_moved_again_names_its_other_aside_only_beside_a_fres
     named = [line for line in err.splitlines() if line.startswith(EARLIER_ROOT) or _q(other) in line]
     assert len(named) == (name_after == "another-directory"), err
     assert all(_q(other) in line and f" while {_q(root)} holds a different root; " in line for line in named), err
+
+
+@pytest.mark.parametrize("case", ["replaced", "gone", "gone-beside-another-aside"])
+def test_a_begin_whose_renamed_back_root_left_its_name_while_it_waited_makes_no_new_root(
+    tmp_path, capsys, clock, monkeypatch, case
+):
+    """The root begin renamed back is replaced or gone while begin waits for its lock: begin refuses and
+    makes nothing, since its rounds are elsewhere, unless another aside of the session is left to take."""
+    if case == "gone":
+        root, other, warning, argv = _rename_back_rig(tmp_path)
+    else:
+        other, root, _aside, warning, argv = _two_asides_rig(tmp_path)
+    real, moved = review_scratch._lock_root, tmp_path / "moved"
+
+    def replaced(*args):
+        if not moved.exists():
+            os.rename(root, moved)
+            if case == "replaced":
+                root.mkdir(mode=0o700)
+        return real(*args)
+
+    monkeypatch.setattr(review_scratch, "_lock_root", replaced)
+    rc, out, err = run(capsys, *argv)
+    assert (moved / "r01").is_dir(), err
+    if case == "gone-beside-another-aside":
+        assert rc == review_scratch.OK and f"begin renamed {_q(other)}, " in err and not other.exists(), err
+        assert (root / "r01").is_dir() and (root / "r02").is_dir(), err
+        return
+    assert (rc, out) == (review_scratch.REFUSED, "") and warning in err.splitlines(), err
+    assert err.splitlines()[-1] == f"review-scratch: refused: {review_scratch.root_moved_refusal(str(root))}", err
+    assert not root.exists() if case == "gone" else list(root.iterdir()) == [], err
 
 
 def test_an_error_looking_for_earlier_roots_does_not_hide_the_refusal(tmp_path, capsys, clock, monkeypatch):

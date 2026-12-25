@@ -855,8 +855,8 @@ class TestReviewScratchLifecycle:
          "without finishing, as this paragraph says for the sweep, with `review-scratch: prune keep=` as its summary line.",
          "waiting for the prune before a sweep, and running it once more"),
         ("Dispatch: running the sweep",
-         "If it is refused, exits 5, prints a `could not look for other roots of this session` warning or also ends without "
-         "finishing when run once more, run no sweep and tell the user that the sweep was skipped and why; at exit 4, go on.",
+         "If its last run ends in any way other than exit 0 or 4, or prints a `could not look for other roots of this session` "
+         "warning, run no sweep and tell the user that the sweep was skipped and why; exit 4 alone does not bar the sweep.",
          "when the prune before a sweep bars that sweep"),
         ("Dispatch: running the sweep",
          "When a line printed by a review-scratch command of this session, that prune included, named an aside of this session "
@@ -3083,7 +3083,7 @@ RE_RUN_COUNT = re.compile(
 
 
 # How a sentence on the re-run of a sweep, or of the prune before it, names the sweep.
-_SWEEP_NAMED = ("same sweep", "says for the sweep", "run no sweep")
+_SWEEP_NAMED = ("same sweep", "says for the sweep")
 
 
 def _begin_re_run_counts(text: str) -> list[str]:
@@ -3135,6 +3135,7 @@ def test_the_limits_on_re_running_begin_stand_in_one_paragraph():
     "Run the same `begin` until it succeeds.",
     "Re-run the same `begin` up to five times before you run `end`.",
     "Re-run the same `begin` twice, then run the same sweep.",
+    "If it is refused again, re-run it once and run no sweep.",
 ])
 def test_the_re_run_count_search_finds_each_earlier_or_likely_wording(old):
     """The search above is not blind: it finds each wording these limits had before and

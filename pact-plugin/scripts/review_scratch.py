@@ -467,24 +467,24 @@ another device than the root, or on Linux on another mount (a mount at the
 round, the lane or that tmp), is not cleared: it is listed in failed= as 'mount
 point' (exit 4), with nothing in it touched.
 
-If another session's sweep moved or removed the root after begin saw it and
-before begin opened it, or another directory took its name, begin refuses (exit
-2, 'root moved while begin was opening or reading it ... re-run begin'), as it
-does when its marker check or round scan refuses and the root has moved, and
-creates no round and no new root. It checks this again after refreshing the
-root's marker and before pruning or clearing any round, before pruning extra
-rounds for free space and just before creating the round (after the sweep, when
-begin runs one), and refuses the same way, with 'root moved before begin could
-create the round ... re-run begin'. It checks twice more, after making the
-round's directories (before writing a lane's marker) and after its last step
-(see below); a root moved by then is refused with 'cannot create scratch
-directory ROUND: root moved while begin was creating the round ... re-run
-begin', after removing what this begin made. A begin that finds no root while
-the parent holds an aside of this session's tag that changed within the last {LEFTOVER_ACTIVE_SECONDS / 3600:g}
-h and is dated at most {FUTURE_SLACK_SECONDS / 3600:g} h ahead refuses too, with 'root moved aside by a
-sweep', naming the aside, and creates nothing, unless the aside's own marker
-names another session. Re-run begin once that path is gone or has been
-unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h; if no sweep is running, renaming the aside back to the
+If another session's sweep moved or removed the root after begin saw it or
+renamed it back and before begin opened it, or another directory took its name,
+begin refuses (exit 2, 'root moved while begin was opening or reading it ...
+re-run begin'), as it does when its marker check or round scan refuses and the
+root has moved, and creates no round and no new root. It checks this again
+after refreshing the root's marker and before pruning or clearing any round,
+before pruning extra rounds for free space and just before creating the round
+(after the sweep, when begin runs one), and refuses the same way, with 'root
+moved before begin could create the round ... re-run begin'. It checks twice
+more, after making the round's directories (before writing a lane's marker) and
+after its last step (see below); a root moved by then is refused with 'cannot
+create scratch directory ROUND: root moved while begin was creating the round
+... re-run begin', after removing what this begin made. A begin that finds no
+root while the parent holds an aside of this session's tag that changed within
+the last {LEFTOVER_ACTIVE_SECONDS / 3600:g} h and is dated at most {FUTURE_SLACK_SECONDS / 3600:g} h ahead refuses too, with 'root moved
+aside by a sweep', naming the aside, and creates nothing, unless the aside's
+own marker names another session. Re-run begin once that path is gone or has
+been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h; if no sweep is running, renaming the aside back to the
 root's name and at once running {REFRESH_COMMAND} on it (until then another
 session's sweep can delete it as idle) keeps this session's rounds, except any
 the sweep had started to delete. When the refusal says 'begin will not rename
@@ -520,7 +520,8 @@ before begin opens it is a creation failure (exit 1, 'cannot create root'). One
 that vanishes between that open and its lock is made again, and refused like a
 moved root (exit 2) once that has happened {ROOT_LOCK_OPENS} times; one that vanishes later,
 before begin's last check of it, stops begin with exit 1, 2 or, when free space
-is short, 3.
+is short, 3. A root that begin renamed back and that is gone or replaced before
+begin locks it is refused like a moved root at once.
 
 When a delete of the round --label names was started and not finished (see
 Unfinished deletes in review-scratch --help), begin removes what is left of it
@@ -829,9 +830,11 @@ entries in a round-start begin's walk, walk-limit over {WALK_DEPTH_LIMIT} direct
 mount-point, a directory it cannot read that someone may search, no-evidence)
 is reported as 'sweep kept "PATH" without judging it', unless the time budget
 left it or a round-start begin skips it on its record without a warning (both
-below); one replaced by another directory between the sweep's stat and open is
-skipped without a warning ('changed during check'). Any other walk error keeps
-the root unrecorded, as 'cannot judge: ...'. Running out of memory or
+below); one replaced by another directory between the sweep's stat and open, or
+moved away or replaced during its walk (unless the walk found it live), is
+skipped without a warning ('changed during check'). Any other walk error, one
+in the look at its name after the walk included, keeps the root unrecorded, as
+'cannot judge: ...'. Running out of memory or
 descriptors (whose line also says to raise the open-file limit, ulimit -n, if
 it repeats), another one-off error, or an entry removed or replaced under the
 walk ({WALK_RACE_NAMES}) ends 'not recorded, so a later sweep
@@ -4164,13 +4167,15 @@ def _keep_fields_checked(record):
 
 
 def _valid_record(record, parent_id):
-    """A cache record with integer stamps, a string reason, a valid time and, when
+    """A cache record with integer stamps, a printable string reason (it goes on a
+    warning line unquoted, and the sweep writes no other), a valid time and, when
     it names one, a session root that is a root name directly in the directory
     whose (device, inode) is parent_id."""
     return (
         isinstance(record, dict)
         and all(type(record.get(key)) is int for key in ("dev", "ino", "mtime_ns", "ctime_ns"))
         and isinstance(record.get("reason"), str)
+        and record["reason"].isprintable()
         and _valid_when(record.get("when"))
         and ("root" not in record or _valid_root(record["root"], parent_id))
     )
@@ -4628,7 +4633,8 @@ class _SweepCandidate:
 
     def _stuck_changed(self, record):
         """Whether the entry or directory record names is gone or changed, so no later sweep
-        uses the record; an error that hides it says nothing."""
+        uses the record; an error that hides it says nothing. A path that cannot be
+        encoded names nothing on disk."""
         item = record.get("entry") or record.get("dir")
         if item is None:
             return False
@@ -4636,6 +4642,8 @@ class _SweepCandidate:
             st = _lstat_beneath(self.parent_fd, os.path.join(self.name, item["path"]))
         except OSError as exc:
             return exc.errno in WALK_RACE_ERRNOS
+        except ValueError:
+            return True
         return (st.st_dev, st.st_ino, st.st_ctime_ns) != (item["dev"], item["ino"], item["ctime_ns"])
 
     def _kept_unwalked(self, reason, record):
@@ -5103,6 +5111,24 @@ class _SweepCandidate:
             self.fd, self.display, self.deadline, facts=facts,
             since=self.undeletable["when"] if self.undeletable is not None else None,
         )
+        if verdict == "no-evidence" and self.kind == "leftover":
+            # It passed the activity gate: a half-deleted aside with nothing to date is
+            # dead; one holding an entry dated ahead may be live, so it counts as found live.
+            verdict = "fresh" if detail == FUTURE_DETAIL else "stale"
+        if verdict != "fresh":
+            # The walk can be long: no line below may give advice on another directory that
+            # took the name meanwhile.
+            try:
+                named = os.stat(self.name, dir_fd=self.parent_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return self.skip("changed during check")
+            except OSError as exc:
+                if verdict != "budget":
+                    verdict = "error" if _judged_again(exc) else "persistent-error"
+                    detail = f"{quoted(self.display)}: {_error_text(exc)}"
+            else:
+                if not os.path.samestat(named, self.fst):
+                    return self.skip("changed during check")
         if (
             self.undeletable is not None
             and verdict in ("budget", "entry-limit")
@@ -5126,10 +5152,6 @@ class _SweepCandidate:
             self.cache_out[self.name] = self.budget_record(self.fst)
             self.left.append(self.display)
             return self.skip("sweep time budget spent")
-        if verdict == "no-evidence" and self.kind == "leftover":
-            # It passed the activity gate: a half-deleted aside with nothing to date is
-            # dead; one holding an entry dated ahead may be live, so it counts as found live.
-            verdict = "fresh" if detail == FUTURE_DETAIL else "stale"
         if verdict == "no-evidence" and not detail and self.empty_unmarked:
             verdict = "stale"  # dated by its own times in _vouch
         if verdict == "no-evidence" and self.empty_unmarked:
@@ -5922,7 +5944,8 @@ def restore_own_aside(root_real, session, progress):
     back (_aside_to_restore) or the rename fails (begin then makes a fresh root). A
     passing error refuses instead (_refuse_passing).
     Sets progress.restored as soon as it has renamed one, so begin's warning is
-    printed on every exit from there on, one on the close here included.
+    printed on every exit from there on, one on the close here included, and
+    progress.restored_id, so begin refuses another directory at the root's name.
 
     Called only once no aside of this session is active, so no live sweeper is
     working in it; one that has walked it but not yet moved it finds its name
@@ -5932,9 +5955,11 @@ def restore_own_aside(root_real, session, progress):
     GUARD_EVERY_UNLINKS files of the directory it was emptying, or gives the one
     directory it was entering the owner permissions it lacks (see remove_pinned_tree).
     """
-    aside = _aside_to_restore(_own_asides(root_real, session))
+    asides = _own_asides(root_real, session)
+    aside = _aside_to_restore(asides)
     if aside is None:
         return None
+    aside_id = next((st.st_dev, st.st_ino) for path, st, _, _ in asides if path == aside)
     try:
         parent_fd = os.open(os.path.dirname(root_real), os.O_RDONLY | os.O_DIRECTORY)
     except OSError as exc:
@@ -5952,6 +5977,7 @@ def restore_own_aside(root_real, session, progress):
             f"review-scratch: warning: begin renamed {quoted(aside)}, an earlier root of "
             f"this session that a sweep moved aside, back to {quoted(root_real)}"
         )
+        progress.restored_id = aside_id
     except OSError as exc:
         _refuse_passing(exc)
         return None
@@ -6714,11 +6740,7 @@ def _open_begin_root(root_real, session, progress):
     """Open the root for begin, making it or renaming this session's aside back to its
     name when it is absent, and return its descriptor."""
     root_state = path_state(root_real)
-    if root_state is not None:
-        if not stat.S_ISDIR(root_state.st_mode):
-            raise Refusal(f"root exists and is not a directory: {quoted(root_real)}")
-        check_dir_safety(root_real, "root")
-    else:
+    if root_state is None:
         # A fresh root made here would take the name the sweeper renames the root back to.
         refusal = active_aside_refusal(root_real, session)
         if refusal is not None:
@@ -6729,12 +6751,18 @@ def _open_begin_root(root_real, session, progress):
             refusal = active_aside_refusal(root_real, session)
             if refusal is not None:
                 raise Refusal(refusal)
+            if progress.restored_id is not None:  # renamed back earlier in this run, and gone again
+                raise Refusal(root_moved_refusal(root_real))
         else:
             root_state = path_state(root_real)
-            if root_state is not None:
-                if not stat.S_ISDIR(root_state.st_mode):
-                    raise Refusal(f"root exists and is not a directory: {quoted(root_real)}")
-                check_dir_safety(root_real, "root")
+            if root_state is None:  # moved again: a new root would leave its rounds behind
+                raise Refusal(root_moved_refusal(root_real))
+    if root_state is not None:
+        if not stat.S_ISDIR(root_state.st_mode):
+            raise Refusal(f"root exists and is not a directory: {quoted(root_real)}")
+        check_dir_safety(root_real, "root")
+        if progress.restored_id not in (None, (root_state.st_dev, root_state.st_ino)):
+            raise Refusal(root_moved_refusal(root_real))
     try:
         return ensure_private_root(
             root_real,
@@ -7531,6 +7559,7 @@ class _Progress:
         self.root_moved: str | None = None  # the warning that the command's root no longer has its name
         self.ended: str | None = None  # what became of the round end had started to delete
         self.restored: str | None = None  # begin's warning that it renamed an aside back to the root
+        self.restored_id: tuple[int, int] | None = None  # that root's device and inode
         # (path, fstat) of the root of a prune --keep 0 that has not said yet what it leaves
         self.left_root: tuple[str, os.stat_result] | None = None
         self.begin_root: tuple[str, str] | None = None  # begin's root and session, once checked
