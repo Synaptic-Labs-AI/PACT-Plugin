@@ -1566,9 +1566,8 @@ def test_an_exit_5_begin_names_what_it_made_in_a_root_moved_aside(tmp_path, caps
 
 def test_an_exit_5_begin_never_names_a_directory_under_a_link_swapped_in(tmp_path, capsys, monkeypatch):
     """A link swapped in at the round's name before begin stopped on an unexpected
-    error leads to another tmp, which begin never made: made= still names the round's
-    name (an entry is there) but not the tmp under the link, and no root-moved warning
-    is given for a root that kept its name."""
+    error leads to another tmp, which begin never made: made= names neither the link nor
+    the tmp under it, and no root-moved warning is given for a root that kept its name."""
     _skip_where_an_open_directory_must_stay()
     root = tmp_path / "pact-review-3f2a9c1e"
     elsewhere = tmp_path / "elsewhere"
@@ -1591,7 +1590,7 @@ def test_an_exit_5_begin_never_names_a_directory_under_a_link_swapped_in(tmp_pat
     assert rc == review_scratch.INTERNAL_ERROR, err
     stops = [line for line in err.splitlines() if "begin stopped before it finished" in line]
     assert len(stops) == 1, err
-    assert stops[0].endswith(f"; made={_q(root / 'r01')}"), err
+    assert "made=" not in stops[0], err
     assert "root moved since begin opened it" not in err, err
     assert (elsewhere / "tmp").is_dir()
 
@@ -2671,7 +2670,7 @@ def _state_exit_5_after_the_removal_failed(left):
         return real(name, *args, **kwargs)
 
     left.patch.setattr(review_scratch.os, "rmdir", rmdir)
-    left.at("release_pins", before=_raise)
+    left.at("look_at_left_root", before=_raise)  # by then prune has closed the root
 
 
 def _state_exit_5_after_the_marker_went(left):
@@ -2795,9 +2794,8 @@ def test_what_prune_says_of_a_root_it_leaves_is_what_a_later_sweep_does(
 def test_an_exit_5_after_the_root_went_says_a_sweep_moved_it_only_when_one_did(tmp_path, capsys, monkeypatch, moved):
     """A prune --keep 0 stopped after it removed the root itself says nothing of the root."""
     left = _LeftRoot(tmp_path, monkeypatch)
-    if moved:
-        left.at("rmdir_root", before=lambda: os.rename(left.root, left.aside))
-    left.at("release_pins", before=_raise)
+    # Raised inside prune's try, so its finally still closes the root.
+    left.at("rmdir_root", before=(lambda: os.rename(left.root, left.aside)) if moved else None, after=_raise)
     rc, _out, err = run(capsys, "prune", "--root", str(left.root), "--session", "3f2a9c1e", "--keep", "0")
     assert rc == 5 and not left.root.exists() and left.aside.exists() is moved, err
     aside = f"review-scratch: warning: root {_q(left.root)} was moved aside during the prune (another session's sweep)"
@@ -5175,6 +5173,100 @@ def test_the_retry_keeps_the_failures_of_a_round_begun_again_once_partly_deleted
     assert _tree(root / "r03") == [BEGUN, "clone", "clone/g"] and _marked(root / "r03"), err
 
 
+@pytest.mark.parametrize("change", ["between-two-tries", "before-the-later-pass", "made-again-between-two-tries"])
+def test_a_round_left_half_deleted_that_changed_is_called_partly_deleted_once(tmp_path, capsys, monkeypatch, change):
+    """r03 keeps an entry prune --keep 0 could not remove and gets a new one between the main
+    pass's two tries, or before the later pass: failed= names it, and one line calls it partly
+    deleted. A whole round made in its place by then is not called that."""
+    root = _whole_rounds(tmp_path)
+    real_unlink, real_reopen, real_children = os.unlink, review_scratch._reopen_dir_at, review_scratch.prune_root_children
+    stuck, opened, again = os.lstat(root / "r03" / "clone").st_ino, [], change.startswith("made-again")
+
+    def unlink(name, *args, **kwargs):
+        if name == "g" and "dir_fd" in kwargs and os.fstat(kwargs["dir_fd"]).st_ino == stuck:
+            raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+        return real_unlink(name, *args, **kwargs)
+
+    def put_in():
+        _past_a_ctime_tick()
+        if again:
+            os.rename(root / "r03", tmp_path / "gone")
+            (root / "r03").mkdir(mode=0o700)
+        (root / "r03" / "late").touch()
+
+    def reopen(parent_fd, name, *args, **kwargs):
+        if name == "r03":
+            opened.append(name)
+            if len(opened) == 2 and change != "before-the-later-pass":
+                put_in()
+        return real_reopen(parent_fd, name, *args, **kwargs)
+
+    def children(*args, **kwargs):
+        if change == "before-the-later-pass":
+            put_in()
+        return real_children(*args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    monkeypatch.setattr(review_scratch, "_reopen_dir_at", reopen)
+    monkeypatch.setattr(review_scratch, "prune_root_children", children)
+    rc, _out, err = run(capsys, "prune", *_ARGS, str(root), "--keep", "0")
+    assert rc == review_scratch.DELETE_FAILED and f"failed={_q(root / 'r03')}" in err, err
+    line = (
+        f"review-scratch: warning: round {_q(root / 'r03')} is partly deleted and changed after prune failed to remove "
+        "it; the next prune or begin removes what is left of it"
+    )
+    assert err.splitlines().count(line) == err.count("is partly deleted") == (0 if again else 1), err
+    assert (root / "r03" / "late").is_file() and _marked(root / "r03") is not again, err
+
+
+@pytest.mark.parametrize("outcome", ["made-again", "not-removed"])
+def test_a_round_made_again_on_its_old_inode_after_the_later_pass_is_named_as_late(
+    tmp_path, capsys, monkeypatch, outcome
+):
+    """prune --keep 0 could not open r03 at first; its later pass removes it, and the round
+    made at that name by the last look has the listed inode with a later change time. A round
+    the later pass could not remove changed too, and is only named as failed."""
+    root = _whole_rounds(tmp_path)
+    real_reopen, real_children = review_scratch._reopen_dir_at, review_scratch.prune_root_children
+    again, main = outcome == "made-again", [True]
+
+    def reopen(parent_fd, name, *args, **kwargs):
+        if main and name == "r03":
+            raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+        return real_reopen(parent_fd, name, *args, **kwargs)
+
+    def children(*args, **kwargs):
+        main.clear()
+        _past_a_ctime_tick()  # so a round the pass changes differs from the listing
+        result = real_children(*args, **kwargs)
+        assert (root / "r03").exists() is not again
+        if again:
+            _past_a_ctime_tick()
+            (root / "r03").mkdir(mode=0o700)
+            listed, made = kwargs["listed"], os.lstat(root / "r03")
+            assert made.st_ctime_ns != listed["r03"][2]
+            listed["r03"] = (made.st_dev, made.st_ino, *listed["r03"][2:])  # the filesystem reused the inode
+        else:
+            assert os.lstat(root / "r03").st_ctime_ns != kwargs["listed"]["r03"][2]
+        return result
+
+    monkeypatch.setattr(review_scratch, "_reopen_dir_at", reopen)
+    monkeypatch.setattr(review_scratch, "prune_root_children", children)
+    if not again:
+        real_rmdir = os.rmdir
+
+        def rmdir(name, *args, **kwargs):
+            if name == "r03":
+                raise OSError(errno.EBUSY, os.strerror(errno.EBUSY))
+            return real_rmdir(name, *args, **kwargs)
+
+        monkeypatch.setattr(os, "rmdir", rmdir)
+    rc, _out, err = run(capsys, "prune", *_ARGS, str(root), "--keep", "0")
+    assert err.splitlines().count(_late_round_line(root / "r03")) == err.count("a round made after") == again, err
+    assert (f"failed={_q(root / 'r03')}" in err) is not again and (root / "r03").is_dir(), err
+    assert rc == review_scratch.DELETE_FAILED, err
+
+
 @needs_non_root
 @pytest.mark.parametrize("mode", [0o700, 0o500, 0], ids=oct)
 def test_an_untouched_round_is_removed_also_after_its_mode_is_repaired(tmp_path, capsys, no_root_lock, mode):
@@ -5477,6 +5569,29 @@ def test_a_root_that_moves_at_every_open_is_refused_in_the_end(tmp_path, capsys,
     rc, out, err = run(capsys, *_COMMANDS[command](root))
     assert rc == review_scratch.REFUSED and out == "" and "refused: root moved while " in err, err
     assert len(asked) == 5 and _tree(root) == before, asked
+
+
+@pytest.mark.parametrize("times", [1, review_scratch.ROOT_LOCK_OPENS - 1, review_scratch.ROOT_LOCK_OPENS])
+def test_a_new_root_that_goes_before_its_lock_is_made_again_a_few_times(tmp_path, capsys, monkeypatch, times):
+    """The root begin just made and opened is removed before begin locks it, the first times."""
+    _skip_where_an_open_directory_must_stay()
+    root = tmp_path / f"pact-review-{TAG}"
+    real, made = review_scratch.ensure_private_root, []
+
+    def ensure_private_root(*args, **kwargs):
+        fd = real(*args, **kwargs)
+        made.append(1)
+        if len(made) <= times:
+            os.rmdir(root)
+        return fd
+
+    monkeypatch.setattr(review_scratch, "ensure_private_root", ensure_private_root)
+    rc, out, err = run(capsys, *_begin_argv(root, "r01"))
+    if times < review_scratch.ROOT_LOCK_OPENS:
+        assert rc == review_scratch.OK and len(made) == times + 1 and _rounds(root) == ["r01"] and json.loads(out), err
+    else:
+        assert rc == review_scratch.REFUSED and len(made) == times and out == "" and not root.exists(), err
+        assert f"refused: {review_scratch.root_moved_refusal(str(root))}" in err, err
 
 
 @pytest.mark.parametrize("command", _COMMANDS)

@@ -431,10 +431,11 @@ on an unexpected error, shown as one last line, 'review-scratch: error: COMMAND
 stopped on an unexpected error: "TYPE: MESSAGE"'; before it, each command
 prints its warnings, and begin and prune add 'COMMAND stopped before it
 finished: pruned=LABELS', with failed= for each leftover and, for begin, made=
-for each round, tmp, lane or lane tmp directory it made and still holds (a root
-it made stays, as on any refusal), naming what was done before the stop, after
-a warning naming where the root now is when it was moved since begin opened it;
-a re-run completes the rest. Reports and warnings go to stderr.
+for each round, tmp, lane or lane tmp it made, while a directory is at that
+name (a root it made stays, as on any refusal), naming what was done before the
+stop, after a warning naming where the root now is when it was moved since
+begin opened it; a re-run completes the rest. Reports and warnings go to
+stderr.
 """
 
 HELP_BEGIN = f"""\
@@ -502,8 +503,10 @@ begin stops, when it stops before that), it warns 'root moved aside by a sweep
 permission, with the reason when its marker cannot be read or is not a session
 tag. An aside may hold later rounds than the root: once no sweep is running,
 copy what is needed out of them and never rename one over the root. A root that
-was not there when begin started and vanishes right after begin made it is a
-creation failure instead (exit 1, 'cannot create root').
+begin makes and that vanishes before begin opens it is a creation failure (exit
+1, 'cannot create root'). One that vanishes between that open and its lock is
+made again, and refused like a moved root (exit 2) once that has happened
+{ROOT_LOCK_OPENS} times; one that vanishes later, while begin works, is refused at once.
 
 When a delete of the round --label names was started and not finished (see
 Unfinished deletes in review-scratch --help), begin removes what is left of it
@@ -640,9 +643,10 @@ one aside back to the root once no sweep is running keeps what it holds, except
 any round the sweep had started to delete, as for prune, and what is needed is
 copied out of any other; when a different root holds the root's name, an aside
 may hold later rounds than it, so copy what is needed out of the asides once no
-sweep is running and never rename one over the root. Once an aside has been
-unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds the root absent renames the most recently
-used such aside back, and a sweep can discard any other when it judges it idle.
+sweep is running and never rename one over the root. Once no such aside has
+changed for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds the root absent renames the most recently
+used one back; a sweep can discard any aside it judges idle, that one too until
+then.
 """
 
 HELP_PRUNE = f"""\
@@ -722,10 +726,10 @@ no group or other permission, unless the aside's own marker names another
 session (one whose marker cannot be read, or is not a session tag, is named as
 one 'begin will not rename back', to copy out of): once no sweep is running,
 renaming one aside back to the root keeps its rounds, except any the sweep had
-started to delete (copy what is needed out of any other), while once an aside
-has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds the root absent renames the most
-recently used such aside back, and a sweep can discard any other when it judges
-it idle. Prints no JSON.
+started to delete (copy what is needed out of any other), while once no such
+aside has changed for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds the root absent renames the most
+recently used one back; a sweep can discard any aside it judges idle, that one
+too until then. Prints no JSON.
 """
 
 HELP_SWEEP = f"""\
@@ -1137,8 +1141,9 @@ def leftovers_still_present(failures, root_fd, root_real):
     return kept
 
 
-def present_at(root_fd, root_real, path):
-    """True unless path, named under root_real, is gone from the directory root_fd holds.
+def present_at(root_fd, root_real, path, directory=False):
+    """True unless path, named under root_real, is gone from the directory root_fd holds,
+    or, with directory, holds something other than a directory.
 
     Checked through the descriptor, not the path: a root renamed meanwhile (a sweep
     moving it aside) makes every absolute path read gone while its entries remain.
@@ -1164,7 +1169,7 @@ def present_at(root_fd, root_real, path):
             if fd != root_fd:
                 os.close(fd)
             fd = child_fd
-        os.stat(leaf, dir_fd=fd, follow_symlinks=False)
+        st = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
     except FileNotFoundError:
         return False
     except OSError:
@@ -1172,7 +1177,7 @@ def present_at(root_fd, root_real, path):
     finally:
         if fd != root_fd:
             os.close(fd)
-    return True
+    return not directory or stat.S_ISDIR(st.st_mode)
 
 
 def read_session_marker_at(root_fd, root_display, owned=False):
@@ -5324,7 +5329,7 @@ class _SweepCandidate:
         delete removed re-dated the directory that held it, so the rest may read as live. One
         with nothing to date counts only while aside: a sweep deletes such an aside, but keeps
         such a root. False too when that cannot be told. The delete may have outlasted begin's
-        budget, so the walk gets REST_WALK_SECONDS of its own; no other root is walked after it."""
+        budget, so the walk can run REST_WALK_SECONDS from here even when that budget is spent."""
         try:
             fd = os.open(
                 os.path.basename(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=self.parent_fd
@@ -5681,7 +5686,7 @@ def _aside_warning(root_real, asides, root_present):
                 f"later rounds than that root; the sweeps may "
                 f"still be running, or may have died or failed; once no sweep is running, copy "
                 f"what you need out of them and never rename one over {quoted(root_real)}, which would "
-                f"replace that root; once a begin runs after an aside has been unchanged "
+                f"replace that root; once an aside has been unchanged "
                 f"for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard it when it judges "
                 f"that aside idle"
             )
@@ -5692,8 +5697,8 @@ def _aside_warning(root_real, asides, root_present):
             f"you need back to {quoted(root_real)} to keep its rounds, except any the sweep had started to delete, copy what you need out of the "
             f"others and never rename one over {quoted(root_real)} once it exists; a begin run "
             f"after they have been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h renames the most "
-            f"recently used one back itself, and a sweep can discard the others when it "
-            f"judges them idle"
+            f"recently used one back itself; a sweep can discard any of them it judges idle, "
+            f"that one too until then"
         )
     aside = asides[0]
     if root_present:
@@ -5703,7 +5708,7 @@ def _aside_warning(root_real, asides, root_present):
             f"later rounds than that root; the sweep may still "
             f"be running, or may have died or failed; once no sweep is running, copy what you "
             f"need out of it and never rename it over {quoted(root_real)}, which would replace that "
-            f"root; once a begin runs after the aside has been unchanged for "
+            f"root; once the aside has been unchanged for "
             f"{LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard it when it judges the aside idle"
         )
     return (
@@ -6324,7 +6329,8 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
     listed = {} if listed is None else listed
     pruned_names = {os.path.basename(path) for path in pruned}
     # A round whose removal found a directory changed before removal is kept.
-    done = set(skipped) | _changed_children(failures, root_real)
+    changed = _changed_children(failures, root_real)
+    done = set(skipped) | changed
 
     def keep_changed(path, name, marked):
         if marked:  # a removal had started: the failures stand
@@ -6333,6 +6339,9 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
             warnings.append(_changed_round_warning(path, "prune", keeps_root=True))
             _drop_failures_under(failures, root_real, name)
 
+    for name in sorted(changed):
+        if _changed_round_state(root_fd, name, None)[0]:
+            keep_changed(os.path.join(root_real, name), name, True)
     try:
         with os.scandir(root_fd) as entries:
             names = sorted(entry.name for entry in entries if entry.name not in done)
@@ -6437,7 +6446,7 @@ def prune_root_children(root_fd, root_real, private, pruned, skipped, failures, 
 
 def _partly_deleted_warning(path):
     """The warning for a round prune --keep 0 failed to remove, that was marked as being
-    deleted and has changed since, so the retry leaves it."""
+    deleted and has changed since, so no later try takes it."""
     return (
         f"review-scratch: warning: round {quoted(path)} is partly deleted and changed after prune failed "
         "to remove it; the next prune or begin removes what is left of it"
@@ -6459,8 +6468,9 @@ def _name_left_entries(root_real, entries, listed, pruned, failures, foreign, wa
     directory at the marker or cache names too: the tool makes only files there),
     a round-named directory prune never listed gets the late-round warning. A
     listed round (listed, by label, as remove_listed_rounds returns it) that is
-    still there is not late, unless its name was pruned and made again or holds
-    another directory."""
+    still there is not late, unless its name was pruned and made again (also on the
+    same inode) or holds another directory: one a try changed and could not remove
+    is in failures or named already."""
     pruned_names = {os.path.basename(path) for path in pruned}
     known = set(foreign)
     for name, st in entries:
@@ -6475,7 +6485,10 @@ def _name_left_entries(root_real, entries, listed, pruned, failures, foreign, wa
         named = tuple(f"review-scratch: warning: {verb} {quoted(path)}: " for verb in ("prune kept", "skipped"))
         if not is_dir or any(warning.startswith(named) for warning in warnings):
             continue
-        if name in pruned_names or name not in listed or (st.st_dev, st.st_ino) != listed[name][:2]:
+        if (
+            name in pruned_names or name not in listed
+            or _listed_identity(st)[: len(listed[name])] != listed[name]
+        ):
             warnings.append(_late_round_warning(path))
 
 
@@ -7212,7 +7225,7 @@ def cmd_begin(args, progress=None):
         def judge_made_and_moved():
             # What this begin made, judged through the root it holds while it still holds
             # it: a root moved aside meanwhile still holds them, though their paths read gone.
-            progress.made = [path for path in progress.made if present_at(root_fd, root_real, path)]
+            progress.made = [path for path in progress.made if present_at(root_fd, root_real, path, directory=True)]
             progress.root_moved = root_moved_line(root_fd, root_real, args.session)
 
         attempt("judge what it made and whether its root moved", judge_made_and_moved)
