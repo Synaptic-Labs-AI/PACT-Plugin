@@ -2394,10 +2394,10 @@ def _root_lines(err):
 class _LeftRoot:
     """A root holding round r01, and hooks that put a prune --keep 0 into one final state."""
 
-    def __init__(self, tmp_path, monkeypatch):
+    def __init__(self, tmp_path, monkeypatch, tag="3f2a9c1e"):
         self.parent = tmp_path / "parent"
         self.parent.mkdir(mode=0o700)
-        self.root, self.marker = make_review_root(self.parent, "3f2a9c1e")
+        self.root, self.marker = make_review_root(self.parent, tag)
         self.aside = self.parent / f"{review_scratch.SWEEPING_PREFIX}3f2a9c1e-424242-0badc0de"
         self.outside = tmp_path / "outside"
         self.outside.mkdir()
@@ -2647,6 +2647,21 @@ def _state_exit_5_once_the_root_is_gone(left):
     left.at("rmdir_root", after=_raise)
 
 
+def _state_exit_5_after_the_marker_went(left):
+    left.notes()
+    left.at("_drop_recreated_warning", before=_raise)
+
+
+def _state_exit_5_after_the_marker_went_and_the_look_fails(left):
+    _state_exit_5_after_the_marker_went(left)
+    left.patch.setattr(review_scratch, "look_at_left_root", lambda *_args: _raise())
+
+
+def _state_exit_5_once_the_root_is_gone_and_the_look_fails(left):
+    left.at("rmdir_root", after=_raise)
+    left.patch.setattr(review_scratch, "look_at_left_root", lambda *_args: _raise())
+
+
 _LEFT_STATES = [
     # state, exit code, what the root line says, whether a later sweep removes the root, hand-made names, late rounds
     (_state_notes_only, 0, "keeps", False, ["notes"], []),
@@ -2681,6 +2696,9 @@ _LEFT_STATES = [
     (_state_exit_5_in_the_first_check, 5, "can", True, None, []),
     (_state_exit_5_after_the_look, 5, "keeps", False, ["notes"], []),
     (_state_exit_5_once_the_root_is_gone, 5, None, None, None, []),
+    (_state_exit_5_after_the_marker_went, 5, "keeps", False, None, []),
+    (_state_exit_5_after_the_marker_went_and_the_look_fails, 5, "can", False, None, []),
+    (_state_exit_5_once_the_root_is_gone_and_the_look_fails, 5, None, None, None, []),
 ]
 
 
@@ -2698,7 +2716,8 @@ def test_what_prune_says_of_a_root_it_leaves_is_what_a_later_sweep_does(
     holds something else now. A real sweep by another session then never removes a
     root prune said it keeps, a root shared with group or others included; one prune
     said a sweep can remove, it removes unless the root has no marker and holds a
-    hand-made entry that prune, when it last looked, could not list or inspect."""
+    hand-made entry that prune, when it last looked, could not list or inspect. A stop
+    with exit 5 ends on its own error, also when the look at the root fails."""
     with monkeypatch.context() as patch:
         left = _LeftRoot(tmp_path, patch)
         state(left)
@@ -2719,6 +2738,8 @@ def test_what_prune_says_of_a_root_it_leaves_is_what_a_later_sweep_does(
     assert [line for line in err.splitlines() if "a round made after prune" in line] == [
         _late_round_line(left.root / name) for name in late
     ], err
+    if code == 5:
+        assert err.splitlines()[-1].endswith('prune stopped on an unexpected error: "RuntimeError: stopped here"'), err
     if code != 5:
         moved = "moved aside" in state.__name__.replace("_", " ")
         assert (" root=gone" if moved else " root=left") in err, err
@@ -2741,6 +2762,23 @@ def test_what_prune_says_of_a_root_it_leaves_is_what_a_later_sweep_does(
         assert kept == ([] if swept else [left.root.name]), err  # nor left in an aside
 
 
+@pytest.mark.parametrize("state", [_state_notes_only, _state_late_round, _state_shared, _state_exit_5])
+@pytest.mark.parametrize("tag", ["my-sess", "3f2a9c1", "3f2a9c1e0"])
+def test_prune_says_a_later_sweep_keeps_a_root_whose_name_holds_no_session_tag(
+    tmp_path, capsys, monkeypatch, state, tag
+):
+    """No sweep selects such a root, whatever it holds and whoever can reach it, and a real one keeps it."""
+    with monkeypatch.context() as patch:
+        left = _LeftRoot(tmp_path, patch, tag)
+        state(left)
+        _rc, _out, err = run(capsys, "prune", "--root", str(left.root), "--session", tag, "--keep", "0")
+    reason = "name is not a session tag"
+    assert _root_lines(err) == [_unjudged_line(left.root, reason)], err
+    before = _tree(left.root)
+    result, err = _sweep_long_after(capsys, monkeypatch, left.parent)
+    assert _skipped_reasons(result).get(left.root.name) == reason and _tree(left.root) == before != [], err
+
+
 def test_prune_says_a_later_sweep_keeps_a_root_on_another_device_than_its_parent(tmp_path, monkeypatch):
     """The line gives the sweep's own reason, whatever it is."""
     root, _marker = make_review_root(tmp_path, "3f2a9c1e")
@@ -2752,6 +2790,21 @@ def test_prune_says_a_later_sweep_keeps_a_root_on_another_device_than_its_parent
 
     monkeypatch.setattr(review_scratch.os, "stat", other_device)
     assert review_scratch.left_root_warning(str(root), None) == _unjudged_line(root, "other device")
+
+
+@pytest.mark.parametrize("call", ["lstat", "stat"], ids=["root", "parent"])
+def test_prune_still_says_what_a_later_sweep_can_do_when_it_cannot_check_the_root(tmp_path, monkeypatch, call):
+    """An error reading the root or its parent never ends prune before its summary."""
+    root, _marker = make_review_root(tmp_path, "3f2a9c1e")
+    refused, real = str(root if call == "lstat" else tmp_path), getattr(os, call)
+
+    def fails(path, *args, **kwargs):
+        if path == refused:
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch.os, call, fails)
+    assert review_scratch.left_root_warning(str(root), None) == _can_remove_line(root)
 
 
 def test_a_stopped_prune_never_says_it_recreated_a_marker_it_removed(tmp_path, capsys, monkeypatch):
@@ -4309,8 +4362,8 @@ _BEGIN_CALLS = ("mkdir", "open", "utime", "replace")
 
 def test_a_begin_adding_a_lane_makes_an_older_round_the_newest_only_at_its_end(tmp_path, capsys):
     """Whatever the instant a lane begin on an older live round dies, the round keeps
-    its old rank or, with its lane complete, has the new one, both rounds stay whole, and
-    the same begin run again finishes and makes the round the newest."""
+    its old rank or, with its lane complete, has the new one, both rounds stay whole
+    (but for r03's tmp/t: begin clears the tmp of the other rounds it keeps), and the same begin run again finishes and makes the round the newest."""
     ranks = []
     for step in _each_step(200):
         base = tmp_path / f"s{step}"
@@ -4319,7 +4372,8 @@ def test_a_begin_adding_a_lane_makes_an_older_round_the_newest_only_at_its_end(t
         argv = _begin_argv(root, "r02", "--lane", "sec-x", "--keep", "9")
         died = _killed_at(step, lambda: review_scratch.main(argv), _BEGIN_CALLS)
         for label in ("r02", "r03"):
-            assert set(WHOLE) - {"tmp/t"} <= set(_tree(root / label)) and not _marked(root / label), (step, label)
+            whole = set(WHOLE) - ({"tmp/t"} if label == "r03" else set())
+            assert whole <= set(_tree(root / label)) and not _marked(root / label), (step, label)
         newest = max(("r02", "r03"), key=lambda label: os.lstat(root / label / BEGUN).st_mtime_ns)
         ranks.append(newest)
         lane = {"sec-x", "sec-x/tmp", review_scratch.LANE_MARKER_PREFIX + "sec-x"}
@@ -4743,8 +4797,77 @@ def test_a_round_begun_again_before_its_first_removal_is_kept(
     tail = ", so the root is kept" if keep == "0" else ""
     assert rc == review_scratch.OK, err
     assert f"{command} kept {_q(root / 'r01')}: it changed after {command} listed the root{tail}\n" in err, err
-    assert set(WHOLE) - {"tmp/t"} <= set(_tree(root / "r01")) and (root / "r01" / "sec-x" / "tmp").is_dir(), err
+    assert set(WHOLE) <= set(_tree(root / "r01")) and (root / "r01" / "sec-x" / "tmp").is_dir(), err
     assert not _marked(root / "r01") and marks == ([True, False] if when == "at-the-mark" else []), marks
+
+
+@pytest.mark.parametrize("same", [None, "st_ino", "st_ctime_ns"])
+@pytest.mark.parametrize("when", ["before-the-check", "after-the-check", "before-the-delete", "just-before-the-mark"])
+def test_a_round_begun_again_with_the_same_date_is_kept_without_the_root_lock(
+    tmp_path, capsys, monkeypatch, when, same, no_root_lock
+):
+    """Another round dated ahead gives a begin on r03 the date r03 had when prune
+    --keep 0 listed it. The record begin put in place, also one with the inode of the
+    listed one (as a second begin's can have) or with its ctime (made within one clock
+    tick), still keeps the round, whole, and the root."""
+    root = _whole_rounds(tmp_path)
+    ahead = int(time.time()) + 90_000
+    _date(root / "r02", begun=ahead)
+    _date(root / "r03", begun=ahead + 1)
+    dated, round_ino, ran = os.lstat(root / "r03" / BEGUN).st_mtime_ns, os.lstat(root / "r03").st_ino, []
+    real_stat = os.stat
+
+    def one_value(path, *args, **kwargs):
+        st = real_stat(path, *args, **kwargs)
+        if isinstance(path, int) or os.path.basename(path) != BEGUN:
+            return st
+        return _fake_stat(st, **{"st_mtime_ns": st.st_mtime_ns, "st_ctime_ns": st.st_ctime_ns, same: 1})
+
+    if same:
+        monkeypatch.setattr(review_scratch.os, "stat", one_value)
+
+    def begin_again():
+        if not ran:
+            ran.append(subprocess.run(
+                [CHILD_PYTHON, "-B", review_scratch.__file__, *_begin_argv(root, "r03", "--lane", "sec-x", "--keep", "9")],
+                capture_output=True, text=True, timeout=60,
+            ))
+
+    def around(real, fits, before=True):
+        def call(*args, **kwargs):
+            if before and fits(*args):
+                begin_again()
+            result = real(*args, **kwargs)
+            if not before and fits(*args):
+                begin_again()
+            return result
+        return call
+
+    named = lambda _fd, name, *_: name == "r03"  # noqa: E731
+    if when in ("before-the-check", "after-the-check"):
+        monkeypatch.setattr(review_scratch, "_holds_listed", around(review_scratch._holds_listed, named, when.startswith("before")))
+    elif when == "before-the-delete":
+        monkeypatch.setattr(review_scratch, "safe_remove_at", around(review_scratch.safe_remove_at, named))
+    else:
+        monkeypatch.setattr(os, "scandir", around(os.scandir, lambda fd: isinstance(fd, int) and os.fstat(fd).st_ino == round_ino, False))
+    rc, _out, err = run(capsys, "prune", *_ARGS, str(root), "--keep", "0")
+    assert ran[0].returncode == review_scratch.OK, ran[0].stderr
+    assert rc == review_scratch.OK and _rounds(root) == ["r03"], err
+    assert os.lstat(root / "r03" / BEGUN).st_mtime_ns == dated  # else the date alone would keep it
+    assert f"prune kept {_q(root / 'r03')}: it changed after prune listed the root, so the root is kept\n" in err, err
+    assert {*WHOLE, "sec-x/tmp"} <= set(_tree(root / "r03")) and not _marked(root / "r03"), err
+
+
+@needs_non_root
+@pytest.mark.parametrize("mode", [0o700, 0o500, 0], ids=oct)
+def test_an_untouched_round_is_removed_also_after_its_mode_is_repaired(tmp_path, capsys, no_root_lock, mode):
+    """The repair changes the round's own times, and with mode 0 it is what lets prune
+    read the begin record at all: neither is a new begin."""
+    root = _whole_rounds(tmp_path)
+    for label in ("r01", "r03"):
+        os.chmod(root / label, mode)
+    rc, _out, err = run(capsys, "prune", *_ARGS, str(root), "--keep", "0")
+    assert rc == review_scratch.OK and " root=removed" in err and not root.exists(), err
 
 
 def test_a_changed_round_prune_kept_that_is_gone_by_its_report_is_not_called_pruned(tmp_path, capsys, monkeypatch):
@@ -4789,8 +4912,7 @@ class _Held:
 
             def hold(point):
                 (flags / f"{point}.at").touch()
-                while not (flags / point).exists():
-                    time.sleep(0.002)
+                _until((flags / point).exists, 60)  # never for good, should pytest be killed
 
             def call(*args, **kwargs):
                 first = not seen and fits(*args)
