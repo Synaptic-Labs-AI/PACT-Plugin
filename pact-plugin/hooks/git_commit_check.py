@@ -62,11 +62,14 @@ except BaseException as _module_load_error:  # noqa: BLE001 — fail-closed catc
 
 
 def get_staged_files():
-    """Returns the list of staged files, EXCLUDING deletions, or None when git
-    did not answer (a timeout or a launch failure). None is not an empty
-    list: no list arrived, so nothing can be scanned, and an empty list here
-    would read as "nothing is staged". A non-zero exit or an empty answer is
-    git's answer and reads as an empty list.
+    """Returns the list of staged files, EXCLUDING deletions; [] when git's
+    answer is empty (nothing is staged); None when git did not answer (a
+    timeout or a launch failure); and git's exit status when git exited
+    non-zero. For this command a non-zero exit is always an error (not a
+    repository, a bad revision, a corrupt index), so no list arrived then
+    either. None and the exit status are not an empty list: nothing can be
+    scanned, and an empty list in their place would read as "nothing is
+    staged".
 
     `--diff-filter=d` excludes deletion-only stagings so security scans (which
     inspect staged content for secrets / .env paths) do not flag a user's
@@ -95,7 +98,7 @@ def get_staged_files():
     if result is None:
         return None
     if result.returncode != 0:
-        return []
+        return result.returncode
     records = os.fsdecode(result.stdout or b"").split("\0")
     if records and records[-1] == "":
         records.pop()
@@ -129,12 +132,15 @@ def _could_not_read(filename):
     )
 
 
-def _list_unreadable():
-    """The blocking message for a staged-file list that did not arrive:
-    `git diff --name-only` did not answer, so no file was scanned."""
+def _list_unreadable(exit_status=None):
+    """The blocking message for a staged-file list that did not arrive, so
+    no file was scanned: git did not answer, or exited non-zero and
+    `exit_status` is its code."""
+    reason = (f"git did not answer within {_READ_SECONDS} s" if exit_status is None
+              else f"git exited {exit_status}")
     return (
         f"{_INCOMPLETE_HEAD}the staged file list could not be read "
-        f"(git did not answer within {_READ_SECONDS} s); no file was scanned"
+        f"({reason}); no file was scanned"
     )
 
 
@@ -164,8 +170,9 @@ def get_staged_file_content(filename):
 
 
 def _staged_content(filename, unreadable):
-    """The content of staged file `filename`, read once in one run of the
-    scans. A file `get_staged_file_content` answered None for is kept in
+    """The content of staged file `filename` as `git show` gives it. A readable
+    file is read again by each scan that needs it. Only a file
+    `get_staged_file_content` answered None for is asked once: it is kept in
     `unreadable`, and every scan after the first gets None for it without
     asking git again: a read that did not answer blocks the commit either
     way, and asking again would cost the wait once more per scan."""
@@ -334,11 +341,21 @@ def check_direct_api_calls(staged_files, unreadable=None):
 
         # Only warn for frontend files, not backend
         if is_frontend_ext and is_frontend_dir and not is_backend:
+            # Taken before the read: the read itself adds the file to the set.
+            already_unreadable = f in unreadable
             content = _staged_content(f, unreadable)
             if content is None:
-                # A warning-only scan, and no read at all if an earlier scan
-                # already found git would not answer for this file: the
-                # credential scan reads every file this one reads.
+                if already_unreadable:
+                    # A warning-only scan, and no read at all if an earlier
+                    # scan found git would not answer for this file: the
+                    # credential scan reads every file this one reads, and
+                    # names it.
+                    continue
+                # This scan's own read did not answer, after the scans before
+                # it read the file: nothing else names it.
+                warnings.append(
+                    f"SACROSANCT WARNING: staged file {f} could not be read by the "
+                    "direct-API scan (git did not answer); that scan did not run")
                 continue
             for pattern, description in direct_api_patterns:
                 if re.search(pattern, content, re.IGNORECASE):
@@ -513,6 +530,9 @@ def main():
         # Nothing else is asked of git here.
         if staged_files is None:
             _block([_list_unreadable()], _LIST_CLOSER)
+        # An int is git's non-zero exit: no list arrived then either.
+        if isinstance(staged_files, int):
+            _block([_list_unreadable(staged_files)], _LIST_CLOSER)
 
         # If git's answer is an empty list, no file is staged: let git
         # handle the error

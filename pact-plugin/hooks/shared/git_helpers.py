@@ -203,19 +203,21 @@ def _asking_directory(args: Sequence[str]) -> "Optional[str]":
     this process's when `args` holds no `-C`, or the one named by a single
     leading, separated `-C <dir>`. Any other `-C` answers None: one attached
     to its directory (`-C<dir>`), one placed after another argument, a second
-    one, or one given no directory. So does git's own `--git-dir` option,
-    separated or attached (`--git-dir=<path>`): such a command names its
-    repository itself and asks about no directory. The option is git's own
+    one, or one given no directory. So do git's own `--git-dir` and
+    `--work-tree` options, separated or attached (`--git-dir=<path>`,
+    `--work-tree=<path>`): such a command names its repository, or its work
+    tree, itself and asks about no directory. The options are git's own
     only before the subcommand, or beside a subcommand that has no such
-    flag; after `rev-parse` it is that command's flag, which asks which
-    repository the directory is in, so `rev-parse --git-dir` stays keyed. A
-    call answered None here is keyed nowhere, so the note neither answers it
-    nor records its timeout: it is launched every time."""
+    flag; after `rev-parse`, `--git-dir` is that command's flag, which asks
+    which repository the directory is in, so `rev-parse --git-dir` stays
+    keyed. A call answered None here is keyed nowhere, so the note neither
+    answers it nor records its timeout: it is launched every time."""
     for arg in args[2:] if list(args[:1]) == ["-C"] else args:
         text = str(arg)
         if text == "rev-parse":
             break
-        if text == "--git-dir" or text.startswith("--git-dir="):
+        if text in ("--git-dir", "--work-tree") or text.startswith(
+                ("--git-dir=", "--work-tree=")):
             return None
     switches = [str(arg) for arg in args if str(arg).startswith("-C")]
     if len(switches) > 1 or (switches and (str(args[0]) != "-C" or len(args) < 2)):

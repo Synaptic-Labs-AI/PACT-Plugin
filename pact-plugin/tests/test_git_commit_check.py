@@ -852,13 +852,14 @@ class TestGitHelpers:
         assert files == []
 
     def test_get_staged_files_non_zero_returncode(self):
-        """Post-F4: non-zero returncode is the fail-open path (no CalledProcessError)."""
+        """A non-zero exit is git's error, not an empty list: the status is
+        answered so `main()` can name it. No CalledProcessError is raised."""
         from git_commit_check import get_staged_files
         mock_result = MagicMock()
         mock_result.returncode = 1
         with patch("shared.git_helpers.subprocess.run", return_value=mock_result):
             files = get_staged_files()
-        assert files == []
+        assert files == 1
 
     def test_get_staged_files_timeout(self):
         """A timeout is None, not an empty list: `main()` blocks on it."""
@@ -1389,18 +1390,50 @@ class TestUnreadableStagedFile:
         assert git_commit_check._could_not_read("a.py") in capsys.readouterr().err
 
     def test_the_warning_only_scan_skips_a_file_the_credential_scan_names(self):
-        """The direct-API scan only warns, so it skips the file. It reads no
-        file the credential scan does not read, and that scan names the file
-        and blocks: for every kind of file the warning scan reads, here with
-        git not answering for it."""
+        """The direct-API scan only warns, so it skips a file the credential
+        scan read before it and names, with the two scans sharing the set of
+        files git did not answer for, as in `main()`. It reads no file the
+        credential scan does not read: for every kind of file the warning scan
+        reads, here with git not answering for it."""
         import git_commit_check
 
         for name in ("src/api.js", "pages/home.tsx", "ui/button.vue",
                      "Card.svelte", "lib/a.jsx"):
+            unreadable = set()
             with patch("git_commit_check.get_staged_file_content", return_value=None):
-                assert git_commit_check.check_direct_api_calls([name]) == [], name
-                named = git_commit_check.check_frontend_credentials([name])
+                named = git_commit_check.check_frontend_credentials([name], unreadable)
+                assert git_commit_check.check_direct_api_calls([name], unreadable) == [], name
             assert named == [git_commit_check._could_not_read(name)], (name, named)
+
+    def test_the_warning_only_scan_names_a_file_only_its_own_read_could_not_get(
+            self, capsys):
+        """The three blocking scans read the file; the warning-only scan's own
+        read does not answer. Nothing blocks, and the file is still named, in
+        a warning that says which scan did not run."""
+        import git_commit_check
+
+        content = "export const answer = 42;\n"
+        input_data = {"tool_input": {"command": "git commit -m 'test'"}}
+        with (
+            patch("sys.stdin", io.StringIO(json.dumps(input_data))),
+            patch("git_commit_check.get_staged_files", return_value=["src/app.js"]),
+            patch("git_commit_check.get_staged_file_content",
+                  side_effect=[content, content, content, None]) as read,
+            patch("git_commit_check.check_env_file_in_gitignore",
+                  return_value=(True, None)),
+            pytest.raises(SystemExit) as exc,
+        ):
+            git_commit_check.main()
+
+        assert exc.value.code == 0
+        assert read.call_count == 4
+        captured = capsys.readouterr()
+        assert json.loads(captured.out) == {"suppressOutput": True}
+        assert captured.err.splitlines() == [
+            "PACT Security Warnings:", "-" * 30,
+            "  * SACROSANCT WARNING: staged file src/app.js could not be read by "
+            "the direct-API scan (git did not answer); that scan did not run",
+            "-" * 30, "Review these warnings before deployment.", ""], captured.err
 
     def test_main_blocks_and_names_each_file_once(self, capsys):
         import git_commit_check
@@ -1541,3 +1574,31 @@ class TestUnreadableStagedList:
             assert git_commit_check.get_staged_files() == ["a.py"]
         assert run.call_args.kwargs["timeout"] == 7
         assert "within 7 s" in git_commit_check._list_unreadable()
+
+    def test_a_staged_list_git_exited_non_zero_for_blocks_before_any_scan(self, capsys):
+        """git answered with an error exit (128 outside a repository, for
+        one). No list arrived, so the commit is blocked with the exit code
+        named, and the list is the only question asked of git."""
+        import git_commit_check
+
+        def run_git(argv, **options):
+            if argv[0] == "diff":
+                return subprocess.CompletedProcess(argv, 128, stdout=b"", stderr=b"")
+            return subprocess.CompletedProcess(argv, 0, stdout=b"")
+
+        input_data = {"tool_input": {"command": "git commit -m 'test'"}}
+        with (
+            patch("sys.stdin", io.StringIO(json.dumps(input_data))),
+            patch("git_commit_check.run_git", side_effect=run_git) as asked,
+            patch("git_commit_check.check_security") as scan,
+            pytest.raises(SystemExit) as exc,
+        ):
+            git_commit_check.main()
+
+        assert exc.value.code == 2
+        assert [call.args[0] for call in asked.call_args_list] == [
+            ["diff", "--name-only", "--cached", "--diff-filter=d", "-z"]]
+        scan.assert_not_called()
+        assert capsys.readouterr().err.splitlines() == self._block_lines(
+            "COMMIT CHECK INCOMPLETE: the staged file list could not be read "
+            "(git exited 128); no file was scanned")

@@ -11,9 +11,10 @@ Summary: In a hook process, after one timeout in a directory `run_git`
          A question about another directory, or with a longer wait, still
          launches. A refusal, a missing git and a timeout inside a
          `git_results_pass` record nothing (and inside a pass the guard is not
-         even consulted), a command with git's own `--git-dir` option, before
-         the subcommand or attached, is never skipped while `rev-parse
-         --git-dir` stays a question about the directory, nor is one whose
+         even consulted), a command with git's own `--git-dir` or `--work-tree`
+         option, before the subcommand or attached, is never skipped while
+         `rev-parse --git-dir` stays a question about the directory, nor is
+         one whose
          `-C` is attached, later or doubled (such a command is never answered
          from the note and never writes it), a call that does not ask for it
          is never answered from the note and never writes it, a success does
@@ -39,11 +40,11 @@ Used by: pytest. A fake `subprocess.run` answers every git launch at once, so
 Counter-test, measured by a source-only revert of the note (both production
 files, git_helpers.py and project_scope.py, restored from the base commit,
 these tests left in place):
-  this file alone (56 tests): 112 errors, two for each arm: its fixture
+  this file alone (57 tests): 114 errors, two for each arm: its fixture
     turns the guard on and its teardown empties the note, and the pre-fix
     helper has neither.
-  with tests/test_session_hooks_git_stall.py in one session (93 tests):
-    28 failed, 8 passed, 113 errors.
+  with tests/test_session_hooks_git_stall.py in one session (97 tests):
+    29 failed, 10 passed, 115 errors.
 """
 
 from __future__ import annotations
@@ -241,8 +242,9 @@ def test_a_question_asked_with_another_c_spelling_is_never_answered_from_the_not
     assert git_helpers._UNANSWERED == noted, "nothing was written for it"
 
 
-# Git's own `--git-dir` option, each asking about `there` while it names
-# another repository: {spelling: (the family of its question, the argv)}.
+# Git's own `--git-dir` option, and `--work-tree` with it, each asking about
+# `there` while it names another repository or work tree:
+# {spelling: (the family of its question, the argv)}.
 _OWN_REPOSITORY_SPELLINGS = {
     "after-the-directory": ("rev-parse", lambda there, own: [
         "-C", str(there), "--git-dir", str(own), "rev-parse", "--show-toplevel"]),
@@ -252,6 +254,8 @@ _OWN_REPOSITORY_SPELLINGS = {
         "-C", str(there), f"--git-dir={own}", "rev-parse", "--show-toplevel"]),
     "beside-another-subcommand": ("worktree-list", lambda there, own: [
         "-C", str(there), "worktree", "list", f"--git-dir={own}"]),
+    "work-tree-attached-after-the-directory": ("rev-parse", lambda there, own: [
+        "-C", str(there), f"--work-tree={own}", "rev-parse", "--show-toplevel"]),
 }
 
 
@@ -262,7 +266,8 @@ def test_a_command_with_gits_own_git_dir_option_is_never_answered_from_the_note(
     directory: a note on the directory it runs in, or on the one it was
     switched to, must not answer it, and its own timeout is kept nowhere. The
     option counts wherever git's can stand: before the subcommand, separated
-    or attached, and beside a subcommand that has no such flag. A rule that
+    or attached, and beside a subcommand that has no such flag. `--work-tree`
+    names the work tree the same way and is treated the same. A rule that
     counted the token anywhere, rev-parse's own flag included, turned the
     note off for `rev-parse --git-dir`, the first question of every hook
     start: measured, the blocked main-checkout start made 3 launches instead

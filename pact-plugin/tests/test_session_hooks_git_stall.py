@@ -19,11 +19,12 @@ Summary: The session hooks, each run as its own process with a `git` on PATH
          was found.
 Used by: pytest. Real hook scripts and real repositories; the fake git is
          tests/fixtures/fake_git.py, the frames tests/fixtures/role_frames.py.
-         No resolver is patched. About 40 s of real waits: seven waits of
-         about 5 s (three blocked session or prompt hooks, the commit check
-         behind one slow answer, a start stalled by an include FIFO, a resume
-         stalled in its worktree listing, and the commit check behind one
-         stalled read) and three of 1 s.
+         No resolver is patched. About 54 s of real waits: eight waits of
+         about 5 s (three blocked session or prompt hooks, a start stalled
+         by an include FIFO, a resume stalled in its worktree listing, the
+         commit check behind one slow answer, and the commit check behind
+         one stalled read and behind one stalled list) and four waits of
+         3 s, a script's first question in three arms.
          This module never raises git's timeout exception in this process and
          never replaces `subprocess.run`: it runs a hook script in this
          process, where the guard answers True, so either would arm the note
@@ -33,21 +34,22 @@ Used by: pytest. Real hook scripts and real repositories; the fake git is
 Counter-test, measured by a source-only revert of the note (both production
 files, git_helpers.py and project_scope.py, restored from the base commit,
 these tests left in place):
-  this file alone (37 tests): 28 failed, 8 passed, 1 error. Red: the four
-    blocked arms, which each wait three times; the twelve arms of the guard
-    that answer it, the pre-fix helper having none; nine arms of the
-    membership check, which it has neither (seven scratch-tree hooks.json
-    arms, the unregistered script in-process, and the unregistered script at
-    process level); the non-hook arm, whose script passes the note's
-    parameter, which the pre-fix helper does not take; the stalled-listing
-    arm, which asserts 11 launches where the base makes 12 (it asks the
-    worktree listing a second time); and the hooks.json pin, which reads
-    hooks.json with the guard's own reader, absent from the pre-fix helper.
+  this file alone (40 tests): 29 failed, 10 passed, 1 error. Red: the five
+    blocked or launch-count arms, which each wait more than once (the blocked
+    start, the nested worktree blocked only there, the include FIFO, the
+    listing that stalls alone, the first prompt); the fourteen arms of the
+    guard that answer it, the pre-fix helper having none; the seven
+    scratch-tree hooks.json arms of the membership check, which it has
+    neither; the three arms whose script passes the note's parameter, which
+    the pre-fix helper does not take (a script outside the hooks directory,
+    one with a registered name outside it, and an unregistered script at
+    process level); and the hooks.json pin, which reads hooks.json with the
+    guard's own reader, absent from the pre-fix helper.
     The error is the cache arm, whose fill reads a cache the pre-fix helper
-    does not keep. Green: the healthy and fast-refusal arms and the two
+    does not keep. Green: the healthy and fast-refusal arms and the four
     commit-check arms; the commit check is not one of the reverted files.
-  with tests/test_git_unanswered_note.py in one session (93 tests):
-    28 failed, 8 passed, 113 errors.
+  with tests/test_git_unanswered_note.py in one session (97 tests):
+    29 failed, 10 passed, 115 errors.
 """
 
 from __future__ import annotations
@@ -398,6 +400,38 @@ def test_a_staged_file_list_git_does_not_answer_for_blocks_the_commit(tmp_path):
     assert lines[0] == "Error: PACT commit check failed", lines
     assert lines[2] == ("* COMMIT CHECK INCOMPLETE: the staged file list could not be "
                         "read (git did not answer within 5 s); no file was scanned"), lines
+    assert lines[-1] == ("No violation was found: the staged file list could not be "
+                         "read, so no file was scanned."), lines
+    assert not any("SACROSANCT" in line or "VIOLATION" in line for line in lines), lines
+
+
+def test_a_staged_file_list_git_exits_non_zero_for_blocks_the_commit(tmp_path):
+    """The commit is run in a directory that is not a repository. git answers
+    the list with an error exit (129 for `git diff` on 2.56.1; 128 for
+    `rev-parse`), which before read as an empty list and let the commit
+    through. Now the commit is blocked with that exit code named, and the
+    list is the only question asked of git."""
+    world = fake_git.world(tmp_path)
+    plain = world.root / "plain"
+    plain.mkdir()
+    fake_git.fake_git(world.bin, world.log, "real")
+    question = ["diff", "--name-only", "--cached", "--diff-filter=d", "-z"]
+    code = subprocess.run(["git", *question], cwd=str(plain), capture_output=True).returncode
+    assert code != 0
+    frame = fake_git.frame(captured_pretooluse_lead_inprocess, plain,
+                           tool_name="Bash", tool_input={"command": "git commit -m x"})
+
+    checked = fake_git.run_hook("git_commit_check", frame,
+                                fake_git.hook_env(world, plain), plain)
+
+    assert checked.out == {}, checked.out  # not a load failure, which also exits 2
+    assert checked.proc.returncode == 2, (checked.proc.returncode, checked.proc.stderr)
+    assert fake_git.launches(world.log, world.labels) == [
+        fake_git.spell([str(plain), *question], world.labels)]
+    lines = checked.proc.stderr.splitlines()
+    assert lines[0] == "Error: PACT commit check failed", lines
+    assert lines[2] == ("* COMMIT CHECK INCOMPLETE: the staged file list could not be "
+                        f"read (git exited {code}); no file was scanned"), lines
     assert lines[-1] == ("No violation was found: the staged file list could not be "
                          "read, so no file was scanned."), lines
     assert not any("SACROSANCT" in line or "VIOLATION" in line for line in lines), lines
