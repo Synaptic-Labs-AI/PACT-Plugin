@@ -964,33 +964,37 @@ the line says to remove it by hand once its session is dead, and, either way,
 it is kept while the entry it could not remove remains unchanged (the same
 device, inode and change time) or, when the aside itself could not be removed,
 while its device, inode and times are unchanged. No such line comes when the
-directory the sweep judged is no longer at the aside's name by then. An aside
-not moved since is not walked while the record holds, so its line does not call
-it stale: 'sweep kept PATH without judging it: cannot delete: ERROR (cached);
-remove it by hand once its session is dead'. A root renamed back, or an aside
-moved since that record was made (its session may have used it in between), is
-walked first and kept so only when it is judged stale; a round-start begin
-whose time budget is spent before its walk, or whose walk stops at its entry
-limit or time budget, keeps a root with no line, with the record unchanged, and
-neither lists it among the roots left for a later sweep nor asks for the sweep
-command; only when that begin is refused or fails after its sweep (exit 1, 2 or
-3) does it name the root, as one an earlier sweep could not delete and this
-sweep did not finish checking, to remove by hand once its session is dead.
-Those walks count only changes made after the record's date; the record holds
-for two orphan ages after the failed delete, and no sweep renews it: a dead
-root stays kept, with the remove-by-hand line at each sweep, until the entry it
-could not remove is removed, replaced or changed (one fixed in place, as by a
-chmod, changes its change time, so the next sweep judges the root again) or
-cannot be looked up by a sweep, its times change (when the aside itself could
-not be removed), or those two orphan ages end. The next sweep that then judges
-it stale tries the delete again; one that fails again exits 4 again and starts
-a new record. That record is written only when you have your own root
-(pact-review-SESSION under --parent), so without one each sweep that judges it
-stale tries the delete again, and the record of an aside not moved since lapses
-at the orphan age. All of the sweep's records live in that root, so they last
-only for the session that wrote them: wrap-up removes them with the root, so a
-new session's first round can warn about the entry limit again and try again a
-root that cannot be deleted.
+directory the sweep judged is no longer at the aside's name by then; when it
+leaves that name, or the root's name it was renamed back to, only after that,
+or that name cannot be checked, the line says 'sweep could not delete the
+directory it judged stale, last at PATH: ERROR; that name no longer holds it,
+or could not be checked, so the sweep has not judged what is there now'
+instead. An aside not moved since is not walked while the record holds, so its
+line does not call it stale: 'sweep kept PATH without judging it: cannot
+delete: ERROR (cached); remove it by hand once its session is dead'. A root
+renamed back, or an aside moved since that record was made (its session may
+have used it in between), is walked first and kept so only when it is judged
+stale; a round-start begin whose time budget is spent before its walk, or whose
+walk stops at its entry limit or time budget, keeps a root with no line, with
+the record unchanged, and neither lists it among the roots left for a later
+sweep nor asks for the sweep command; only when that begin is refused or fails
+after its sweep (exit 1, 2 or 3) does it name the root, as one an earlier sweep
+could not delete and this sweep did not finish checking, to remove by hand once
+its session is dead. Those walks count only changes made after the record's
+date; the record holds for two orphan ages after the failed delete, and no
+sweep renews it: a dead root stays kept, with the remove-by-hand line at each
+sweep, until the entry it could not remove is removed, replaced or changed (one
+fixed in place, as by a chmod, changes its change time, so the next sweep
+judges the root again) or cannot be looked up by a sweep, its times change
+(when the aside itself could not be removed), or those two orphan ages end. The
+next sweep that then judges it stale tries the delete again; one that fails
+again exits 4 again and starts a new record. That record is written only when
+you have your own root (pact-review-SESSION under --parent), so without one
+each sweep that judges it stale tries the delete again, and the record of an
+aside not moved since lapses at the orphan age. All of the sweep's records live
+in that root, so they last only for the session that wrote them: wrap-up
+removes them with the root, so a new session's first round can warn about the
+entry limit again and try again a root that cannot be deleted.
 
 Not closed: what a process inside the tree writes after the re-check, or during
 it into a directory the re-check has already listed, can be deleted; without
@@ -5452,6 +5456,14 @@ class _SweepCandidate:
         else:
             tail = by_hand
         reason = f"{CANNOT_DELETE_REASON}: {first[1]}"
+        if not _still_at(self.parent_fd, os.path.basename(left), self.fst):
+            # Last, after every look by name above: no advice for a directory never judged.
+            self.warnings.append(
+                f"{WARNING_PREFIX}sweep could not delete the directory it judged stale, last at "
+                f"{quoted(left)}: {quoted(reason)}; that name no longer holds it, or could not be "
+                "checked, so the sweep has not judged what is there now"
+            )
+            return
         self.warnings.append(f"{UNJUDGED_PREFIX}{quoted(left)}{STALE_MARK}{quoted(reason)}; {tail}")
 
     def _rest_verdict(self, path):
@@ -5862,8 +5874,8 @@ def _aside_warning(root_real, asides, root_present):
                 f"session are at {listed} while {quoted(root_real)} holds a different root; the asides may hold "
                 f"later rounds than that root; the sweeps may "
                 f"still be running, or may have died or failed; once no sweep is running, copy "
-                f"what you need out of them to a place outside any review root and never rename one over {quoted(root_real)}, which would "
-                f"replace that root; once an aside has been unchanged "
+                f"what you need out of them to a place outside any review root and never rename one over {quoted(root_real)}: that "
+                f"fails, or puts the aside inside that root; once an aside has been unchanged "
                 f"for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard it when it judges "
                 f"that aside idle"
             )
@@ -5885,8 +5897,8 @@ def _aside_warning(root_real, asides, root_present):
             f"session is at {aside} while {quoted(root_real)} holds a different root; the aside may hold "
             f"later rounds than that root; the sweep may still "
             f"be running, or may have died or failed; once no sweep is running, copy what you "
-            f"need out of it to a place outside any review root and never rename it over {quoted(root_real)}, which would replace that "
-            f"root; once the aside has been unchanged for "
+            f"need out of it to a place outside any review root and never rename it over {quoted(root_real)}: that fails, or "
+            f"puts the aside inside that root; once the aside has been unchanged for "
             f"{LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard it when it judges the aside idle"
         )
     return (
@@ -6107,7 +6119,8 @@ def kept_line_kind(line):
 
     It decodes the quoted path after UNJUDGED_PREFIX and reads what follows it, so
     a path, reason or error that holds another kind's mark or tail counts once; a
-    left-aside line is read from its quoted aside and name to the line's end.
+    left-aside line is read from its quoted aside and name to the line's end. A line
+    with neither mark after its path is no kind of kept root.
     """
     if not line.startswith(UNJUDGED_PREFIX):
         if line.startswith(WARNING_PREFIX) and _is_left_aside_line(line):
@@ -6119,9 +6132,11 @@ def kept_line_kind(line):
         return None
     if line.startswith(UNJUDGED_MARK, end):
         return "unjudged"
-    if line.startswith(STALE_MARK, end) and line.endswith(JUDGED_AGAIN_TAIL):
+    if STALE_MARK not in line[end:]:  # undeletable_warning can name the root an aside came from before it
+        return None
+    if line.endswith(JUDGED_AGAIN_TAIL):
         return "stale-transient"
-    if line.startswith(STALE_MARK, end) and line.endswith((IDLE_AGAIN_TAIL, ASIDE_AGAIN_TAIL)):
+    if line.endswith((IDLE_AGAIN_TAIL, ASIDE_AGAIN_TAIL)):
         return "stale-later"
     if line.endswith(STALE_RETRY_TAIL):
         return "stale-retry"

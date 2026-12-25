@@ -525,9 +525,11 @@ def test_wrap_up_sweeps_a_named_aside_only_once_the_user_needs_nothing_from_it()
     text = (COMMANDS / "wrap-up.md").read_text(encoding="utf-8")
     [bullet] = [line for line in text.splitlines() if line.startswith("- **Sweep review scratch**")]
     assert (
-        "Before the sweep, always run the prune named below with `--keep 99` in place of `--keep 0`, and report its warning "
-        "lines; if it is refused, exits 5 or prints a `could not look for other roots of this session` warning, skip the "
-        "sweep, tell the user that it was skipped and that warning or error, and go on with the prune below. Then, when a "
+        "Before the sweep, always run the prune named below with `--keep 99` in place of `--keep 0`, by the timeout, "
+        "waiting, re-run and reporting rules given for it there, and start no sweep until it has finished. If it is refused, "
+        "exits 5, prints a `could not look for other roots of this session` warning or also ends without finishing when run "
+        "once more, skip the sweep, tell the user that it was skipped and why, and go on with the prune below; at exit 4, go "
+        "on with the sweep. Then, when a "
         "line printed by a review-scratch command of this session, that prune included, named an aside of this session "
         "(`.pact-review-sweeping-`, then this session's tag) that is still there, ask the user whether anything more is needed "
         "from it; unless the user has said that nothing is, skip the sweep, tell the user that it was skipped and the aside's "
@@ -1661,9 +1663,8 @@ def test_an_exit_5_begin_warns_of_a_link_left_at_the_roots_name(tmp_path, capsys
 
 def test_prune_keep_0_keeps_the_marker_of_a_root_still_holding_a_round(tmp_path, capsys, monkeypatch):
     """A round whose failed leftover sits under a link swapped in above it drops out
-    of failed= (that path is not in the root), yet the round stays in the root. The
-    marker stays with it, so a later sweep still judges the root as this session's
-    instead of keeping it as unmarked; the root is reported left, not removed."""
+    of failed= (that path is not in the root), yet the round stays in the root and the
+    marker with it; the root is reported left, not removed, and a later sweep deletes it."""
     root, marker = make_review_root(tmp_path, "3f2a9c1e")
     x = root / "r01" / "a" / "x"
     x.mkdir(parents=True, mode=0o700)
@@ -3164,9 +3165,9 @@ def test_begin_names_a_kept_round_that_is_a_mount_once_in_failed(tmp_path, capsy
 @needs_non_root
 def test_prune_without_o_path_keeps_a_mode_000_round_mounted_apart(tmp_path, capsys, monkeypatch):
     """Without O_PATH, prune holds a listed round open through open_dir_at's repair;
-    a mode-000 round on another device than the root is found before that chmod,
-    kept with the 'cannot hold it open' warning naming the mount point, its mode is
-    left as it was, and so is the root (root=left, exit 0)."""
+    a mode-000 round the check for a mount calls one (a fake here, always true) is found
+    before that chmod, kept with the 'cannot hold it open' warning naming the mount point,
+    its mode is left as it was, and so is the root (root=left, exit 0)."""
     root, _marker = make_review_root(tmp_path, "3f2a9c1e")
     round_dir = root / "r01"
     round_dir.mkdir(mode=0o700)
@@ -3177,7 +3178,7 @@ def test_prune_without_o_path_keeps_a_mode_000_round_mounted_apart(tmp_path, cap
     def apart_from(ref_fd):
         def apart(st, path_fd):
             asked.append((stat.S_IMODE(st.st_mode), path_fd))
-            return True  # the round reads as on another device or mount than the root
+            return True
 
         return apart
 
@@ -4298,7 +4299,7 @@ def test_a_delete_that_enters_a_marked_round_keeps_its_mark(tmp_path, mode):
     os.chmod(root / "r01", mode)
     aside = _aside_of(root)
     _delete_aside(aside, touch=lambda: aside.exists() and os.rename(aside, root))
-    assert _marked(root / "r01") and _tree(root / "r01") == WHOLE
+    assert stat.S_IMODE(os.lstat(root / "r01").st_mode) == 0o1700 and _tree(root / "r01") == WHOLE
 
 
 @needs_non_root
@@ -6836,7 +6837,8 @@ def test_the_changelog_and_command_files_state_the_root_lock():
                    "and a refused one says where it now is."),
     ("HELP_PRUNE", "Every prune that is not refused and does not exit 5 names the asides of this session's tag it finds, "
                    "or warns that it could not look for them, as end does, except its own root moved aside with nothing left in it."),
-    ("HELP_SWEEP", "No such line comes when the directory the sweep judged is no longer at the aside's name by then."),
+    ("HELP_SWEEP", "No such line comes when the directory the sweep judged is no longer at the aside's name by then; when it "
+                   "leaves that name"),
 ])
 def test_help_states_the_unfinished_delete_rules(help_text, clause):
     assert clause in " ".join(getattr(review_scratch, help_text).split())

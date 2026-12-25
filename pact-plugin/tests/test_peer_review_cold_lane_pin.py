@@ -848,9 +848,16 @@ class TestReviewScratchLifecycle:
          "the bar on running a command copied from the helper's output, and what the printed command is for"),
         ("Dispatch: running the sweep",
          "Before the sweep, always run the same script's `prune` with the same session tag and root and `--keep 99`, with a "
-         "shell timeout of at least 10 minutes, and report its warning lines to the user; if it is refused, exits 5 or prints a "
-         "`could not look for other roots of this session` warning, run no sweep.",
+         "shell timeout of at least 10 minutes, and report its warning lines and, at exit 4, its `failed=` paths to the user.",
          "looking for asides the sweep could delete unnamed, before every sweep"),
+        ("Dispatch: running the sweep",
+         "Never stop that prune, and start no sweep until it has finished: wait for it, and run it once more if it ended "
+         "without finishing, as this paragraph says for the sweep, with `review-scratch: prune keep=` as its summary line.",
+         "waiting for the prune before a sweep, and running it once more"),
+        ("Dispatch: running the sweep",
+         "If it is refused, exits 5, prints a `could not look for other roots of this session` warning or also ends without "
+         "finishing when run once more, run no sweep and tell the user that the sweep was skipped and why; at exit 4, go on.",
+         "when the prune before a sweep bars that sweep"),
         ("Dispatch: running the sweep",
          "When a line printed by a review-scratch command of this session, that prune included, named an aside of this session "
          "(`.pact-review-sweeping-`, then this session's tag) that is still there, ask the user whether anything more is needed "
@@ -3011,7 +3018,7 @@ def test_the_documented_failed_shape_is_what_the_helper_prints():
     path holding a space, a newline, a non-ASCII character and the Unicode line
     separators NEL and U+2028 and an error holding a quote, is exactly what
     format_failures prints."""
-    forms = re.findall(r"`(failed=[^`]*)`", _peer_review_text())
+    forms = re.findall(r"`(failed=[^`]+)`", _peer_review_text())  # not the bare name `failed=`
     assert len(forms) == 3, forms
     path, error = "/tmp/pact-review-3f2a9c1e/r01 cópy\nnext\x85nel\u2028ls", 'OSError: [Errno 16] "busy"'
     printed = review_scratch.format_failures([(path, error)])
@@ -3075,14 +3082,19 @@ RE_RUN_COUNT = re.compile(
 )
 
 
+# How a sentence on the re-run of a sweep, or of the prune before it, names the sweep.
+_SWEEP_NAMED = ("same sweep", "says for the sweep", "run no sweep")
+
+
 def _begin_re_run_counts(text: str) -> list[str]:
-    """Each count of a begin's re-runs in text, one paragraph at a time; a sentence that names `end` or the same sweep and
-    not `begin` is skipped, any other is searched whether or not its paragraph names `begin`."""
+    """Each count of a begin's re-runs in text, one paragraph at a time; a sentence that names `end` or a sweep
+    (in one of _SWEEP_NAMED's forms) and not `begin` is skipped, any other is searched whether or not its paragraph names
+    `begin`."""
     return [
         hit.group()
         for block in re.split(r"\n[ \t]*\n", text)
         for sentence in re.split(r"(?<=[.;:]) ", " ".join(block.split()))
-        if "`begin" in sentence or ("`end`" not in sentence and "same sweep" not in sentence)
+        if "`begin" in sentence or not any(name in sentence for name in ("`end`", *_SWEEP_NAMED))
         for hit in RE_RUN_COUNT.finditer(sentence)
     ]
 
