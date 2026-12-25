@@ -5,9 +5,11 @@ Used by: shared/project_scope.py, whose four readers name a
          `skip_after_timeout` family (`rev-parse` for three of them,
          `worktree-list` for the worktree listing) because their callers
          answer "unknown" on None (one of the four answers False, and its
-         caller turns that into could-not-run); git_commit_check.get_staged_files,
-         get_staged_file_content and check_env_file_in_gitignore; and
-         shared/wrap_up_record.py. None of the others passes it.
+         caller turns that into could-not-run); the questions git_commit_check
+         asks through `_ask`: the staged-file list, each staged file, the
+         `.env` check, and the files and the top of the work tree that a
+         commit with `-a` or with paths reads; and shared/wrap_up_record.py.
+         None of the others passes it.
 
 Encapsulates try/except + subprocess boilerplate, and keeps the note of a
 directory that timed out for the callers that ask for it. Callers own:
@@ -16,10 +18,10 @@ directory that timed out for the callers that ask for it. Callers own:
 - return-type shape
 
 Fail-open contract: run_git returns None on TimeoutExpired and on any OSError
-of the launch (a missing binary, one that cannot be started), and on a question
-its note covers for a caller that named a
-`skip_after_timeout` family. All other exceptions propagate — this is NARROWER
-than gh_helpers.run_gh's `except Exception` catch-all. See arch §8 "two-wrapper
+of the launch (a missing binary, one that cannot be started), and on a
+question its note covers for a caller that named a `skip_after_timeout`
+family. All other exceptions propagate — this is NARROWER than
+gh_helpers.run_gh's `except Exception` catch-all. See arch §8 "two-wrapper
 rationale" for why the git and gh wrappers have deliberately different
 exception postures.
 """

@@ -268,12 +268,12 @@ def test_a_command_with_gits_own_git_dir_option_is_never_answered_from_the_note(
     option counts wherever git takes it: before the subcommand, separated or
     attached. Beside a subcommand git refuses it and runs nothing (exit 129,
     `error: unknown option`); the rule keeps that placement unskipped too,
-    the safe direction. `--work-tree` names the work tree the same way and is
-    treated the same. A rule that
-    counted the token anywhere, rev-parse's own flag included, turned the
-    note off for `rev-parse --git-dir`, the first question of every hook
-    start: measured, the blocked main-checkout start made 3 launches instead
-    of 1, and 24 arms went red (19 here, 5 in the seam module)."""
+    the safe direction. `--work-tree` names the work tree the same way and
+    is treated the same. A rule that counted the token anywhere, rev-parse's
+    own flag included, turned the note off for `rev-parse --git-dir`, the
+    first question of every hook start: measured, the blocked main-checkout
+    start made 3 launches instead of 1, and 24 arms went red (19 here, 5 in
+    the seam module)."""
     family, question = _OWN_REPOSITORY_SPELLINGS[spelling]
     here, there, own = tmp_path / "here", tmp_path / "there", tmp_path / "own"
     here.mkdir()
