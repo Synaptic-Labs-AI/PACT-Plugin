@@ -2770,11 +2770,12 @@ def test_what_prune_says_of_a_root_it_leaves_is_what_a_later_sweep_does(
     moved = "moved aside" in state.__name__.replace("_", " ")
     if code != 5:  # an exit 5 prints no summary line
         assert (" root=gone" if moved else " root=left") in err, err
-    aside_line = f"review-scratch: warning: root {_q(left.root)} was moved aside during the prune (another session's sweep)"
+    aside_line = f"review-scratch: warning: root {_q(left.root)} was moved aside or removed during the prune"
     judges = (
-        "; that sweep judges what is in it, and can delete anything put there after prune last listed it"
+        "; if a sweep moved it aside, that sweep judges what is in it, and can delete anything put there after prune "
+        "last listed it"
         if state is _state_moved_aside_with_a_late_entry
-        else " with what this prune left in it; that sweep judges it"
+        else " with what this prune left in it; if a sweep moved it aside, that sweep judges it"
     )
     assert [line for line in err.splitlines() if "was moved aside" in line] == [aside_line + judges] * moved, err
     assert "exit_5_once_the_root_is_gone" not in state.__name__ or not left.root.exists(), err
@@ -2798,7 +2799,7 @@ def test_an_exit_5_after_the_root_went_says_a_sweep_moved_it_only_when_one_did(t
     left.at("rmdir_root", before=(lambda: os.rename(left.root, left.aside)) if moved else None, after=_raise)
     rc, _out, err = run(capsys, "prune", "--root", str(left.root), "--session", "3f2a9c1e", "--keep", "0")
     assert rc == 5 and not left.root.exists() and left.aside.exists() is moved, err
-    aside = f"review-scratch: warning: root {_q(left.root)} was moved aside during the prune (another session's sweep)"
+    aside = f"review-scratch: warning: root {_q(left.root)} was moved aside or removed during the prune with what "
     lines = err.splitlines()
     assert [line.startswith(aside) for line in lines[:-2]] == [True] * moved, err
     assert lines[-2:] == [
@@ -2898,7 +2899,7 @@ def test_prune_says_a_later_sweep_keeps_a_root_whose_name_holds_no_session_tag(
 
 
 def test_prune_says_a_later_sweep_keeps_a_root_on_another_device_than_its_parent(tmp_path, monkeypatch):
-    """The line gives the sweep's own reason, whatever it is."""
+    """The line gives the sweep's own reason for a root on another device."""
     root, _marker = make_review_root(tmp_path, "3f2a9c1e")
     real = os.stat
 
@@ -3385,7 +3386,7 @@ def test_an_error_looking_for_earlier_roots_does_not_hide_the_refusal(tmp_path, 
 
 @pytest.mark.parametrize("command", ["begin", "prune"])
 def test_a_late_refusal_prints_the_warnings_collected_before_it_once(tmp_path, capsys, monkeypatch, command):
-    """An exit-2 refusal after a round was skipped as unsafe (begin) or the marker was
+    """An exit-2 refusal after a round was skipped as not a directory (begin) or the marker was
     written again (prune) prints that warning once, before the refusal line."""
     root, marker = make_review_root(tmp_path, "3f2a9c1e")
 
@@ -4087,7 +4088,7 @@ def test_begin_refusing_a_partly_deleted_round_says_when_its_root_moved(tmp_path
         rc, out, err = _begin(capsys, root, "--keep", "3")
     assert rc == review_scratch.REFUSED and out == "" and "is partly deleted and could not be removed" in err, err
     lines = [line for line in err.splitlines() if " during the begin command" in line]
-    was = {"here": [], "gone": ["moved aside"], "replaced": ["replaced"]}[place]
+    was = {"here": [], "gone": ["moved aside or removed"], "replaced": ["replaced"]}[place]
     assert len(lines) == len(was), err
     assert err.partition("review-scratch: refused: ")[0].count(" during the begin command") == len(was), err  # before the refusal
     for line, how in zip(lines, was):
@@ -4394,7 +4395,7 @@ def test_prune_says_its_root_moved_when_it_keeps_rounds_or_stops(tmp_path, capsy
     monkeypatch.setattr(review_scratch, "leftovers_still_present", taken)
     rc, _out, err = run(capsys, "prune", *_ARGS, str(root), "--keep", "1" if ending == "keep-1" else "0")
     assert rc == (review_scratch.OK if ending == "keep-1" else review_scratch.INTERNAL_ERROR), err
-    said = "was moved aside during the prune (another session's sweep) with what" if place == "gone" else "was replaced during the prune: "
+    said = "was moved aside or removed during the prune with what" if place == "gone" else "was replaced during the prune: "
     assert err.count(f"review-scratch: warning: root {_q(root)} {said}") == 1, err
     assert "a later sweep" not in err, err
 
@@ -5217,6 +5218,52 @@ def test_a_round_left_half_deleted_that_changed_is_called_partly_deleted_once(tm
     )
     assert err.splitlines().count(line) == err.count("is partly deleted") == (0 if again else 1), err
     assert (root / "r03" / "late").is_file() and _marked(root / "r03") is not again, err
+
+
+@pytest.mark.parametrize("finished", [True, False], ids=["the-other-prune-finished", "the-other-prune-stopped"])
+def test_a_round_two_prunes_delete_is_called_partly_deleted_only_while_it_is_left(
+    tmp_path, capsys, monkeypatch, no_root_lock, finished
+):
+    """Between the two tries of a prune --keep 0 on r03, another prune removes the entry it
+    failed on. When that prune then removes r03 too, r03 is pruned, the root goes and no
+    line calls r03 partly deleted; when it stops there, the line stays."""
+    root = _whole_rounds(tmp_path)
+    real_unlink, real_reopen = os.unlink, review_scratch._reopen_dir_at
+    real_left, opened = review_scratch.leftovers_still_present, []
+    clone = root / "r03" / "clone"
+    stuck = os.lstat(clone).st_ino
+
+    def unlink(name, *args, **kwargs):
+        if name == "g" and "dir_fd" in kwargs and os.fstat(kwargs["dir_fd"]).st_ino == stuck:
+            raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+        return real_unlink(name, *args, **kwargs)
+
+    def reopen(parent_fd, name, *args, **kwargs):
+        if name == "r03":
+            opened.append(name)
+            if len(opened) == 2:
+                _past_a_ctime_tick()
+                real_unlink(clone / "g")
+                clone.rmdir()
+        return real_reopen(parent_fd, name, *args, **kwargs)
+
+    def left(*args):
+        if finished and (root / "r03").exists():
+            other = subprocess.run(
+                [CHILD_PYTHON, "-B", review_scratch.__file__, "prune", *_ARGS, str(root), "--keep", "9"],
+                capture_output=True, text=True, timeout=60,
+            )
+            assert other.returncode == 0 and "pruned=r03 " in other.stderr, other.stderr
+        return real_left(*args)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    monkeypatch.setattr(review_scratch, "_reopen_dir_at", reopen)
+    monkeypatch.setattr(review_scratch, "leftovers_still_present", left)
+    rc, _out, err = run(capsys, "prune", *_ARGS, str(root), "--keep", "0")
+    assert len(opened) == 2 and rc == (0 if finished else review_scratch.DELETE_FAILED), err
+    assert ("r03" in err.partition(" pruned=")[2].split()[0].split(",")) is finished, err
+    assert err.count(f"round {_q(root / 'r03')} is partly deleted") == (not finished), err
+    assert root.exists() is not finished and (" root=removed" in err) is finished, err
 
 
 @pytest.mark.parametrize("outcome", ["made-again", "not-removed"])

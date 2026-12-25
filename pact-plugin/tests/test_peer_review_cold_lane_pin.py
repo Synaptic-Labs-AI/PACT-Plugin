@@ -708,7 +708,7 @@ class TestReviewScratchLifecycle:
         ("Dispatch: `begin` refused", "`begin` exits 1 (such as a usage error, including a malformed session, label or lane, or a "
          "relative root, or a root it cannot create, including one it cannot open, such as an unreadable one), 2 (a refused "
          "root, such as one unsafe, misnamed, holding another session's marker, opened but not listable, which the message "
-         "names as `cannot read root`, or moved by another session's sweep, which the message names as `root "
+         "names as `cannot read root`, or moved or removed while `begin` worked, which the message names as `root "
          "moved`; or a refused round, such as one unsafe, not a plain directory inside the root, partly deleted by another "
          "command and not removable, removed by another command while `begin` was creating it, or holding a `tmp` that "
          "is not a directory or cannot be inspected or a `.pact-review-begun` that is not a regular file or cannot "
@@ -876,13 +876,14 @@ class TestReviewScratchLifecycle:
          "If the aside path a `root moved` refusal names is still there after 10 minutes, do not re-run: tell the user the "
          f"aside path, that `begin` proceeds once the aside has been unchanged for {LEFTOVER_AGE} and then renames it back "
          "to the root's name, keeping its rounds unless a sweep has discarded the aside first, that if no sweep "
-         "is running, renaming the aside back to the root's name keeps them, and that neither keeps a round the sweep "
-         "had started to delete. When the refusal",
+         "is running, renaming the aside back to the root's name and at once running the same script's `prune` with the "
+         "same session tag and root and `--keep 99` keeps them (until that prune, another session's sweep can delete the "
+         "renamed root as idle), and that neither keeps a round the sweep had started to delete. When the refusal",
          "what to tell the user when the aside stays"),
         ("Dispatch: aside still there",
          "When the refusal says `begin will not rename it back`, tell the user instead the aside path, that `begin` "
          f"proceeds once the aside has been unchanged for {LEFTOVER_AGE} without renaming it back, and to copy what is "
-         "needed out of it once no sweep is running. Then record",
+         "needed out of it, to a place outside any review root, once no sweep is running. Then record",
          "what to tell the user when begin will not rename the aside back"),
         ("Dispatch: aside still there",
          "Then record the round as not started as **Dispatch: re-run limits** says.",
@@ -912,12 +913,13 @@ class TestReviewScratchLifecycle:
          "deleting it;", "the absent round in a named aside"),
         ("Dispatch: round end",
          "when the warning says the root's path `holds a different root`, also tell the user to copy what is needed out "
-         "of the asides once no sweep is running and never to rename one over the root;",
+         "of the asides, to a place outside any review root, once no sweep is running and never to rename one over the root;",
          "the copy-out advice when a different root holds the name"),
         ("Dispatch: round end",
-         "otherwise tell the user that renaming one aside back to the root's name once no sweep is running keeps what "
-         "it holds, except any round the sweep had started to delete, and that what is needed is copied out of "
-         "any other, and out of any the warning says `begin will not rename back`.", "the rename-back advice when the root is absent"),
+         "otherwise tell the user that renaming one aside back to the root's name once no sweep is running and at once "
+         "running the `--keep 99` prune of **Dispatch: aside still there** keeps what "
+         "it holds, except any round the sweep had started to delete, and that what is needed is copied, to a place "
+         "outside any review root, out of any other, and out of any the warning says `begin will not rename back`.", "the rename-back advice when the root is absent"),
         ("Dispatch: round end",
          "If `end` reports `absent=` without that warning for a round you began and did not end, check the label "
          "and the root, record it in the review doc and tell the user the round is most likely gone to another "
@@ -1183,7 +1185,8 @@ class TestReviewScratchLifecycle:
         assert "tell the user what **Dispatch: aside still there** says to tell them" in warm, warm
         for phrase in (
             "then renames it back to the root's name, keeping its rounds unless a sweep has discarded the aside first",
-            "renaming the aside back to the root's name keeps them",
+            "renaming the aside back to the root's name and at once running the same script's `prune` with the same session "
+            "tag and root and `--keep 99` keeps them",
         ):
             found = step.count(phrase)
             assert found == 1, f"the **Dispatch: aside still there.** step states {phrase!r} {found} times, not once"
