@@ -847,6 +847,17 @@ class TestReviewScratchLifecycle:
          "paragraph defines.",
          "the bar on running a command copied from the helper's output, and what the printed command is for"),
         ("Dispatch: running the sweep",
+         "When a review-scratch command of this session printed a `could not look for other roots of this session` warning, "
+         "first run the same script's `prune` with the same session tag and root and `--keep 99`, with a shell timeout of at "
+         "least 10 minutes, and report its warning lines to the user; if it is refused, exits 5 or still prints that warning, "
+         "run no sweep.",
+         "looking again for asides the sweep could delete unnamed"),
+        ("Dispatch: running the sweep",
+         "When a `root moved aside by a sweep` warning printed by a review-scratch command of this session, that prune "
+         "included, named an aside that is still there, ask the user whether anything more is needed from it, go on with the round meanwhile, and "
+         "run the sweep only once the user has said that nothing is.",
+         "holding the sweep, which can delete a named aside, until the user needs nothing more from it"),
+        ("Dispatch: running the sweep",
          "Report the sweep's exit and warning lines to the user.",
          "the sweep's report rule"),
         ("Dispatch: running the sweep",
@@ -896,8 +907,8 @@ class TestReviewScratchLifecycle:
          "Then record the round as not started as **Dispatch: re-run limits** says.",
          "the record step when the aside stays"),
         ("Dispatch: exit 3",
-         "When the exit-3 message says `to finish it run:` or `to re-check them run:`, and **Dispatch: re-run limits** "
-         "leaves a retry after the sweep, run the sweep as **Dispatch: running the sweep** defines, then retry the same `begin` with the same label.",
+         "When the exit-3 message says `to finish it run:` or `to re-check them run:`, **Dispatch: running the sweep** lets "
+         "the sweep run now, and **Dispatch: re-run limits** leaves a retry after the sweep, run the sweep as **Dispatch: running the sweep** defines, then retry the same `begin` with the same label.",
          "the exit-3 sweep-then-retry step"),
         ("Dispatch: exit 3",
          "Otherwise, either retry the same `begin` with an explicit `--min-free-gb` override, when the refusal does not say "
@@ -932,7 +943,11 @@ class TestReviewScratchLifecycle:
          "aside by a sweep` one, tell the user that the round is gone or in an aside beside the root that `end` could not "
          "look for.", "the absent round when the look for asides failed"),
         ("Dispatch: round end",
-         "If `end` reports `absent=` without either warning for a round you began and did not end, check the label "
+         "If `end` reports `absent=` without either warning, but a `sweep kept` line of a `begin` of this session named an "
+         "aside of this session that is still there (`.pact-review-sweeping-`, then this session's tag), record that path in "
+         "the review doc and tell the user that the round may be in that aside.", "the absent round in an aside only begin's sweep names"),
+        ("Dispatch: round end",
+         "If `end` reports `absent=` without either warning and without such an aside for a round you began and did not end, check the label "
          "and the root, record it in the review doc and tell the user the round is most likely gone to another "
          "session's sweep after it sat idle past the orphan age.", "the absent-round disclosure without an aside"),
         ("Dispatch: `begin` created its round",
@@ -1270,7 +1285,7 @@ class TestReviewScratchLifecycle:
         """The lead acts on the first entry that fits, so the printed order is the rule. The list
         is one sentence, and an entry's number opens it or follows a semicolon, unlike a mention
         such as "as in (4)"."""
-        listed = _substep(_review_scratch_block(), "Review scratch: refusals").partition("fits:")[2]
+        listed = _substep(_review_scratch_block(), "Review scratch: refusals").partition("printed with it):")[2]
         entries = re.split(r"\. (?=[A-Z])", listed)[0]
         assert re.findall(r"(?:^|;) \((\d)\) ", entries) == list("123456")
 
@@ -1280,8 +1295,10 @@ class TestReviewScratchLifecycle:
          "`--lane`) has printed its `scratch_dir`.",
          "the order of a warm lane begin after the round-start begin"),
         ("Review scratch: refusals",
-         "When a `begin` exits 1 or 2, act on the first of these that its refusal or error fits:",
-         "the order in which a refusal is matched"),
+         "When a `begin` exits 1 or 2, act on the first of these that its refusal or error fits (a `root moved aside by a "
+         "sweep` line that starts with `review-scratch: warning:` is a warning, not the refusal: report it and judge by the "
+         "refusal or error printed with it): (1)",
+         "the order in which a refusal is matched, by the refusal and never by the warning of other roots"),
         ("Review scratch: refusals",
          "(1) `root moved`, or any refusal printed with a `root moved since` warning: follow **Review scratch: root moved**;",
          "the root-moved route"),
@@ -1339,8 +1356,8 @@ class TestReviewScratchLifecycle:
          "Follow this too when a `begin` exits 0 or 4 with a `root moved since` warning: do not dispatch that reviewer yet.",
          "the warm re-run of a begin that made its lane in a root that moved"),
         ("Review scratch: root moved",
-         "Re-run that `begin` as **Dispatch: re-run limits** allows; before each re-run, when the refusal (`root moved aside by a "
-         "sweep`) or a `root moved since` warning names an aside path, wait until that path is gone, up to 10 minutes.",
+         "Re-run that `begin` as **Dispatch: re-run limits** allows; before each re-run, when the refusal itself (`root moved aside "
+         "by a sweep`, not a warning line with those words) or a `root moved since` warning names an aside path, wait until that path is gone, up to 10 minutes.",
          "the warm root-moved re-run and the aside wait before each"),
         ("Review scratch: aside still there",
          "If the path is still there after 10 minutes, do not re-run: tell the user what **Dispatch: aside still there** says "

@@ -6329,6 +6329,79 @@ def test_no_begin_sweeps_an_aside_of_its_own_session(tmp_path, capsys, monkeypat
     assert not any(os.path.lexists(path) for path in others), err
 
 
+_UNJUDGED_OWN_ASIDES = {  # the reason a sweep keeps it for, whether begin's own look for other roots names it too
+    "group-permission": ("group/other-writable", False), "other-device": ("other device", False),
+    "other-session": (review_scratch.MARKER_MISMATCH_REASON, False),
+    "mounted": (review_scratch.MOUNT_ROOT_REASON, True), "no-session-tag": (review_scratch.MARKER_MISMATCH_REASON, True),
+    "unusable-marker": (review_scratch.MARKER_REFUSED_PREFIX, True),
+}
+
+
+@pytest.mark.parametrize("lane", [False, True], ids=["round-start", "lane"])
+@pytest.mark.parametrize(
+    ("origin", "why"),
+    [("made", "group-permission"), ("renamed-back", "group-permission"), *(("in-place", why) for why in _UNJUDGED_OWN_ASIDES)],
+)
+def test_a_begin_names_an_own_aside_no_sweep_can_judge_once_and_keeps_it(tmp_path, capsys, monkeypatch, origin, why, lane):
+    """The warning of other roots leaves some such asides out, so the sweep of a round-start begin
+    names each, until its record lapses. A lane begin sweeps nothing and prints no such line."""
+    parent, root, aside = _own_aside(tmp_path, capsys)
+    if origin != "made":
+        (newer,) = _own_aside_copies(parent, aside, "434343")
+        if origin == "in-place":
+            os.rename(newer, root)
+    held = os.lstat(aside).st_ino
+    if why == "group-permission":
+        os.chmod(aside, 0o770)
+    elif why == "other-device":
+        real_unsafe = review_scratch._candidate_unsafe
+        monkeypatch.setattr(
+            review_scratch, "_candidate_unsafe",
+            lambda st, dev: "other device" if st.st_ino == held else real_unsafe(st, dev),
+        )
+    elif why == "mounted":
+        real_mount = review_scratch._other_mount
+        monkeypatch.setattr(
+            review_scratch, "_other_mount",
+            lambda fd, *args: os.fstat(fd).st_ino == held or real_mount(fd, *args),
+        )
+    elif why == "unusable-marker":
+        (aside / review_scratch.SESSION_MARKER).unlink()
+        (aside / review_scratch.SESSION_MARKER).mkdir()
+    else:
+        (aside / review_scratch.SESSION_MARKER).write_text("0a1b2c3d\n" if why == "other-session" else "no tag\n")
+    later = time.time() + (review_scratch.DEFAULT_ORPHAN_HOURS + 4) * HOUR
+    monkeypatch.setattr(review_scratch, "_now", lambda: later)
+    reason, looked_up = _UNJUDGED_OWN_ASIDES[why]
+    extra = ["--lane", "warm"] if lane else []
+    for label, swept_first in (("r02", not lane), ("r03", False)):
+        rc, out, err = run(
+            capsys, "begin", "--root", str(root), "--session", OWN, "--label", label, *extra, "--keep", "3",
+            "--min-free-gb", "0",
+        )
+        assert rc == 0 and (root / label).is_dir() and (root / "r01").is_dir() is (origin != "made"), err
+        expected = [f"{review_scratch.UNJUDGED_PREFIX}{_q(aside)} without judging it: {reason}"] * swept_first
+        expected += ["review-scratch: warning: root moved aside by a sweep: another root of this session is at"] * looked_up
+        lines = [line for line in err.splitlines() if aside.name in line]
+        assert len(lines) == len(expected) and all(map(str.startswith, sorted(lines), sorted(expected))), err
+        assert json.loads(out)["swept"] == [] and (aside / "r01" / "work.txt").is_file(), err
+
+
+@pytest.mark.parametrize("back", [0, 3 * HOUR], ids=["just-moved", "clock-set-back"])
+def test_a_begin_never_says_its_sweep_judges_a_recent_own_aside(tmp_path, capsys, monkeypatch, back):
+    """A recent aside of another tag reads as a running sweeper's, or as judged when dated ahead."""
+    parent, root, aside = _own_aside(tmp_path, capsys)
+    (other,) = _own_aside_copies(parent, aside, "434343")
+    os.rename(other, root)
+    now = time.time() - back
+    monkeypatch.setattr(review_scratch, "_now", lambda: now)
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r02", "--min-free-gb", "999999"
+    )
+    assert rc == review_scratch.BELOW_THRESHOLD and f'{_q(aside.name)}("own session")' in err, err
+    assert "h ahead, so it is judged" not in err and "holds a different root" in err, err
+
+
 def test_a_begin_that_leaves_its_other_aside_keeps_that_ones_record(tmp_path, capsys, monkeypatch):
     """A begin's sweep does not look at its session's aside, so its record stays for the sweep that does."""
     parent, root, aside = _own_aside(tmp_path, capsys)
@@ -8420,8 +8493,8 @@ def test_prune_without_o_path_keeps_a_round_written_to_between_its_pins_check_an
 @pytest.mark.parametrize("keep", [0, 5])
 def test_prune_at_a_low_descriptor_limit_removes_what_half_the_limit_holds_and_keeps_the_rest(tmp_path, keep):
     """With RLIMIT_NOFILE 64 and 60 rounds, prune holds at most half the limit open
-    at once (32 rounds), and only rounds it removes: it removes the 32 newest
-    doomed rounds and keeps each older one with 'cannot hold it open to check it
+    at once (32 rounds), and only rounds it removes: it removes the 32 oldest
+    rounds and keeps each newer doomed one with 'cannot hold it open to check it
     is the round listed: 32 rounds are held open already, half the descriptor
     limit; a later run removes it' (exit 0), rather than failing every removal
     with 'Too many open files'."""
@@ -8444,8 +8517,8 @@ def test_prune_at_a_low_descriptor_limit_removes_what_half_the_limit_holds_and_k
         capture_output=True, text=True, check=False, preexec_fn=limit,
     )
     kept = [f"r{n}" for n in range(60, 60 - keep, -1)]
-    pruned = [f"r{n}" for n in range(60 - keep, 60 - keep - 32, -1)]
-    skipped = [f"r{n}" for n in range(60 - keep - 32, 0, -1)]
+    pruned = [f"r{n}" for n in range(32, 0, -1)]
+    skipped = [f"r{n}" for n in range(60 - keep, 32, -1)]
     real = os.path.realpath(root)
     assert result.returncode == 0, result.stderr
     summary = (
@@ -8462,6 +8535,34 @@ def test_prune_at_a_low_descriptor_limit_removes_what_half_the_limit_holds_and_k
     assert "Too many open files" not in result.stderr, result.stderr
     assert all((root / label).is_dir() for label in kept + skipped)
     assert not any((root / label).exists() for label in pruned)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="sets the child's descriptor limit before it runs")
+def test_a_begin_at_a_low_descriptor_limit_makes_its_partly_deleted_round_again(tmp_path):
+    """Its round is held before any surplus one, then the oldest are, so the limit never refuses the begin."""
+    import resource  # noqa: PLC0415  (POSIX only, as is the limit it sets)
+
+    root = make_root(tmp_path)
+    (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
+    for n in range(1, 61):
+        make_round(root, f"r{n}", mtime=1_000 + n)
+    (root / "r60" / "left.txt").write_text("x", encoding="utf-8")
+    os.chmod(root / "r60", 0o1700)
+    _soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard != resource.RLIM_INFINITY and hard < 64:
+        pytest.skip(f"the hard descriptor limit {hard} is below the 64 this test sets")
+    result = subprocess.run(
+        [CHILD_PYTHON, str(SCRIPT), "begin", "--root", str(root), "--session", session_for(root), "--label", "r60",
+         "--keep", "5", "--min-free-gb", "0", "--orphan-hours", "0"],
+        capture_output=True, text=True, check=False,
+        preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (64, hard)),
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["pruned"] == [
+        os.path.join(os.path.realpath(root), f"r{n}") for n in [*range(31, 0, -1), 60]
+    ], result.stderr
+    assert sorted(path.name for path in root.glob("r*")) == [f"r{n}" for n in range(32, 61)], result.stderr
+    assert not (root / "r60" / "left.txt").exists()
 
 
 @pytest.mark.parametrize("retry", [False, True], ids=["main-pass", "children-pass-retry"])
@@ -26592,7 +26693,8 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)
         "paths given here name it as it was` (`an unknown place` when no aside of this session is that root), unless the "
         "refusal says so; `begin` also on exit 0 and 4, when the round is not at the paths it prints. An exit 3, and a "
         "`prune --keep 0` that exits 5, say only that it was moved aside or replaced.",
-        "A `begin` whose arguments and `--root` are accepted, while another root of the session sits aside, warns `root moved aside "
+        "A `begin` whose arguments and `--root` are accepted, while another root of the session, "
+        "with no group or other permission and no other session's marker, sits aside, warns `root moved aside "
         "by a sweep: another root of this session is at \"ASIDE\" while \"ROOT\" holds a different root; the aside may hold later "
         "rounds than that root; ...`, with the reason after the aside's path when its marker cannot be read or is not a session tag, "
         "once, on every exit, unless nothing is at the root's name by then.",
@@ -26717,7 +26819,9 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)
         "A passing error (such as running out of descriptors) while it looks for such an aside or renames it back refuses "
         "with exit 2, `cannot look for, or rename back, an earlier root of this session that a sweep moved aside: ERROR; "
         "re-run begin`, instead of making a new root beside the old rounds. A `begin`'s sweep leaves every aside of its own "
-        "session in place, without a line; the `sweep` command or another session's sweep can delete one it judges idle.",
+        "session in place: without a line, or, when its permissions, device, mount or marker keep a sweep from judging it, with `sweep kept \"ASIDE\" without "
+        "judging it: ...`, which is not repeated while the sweep's record of it holds. The `sweep` command or another "
+        "session's sweep can delete one it judges idle.",
         "A name that holds a different directory when a delete reopens it after finding it not empty, or "
         "when a second try reopens it by name (a round that `end`, `prune` or `begin` removes, and in a "
         "kept round that `begin` clears, the round, its `tmp`, a lane or a lane's `tmp`), fails with "
@@ -27643,7 +27747,7 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "used aside whose own marker names this session or that has no marker (the one whose marker it refreshed last, which no "
             f"sweep changes; one with a marker dated over {review_scratch.FUTURE_SLACK_SECONDS / 3600:g} h ahead counts as used "
             "before all of those, and one with no marker as used least recently) back to the root's name, so its rounds are kept, except any the sweep had started to delete ('begin renamed ASIDE ... back to "
-            "ROOT'); it makes a new root only when there is none or the rename fails for a lasting error. A begin's sweep leaves every aside of this session's tag in place, without a line; the sweep command or another session's sweep can delete one it judges idle. When another aside of "
+            "ROOT'); it makes a new root only when there is none or the rename fails for a lasting error. A begin's sweep leaves every aside of this session's tag in place: without a line, or, when its permissions, device, mount or marker keep a sweep from judging it, with 'sweep kept ASIDE without judging it: ...', which is not repeated while the sweep's record of it holds. The sweep command or another session's sweep can delete one it judges idle. When another aside of "
             "this session's tag remains, unless its own marker names another session (looked for as begin ends), every begin whose arguments and --root are accepted warns, unless nothing is at the root's name by then, 'root moved aside by a sweep ... "
             "holds a different root', naming every such aside that has no group or other permission, with the reason when its marker "
             "cannot be read or is not a session tag; when that look fails, it warns 'could not look for other roots of this session: ERROR'. An aside may hold later rounds than the root: once no sweep is running, copy what is needed out of "

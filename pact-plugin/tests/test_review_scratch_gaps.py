@@ -521,6 +521,20 @@ def _wrap_up_review_scratch_order():
     return ["sweep", "prune"]
 
 
+def test_wrap_up_sweeps_a_named_aside_only_once_the_user_needs_nothing_from_it():
+    text = (COMMANDS / "wrap-up.md").read_text(encoding="utf-8")
+    [bullet] = [line for line in text.splitlines() if line.startswith("- **Sweep review scratch**")]
+    assert (
+        "Before the sweep, when a review-scratch command of this session printed a `could not look for other roots of this "
+        "session` warning, first run the prune named below with `--keep 99` in place of `--keep 0`, and report its warning "
+        "lines; if it is refused, exits 5 or still prints that warning, skip the sweep, tell the user that it was skipped and "
+        "that warning or error, and go on with the prune below. Then, when a `root moved aside by a sweep` warning printed by "
+        "a review-scratch command of this session, that prune included, named an aside that is still there, ask the user "
+        "whether anything more is needed from it; unless the user has said that nothing is, skip the sweep, tell the user "
+        "that it was skipped and the aside's path, and go on with the prune below."
+    ) in bullet
+
+
 def test_wrap_ups_sweep_keeps_a_root_an_earlier_sweep_could_not_delete(tmp_path, capsys, monkeypatch):
     """A sweep that fails to delete a dead root
     records it in this session's own root; wrap-up, replayed in the order its
@@ -3445,7 +3459,7 @@ def test_a_root_moved_as_begin_looks_for_other_asides_is_not_called_another_root
     monkeypatch.setattr(review_scratch, "refresh_session_marker_at", lambda *_args: _raise())
     rc, out, err = run(capsys, *argv)
     assert rc == review_scratch.INTERNAL_ERROR and out == "", err
-    assert moved.is_dir() and "holds a different root" not in err, err
+    assert moved.is_dir() and EARLIER_ROOT not in err, err
 
 
 @pytest.mark.parametrize("replaced", [False, True])
@@ -5056,8 +5070,7 @@ def _failing_look(monkeypatch, tmp_path, command, call, at, code=errno.EIO):
     if command != "begin":
         os.rename(aside, root)
         argv = [command, "--root", str(root), "--session", TAG] + (["--keep", "1"] if command == "prune" else ["--label", "r05"])
-    path = str({"root": root, "parent": root.parent, "other": other}[at])
-    real_warnings, looking = review_scratch.own_aside_warnings, []
+    path, looking = str({"root": root, "parent": root.parent, "other": other}[at]), []
 
     def fails(real):
         def look(target, *args, **kwargs):
@@ -5066,14 +5079,17 @@ def _failing_look(monkeypatch, tmp_path, command, call, at, code=errno.EIO):
             return real(target, *args, **kwargs)
         return look
 
-    def warnings(*args, **kwargs):
-        looking.append(1)
-        try:
-            return real_warnings(*args, **kwargs)
-        finally:
-            looking.pop()
+    def during(real):
+        def warnings(*args, **kwargs):
+            looking.append(1)
+            try:
+                return real(*args, **kwargs)
+            finally:
+                looking.pop()
+        return warnings
 
-    monkeypatch.setattr(review_scratch, "own_aside_warnings", warnings)
+    for owner, name in [(review_scratch, "own_aside_warnings"), (review_scratch._Progress, "_other_asides")]:
+        monkeypatch.setattr(owner, name, during(getattr(owner, name)))
     for name in call.split("+"):
         monkeypatch.setattr(os, name, fails(getattr(os, name)))
     return argv, other
@@ -5099,6 +5115,59 @@ def test_a_command_that_cannot_look_for_its_other_asides_says_so(tmp_path, capsy
     assert rc == review_scratch.OK and len(said) == (code != errno.ENOENT), err
     assert all(line.startswith("review-scratch: warning: ") and os.strerror(code) in line for line in said), err
     assert EARLIER_ROOT not in err, err
+
+
+@pytest.mark.parametrize("command, absent, found", [
+    *((command, False, "aside") for command in ("begin", "end", "prune")),
+    *((command, True, found) for command in ("end", "prune") for found in ("none", "aside", "bad-marker")),
+])
+def test_each_failed_look_is_said_beside_the_aside_found_after_it(
+    tmp_path, capsys, clock, monkeypatch, command, absent, found
+):
+    """Two asides that fail with different errors get a line each, with the root there or absent,
+    and hide no aside listed after them."""
+    argv, other = _failing_look(monkeypatch, tmp_path, command, "lstat", "other")
+    second, last = (other.with_name(other.name[:-8] + end * 8) for end in "ef")
+    second.mkdir(mode=0o700)
+    if found != "none":
+        last.mkdir(mode=0o700)
+    if found == "bad-marker":
+        (last / review_scratch.SESSION_MARKER).write_text("not a tag\n")
+        os.chmod(last / review_scratch.SESSION_MARKER, 0o600)
+    if absent:
+        shutil.rmtree(other.with_name(f"pact-review-{TAG}"))
+    failing = os.lstat
+
+    def lstat(target, *args, **kwargs):
+        if target == str(second):
+            try:
+                failing(str(other))
+            except OSError:
+                raise OSError(errno.EMFILE, os.strerror(errno.EMFILE), target) from None
+        return failing(target, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    rc, _out, err = run(capsys, *argv)
+    said = [line for line in err.splitlines() if "could not look for other roots of this session: " in line]
+    assert rc == review_scratch.OK and len(said) == 2, err
+    assert os.strerror(errno.EIO) in said[0] and os.strerror(errno.EMFILE) in said[1], err
+    named = [line for line in err.splitlines() if line.startswith(EARLIER_ROOT)]
+    assert len(named) == (found != "none") and all(_q(last) in line for line in named), err
+    assert ("begin will not rename back" in err) is (found == "bad-marker"), err
+
+
+def test_a_begin_that_exits_4_names_its_other_aside(tmp_path, capsys, clock, monkeypatch):
+    """A round its prune cannot delete makes begin exit 4; the session's other aside is still named, once."""
+    other, _root, aside, _warning, argv = _two_asides_rig(tmp_path)
+    (aside / "r01" / "tmp").mkdir()
+    (aside / "r01" / "tmp" / "t").write_text("x")
+    real = os.unlink
+    monkeypatch.setattr(
+        os, "unlink", lambda name, *args, **kwargs: _raise_eperm() if name == "t" else real(name, *args, **kwargs)
+    )
+    rc, _out, err = run(capsys, *argv)
+    [named] = [line for line in err.splitlines() if line.startswith(EARLIER_ROOT)]
+    assert rc == review_scratch.DELETE_FAILED and _q(other) in named, err
 
 
 @pytest.mark.parametrize("asides", [2, 3])

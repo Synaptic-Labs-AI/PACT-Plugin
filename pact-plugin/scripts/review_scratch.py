@@ -503,22 +503,24 @@ used before all of those, and one with no marker as used least recently) back
 to the root's name, so its rounds are kept, except any the sweep had started to
 delete ('begin renamed ASIDE ... back to ROOT'); it makes a new root only when
 there is none or the rename fails for a lasting error. A begin's sweep leaves
-every aside of this session's tag in place, without a line; the sweep command
-or another session's sweep can delete one it judges idle. When another aside of
-this session's tag remains, unless its own marker names another session (looked
-for as begin ends), every begin whose arguments and --root are accepted warns,
-unless nothing is at the root's name by then, 'root moved aside by a sweep ...
-holds a different root', naming every such aside that has no group or other
-permission, with the reason when its marker cannot be read or is not a session
-tag; when that look fails, it warns 'could not look for other roots of this
-session: ERROR'. An aside may hold later rounds than the root: once no sweep is
-running, copy what is needed out of them, to a place outside any review root,
-and never rename one over the root. A root that begin makes and that vanishes
-before begin opens it is a creation failure (exit 1, 'cannot create root'). One
-that vanishes between that open and its lock is made again, and refused like a
-moved root (exit 2) once that has happened {ROOT_LOCK_OPENS} times; one that vanishes later,
-before begin's last check of it, stops begin with exit 1, 2 or, when free space
-is short, 3.
+every aside of this session's tag in place: without a line, or, when its
+permissions, device, mount or marker keep a sweep from judging it, with 'sweep
+kept ASIDE without judging it: ...', which is not repeated while the sweep's
+record of it holds. The sweep command or another session's sweep can delete one
+it judges idle. When another aside of this session's tag remains, unless its
+own marker names another session (looked for as begin ends), every begin whose
+arguments and --root are accepted warns, unless nothing is at the root's name
+by then, 'root moved aside by a sweep ... holds a different root', naming every
+such aside that has no group or other permission, with the reason when its
+marker cannot be read or is not a session tag; when that look fails, it warns
+'could not look for other roots of this session: ERROR'. An aside may hold
+later rounds than the root: once no sweep is running, copy what is needed out
+of them, to a place outside any review root, and never rename one over the
+root. A root that begin makes and that vanishes before begin opens it is a
+creation failure (exit 1, 'cannot create root'). One that vanishes between that
+open and its lock is made again, and refused like a moved root (exit 2) once
+that has happened {ROOT_LOCK_OPENS} times; one that vanishes later, before begin's last check
+of it, stops begin with exit 1, 2 or, when free space is short, 3.
 
 When a delete of the round --label names was started and not finished (see
 Unfinished deletes in review-scratch --help), begin removes what is left of it
@@ -2168,7 +2170,7 @@ def remove_listed_rounds(root_fd, items, stats, pins, command, warnings, failure
     """Remove the rounds in items ((path, label, rank) from scan_rounds) so that
     no round other than the one listed is removed. Each is compared with its
     lstat in stats (the listing's) and held open in pins, at most _pin_cap() at
-    once, before any is removed; see _pin_releaser for when its removal releases
+    once and the last in items first (the oldest), before any is removed; see _pin_releaser for when its removal releases
     the pin. A round that cannot be held is kept with the cannot-hold warning,
     one changed, made again or begun again since its lstat with the changed-round warning; one
     already gone counts as pruned. Returns (listed, kept): the _listed_identity of
@@ -2182,7 +2184,7 @@ def remove_listed_rounds(root_fd, items, stats, pins, command, warnings, failure
     begun = set()  # labels a begin recorded itself in after the listing
     opened = set()  # labels whose removal opened the very round listed, so a mark on it can be ours
     held = []  # (path, label, False when held, else why not, pin identity)
-    for path, label, _ in items:
+    for path, label, _ in reversed(items):
         listed = _listed_identity(stats[label])
         if len(pins) >= cap and not _name_taken_at(root_fd, label):
             pin, why, mode = None, FileNotFoundError, None
@@ -2198,6 +2200,7 @@ def remove_listed_rounds(root_fd, items, stats, pins, command, warnings, failure
             held.append((path, label, False, why))
         else:
             held.append((path, label, why, None))
+    held.reverse()
     tried = {}
     kept = []
     # In listing order, so the summary names the rounds as it always has.
@@ -4526,7 +4529,7 @@ class _SweepCandidate:
             return None
         try:
             for step in (
-                self._identity, self._vouch, self._found_live_record, self._held_record,
+                self._identity, self._vouch, self._spare, self._found_live_record, self._held_record,
                 self._cached_keep, self._budget_order, self._first_walk, self._held_guard,
                 self._move_aside, self._recheck,
             ):
@@ -4835,13 +4838,11 @@ class _SweepCandidate:
             return self.skip("vanished")
         except OSError as exc:
             return self.kept_on_error(f"unreadable: {_error_text(exc)}", _judged_again(exc))
-        if self.deadline is not None and self.leftover_match and self.tag == self.own_session:
-            # Only a begin's sweep has a deadline: such an aside may hold rounds nobody was told of.
-            self.keep_record(self.st)
-            return self.skip("own session")
         reason = _candidate_unsafe(self.st, self.parent_dev)
         if reason is not None:
             return self.kept_unsafe(reason, self.st)
+        if self._spared():
+            return None
         if self.leftover_match and _leftover_active(self.st):
             cached = self.keep_record(self.st)
             if cached is not None and cached["reason"].startswith(CANNOT_DELETE_REASON):
@@ -4959,6 +4960,17 @@ class _SweepCandidate:
                     # Possibly a root another session's begin has made and not yet marked.
                     return self.unjudged(NEW_ROOT_REASON)
                 return self.kept_unvouched(NO_MARKER_REASON)
+
+    def _spared(self):
+        """Whether this is an aside of begin's own session, which may hold rounds nobody was
+        told of: only a begin's sweep has a deadline."""
+        return self.deadline is not None and self.kind == "leftover" and self.tag == self.own_session
+
+    def _spare(self):
+        # After _vouch: begin's own look leaves out an aside its mode or marker disqualifies.
+        if self._spared():
+            self.keep_record(self.fst)
+            return self.skip("own session")
 
     def _found_live_record(self):
         self.cached = _cached_record(
@@ -6865,7 +6877,8 @@ def cmd_begin(args, progress=None):
         survivors = [item for item in safe_others if not _being_deleted(stats[item[1]])][:survivor_count]
         doomed = [item for item in safe_others if item not in survivors]
         if unfinished:
-            doomed = [item for item in candidates if item[0] == round_dir] + doomed
+            # Last, so it is held first: begin cannot go on with it there.
+            doomed += [item for item in candidates if item[0] == round_dir]
         # Set from this call's own mkdirs below, never from a check made before the
         # sweep: a same-label begin can create the round while the sweep runs.
         created_round = created_tmp = created_lane = created_lane_tmp = made_marker = False
