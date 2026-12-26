@@ -1,0 +1,1066 @@
+"""CLI integration tests for scripts/auto_mode.py.
+
+Every test drives the real script over a fresh temp git repo with a fake `gh`
+executable on PATH, a temp `--state-dir`, and `--policy-ref` (never a real
+remote, never the developer's home state). Verification-level coverage of the
+CLI contract: policy reads, lease lifecycle, selection, receipts/gate
+(including moved head/base), boundary parking, untrusted authors, check
+running and main-check worktree cleanup, status/dry-run no-writes, and the
+fail-closed exit codes.
+"""
+
+import base64
+import json
+import os
+import subprocess
+from pathlib import Path
+
+from helpers import CHILD_PYTHON
+
+SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "auto_mode.py"
+PYTHON = CHILD_PYTHON
+
+FAKE_GH = """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+
+state_path = os.environ.get("FAKE_GH_STATE")
+log_path = os.environ.get("FAKE_GH_LOG")
+args = sys.argv[1:]
+if log_path:
+    with open(log_path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(args) + "\\n")
+state = json.loads(Path(state_path).read_text(encoding="utf-8"))
+joined = " ".join(args)
+for needle in state.get("fail_substrings", []):
+    if needle in joined:
+        sys.stderr.write("injected failure: " + needle + "\\n")
+        sys.exit(1)
+
+def emit(payload):
+    sys.stdout.write(json.dumps(payload))
+    sys.exit(0)
+
+if args[:2] == ["repo", "view"]:
+    emit(state["repo_view"])
+if args[:2] == ["api", "user"]:
+    emit(state.get("user", {"login": "test-holder"}))
+if args[:1] == ["api"]:
+    path = args[1]
+    api = state.get("api", {})
+    if path in api:
+        value = api[path]
+        if isinstance(value, dict) and "__status__" in value:
+            sys.stderr.write("api error\\n")
+            sys.exit(value["__status__"])
+        emit(value)
+    sys.stderr.write("unknown api path: " + path + "\\n")
+    sys.exit(1)
+if args[:2] == ["issue", "list"]:
+    emit(state.get("issue_list", []))
+if args[:2] == ["pr", "list"]:
+    limit = "200"
+    if "--limit" in args:
+        limit = args[args.index("--limit") + 1]
+    if limit == "1000":
+        emit(state.get("pr_list_1000", state.get("pr_list", [])))
+    emit(state.get("pr_list", []))
+if args[:2] == ["pr", "view"]:
+    number = args[2]
+    view = state.get("pr_view", {}).get(number)
+    if view is None:
+        sys.stderr.write("no pr " + number + "\\n")
+        sys.exit(1)
+    emit(view)
+sys.stderr.write("unhandled gh args: " + joined + "\\n")
+sys.exit(1)
+"""
+
+
+def _git(repo, *args, check=True):
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if check and proc.returncode != 0:
+        raise AssertionError(f"git {' '.join(args)} failed: {proc.stderr}")
+    return proc
+
+
+def _git_out(repo, *args):
+    return _git(repo, *args).stdout.strip()
+
+
+def _commit(repo, message="change"):
+    _git(repo, "add", "-A")
+    proc = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            message,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(f"commit failed: {proc.stderr}")
+    return _git_out(repo, "rev-parse", "HEAD")
+
+
+def _write(repo, rel, content):
+    target = Path(repo) / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    return target
+
+
+def _policy_text(
+    motions='["main-red", "bugs", "security", "backlog", "stack", "climb", "create"]',
+    open_pr_cap=10,
+    trusted_authors='["michael-wojcik", "cursor[bot]"]',
+    checks='[[checks]]\nname = "ok"\nrun = "true"\npaths = ["src/**"]\n',
+    main_red_local_checks=False,
+    extra="",
+):
+    flag = "true" if main_red_local_checks else "false"
+    return (
+        "schema_version = 1\n"
+        f"motions = {motions}\n"
+        f"open_pr_cap = {open_pr_cap}\n"
+        f"trusted_authors = {trusted_authors}\n"
+        'judges = [".pact/auto-mode.toml"]\n'
+        "boundary_extra_paths = []\n"
+        "rules = []\n"
+        f"main_red_local_checks = {flag}\n"
+        f"{extra}\n"
+        f"{checks}"
+    )
+
+
+def _setup_repo(tmp_path, policy_text=None, files=None):
+    repo = tmp_path / "repo"
+    repo.mkdir(parents=True)
+    _git(repo, "init", "-b", "main")
+    _write(repo, ".pact/auto-mode.toml", policy_text or _policy_text())
+    for rel, content in (files or {"README.md": "start\n"}).items():
+        _write(repo, rel, content)
+    main_sha = _commit(repo, "initial")
+    return repo, main_sha
+
+
+def _state(main_sha, api_extra=None, **overrides):
+    api = {
+        "repos/owner/repo/git/ref/heads/main": {"object": {"sha": main_sha}},
+        f"repos/owner/repo/commits/{main_sha}/check-runs?per_page=100&page=1": {
+            "total_count": 0,
+            "check_runs": [],
+        },
+    }
+    if api_extra:
+        api.update(api_extra)
+    state = {
+        "repo_view": {"nameWithOwner": "owner/repo", "defaultBranchRef": {"name": "main"}},
+        "api": api,
+        "issue_list": [],
+        "pr_list": [],
+        "pr_view": {},
+        "user": {"login": "test-holder"},
+    }
+    state.update(overrides)
+    return state
+
+
+class Harness:
+    def __init__(self, tmp_path, repo, state):
+        self.tmp_path = tmp_path
+        self.repo = repo
+        self.bin_dir = tmp_path / "bin"
+        self.bin_dir.mkdir(parents=True, exist_ok=True)
+        gh_path = self.bin_dir / "gh"
+        gh_path.write_text(FAKE_GH, encoding="utf-8")
+        gh_path.chmod(0o755)
+        self.state_file = tmp_path / "gh_state.json"
+        self.log_file = tmp_path / "gh_log.jsonl"
+        self.state_dir = tmp_path / "state"
+        self.set_state(state)
+        self.env = dict(os.environ)
+        self.env["PATH"] = str(self.bin_dir) + os.pathsep + self.env.get("PATH", "")
+        self.env["FAKE_GH_STATE"] = str(self.state_file)
+        self.env["FAKE_GH_LOG"] = str(self.log_file)
+        self.env.pop("GIT_DIR", None)
+
+    def set_state(self, state):
+        self.state_file.write_text(json.dumps(state), encoding="utf-8")
+
+    def run(self, *args, policy_ref="main", state_dir=True, cwd=None):
+        argv = [PYTHON, str(SCRIPT), *[str(arg) for arg in args]]
+        if state_dir:
+            argv += ["--state-dir", str(self.state_dir)]
+        if policy_ref:
+            argv += ["--policy-ref", str(policy_ref)]
+        argv += ["--repo", str(self.repo)]
+        proc = subprocess.run(
+            argv, capture_output=True, text=True, env=self.env, timeout=90, cwd=str(cwd or self.repo)
+        )
+        try:
+            payload = json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            payload = None
+        return proc, payload
+
+    def gh_log(self):
+        if not self.log_file.exists():
+            return []
+        return [
+            json.loads(line)
+            for line in self.log_file.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+
+    def ledger_rows(self):
+        path = self.state_dir / "ledger.jsonl"
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def _begin(h, *extra):
+    proc, payload = h.run("begin", *extra)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    return payload["token"], payload
+
+
+# ---------------------------------------------------------------------------
+# Policy read path
+# ---------------------------------------------------------------------------
+
+
+class TestPolicyReads:
+    def test_policy_subcommand_from_git_ref(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        proc, payload = h.run("policy")
+        assert proc.returncode == 0, proc.stderr
+        assert payload["source"] == "ref:main"
+        assert payload["policy_tip"] == main_sha
+        assert payload["effective"]["open_pr_cap"] == 10
+        assert payload["policy_sha"] == _git_out(repo, "rev-parse", "main:.pact/auto-mode.toml")
+
+    def test_live_policy_read_ignores_loosened_worktree_copy(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path, _policy_text(open_pr_cap=10))
+        main_blob = _git_out(repo, "rev-parse", "main:.pact/auto-mode.toml")
+        _git(repo, "checkout", "-b", "feature")
+        _write(repo, ".pact/auto-mode.toml", _policy_text(open_pr_cap=99))
+        _commit(repo, "loosen policy")
+        contents = {
+            "sha": main_blob,
+            "content": base64.b64encode(_policy_text(open_pr_cap=10).encode("utf-8")).decode("ascii"),
+        }
+        state = _state(
+            main_sha,
+            api_extra={
+                "repos/owner/repo/contents/.pact/auto-mode.toml?ref=main": contents,
+            },
+        )
+        h = Harness(tmp_path, repo, state)
+        proc, payload = h.run("policy", policy_ref=False)
+        assert proc.returncode == 0, proc.stderr
+        assert payload["source"] == "default-branch"
+        assert payload["effective"]["open_pr_cap"] == 10
+        assert payload["policy_sha"] == main_blob
+
+    def test_malformed_and_missing_policy_exit_codes(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        _git(repo, "checkout", "-b", "bad")
+        _write(repo, ".pact/auto-mode.toml", "not = [valid\n")
+        _commit(repo, "bad policy")
+        proc, payload = h.run("policy", policy_ref="bad")
+        assert proc.returncode == 1
+        assert payload["reasons"] == ["policy_malformed"]
+
+        _git(repo, "checkout", "-b", "nopolicy", "main")
+        _git(repo, "rm", "-q", ".pact/auto-mode.toml")
+        _commit(repo, "drop policy")
+        proc, payload = h.run("policy", policy_ref="nopolicy")
+        assert proc.returncode == 3
+        assert payload["error"] == "policy_unreadable"
+
+        proc, payload = h.run("policy", policy_ref="does-not-exist")
+        assert proc.returncode == 3
+        assert payload["error"] == "policy_unreadable"
+
+    def test_status_reports_policy_malformed_exit_1(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        _git(repo, "checkout", "-b", "bad")
+        _write(repo, ".pact/auto-mode.toml", _policy_text(extra="unknown_key = 1\n"))
+        _commit(repo, "unknown key")
+        proc, payload = h.run("status", policy_ref="bad")
+        assert proc.returncode == 1
+        assert payload["reasons"] == ["policy_malformed"]
+
+
+# ---------------------------------------------------------------------------
+# Lease and state
+# ---------------------------------------------------------------------------
+
+
+class TestLeaseLifecycle:
+    def test_begin_heartbeat_end_and_token_hygiene(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, begin = _begin(h)
+        assert len(token) == 32
+        assert len(begin["run_id"]) == 12
+        assert begin["reclaimed"] is False
+        assert begin["holder"] == "test-holder"
+        assert begin["source"] == "ref:main"
+
+        proc, payload = h.run("begin")
+        assert proc.returncode == 1
+        assert payload["reasons"] == ["lease_held"]
+        assert payload["holder"] == "test-holder"
+        assert "expires_at" in payload
+
+        proc, payload = h.run("heartbeat", "--token", "deadbeef")
+        assert proc.returncode == 1 and payload["reasons"] == ["lease_lost"]
+
+        proc, payload = h.run("heartbeat", "--token", token)
+        assert proc.returncode == 0 and payload["expires_at"].endswith("Z")
+
+        proc, payload = h.run("end", "--token", "wrong")
+        assert proc.returncode == 1 and payload["reasons"] == ["lease_lost"]
+
+        proc, payload = h.run("end", "--token", token, "--why", "done")
+        assert proc.returncode == 0 and payload == {"released": True}
+
+        proc, payload = h.run("heartbeat", "--token", token)
+        assert proc.returncode == 1 and payload["reasons"] == ["lease_lost"]
+
+        ledger_text = (h.state_dir / "ledger.jsonl").read_text(encoding="utf-8")
+        assert token not in ledger_text
+        state_text = (h.state_dir / "state.json").read_text(encoding="utf-8")
+        assert token not in state_text  # released lease is cleared from state.json
+        events = [row["event"] for row in h.ledger_rows()]
+        assert events == ["run", "run-end"]
+
+    def test_expired_lease_is_reclaimed_by_begin(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        h.state_dir.mkdir(parents=True, exist_ok=True)
+        expired = {
+            "schema_version": 1,
+            "lease": {
+                "token": "0" * 32,
+                "run_id": "0" * 12,
+                "holder": "old",
+                "started_at": "2026-12-26T00:00:00Z",
+                "updated_at": "2026-12-26T00:00:00Z",
+                "expires_at": "2026-12-26T00:00:01Z",
+            },
+        }
+        (h.state_dir / "state.json").write_text(json.dumps(expired), encoding="utf-8")
+        token, begin = _begin(h)
+        assert begin["reclaimed"] is True
+        assert token != "0" * 32
+
+    def test_begin_dry_run_no_write(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        proc, payload = h.run("begin", "--dry-run")
+        assert proc.returncode == 0
+        assert payload["would_acquire"] is True
+        assert not h.state_dir.exists()
+
+        token, _ = _begin(h)
+        proc, payload = h.run("begin", "--dry-run")
+        assert proc.returncode == 1
+        assert payload["reasons"] == ["lease_held"]
+
+    def test_unknown_token_writes_fail_lease_lost(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "job", "--token", "bad", "--item", "issue:1", "--motion", "bugs", "--title", "T"
+        )
+        assert proc.returncode == 1 and payload["reasons"] == ["lease_lost"]
+        proc, payload = h.run(
+            "park", "--token", "bad", "--item", "issue:1", "--needs", "owner",
+            "--tried", "t", "--recommendation", "r",
+        )
+        assert proc.returncode == 1 and payload["reasons"] == ["lease_lost"]
+        assert token  # silence unused warning in strict linters
+
+
+# ---------------------------------------------------------------------------
+# Read-only surfaces
+# ---------------------------------------------------------------------------
+
+
+class TestReadOnlySurfaces:
+    def test_status_and_dry_run_never_create_state_dir_or_touch_git(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        before = _git_out(repo, "status", "--porcelain")
+        proc, payload = h.run("status")
+        assert proc.returncode == 0, proc.stderr
+        assert payload["state_dir"] == str(h.state_dir)
+        assert payload["lease"]["held"] is False
+        assert payload["main_health"]["state"] == "unknown"
+        assert payload["recent_runs"] == []
+        assert not h.state_dir.exists()
+
+        proc, payload = h.run("dry-run")
+        assert proc.returncode == 0, proc.stderr
+        assert payload["action"] == "would_refuse"
+        assert payload["reasons"] == ["nothing_actionable"]
+        assert payload["create_ready"] is True
+        assert payload["lease"] == {"would_acquire": True, "held": False}
+        assert not h.state_dir.exists()
+        assert _git_out(repo, "status", "--porcelain") == before
+
+    def test_dry_run_reports_lease_held(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        _begin(h)
+        proc, payload = h.run("dry-run")
+        assert proc.returncode == 0
+        assert payload["action"] == "would_refuse"
+        assert payload["reasons"] == ["lease_held"]
+        assert payload["lease"]["held"] is True
+
+    def test_corrupt_ledger_is_exit_3(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        h.state_dir.mkdir(parents=True, exist_ok=True)
+        (h.state_dir / "ledger.jsonl").write_text("{not json}\n", encoding="utf-8")
+        proc, payload = h.run("status")
+        assert proc.returncode == 3
+        assert payload["error"] == "ledger_corrupt"
+        proc, payload = h.run("select")
+        assert proc.returncode == 3
+        assert payload["error"] == "ledger_corrupt"
+
+    def test_gh_failures_fail_closed(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(main_sha, fail_substrings=["git/ref/heads/main"]))
+        proc, payload = h.run("status")
+        assert proc.returncode == 3
+        assert payload["error"] == "gh_unreadable"
+
+        state = _state(main_sha)
+        state["api"][f"repos/owner/repo/commits/{main_sha}/check-runs?per_page=100&page=1"] = {
+            "__status__": 500
+        }
+        h.set_state(state)
+        proc, payload = h.run("select")
+        assert proc.returncode == 3
+        assert payload["error"] == "main_health_unreadable"
+
+    def test_alerts_security_source_failure_is_named(self, tmp_path):
+        repo, main_sha = _setup_repo(
+            tmp_path,
+            _policy_text(extra='security_source = "alerts"\n'),
+        )
+        h = Harness(tmp_path, repo, _state(main_sha))
+        proc, payload = h.run("select")
+        assert proc.returncode == 3
+        assert payload["error"] == "security_source_unreadable"
+        assert "dependabot" in payload["detail"]
+
+
+# ---------------------------------------------------------------------------
+# Selection, job, park, answer
+# ---------------------------------------------------------------------------
+
+
+class TestSelectionFlows:
+    def test_job_resume_park_answer_cycle(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path, _policy_text(motions='["bugs"]'))
+        issue = {"number": 1, "title": "Bug one", "labels": [{"name": "bug"}]}
+        h = Harness(tmp_path, repo, _state(main_sha, issue_list=[issue]))
+        token, _ = _begin(h)
+
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, proc.stderr
+        assert payload["action"] == "start"
+        assert payload["item"]["item_key"] == "issue:1"
+        assert payload["item"]["motion"] == "bugs"
+        assert payload["item"]["issue_number"] == 1
+
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:1", "--motion", "bugs",
+            "--title", "Bug one", "--opens-pr", "--stage", "planned",
+            "--branch", "auto-mode/bugs-1", "--worktree", "/tmp/wt",
+        )
+        assert proc.returncode == 0, proc.stderr
+        job_id = payload["job_id"]
+        assert payload["stage"] == "planned" and payload["opens_pr"] is True
+
+        proc, payload = h.run("select")
+        assert payload["action"] == "resume"
+        assert payload["job"]["job_id"] == job_id
+        assert payload["job"]["branch"] == "auto-mode/bugs-1"
+        assert payload["in_flight"][0]["item_key"] == "issue:1"
+
+        proc, payload = h.run(
+            "park", "--token", token, "--item", "issue:1", "--needs", "owner",
+            "--tried", "plan", "--recommendation", "decide", "--reason", "blocked",
+        )
+        assert proc.returncode == 0 and payload["parked"] is True
+        proc, payload = h.run("job-end", "--token", token, "--job", job_id, "--outcome", "parked")
+        assert proc.returncode == 0 and payload["outcome"] == "parked"
+
+        proc, payload = h.run("select")
+        assert payload["action"] == "none"
+        assert payload["reason"] == "parked_skip"
+        assert payload["skipped"][0]["item_key"] == "issue:1"
+
+        proc, payload = h.run("answer", "--item", "issue:1", "--text", "proceed")
+        assert proc.returncode == 0 and payload["answered"] is True
+        proc, payload = h.run("select")
+        assert payload["action"] == "start"
+        assert payload["item"]["item_key"] == "issue:1"
+
+        proc, payload = h.run("answer", "--item", "issue:404", "--text", "x")
+        assert proc.returncode == 2
+        assert payload["error"] == "usage" and "unknown item" in payload["detail"]
+
+    def test_ae3_disabled_motion_and_job_refusals(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path, _policy_text(motions='["bugs"]'))
+        h = Harness(tmp_path, repo, _state(main_sha))
+        proc, payload = h.run("select", "--proposal", "an idea")
+        assert proc.returncode == 0
+        assert payload["action"] == "none" and payload["create_ready"] is False
+
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "create:abc", "--motion", "create", "--title", "Idea"
+        )
+        assert proc.returncode == 1
+        assert payload["reasons"] == ["motion_disabled"]
+
+        proc, payload = h.run("job", "--token", token, "--item", "issue:1", "--motion", "bugs")
+        assert proc.returncode == 2 and payload["error"] == "usage"
+
+        proc, payload = h.run(
+            "job-end", "--token", token, "--job", "missing", "--outcome", "parked"
+        )
+        assert proc.returncode == 2 and payload["error"] == "usage"
+
+        proc, payload = h.run(
+            "park", "--token", token, "--item", "issue:1", "--needs", "nonsense",
+            "--tried", "t", "--recommendation", "r",
+        )
+        assert proc.returncode == 2 and payload["error"] == "usage"
+
+    def test_ae4_main_red_before_bugs(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        bug = {"number": 3, "title": "Bug", "labels": [{"name": "bug"}]}
+        state = _state(
+            main_sha,
+            issue_list=[bug],
+            api_extra={
+                f"repos/owner/repo/commits/{main_sha}/check-runs?per_page=100&page=1": {
+                    "total_count": 1,
+                    "check_runs": [
+                        {
+                            "name": "ci",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "completed_at": "2026-12-26T00:00:00Z",
+                            "id": 1,
+                        }
+                    ],
+                }
+            },
+        )
+        h = Harness(tmp_path, repo, state)
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, proc.stderr
+        assert payload["main_health"]["state"] == "red"
+        assert payload["item"]["motion"] == "main-red"
+        assert payload["item"]["item_key"] == f"main-red:{main_sha}"
+
+    def test_cap_counts_owned_prs_and_refuses_job(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path, _policy_text(open_pr_cap=1))
+        pr = {
+            "number": 5,
+            "title": "Owned PR",
+            "author": {"login": "michael-wojcik"},
+            "labels": [],
+            "headRefOid": "a" * 40,
+            "baseRefOid": main_sha,
+            "headRefName": "auto-mode/x",
+            "baseRefName": "main",
+        }
+        h = Harness(tmp_path, repo, _state(main_sha, pr_list=[pr]))
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:1", "--motion", "bugs",
+            "--title", "T", "--opens-pr", "--pr", 5,
+        )
+        assert proc.returncode == 0, proc.stderr
+        proc, payload = h.run("job-end", "--token", token, "--job", payload["job_id"], "--outcome", "merge-ready")
+        assert proc.returncode == 0
+        proc, payload = h.run("select")
+        assert proc.returncode == 0
+        assert payload["action"] == "none"
+        assert payload["reason"] == "cap_reached"
+        assert payload["cap"]["open_auto_owned"] == 1
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:2", "--motion", "bugs",
+            "--title", "T2", "--opens-pr",
+        )
+        assert proc.returncode == 1
+        assert payload["reasons"] == ["cap_reached"]
+
+    def test_untrusted_pr_not_fetched_or_selected(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path, _policy_text(motions='["backlog"]'))
+        untrusted = {
+            "number": 9,
+            "title": "from stranger",
+            "author": {"login": "stranger"},
+            "labels": [],
+            "headRefOid": "a" * 40,
+            "baseRefOid": main_sha,
+            "headRefName": "x",
+            "baseRefName": "main",
+        }
+        h = Harness(tmp_path, repo, _state(main_sha, pr_list=[untrusted]))
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, proc.stderr
+        assert payload["action"] == "none"
+        assert payload["item"] is None
+        # the untrusted head was never requested and never materialized
+        assert not any("/pulls/9/files" in " ".join(entry) for entry in h.gh_log())
+        assert _git(repo, "cat-file", "-e", "a" * 40, check=False).returncode != 0
+
+    def test_create_and_climb_flows(self, tmp_path):
+        policy = _policy_text(
+            motions='["climb", "create"]',
+            extra='[[climb_targets]]\nid = "perf"\ntitle = "Speed up"\n',
+        )
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        proc, payload = h.run("select")
+        assert payload["action"] == "start"
+        assert payload["item"]["item_key"] == "climb:perf"
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "climb:perf", "--motion", "climb",
+            "--title", "Speed up", "--opens-pr",
+        )
+        assert proc.returncode == 0
+        job_id = payload["job_id"]
+        h.run("job-end", "--token", token, "--job", job_id, "--outcome", "abandoned")
+        proc, payload = h.run("select")
+        assert payload["action"] == "none"
+        assert payload["create_ready"] is True
+        assert payload["reason"] == "nothing_actionable"
+
+        proc, payload = h.run("select", "--proposal", "  Add   a  widget ")
+        assert payload["action"] == "start"
+        assert payload["item"]["motion"] == "create"
+        assert payload["item"]["title"] == "Add a widget"
+        create_key = payload["item"]["item_key"]
+        assert create_key.startswith("create:")
+        proc, payload = h.run(
+            "job", "--token", token, "--item", create_key, "--motion", "create",
+            "--title", "Add a widget", "--opens-pr",
+        )
+        assert proc.returncode == 0
+        h.run("job-end", "--token", token, "--job", payload["job_id"], "--outcome", "abandoned")
+        proc, payload = h.run("select", "--proposal", "Add a widget")
+        assert payload["action"] == "none"
+        assert payload["reason"] == "nothing_actionable"
+        assert payload["create_ready"] is True
+
+    def test_untracked_status_reports_parked_and_digest(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:2", "--motion", "bugs",
+            "--title", "T", "--opens-pr",
+        )
+        job_id = payload["job_id"]
+        h.run(
+            "park", "--token", token, "--item", "issue:2", "--needs", "owner",
+            "--tried", "tried", "--recommendation", "do this", "--reason", "needs a person",
+        )
+        h.run("job-end", "--token", token, "--job", job_id, "--outcome", "parked")
+        proc, payload = h.run("status")
+        assert proc.returncode == 0
+        assert payload["parked"] == [
+            {
+                "item_key": "issue:2",
+                "needs": "owner",
+                "reason": "needs a person",
+                "tried": "tried",
+                "recommendation": "do this",
+            }
+        ]
+        proc, payload = h.run("digest")
+        assert proc.returncode == 0
+        assert payload["parked_for_other"][0]["item_key"] == "issue:2"
+        assert "issue:2" in payload["text"]
+        assert "Parked for another need" in payload["text"]
+
+
+# ---------------------------------------------------------------------------
+# Check, review and gate
+# ---------------------------------------------------------------------------
+
+
+def _feat_repo(tmp_path, files=None, policy_text=None):
+    repo, base_sha = _setup_repo(tmp_path, policy_text)
+    _git(repo, "checkout", "-b", "feat")
+    for rel, content in (files or {"src/a.txt": "hello\n"}).items():
+        _write(repo, rel, content)
+    head_sha = _commit(repo, "feature change")
+    return repo, base_sha, head_sha
+
+
+def _pr_state(base_sha, head_sha, pr_number="12", author="michael-wojcik", **overrides):
+    state = _state(base_sha)
+    state["pr_view"] = {
+        pr_number: {
+            "headRefOid": head_sha,
+            "baseRefOid": base_sha,
+            "baseRefName": "main",
+            "author": {"login": author},
+        }
+    }
+    state.update(overrides)
+    return state
+
+
+class TestCheckReviewGate:
+    def test_ae1_allow_then_moved_head_and_moved_base(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["subject"] == "pr:12"
+        assert payload["head_sha"] == head_sha
+        assert payload["base_sha"] == base_sha
+        assert payload["checks"] == [
+            {
+                "name": "ok",
+                "result": "pass",
+                "exit_code": 0,
+                "output_digest": payload["checks"][0]["output_digest"],
+            }
+        ]
+        assert payload["reasons"] == []
+
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("# Review\nReady to merge.\n", encoding="utf-8")
+        proc, payload = h.run(
+            "review", "--token", token, "--pr", 12, "--verdict", "merge-ready",
+            "--review-doc", str(review_doc),
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["receipt"]["head_sha"] == head_sha
+        assert payload["receipt"]["base_sha"] == base_sha
+
+        proc, payload = h.run("gate", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["decision"] == "allow"
+        assert payload["reasons"] == []
+        assert payload["merge_ready"] is True
+
+        # AE1 part 1: moved head
+        _write(repo, "src/a.txt", "hello again\n")
+        new_head = _commit(repo, "advance head")
+        h.set_state(_pr_state(base_sha, new_head))
+        proc, payload = h.run("gate", "--token", token, "--pr", 12)
+        assert proc.returncode == 1
+        assert payload["decision"] == "deny"
+        assert "moved_head" in payload["reasons"]
+        assert "moved_base" not in payload["reasons"]
+        assert payload["head_sha"] == new_head
+
+        # AE1 part 2: base advances with merge-base unchanged. Re-record receipts
+        # at the new head first so only the base move is in play.
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run(
+            "review", "--token", token, "--pr", 12, "--verdict", "merge-ready",
+            "--review-doc", str(review_doc),
+        )
+        assert proc.returncode == 0
+        old_merge_base = _git_out(repo, "merge-base", base_sha, new_head)
+        _git(repo, "checkout", "main")
+        _write(repo, "docs/base.txt", "base advance\n")
+        new_base = _commit(repo, "advance main")
+        _git(repo, "checkout", "feat")
+        assert _git_out(repo, "merge-base", new_base, new_head) == old_merge_base
+        h.set_state(_pr_state(new_base, new_head))
+        proc, payload = h.run("gate", "--token", token, "--pr", 12)
+        assert proc.returncode == 1
+        assert payload["decision"] == "deny"
+        assert payload["reasons"] == ["moved_base"]
+        assert payload["base_sha"] == new_base
+
+    def test_ae2_boundary_denies_with_passing_receipts(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path, files={"CHANGELOG.md": "# v9\n"})
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        # check has paths ["src/**"] so no check applies to CHANGELOG.md
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 0 and payload["checks"] == []
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
+        proc, payload = h.run(
+            "review", "--token", token, "--pr", 12, "--verdict", "merge-ready",
+            "--review-doc", str(review_doc),
+        )
+        assert proc.returncode == 0
+        proc, payload = h.run("gate", "--token", token, "--pr", 12)
+        assert proc.returncode == 1
+        assert payload["decision"] == "deny"
+        assert "boundary:releases" in payload["reasons"]
+        assert payload["merge_ready"] is False
+        # a denied gate is not merge-ready in status/digest
+        proc, status = h.run("status")
+        assert status["merge_ready"] == []
+        proc, digest = h.run("digest")
+        assert digest["merge_ready"] == []
+
+    def test_check_failed_receipt_denies_gate(self, tmp_path):
+        policy = _policy_text(checks='[[checks]]\nname = "fail"\nrun = "exit 3"\npaths = ["src/**"]\n')
+        repo, base_sha, head_sha = _feat_repo(tmp_path, policy_text=policy)
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 1
+        assert payload["reasons"] == ["check_failed"]
+        assert payload["checks"][0]["result"] == "fail"
+        assert payload["checks"][0]["exit_code"] == 3
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
+        h.run(
+            "review", "--token", token, "--pr", 12, "--verdict", "merge-ready",
+            "--review-doc", str(review_doc),
+        )
+        proc, payload = h.run("gate", "--token", token, "--pr", 12)
+        assert proc.returncode == 1
+        assert "check_failed" in payload["reasons"]
+
+    def test_review_not_merge_ready_and_missing_doc(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "review", "--token", token, "--pr", 12, "--verdict", "merge-ready",
+            "--review-doc", str(tmp_path / "missing.md"),
+        )
+        assert proc.returncode == 3
+        assert payload["error"] == "report_unreadable"
+        empty_doc = tmp_path / "empty.md"
+        empty_doc.write_text("   \n", encoding="utf-8")
+        proc, payload = h.run(
+            "review", "--token", token, "--pr", 12, "--verdict", "merge-ready",
+            "--review-doc", str(empty_doc),
+        )
+        assert proc.returncode == 3 and payload["error"] == "report_unreadable"
+
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Changes requested.\n", encoding="utf-8")
+        proc, payload = h.run(
+            "review", "--token", token, "--pr", 12, "--verdict", "changes-requested",
+            "--review-doc", str(review_doc),
+        )
+        assert proc.returncode == 0
+        h.run("check", "--token", token, "--pr", 12)
+        proc, payload = h.run("gate", "--token", token, "--pr", 12)
+        assert proc.returncode == 1
+        assert payload["reasons"] == ["review_not_merge_ready"]
+
+    def test_check_dirty_tree_refuses_without_receipt(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        _write(repo, "src/a.txt", "dirty\n")
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 1
+        assert payload["reasons"] == ["dirty_tree"]
+        assert not any(row["event"] == "receipt" for row in h.ledger_rows())
+
+        # head mismatch (checkout at a different commit) also refuses as dirty_tree
+        _git(repo, "checkout", "--", "src/a.txt")
+        _git(repo, "checkout", "main")
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 1
+        assert payload["reasons"] == ["dirty_tree"]
+
+    def test_check_mode_misuse_is_exit_2(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run("check", "--token", token, "--pr", 12, "--main")
+        assert proc.returncode == 2 and payload["error"] == "usage"
+        proc, payload = h.run("check", "--token", token, "--head", head_sha)
+        assert proc.returncode == 2 and payload["error"] == "usage"
+        proc, payload = h.run("check", "--pr", 12)
+        assert proc.returncode == 2 and payload["error"] == "usage"
+
+    def test_check_explicit_head_base_mode(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(base_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "check", "--token", token, "--head", head_sha, "--base", base_sha
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["subject"] == f"head:{head_sha}"
+        receipts = [row for row in h.ledger_rows() if row["event"] == "receipt"]
+        assert receipts[0]["pr"] == 0 and receipts[0]["head_sha"] == head_sha
+
+    def test_gate_refuses_local_missing_head(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        missing_head = "b" * 40
+        h = Harness(tmp_path, repo, _pr_state(base_sha, missing_head))
+        token, _ = _begin(h)
+        proc, payload = h.run("gate", "--token", token, "--pr", 12)
+        assert proc.returncode == 3
+        assert payload["error"] == "ref_unreadable"
+
+    def test_gate_denies_untrusted_author(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha, author="stranger"))
+        token, _ = _begin(h)
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
+        h.run(
+            "review", "--token", token, "--pr", 12, "--verdict", "merge-ready",
+            "--review-doc", str(review_doc),
+        )
+        h.run("check", "--token", token, "--pr", 12)
+        proc, payload = h.run("gate", "--token", token, "--pr", 12)
+        assert proc.returncode == 1
+        assert "untrusted_author" in payload["reasons"]
+
+    def test_gate_fetches_base_tip_from_local_remote_when_absent(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        remote = tmp_path / "remote.git"
+        subprocess.run(["git", "init", "--bare", str(remote)], check=True, capture_output=True)
+        _git(repo, "remote", "add", "origin", str(remote))
+        _git(repo, "push", "origin", "main", "feat")
+
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        h.run("check", "--token", token, "--pr", 12)
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
+        h.run(
+            "review", "--token", token, "--pr", 12, "--verdict", "merge-ready",
+            "--review-doc", str(review_doc),
+        )
+
+        other = tmp_path / "other"
+        subprocess.run(["git", "clone", "-b", "main", str(remote), str(other)], check=True, capture_output=True)
+        _git(other, "config", "user.name", "Other")
+        _git(other, "config", "user.email", "other@example.com")
+        _write(other, "docs/base.txt", "new base\n")
+        new_base = _commit(other, "advance main")
+        _git(other, "push", "origin", "main")
+        assert _git(repo, "cat-file", "-e", f"{new_base}^{{commit}}", check=False).returncode != 0
+
+        state = _pr_state(base_sha, head_sha)
+        state["api"]["repos/owner/repo/git/ref/heads/main"] = {"object": {"sha": new_base}}
+        h.set_state(state)
+        proc, payload = h.run("gate", "--token", token, "--pr", 12)
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["decision"] == "deny"
+        assert "moved_base" in payload["reasons"]
+        assert _git(repo, "cat-file", "-e", f"{new_base}^{{commit}}", check=False).returncode == 0
+
+    def test_check_main_runs_in_temp_worktree_with_venv_link_and_cleans_up(self, tmp_path):
+        policy = _policy_text(
+            checks='[[checks]]\nname = "venv"\nrun = "test -L .venv"\n',
+            main_red_local_checks=True,
+        )
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        (repo / ".venv").mkdir()
+        (repo / ".venv" / "marker").write_text("x\n", encoding="utf-8")
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run("check", "--token", token, "--main")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["subject"] == f"main:{main_sha}"
+        assert payload["checks"][0]["result"] == "pass"
+        main_checks = [row for row in h.ledger_rows() if row["event"] == "main-check"]
+        assert len(main_checks) == 1
+        assert main_checks[0]["tip_sha"] == main_sha
+        assert main_checks[0]["checks"][0]["result"] == "pass"
+        worktrees = _git_out(repo, "worktree", "list", "--porcelain")
+        assert worktrees.count("worktree ") == 1
+        assert (repo / ".venv" / "marker").exists()
+
+        # status now sees local_checks pass (but no completed check-runs -> unknown)
+        proc, status = h.run("status")
+        assert proc.returncode == 0
+        assert status["main_health"]["state"] == "unknown"
+
+    def test_check_main_failure_records_failing_row(self, tmp_path):
+        policy = _policy_text(
+            checks='[[checks]]\nname = "always-fail"\nrun = "exit 7"\n',
+            main_red_local_checks=True,
+        )
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run("check", "--token", token, "--main")
+        assert proc.returncode == 1
+        assert payload["reasons"] == ["check_failed"]
+        assert payload["checks"][0]["exit_code"] == 7
+
+
+# ---------------------------------------------------------------------------
+# Structural pins
+# ---------------------------------------------------------------------------
+
+
+class TestStructuralPins:
+    def test_script_never_merges(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+        assert "gh pr merge" not in source
+        assert '"pr", "merge"' not in source
+        assert "'pr', 'merge'" not in source
+
+    def test_script_is_importable_with_expected_pure_functions(self):
+        import auto_mode
+
+        for name in (
+            "load_policy_text",
+            "validate_policy",
+            "evaluate_main_health",
+            "select_next",
+            "classify_boundary",
+            "classify_motion",
+            "gate_decision",
+            "lease_is_live",
+            "parked_unanswered",
+            "cap_counts",
+            "changed_paths_from_diff",
+            "apply_check_paths",
+            "render_digest",
+        ):
+            assert callable(getattr(auto_mode, name))

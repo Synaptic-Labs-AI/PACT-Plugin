@@ -1,0 +1,906 @@
+"""Pure-decision tests for scripts/auto_mode.py.
+
+Verification-level: main health, motion classification and selection, cap,
+parking/answers, lease liveness, glob/diff parsing and the R11 boundary
+classifier, gate decision matrix, digest rendering, and the paths resolver.
+No subprocess or network is used here; CLI wiring lives in
+test_auto_mode_cli.py.
+"""
+
+from pathlib import Path
+
+import auto_mode
+from shared.paths import get_auto_mode_dir
+
+T0 = "2026-12-26T12:00:00Z"
+T1 = "2026-12-26T12:05:00Z"
+
+
+def _policy(**overrides):
+    doc = {
+        "schema_version": 1,
+        "motions": ["main-red", "bugs", "security", "backlog", "stack", "climb", "create"],
+        "open_pr_cap": 10,
+        "trusted_authors": ["michael-wojcik", "cursor[bot]"],
+        "checks": [{"name": "lint", "run": "true", "paths": ["src/**"]}],
+        "judges": [".pact/auto-mode.toml"],
+        "boundary_extra_paths": [],
+        "rules": [],
+    }
+    doc.update(overrides)
+    effective, detail = auto_mode.validate_policy(doc)
+    assert detail is None, detail
+    return effective
+
+
+def _row(event, **fields):
+    row = {"v": 1, "event": event, "at": T0}
+    row.update(fields)
+    return row
+
+
+def _job(job_id="j1", item_key="issue:1", motion="bugs", **fields):
+    row = _row(
+        "job",
+        job_id=job_id,
+        run_id="r1",
+        item_key=item_key,
+        motion=motion,
+        title="t",
+        opens_pr=True,
+        stage="planned",
+        branch=None,
+        worktree=None,
+        plan_path=None,
+        pr=None,
+        head_sha=None,
+        base_sha=None,
+    )
+    row.update(fields)
+    return row
+
+
+def _main_health(state="unknown", tip="tip1", failing=None):
+    return {
+        "state": state,
+        "check_runs": "unknown",
+        "local_checks": "unknown",
+        "tip": tip,
+        "failing_checks": list(failing or []),
+    }
+
+
+def _facts(**overrides):
+    facts = {
+        "files": [],
+        "paths": [],
+        "numstat": {},
+        "added_lines": {},
+        "deleted_lines": {},
+        "diff_error": None,
+    }
+    facts.update(overrides)
+    return facts
+
+
+def _file(path, status="M", old_mode="100644", new_mode="100644", renamed=False):
+    return {
+        "path": path,
+        "old_path": path,
+        "old_mode": old_mode,
+        "new_mode": new_mode,
+        "status": status,
+        "renamed": renamed,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Main health
+# ---------------------------------------------------------------------------
+
+
+class TestEvaluateMainHealth:
+    def test_green_when_latest_completed_runs_all_succeed(self):
+        runs = [
+            {"name": "ci", "status": "completed", "conclusion": "success", "completed_at": T0, "id": 1},
+            {"name": "lint", "status": "completed", "conclusion": "success", "completed_at": T0, "id": 2},
+        ]
+        result = auto_mode.evaluate_main_health(_policy(), "psha", "tip1", runs, [])
+        assert result["check_runs"] == "green"
+        assert result["state"] == "green"
+        assert result["failing_checks"] == []
+
+    def test_red_on_failing_latest_completed_per_name(self):
+        runs = [
+            {"name": "release", "status": "completed", "conclusion": "failure", "completed_at": T0, "id": 1},
+            {"name": "ci", "status": "completed", "conclusion": "success", "completed_at": T0, "id": 2},
+        ]
+        result = auto_mode.evaluate_main_health(_policy(), "psha", "tip1", runs, [])
+        assert result["state"] == "red"
+        assert result["failing_checks"] == ["release"]
+
+    def test_latest_completed_run_wins_over_older_failure(self):
+        runs = [
+            {"name": "ci", "status": "completed", "conclusion": "failure", "completed_at": T0, "id": 1},
+            {"name": "ci", "status": "completed", "conclusion": "success", "completed_at": T1, "id": 2},
+        ]
+        result = auto_mode.evaluate_main_health(_policy(), "psha", "tip1", runs, [])
+        assert result["check_runs"] == "green"
+
+    def test_in_progress_failure_is_ignored_so_no_completed_runs_is_unknown(self):
+        runs = [
+            {"name": "ci", "status": "in_progress", "conclusion": None, "completed_at": None, "id": 1},
+        ]
+        result = auto_mode.evaluate_main_health(_policy(), "psha", "tip1", runs, [])
+        assert result["check_runs"] == "unknown"
+        assert result["state"] == "unknown"
+
+    def test_local_fail_turns_red_even_with_green_check_runs(self):
+        runs = [{"name": "ci", "status": "completed", "conclusion": "success", "completed_at": T0, "id": 1}]
+        main_check = _row(
+            "main-check",
+            tip_sha="tip1",
+            policy_sha="psha",
+            checks=[{"name": "lint", "result": "fail", "exit_code": 1, "output_digest": "x"}],
+            reasons=["check_failed"],
+        )
+        result = auto_mode.evaluate_main_health(_policy(), "psha", "tip1", runs, [main_check])
+        assert result["local_checks"] == "fail"
+        assert result["state"] == "red"
+        assert "lint" in result["failing_checks"]
+
+    def test_local_pass_alone_does_not_turn_unknown_green(self):
+        main_check = _row(
+            "main-check",
+            tip_sha="tip1",
+            policy_sha="psha",
+            checks=[{"name": "lint", "result": "pass", "exit_code": 0, "output_digest": "x"}],
+            reasons=[],
+        )
+        result = auto_mode.evaluate_main_health(_policy(), "psha", "tip1", [], [main_check])
+        assert result["local_checks"] == "pass"
+        assert result["state"] == "unknown"
+
+    def test_stale_main_check_for_other_tip_or_policy_is_unknown(self):
+        main_check = _row(
+            "main-check",
+            tip_sha="tip0",
+            policy_sha="psha",
+            checks=[{"name": "lint", "result": "pass", "exit_code": 0, "output_digest": "x"}],
+            reasons=[],
+        )
+        result = auto_mode.evaluate_main_health(_policy(), "psha", "tip1", [], [main_check])
+        assert result["local_checks"] == "unknown"
+
+    def test_local_skipped_when_disabled_or_no_checks(self):
+        disabled = auto_mode.evaluate_main_health(
+            _policy(main_red_local_checks=False), "psha", "tip1", [], []
+        )
+        assert disabled["local_checks"] == "skipped"
+        no_checks = auto_mode.evaluate_main_health(_policy(checks=[]), "psha", "tip1", [], [])
+        assert no_checks["local_checks"] == "skipped"
+
+    def test_local_unreadable_reported(self):
+        row = _row("main-check", tip_sha="tip1", policy_sha="psha", checks=[], reasons=["unreadable"])
+        result = auto_mode.evaluate_main_health(_policy(), "psha", "tip1", [], [row])
+        assert result["local_checks"] == "unreadable"
+
+
+# ---------------------------------------------------------------------------
+# Motion classification
+# ---------------------------------------------------------------------------
+
+
+class TestClassifyMotion:
+    def test_issue_label_predicates(self):
+        policy = _policy()
+        assert "bugs" in auto_mode.classify_motion({"kind": "issue", "labels": ["bug"]}, policy)
+        assert "security" in auto_mode.classify_motion(
+            {"kind": "issue", "labels": ["type: security"]}, policy
+        )
+        backlog = auto_mode.classify_motion({"kind": "issue", "labels": []}, policy)
+        assert backlog == ["backlog"]
+        stack = auto_mode.classify_motion({"kind": "issue", "labels": ["dependencies"]}, policy)
+        assert stack == ["backlog", "stack"]
+
+    def test_bug_labelled_issue_is_not_backlog(self):
+        matches = auto_mode.classify_motion({"kind": "issue", "labels": ["bug"]}, _policy())
+        assert "backlog" not in matches
+
+    def test_backlog_label_filter(self):
+        policy = _policy(motion_labels={"backlog": ["maybe"]})
+        assert "backlog" not in auto_mode.classify_motion({"kind": "issue", "labels": []}, policy)
+        assert "backlog" in auto_mode.classify_motion({"kind": "issue", "labels": ["maybe"]}, policy)
+
+    def test_security_source_off_drops_security(self):
+        policy = _policy(security_source="off")
+        assert "security" not in auto_mode.classify_motion(
+            {"kind": "issue", "labels": ["type: security"]}, policy
+        )
+        assert auto_mode.classify_motion({"kind": "alert"}, policy) == []
+
+    def test_security_source_alerts_matches_alerts(self):
+        policy = _policy(security_source="alerts")
+        assert auto_mode.classify_motion({"kind": "alert"}, policy) == ["security"]
+        assert "security" not in auto_mode.classify_motion(
+            {"kind": "issue", "labels": ["type: security"]}, policy
+        )
+
+    def test_pr_predicates(self):
+        policy = _policy()
+        base = {"kind": "pr", "labels": [], "owned": False}
+        dep = auto_mode.classify_motion(
+            dict(base, author="michael-wojcik", files=["pyproject.toml", "constraints-ci.txt"]),
+            policy,
+        )
+        assert dep == ["stack"]
+        plain = auto_mode.classify_motion(
+            dict(base, author="michael-wojcik", files=["src/app.py"]), policy
+        )
+        assert plain == ["backlog"]
+        untrusted = auto_mode.classify_motion(
+            dict(base, author="stranger", files=["pyproject.toml"]), policy
+        )
+        assert untrusted == []
+        owned = auto_mode.classify_motion(
+            dict(base, author="michael-wojcik", owned=True, files=["pyproject.toml"]), policy
+        )
+        assert owned == []
+        bot = auto_mode.classify_motion(
+            dict(base, author="cursor[bot]", files=["src/app.py"]), policy
+        )
+        assert bot == ["backlog"]
+
+    def test_bot_is_dependency_update_when_trusted(self):
+        policy = _policy(trusted_authors=["dependabot[bot]"])
+        matches = auto_mode.classify_motion(
+            {"kind": "pr", "author": "dependabot[bot]", "owned": False, "files": ["src/app.py"]},
+            policy,
+        )
+        assert matches == ["stack"]
+
+
+# ---------------------------------------------------------------------------
+# Selection
+# ---------------------------------------------------------------------------
+
+
+class TestSelectNext:
+    def test_main_red_before_bugs(self):
+        policy = _policy()
+        issues = [{"number": 3, "title": "a bug", "labels": ["bug"]}]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(state="red", tip="tip1", failing=["ci"]),
+            "tip1",
+            issues,
+            [],
+            [],
+            {},
+            [],
+        )
+        assert result["action"] == "start"
+        assert result["item"]["motion"] == "main-red"
+        assert result["item"]["item_key"] == "main-red:tip1"
+
+    def test_oldest_issue_first_then_prs(self):
+        policy = _policy(motions=["backlog"])
+        issues = [
+            {"number": 7, "title": "later", "labels": []},
+            {"number": 2, "title": "first", "labels": []},
+        ]
+        prs = [{"number": 5, "title": "pr", "author": "michael-wojcik", "labels": []}]
+        result = auto_mode.select_next(
+            policy, _main_health(), "tip1", issues, prs, [], {}, []
+        )
+        assert result["item"]["item_key"] == "issue:2"
+        assert result["item"]["motion"] == "backlog"
+
+    def test_disabled_motion_never_selected_and_create_ready_false(self):
+        policy = _policy(motions=["bugs"])
+        result = auto_mode.select_next(
+            policy, _main_health(), "tip1", [], [], [], {}, [], proposal="a new idea"
+        )
+        assert result["action"] == "none"
+        assert result["create_ready"] is False
+        assert result["reason"] == "nothing_actionable"
+
+    def test_create_ready_when_enabled_and_nothing_actionable(self):
+        policy = _policy()
+        result = auto_mode.select_next(policy, _main_health(), "tip1", [], [], [], {}, [])
+        assert result["action"] == "none"
+        assert result["create_ready"] is True
+
+    def test_create_proposal_uses_normalized_title_hash(self):
+        policy = _policy(motions=["create"])
+        result = auto_mode.select_next(
+            policy, _main_health(), "tip1", [], [], [], {}, [], proposal="  Add   widget\nnow "
+        )
+        assert result["action"] == "start"
+        assert result["item"]["motion"] == "create"
+        assert result["item"]["title"] == "Add widget now"
+        assert result["item"]["item_key"] == auto_mode.create_item_key("Add widget now")
+
+    def test_parked_item_is_skipped_and_reported(self):
+        policy = _policy(motions=["bugs"])
+        issues = [{"number": 4, "title": "bug", "labels": ["bug"]}]
+        ledger = [_row("park", item_key="issue:4", needs="owner", tried="t", recommendation="r")]
+        result = auto_mode.select_next(policy, _main_health(), "tip1", issues, [], [], {}, ledger)
+        assert result["action"] == "none"
+        assert result["reason"] == "parked_skip"
+        assert any(s["item_key"] == "issue:4" for s in result["skipped"])
+
+    def test_answer_reenters_parked_item(self):
+        policy = _policy(motions=["bugs"])
+        issues = [{"number": 4, "title": "bug", "labels": ["bug"]}]
+        ledger = [
+            _row("park", item_key="issue:4", needs="owner", tried="t", recommendation="r"),
+            _row("answer", item_key="issue:4", text="go ahead"),
+        ]
+        result = auto_mode.select_next(policy, _main_health(), "tip1", issues, [], [], {}, ledger)
+        assert result["action"] == "start"
+        assert result["item"]["item_key"] == "issue:4"
+
+    def test_in_flight_job_resumes_before_new_work(self):
+        policy = _policy(motions=["bugs"])
+        issues = [{"number": 9, "title": "new", "labels": ["bug"]}]
+        ledger = [_job(job_id="j1", item_key="issue:4", stage="implemented")]
+        result = auto_mode.select_next(policy, _main_health(), "tip1", issues, [], [], {}, ledger)
+        assert result["action"] == "resume"
+        assert result["job"]["job_id"] == "j1"
+        assert result["job"]["stage"] == "implemented"
+
+    def test_cap_reached_stops_selection(self):
+        policy = _policy(motions=["create"], open_pr_cap=1)
+        prs = [{"number": 5, "title": "open", "author": "michael-wojcik", "labels": []}]
+        ledger = [
+            _job(job_id="j1", item_key="pr:5", pr=5),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+        ]
+        result = auto_mode.select_next(policy, _main_health(), "tip1", [], prs, [], {}, ledger)
+        assert result["action"] == "none"
+        assert result["reason"] == "cap_reached"
+        assert result["create_ready"] is False
+
+    def test_zero_cap_blocks_every_item(self):
+        policy = _policy(motions=["bugs"], open_pr_cap=0)
+        issues = [{"number": 1, "title": "bug", "labels": ["bug"]}]
+        result = auto_mode.select_next(policy, _main_health(), "tip1", issues, [], [], {}, [])
+        assert result["reason"] == "cap_reached"
+
+    def test_untrusted_author_pr_not_selected(self):
+        policy = _policy(motions=["backlog"])
+        prs = [{"number": 8, "title": "from stranger", "author": "stranger", "labels": []}]
+        result = auto_mode.select_next(policy, _main_health(), "tip1", [], prs, [], {}, [])
+        assert result["action"] == "none"
+        assert result["item"] is None
+
+    def test_trusted_non_owned_pr_selected_for_backlog(self):
+        policy = _policy(motions=["backlog"])
+        prs = [{"number": 8, "title": "from owner", "author": "michael-wojcik", "labels": []}]
+        result = auto_mode.select_next(policy, _main_health(), "tip1", [], prs, [], {}, [])
+        assert result["action"] == "start"
+        assert result["item"]["item_key"] == "pr:8"
+
+    def test_owned_untrusted_pr_reported_in_skipped(self):
+        policy = _policy(motions=["bugs"])
+        prs = [{"number": 8, "title": "owned", "author": "stranger", "labels": []}]
+        ledger = [
+            _job(job_id="j1", item_key="issue:2", pr=8),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+        ]
+        result = auto_mode.select_next(policy, _main_health(), "tip1", [], prs, [], {}, ledger)
+        assert any(
+            entry["item_key"] == "pr:8" and entry["reason"] == "untrusted_author"
+            for entry in result["skipped"]
+        )
+
+    def test_climb_targets_in_policy_order(self):
+        policy = _policy(
+            motions=["climb"],
+            climb_targets=[{"id": "b", "title": "second"}, {"id": "a", "title": "first"}],
+        )
+        result = auto_mode.select_next(policy, _main_health(), "tip1", [], [], [], {}, [])
+        assert result["item"]["item_key"] == "climb:b"
+
+    def test_climb_target_skipped_after_any_job_row(self):
+        policy = _policy(
+            motions=["climb"],
+            climb_targets=[{"id": "b", "title": "second"}, {"id": "a", "title": "first"}],
+        )
+        ledger = [
+            {"v": 1, "event": "job", "at": T0, "job_id": "j1", "item_key": "climb:b", "motion": "climb"},
+            _row("job-end", job_id="j1", outcome="abandoned"),
+        ]
+        result = auto_mode.select_next(policy, _main_health(), "tip1", [], [], [], {}, ledger)
+        assert result["item"]["item_key"] == "climb:a"
+
+    def test_alert_issue_keys_and_resolution_skip(self):
+        policy = _policy(motions=["security"], security_source="alerts")
+        alerts = [{"id": "11", "source": "dependabot", "number": 4, "title": "bump"}]
+        result = auto_mode.select_next(policy, _main_health(), "tip1", [], [], alerts, {}, [])
+        assert result["action"] == "start"
+        assert result["item"]["item_key"] == "security:alert:11"
+        ledger = [_row("park", item_key="security:alert:11", needs="owner", tried="t", recommendation="r")]
+        skipped_result = auto_mode.select_next(policy, _main_health(), "tip1", [], [], alerts, {}, ledger)
+        assert skipped_result["action"] == "none"
+
+    def test_merged_pr_is_settled(self):
+        policy = _policy(motions=["backlog"])
+        # pr:8 recorded in ledger but absent from the live open PR list -> closed/merged
+        ledger = [
+            _job(job_id="j1", item_key="pr:8", pr=8),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+        ]
+        result = auto_mode.select_next(policy, _main_health(), "tip1", [], [], [], {}, ledger)
+        assert result["action"] == "none"
+
+
+class TestCapAndLedgerReaders:
+    def test_cap_counts_trusted_open_owned_and_unfinished(self):
+        policy = _policy(open_pr_cap=5)
+        prs = [
+            {"number": 1, "author": "michael-wojcik"},
+            {"number": 2, "author": "stranger"},
+            {"number": 3, "author": "cursor[bot]"},
+        ]
+        ledger = [
+            _job(job_id="j1", item_key="issue:1", pr=1),
+            _job(job_id="j2", item_key="issue:2", pr=2),
+            _job(job_id="j3", item_key="issue:3"),  # unfinished, opens_pr, no pr
+        ]
+        counts = auto_mode.cap_counts(policy, ledger, prs)
+        assert counts["open_auto_owned"] == 1
+        assert counts["unfinished_jobs"] == 1
+        assert counts["remaining"] == 3
+
+    def test_parked_unanswered_and_latest_receipt(self):
+        ledger = [
+            _row("park", item_key="issue:1"),
+            _row("answer", item_key="issue:1", text="yes"),
+            _row("receipt", kind="review", pr=4, verdict="changes-requested", head_sha="a", base_sha="b"),
+            _row("receipt", kind="review", pr=4, verdict="merge-ready", head_sha="a", base_sha="b"),
+        ]
+        assert auto_mode.parked_unanswered("issue:1", ledger) is False
+        assert auto_mode.latest_receipt(ledger, kind="review", pr=4)["verdict"] == "merge-ready"
+        assert auto_mode.known_item("issue:1", ledger) is True
+        assert auto_mode.known_item("issue:9", ledger) is False
+
+    def test_gate_allow_open_prs_uses_latest_gate_row(self):
+        ledger = [
+            _row("gate", pr=1, decision="allow"),
+            _row("gate", pr=2, decision="allow"),
+            _row("gate", pr=2, decision="deny"),
+            _row("gate", pr=3, decision="allow"),
+        ]
+        assert auto_mode.gate_allow_open_prs(ledger, {1, 2, 3}) == [1, 3]
+
+
+# ---------------------------------------------------------------------------
+# Lease, globs, check paths
+# ---------------------------------------------------------------------------
+
+
+class TestLeaseAndPathsHelpers:
+    def test_lease_is_live(self):
+        assert auto_mode.lease_is_live(None) is False
+        lease = {"expires_at": "2026-12-26T15:00:00Z"}
+        assert auto_mode.lease_is_live(lease, auto_mode.parse_iso("2026-12-26T14:00:00Z")) is True
+        assert auto_mode.lease_is_live(lease, auto_mode.parse_iso("2026-12-26T16:00:00Z")) is False
+
+    def test_glob_match_double_star_and_braces(self):
+        assert auto_mode.glob_match("pact-plugin/tests/**", "pact-plugin/tests/a/b.py")
+        assert auto_mode.glob_match("**/CODEOWNERS", "CODEOWNERS")
+        assert auto_mode.glob_match("**/*.sql", "deep/dir/x.sql")
+        assert auto_mode.glob_match("**/permissions*.{json,yaml}", "a/permissions.json")
+        assert auto_mode.glob_match("pact-plugin/skills/*/test_*.py", "pact-plugin/skills/x/test_y.py")
+        assert not auto_mode.glob_match("src/**", "lib/x.py")
+
+    def test_apply_check_paths(self):
+        checks = [
+            {"name": "always", "run": "true", "paths": None},
+            {"name": "src", "run": "true", "paths": ["src/**"]},
+            {"name": "never", "run": "true", "paths": []},
+            {"name": "docs", "run": "true", "paths": ["docs/**"]},
+        ]
+        applied = auto_mode.apply_check_paths(checks, ["src/app.py"])
+        assert [c["name"] for c in applied] == ["always", "src"]
+
+
+class TestAutoModeDirResolver:
+    def test_home_pinned_resolver(self):
+        fake_home = Path("/fake/home")
+        assert get_auto_mode_dir(home=fake_home) == fake_home / ".claude" / "pact-auto-mode"
+        assert get_auto_mode_dir(home=fake_home) == get_auto_mode_dir(home=fake_home)
+        assert not str(get_auto_mode_dir(home=fake_home)).endswith(".claude/pact-backlog")
+
+
+# ---------------------------------------------------------------------------
+# Diff parsing and boundary classifier
+# ---------------------------------------------------------------------------
+
+
+class TestDiffParsing:
+    def test_parse_raw_diff_and_changed_paths(self):
+        raw = ":100644 100644 aaa bbb M\0src/a.py\0:000000 100644 000 ccc A\0new.txt\0"
+        assert auto_mode.changed_paths_from_diff(raw) == ["src/a.py", "new.txt"]
+        files = auto_mode.parse_raw_diff(raw)
+        assert files[0]["status"] == "M"
+        assert files[1]["old_mode"] == "000000"
+
+    def test_parse_raw_diff_rename(self):
+        raw = ":100644 100644 aaa bbb R100\0old.py\0new.py\0"
+        files = auto_mode.parse_raw_diff(raw)
+        assert files[0]["path"] == "new.py"
+        assert files[0]["renamed"] is True
+
+    def test_parse_numstat_and_binary(self):
+        text = "3\t1\tsrc/a.py\x00-\t-\timg.png\x00"
+        parsed = auto_mode.parse_numstat(text)
+        assert parsed["src/a.py"] == {"added": 3, "deleted": 1, "binary": False}
+        assert parsed["img.png"]["binary"] is True
+
+    def test_parse_diff_lines(self):
+        diff = "diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1 +1 @@\n-old\n+new\n"
+        added, deleted = auto_mode.parse_diff_lines(diff)
+        assert added["src/a.py"] == ["new"]
+        assert deleted["src/a.py"] == ["old"]
+
+
+class TestClassifyBoundary:
+    def _classify(self, facts, policy=None):
+        return auto_mode.classify_boundary(facts, policy or _policy())
+
+    def test_plain_product_file_matches_no_class(self):
+        facts = _facts(
+            files=[_file("src/app.py")],
+            paths=["src/app.py"],
+            numstat={"src/app.py": {"added": 1, "deleted": 1, "binary": False}},
+            added_lines={"src/app.py": ["print('hi')"]},
+            deleted_lines={"src/app.py": ["print('bye')"]},
+        )
+        assert self._classify(facts) == []
+
+    def test_each_path_class_positive(self):
+        cases = {
+            "permissions": ".claude/settings.json",
+            "data_deletion_or_migration": "db/migrations/001.sql",
+            "secrets": ".env",
+            "billing": "src/billing/charge.py",
+            "releases": "CHANGELOG.md",
+            "ci_scripts_instructions": "scripts/verify-local-lint-gate.sh",
+        }
+        for expected, path in cases.items():
+            facts = _facts(
+                files=[_file(path, old_mode="000000", new_mode="100644", status="A")],
+                paths=[path],
+                numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+                added_lines={path: ["x"]},
+            )
+            classes = self._classify(facts)
+            assert expected in classes, (expected, classes)
+
+    def test_product_instruction_file_is_not_a_builtin_judge(self):
+        facts = _facts(
+            files=[_file("pact-plugin/commands/orchestrate.md")],
+            paths=["pact-plugin/commands/orchestrate.md"],
+            numstat={"pact-plugin/commands/orchestrate.md": {"added": 1, "deleted": 1, "binary": False}},
+            added_lines={"pact-plugin/commands/orchestrate.md": ["text"]},
+            deleted_lines={"pact-plugin/commands/orchestrate.md": ["old"]},
+        )
+        assert self._classify(facts) == []
+        policy = _policy(judges=["pact-plugin/commands/orchestrate.md"])
+        assert "judges" in self._classify(facts, policy)
+
+    def test_policy_file_always_boundary(self):
+        facts = _facts(
+            files=[_file(".pact/auto-mode.toml")],
+            paths=[".pact/auto-mode.toml"],
+            numstat={".pact/auto-mode.toml": {"added": 1, "deleted": 1, "binary": False}},
+        )
+        classes = self._classify(facts)
+        assert "ci_scripts_instructions" in classes and "judges" in classes
+
+    def test_policy_extra_paths(self):
+        policy = _policy(boundary_extra_paths=["generated/**"])
+        facts = _facts(
+            files=[_file("generated/out.txt")],
+            paths=["generated/out.txt"],
+            numstat={"generated/out.txt": {"added": 1, "deleted": 0, "binary": False}},
+        )
+        assert self._classify(facts, policy) == ["policy_extra"]
+
+    def test_diff_line_secret_and_deletion_predicates(self):
+        secret_facts = _facts(
+            files=[_file("src/x.py")],
+            paths=["src/x.py"],
+            numstat={"src/x.py": {"added": 1, "deleted": 0, "binary": False}},
+            added_lines={"src/x.py": ['api_key = "abcdefgh1234"']},
+        )
+        assert "secrets" in self._classify(secret_facts)
+        deletion_facts = _facts(
+            files=[_file("src/x.py")],
+            paths=["src/x.py"],
+            numstat={"src/x.py": {"added": 1, "deleted": 0, "binary": False}},
+            added_lines={"src/x.py": ["DELETE FROM users"]},
+        )
+        assert "data_deletion_or_migration" in self._classify(deletion_facts)
+
+    def test_major_update_detected_and_minor_not(self):
+        major_facts = _facts(
+            files=[_file("pyproject.toml")],
+            paths=["pyproject.toml"],
+            numstat={"pyproject.toml": {"added": 1, "deleted": 1, "binary": False}},
+            added_lines={"pyproject.toml": ['widget = "2.0.0"']},
+            deleted_lines={"pyproject.toml": ['widget = "1.9.0"']},
+        )
+        assert "major_updates" in self._classify(major_facts)
+        minor_facts = _facts(
+            files=[_file("pyproject.toml")],
+            paths=["pyproject.toml"],
+            numstat={"pyproject.toml": {"added": 1, "deleted": 1, "binary": False}},
+            added_lines={"pyproject.toml": ['widget = "1.10.0"']},
+            deleted_lines={"pyproject.toml": ['widget = "1.9.0"']},
+        )
+        assert "major_updates" not in self._classify(minor_facts)
+
+    def test_unparseable_manifest_is_unclassified(self):
+        facts = _facts(
+            files=[_file("package.json")],
+            paths=["package.json"],
+            numstat={"package.json": {"added": 1, "deleted": 1, "binary": False}},
+            added_lines={"package.json": ["{"],},
+            deleted_lines={"package.json": ["}"],},
+        )
+        assert "unclassified" in self._classify(facts)
+
+    def test_bench_fixture_manifest_is_exempt_from_manifest_parsing(self):
+        path = "bench/tasks/t1/fixture/pyproject.toml"
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 1, "deleted": 1, "binary": False}},
+            added_lines={path: ["not a dependency line"]},
+            deleted_lines={path: ["old"]},
+        )
+        assert "unclassified" not in self._classify(facts)
+
+    def test_fewer_tests_deleted_file_and_shrunk_effective_lines(self):
+        deleted = _facts(
+            files=[_file("pact-plugin/tests/test_x.py", status="D", old_mode="100644", new_mode="000000")],
+            paths=["pact-plugin/tests/test_x.py"],
+            numstat={"pact-plugin/tests/test_x.py": {"added": 0, "deleted": 5, "binary": False}},
+        )
+        assert "fewer_tests" in self._classify(deleted)
+        assert "unclassified" not in self._classify(deleted)
+        shrunk = _facts(
+            files=[_file("pact-plugin/tests/test_x.py")],
+            paths=["pact-plugin/tests/test_x.py"],
+            numstat={"pact-plugin/tests/test_x.py": {"added": 2, "deleted": 5, "binary": False}},
+            added_lines={"pact-plugin/tests/test_x.py": ["def test_b():", "    assert True"]},
+            deleted_lines={
+                "pact-plugin/tests/test_x.py": [
+                    "import os",
+                    "# old",
+                    "",
+                    "def test_a():",
+                    "    assert True",
+                    "def test_c():",
+                    "    assert False",
+                ]
+            },
+        )
+        classes = self._classify(shrunk)
+        assert "fewer_tests" in classes
+
+    def test_comments_and_imports_do_not_count_as_effective_lines(self):
+        facts = _facts(
+            files=[_file("pact-plugin/tests/test_x.py")],
+            paths=["pact-plugin/tests/test_x.py"],
+            numstat={"pact-plugin/tests/test_x.py": {"added": 2, "deleted": 4, "binary": False}},
+            added_lines={"pact-plugin/tests/test_x.py": ["# c", "import x"]},
+            deleted_lines={"pact-plugin/tests/test_x.py": ["", "# old", "from y import z", "def test_a():"]},
+        )
+        # 4 deleted lines, 1 effective; 2 added lines, 0 effective -> fewer_tests
+        assert "fewer_tests" in self._classify(facts)
+
+    def test_fail_closed_extras(self):
+        rename = _facts(
+            files=[_file("src/new.py", status="R", renamed=True)],
+            paths=["src/new.py"],
+            numstat={"src/new.py": {"added": 0, "deleted": 0, "binary": False}},
+        )
+        assert "unclassified" in self._classify(rename)
+        mode = _facts(
+            files=[_file("scripts/x.sh", old_mode="100644", new_mode="100755")],
+            paths=["scripts/x.sh"],
+            numstat={"scripts/x.sh": {"added": 0, "deleted": 0, "binary": False}},
+        )
+        assert "unclassified" in self._classify(mode)
+        symlink = _facts(
+            files=[_file("link", status="A", old_mode="000000", new_mode="120000")],
+            paths=["link"],
+            numstat={"link": {"added": 1, "deleted": 0, "binary": False}},
+        )
+        assert "unclassified" in self._classify(symlink)
+        binary = _facts(
+            files=[_file("assets/x.bin", status="A", old_mode="000000", new_mode="100644")],
+            paths=["assets/x.bin"],
+            numstat={"assets/x.bin": {"added": None, "deleted": None, "binary": True}},
+        )
+        assert "unclassified" in self._classify(binary)
+        deleted_non_test = _facts(
+            files=[_file("src/old.py", status="D", old_mode="100644", new_mode="000000")],
+            paths=["src/old.py"],
+            numstat={"src/old.py": {"added": 0, "deleted": 3, "binary": False}},
+        )
+        assert "unclassified" in self._classify(deleted_non_test)
+        error = _facts(diff_error="git diff failed")
+        assert "unclassified" in self._classify(error)
+
+    def test_class_order_is_fixed(self):
+        facts = _facts(
+            files=[_file(".claude/settings.json")],
+            paths=[".claude/settings.json"],
+            numstat={".claude/settings.json": {"added": 1, "deleted": 1, "binary": False}},
+            added_lines={".claude/settings.json": ['api_key = "abcdefgh1234"']},
+        )
+        classes = self._classify(facts)
+        assert classes == sorted(classes, key=auto_mode.BOUNDARY_CLASS_ORDER.index)
+
+
+# ---------------------------------------------------------------------------
+# Gate decision matrix
+# ---------------------------------------------------------------------------
+
+
+def _receipt(kind="check", **fields):
+    row = {
+        "v": 1,
+        "event": "receipt",
+        "kind": kind,
+        "pr": 7,
+        "head_sha": "h" * 40,
+        "base_sha": "b" * 40,
+        "policy_sha": "p" * 40,
+        "recorded_at": T0,
+        "at": T0,
+    }
+    row.update(fields)
+    return row
+
+
+class TestGateDecision:
+    def _decide(self, ledger, *, applicable=None, facts=None, author="michael-wojcik", policy=None):
+        return auto_mode.gate_decision(
+            7,
+            "h" * 40,
+            "b" * 40,
+            "p" * 40,
+            policy or _policy(),
+            ledger,
+            applicable if applicable is not None else [{"name": "lint"}],
+            facts or _facts(),
+            author,
+        )
+
+    def _passing_ledger(self):
+        return [
+            _receipt(kind="check", name="lint", result="pass", exit_code=0, output_digest="d"),
+            _receipt(kind="review", verdict="merge-ready", output_digest="r"),
+        ]
+
+    def test_allow_with_valid_receipts(self):
+        result = self._decide(self._passing_ledger())
+        assert result["decision"] == "allow"
+        assert result["reasons"] == []
+        assert result["merge_ready"] is True
+
+    def test_missing_receipts_deny(self):
+        result = self._decide([])
+        assert result["decision"] == "deny"
+        assert "receipt_missing" in result["reasons"]
+
+    def test_review_only_missing_check_needs_no_receipt(self):
+        ledger = [_receipt(kind="review", verdict="merge-ready", output_digest="r")]
+        result = self._decide(ledger, applicable=[])
+        assert result["decision"] == "allow"
+
+    def test_moved_head(self):
+        ledger = self._passing_ledger()
+        ledger[0]["head_sha"] = "x" * 40
+        result = self._decide(ledger)
+        assert "moved_head" in result["reasons"]
+        assert "moved_base" not in result["reasons"]
+
+    def test_moved_base(self):
+        ledger = self._passing_ledger()
+        ledger[1]["base_sha"] = "c" * 40
+        result = self._decide(ledger)
+        assert "moved_base" in result["reasons"]
+
+    def test_moved_both_and_policy_changed(self):
+        ledger = self._passing_ledger()
+        ledger[0]["head_sha"] = "x" * 40
+        ledger[0]["policy_sha"] = "q" * 40
+        ledger[1]["base_sha"] = "c" * 40
+        result = self._decide(ledger)
+        assert result["reasons"] == ["moved_head", "moved_base", "policy_changed"]
+
+    def test_check_failed_and_review_not_merge_ready(self):
+        ledger = [
+            _receipt(kind="check", name="lint", result="fail", exit_code=1, output_digest="d"),
+            _receipt(kind="review", verdict="changes-requested", output_digest="r"),
+        ]
+        result = self._decide(ledger)
+        assert result["reasons"] == ["check_failed", "review_not_merge_ready"]
+
+    def test_boundary_denies_with_passing_receipts(self):
+        facts = _facts(
+            files=[_file("CHANGELOG.md")],
+            paths=["CHANGELOG.md"],
+            numstat={"CHANGELOG.md": {"added": 1, "deleted": 0, "binary": False}},
+        )
+        result = self._decide(self._passing_ledger(), facts=facts)
+        assert result["decision"] == "deny"
+        assert "boundary:releases" in result["reasons"]
+
+    def test_untrusted_author_denies(self):
+        result = self._decide(self._passing_ledger(), author="stranger")
+        assert "untrusted_author" in result["reasons"]
+
+    def test_reason_order_is_fixed(self):
+        ledger = [
+            _receipt(kind="check", name="lint", result="fail", exit_code=1, output_digest="d", head_sha="x" * 40),
+            _receipt(kind="review", verdict="changes-requested", output_digest="r", head_sha="x" * 40),
+        ]
+        facts = _facts(
+            files=[_file("CHANGELOG.md")],
+            paths=["CHANGELOG.md"],
+            numstat={"CHANGELOG.md": {"added": 1, "deleted": 0, "binary": False}},
+        )
+        reasons = self._decide(ledger, facts=facts)["reasons"]
+        assert reasons[0] == "moved_head"
+        assert reasons[-1] == "boundary:releases"
+
+
+# ---------------------------------------------------------------------------
+# Digest rendering
+# ---------------------------------------------------------------------------
+
+
+class TestRenderDigest:
+    def test_digest_sections(self):
+        data = {
+            "generated_at": T0,
+            "policy_sha": "a" * 40,
+            "policy_tip": "b" * 40,
+            "merge_ready": [
+                {"pr": 5, "item_key": "issue:1", "title": "Fix", "url": "https://x/pull/5"}
+            ],
+            "parked_for_other": [
+                {"item_key": "issue:2", "needs": "owner", "reason": "boundary:secrets", "recommendation": "review"}
+            ],
+            "in_flight": [{"job_id": "j1", "item_key": "issue:3", "motion": "bugs", "stage": "implemented"}],
+            "main_health": {"state": "red", "tip": "c" * 40, "failing_checks": ["ci"]},
+        }
+        text = auto_mode.render_digest(data)
+        assert "Merge-ready" in text and "PR #5" in text and "https://x/pull/5" in text
+        assert "Parked for another need" in text and "boundary:secrets" in text
+        assert "In flight" in text and "issue:3" in text
+        assert "Main health" in text and "state: red" in text and "ci" in text
+        assert "None." not in text
+
+    def test_digest_empty_lists_render_none(self):
+        data = {
+            "generated_at": T0,
+            "policy_sha": "a" * 40,
+            "policy_tip": "b" * 40,
+            "merge_ready": [],
+            "parked_for_other": [],
+            "in_flight": [],
+            "main_health": {"state": "green", "tip": "c" * 40, "failing_checks": []},
+        }
+        text = auto_mode.render_digest(data)
+        assert text.count("- None.") == 3
+        assert "state: green" in text

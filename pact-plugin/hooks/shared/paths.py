@@ -7,8 +7,9 @@ Summary: Single source of truth for PACT's state roots.
          from it. get_backlog_dir() is the one deliberate exception — it is
          home-pinned so the backlog does not fragment per backend.
 Used by: shared/{constants,session_registry,failure_log,merge_guard_common,
-         task_utils,pact_context,...}.py and the hook entrypoints
-         (dispatch_gate, session_init, session_end, ...).
+         task_utils,pact_context,...}.py, the hook entrypoints
+         (dispatch_gate, session_init, session_end, ...), and
+         scripts/auto_mode.py (get_auto_mode_dir).
 """
 
 from __future__ import annotations
@@ -66,3 +67,15 @@ def get_backlog_dir(home=None) -> Path:
     """
     home = Path.home() if home is None else home
     return home / ".claude" / "pact-backlog"
+
+
+def get_auto_mode_dir(home=None) -> Path:
+    """Resolve the home-pinned root for PACT auto-mode state.
+
+    Home-pinned, not routed through get_claude_config_dir(): switching the
+    config dir across backends must not fragment repository run state, which
+    is keyed by host/owner/repo inside this root (mirrors get_backlog_dir).
+    Param-style home keeps the resolver monkeypatch-safe under tests.
+    """
+    home = Path.home() if home is None else home
+    return home / ".claude" / "pact-auto-mode"

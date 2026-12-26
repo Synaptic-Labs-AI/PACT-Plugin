@@ -1,0 +1,3603 @@
+#!/usr/bin/env python3
+"""Deterministic core of PACT-native auto-mode: policy, state, selection, gate.
+
+Location: pact-plugin/scripts/auto_mode.py
+
+Summary: The only writer of auto-mode state and the only source of gate
+allow/deny decisions. The orchestrator command (/PACT:auto-mode) follows
+PACT's workflow commands and calls this script for every deterministic
+decision. All facts (policy, repository, GitHub, local checks) are read fresh
+or fail closed.
+
+Usage:
+  python3 "{plugin_root}/scripts/auto_mode.py" <subcommand> [flags]
+
+Globals (accepted before or after the subcommand):
+  --repo <path>        repository path (default: cwd); job worktree accepted
+  --state-dir <path>   state root override (default:
+                       ~/.claude/pact-auto-mode/<host>/<owner>/<repo>/)
+  --policy-ref <ref>   read the policy from a git ref instead of the live
+                       default-branch tip (tests/offline seam)
+
+Subcommands: policy, begin, end, heartbeat, select, job, job-end, check,
+review, gate, park, answer, status, dry-run, digest.
+
+Output: exactly one JSON object on stdout; stderr is diagnostics only.
+
+Exit codes:
+  0  done, decision allow, or no item (action: none)
+  1  deny or refusal; JSON carries reasons[]
+  2  command-line misuse; JSON {"error": "usage", "detail": ...}
+  3  unreadable/unwritable fact or state; JSON {"error": <code>, "detail": ...}
+
+Decision reasons (exit 1): moved_head, moved_base, boundary:<class>,
+check_failed, review_not_merge_ready, receipt_missing, policy_malformed,
+policy_changed, untrusted_author, motion_disabled, cap_reached, parked_skip,
+nothing_actionable, dirty_tree, lease_held, lease_lost.
+
+Exit-3 error codes: policy_unreadable, gh_unreadable, main_health_unreadable,
+security_source_unreadable, report_unreadable, ledger_corrupt,
+state_unwritable, ref_unreadable (and unexpected_error for a crash, which the
+orchestrator treats as unreadable).
+
+Policy safety: policy is read only from the live default-branch tip via the
+GitHub contents API (or --policy-ref); a change under review can never loosen
+the rule that judges it. Receipts pin head, live base-branch tip, and
+policy_sha. The gate always evaluates the R11 boundary classifier.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import fcntl
+import fnmatch
+import getpass
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import quote, urlsplit
+
+# `shared.paths` is loaded by explicit append so stdlib names keep priority on
+# sys.path (see check_pin_caps.py's import note).
+_HOOKS_DIR = Path(__file__).resolve().parent.parent / "hooks"
+if str(_HOOKS_DIR) not in sys.path:
+    sys.path.append(str(_HOOKS_DIR))
+
+from shared.paths import get_auto_mode_dir  # noqa: E402
+
+CANONICAL_MOTIONS = ("main-red", "bugs", "security", "backlog", "stack", "climb", "create")
+LEASE_TTL_SECONDS = 3 * 60 * 60
+LEASE_TTL = timedelta(seconds=LEASE_TTL_SECONDS)
+
+STAGES = ("planned", "implemented", "reviewed", "gated")
+JOB_OUTCOMES = ("merge-ready", "parked", "denied", "abandoned")
+PARK_NEEDS = ("owner", "boundary", "access", "later")
+REVIEW_VERDICTS = ("merge-ready", "changes-requested")
+SECURITY_SOURCES = ("issues", "alerts", "off")
+
+PINNED_POLICY_PATH = ".pact/auto-mode.toml"
+
+BOUNDARY_CLASS_ORDER = (
+    "permissions",
+    "data_deletion_or_migration",
+    "secrets",
+    "billing",
+    "releases",
+    "major_updates",
+    "fewer_tests",
+    "ci_scripts_instructions",
+    "judges",
+    "policy_extra",
+    "unclassified",
+)
+
+GATE_REASON_ORDER = (
+    "moved_head",
+    "moved_base",
+    "policy_changed",
+    "untrusted_author",
+    "receipt_missing",
+    "check_failed",
+    "review_not_merge_ready",
+)
+
+POLICY_TOP_KEYS = frozenset(
+    {
+        "schema_version",
+        "motions",
+        "open_pr_cap",
+        "trusted_authors",
+        "checks",
+        "judges",
+        "boundary_extra_paths",
+        "rules",
+        "security_source",
+        "security_label",
+        "motion_labels",
+        "climb_targets",
+        "main_red_local_checks",
+    }
+)
+POLICY_REQUIRED_KEYS = frozenset(
+    {
+        "schema_version",
+        "motions",
+        "open_pr_cap",
+        "trusted_authors",
+        "checks",
+        "judges",
+        "boundary_extra_paths",
+        "rules",
+    }
+)
+CHECK_KEYS = frozenset({"name", "run", "paths", "timeout_seconds"})
+CLIMB_TARGET_KEYS = frozenset({"id", "title"})
+MOTION_LABEL_KEYS = frozenset({"bugs", "security", "backlog", "stack"})
+
+PERMISSION_GLOBS = (
+    ".claude/settings*.json",
+    ".claude-plugin/**",
+    "pact-plugin/.claude-plugin/**",
+    "**/CODEOWNERS",
+    "**/permissions*.{json,yaml,yml,toml}",
+    "**/*.rego",
+    "**/iam/**",
+    "**/policies/**",
+)
+
+DATA_DELETION_PATH_GLOBS = (
+    "**/migrations/**",
+    "**/*.sql",
+    "pact-plugin/skills/pact-memory/scripts/**",
+    "pact-plugin/hooks/shared/backlog*.py",
+    "pact-plugin/scripts/archive_pin.py",
+    "pact-plugin/scripts/memory_repair/**",
+    "pact-plugin/scripts/memory_reachability.py",
+)
+
+SECRET_PATH_GLOBS = (
+    ".env",
+    ".env.*",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "**/secrets/**",
+    "**/credentials/**",
+    "pact-plugin/telegram/**",
+    "pact-plugin/hooks/git_commit_check.py",
+    "pact-plugin/skills/pact-security-patterns/**",
+)
+
+RELEASE_PATHS = frozenset(
+    {
+        "CHANGELOG.md",
+        ".github/workflows/release.yml",
+        ".github/scripts/check-release-notes.sh",
+        ".claude-plugin/marketplace.json",
+        "pact-plugin/.claude-plugin/plugin.json",
+        "README.md",
+        "pact-plugin/README.md",
+    }
+)
+
+MAJOR_UPDATE_EXACT_PATHS = frozenset(
+    {"bench/constraints.txt", "pact-plugin/telegram/requirements.txt"}
+)
+MAJOR_UPDATE_BASENAMES = frozenset(
+    {
+        "pyproject.toml",
+        "constraints-ci.in",
+        "constraints-ci.txt",
+        "package.json",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "Cargo.toml",
+        "Cargo.lock",
+        "go.mod",
+        "go.sum",
+    }
+)
+
+TEST_PATH_GLOBS = (
+    "**/test_*.py",
+    "**/tests/**",
+    "bench/tests/**",
+    "pact-plugin/skills/*/test_*.py",
+)
+
+CI_SCRIPT_JUDGE_GLOBS = (
+    ".github/**",
+    ".claude/**",
+    ".cursor/**",
+    "scripts/**",
+    "pact-plugin/scripts/**",
+    "pact-plugin/hooks/**",
+    "pact-plugin/tests/**",
+    "pact-plugin/conftest.py",
+    "pact-plugin/pyrightconfig.json",
+    "pyproject.toml",
+    "constraints-ci.in",
+    "constraints-ci.txt",
+    "pact-plugin/telegram/requirements.txt",
+    "bench/constraints.txt",
+)
+
+STACK_DEPENDENCY_BOT_LOGINS = ("dependabot[bot]", "renovate[bot]")
+
+SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+SHA_OR_SHORT_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+SLUG_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+HOST_RE = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
+
+_DATA_DELETION_PATTERNS = (
+    re.compile(r"DROP\s+(?:TABLE|COLUMN|DATABASE)\b"),
+    re.compile(r"TRUNCATE\s+TABLE\b"),
+    re.compile(r"DELETE\s+FROM\b"),
+    re.compile(r"delete_all"),
+    re.compile(r"destroy_all"),
+    re.compile(r"shutil\.rmtree"),
+    re.compile(r"os\.remove"),
+    re.compile(r"\.unlink\("),
+    re.compile(r"git\s+rm\b"),
+)
+
+_SECRET_PATTERNS = (
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    re.compile(
+        r"(?i)(?:api[_-]?key|secret|password|access[_-]?token)\w*\s*[:=]\s*[\"'][^\"']{8,}[\"']"
+    ),
+    re.compile(r"\b(?:ghp_|gho_|github_pat_)\w+"),
+)
+
+_BILLING_RE = re.compile(
+    r"(billing|payments?|stripe|subscriptions?|invoices?|checkout|pricing|charges?|refunds?)",
+    re.IGNORECASE,
+)
+
+_REQ_PAIR_RE = re.compile(
+    r"^([A-Za-z0-9_.\-\[\]]+)\s*(?:==|>=|<=|~=|!=|>|<)\s*([0-9][0-9A-Za-z.\-+]*)"
+)
+_KEY_PAIR_RE = re.compile(
+    r"""^["']?([A-Za-z0-9_.\-]+)["']?\s*[:=]\s*["'][~^>=<]*([0-9][0-9A-Za-z.\-+]*)"""
+)
+_IMPORT_LINE_RE = re.compile(r"^(?:import\s|from\s+\S+\s+import\s)")
+
+
+class UsageError(Exception):
+    """Command-line misuse (exit 2)."""
+
+
+class PolicyMalformedError(Exception):
+    """Policy TOML/schema failure (exit 1, reasons: [policy_malformed])."""
+
+
+class FactError(Exception):
+    """An unreadable/unwritable fact or state (exit 3, error code)."""
+
+    def __init__(self, code: str, detail: str = ""):
+        super().__init__(f"{code}: {detail}")
+        self.code = code
+        self.detail = detail
+
+
+class DenyError(Exception):
+    """A refusal decision (exit 1, reasons[] plus optional payload)."""
+
+    def __init__(self, reasons, payload=None):
+        super().__init__(", ".join(reasons))
+        self.reasons = list(reasons)
+        self.payload = dict(payload or {})
+
+
+# ---------------------------------------------------------------------------
+# Time helpers
+# ---------------------------------------------------------------------------
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def iso_z(value: datetime) -> str:
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso(value) -> datetime:
+    if not isinstance(value, str) or not value:
+        raise ValueError("empty timestamp")
+    text = value[:-1] + "+00:00" if value.endswith("Z") else value
+    parsed = datetime.fromisoformat(text)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+# ---------------------------------------------------------------------------
+# Small validators / identity helpers
+# ---------------------------------------------------------------------------
+
+
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_sha(value) -> bool:
+    return isinstance(value, str) and SHA_RE.match(value) is not None
+
+
+def _is_sha_or_short(value) -> bool:
+    return isinstance(value, str) and SHA_OR_SHORT_RE.match(value) is not None
+
+
+def _validate_slug_segments(owner: str, name: str) -> None:
+    for segment in (owner, name):
+        if (
+            not isinstance(segment, str)
+            or segment in (".", "..")
+            or SLUG_SEGMENT_RE.match(segment) is None
+        ):
+            raise FactError("gh_unreadable", f"invalid repository key segment {segment!r}")
+
+
+def _parse_remote_url(url: str):
+    """Parse host/owner/repo from an origin URL; None when unrecognized."""
+    url = (url or "").strip()
+    if not url:
+        return None
+    if "://" in url:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        path = parts.path.strip("/")
+    else:
+        match = re.match(r"^(?:[^@/]+@)?([^:/]+):(.+)$", url)
+        if not match:
+            return None
+        host = match.group(1).lower()
+        path = match.group(2).strip("/")
+    if path.endswith(".git"):
+        path = path[:-4]
+    segments = [s for s in path.split("/") if s]
+    if len(segments) < 2:
+        return None
+    return host, segments[-2], segments[-1]
+
+
+def _remote_url(repo: Path) -> str:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), "remote", "get-url", "origin"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return ""
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def _remote_host(repo: Path) -> str:
+    parsed = _parse_remote_url(_remote_url(repo))
+    if parsed and HOST_RE.match(parsed[0]):
+        return parsed[0]
+    return "github.com"
+
+
+def _norm_labels(labels) -> list[str]:
+    out = []
+    if isinstance(labels, list):
+        for item in labels:
+            if isinstance(item, str):
+                out.append(item)
+            elif isinstance(item, dict) and isinstance(item.get("name"), str):
+                out.append(item["name"])
+    return out
+
+
+def _norm_author(author) -> str:
+    if isinstance(author, dict):
+        login = author.get("login")
+        return login if isinstance(login, str) else ""
+    if isinstance(author, str):
+        return author
+    return ""
+
+
+# ---------------------------------------------------------------------------
+# Subprocess wrappers (fail closed: any unexpected failure is an exception)
+# ---------------------------------------------------------------------------
+
+
+def _gh_json(repo: Path, args, *, code: str = "gh_unreadable", timeout: int = 30):
+    try:
+        proc = subprocess.run(
+            ["gh", *args],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        raise FactError(code, f"gh {' '.join(args)} timed out after {timeout}s")
+    except (FileNotFoundError, OSError) as exc:
+        raise FactError(code, f"gh {' '.join(args)} could not run: {exc}")
+    if proc.returncode != 0:
+        detail = (proc.stderr or "").strip().replace("\n", " ")[:300]
+        raise FactError(code, f"gh {' '.join(args)} failed (rc={proc.returncode}): {detail}")
+    try:
+        return json.loads(proc.stdout)
+    except (json.JSONDecodeError, RecursionError) as exc:
+        raise FactError(code, f"gh {' '.join(args)} returned invalid JSON: {exc}")
+
+
+def _git(repo: Path, args, *, code: str = "ref_unreadable", timeout: int = 60, text: bool = False):
+    cmd = ["git", "-C", str(repo), *args]
+    kwargs = {"capture_output": True, "timeout": timeout, "text": text}
+    if text:
+        kwargs["encoding"] = "utf-8"
+        kwargs["errors"] = "replace"
+    try:
+        return subprocess.run(cmd, **kwargs)
+    except subprocess.TimeoutExpired:
+        raise FactError(code, f"git {' '.join(args)} timed out after {timeout}s")
+    except (FileNotFoundError, OSError) as exc:
+        raise FactError(code, f"git {' '.join(args)} could not run: {exc}")
+
+
+# ---------------------------------------------------------------------------
+# Glob matching (repo-root-relative POSIX paths; ** matches any segments)
+# ---------------------------------------------------------------------------
+
+
+def _brace_expand(pattern: str) -> list[str]:
+    match = re.search(r"\{([^{}]*)\}", pattern)
+    if match is None:
+        return [pattern]
+    out = []
+    for alternative in match.group(1).split(","):
+        out.extend(_brace_expand(pattern[: match.start()] + alternative + pattern[match.end() :]))
+    return out
+
+
+def _glob_match_one(pattern: str, path: str) -> bool:
+    regex_parts = ["^"]
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "*":
+            if pattern[index : index + 3] == "**/":
+                regex_parts.append("(?:.*/)?")
+                index += 3
+                continue
+            if pattern[index : index + 2] == "**":
+                regex_parts.append(".*")
+                index += 2
+                continue
+            regex_parts.append("[^/]*")
+            index += 1
+            continue
+        if char == "?":
+            regex_parts.append("[^/]")
+            index += 1
+            continue
+        if char == "[":
+            close = pattern.find("]", index + 1)
+            if close == -1:
+                regex_parts.append(re.escape(char))
+                index += 1
+                continue
+            inner = pattern[index + 1 : close]
+            if inner.startswith("!"):
+                inner = "^" + inner[1:]
+            regex_parts.append("[" + inner + "]")
+            index = close + 1
+            continue
+        regex_parts.append(re.escape(char))
+        index += 1
+    regex_parts.append("$")
+    return re.match("".join(regex_parts), path) is not None
+
+
+def glob_match(pattern: str, path: str) -> bool:
+    return any(_glob_match_one(expanded, path) for expanded in _brace_expand(pattern))
+
+
+def _matches_any(globs, path: str) -> bool:
+    return any(glob_match(pattern, path) for pattern in globs)
+
+
+def _is_test_path(path: str) -> bool:
+    return _matches_any(TEST_PATH_GLOBS, path)
+
+
+def _is_stack_dependency_path(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    return (
+        name == "pyproject.toml"
+        or fnmatch.fnmatchcase(name, "*requirements*.txt")
+        or fnmatch.fnmatchcase(name, "constraints*.txt")
+        or name
+        in {
+            "package.json",
+            "package-lock.json",
+            "pnpm-lock.yaml",
+            "yarn.lock",
+            "Cargo.lock",
+            "go.sum",
+        }
+    )
+
+
+def _is_bench_task_fixture(path: str) -> bool:
+    return path.startswith("bench/tasks/") and "/fixture/" in path
+
+
+def _is_major_update_manifest(path: str) -> bool:
+    if _is_bench_task_fixture(path):
+        return False
+    if path in MAJOR_UPDATE_EXACT_PATHS:
+        return True
+    return path.rsplit("/", 1)[-1] in MAJOR_UPDATE_BASENAMES
+
+
+# ---------------------------------------------------------------------------
+# Policy (TOML from the default-branch tip or --policy-ref)
+# ---------------------------------------------------------------------------
+
+
+def load_policy_text(text: str) -> dict:
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise PolicyMalformedError(f"TOML syntax error: {exc}")
+
+
+def _string_list(value, label: str):
+    if not isinstance(value, list):
+        return None, f"{label} must be an array of strings"
+    out = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            return None, f"{label} entries must be non-empty strings"
+        out.append(item)
+    return out, None
+
+
+def validate_policy(doc) -> tuple[dict | None, str | None]:
+    """Validate a parsed policy document; returns (effective, None) or (None, detail)."""
+    if not isinstance(doc, dict):
+        return None, "policy document must be a TOML table"
+    unknown = sorted(key for key in doc if key not in POLICY_TOP_KEYS)
+    if unknown:
+        return None, f"unknown policy key(s): {', '.join(unknown)}"
+    missing = sorted(key for key in POLICY_REQUIRED_KEYS if key not in doc)
+    if missing:
+        return None, f"missing required policy key(s): {', '.join(missing)}"
+
+    schema_version = doc.get("schema_version")
+    if not _is_int(schema_version) or schema_version != 1:
+        return None, "schema_version must be the integer 1"
+
+    motions = doc.get("motions")
+    if not isinstance(motions, list) or not all(isinstance(m, str) for m in motions):
+        return None, "motions must be an array of motion names"
+    if len(set(motions)) != len(motions):
+        return None, "motions must not contain duplicates"
+    for motion in motions:
+        if motion not in CANONICAL_MOTIONS:
+            return None, f"unknown motion {motion!r}"
+    order = [CANONICAL_MOTIONS.index(motion) for motion in motions]
+    if order != sorted(order):
+        return None, (
+            "motions must keep the canonical order "
+            "(main-red, bugs, security, backlog, stack, climb, create)"
+        )
+
+    open_pr_cap = doc.get("open_pr_cap")
+    if not _is_int(open_pr_cap) or open_pr_cap < 0:
+        return None, "open_pr_cap must be a non-negative integer"
+
+    trusted_authors, err = _string_list(doc.get("trusted_authors"), "trusted_authors")
+    if err:
+        return None, err
+
+    raw_checks = doc.get("checks")
+    if not isinstance(raw_checks, list):
+        return None, "checks must be an array of tables"
+    checks = []
+    seen_names = set()
+    for index, raw in enumerate(raw_checks):
+        if not isinstance(raw, dict):
+            return None, f"checks[{index}] must be a table"
+        extra_keys = sorted(key for key in raw if key not in CHECK_KEYS)
+        if extra_keys:
+            return None, f"checks[{index}] has unknown key(s): {', '.join(extra_keys)}"
+        name = raw.get("name")
+        run = raw.get("run")
+        if not isinstance(name, str) or not name.strip():
+            return None, f"checks[{index}].name must be a non-empty string"
+        if name in seen_names:
+            return None, f"duplicate check name {name!r}"
+        seen_names.add(name)
+        if not isinstance(run, str) or not run.strip():
+            return None, f"checks[{index}].run must be a non-empty string"
+        paths = raw.get("paths")
+        if paths is not None:
+            paths, err = _string_list(paths, f"checks[{index}].paths")
+            if err:
+                return None, err
+        timeout_seconds = raw.get("timeout_seconds", 1800)
+        if not _is_int(timeout_seconds) or timeout_seconds <= 0:
+            return None, f"checks[{index}].timeout_seconds must be a positive integer"
+        checks.append(
+            {
+                "name": name,
+                "run": run,
+                "paths": paths,
+                "timeout_seconds": timeout_seconds,
+            }
+        )
+
+    judges, err = _string_list(doc.get("judges"), "judges")
+    if err:
+        return None, err
+    boundary_extra_paths, err = _string_list(
+        doc.get("boundary_extra_paths"), "boundary_extra_paths"
+    )
+    if err:
+        return None, err
+    rules, err = _string_list(doc.get("rules"), "rules")
+    if err:
+        return None, err
+
+    security_source = doc.get("security_source", "issues")
+    if security_source not in SECURITY_SOURCES:
+        return None, "security_source must be one of issues, alerts, off"
+    security_label = doc.get("security_label", "type: security")
+    if not isinstance(security_label, str) or not security_label.strip():
+        return None, "security_label must be a non-empty string"
+
+    raw_motion_labels = doc.get("motion_labels", {})
+    if not isinstance(raw_motion_labels, dict):
+        return None, "motion_labels must be a table"
+    unknown_label_keys = sorted(
+        key for key in raw_motion_labels if key not in MOTION_LABEL_KEYS
+    )
+    if unknown_label_keys:
+        return None, f"motion_labels has unknown key(s): {', '.join(unknown_label_keys)}"
+    label_defaults = {
+        "bugs": ["type: bug", "bug"],
+        "security": [security_label],
+        "backlog": [],
+        "stack": ["dependencies"],
+    }
+    motion_labels = {}
+    for key in ("bugs", "security", "backlog", "stack"):
+        if key in raw_motion_labels:
+            values, err = _string_list(raw_motion_labels[key], f"motion_labels.{key}")
+            if err:
+                return None, err
+            motion_labels[key] = values
+        else:
+            motion_labels[key] = list(label_defaults[key])
+
+    raw_climb = doc.get("climb_targets", [])
+    if not isinstance(raw_climb, list):
+        return None, "climb_targets must be an array of tables"
+    climb_targets = []
+    climb_ids = set()
+    for index, raw in enumerate(raw_climb):
+        if not isinstance(raw, dict):
+            return None, f"climb_targets[{index}] must be a table"
+        extra_keys = sorted(key for key in raw if key not in CLIMB_TARGET_KEYS)
+        if extra_keys:
+            return None, f"climb_targets[{index}] has unknown key(s): {', '.join(extra_keys)}"
+        target_id = raw.get("id")
+        title = raw.get("title")
+        if not isinstance(target_id, str) or not target_id.strip():
+            return None, f"climb_targets[{index}].id must be a non-empty string"
+        if target_id in climb_ids:
+            return None, f"duplicate climb target id {target_id!r}"
+        climb_ids.add(target_id)
+        if not isinstance(title, str) or not title.strip():
+            return None, f"climb_targets[{index}].title must be a non-empty string"
+        climb_targets.append({"id": target_id, "title": title})
+
+    main_red_local_checks = doc.get("main_red_local_checks", True)
+    if not isinstance(main_red_local_checks, bool):
+        return None, "main_red_local_checks must be a boolean"
+
+    effective = {
+        "schema_version": 1,
+        "motions": list(motions),
+        "open_pr_cap": open_pr_cap,
+        "trusted_authors": trusted_authors,
+        "checks": checks,
+        "judges": judges,
+        "boundary_extra_paths": boundary_extra_paths,
+        "rules": rules,
+        "security_source": security_source,
+        "security_label": security_label,
+        "motion_labels": motion_labels,
+        "climb_targets": climb_targets,
+        "main_red_local_checks": main_red_local_checks,
+    }
+    return effective, None
+
+
+def _gh_repo_info(repo: Path) -> dict:
+    data = _gh_json(
+        repo,
+        ["repo", "view", "--json", "nameWithOwner,defaultBranchRef"],
+        code="gh_unreadable",
+        timeout=30,
+    )
+    if not isinstance(data, dict):
+        raise FactError("gh_unreadable", "gh repo view returned a non-object")
+    slug = data.get("nameWithOwner")
+    if not isinstance(slug, str) or slug.count("/") != 1:
+        raise FactError("gh_unreadable", "gh repo view response missing nameWithOwner")
+    owner, name = slug.split("/", 1)
+    _validate_slug_segments(owner, name)
+    default_ref = data.get("defaultBranchRef")
+    branch = default_ref.get("name") if isinstance(default_ref, dict) else None
+    if not isinstance(branch, str) or not branch:
+        raise FactError("gh_unreadable", "gh repo view response missing defaultBranchRef.name")
+    return {
+        "owner": owner,
+        "repo": name,
+        "slug": slug,
+        "default_branch": branch,
+        "host": _remote_host(repo),
+    }
+
+
+def _parse_and_validate_policy(text: str, policy_sha: str, policy_tip: str, source: str) -> dict:
+    doc = load_policy_text(text)
+    effective, detail = validate_policy(doc)
+    if detail is not None:
+        raise PolicyMalformedError(detail)
+    return {
+        "schema_version": effective["schema_version"],
+        "policy_sha": policy_sha,
+        "policy_tip": policy_tip,
+        "source": source,
+        "effective": effective,
+    }
+
+
+def _load_policy_live(ctx: "Context") -> dict:
+    try:
+        info = ctx.repo_info()
+    except FactError as exc:
+        raise FactError("policy_unreadable", f"repository/default branch unresolved: {exc}")
+    owner, name, branch = info["owner"], info["repo"], info["default_branch"]
+    contents = _gh_json(
+        ctx.repo,
+        [
+            "api",
+            f"repos/{owner}/{name}/contents/{PINNED_POLICY_PATH}?ref={quote(branch, safe='')}",
+        ],
+        code="policy_unreadable",
+        timeout=30,
+    )
+    if not isinstance(contents, dict):
+        raise FactError("policy_unreadable", "policy contents response is not an object")
+    policy_sha = contents.get("sha")
+    if not _is_sha(policy_sha):
+        raise FactError("policy_unreadable", "policy contents response missing a 40-hex blob sha")
+    encoded = contents.get("content")
+    if not isinstance(encoded, str):
+        raise FactError("policy_unreadable", "policy contents response missing content")
+    try:
+        raw = base64.b64decode(encoded)
+        text = raw.decode("utf-8")
+    except Exception as exc:  # noqa: BLE001 - any decode failure is unreadable policy
+        raise FactError("policy_unreadable", f"policy content could not be decoded: {exc}")
+    ref_data = _gh_json(
+        ctx.repo,
+        ["api", f"repos/{owner}/{name}/git/ref/heads/{quote(branch, safe='')}"],
+        code="policy_unreadable",
+        timeout=30,
+    )
+    tip = None
+    if isinstance(ref_data, dict) and isinstance(ref_data.get("object"), dict):
+        tip = ref_data["object"].get("sha")
+    if not _is_sha(tip):
+        raise FactError("policy_unreadable", "default-branch tip sha could not be resolved")
+    return _parse_and_validate_policy(text, policy_sha.lower(), tip.lower(), "default-branch")
+
+
+def _load_policy_ref(ctx: "Context", ref: str) -> dict:
+    tip_proc = _git(
+        ctx.repo,
+        ["rev-parse", "--verify", f"{ref}^{{commit}}"],
+        code="policy_unreadable",
+        text=True,
+    )
+    sha_proc = _git(
+        ctx.repo,
+        ["rev-parse", "--verify", f"{ref}:{PINNED_POLICY_PATH}"],
+        code="policy_unreadable",
+        text=True,
+    )
+    if tip_proc.returncode != 0 or sha_proc.returncode != 0:
+        raise FactError("policy_unreadable", f"policy or commit not found at ref {ref!r}")
+    show = _git(
+        ctx.repo,
+        ["show", f"{ref}:{PINNED_POLICY_PATH}"],
+        code="policy_unreadable",
+    )
+    if show.returncode != 0:
+        raise FactError("policy_unreadable", f"cannot read {PINNED_POLICY_PATH} from ref {ref!r}")
+    tip = tip_proc.stdout.strip()
+    sha = sha_proc.stdout.strip()
+    if not _is_sha(tip) or not _is_sha(sha):
+        raise FactError("policy_unreadable", f"ref {ref!r} did not resolve to commit/blob SHAs")
+    try:
+        text = (show.stdout or b"").decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise FactError("policy_unreadable", f"policy at ref {ref!r} is not valid UTF-8: {exc}")
+    return _parse_and_validate_policy(text, sha.lower(), tip.lower(), f"ref:{ref}")
+
+
+# ---------------------------------------------------------------------------
+# State store: home-pinned root, flock, atomic state.json, append-only ledger
+# ---------------------------------------------------------------------------
+
+
+def _state_root_for(ctx: "Context") -> Path:
+    if ctx.state_dir_override is not None:
+        return ctx.state_dir_override
+    try:
+        info = ctx.repo_info()
+        host = info.get("host") or "github.com"
+        owner, name = info["owner"], info["repo"]
+    except FactError:
+        parsed = _parse_remote_url(_remote_url(ctx.repo))
+        if parsed is None:
+            raise FactError(
+                "gh_unreadable",
+                "cannot determine repository identity for the state root "
+                "(gh unavailable and no origin remote)",
+            )
+        host, owner, name = parsed
+    _validate_slug_segments(owner, name)
+    host = host.lower()
+    if not HOST_RE.match(host):
+        raise FactError("gh_unreadable", f"invalid repository host {host!r}")
+    return get_auto_mode_dir() / host / owner / name
+
+
+def _lease_is_valid_shape(lease) -> bool:
+    if not isinstance(lease, dict):
+        return False
+    for key in ("token", "run_id", "holder", "started_at", "updated_at", "expires_at"):
+        if not isinstance(lease.get(key), str) or not lease[key]:
+            return False
+    try:
+        parse_iso(lease["expires_at"])
+    except (ValueError, TypeError):
+        return False
+    return True
+
+
+def _normalize_state(data) -> dict:
+    if data is None:
+        return {"schema_version": 1, "lease": None}
+    if not isinstance(data, dict) or data.get("schema_version") != 1:
+        raise FactError("state_unwritable", "state.json has a missing or unsupported schema_version")
+    lease = data.get("lease")
+    if lease is not None and not _lease_is_valid_shape(lease):
+        raise FactError("state_unwritable", "state.json lease record is malformed")
+    return {"schema_version": 1, "lease": lease}
+
+
+def _read_state_readonly(root: Path) -> dict:
+    path = root / "state.json"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {"schema_version": 1, "lease": None}
+    except OSError as exc:
+        raise FactError("state_unwritable", f"state.json unreadable: {exc}")
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, RecursionError) as exc:
+        raise FactError("state_unwritable", f"state.json malformed: {exc}")
+    return _normalize_state(data)
+
+
+def lease_is_live(lease, now=None) -> bool:
+    """True iff the lease record is present and expires after `now`."""
+    if not isinstance(lease, dict):
+        return False
+    try:
+        expires = parse_iso(lease.get("expires_at"))
+    except (ValueError, TypeError):
+        return False
+    current = now if now is not None else utcnow()
+    return expires > current
+
+
+def _refresh_lease(lease: dict, now: datetime) -> None:
+    lease["updated_at"] = iso_z(now)
+    lease["expires_at"] = iso_z(now + LEASE_TTL)
+
+
+def _lease_guard(state: dict, token: str, now: datetime | None = None) -> dict:
+    now = now or utcnow()
+    lease = state.get("lease")
+    if not isinstance(lease, dict) or lease.get("token") != token:
+        raise DenyError(["lease_lost"], {"detail": "lease token does not match the held lease"})
+    if not lease_is_live(lease, now):
+        raise DenyError(["lease_lost"], {"detail": "lease expired"})
+    return lease
+
+
+def _locked(root: Path):
+    """Context manager: create the state root/lock and hold LOCK_EX."""
+
+    class _LockContext:
+        def __enter__(self):
+            try:
+                root.mkdir(parents=True, exist_ok=True, mode=0o700)
+                fd = os.open(root / "lock", os.O_RDWR | os.O_CREAT, 0o600)
+            except OSError as exc:
+                raise FactError("state_unwritable", f"cannot create state lock: {exc}")
+            self._file = os.fdopen(fd, "r+b")
+            try:
+                fcntl.flock(self._file.fileno(), fcntl.LOCK_EX)
+            except OSError as exc:
+                self._file.close()
+                raise FactError("state_unwritable", f"cannot lock state: {exc}")
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            try:
+                fcntl.flock(self._file.fileno(), fcntl.LOCK_UN)
+            finally:
+                self._file.close()
+            return False
+
+    return _LockContext()
+
+
+def _read_state_unlocked(root: Path) -> dict:
+    return _read_state_readonly(root)
+
+
+def _write_state_unlocked(root: Path, state: dict) -> None:
+    temp_path = root / f".state.json.{os.getpid()}.tmp"
+    try:
+        with open(temp_path, "w", encoding="utf-8") as handle:
+            json.dump(state, handle, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temp_path, 0o600)
+        os.replace(temp_path, root / "state.json")
+    except OSError as exc:
+        try:
+            temp_path.unlink()
+        except OSError:
+            pass
+        raise FactError("state_unwritable", f"cannot write state.json: {exc}")
+
+
+def _append_ledger_unlocked(root: Path, row: dict) -> None:
+    try:
+        with open(root / "ledger.jsonl", "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+    except OSError as exc:
+        raise FactError("state_unwritable", f"cannot append to ledger.jsonl: {exc}")
+
+
+def read_ledger(root: Path) -> list[dict]:
+    path = root / "ledger.jsonl"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise FactError("ledger_corrupt", f"ledger.jsonl unreadable: {exc}")
+    rows = []
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            raise FactError("ledger_corrupt", f"ledger.jsonl line {lineno}: empty row")
+        try:
+            row = json.loads(line)
+        except (json.JSONDecodeError, RecursionError) as exc:
+            raise FactError("ledger_corrupt", f"ledger.jsonl line {lineno}: {exc}")
+        if (
+            not isinstance(row, dict)
+            or row.get("v") != 1
+            or not isinstance(row.get("event"), str)
+            or not isinstance(row.get("at"), str)
+        ):
+            raise FactError("ledger_corrupt", f"ledger.jsonl line {lineno}: malformed row")
+        rows.append(row)
+    return rows
+
+
+def _record_rows_with_lease(root: Path, token: str, rows, *, now: datetime | None = None) -> None:
+    now = now or utcnow()
+    with _locked(root):
+        state = _read_state_unlocked(root)
+        _lease_guard(state, token, now)
+        for row in rows:
+            _append_ledger_unlocked(root, row)
+        _refresh_lease(state["lease"], now)
+        _write_state_unlocked(root, state)
+
+
+def _require_lease_readonly(root: Path, token: str, now: datetime | None = None) -> dict:
+    state = _read_state_readonly(root)
+    return _lease_guard(state, token, now)
+
+
+# ---------------------------------------------------------------------------
+# Ledger readers (pure)
+# ---------------------------------------------------------------------------
+
+
+def latest_jobs(ledger: list[dict]) -> dict[str, dict]:
+    jobs: dict[str, dict] = {}
+    for row in ledger:
+        if row.get("event") == "job" and isinstance(row.get("job_id"), str):
+            jobs[row["job_id"]] = row
+    return jobs
+
+
+def closed_job_ids(ledger: list[dict]) -> set[str]:
+    return {
+        row["job_id"]
+        for row in ledger
+        if row.get("event") == "job-end" and isinstance(row.get("job_id"), str)
+    }
+
+
+def open_jobs(ledger: list[dict]) -> list[dict]:
+    """Open (in-flight) jobs, oldest first."""
+    jobs = latest_jobs(ledger)
+    closed = closed_job_ids(ledger)
+    order = []
+    seen = set()
+    for row in ledger:
+        job_id = row.get("job_id")
+        if row.get("event") == "job" and job_id in jobs and job_id not in seen:
+            seen.add(job_id)
+            order.append(job_id)
+    return [jobs[job_id] for job_id in order if job_id not in closed]
+
+
+def all_job_item_keys(ledger: list[dict]) -> set[str]:
+    return {
+        row["item_key"]
+        for row in ledger
+        if row.get("event") == "job" and isinstance(row.get("item_key"), str)
+    }
+
+
+def merge_ready_item_keys(ledger: list[dict]) -> set[str]:
+    jobs = latest_jobs(ledger)
+    out = set()
+    for row in ledger:
+        if row.get("event") == "job-end" and row.get("outcome") == "merge-ready":
+            job = jobs.get(row.get("job_id"))
+            if job and isinstance(job.get("item_key"), str):
+                out.add(job["item_key"])
+    return out
+
+
+def job_outcome(ledger: list[dict], job_id: str):
+    outcome = None
+    for row in ledger:
+        if row.get("event") == "job-end" and row.get("job_id") == job_id:
+            outcome = row.get("outcome")
+    return outcome
+
+
+def unfinished_jobs(ledger: list[dict]) -> list[dict]:
+    closed = closed_job_ids(ledger)
+    return [
+        job
+        for job_id, job in latest_jobs(ledger).items()
+        if job_id not in closed and job.get("opens_pr") and not job.get("pr")
+    ]
+
+
+def owned_pr_numbers(ledger: list[dict]) -> set[int]:
+    numbers: set[int] = set()
+
+    def add(value):
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            numbers.add(value)
+
+    for row in ledger:
+        event = row.get("event")
+        if event == "job":
+            add(row.get("pr"))
+        elif event == "receipt":
+            add(row.get("pr"))
+        elif event == "gate":
+            add(row.get("pr"))
+    return numbers
+
+
+def cap_counts(policy: dict, ledger: list[dict], prs) -> dict:
+    trusted = {author.lower() for author in policy["trusted_authors"]}
+    owned = owned_pr_numbers(ledger)
+    open_by_number = {}
+    for entry in prs:
+        try:
+            number = int(entry.get("number"))
+        except (TypeError, ValueError):
+            continue
+        open_by_number[number] = entry
+    open_owned = 0
+    for number in owned:
+        entry = open_by_number.get(number)
+        if entry is not None and (entry.get("author") or "").lower() in trusted:
+            open_owned += 1
+    unfinished = len(unfinished_jobs(ledger))
+    limit = policy["open_pr_cap"]
+    return {
+        "open_auto_owned": open_owned,
+        "unfinished_jobs": unfinished,
+        "limit": limit,
+        "remaining": max(0, limit - open_owned - unfinished),
+    }
+
+
+def parked_unanswered(item_key: str, ledger: list[dict]) -> bool:
+    state = None
+    for row in ledger:
+        if row.get("item_key") != item_key:
+            continue
+        event = row.get("event")
+        if event in ("park", "answer"):
+            state = event
+    return state == "park"
+
+
+def latest_park_row(item_key: str, ledger: list[dict]):
+    last = None
+    for row in ledger:
+        if row.get("item_key") == item_key and row.get("event") in ("park", "answer"):
+            last = row
+    if last is not None and last.get("event") == "park":
+        return last
+    return None
+
+
+def known_item(item_key: str, ledger: list[dict]) -> bool:
+    for row in ledger:
+        event = row.get("event")
+        if event in ("park", "answer") and row.get("item_key") == item_key:
+            return True
+        if event == "job" and row.get("item_key") == item_key:
+            return True
+    return False
+
+
+def latest_receipt(ledger: list[dict], *, kind: str, pr: int, name: str | None = None):
+    found = None
+    for row in ledger:
+        if row.get("event") != "receipt" or row.get("kind") != kind:
+            continue
+        if row.get("pr") != pr:
+            continue
+        if name is not None and row.get("name") != name:
+            continue
+        found = row
+    return found
+
+
+def gate_allow_open_prs(ledger: list[dict], open_pr_numbers: set[int]) -> list[int]:
+    latest: dict[int, dict] = {}
+    for row in ledger:
+        if row.get("event") != "gate":
+            continue
+        pr = row.get("pr")
+        if isinstance(pr, int) and not isinstance(pr, bool):
+            latest[pr] = row
+    return sorted(
+        pr
+        for pr, row in latest.items()
+        if row.get("decision") == "allow" and pr in open_pr_numbers
+    )
+
+
+def normalize_title(title: str) -> str:
+    return " ".join(title.strip().split())
+
+
+def create_item_key(title: str) -> str:
+    normalized = normalize_title(title)
+    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:12]
+    return f"create:{digest}"
+
+
+def _job_view(job: dict) -> dict:
+    return {
+        "job_id": job.get("job_id"),
+        "item_key": job.get("item_key"),
+        "motion": job.get("motion"),
+        "title": job.get("title"),
+        "stage": job.get("stage"),
+        "opens_pr": job.get("opens_pr"),
+        "branch": job.get("branch"),
+        "worktree": job.get("worktree"),
+        "plan_path": job.get("plan_path"),
+        "pr": job.get("pr"),
+        "head_sha": job.get("head_sha"),
+        "base_sha": job.get("base_sha"),
+        "run_id": job.get("run_id"),
+    }
+
+
+def _job_summary(job: dict) -> dict:
+    return {
+        "job_id": job.get("job_id"),
+        "item_key": job.get("item_key"),
+        "motion": job.get("motion"),
+        "stage": job.get("stage"),
+        "pr": job.get("pr"),
+        "head_sha": job.get("head_sha"),
+    }
+
+
+def _main_health_brief(main_health: dict) -> dict:
+    return {
+        "state": main_health.get("state"),
+        "tip": main_health.get("tip"),
+        "failing_checks": main_health.get("failing_checks") or [],
+    }
+
+
+def _policy_view(policy: dict) -> dict:
+    return {
+        "schema_version": policy["effective"]["schema_version"],
+        "policy_sha": policy["policy_sha"],
+        "policy_tip": policy["policy_tip"],
+        "source": policy["source"],
+        "effective": policy["effective"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Observation (read-only GitHub calls; every failure fails closed)
+# ---------------------------------------------------------------------------
+
+
+def _gh_base_tip(repo: Path, owner: str, name: str, ref: str, *, code: str) -> str:
+    data = _gh_json(
+        repo,
+        ["api", f"repos/{owner}/{name}/git/ref/heads/{quote(ref, safe='/')}"],
+        code=code,
+        timeout=30,
+    )
+    obj = data.get("object") if isinstance(data, dict) else None
+    sha = obj.get("sha") if isinstance(obj, dict) else None
+    if not _is_sha(sha):
+        raise FactError(code, f"ref heads/{ref} did not resolve to a commit sha")
+    return sha.lower()
+
+
+def _gh_pr_view(repo: Path, pr: int, fields: str, *, code: str = "gh_unreadable") -> dict:
+    data = _gh_json(repo, ["pr", "view", str(pr), "--json", fields], code=code, timeout=30)
+    if not isinstance(data, dict):
+        raise FactError(code, f"gh pr view {pr} returned a non-object")
+    return data
+
+
+def _fetch_check_runs(repo: Path, owner: str, name: str, tip: str) -> list:
+    runs: list = []
+    total = None
+    for page in range(1, 11):
+        data = _gh_json(
+            repo,
+            [
+                "api",
+                f"repos/{owner}/{name}/commits/{tip}/check-runs?per_page=100&page={page}",
+            ],
+            code="main_health_unreadable",
+            timeout=30,
+        )
+        if not isinstance(data, dict) or not isinstance(data.get("check_runs"), list):
+            raise FactError("main_health_unreadable", "check-runs response is malformed")
+        total_count = data.get("total_count")
+        if _is_int(total_count):
+            total = total_count
+        page_runs = data["check_runs"]
+        runs.extend(page_runs)
+        if total is not None:
+            if len(runs) >= total:
+                return runs[:total]
+        elif len(page_runs) < 100:
+            return runs
+    raise FactError(
+        "main_health_unreadable",
+        "check-runs pagination exceeded 10 pages without reaching total_count",
+    )
+
+
+def _fetch_open_issues(repo: Path) -> list[dict]:
+    data = _gh_json(
+        repo,
+        [
+            "issue",
+            "list",
+            "--state",
+            "open",
+            "--limit",
+            "1000",
+            "--json",
+            "number,title,labels,createdAt",
+        ],
+        code="gh_unreadable",
+        timeout=30,
+    )
+    if not isinstance(data, list):
+        raise FactError("gh_unreadable", "gh issue list returned a non-list")
+    if len(data) >= 1000:
+        raise FactError(
+            "gh_unreadable",
+            "open issue list reached the 1000 limit; refusing truncated selection",
+        )
+    out = []
+    for raw in data:
+        if not isinstance(raw, dict):
+            raise FactError("gh_unreadable", "gh issue list entry is not an object")
+        try:
+            number = int(raw.get("number"))
+        except (TypeError, ValueError):
+            raise FactError("gh_unreadable", "gh issue list entry has no numeric number")
+        title = raw.get("title") if isinstance(raw.get("title"), str) else ""
+        out.append(
+            {"number": number, "title": title, "labels": _norm_labels(raw.get("labels"))}
+        )
+    return out
+
+
+def _fetch_open_prs(repo: Path) -> list[dict]:
+    fields = "number,title,author,labels,headRefOid,baseRefOid,headRefName,baseRefName"
+    data = _gh_json(
+        repo,
+        ["pr", "list", "--state", "open", "--limit", "200", "--json", fields],
+        code="gh_unreadable",
+        timeout=30,
+    )
+    if not isinstance(data, list):
+        raise FactError("gh_unreadable", "gh pr list returned a non-list")
+    if len(data) >= 200:
+        data = _gh_json(
+            repo,
+            ["pr", "list", "--state", "open", "--limit", "1000", "--json", fields],
+            code="gh_unreadable",
+            timeout=30,
+        )
+        if not isinstance(data, list):
+            raise FactError("gh_unreadable", "gh pr list returned a non-list")
+        if len(data) >= 1000:
+            raise FactError(
+                "gh_unreadable",
+                "open PR list reached the 1000 limit; refusing truncated selection",
+            )
+    out = []
+    for raw in data:
+        if not isinstance(raw, dict):
+            raise FactError("gh_unreadable", "gh pr list entry is not an object")
+        try:
+            number = int(raw.get("number"))
+        except (TypeError, ValueError):
+            raise FactError("gh_unreadable", "gh pr list entry has no numeric number")
+        out.append(
+            {
+                "number": number,
+                "title": raw.get("title") if isinstance(raw.get("title"), str) else "",
+                "author": _norm_author(raw.get("author")),
+                "labels": _norm_labels(raw.get("labels")),
+                "headRefOid": raw.get("headRefOid"),
+                "baseRefOid": raw.get("baseRefOid"),
+                "headRefName": raw.get("headRefName"),
+                "baseRefName": raw.get("baseRefName"),
+            }
+        )
+    return out
+
+
+def _fetch_pr_files(repo: Path, owner: str, name: str, number: int) -> list[str]:
+    paths: list[str] = []
+    for page in range(1, 11):
+        data = _gh_json(
+            repo,
+            [
+                "api",
+                f"repos/{owner}/{name}/pulls/{number}/files?per_page=100&page={page}",
+            ],
+            code="gh_unreadable",
+            timeout=30,
+        )
+        if not isinstance(data, list):
+            raise FactError("gh_unreadable", f"PR {number} files response is not a list")
+        for entry in data:
+            if isinstance(entry, dict) and isinstance(entry.get("filename"), str):
+                paths.append(entry["filename"])
+        if len(data) < 100:
+            return paths
+    raise FactError("gh_unreadable", f"PR {number} file pagination exceeded 10 pages")
+
+
+def _fetch_alert_endpoint(
+    repo: Path, owner: str, name: str, endpoint: str, source: str
+) -> list[dict]:
+    items: list = []
+    for page in range(1, 11):
+        data = _gh_json(
+            repo,
+            [
+                "api",
+                f"repos/{owner}/{name}/{endpoint}?state=open&per_page=100&page={page}",
+            ],
+            code="security_source_unreadable",
+            timeout=30,
+        )
+        if not isinstance(data, list):
+            raise FactError(
+                "security_source_unreadable", f"{endpoint} response is not a list"
+            )
+        items.extend(data)
+        if len(data) < 100:
+            break
+        if page == 10:
+            raise FactError(
+                "security_source_unreadable",
+                f"{endpoint} pagination exceeded 10 pages",
+            )
+    out = []
+    for raw in items:
+        if not isinstance(raw, dict):
+            raise FactError("security_source_unreadable", f"{endpoint} entry is not an object")
+        ident = raw.get("id", raw.get("number"))
+        if ident is None:
+            raise FactError("security_source_unreadable", f"{endpoint} entry has no id")
+        number = raw.get("number")
+        title = ""
+        if source == "dependabot":
+            advisory = raw.get("security_advisory")
+            if isinstance(advisory, dict) and isinstance(advisory.get("summary"), str):
+                title = advisory["summary"]
+        else:
+            rule = raw.get("rule")
+            if isinstance(rule, dict) and isinstance(rule.get("description"), str):
+                title = rule["description"]
+        if not title:
+            title = f"{source} alert {number if number is not None else ident}"
+        out.append({"id": str(ident), "source": source, "number": number, "title": title})
+    return out
+
+
+def _fetch_alerts(repo: Path, owner: str, name: str) -> list[dict]:
+    dependabot = _fetch_alert_endpoint(repo, owner, name, "dependabot/alerts", "dependabot")
+    scanning = _fetch_alert_endpoint(repo, owner, name, "code-scanning/alerts", "code-scanning")
+    return dependabot + scanning
+
+
+def build_observation(ctx: "Context", policy: dict, ledger: list[dict]) -> dict:
+    info = ctx.repo_info()
+    owner, name, branch = info["owner"], info["repo"], info["default_branch"]
+    tip = _gh_base_tip(ctx.repo, owner, name, branch, code="gh_unreadable")
+    observation = {
+        "owner": owner,
+        "repo": name,
+        "slug": info["slug"],
+        "default_branch": branch,
+        "default_tip": tip,
+        "check_runs": _fetch_check_runs(ctx.repo, owner, name, tip),
+        "open_issues": _fetch_open_issues(ctx.repo),
+        "open_prs": _fetch_open_prs(ctx.repo),
+        "pr_files": {},
+        "alerts": [],
+    }
+    effective = policy["effective"]
+    if "stack" in effective["motions"]:
+        owned = owned_pr_numbers(ledger)
+        trusted = {author.lower() for author in effective["trusted_authors"]}
+        pr_files: dict[int, list[str]] = {}
+        for entry in observation["open_prs"]:
+            number = entry.get("number")
+            login = (entry.get("author") or "").lower()
+            if not isinstance(number, int):
+                continue
+            if number in owned:
+                continue
+            if login not in trusted:
+                continue
+            if login in STACK_DEPENDENCY_BOT_LOGINS:
+                continue
+            pr_files[number] = _fetch_pr_files(ctx.repo, owner, name, number)
+        observation["pr_files"] = pr_files
+    if effective["security_source"] == "alerts":
+        observation["alerts"] = _fetch_alerts(ctx.repo, owner, name)
+    return observation
+
+
+# ---------------------------------------------------------------------------
+# Main health (pure)
+# ---------------------------------------------------------------------------
+
+_FAILING_CONCLUSIONS = frozenset(
+    {"failure", "timed_out", "startup_failure", "action_required"}
+)
+
+
+def evaluate_main_health(policy: dict, policy_sha: str, tip_sha: str, check_runs, ledger) -> dict:
+    latest_by_name: dict[str, tuple] = {}
+    for run in check_runs or []:
+        if not isinstance(run, dict):
+            continue
+        if run.get("status") != "completed":
+            continue
+        name = run.get("name")
+        if not isinstance(name, str):
+            continue
+        run_id = run.get("id")
+        sort_key = (run.get("completed_at") or "", run_id if _is_int(run_id) else 0)
+        previous = latest_by_name.get(name)
+        if previous is None or sort_key > previous[0]:
+            latest_by_name[name] = (sort_key, run)
+
+    failing_runs = set()
+    for name, (_, run) in latest_by_name.items():
+        if run.get("conclusion") in _FAILING_CONCLUSIONS:
+            failing_runs.add(name)
+    if failing_runs:
+        check_runs_signal = "red"
+    elif latest_by_name:
+        check_runs_signal = "green"
+    else:
+        check_runs_signal = "unknown"
+
+    local_signal = "skipped"
+    local_failing: list[str] = []
+    if policy["main_red_local_checks"] and policy["checks"]:
+        row = None
+        for candidate in ledger:
+            if (
+                candidate.get("event") == "main-check"
+                and candidate.get("tip_sha") == tip_sha
+                and candidate.get("policy_sha") == policy_sha
+            ):
+                row = candidate
+        if row is None:
+            local_signal = "unknown"
+        else:
+            reasons = row.get("reasons") or []
+            checks = row.get("checks") or []
+            if "unreadable" in reasons:
+                local_signal = "unreadable"
+            elif any(entry.get("result") != "pass" for entry in checks):
+                local_signal = "fail"
+                local_failing = [
+                    entry.get("name")
+                    for entry in checks
+                    if entry.get("result") != "pass" and isinstance(entry.get("name"), str)
+                ]
+            else:
+                local_signal = "pass"
+
+    if check_runs_signal == "red" or local_signal == "fail":
+        state = "red"
+    elif check_runs_signal == "green":
+        state = "green"
+    else:
+        state = "unknown"
+
+    failing = sorted(failing_runs | set(local_failing))
+    return {
+        "state": state,
+        "check_runs": check_runs_signal,
+        "local_checks": local_signal,
+        "tip": tip_sha,
+        "failing_checks": failing,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Motion classification and selection (pure)
+# ---------------------------------------------------------------------------
+
+
+def classify_motion(candidate: dict, policy: dict, context: dict | None = None) -> list[str]:
+    context = context or {}
+    kind = candidate.get("kind")
+    matches: set[str] = set()
+    if kind == "main_red":
+        if (context.get("main_health") or {}).get("state") == "red":
+            matches.add("main-red")
+    elif kind == "issue":
+        labels = set(candidate.get("labels") or [])
+        motion_labels = policy["motion_labels"]
+        bug_labels = set(motion_labels.get("bugs") or [])
+        security_labels = set(motion_labels.get("security") or [])
+        matched_bugs_or_security = False
+        if labels & bug_labels:
+            matches.add("bugs")
+            matched_bugs_or_security = True
+        if policy["security_source"] == "issues" and labels & security_labels:
+            matches.add("security")
+            matched_bugs_or_security = True
+        if not matched_bugs_or_security:
+            backlog_labels = motion_labels.get("backlog") or []
+            if not backlog_labels or labels & set(backlog_labels):
+                matches.add("backlog")
+        if labels & set(motion_labels.get("stack") or []):
+            matches.add("stack")
+    elif kind == "alert":
+        if policy["security_source"] == "alerts":
+            matches.add("security")
+    elif kind == "pr":
+        login = (candidate.get("author") or "").lower()
+        trusted = {author.lower() for author in policy["trusted_authors"]}
+        if login in trusted and not candidate.get("owned"):
+            files = candidate.get("files")
+            is_bot = login in STACK_DEPENDENCY_BOT_LOGINS
+            dep_update = is_bot or (
+                isinstance(files, list)
+                and len(files) > 0
+                and all(
+                    isinstance(path, str) and _is_stack_dependency_path(path)
+                    for path in files
+                )
+            )
+            matches.add("stack" if dep_update else "backlog")
+    elif kind == "climb_target":
+        matches.add("climb")
+    elif kind == "proposal":
+        matches.add("create")
+    return [motion for motion in CANONICAL_MOTIONS if motion in matches]
+
+
+def select_next(
+    policy: dict,
+    main_health: dict,
+    default_tip: str | None,
+    issues,
+    prs,
+    alerts,
+    pr_files,
+    ledger: list[dict],
+    proposal: str | None = None,
+) -> dict:
+    """Pure selection decision over an observation snapshot and the ledger."""
+    cap = cap_counts(policy, ledger, prs)
+    skipped: list[dict] = []
+    in_flight = open_jobs(ledger)
+    if in_flight:
+        return {
+            "action": "resume",
+            "job": _job_view(in_flight[0]),
+            "item": None,
+            "create_ready": False,
+            "reason": None,
+            "skipped": skipped,
+            "cap": cap,
+        }
+    if cap["open_auto_owned"] + cap["unfinished_jobs"] >= cap["limit"]:
+        return {
+            "action": "none",
+            "job": None,
+            "item": None,
+            "create_ready": False,
+            "reason": "cap_reached",
+            "skipped": skipped,
+            "cap": cap,
+        }
+
+    trusted = {author.lower() for author in policy["trusted_authors"]}
+    owned = owned_pr_numbers(ledger)
+    pr_by_number: dict[int, dict] = {}
+    for entry in prs:
+        try:
+            pr_by_number[int(entry.get("number"))] = entry
+        except (TypeError, ValueError):
+            continue
+    for number in sorted(owned):
+        entry = pr_by_number.get(number)
+        if entry is not None and (entry.get("author") or "").lower() not in trusted:
+            skipped.append(
+                {"item_key": f"pr:{number}", "motion": None, "reason": "untrusted_author"}
+            )
+
+    in_flight_keys = {job.get("item_key") for job in in_flight}
+    all_job_keys = all_job_item_keys(ledger)
+    merge_ready_keys = merge_ready_item_keys(ledger)
+    open_issue_numbers = set()
+    for entry in issues:
+        try:
+            open_issue_numbers.add(int(entry.get("number")))
+        except (TypeError, ValueError):
+            pass
+    open_alert_ids = {
+        str(alert.get("id")) for alert in alerts if alert.get("id") is not None
+    }
+    merge_ready_prs = set(gate_allow_open_prs(ledger, set(pr_by_number)))
+
+    def skip_reason(item_key: str):
+        if item_key in in_flight_keys:
+            return "in_flight"
+        if parked_unanswered(item_key, ledger):
+            return "parked_skip"
+        if item_key in merge_ready_keys:
+            return "settled"
+        if item_key.startswith("issue:"):
+            try:
+                number = int(item_key.split(":", 1)[1])
+            except ValueError:
+                return None
+            if number not in open_issue_numbers:
+                return "settled"
+        if item_key.startswith("pr:"):
+            try:
+                number = int(item_key.split(":", 1)[1])
+            except ValueError:
+                return None
+            if number not in pr_by_number or number in merge_ready_prs:
+                return "settled"
+        if item_key.startswith("security:alert:"):
+            if item_key.split(":", 2)[2] not in open_alert_ids:
+                return "settled"
+        return None
+
+    def record_skip(item_key: str, motion: str, reason: str) -> None:
+        skipped.append({"item_key": item_key, "motion": motion, "reason": reason})
+
+    def started(item: dict) -> dict:
+        return {
+            "action": "start",
+            "job": None,
+            "item": item,
+            "create_ready": False,
+            "reason": None,
+            "skipped": skipped,
+            "cap": cap,
+        }
+
+    def issue_item(issue: dict, motion: str) -> dict:
+        number = int(issue["number"])
+        return {
+            "item_key": f"issue:{number}",
+            "motion": motion,
+            "source": "issue",
+            "title": issue.get("title", ""),
+            "url": None,
+            "issue_number": number,
+            "pr_number": None,
+            "tip_sha": None,
+            "target_id": None,
+        }
+
+    def pr_item(pr: dict, motion: str) -> dict:
+        number = int(pr["number"])
+        return {
+            "item_key": f"pr:{number}",
+            "motion": motion,
+            "source": "pr",
+            "title": pr.get("title", ""),
+            "url": None,
+            "issue_number": None,
+            "pr_number": number,
+            "tip_sha": None,
+            "target_id": None,
+        }
+
+    sorted_issues = sorted(issues, key=lambda entry: int(entry.get("number", 0)))
+    sorted_prs = sorted(prs, key=lambda entry: int(entry.get("number", 0)))
+    create_enabled = "create" in policy["motions"]
+    proposal_norm = normalize_title(proposal) if isinstance(proposal, str) else ""
+
+    for motion in policy["motions"]:
+        if motion == "main-red":
+            if main_health.get("state") != "red":
+                continue
+            tip = main_health.get("tip") or default_tip
+            failing = main_health.get("failing_checks") or []
+            key = f"main-red:{tip}"
+            item = {
+                "item_key": key,
+                "motion": "main-red",
+                "source": "default-branch",
+                "title": "main is red: "
+                + (", ".join(failing) if failing else "failing checks"),
+                "url": None,
+                "issue_number": None,
+                "pr_number": None,
+                "tip_sha": tip,
+                "target_id": None,
+            }
+            reason = skip_reason(key)
+            if reason == "parked_skip":
+                record_skip(key, motion, reason)
+            if reason:
+                continue
+            return started(item)
+
+        if motion in ("bugs", "security", "backlog", "stack"):
+            if motion == "security" and policy["security_source"] == "alerts":
+                for alert in sorted(
+                    alerts,
+                    key=lambda entry: (str(entry.get("source", "")), str(entry.get("id", ""))),
+                ):
+                    ident = alert.get("id")
+                    if ident is None:
+                        continue
+                    if motion not in classify_motion({"kind": "alert"}, policy):
+                        continue
+                    key = f"security:alert:{ident}"
+                    reason = skip_reason(key)
+                    if reason == "parked_skip":
+                        record_skip(key, motion, reason)
+                    if reason:
+                        continue
+                    return started(
+                        {
+                            "item_key": key,
+                            "motion": motion,
+                            "source": "alert",
+                            "title": alert.get("title", ""),
+                            "url": None,
+                            "issue_number": None,
+                            "pr_number": None,
+                            "tip_sha": None,
+                            "target_id": str(ident),
+                        }
+                    )
+                continue
+            for issue in sorted_issues:
+                candidate = {
+                    "kind": "issue",
+                    "number": issue.get("number"),
+                    "labels": issue.get("labels") or [],
+                    "author": "",
+                    "owned": False,
+                    "files": None,
+                }
+                if motion not in classify_motion(candidate, policy):
+                    continue
+                item = issue_item(issue, motion)
+                reason = skip_reason(item["item_key"])
+                if reason == "parked_skip":
+                    record_skip(item["item_key"], motion, reason)
+                if reason:
+                    continue
+                return started(item)
+            if motion in ("backlog", "stack"):
+                for entry in sorted_prs:
+                    number = int(entry["number"])
+                    files = pr_files.get(number) if isinstance(pr_files, dict) else None
+                    candidate = {
+                        "kind": "pr",
+                        "number": number,
+                        "labels": entry.get("labels") or [],
+                        "author": entry.get("author") or "",
+                        "owned": number in owned,
+                        "files": files,
+                    }
+                    if motion not in classify_motion(candidate, policy):
+                        continue
+                    item = pr_item(entry, motion)
+                    reason = skip_reason(item["item_key"])
+                    if reason == "parked_skip":
+                        record_skip(item["item_key"], motion, reason)
+                    if reason:
+                        continue
+                    return started(item)
+            continue
+
+        if motion == "climb":
+            for target in policy.get("climb_targets") or []:
+                target_id = target.get("id")
+                key = f"climb:{target_id}"
+                if key in all_job_keys:
+                    continue
+                reason = skip_reason(key)
+                if reason == "parked_skip":
+                    record_skip(key, motion, reason)
+                if reason:
+                    continue
+                return started(
+                    {
+                        "item_key": key,
+                        "motion": motion,
+                        "source": "policy",
+                        "title": target.get("title", ""),
+                        "url": None,
+                        "issue_number": None,
+                        "pr_number": None,
+                        "tip_sha": None,
+                        "target_id": target_id,
+                    }
+                )
+            continue
+
+        if motion == "create":
+            if not proposal_norm:
+                continue
+            key = create_item_key(proposal_norm)
+            if key in all_job_keys or key in merge_ready_keys:
+                continue
+            reason = skip_reason(key)
+            if reason == "parked_skip":
+                record_skip(key, motion, reason)
+            if reason:
+                continue
+            return started(
+                {
+                    "item_key": key,
+                    "motion": "create",
+                    "source": "proposal",
+                    "title": proposal_norm,
+                    "url": None,
+                    "issue_number": None,
+                    "pr_number": None,
+                    "tip_sha": None,
+                    "target_id": None,
+                }
+            )
+
+    parked_skipped = any(entry.get("reason") == "parked_skip" for entry in skipped)
+    return {
+        "action": "none",
+        "job": None,
+        "item": None,
+        "create_ready": create_enabled,
+        "reason": "parked_skip" if parked_skipped else "nothing_actionable",
+        "skipped": skipped,
+        "cap": cap,
+    }
+
+
+def apply_check_paths(checks, changed_paths) -> list[dict]:
+    applicable = []
+    paths_list = list(changed_paths or [])
+    for check in checks:
+        paths = check.get("paths")
+        if paths is None:
+            applicable.append(check)
+            continue
+        if any(
+            glob_match(pattern, path) for pattern in paths for path in paths_list
+        ):
+            applicable.append(check)
+    return applicable
+
+
+# ---------------------------------------------------------------------------
+# Diff facts and the R11 boundary classifier (pure)
+# ---------------------------------------------------------------------------
+
+
+def parse_raw_diff(raw_text: str) -> list[dict]:
+    tokens = raw_text.split("\0")
+    files = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if not token or not token.startswith(":"):
+            index += 1
+            continue
+        parts = token[1:].split(" ")
+        if len(parts) < 5:
+            index += 1
+            continue
+        old_mode, new_mode, _old_sha, _new_sha, status = parts[:5]
+        index += 1
+        if index >= len(tokens):
+            break
+        if status and status[0] in ("R", "C"):
+            old_path = tokens[index]
+            new_path = tokens[index + 1] if index + 1 < len(tokens) else ""
+            index += 2
+            path = new_path or old_path
+            files.append(
+                {
+                    "path": path,
+                    "old_path": old_path,
+                    "old_mode": old_mode,
+                    "new_mode": new_mode,
+                    "status": status[0],
+                    "renamed": True,
+                }
+            )
+        else:
+            path = tokens[index]
+            index += 1
+            files.append(
+                {
+                    "path": path,
+                    "old_path": path,
+                    "old_mode": old_mode,
+                    "new_mode": new_mode,
+                    "status": (status or "?")[0],
+                    "renamed": False,
+                }
+            )
+    return files
+
+
+def parse_numstat(text: str) -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    for chunk in text.split("\0"):
+        if not chunk:
+            continue
+        parts = chunk.split("\t")
+        if len(parts) < 3:
+            raise ValueError(f"malformed numstat record: {chunk!r}")
+        added_field, deleted_field, path = parts[0], parts[1], parts[2]
+        binary = added_field == "-" or deleted_field == "-"
+        try:
+            added = None if binary else int(added_field)
+            deleted = None if binary else int(deleted_field)
+        except ValueError as exc:
+            raise ValueError(f"malformed numstat counts: {chunk!r}: {exc}")
+        out[path] = {"added": added, "deleted": deleted, "binary": binary}
+    return out
+
+
+def changed_paths_from_diff(raw_diff_text: str) -> list[str]:
+    return [entry["path"] for entry in parse_raw_diff(raw_diff_text)]
+
+
+def parse_diff_lines(diff_text: str):
+    added: dict[str, list[str]] = {}
+    deleted: dict[str, list[str]] = {}
+    current = None
+    in_hunk = False
+    for line in diff_text.splitlines():
+        if line.startswith("diff --git "):
+            current = None
+            in_hunk = False
+            continue
+        if line.startswith("+++ "):
+            header = line[4:]
+            if header.startswith("b/"):
+                current = header[2:]
+                added.setdefault(current, [])
+                deleted.setdefault(current, [])
+            else:
+                current = None
+            in_hunk = False
+            continue
+        if line.startswith("--- "):
+            continue
+        if line.startswith("@@"):
+            in_hunk = True
+            continue
+        if not in_hunk or current is None:
+            continue
+        if line.startswith("+"):
+            added[current].append(line[1:])
+        elif line.startswith("-"):
+            deleted[current].append(line[1:])
+    return added, deleted
+
+
+def _major_component(version: str):
+    match = re.match(r"(\d+)", version)
+    if match is None:
+        return None
+    return int(match.group(1))
+
+
+def _parse_dep_pair(line: str):
+    match = _REQ_PAIR_RE.match(line)
+    if match:
+        return match.group(1).lower(), match.group(2)
+    match = _KEY_PAIR_RE.match(line)
+    if match:
+        return match.group(1).lower(), match.group(2)
+    return None
+
+
+def _is_effective_line(line: str) -> bool:
+    stripped = line.strip()
+    if not stripped:
+        return False
+    if stripped.startswith("#"):
+        return False
+    if _IMPORT_LINE_RE.match(stripped):
+        return False
+    return True
+
+
+def _analyse_manifests(paths, added, deleted):
+    major = False
+    unparseable = False
+    for path in paths:
+        if not _is_major_update_manifest(path):
+            continue
+        added_lines = added.get(path) or []
+        deleted_lines = deleted.get(path) or []
+        if not added_lines and not deleted_lines:
+            continue
+        old_pairs: dict[str, list[str]] = {}
+        new_pairs: dict[str, list[str]] = {}
+        for bucket, lines in ((old_pairs, deleted_lines), (new_pairs, added_lines)):
+            for line in lines:
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#") or stripped.startswith("//"):
+                    continue
+                pair = _parse_dep_pair(stripped)
+                if pair is None:
+                    unparseable = True
+                    continue
+                bucket.setdefault(pair[0], []).append(pair[1])
+        for dep_name, new_versions in new_pairs.items():
+            old_versions = old_pairs.get(dep_name)
+            if not old_versions:
+                continue
+            old_majors = [
+                value
+                for value in (_major_component(version) for version in old_versions)
+                if value is not None
+            ]
+            new_majors = [
+                value
+                for value in (_major_component(version) for version in new_versions)
+                if value is not None
+            ]
+            if old_majors and new_majors and max(new_majors) > min(old_majors):
+                major = True
+    return major, unparseable
+
+
+def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
+    """Classify the R11 boundary classes over parsed diff facts.
+
+    fewer_tests reads the unified diff's added/deleted lines
+    (`git diff --no-renames -U0`), counting effective lines and excluding
+    blank, comment-only and import-only lines; a deleted test file is
+    fewer_tests directly. major_updates parses dependency lines from the
+    manifest diffs; an unparseable manifest line fails closed as unclassified.
+    """
+    files = diff_facts.get("files") or []
+    paths = [entry["path"] for entry in files] or list(diff_facts.get("paths") or [])
+    numstat = diff_facts.get("numstat") or {}
+    added = diff_facts.get("added_lines") or {}
+    deleted = diff_facts.get("deleted_lines") or {}
+    all_added_lines = [line for lines in added.values() for line in lines]
+
+    matched = {name: False for name in BOUNDARY_CLASS_ORDER}
+
+    if any(_matches_any(PERMISSION_GLOBS, path) for path in paths):
+        matched["permissions"] = True
+
+    if any(_matches_any(DATA_DELETION_PATH_GLOBS, path) for path in paths) or any(
+        pattern.search(line) for pattern in _DATA_DELETION_PATTERNS for line in all_added_lines
+    ):
+        matched["data_deletion_or_migration"] = True
+
+    if any(_matches_any(SECRET_PATH_GLOBS, path) for path in paths) or any(
+        pattern.search(line) for pattern in _SECRET_PATTERNS for line in all_added_lines
+    ):
+        matched["secrets"] = True
+
+    if any(
+        _BILLING_RE.search(segment) for path in paths for segment in path.split("/")
+    ):
+        matched["billing"] = True
+
+    if any(path in RELEASE_PATHS for path in paths):
+        matched["releases"] = True
+
+    major, manifest_unparseable = _analyse_manifests(paths, added, deleted)
+    if major:
+        matched["major_updates"] = True
+
+    file_status = {entry["path"]: entry.get("status") for entry in files}
+    for path in paths:
+        if not _is_test_path(path):
+            continue
+        if file_status.get(path) == "D":
+            matched["fewer_tests"] = True
+            break
+        stats = numstat.get(path) or {}
+        if stats.get("binary"):
+            continue
+        added_effective = sum(
+            1 for line in (added.get(path) or []) if _is_effective_line(line)
+        )
+        deleted_effective = sum(
+            1 for line in (deleted.get(path) or []) if _is_effective_line(line)
+        )
+        if deleted_effective > added_effective:
+            matched["fewer_tests"] = True
+            break
+
+    if any(
+        _matches_any(CI_SCRIPT_JUDGE_GLOBS, path) or path == PINNED_POLICY_PATH
+        for path in paths
+    ):
+        matched["ci_scripts_instructions"] = True
+
+    if any(_matches_any(policy.get("judges") or [], path) for path in paths):
+        matched["judges"] = True
+
+    if any(_matches_any(policy.get("boundary_extra_paths") or [], path) for path in paths):
+        matched["policy_extra"] = True
+
+    if diff_facts.get("diff_error"):
+        matched["unclassified"] = True
+    if manifest_unparseable:
+        matched["unclassified"] = True
+    for entry in files:
+        path = entry["path"]
+        status = entry.get("status") or ""
+        old_mode = entry.get("old_mode") or ""
+        new_mode = entry.get("new_mode") or ""
+        if status in ("R", "C") or entry.get("renamed"):
+            matched["unclassified"] = True
+        if "120000" in (old_mode, new_mode):
+            matched["unclassified"] = True
+        if "160000" in (old_mode, new_mode):
+            matched["unclassified"] = True
+        if (
+            old_mode
+            and new_mode
+            and old_mode != "000000"
+            and new_mode != "000000"
+            and old_mode != new_mode
+        ):
+            matched["unclassified"] = True
+        if status == "D" and not _is_test_path(path):
+            matched["unclassified"] = True
+        if status not in ("A", "M", "D", "R", "C", "T"):
+            matched["unclassified"] = True
+        stats = numstat.get(path) or {}
+        if stats.get("binary"):
+            matched["unclassified"] = True
+
+    return [name for name in BOUNDARY_CLASS_ORDER if matched[name]]
+
+
+def gate_decision(
+    pr: int,
+    head_sha: str,
+    base_sha: str,
+    policy_sha: str,
+    policy: dict,
+    ledger: list[dict],
+    applicable_checks,
+    diff_facts: dict,
+    author_login: str,
+) -> dict:
+    reasons: set[str] = set()
+    trusted = {author.lower() for author in policy["trusted_authors"]}
+    if not author_login or author_login.lower() not in trusted:
+        reasons.add("untrusted_author")
+
+    for check in applicable_checks:
+        receipt = latest_receipt(ledger, kind="check", pr=pr, name=check["name"])
+        if receipt is None:
+            reasons.add("receipt_missing")
+            continue
+        if receipt.get("head_sha") != head_sha:
+            reasons.add("moved_head")
+        if receipt.get("base_sha") != base_sha:
+            reasons.add("moved_base")
+        if receipt.get("policy_sha") != policy_sha:
+            reasons.add("policy_changed")
+        if receipt.get("result") == "fail":
+            reasons.add("check_failed")
+
+    review = latest_receipt(ledger, kind="review", pr=pr)
+    if review is None:
+        reasons.add("receipt_missing")
+    else:
+        if review.get("head_sha") != head_sha:
+            reasons.add("moved_head")
+        if review.get("base_sha") != base_sha:
+            reasons.add("moved_base")
+        if review.get("policy_sha") != policy_sha:
+            reasons.add("policy_changed")
+        if review.get("verdict") != "merge-ready":
+            reasons.add("review_not_merge_ready")
+
+    boundary = classify_boundary(diff_facts, policy)
+    ordered = [reason for reason in GATE_REASON_ORDER if reason in reasons]
+    ordered.extend(f"boundary:{name}" for name in boundary)
+    decision = "allow" if not ordered else "deny"
+    return {"decision": decision, "reasons": ordered, "merge_ready": decision == "allow"}
+
+
+# ---------------------------------------------------------------------------
+# Digest (pure)
+# ---------------------------------------------------------------------------
+
+
+def render_digest(data: dict) -> str:
+    lines = [
+        "# PACT auto-mode digest",
+        "",
+        f"Generated: {data.get('generated_at')}",
+        f"Policy: {data.get('policy_sha')} ({data.get('policy_tip')})",
+        "",
+        "## Merge-ready (open pull requests parked for the owner's merge)",
+    ]
+    merge_ready = data.get("merge_ready") or []
+    if merge_ready:
+        for entry in merge_ready:
+            suffix = f" {entry['url']}" if entry.get("url") else ""
+            lines.append(
+                f"- PR #{entry.get('pr')}: {entry.get('title')} — {entry.get('item_key')}{suffix}"
+            )
+    else:
+        lines.append("- None.")
+    lines.append("")
+    lines.append("## Parked for another need")
+    parked = data.get("parked_for_other") or []
+    if parked:
+        for entry in parked:
+            pieces = [f"- {entry.get('item_key')} — needs {entry.get('needs')}"]
+            if entry.get("reason"):
+                pieces.append(f"reason: {entry.get('reason')}")
+            if entry.get("recommendation"):
+                pieces.append(f"recommendation: {entry.get('recommendation')}")
+            lines.append("; ".join(pieces))
+    else:
+        lines.append("- None.")
+    lines.append("")
+    lines.append("## In flight")
+    in_flight = data.get("in_flight") or []
+    if in_flight:
+        for entry in in_flight:
+            lines.append(
+                f"- {entry.get('item_key')} ({entry.get('motion')}, stage "
+                f"{entry.get('stage')}) job {entry.get('job_id')}"
+            )
+    else:
+        lines.append("- None.")
+    lines.append("")
+    lines.append("## Main health")
+    main_health = data.get("main_health") or {}
+    failing = main_health.get("failing_checks") or []
+    suffix = f"; failing: {', '.join(failing)}" if failing else ""
+    lines.append(f"- state: {main_health.get('state')} (tip {main_health.get('tip')}{suffix})")
+    return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------------------
+# Git helpers for check/review/gate
+# ---------------------------------------------------------------------------
+
+
+def _has_commit(repo: Path, sha: str) -> bool:
+    proc = _git(repo, ["cat-file", "-e", f"{sha}^{{commit}}"], code="ref_unreadable", text=True)
+    return proc.returncode == 0
+
+
+def _ensure_commit_local(repo: Path, sha: str, ref_name: str | None = None) -> None:
+    if _has_commit(repo, sha):
+        return
+    _git(repo, ["fetch", "--no-tags", "origin", sha], code="ref_unreadable", timeout=120)
+    if _has_commit(repo, sha):
+        return
+    if ref_name:
+        fetch = _git(repo, ["fetch", "--no-tags", "origin", ref_name], code="ref_unreadable", timeout=120)
+        if fetch.returncode == 0:
+            head = _git(repo, ["rev-parse", "FETCH_HEAD"], code="ref_unreadable", text=True)
+            if head.returncode == 0 and head.stdout.strip() == sha and _has_commit(repo, sha):
+                return
+    raise FactError(
+        "ref_unreadable",
+        f"commit {sha} is not available locally and could not be fetched from origin",
+    )
+
+
+def _merge_base(repo: Path, base_sha: str, head_sha: str) -> str:
+    proc = _git(repo, ["merge-base", base_sha, head_sha], code="ref_unreadable", text=True)
+    if proc.returncode != 0 or not proc.stdout.strip():
+        raise FactError("ref_unreadable", f"git merge-base {base_sha} {head_sha} failed")
+    return proc.stdout.strip().splitlines()[0]
+
+
+def _changed_paths_name_only(repo: Path, merge_base: str, head_sha: str) -> list[str]:
+    proc = _git(repo, ["diff", "--name-only", "-z", merge_base, head_sha], code="ref_unreadable")
+    if proc.returncode != 0:
+        raise FactError("ref_unreadable", "git diff --name-only failed")
+    return [path for path in (proc.stdout or b"").decode("utf-8", "replace").split("\0") if path]
+
+
+def _verify_worktree_at_head(repo: Path, head_sha: str) -> None:
+    proc = _git(repo, ["rev-parse", "HEAD"], code="ref_unreadable", text=True)
+    if proc.returncode != 0:
+        raise FactError("ref_unreadable", f"cannot resolve HEAD in {repo}")
+    actual = proc.stdout.strip()
+    status = _git(
+        repo, ["status", "--porcelain", "--untracked-files=no"], code="ref_unreadable", text=True
+    )
+    if status.returncode != 0:
+        raise FactError("ref_unreadable", "git status failed")
+    if actual != head_sha:
+        raise DenyError(
+            ["dirty_tree"],
+            {"detail": f"repository HEAD {actual} does not match expected head {head_sha}"},
+        )
+    if (status.stdout or "").strip():
+        raise DenyError(["dirty_tree"], {"detail": "working tree has uncommitted changes"})
+
+
+def _main_checkout_root(repo: Path) -> Path | None:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        common = proc.stdout.strip() if proc.returncode == 0 else ""
+        if not common:
+            proc = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "--git-common-dir"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
+            common = proc.stdout.strip() if proc.returncode == 0 else ""
+            if common and not os.path.isabs(common):
+                common = os.path.join(str(repo), common)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if not common:
+        return None
+    common_path = Path(common)
+    if common_path.name == ".git":
+        return common_path.parent
+    return None
+
+
+def _run_policy_check(cwd: Path, check: dict) -> dict:
+    name = check["name"]
+    timeout = check["timeout_seconds"]
+    try:
+        proc = subprocess.run(
+            ["/bin/bash", "-c", check["run"]],
+            cwd=str(cwd),
+            capture_output=True,
+            timeout=timeout,
+        )
+        combined = (proc.stdout or b"") + (proc.stderr or b"")
+        exit_code = proc.returncode
+        result = "pass" if exit_code == 0 else "fail"
+    except subprocess.TimeoutExpired as exc:
+        combined = (exc.stdout or b"") + (exc.stderr or b"")
+        exit_code = 124
+        result = "fail"
+    except (FileNotFoundError, OSError) as exc:
+        combined = str(exc).encode("utf-8", "replace")
+        exit_code = 127
+        result = "fail"
+    digest = hashlib.sha256(combined).hexdigest()
+    return {
+        "name": name,
+        "result": result,
+        "exit_code": exit_code,
+        "output_digest": digest,
+    }
+
+
+def _collect_diff_facts(repo: Path, merge_base: str, head_sha: str) -> dict:
+    diff_error = None
+    try:
+        raw = _git(
+            repo,
+            ["diff", "--raw", "--no-abbrev", "-M", "-z", merge_base, head_sha],
+            code="ref_unreadable",
+            timeout=120,
+        )
+        numstat_proc = _git(
+            repo,
+            ["diff", "--numstat", "--no-renames", "-z", merge_base, head_sha],
+            code="ref_unreadable",
+            timeout=120,
+        )
+        unified = _git(
+            repo,
+            ["diff", "--no-color", "--no-renames", "-U0", merge_base, head_sha],
+            code="ref_unreadable",
+            timeout=120,
+        )
+    except FactError as exc:
+        return {
+            "files": [],
+            "paths": [],
+            "numstat": {},
+            "added_lines": {},
+            "deleted_lines": {},
+            "diff_error": str(exc),
+        }
+    if raw.returncode != 0 or numstat_proc.returncode != 0 or unified.returncode != 0:
+        diff_error = "git diff exited non-zero"
+    raw_text = (raw.stdout or b"").decode("utf-8", "replace")
+    numstat_text = (numstat_proc.stdout or b"").decode("utf-8", "replace")
+    unified_text = (unified.stdout or b"").decode("utf-8", "replace")
+    try:
+        numstat = parse_numstat(numstat_text)
+    except ValueError as exc:
+        numstat = {}
+        diff_error = diff_error or f"numstat parse error: {exc}"
+    added_lines, deleted_lines = parse_diff_lines(unified_text)
+    files = parse_raw_diff(raw_text)
+    return {
+        "files": files,
+        "paths": [entry["path"] for entry in files],
+        "numstat": numstat,
+        "added_lines": added_lines,
+        "deleted_lines": deleted_lines,
+        "diff_error": diff_error,
+    }
+
+
+def _current_holder(repo: Path) -> str:
+    try:
+        data = _gh_json(repo, ["api", "user"], code="gh_unreadable", timeout=10)
+        if isinstance(data, dict) and isinstance(data.get("login"), str) and data["login"]:
+            return data["login"]
+    except FactError:
+        pass
+    try:
+        return getpass.getuser()
+    except Exception:  # noqa: BLE001 - holder is informational; fall back to env
+        return os.environ.get("USER", "unknown")
+
+
+# ---------------------------------------------------------------------------
+# Context
+# ---------------------------------------------------------------------------
+
+
+class Context:
+    def __init__(self, repo, state_dir, policy_ref):
+        self.repo = Path(repo).resolve()
+        self.state_dir_override = Path(state_dir).resolve() if state_dir else None
+        self.policy_ref = policy_ref
+        self._repo_info = None
+        self._state_root = None
+        self._policy = None
+
+    def repo_info(self) -> dict:
+        if self._repo_info is None:
+            self._repo_info = _gh_repo_info(self.repo)
+        return self._repo_info
+
+    def state_root(self) -> Path:
+        if self._state_root is None:
+            self._state_root = _state_root_for(self)
+        return self._state_root
+
+    def policy(self) -> dict:
+        if self._policy is None:
+            if self.policy_ref:
+                self._policy = _load_policy_ref(self, self.policy_ref)
+            else:
+                self._policy = _load_policy_live(self)
+        return self._policy
+
+
+# ---------------------------------------------------------------------------
+# CLI handlers
+# ---------------------------------------------------------------------------
+
+
+def cmd_policy(ctx: Context, args):
+    return _policy_view(ctx.policy()), 0
+
+
+def cmd_begin(ctx: Context, args):
+    policy = ctx.policy()
+    root = ctx.state_root()
+    now = utcnow()
+    holder = _current_holder(ctx.repo)
+    dry = bool(getattr(args, "dry_run", False))
+    if dry:
+        state = _read_state_readonly(root)
+        lease = state.get("lease")
+        if lease is not None and lease_is_live(lease, now):
+            raise DenyError(
+                ["lease_held"],
+                {"holder": lease.get("holder"), "expires_at": lease.get("expires_at")},
+            )
+        token = secrets.token_hex(16)
+        run_id = secrets.token_hex(6)
+        started = iso_z(now)
+        expires = iso_z(now + LEASE_TTL)
+        return {
+            "run_id": run_id,
+            "token": token,
+            "holder": holder,
+            "started_at": started,
+            "expires_at": expires,
+            "reclaimed": bool(lease is not None),
+            "would_acquire": True,
+            "policy_sha": policy["policy_sha"],
+            "policy_tip": policy["policy_tip"],
+            "source": policy["source"],
+        }, 0
+    with _locked(root):
+        state = _read_state_unlocked(root)
+        lease = state.get("lease")
+        if lease is not None and lease_is_live(lease, now):
+            raise DenyError(
+                ["lease_held"],
+                {"holder": lease.get("holder"), "expires_at": lease.get("expires_at")},
+            )
+        reclaimed = bool(lease is not None)
+        token = secrets.token_hex(16)
+        run_id = secrets.token_hex(6)
+        started = iso_z(now)
+        expires = iso_z(now + LEASE_TTL)
+        state["lease"] = {
+            "token": token,
+            "run_id": run_id,
+            "holder": holder,
+            "started_at": started,
+            "updated_at": started,
+            "expires_at": expires,
+        }
+        _write_state_unlocked(root, state)
+        _append_ledger_unlocked(
+            root,
+            {
+                "v": 1,
+                "event": "run",
+                "run_id": run_id,
+                "holder": holder,
+                "reclaimed": reclaimed,
+                "at": started,
+            },
+        )
+    return {
+        "run_id": run_id,
+        "token": token,
+        "holder": holder,
+        "started_at": started,
+        "expires_at": expires,
+        "reclaimed": reclaimed,
+        "policy_sha": policy["policy_sha"],
+        "policy_tip": policy["policy_tip"],
+        "source": policy["source"],
+    }, 0
+
+
+def cmd_end(ctx: Context, args):
+    root = ctx.state_root()
+    now = utcnow()
+    with _locked(root):
+        state = _read_state_unlocked(root)
+        lease = _lease_guard(state, args.token, now)
+        run_id = lease.get("run_id")
+        state["lease"] = None
+        _write_state_unlocked(root, state)
+        _append_ledger_unlocked(
+            root,
+            {
+                "v": 1,
+                "event": "run-end",
+                "run_id": run_id,
+                "why": args.why,
+                "at": iso_z(now),
+            },
+        )
+    return {"released": True}, 0
+
+
+def cmd_heartbeat(ctx: Context, args):
+    root = ctx.state_root()
+    now = utcnow()
+    with _locked(root):
+        state = _read_state_unlocked(root)
+        _lease_guard(state, args.token, now)
+        _refresh_lease(state["lease"], now)
+        _write_state_unlocked(root, state)
+        expires = state["lease"]["expires_at"]
+    return {"expires_at": expires}, 0
+
+
+def cmd_select(ctx: Context, args):
+    policy = ctx.policy()
+    root = ctx.state_root()
+    ledger = read_ledger(root)
+    observation = build_observation(ctx, policy, ledger)
+    main_health = evaluate_main_health(
+        policy["effective"],
+        policy["policy_sha"],
+        observation["default_tip"],
+        observation["check_runs"],
+        ledger,
+    )
+    selection = select_next(
+        policy["effective"],
+        main_health,
+        observation["default_tip"],
+        observation["open_issues"],
+        observation["open_prs"],
+        observation["alerts"],
+        observation["pr_files"],
+        ledger,
+        proposal=getattr(args, "proposal", None),
+    )
+    payload = {
+        "policy_sha": policy["policy_sha"],
+        "policy_tip": policy["policy_tip"],
+        "main_health": main_health,
+        "cap": selection["cap"],
+        "in_flight": [_job_summary(job) for job in open_jobs(ledger)],
+        "action": selection["action"],
+        "create_ready": selection["create_ready"],
+        "job": selection["job"],
+        "item": selection["item"],
+        "reason": selection["reason"],
+    }
+    if selection["skipped"]:
+        payload["skipped"] = selection["skipped"]
+    return payload, 0
+
+
+def cmd_job(ctx: Context, args):
+    policy = ctx.policy()
+    root = ctx.state_root()
+    now = utcnow()
+    with _locked(root):
+        state = _read_state_unlocked(root)
+        lease = _lease_guard(state, args.token, now)
+        ledger = read_ledger(root)
+        existing = None
+        for job in open_jobs(ledger):
+            if job.get("item_key") == args.item:
+                existing = job
+                break
+        if existing is None:
+            if not args.motion or args.title is None or not args.title.strip():
+                raise UsageError("creating a job requires --motion and a non-empty --title")
+            job_id = secrets.token_hex(6)
+            record = {
+                "job_id": job_id,
+                "item_key": args.item,
+                "motion": args.motion,
+                "title": args.title,
+                "opens_pr": bool(args.opens_pr) if args.opens_pr is not None else False,
+                "stage": args.stage or "planned",
+                "branch": args.branch,
+                "worktree": args.worktree,
+                "plan_path": args.plan_path,
+                "pr": args.pr,
+                "head_sha": args.head,
+                "base_sha": args.base,
+            }
+        else:
+            job_id = existing["job_id"]
+            record = {
+                key: existing.get(key)
+                for key in (
+                    "job_id",
+                    "item_key",
+                    "motion",
+                    "title",
+                    "opens_pr",
+                    "stage",
+                    "branch",
+                    "worktree",
+                    "plan_path",
+                    "pr",
+                    "head_sha",
+                    "base_sha",
+                )
+            }
+            if args.motion is not None:
+                record["motion"] = args.motion
+            if args.title is not None:
+                record["title"] = args.title
+            if args.opens_pr is not None:
+                record["opens_pr"] = bool(args.opens_pr)
+            if args.stage is not None:
+                record["stage"] = args.stage
+            if args.branch is not None:
+                record["branch"] = args.branch
+            if args.worktree is not None:
+                record["worktree"] = args.worktree
+            if args.plan_path is not None:
+                record["plan_path"] = args.plan_path
+            if args.pr is not None:
+                record["pr"] = args.pr
+            if args.head is not None:
+                record["head_sha"] = args.head
+            if args.base is not None:
+                record["base_sha"] = args.base
+        if record["motion"] not in policy["effective"]["motions"]:
+            raise DenyError(
+                ["motion_disabled"],
+                {"detail": f"motion {record['motion']!r} is not enabled by policy"},
+            )
+        if parked_unanswered(args.item, ledger):
+            raise DenyError(["parked_skip"], {"item_key": args.item})
+        if record.get("opens_pr"):
+            open_prs = _fetch_open_prs(ctx.repo)
+            cap = cap_counts(policy["effective"], ledger, open_prs)
+            jobs_map = latest_jobs(ledger)
+            jobs_map[record["job_id"]] = record
+            closed = closed_job_ids(ledger)
+            unfinished_after = sum(
+                1
+                for jid, job in jobs_map.items()
+                if jid not in closed and job.get("opens_pr") and not job.get("pr")
+            )
+            if cap["open_auto_owned"] + unfinished_after > policy["effective"]["open_pr_cap"]:
+                raise DenyError(["cap_reached"], {"cap": cap})
+        row = {
+            "v": 1,
+            "event": "job",
+            "job_id": record["job_id"],
+            "run_id": lease.get("run_id"),
+            "item_key": record["item_key"],
+            "motion": record["motion"],
+            "title": record["title"],
+            "opens_pr": record["opens_pr"],
+            "stage": record["stage"],
+            "branch": record.get("branch"),
+            "worktree": record.get("worktree"),
+            "plan_path": record.get("plan_path"),
+            "pr": record.get("pr"),
+            "head_sha": record.get("head_sha"),
+            "base_sha": record.get("base_sha"),
+            "at": iso_z(now),
+        }
+        _append_ledger_unlocked(root, row)
+        _refresh_lease(state["lease"], now)
+        _write_state_unlocked(root, state)
+    return {
+        "job_id": record["job_id"],
+        "item_key": record["item_key"],
+        "motion": record["motion"],
+        "stage": record["stage"],
+        "opens_pr": record["opens_pr"],
+    }, 0
+
+
+def cmd_job_end(ctx: Context, args):
+    root = ctx.state_root()
+    now = utcnow()
+    with _locked(root):
+        state = _read_state_unlocked(root)
+        _lease_guard(state, args.token, now)
+        ledger = read_ledger(root)
+        if args.job not in latest_jobs(ledger):
+            raise UsageError(f"unknown job: {args.job}")
+        _append_ledger_unlocked(
+            root,
+            {
+                "v": 1,
+                "event": "job-end",
+                "job_id": args.job,
+                "outcome": args.outcome,
+                "why": args.why,
+                "at": iso_z(now),
+            },
+        )
+        _refresh_lease(state["lease"], now)
+        _write_state_unlocked(root, state)
+    return {"job_id": args.job, "outcome": args.outcome}, 0
+
+
+def _cmd_check_main(ctx: Context, policy: dict, root: Path, token: str):
+    info = ctx.repo_info()
+    owner, name, branch = info["owner"], info["repo"], info["default_branch"]
+    tip = _gh_base_tip(ctx.repo, owner, name, branch, code="gh_unreadable")
+    _ensure_commit_local(ctx.repo, tip, branch)
+    checks = policy["effective"]["checks"]
+    results: list[dict] = []
+    temp_root = None
+    worktree_added = False
+    try:
+        temp_root = Path(tempfile.mkdtemp(prefix="pact-auto-mode-main-"))
+        worktree = temp_root / "wt"
+        add = _git(
+            ctx.repo,
+            ["worktree", "add", "--detach", str(worktree), tip],
+            code="ref_unreadable",
+            timeout=120,
+            text=True,
+        )
+        if add.returncode != 0:
+            raise FactError(
+                "ref_unreadable",
+                f"git worktree add failed: {(add.stderr or '').strip()[:200]}",
+            )
+        worktree_added = True
+        main_root = _main_checkout_root(ctx.repo)
+        if main_root is not None and (main_root / ".venv").exists():
+            try:
+                os.symlink(str(main_root / ".venv"), str(worktree / ".venv"))
+            except OSError as exc:
+                raise FactError("ref_unreadable", f"cannot link .venv into main worktree: {exc}")
+        for check in checks:
+            results.append(_run_policy_check(worktree, check))
+    finally:
+        if worktree_added and temp_root is not None:
+            try:
+                _git(
+                    ctx.repo,
+                    ["worktree", "remove", "--force", str(temp_root / "wt")],
+                    code="ref_unreadable",
+                    timeout=120,
+                )
+            except FactError:
+                pass
+            try:
+                _git(ctx.repo, ["worktree", "prune"], code="ref_unreadable", timeout=60)
+            except FactError:
+                pass
+        if temp_root is not None:
+            shutil.rmtree(temp_root, ignore_errors=True)
+    failed = any(result["result"] != "pass" for result in results)
+    reasons = ["check_failed"] if failed else []
+    at = iso_z(utcnow())
+    row = {
+        "v": 1,
+        "event": "main-check",
+        "tip_sha": tip,
+        "policy_sha": policy["policy_sha"],
+        "checks": results,
+        "reasons": reasons,
+        "at": at,
+    }
+    _record_rows_with_lease(root, token, [row])
+    payload = {
+        "subject": f"main:{tip}",
+        "tip_sha": tip,
+        "policy_sha": policy["policy_sha"],
+        "checks": results,
+        "reasons": reasons,
+    }
+    return payload, (1 if failed else 0)
+
+
+def cmd_check(ctx: Context, args):
+    has_pair = args.head is not None or args.base is not None
+    modes = [args.pr is not None, bool(args.main), has_pair]
+    if sum(1 for mode in modes if mode) != 1:
+        raise UsageError("check requires exactly one of --pr, --head/--base, or --main")
+    if (args.head is None) != (args.base is None):
+        raise UsageError("--head and --base must be supplied together")
+    if not args.token:
+        raise UsageError("--token is required")
+    policy = ctx.policy()
+    root = ctx.state_root()
+    _require_lease_readonly(root, args.token, utcnow())
+    if args.main:
+        return _cmd_check_main(ctx, policy, root, args.token)
+
+    if args.pr is not None:
+        if args.pr <= 0:
+            raise UsageError("--pr must be a positive integer")
+        info = ctx.repo_info()
+        pr_view = _gh_pr_view(
+            ctx.repo, args.pr, "headRefOid,baseRefOid,baseRefName", code="gh_unreadable"
+        )
+        head_sha = pr_view.get("headRefOid")
+        base_ref = pr_view.get("baseRefName")
+        if not _is_sha(head_sha) or not isinstance(base_ref, str) or not base_ref:
+            raise FactError(
+                "gh_unreadable", f"gh pr view {args.pr} missing headRefOid/baseRefName"
+            )
+        head_sha = head_sha.lower()
+        base_sha = _gh_base_tip(
+            ctx.repo, info["owner"], info["repo"], base_ref, code="gh_unreadable"
+        )
+        subject = f"pr:{args.pr}"
+        pr_number = args.pr
+    else:
+        if not _is_sha_or_short(str(args.head)) or not _is_sha_or_short(str(args.base)):
+            raise UsageError("--head/--base must be commit SHAs")
+        head_sha = str(args.head).lower()
+        base_sha = str(args.base).lower()
+        base_ref = None
+        subject = f"head:{head_sha}"
+        pr_number = 0
+
+    _ensure_commit_local(ctx.repo, base_sha, base_ref)
+    _verify_worktree_at_head(ctx.repo, head_sha)
+    merge_base = _merge_base(ctx.repo, base_sha, head_sha)
+    changed = _changed_paths_name_only(ctx.repo, merge_base, head_sha)
+    applicable = apply_check_paths(policy["effective"]["checks"], changed)
+    results = [_run_policy_check(ctx.repo, check) for check in applicable]
+    at = iso_z(utcnow())
+    rows = [
+        {
+            "v": 1,
+            "event": "receipt",
+            "kind": "check",
+            "pr": pr_number,
+            "head_sha": head_sha,
+            "base_sha": base_sha,
+            "policy_sha": policy["policy_sha"],
+            "name": result["name"],
+            "result": result["result"],
+            "exit_code": result["exit_code"],
+            "output_digest": result["output_digest"],
+            "recorded_at": at,
+            "at": at,
+        }
+        for result in results
+    ]
+    if rows:
+        _record_rows_with_lease(root, args.token, rows)
+    else:
+        _require_lease_readonly(root, args.token, utcnow())
+    failed = any(result["result"] != "pass" for result in results)
+    payload = {
+        "subject": subject,
+        "head_sha": head_sha,
+        "base_sha": base_sha,
+        "policy_sha": policy["policy_sha"],
+        "checks": results,
+        "reasons": ["check_failed"] if failed else [],
+    }
+    return payload, (1 if failed else 0)
+
+
+def cmd_review(ctx: Context, args):
+    policy = ctx.policy()
+    root = ctx.state_root()
+    _require_lease_readonly(root, args.token, utcnow())
+    info = ctx.repo_info()
+    pr_view = _gh_pr_view(
+        ctx.repo, args.pr, "headRefOid,baseRefName", code="gh_unreadable"
+    )
+    head_sha = pr_view.get("headRefOid")
+    base_ref = pr_view.get("baseRefName")
+    if not _is_sha(head_sha) or not isinstance(base_ref, str) or not base_ref:
+        raise FactError(
+            "gh_unreadable", f"gh pr view {args.pr} missing headRefOid/baseRefName"
+        )
+    head_sha = head_sha.lower()
+    base_sha = _gh_base_tip(
+        ctx.repo, info["owner"], info["repo"], base_ref, code="gh_unreadable"
+    )
+    doc_path = Path(args.review_doc)
+    try:
+        data = doc_path.read_bytes()
+    except OSError as exc:
+        raise FactError("report_unreadable", f"cannot read review document {doc_path}: {exc}")
+    if not data.strip():
+        raise FactError("report_unreadable", f"review document {doc_path} is empty")
+    digest = hashlib.sha256(data).hexdigest()
+    at = iso_z(utcnow())
+    receipt = {
+        "kind": "review",
+        "pr": args.pr,
+        "head_sha": head_sha,
+        "base_sha": base_sha,
+        "policy_sha": policy["policy_sha"],
+        "verdict": args.verdict,
+        "output_digest": digest,
+    }
+    row = {"v": 1, "event": "receipt", **receipt, "recorded_at": at, "at": at}
+    _record_rows_with_lease(root, args.token, [row])
+    return {"receipt": receipt}, 0
+
+
+def cmd_gate(ctx: Context, args):
+    policy = ctx.policy()
+    root = ctx.state_root()
+    _require_lease_readonly(root, args.token, utcnow())
+    info = ctx.repo_info()
+    pr = args.pr
+    pr_view = _gh_pr_view(
+        ctx.repo, pr, "headRefOid,baseRefName,author", code="gh_unreadable"
+    )
+    head_sha = pr_view.get("headRefOid")
+    base_ref = pr_view.get("baseRefName")
+    if not _is_sha(head_sha) or not isinstance(base_ref, str) or not base_ref:
+        raise FactError("gh_unreadable", f"gh pr view {pr} missing headRefOid/baseRefName")
+    head_sha = head_sha.lower()
+    author_login = _norm_author(pr_view.get("author"))
+    base_sha = _gh_base_tip(
+        ctx.repo, info["owner"], info["repo"], base_ref, code="gh_unreadable"
+    )
+    if not _has_commit(ctx.repo, head_sha):
+        raise FactError(
+            "ref_unreadable",
+            f"PR head {head_sha} is not available locally; fetch the job branch before gating",
+        )
+    _ensure_commit_local(ctx.repo, base_sha, base_ref)
+    merge_base = _merge_base(ctx.repo, base_sha, head_sha)
+    diff_facts = _collect_diff_facts(ctx.repo, merge_base, head_sha)
+    applicable = apply_check_paths(policy["effective"]["checks"], diff_facts["paths"])
+    ledger = read_ledger(root)
+    decision = gate_decision(
+        pr,
+        head_sha,
+        base_sha,
+        policy["policy_sha"],
+        policy["effective"],
+        ledger,
+        applicable,
+        diff_facts,
+        author_login,
+    )
+    now = utcnow()
+    row = {
+        "v": 1,
+        "event": "gate",
+        "pr": pr,
+        "head_sha": head_sha,
+        "base_sha": base_sha,
+        "policy_sha": policy["policy_sha"],
+        "decision": decision["decision"],
+        "reasons": decision["reasons"],
+        "at": iso_z(now),
+    }
+    _record_rows_with_lease(root, args.token, [row], now=now)
+    payload = {
+        "decision": decision["decision"],
+        "reasons": decision["reasons"],
+        "pr": pr,
+        "head_sha": head_sha,
+        "base_sha": base_sha,
+        "policy_sha": policy["policy_sha"],
+        "merge_ready": decision["decision"] == "allow",
+    }
+    return payload, (0 if decision["decision"] == "allow" else 1)
+
+
+def cmd_park(ctx: Context, args):
+    root = ctx.state_root()
+    now = utcnow()
+    with _locked(root):
+        state = _read_state_unlocked(root)
+        _lease_guard(state, args.token, now)
+        row = {
+            "v": 1,
+            "event": "park",
+            "item_key": args.item,
+            "motion": args.motion,
+            "needs": args.needs,
+            "tried": args.tried,
+            "recommendation": args.recommendation,
+            "reason": args.reason,
+            "at": iso_z(now),
+        }
+        _append_ledger_unlocked(root, row)
+        _refresh_lease(state["lease"], now)
+        _write_state_unlocked(root, state)
+    return {"parked": True, "item_key": args.item, "needs": args.needs}, 0
+
+
+def cmd_answer(ctx: Context, args):
+    root = ctx.state_root()
+    ledger = read_ledger(root)
+    if not known_item(args.item, ledger):
+        raise UsageError(f"unknown item: {args.item}")
+    with _locked(root):
+        row = {
+            "v": 1,
+            "event": "answer",
+            "item_key": args.item,
+            "text": args.text,
+            "at": iso_z(utcnow()),
+        }
+        _append_ledger_unlocked(root, row)
+    return {"item_key": args.item, "answered": True}, 0
+
+
+def _parked_rows(ledger: list[dict]) -> list[dict]:
+    order: list[str] = []
+    for row in ledger:
+        key = row.get("item_key")
+        if row.get("event") in ("park", "answer") and isinstance(key, str) and key not in order:
+            order.append(key)
+    out = []
+    for key in order:
+        row = latest_park_row(key, ledger)
+        if row is not None:
+            out.append(row)
+    return out
+
+
+def _pr_item_key_map(ledger: list[dict]) -> dict[int, str]:
+    mapping: dict[int, str] = {}
+    for job in latest_jobs(ledger).values():
+        pr = job.get("pr")
+        if isinstance(pr, int) and not isinstance(pr, bool) and pr > 0 and pr not in mapping:
+            item_key = job.get("item_key")
+            if isinstance(item_key, str):
+                mapping[pr] = item_key
+    return mapping
+
+
+def cmd_status(ctx: Context, args):
+    policy = ctx.policy()
+    root = ctx.state_root()
+    ledger = read_ledger(root)
+    state = _read_state_readonly(root)
+    now = utcnow()
+    observation = build_observation(ctx, policy, ledger)
+    main_health = evaluate_main_health(
+        policy["effective"],
+        policy["policy_sha"],
+        observation["default_tip"],
+        observation["check_runs"],
+        ledger,
+    )
+    open_prs = observation["open_prs"]
+    pr_by_number = {}
+    for entry in open_prs:
+        try:
+            pr_by_number[int(entry.get("number"))] = entry
+        except (TypeError, ValueError):
+            pass
+    allowed = gate_allow_open_prs(ledger, set(pr_by_number))
+    pr_to_item = _pr_item_key_map(ledger)
+    merge_ready = [
+        {
+            "pr": number,
+            "item_key": pr_to_item.get(number, f"pr:{number}"),
+            "title": (pr_by_number.get(number) or {}).get("title", ""),
+        }
+        for number in allowed
+    ]
+    parked = [
+        {
+            "item_key": row.get("item_key"),
+            "needs": row.get("needs"),
+            "reason": row.get("reason"),
+            "tried": row.get("tried"),
+            "recommendation": row.get("recommendation"),
+        }
+        for row in _parked_rows(ledger)
+    ]
+    lease = state.get("lease")
+    lease_live = lease is not None and lease_is_live(lease, now)
+    lease_out = {
+        "held": lease_live,
+        "holder": lease.get("holder") if lease_live else None,
+        "expires_at": lease.get("expires_at") if lease_live else None,
+    }
+    run_end: dict[str, str] = {}
+    for row in ledger:
+        if row.get("event") == "run-end" and isinstance(row.get("run_id"), str):
+            run_end[row["run_id"]] = row.get("at")
+    runs = [
+        {
+            "run_id": row["run_id"],
+            "started_at": row.get("at"),
+            "ended_at": run_end.get(row["run_id"]),
+        }
+        for row in ledger
+        if row.get("event") == "run" and isinstance(row.get("run_id"), str)
+    ]
+    payload = {
+        "policy": _policy_view(policy),
+        "state_dir": str(root),
+        "lease": lease_out,
+        "in_flight": [_job_summary(job) for job in open_jobs(ledger)],
+        "parked": parked,
+        "merge_ready": merge_ready,
+        "main_health": _main_health_brief(main_health),
+        "cap": cap_counts(policy["effective"], ledger, open_prs),
+        "recent_runs": runs[-10:],
+    }
+    return payload, 0
+
+
+def cmd_dry_run(ctx: Context, args):
+    policy = ctx.policy()
+    root = ctx.state_root()
+    ledger = read_ledger(root)
+    state = _read_state_readonly(root)
+    now = utcnow()
+    lease = state.get("lease")
+    held = lease is not None and lease_is_live(lease, now)
+    observation = build_observation(ctx, policy, ledger)
+    main_health = evaluate_main_health(
+        policy["effective"],
+        policy["policy_sha"],
+        observation["default_tip"],
+        observation["check_runs"],
+        ledger,
+    )
+    cap = cap_counts(policy["effective"], ledger, observation["open_prs"])
+    if held:
+        return {
+            "action": "would_refuse",
+            "item": None,
+            "job": None,
+            "reasons": ["lease_held"],
+            "create_ready": False,
+            "main_health": main_health,
+            "cap": cap,
+            "policy": _policy_view(policy),
+            "lease": {"would_acquire": False, "held": True},
+        }, 0
+    selection = select_next(
+        policy["effective"],
+        main_health,
+        observation["default_tip"],
+        observation["open_issues"],
+        observation["open_prs"],
+        observation["alerts"],
+        observation["pr_files"],
+        ledger,
+        proposal=getattr(args, "proposal", None),
+    )
+    if selection["action"] == "resume":
+        action, item, job, reasons, create_ready = "would_run", None, selection["job"], [], False
+    elif selection["action"] == "start":
+        action, item, job, reasons, create_ready = "would_run", selection["item"], None, [], False
+    else:
+        action = "would_refuse"
+        item = None
+        job = None
+        reasons = [selection["reason"]]
+        create_ready = bool(selection["create_ready"])
+    return {
+        "action": action,
+        "item": item,
+        "job": job,
+        "reasons": reasons,
+        "create_ready": create_ready,
+        "main_health": main_health,
+        "cap": cap,
+        "policy": _policy_view(policy),
+        "lease": {"would_acquire": True, "held": False},
+    }, 0
+
+
+def cmd_digest(ctx: Context, args):
+    policy = ctx.policy()
+    root = ctx.state_root()
+    ledger = read_ledger(root)
+    observation = build_observation(ctx, policy, ledger)
+    main_health = evaluate_main_health(
+        policy["effective"],
+        policy["policy_sha"],
+        observation["default_tip"],
+        observation["check_runs"],
+        ledger,
+    )
+    pr_by_number = {}
+    for entry in observation["open_prs"]:
+        try:
+            pr_by_number[int(entry.get("number"))] = entry
+        except (TypeError, ValueError):
+            pass
+    allowed = gate_allow_open_prs(ledger, set(pr_by_number))
+    pr_to_item = _pr_item_key_map(ledger)
+    merge_ready = [
+        {
+            "pr": number,
+            "item_key": pr_to_item.get(number, f"pr:{number}"),
+            "title": (pr_by_number.get(number) or {}).get("title", ""),
+            "url": f"https://github.com/{observation['owner']}/{observation['repo']}/pull/{number}",
+        }
+        for number in allowed
+    ]
+    parked = [
+        {
+            "item_key": row.get("item_key"),
+            "needs": row.get("needs"),
+            "reason": row.get("reason"),
+            "recommendation": row.get("recommendation"),
+        }
+        for row in _parked_rows(ledger)
+    ]
+    in_flight = [
+        {
+            "job_id": job.get("job_id"),
+            "item_key": job.get("item_key"),
+            "motion": job.get("motion"),
+            "stage": job.get("stage"),
+        }
+        for job in open_jobs(ledger)
+    ]
+    data = {
+        "generated_at": iso_z(utcnow()),
+        "policy_sha": policy["policy_sha"],
+        "policy_tip": policy["policy_tip"],
+        "merge_ready": merge_ready,
+        "parked_for_other": parked,
+        "in_flight": in_flight,
+        "main_health": _main_health_brief(main_health),
+    }
+    data["text"] = render_digest(data)
+    return data, 0
+
+
+# ---------------------------------------------------------------------------
+# Argument parsing and entry point
+# ---------------------------------------------------------------------------
+
+
+class _JsonArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        raise UsageError(message)
+
+
+def _add_globals(parser: argparse.ArgumentParser, defaults: bool) -> None:
+    if defaults:
+        parser.add_argument("--repo", default=os.getcwd(), help="repository path (default: cwd)")
+        parser.add_argument("--state-dir", default=None, help="state directory override")
+        parser.add_argument("--policy-ref", default=None, help="git ref to read the policy from")
+    else:
+        parser.add_argument("--repo", default=argparse.SUPPRESS)
+        parser.add_argument("--state-dir", default=argparse.SUPPRESS)
+        parser.add_argument("--policy-ref", default=argparse.SUPPRESS)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    global_parent = _JsonArgumentParser(add_help=False)
+    _add_globals(global_parent, defaults=False)
+
+    parser = _JsonArgumentParser(
+        prog="auto_mode.py", description="PACT auto-mode deterministic gate CLI"
+    )
+    _add_globals(parser, defaults=True)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("policy", parents=[global_parent])
+    p.set_defaults(handler=cmd_policy)
+
+    p = sub.add_parser("begin", parents=[global_parent])
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(handler=cmd_begin)
+
+    p = sub.add_parser("end", parents=[global_parent])
+    p.add_argument("--token", required=True)
+    p.add_argument("--why", default=None)
+    p.set_defaults(handler=cmd_end)
+
+    p = sub.add_parser("heartbeat", parents=[global_parent])
+    p.add_argument("--token", required=True)
+    p.set_defaults(handler=cmd_heartbeat)
+
+    p = sub.add_parser("select", parents=[global_parent])
+    p.add_argument("--proposal", default=None)
+    p.add_argument("--token", default=None)
+    p.set_defaults(handler=cmd_select)
+
+    p = sub.add_parser("job", parents=[global_parent])
+    p.add_argument("--token", required=True)
+    p.add_argument("--item", required=True)
+    p.add_argument("--motion", default=None)
+    p.add_argument("--title", default=None)
+    p.add_argument("--opens-pr", action=argparse.BooleanOptionalAction, default=None)
+    p.add_argument("--stage", choices=STAGES, default=None)
+    p.add_argument("--branch", default=None)
+    p.add_argument("--worktree", default=None)
+    p.add_argument("--plan-path", default=None)
+    p.add_argument("--pr", type=int, default=None)
+    p.add_argument("--head", default=None)
+    p.add_argument("--base", default=None)
+    p.set_defaults(handler=cmd_job)
+
+    p = sub.add_parser("job-end", parents=[global_parent])
+    p.add_argument("--token", required=True)
+    p.add_argument("--job", required=True)
+    p.add_argument("--outcome", choices=JOB_OUTCOMES, required=True)
+    p.add_argument("--why", default=None)
+    p.set_defaults(handler=cmd_job_end)
+
+    p = sub.add_parser("check", parents=[global_parent])
+    p.add_argument("--token", default=None)
+    p.add_argument("--pr", type=int, default=None)
+    p.add_argument("--head", default=None)
+    p.add_argument("--base", default=None)
+    p.add_argument("--main", action="store_true")
+    p.set_defaults(handler=cmd_check)
+
+    p = sub.add_parser("review", parents=[global_parent])
+    p.add_argument("--token", required=True)
+    p.add_argument("--pr", type=int, required=True)
+    p.add_argument("--verdict", choices=REVIEW_VERDICTS, required=True)
+    p.add_argument("--review-doc", required=True)
+    p.set_defaults(handler=cmd_review)
+
+    p = sub.add_parser("gate", parents=[global_parent])
+    p.add_argument("--token", required=True)
+    p.add_argument("--pr", type=int, required=True)
+    p.set_defaults(handler=cmd_gate)
+
+    p = sub.add_parser("park", parents=[global_parent])
+    p.add_argument("--token", required=True)
+    p.add_argument("--item", required=True)
+    p.add_argument("--needs", choices=PARK_NEEDS, required=True)
+    p.add_argument("--tried", required=True)
+    p.add_argument("--recommendation", required=True)
+    p.add_argument("--reason", default=None)
+    p.add_argument("--motion", default=None)
+    p.set_defaults(handler=cmd_park)
+
+    p = sub.add_parser("answer", parents=[global_parent])
+    p.add_argument("--item", required=True)
+    p.add_argument("--text", required=True)
+    p.set_defaults(handler=cmd_answer)
+
+    p = sub.add_parser("status", parents=[global_parent])
+    p.set_defaults(handler=cmd_status)
+
+    p = sub.add_parser("dry-run", parents=[global_parent])
+    p.add_argument("--proposal", default=None)
+    p.set_defaults(handler=cmd_dry_run)
+
+    p = sub.add_parser("digest", parents=[global_parent])
+    p.set_defaults(handler=cmd_digest)
+
+    return parser
+
+
+def _emit(payload) -> None:
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+def main(argv=None) -> int:
+    parser = build_parser()
+    try:
+        args = parser.parse_args(argv)
+    except UsageError as exc:
+        _emit({"error": "usage", "detail": str(exc)})
+        return 2
+    ctx = Context(
+        getattr(args, "repo", os.getcwd()),
+        getattr(args, "state_dir", None),
+        getattr(args, "policy_ref", None),
+    )
+    try:
+        payload, code = args.handler(ctx, args)
+    except UsageError as exc:
+        _emit({"error": "usage", "detail": str(exc)})
+        return 2
+    except PolicyMalformedError as exc:
+        _emit({"reasons": ["policy_malformed"], "detail": str(exc)})
+        return 1
+    except FactError as exc:
+        _emit({"error": exc.code, "detail": exc.detail})
+        return 3
+    except DenyError as exc:
+        payload = {"reasons": exc.reasons}
+        payload.update(exc.payload)
+        _emit(payload)
+        return 1
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001 - fail closed on any unexpected error
+        _emit({"error": "unexpected_error", "detail": f"{type(exc).__name__}: {exc}"})
+        return 3
+    _emit(payload)
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

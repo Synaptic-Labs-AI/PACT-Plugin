@@ -380,7 +380,14 @@ ALPHABET_FLOOR = frozenset(path for path in DECLARED_CARRIERS if path.endswith("
 # `commands/pin-memory.md` names `PACT_MEMORY_PINNED_END`, which is a region
 # marker inside CLAUDE.md and not a route to the store. No token above reaches
 # it, so it is a NON-MEMBER by a correct predicate.
-POPULATION_EXEMPTIONS: dict = {}
+POPULATION_EXEMPTIONS: dict = {
+    "scripts/auto_mode.py": (
+        "not an instruction surface: route-token hits are the R11 boundary "
+        "classifier's data globs (pact-plugin/scripts/archive_pin.py, "
+        "pact-plugin/skills/pact-memory/scripts/**) and gh's --limit flag; "
+        "teaches no store route and never opens the memory store"
+    ),
+}
 
 # EXACT INVOCATIONS THAT NAME A ROUTE TOKEN AND DO NOT REACH THE STORE.
 # Each is removed from a file's text before `ROUTE_TOKENS` is matched, so it

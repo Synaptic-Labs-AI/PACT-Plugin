@@ -1,0 +1,49 @@
+# PACT-native auto-mode policy for PACT-Plugin.
+# Read by scripts/auto_mode.py only from the default-branch tip, never the worktree copy.
+
+schema_version = 1
+motions = ["main-red", "bugs", "security", "backlog", "stack", "climb", "create"]
+open_pr_cap = 10
+trusted_authors = ["michael-wojcik", "cursor[bot]"]
+security_source = "issues"
+security_label = "type: security"
+judges = [
+  ".pact/auto-mode.toml",
+  ".claude-plugin/**",
+  "dev/**",
+  "testing/**",
+  "pact-plugin/skills/pact-coding-standards/**",
+  "pact-plugin/skills/pact-security-patterns/**",
+  "pact-plugin/protocols/pact-completion-authority.md",
+  "pact-plugin/protocols/pact-variety.md",
+  "pact-plugin/protocols/pact-ct-teachback.md",
+  "pact-plugin/commands/peer-review.md",
+  "pact-plugin/commands/plan-mode.md",
+]
+boundary_extra_paths = []
+rules = [
+  "Every PR is reviewed with /PACT:peer-review until merge-ready.",
+  "No AI attribution in commits, PRs, issues or releases; attribution is solely the repository owner.",
+  "docs/ working artifacts stay untracked; never commit docs/.",
+  "A plugin version bump rides the same PR and touches the five release files plus a CHANGELOG section.",
+  "A protocol edit mirrors the identical change into pact-plugin/protocols/pact-protocols.md in the same commit.",
+]
+main_red_local_checks = true
+
+[motion_labels]
+bugs = ["type: bug", "bug"]
+security = ["type: security"]
+backlog = []
+stack = ["dependencies"]
+
+[[checks]]
+name = "lint-gate"
+run = "PATH=\"$PWD/.venv/bin:$PATH\" bash scripts/verify-local-lint-gate.sh"
+paths = ["scripts/**", "pact-plugin/**"]
+timeout_seconds = 600
+
+[[checks]]
+name = "instruction-tests"
+run = "files=$(git diff --name-only origin/main...HEAD -- pact-plugin/agents pact-plugin/commands pact-plugin/protocols pact-plugin/skills); mods=$(for f in $files; do case \"$f\" in *.md) r=${f#pact-plugin/}; grep -rl --include=\"*.py\" \"$r\" pact-plugin/tests/ 2>/dev/null;; esac; done | sed \"s|^pact-plugin/||\" | sort -u); if [ -n \"$mods\" ]; then cd pact-plugin && ../.venv/bin/python -m pytest $mods -q; fi"
+paths = ["pact-plugin/agents/**", "pact-plugin/commands/**", "pact-plugin/protocols/**", "pact-plugin/skills/**"]
+timeout_seconds = 1800
