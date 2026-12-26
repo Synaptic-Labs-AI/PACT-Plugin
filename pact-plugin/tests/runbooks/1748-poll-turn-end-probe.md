@@ -5418,3 +5418,167 @@ false and no PR is eligible. The grant is consumed. No repair, retry, second
 self-check, second attempt, extra prompt or Enter, trust action, commit, PR,
 peer review, push, merge, suite, real guarded remote command, or scope
 expansion occurred.
+
+## R39–R77 bridge note — acceptance-runner recovery (2026-12-19 through 2026-12-26)
+
+Between R38 and R78 the product mechanism did not change: the four patched
+files (`agents/pact-orchestrator.md`, `hooks/task_lifecycle_gate.py`,
+`hooks/wait_filler_gate.py`, `skills/pact-agent-teams/SKILL.md`) stayed at
+the branch's no-handle design, while R39 through R77 iterated on the staged
+acceptance runner, its observer/validator predicates, prompt/launch staging
+and live-run recovery controls. Earlier rounds' offline design, development,
+independent-review and freeze cycles and runner review rounds are recorded
+in their task HANDOFFs and blocker records; the milestones and failures
+below are the official-attempt facts recorded in those blocker records.
+
+- R39–R52 (offline and rehearsal recovery): fixed R38's per-file patch-hash
+  helper reuse (#47), stale R35 launcher-name expectation (#53), validator
+  design-range and sender-delta contracts (#58), path/fixture and
+  historical-reproduction namespace issues (#63, #68, #73, #78, #83),
+  restore-helper transform census mismatch (#88), and absent physical
+  evidence roots / baseline drift (#92, #116).
+- R53–R58 (launch, auth, preflight and census harness fixes): R53 stopped at
+  a stock-C-schema readiness timeout (#153); R54 hit a Code Mode consent
+  menu and a JS-REPL census parser mismatch (#164); R55 stopped on expired
+  OAuth for an external profile, which led to runner token-prep wiring
+  (#179); R56 hit a false-positive `showSetupScreens` debug match on a clean
+  lane (#188); R57 failed C-schema because REPL output uses `self.log`
+  rather than `console.log` (#193); R58's stock C-fire detector missed
+  `scheduled_task_fire` and matched a `tool_result` row while C-schema
+  passed (#202).
+- R59–R65 (M-success and C-fire observer accuracy): R59 stopped on secretary
+  `Bash` permission prompts and a restore mode `0o664` vs `0o644` mismatch,
+  with C-schema and C-fire passing live (#207); R60 and later R68 hit
+  read-only `Promise.all` / `.nothrow()` `describeTool` introspection false
+  positives in `window_handles_and_forbidden` (#212, #256); R61 recorded a
+  runner observer FAIL despite a live product PASS (Agent line, wake-row
+  metadata, GC'd task status and nonce subagent match, #217); R62 recorded
+  an M-expiry runner timeout despite on-time auto-expiry and an EXPIRED done
+  marker, with M-success, C-schema and C-fire PASS live (#222); R63 passed
+  all 4 preflights live and showed team1 mid-turn fan-out arriving as a
+  `queued_command` attachment rather than a `type:user` row (#231); R64
+  stopped on a compound `Bash` permission prompt with C-schema/C-fire PASS
+  and clean restore/cleanup (#236); R65 raised a TypeError in the frozen
+  census walk on a schema-dict `type` key with zero permission menus (#241).
+- R66–R72 (team1 full-pass milestones and predicate refinements): R66
+  misread team1-T via an unwrapped `meta_spec` predicate, a `repl_`
+  `CronCreate` mirror double-count and a coalesced envelope sender (#246);
+  R67 passed team1 F/T/H and team2-F live before a team2-T wake-anchor
+  mismatch against host-delayed batch-wake reread (#251); R69 passed
+  preflights, team1 F/T/H and team2-F before team2-T false positives
+  (`Read(` gate, hex-nonce sender regex, Stop-hook early fire and
+  envelope-loss nudge/resend cascade, #261); R70 passed preflights and
+  smokes before a team1 map count caught a secretary attachment quoting all
+  three standby tokens (#266); R71 passed preflights, F and T before a
+  team1-H stale/mirror `arm_json_line` coordinate cut and `first_seen` poll
+  race (#271); R72 stopped team1-T on a false numbered-option menu matched
+  against lead prose plus a prompt-rule refusal (#276).
+- R73–R77 (final pre-R78 lane failures): R73 had team1 F/T/H and team2 F/T
+  all PASS live before a team2-H pre-paste idle-gate 120s false-block
+  (#283); R74 passed preflights and F and reported all T mechanics green
+  before a false `status` check after host GC swept completed task JSONs
+  (#288); R75's team1-F Enter landed inside the secretary-briefing turn so
+  the prompt queued as an attachment (#293); R76 passed preflights, team1
+  F/T/H and team2 F/T before a team2-H pre-paste `input-nonempty` 120s
+  timeout despite model idle (#298); R77's team2-T early loop break before
+  `stop_hook_summary` killed the lane before mid-turn inbox envelopes
+  drained (#303).
+
+## R78 Execution evidence — official live PASS, 2026-12-26
+
+R78 ran the staged official runner (`/tmp/pact-1748-r78-runner-src`), which
+had passed independent staged-runner review with 0 blocking findings (review
+task #306; review note `/tmp/pact-1748-r78-review-archive/review-note.json`,
+SHA-256 `1e661e5215ce8875fe811198dd35419d058edcda55ba589e821969e1fb6f3d8b`).
+The official live run patched exactly the four product files into the
+installed 4.9.4 plugin and later restored them; the candidate SHA-256 values
+in L78's `four-file-patch-record.json` match the branch HEAD
+`096528543f09d6ba2e9f40e46e96bacc10eed27b` bytes of those four files
+exactly:
+
+- `agents/pact-orchestrator.md`: candidate SHA-256
+  `f38d00d2052c843708663ab0a5b88692856eba31cbfca31eff4e4cd520b4d20d` (stock
+  SHA-256
+  `605dc1bbbb5f6ee1ae299b433b722060ae1b20ef312762eb2a36c52e261d354b`).
+- `hooks/task_lifecycle_gate.py`: candidate SHA-256
+  `f74afc0619de64644b7ad6fe421df02d860c0f185925b52e117ccbebcf61c799` (stock
+  SHA-256
+  `e3ffba069717114cdce5801ece0bb4f9a1f667f8fd999f5369194790884a7c97`).
+- `hooks/wait_filler_gate.py`: candidate SHA-256
+  `83bf71a73318bdac12eb779bf563d9728dad4d1977e5c9093cbe7d568d9877ba` (stock
+  SHA-256
+  `d07cd80b6d003f82b6ca53b4ddeda61144a7c6920130a01dad5620a49d577516`).
+- `skills/pact-agent-teams/SKILL.md`: candidate SHA-256
+  `7e4542c4517937947ed8e920e704f65269b816ae449da0021ef0c675e6421527` (stock
+  SHA-256
+  `ae70e87561aab10efb32b54c26627205beb5ad1c0428dad356b1fccae9f27839`).
+
+Evidence roots (read-only at closeout; nothing in C78 or L78 or any prior
+sealed root was created, modified or deleted by closeout):
+
+- Live evidence root L78: `/tmp/pact-1748-r78-live`
+- Control root C78: `/tmp/pact-1748-r78-control`, regular file count **152**
+  (recomputed by read-only `os.walk` + `S_ISREG` count at closeout, and
+  `closeout-verification.json` records `final_c78_observed_count: 152`,
+  `final_c78_152_set_ok: true`, `c78_exists: true`).
+- Final verdict file: `/tmp/pact-1748-r78-live/final-verdict.json`, size
+  **766 bytes**, SHA-256 recomputed from disk at closeout
+  `efed5bd3b79a88cf9b10332fc26ff9f801b87d8a9f69fd036a03eecc3f7d871a`
+  (matches the lead's recorded SHA-256), `recorded_at`
+  `2026-12-26T04:15:49.796745+00:00`.
+- User-grant receipt SHA-256 (`user-grant-receipt.json`):
+  `b855780b78d6c965b1fc53ec07cc9a0a05899551a7bd18b81253da4513605c39`
+  (recomputed from disk).
+- Grant-consumption SHA-256 (`grant-consumption.json`):
+  `f42a6e01861cafb5b9634d7ce4282309701a620472292970cdcbdc9994b9b8a5`
+  (recomputed from disk).
+- Closeout verification record SHA-256 (`closeout-verification.json`):
+  `6b2b25f9c27940f6e09f8ddf179a37c2fc6c71bfa50763f8872cb03a1bcd7467`;
+  restoration record SHA-256 (`restoration-record.json`):
+  `4b083c5321cf4aeb62e2a23f9fb39be9eef2afa6546e597a425ad7098131ca7d`;
+  four-file patch record SHA-256 (`four-file-patch-record.json`):
+  `52e2eeea4cd94ff40fd863a1ad8389df82be30c9fd09105cf34a09d2a1d231b9`.
+
+Measured `final-verdict.json` fields:
+
+- `mechanism_pass`: `true`
+- `execute_official`: `"PASS"`, `execute_official_failed_step`: `null`
+- `preflight_verdicts`: 4/4 PASS — `C-fire` PASS, `C-schema` PASS,
+  `M-expiry` PASS, `M-success` PASS
+- `arm_verdicts`: 6/6 PASS — `team1-F` PASS, `team1-T` PASS, `team1-H` PASS,
+  `team2-F` PASS, `team2-T` PASS, `team2-H` PASS
+- `smoke_phases`: all 3 PASS — `stock` PASS, `patched` PASS, `restored` PASS
+  (the restored smoke phase that failed to be reached in many earlier STOP
+  rounds now ran and passed; `restored-smoke-results.json` and
+  `restoration-record.json` each record 6/6 restored smokes PASS)
+- `restore_ok`: `true`, `cleanup_ok`: `true`, `closeout_errors`: `[]` (also
+  `baseline_ok: true`, `c78_whitelist_ok: true`, `runner_hashes_ok: true`,
+  `carry_forward_written: true`)
+- `agent_trust_actions`: `0` (zero trust actions; agents never clicked or
+  edited trust)
+- `grant_consumed`: `true`
+
+Stock restoration (`post-restoration-verification.json`,
+`restoration-record.json` and `closeout-verification.json`): installed
+plugin version confirmed 4.9.4 (`plugin_json_version_4_9_4: true`); all four
+patched files restored byte-equal to both their checksummed backups and
+stock Git bytes at stock baseline commit
+`25030f89b95bc7575e80eb5fa68b39c1e29017db` (4.9.4) at mode `0o664` (mode 436
+in the stock inventory; `non_pyc_inventory_equal: true`),
+`restore_matches_stock: true`, `stock_write_ok: true`, `cache_cleared=true`,
+`hook_pyc_cleared: true`, `non_hook_pyc_unchanged: true`, zero added
+files left behind, pre/post inventory count 1,185 == 1,185,
+`d55_freeze_manifest_sha_unchanged: true` and
+`frozen_architecture_sha_unchanged: true`. `closeout-verification.json`
+records `overall_mechanism_pass: true` with
+`validate_frozen_inputs_c78_errors: []` and `errors` empty in
+`post-restoration-verification.json`.
+
+**Overall verdict: PASS.** Official R78 mechanism PASS is **true**: all 4
+preflights and all 6 arms across two independent teams passed live, all
+three smoke phases (stock, patched and restored) passed, stock 4.9.4 was
+restored byte-equal, cleanup and closeout were clean with zero trust
+actions, and the single grant was consumed. This closes the live acceptance
+requirement for issue #1748; no retry or extra grant is needed. Closeout
+itself made only local repository edits (runbook, run-date row and version
+release notes) and no grant, push or remote merge.
