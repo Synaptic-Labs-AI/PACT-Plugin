@@ -33,8 +33,13 @@ Exit codes:
 
 Decision reasons (exit 1): moved_head, moved_base, boundary:<class>,
 check_failed, review_not_merge_ready, receipt_missing, policy_malformed,
-policy_changed, untrusted_author, motion_disabled, cap_reached, parked_skip,
-nothing_actionable, non_default_base, lease_held, lease_lost.
+policy_changed, untrusted_author, motion_disabled, cap_reached, lease_held,
+lease_lost.
+
+Select outcomes (exit 0): action none carries reason nothing_actionable or
+parked_skip; skipped entries carry reasons such as non_default_base,
+parked_skip, untrusted_author, settled. Stale merge-ready entries carry
+moved_head, moved_base, policy_changed, gate_denied.
 
 Exit-3 error codes: policy_unreadable, gh_unreadable, main_health_unreadable,
 security_source_unreadable, report_unreadable, ledger_corrupt,
@@ -61,6 +66,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1391,12 +1397,15 @@ def latest_receipt(ledger: list[dict], *, kind: str, pr: int, name: str | None =
 def gate_allow_open_prs(
     ledger: list[dict], open_prs, default_tip: str | None, policy_sha: str | None
 ) -> dict:
-    """Latest allow-gated open PRs, revalidated against the live pins.
+    """Latest gate-gated open PRs, revalidated against the live pins.
 
     A PR is merge-ready only when its latest gate row is `allow` and that
     row's head_sha, base_sha and policy_sha still equal the PR's live
-    headRefOid, the live default-branch tip, and the current policy_sha.
-    Otherwise it is stale (re-gate needed) and is not settled.
+    headRefOid, its live baseRefOid (falling back to the default-branch tip
+    when absent), and the current policy_sha. An open PR whose latest gate
+    row is not a matching allow is stale: non-allow rows report reason
+    `gate_denied` alongside any pin-comparison reasons. Stale PRs are not
+    settled and are re-gateable.
 
     Returns {"fresh": [...], "stale": [...]}; each entry carries `pr`, the
     gated pins (head_sha, base_sha, policy_sha), the live pins
@@ -1420,17 +1429,25 @@ def gate_allow_open_prs(
     stale: list[dict] = []
     for pr in sorted(latest):
         row = latest[pr]
-        if row.get("decision") != "allow" or pr not in open_by_number:
+        if pr not in open_by_number:
             continue
-        live_head = open_by_number[pr].get("headRefOid")
+        live_entry = open_by_number[pr]
+        live_head = live_entry.get("headRefOid")
         live_head = live_head.lower() if isinstance(live_head, str) else None
+        live_base = live_entry.get("baseRefOid")
+        if isinstance(live_base, str) and live_base:
+            live_base = live_base.lower()
+        else:
+            live_base = default_tip
         gated_head = row.get("head_sha")
         gated_base = row.get("base_sha")
         gated_policy = row.get("policy_sha")
         reasons = []
+        if row.get("decision") != "allow":
+            reasons.append("gate_denied")
         if not live_head or gated_head != live_head:
             reasons.append("moved_head")
-        if not default_tip or gated_base != default_tip:
+        if not live_base or gated_base != live_base:
             reasons.append("moved_base")
         if not policy_sha or gated_policy != policy_sha:
             reasons.append("policy_changed")
@@ -1440,7 +1457,7 @@ def gate_allow_open_prs(
             "base_sha": gated_base,
             "policy_sha": gated_policy,
             "live_head_sha": live_head,
-            "live_base_sha": default_tip,
+            "live_base_sha": live_base,
             "live_policy_sha": policy_sha,
             "reasons": reasons,
         }
@@ -1727,7 +1744,9 @@ def _fetch_alerts(repo: Path, owner: str, name: str) -> list[dict]:
     return dependabot + scanning
 
 
-def build_observation(ctx: "Context", policy: dict, ledger: list[dict]) -> dict:
+def build_observation(
+    ctx: "Context", policy: dict, ledger: list[dict], include_pr_files: bool = True
+) -> dict:
     info = ctx.repo_info()
     owner, name, branch = info["owner"], info["repo"], info["default_branch"]
     tip = _gh_base_tip(ctx.repo, owner, name, branch, code="gh_unreadable")
@@ -1745,7 +1764,9 @@ def build_observation(ctx: "Context", policy: dict, ledger: list[dict]) -> dict:
         "alerts": [],
     }
     effective = policy["effective"]
-    if "stack" in effective["motions"] or "backlog" in effective["motions"]:
+    if include_pr_files and (
+        "stack" in effective["motions"] or "backlog" in effective["motions"]
+    ):
         owned = owned_pr_numbers(ledger)
         stale_owned = {
             entry["pr"]
@@ -2048,6 +2069,20 @@ def select_next(
     def record_skip(item_key: str, motion: str, reason: str) -> None:
         skipped.append({"item_key": item_key, "motion": motion, "reason": reason})
 
+    def parked_answered(item_key: str) -> bool:
+        saw_park = False
+        answered = False
+        for row in ledger:
+            if row.get("item_key") != item_key:
+                continue
+            event = row.get("event")
+            if event == "park":
+                saw_park = True
+                answered = False
+            elif event == "answer":
+                answered = True
+        return saw_park and answered
+
     def started(item: dict) -> dict:
         item = dict(item)
         item["plan_path"] = latest_plan_path(item["item_key"], ledger)
@@ -2210,12 +2245,12 @@ def select_next(
             for target in policy.get("climb_targets") or []:
                 target_id = target.get("id")
                 key = f"climb:{target_id}"
-                if key in all_job_keys:
-                    continue
                 reason = skip_reason(key)
                 if reason == "parked_skip":
                     record_skip(key, motion, reason)
                 if reason:
+                    continue
+                if key in all_job_keys and not parked_answered(key):
                     continue
                 return started(
                     {
@@ -2237,12 +2272,12 @@ def select_next(
             if not proposal_norm:
                 continue
             key = create_item_key(proposal_norm)
-            if key in all_job_keys or key in merge_ready_keys:
-                continue
             reason = skip_reason(key)
             if reason == "parked_skip":
                 record_skip(key, motion, reason)
             if reason:
+                continue
+            if key in all_job_keys and not parked_answered(key):
                 continue
             return started(
                 {
@@ -2665,6 +2700,7 @@ def _pairs_from_inline_list(text: str):
             continue
         if len(item) >= 2 and item[0] in ("'", '"') and item[-1] == item[0]:
             item = item[1:-1].strip()
+        item = item.split(";", 1)[0].strip()
         if not item or item.lower() in _NO_VERSION_SPECS:
             continue
         match = _REQ_SPEC_RE.match(item)
@@ -2813,6 +2849,7 @@ def _parse_manifest_line(line: str, kind: str):
     if _BARE_QUOTED_ITEM_RE.match(stripped):
         inner = stripped[:-1].strip() if stripped.endswith(",") else stripped
         inner = inner[1:-1]
+        inner = inner.split(";", 1)[0].strip()
         if inner:
             match = _REQ_SPEC_RE.match(inner)
             if match and match.group(2):
@@ -3248,25 +3285,37 @@ def _main_checkout_root(repo: Path) -> Path | None:
 def _run_policy_check(cwd: Path, check: dict, env=None) -> dict:
     name = check["name"]
     timeout = check["timeout_seconds"]
+    combined = b""
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             ["/bin/bash", "-c", check["run"]],
             cwd=str(cwd),
-            capture_output=True,
-            timeout=timeout,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             env=env,
+            start_new_session=True,
         )
-        combined = (proc.stdout or b"") + (proc.stderr or b"")
-        exit_code = proc.returncode
-        result = "pass" if exit_code == 0 else "fail"
-    except subprocess.TimeoutExpired as exc:
-        combined = (exc.stdout or b"") + (exc.stderr or b"")
-        exit_code = 124
-        result = "fail"
     except (FileNotFoundError, OSError) as exc:
         combined = str(exc).encode("utf-8", "replace")
         exit_code = 127
-        result = "fail"
+    else:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+            combined = (stdout or b"") + (stderr or b"")
+            exit_code = proc.returncode
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            try:
+                stdout, stderr = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                stdout, stderr = proc.communicate()
+            combined = (stdout or b"") + (stderr or b"")
+            exit_code = 124
+    result = "pass" if exit_code == 0 else "fail"
     digest = hashlib.sha256(combined).hexdigest()
     return {
         "name": name,
@@ -3691,7 +3740,13 @@ def cmd_job(ctx: Context, args):
         existing_opens_pr = bool(existing.get("opens_pr")) if existing is not None else False
         existing_pr = existing.get("pr") if existing is not None else None
         if existing is None:
-            needs_cap_check = bool(record.get("opens_pr"))
+            record_pr = record.get("pr")
+            carries_pr = (
+                isinstance(record_pr, int)
+                and not isinstance(record_pr, bool)
+                and record_pr > 0
+            )
+            needs_cap_check = bool(record.get("opens_pr")) or carries_pr
         else:
             needs_cap_check = (
                 bool(record.get("opens_pr")) and not existing_opens_pr
@@ -4106,7 +4161,7 @@ def cmd_status(ctx: Context, args):
     ledger = read_ledger(root)
     state = _read_state_readonly(root)
     now = utcnow()
-    observation = build_observation(ctx, policy, ledger)
+    observation = build_observation(ctx, policy, ledger, include_pr_files=False)
     main_health = evaluate_main_health(
         policy["effective"],
         policy["policy_sha"],
@@ -4265,7 +4320,7 @@ def cmd_digest(ctx: Context, args):
     policy = ctx.policy()
     root = ctx.state_root()
     ledger = read_ledger(root)
-    observation = build_observation(ctx, policy, ledger)
+    observation = build_observation(ctx, policy, ledger, include_pr_files=False)
     main_health = evaluate_main_health(
         policy["effective"],
         policy["policy_sha"],

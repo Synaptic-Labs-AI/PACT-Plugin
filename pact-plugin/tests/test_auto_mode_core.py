@@ -507,6 +507,60 @@ class TestSelectNext:
         result = auto_mode.select_next(policy, _main_health(), "tip1", [], [], [], {}, [])
         assert result["item"]["item_key"] == "climb:b"
 
+    def test_parked_climb_target_answered_reselects_with_owner_answer(self):
+        policy = _policy(
+            motions=["climb"], climb_targets=[{"id": "a", "title": "first"}]
+        )
+        ledger = [
+            _job(job_id="j1", item_key="climb:a", motion="climb"),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row("park", item_key="climb:a", needs="owner", tried="t", recommendation="r"),
+            _row("answer", item_key="climb:a", text="proceed"),
+        ]
+        result = auto_mode.select_next(
+            policy, _main_health(), "tip1", [], [], [], {}, ledger
+        )
+        assert result["action"] == "start"
+        assert result["item"]["item_key"] == "climb:a"
+        assert result["item"]["owner_answer"]["text"] == "proceed"
+        assert result["item"]["owner_answer"]["at"]
+
+    def test_parked_climb_target_job_unanswered_is_reported(self):
+        policy = _policy(
+            motions=["climb"], climb_targets=[{"id": "a", "title": "first"}]
+        )
+        ledger = [
+            _job(job_id="j1", item_key="climb:a", motion="climb"),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row("park", item_key="climb:a", needs="owner", tried="t", recommendation="r"),
+        ]
+        result = auto_mode.select_next(
+            policy, _main_health(), "tip1", [], [], [], {}, ledger
+        )
+        assert result["action"] == "none"
+        assert result["reason"] == "parked_skip"
+        assert any(
+            entry["item_key"] == "climb:a" and entry["reason"] == "parked_skip"
+            for entry in result["skipped"]
+        )
+
+    def test_merge_ready_climb_target_stays_settled_after_answer(self):
+        policy = _policy(
+            motions=["climb"],
+            climb_targets=[{"id": "a", "title": "first"}, {"id": "b", "title": "second"}],
+        )
+        ledger = [
+            _job(job_id="j1", item_key="climb:a", motion="climb"),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+            _row("park", item_key="climb:a", needs="owner", tried="t", recommendation="r"),
+            _row("answer", item_key="climb:a", text="proceed"),
+        ]
+        result = auto_mode.select_next(
+            policy, _main_health(), "tip1", [], [], [], {}, ledger
+        )
+        assert result["action"] == "start"
+        assert result["item"]["item_key"] == "climb:b"
+
     def test_climb_target_skipped_after_any_job_row(self):
         policy = _policy(
             motions=["climb"],
@@ -587,6 +641,42 @@ class TestSelectNext:
         assert stale["item"]["motion"] == "backlog"
         assert stale["item"]["head_sha"] == head
 
+    def test_denied_gate_allow_stale_pr_is_selectable(self):
+        policy = _policy(motions=["backlog"])
+        head, base, policy_sha = "h" * 40, "b" * 40, "p" * 40
+        prs = [
+            {
+                "number": 7,
+                "title": "Feature",
+                "author": "michael-wojcik",
+                "headRefOid": head,
+                "baseRefOid": base,
+            }
+        ]
+        ledger = [
+            _job(job_id="j1", item_key="pr:7", pr=7),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+            _row("gate", pr=7, decision="allow", head_sha=head, base_sha=base, policy_sha=policy_sha),
+            _row("gate", pr=7, decision="deny", head_sha=head, base_sha=base, policy_sha=policy_sha),
+        ]
+        gate_state = auto_mode.gate_allow_open_prs(ledger, prs, base, policy_sha)
+        assert gate_state["fresh"] == []
+        assert gate_state["stale"][0]["reasons"] == ["gate_denied"]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            base,
+            [],
+            prs,
+            [],
+            {7: ["src/a.py"]},
+            ledger,
+            policy_sha=policy_sha,
+        )
+        assert result["action"] == "start"
+        assert result["item"]["item_key"] == "pr:7"
+        assert result["item"]["motion"] == "backlog"
+
     def test_dependency_pr_with_stack_disabled_is_not_backlog(self):
         policy = _policy(motions=["backlog"])
         prs = [
@@ -651,8 +741,81 @@ class TestCapAndLedgerReaders:
         ]
         result = auto_mode.gate_allow_open_prs(ledger, prs, base, policy_sha)
         assert [entry["pr"] for entry in result["fresh"]] == [1, 3]
-        assert result["stale"] == []
+        assert [entry["pr"] for entry in result["stale"]] == [2]
+        stale = result["stale"][0]
+        assert stale["reasons"] == ["gate_denied"]
+        assert stale["live_head_sha"] == head
+        assert stale["live_base_sha"] == base
+        assert stale["live_policy_sha"] == policy_sha
         assert result["fresh"][0]["head_sha"] == head
+
+    def test_gate_allow_open_prs_denied_stale_reports_pin_reasons(self):
+        old_head, new_head = "a" * 40, "b" * 40
+        gated_base, live_base = "c" * 40, "d" * 40
+        old_policy, new_policy = "e" * 40, "f" * 40
+        ledger = [
+            _row(
+                "gate",
+                pr=4,
+                decision="deny",
+                head_sha=old_head,
+                base_sha=gated_base,
+                policy_sha=old_policy,
+            )
+        ]
+        prs = [{"number": 4, "headRefOid": new_head, "baseRefOid": live_base}]
+        result = auto_mode.gate_allow_open_prs(ledger, prs, "9" * 40, new_policy)
+        assert result["fresh"] == []
+        stale = result["stale"][0]
+        assert stale["reasons"] == [
+            "gate_denied",
+            "moved_head",
+            "moved_base",
+            "policy_changed",
+        ]
+        assert stale["live_head_sha"] == new_head
+        assert stale["live_base_sha"] == live_base
+        assert stale["live_policy_sha"] == new_policy
+
+    def test_gate_allow_open_prs_revalidates_against_live_base_ref_oid(self):
+        head, gated_base, live_base = "h" * 40, "b" * 40, "r" * 40
+        policy_sha = "p" * 40
+        ledger = [
+            _row(
+                "gate",
+                pr=7,
+                decision="allow",
+                head_sha=head,
+                base_sha=gated_base,
+                policy_sha=policy_sha,
+            )
+        ]
+        retargeted = auto_mode.gate_allow_open_prs(
+            ledger,
+            [{"number": 7, "headRefOid": head, "baseRefOid": gated_base}],
+            "d" * 40,
+            policy_sha,
+        )
+        assert [entry["pr"] for entry in retargeted["fresh"]] == [7]
+        assert retargeted["stale"] == []
+        assert retargeted["fresh"][0]["live_base_sha"] == gated_base
+        moved = auto_mode.gate_allow_open_prs(
+            ledger,
+            [{"number": 7, "headRefOid": head, "baseRefOid": live_base}],
+            gated_base,
+            policy_sha,
+        )
+        assert moved["fresh"] == []
+        assert moved["stale"][0]["reasons"] == ["moved_base"]
+        assert moved["stale"][0]["live_base_sha"] == live_base
+        fallback = auto_mode.gate_allow_open_prs(
+            ledger,
+            [{"number": 7, "headRefOid": head}],
+            gated_base,
+            policy_sha,
+        )
+        assert [entry["pr"] for entry in fallback["fresh"]] == [7]
+        assert fallback["fresh"][0]["live_base_sha"] == gated_base
 
     def test_gate_allow_open_prs_marks_stale_on_moved_pins(self):
         head, base, policy_sha = "h" * 40, "b" * 40, "p" * 40
@@ -2123,7 +2286,17 @@ class TestLeaseEdgeMatrix:
     def test_module_docstring_drops_dirty_tree_and_pins_documentation(self):
         doc = auto_mode.__doc__ or ""
         assert "dirty_tree" not in doc
-        assert "non_default_base" in doc
+        decision_block = doc.split("Select outcomes (exit 0):")[0]
+        for value in ("non_default_base", "nothing_actionable", "parked_skip"):
+            assert value not in decision_block
+        select_block = doc.split("Select outcomes (exit 0):", 1)[1].split("Exit-3", 1)[0]
+        for value in (
+            "non_default_base",
+            "nothing_actionable",
+            "parked_skip",
+            "gate_denied",
+        ):
+            assert value in select_block
         assert "Callers should pass the live" in auto_mode.select_next.__doc__
 
     def test_malformed_lease_records_are_not_live(self):
@@ -2313,6 +2486,54 @@ class TestSelectNextSkippedSurfaces:
             "reason": "parked_skip",
         } in result["skipped"]
 
+    def test_parked_create_proposal_answered_reselects_with_owner_answer(self):
+        policy = _policy(motions=["create"])
+        title = "Add widget"
+        key = auto_mode.create_item_key(title)
+        ledger = [
+            _job(job_id="j1", item_key=key, motion="create"),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row("park", item_key=key, needs="owner", tried="t", recommendation="r"),
+            _row("answer", item_key=key, text="go ahead"),
+        ]
+        result = auto_mode.select_next(
+            policy, _main_health(), "tip1", [], [], [], {}, ledger, proposal=title
+        )
+        assert result["action"] == "start"
+        assert result["item"]["item_key"] == key
+        assert result["item"]["owner_answer"]["text"] == "go ahead"
+        assert result["item"]["owner_answer"]["at"]
+
+    def test_create_proposal_jobbed_without_park_stays_settled(self):
+        policy = _policy(motions=["create"])
+        title = "Add widget"
+        key = auto_mode.create_item_key(title)
+        ledger = [
+            _job(job_id="j1", item_key=key, motion="create"),
+            _row("job-end", job_id="j1", outcome="abandoned"),
+        ]
+        result = auto_mode.select_next(
+            policy, _main_health(), "tip1", [], [], [], {}, ledger, proposal=title
+        )
+        assert result["action"] == "none"
+        assert result["reason"] == "nothing_actionable"
+
+    def test_merge_ready_create_proposal_stays_settled_after_answer(self):
+        policy = _policy(motions=["create"])
+        title = "Add widget"
+        key = auto_mode.create_item_key(title)
+        ledger = [
+            _job(job_id="j1", item_key=key, motion="create"),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+            _row("park", item_key=key, needs="owner", tried="t", recommendation="r"),
+            _row("answer", item_key=key, text="go ahead"),
+        ]
+        result = auto_mode.select_next(
+            policy, _main_health(), "tip1", [], [], [], {}, ledger, proposal=title
+        )
+        assert result["action"] == "none"
+        assert result["reason"] == "nothing_actionable"
+
     def test_alerts_sort_by_source_then_id_and_skip_missing_ids(self):
         policy = _policy(motions=["security"], security_source="alerts")
         alerts = [
@@ -2485,6 +2706,23 @@ class TestManifestParserBranches:
             "go.mod", ["this is not a go line"], ["require (", ")"]
         )
         assert "unclassified" in self._classify(garbage)
+
+    def test_single_line_array_with_environment_marker_detects_major(self):
+        cases = (
+            (
+                'dependencies = ["numpy>=2.0; python_version>=\'3.10\'"]',
+                'dependencies = ["numpy>=1.26; python_version>=\'3.10\'"]',
+            ),
+            (
+                'dependencies = ["numpy>=2.0; python_version>=\\"3.10\\""]',
+                'dependencies = ["numpy>=1.26; python_version>=\\"3.10\\""]',
+            ),
+        )
+        for new_line, old_line in cases:
+            facts = self._manifest_facts("pyproject.toml", [new_line], [old_line])
+            classes = self._classify(facts)
+            assert "major_updates" in classes, (old_line, new_line)
+            assert "unclassified" not in classes, (old_line, new_line)
 
     def test_split_top_level_handles_quotes_escapes_and_nesting(self):
         assert auto_mode._split_top_level('a = "x, y", b = "c\\"d"') == [

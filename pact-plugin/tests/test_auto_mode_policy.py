@@ -242,9 +242,7 @@ class TestShippedPolicy:
             "testing/**",
             "pact-plugin/skills/pact-coding-standards/**",
             "pact-plugin/skills/pact-security-patterns/**",
-            "pact-plugin/protocols/pact-completion-authority.md",
-            "pact-plugin/protocols/pact-variety.md",
-            "pact-plugin/protocols/pact-ct-teachback.md",
+            "pact-plugin/protocols/**",
             "pact-plugin/commands/peer-review.md",
             "pact-plugin/commands/plan-mode.md",
             "pact-plugin/commands/auto-mode.md",
@@ -273,10 +271,13 @@ class TestShippedPolicy:
         assert "test_audit_protocol.py" in instruction_run
         assert "no test module selected" in instruction_run
         assert "PACT_AUTO_MODE_BASE_SHA" in instruction_run
-        assert '"${PACT_AUTO_MODE_BASE_SHA:?}...HEAD"' in instruction_run
-        assert "git diff --name-only -z" in instruction_run
-        assert "mapfile -d '' -t mods" in instruction_run
-        assert '"${mods[@]}"' in instruction_run
+        assert '"${PACT_AUTO_MODE_BASE_SHA:?' in instruction_run
+        assert '"...HEAD"' in instruction_run
+        assert '"git", "diff", "--name-only", "-z"' in instruction_run
+        assert "python3 -P -" in instruction_run
+        assert 'pytest -p no:randomly"' in instruction_run
+        assert '*mods, "-q"' in instruction_run
+        assert '"origin/main"' not in instruction_run
         assert "origin/main" not in instruction_run
         assert effective["security_source"] == "issues"
         assert effective["main_red_local_checks"] is True
@@ -454,6 +455,14 @@ class TestInstructionTestsCheck:
         head_sha = self._git(repo, "rev-parse", "HEAD")
         return self._run(repo, base_sha=base_sha, head_sha=head_sha, **run_kwargs)
 
+    def test_instruction_run_is_portable_bash3_bsd(self):
+        instruction_run = self._check_run()
+        assert "mapfile" not in instruction_run
+        assert "sort -z" not in instruction_run
+        assert "grep -rlFZ" not in instruction_run
+        assert "python3 -P -" in instruction_run
+        assert "PACT_AUTO_MODE_BASE_SHA" in instruction_run
+
     def _base_with_change(self, tmp_path, base_files, rel, content):
         repo = self._base_repo(tmp_path, base_files)
         base_sha = self._git(repo, "rev-parse", "HEAD")
@@ -488,6 +497,7 @@ class TestInstructionTestsCheck:
         assert proc.returncode == 0, (proc.stdout, proc.stderr)
         assert "tests/test_audit_protocol.py" in proc.stdout
         args = proc.stdout.splitlines()
+        assert "tests/test_audit_protocol.py" in args
         assert "-P" in args and "-m" in args and "pytest" in args and "-q" in args
         assert "-p" in args and "no:randomly" in args
 

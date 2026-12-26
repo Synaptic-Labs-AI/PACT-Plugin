@@ -14,9 +14,7 @@ judges = [
   "testing/**",
   "pact-plugin/skills/pact-coding-standards/**",
   "pact-plugin/skills/pact-security-patterns/**",
-  "pact-plugin/protocols/pact-completion-authority.md",
-  "pact-plugin/protocols/pact-variety.md",
-  "pact-plugin/protocols/pact-ct-teachback.md",
+  "pact-plugin/protocols/**",
   "pact-plugin/commands/peer-review.md",
   "pact-plugin/commands/plan-mode.md",
   "pact-plugin/commands/auto-mode.md",
@@ -50,70 +48,94 @@ timeout_seconds = 600
 [[checks]]
 name = "instruction-tests"
 run = '''
-set -e
-diff_file=$(mktemp)
-trap 'rm -f "$diff_file"' EXIT
-if ! git diff --name-only -z "${PACT_AUTO_MODE_BASE_SHA:?}...HEAD" -- pact-plugin/agents pact-plugin/commands pact-plugin/protocols pact-plugin/skills > "$diff_file"; then
-  exit 1
-fi
-changed=()
-while IFS= read -r -d '' f; do
-  changed+=("$f")
-done < "$diff_file"
-if [ "${#changed[@]}" -eq 0 ]; then
-  exit 0
-fi
-protocols_changed=0
-md_files=()
-for path in "${changed[@]}"; do
-  case "$path" in
-    *$'\n'*|*$'\t'*)
-      echo "instruction-tests: cannot classify path with control characters" >&2
-      exit 1
-      ;;
-    pact-plugin/protocols/*)
-      protocols_changed=1
-      case "$path" in
-        *.md) md_files+=("$path") ;;
-      esac
-      ;;
-    *.md)
-      md_files+=("$path")
-      ;;
-    *)
-      echo "instruction-tests: cannot classify changed path: $path" >&2
-      exit 1
-      ;;
-  esac
-done
-mods_raw=()
-if [ "$protocols_changed" -eq 1 ]; then
-  mods_raw+=("pact-plugin/tests/test_audit_protocol.py")
-fi
-if [ "${#md_files[@]}" -gt 0 ]; then
-  mapfile -d '' -t hits < <(
-    for path in "${md_files[@]}"; do
-      rel="${path#pact-plugin/}"
-      base="${path##*/}"
-      grep -rlFZ --include="*.py" -e "$rel" -e "$base" pact-plugin/tests/ || true
-    done | sort -zu
-  )
-  if [ "${#hits[@]}" -gt 0 ]; then
-    mods_raw+=("${hits[@]}")
-  fi
-fi
-if [ "${#mods_raw[@]}" -eq 0 ]; then
-  if [ "${#md_files[@]}" -gt 0 ]; then
-    echo "instruction-tests: instruction files changed but no test module selected" >&2
-    exit 1
-  fi
-  exit 0
-fi
-mapfile -d '' -t mods < <(printf '%s\0' "${mods_raw[@]}" | sort -zu)
-for i in "${!mods[@]}"; do
-  mods[$i]="${mods[$i]#pact-plugin/}"
-done
-cd pact-plugin && ../.venv/bin/python -P -m pytest -p no:randomly "${mods[@]}" -q
+set -eu
+python3 -P - "${PACT_AUTO_MODE_BASE_SHA:?PACT_AUTO_MODE_BASE_SHA is required}" <<'PY'
+import os
+import subprocess
+import sys
+
+base = sys.argv[1] if len(sys.argv) > 1 else ""
+if not base:
+    print("instruction-tests: PACT_AUTO_MODE_BASE_SHA is required", file=sys.stderr)
+    sys.exit(1)
+
+roots = [
+    "pact-plugin/agents",
+    "pact-plugin/commands",
+    "pact-plugin/protocols",
+    "pact-plugin/skills",
+]
+diff_proc = subprocess.run(
+    ["git", "diff", "--name-only", "-z", base + "...HEAD", "--", *roots],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+)
+if diff_proc.returncode != 0:
+    sys.stderr.buffer.write(diff_proc.stderr)
+    sys.exit(1)
+
+changed = [raw for raw in diff_proc.stdout.split(b"\0") if raw]
+if not changed:
+    sys.exit(0)
+
+protocols_changed = False
+md_files = []
+for raw in changed:
+    display = raw.decode("utf-8", "replace")
+    if any(byte < 0x20 or byte == 0x7F for byte in raw):
+        print("instruction-tests: cannot classify path with control characters", file=sys.stderr)
+        sys.exit(1)
+    if raw.startswith(b"pact-plugin/protocols/"):
+        protocols_changed = True
+        if raw.endswith(b".md"):
+            md_files.append(raw)
+    elif raw.endswith(b".md"):
+        md_files.append(raw)
+    else:
+        print("instruction-tests: cannot classify changed path: " + display, file=sys.stderr)
+        sys.exit(1)
+
+mods_raw = []
+if protocols_changed:
+    mods_raw.append(b"pact-plugin/tests/test_audit_protocol.py")
+if md_files:
+    hits = set()
+    tests_dir = b"pact-plugin/tests"
+    if os.path.isdir(tests_dir):
+        for walk_root, walk_dirs, walk_files in os.walk(tests_dir):
+            walk_dirs.sort()
+            for name in sorted(walk_files):
+                if not name.endswith(b".py"):
+                    continue
+                candidate = os.path.join(walk_root, name)
+                try:
+                    with open(candidate, "rb") as handle:
+                        data = handle.read()
+                except OSError:
+                    continue
+                for raw in md_files:
+                    rel = raw[len(b"pact-plugin/"):]
+                    base_name = raw.rsplit(b"/", 1)[-1]
+                    if rel in data or base_name in data:
+                        hits.add(candidate)
+                        break
+    mods_raw.extend(sorted(hits))
+
+if not mods_raw:
+    if md_files:
+        print("instruction-tests: instruction files changed but no test module selected", file=sys.stderr)
+        sys.exit(1)
+    sys.exit(0)
+
+mods = []
+for raw in sorted(set(mods_raw)):
+    if raw.startswith(b"pact-plugin/"):
+        raw = raw[len(b"pact-plugin/"):]
+    mods.append(os.fsdecode(raw))
+pytest_cmd = "../.venv/bin/python -P -m pytest -p no:randomly".split()
+result = subprocess.run([*pytest_cmd, *mods, "-q"], cwd="pact-plugin")
+sys.exit(result.returncode)
+PY
 '''
 paths = ["pact-plugin/agents/**", "pact-plugin/commands/**", "pact-plugin/protocols/**", "pact-plugin/skills/**"]
 timeout_seconds = 1800

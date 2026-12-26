@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 from helpers import CHILD_PYTHON
@@ -1632,7 +1633,7 @@ class TestStaleMergeReadyMatrix:
         new_base = _commit(repo, "advance main")
         _git(repo, "checkout", "feat")
         moved = _pr_state(base_sha, head_sha)
-        moved["pr_list"] = [_open_pr_entry(12, head_sha, base_sha)]
+        moved["pr_list"] = [_open_pr_entry(12, head_sha, new_base)]
         moved["api"]["repos/owner/repo/git/ref/heads/main"] = {
             "object": {"sha": new_base}
         }
@@ -1693,6 +1694,88 @@ class TestStaleMergeReadyMatrix:
         assert digest["merge_ready"] == []
         assert digest["stale_merge_ready"][0]["reasons"] == ["policy_changed"]
 
+    def test_allow_then_deny_reports_stale_and_is_reselectable(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        state = _pr_state(base_sha, head_sha)
+        state["pr_list"] = [_open_pr_entry(12, head_sha, base_sha)]
+        h = Harness(tmp_path, repo, state)
+        token, _ = _begin(h)
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
+        proc, payload = h.run(
+            "review", "--token", token, "--pr", 12, "--head", head_sha,
+            "--verdict", "merge-ready", "--review-doc", str(review_doc),
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run("gate", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+        _write(repo, "src/a.txt", "moved\n")
+        new_head = _commit(repo, "move head")
+        denied_state = _pr_state(base_sha, new_head)
+        denied_state["pr_list"] = [_open_pr_entry(12, new_head, base_sha)]
+        denied_state["api"]["repos/owner/repo/pulls/12/files?per_page=100&page=1"] = [
+            {"filename": "src/a.txt"}
+        ]
+        h.set_state(denied_state)
+        proc, payload = h.run("gate", "--token", token, "--pr", 12)
+        assert proc.returncode == 1
+        assert payload["decision"] == "deny"
+
+        proc, status = h.run("status")
+        assert proc.returncode == 0, proc.stderr
+        assert status["merge_ready"] == []
+        assert len(status["stale_merge_ready"]) == 1
+        stale = status["stale_merge_ready"][0]
+        assert stale["reasons"] == ["gate_denied"]
+        assert stale["live_head_sha"] == new_head
+        assert stale["live_base_sha"] == base_sha
+        proc, digest = h.run("digest")
+        assert digest["merge_ready"] == []
+        assert digest["stale_merge_ready"][0]["reasons"] == ["gate_denied"]
+        assert "STALE PR #12" in digest["text"]
+        proc, selected = h.run("select")
+        assert proc.returncode == 0, proc.stderr
+        assert selected["action"] == "start"
+        assert selected["item"]["item_key"] == "pr:12"
+        assert selected["item"]["head_sha"] == new_head
+
+    def test_retargeted_pr_revalidates_against_live_base_ref_oid(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        _git(repo, "checkout", "-b", "release/x", "main")
+        _write(repo, "docs/release.txt", "release\n")
+        release_sha = _commit(repo, "release branch")
+        _git(repo, "checkout", "feat")
+        state = _pr_state(base_sha, head_sha)
+        state["pr_view"]["12"]["baseRefName"] = "release/x"
+        state["pr_list"] = [_open_pr_entry(12, head_sha, release_sha)]
+        state["pr_list"][0]["baseRefName"] = "release/x"
+        state["api"]["repos/owner/repo/git/ref/heads/release/x"] = {
+            "object": {"sha": release_sha}
+        }
+        h = Harness(tmp_path, repo, state)
+        token, _ = _begin(h)
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["base_sha"] == release_sha
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
+        proc, payload = h.run(
+            "review", "--token", token, "--pr", 12, "--head", head_sha,
+            "--verdict", "merge-ready", "--review-doc", str(review_doc),
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run("gate", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["base_sha"] == release_sha
+        proc, status = h.run("status")
+        assert proc.returncode == 0, proc.stderr
+        assert len(status["merge_ready"]) == 1
+        assert status["stale_merge_ready"] == []
+        assert status["merge_ready"][0]["base_sha"] == release_sha
+
     def test_digest_url_uses_repo_remote_host(self, tmp_path):
         repo, base_sha, head_sha = _feat_repo(tmp_path)
         _git(repo, "remote", "add", "origin", "https://ghe.example.com/owner/repo.git")
@@ -1704,6 +1787,36 @@ class TestStaleMergeReadyMatrix:
         assert digest["merge_ready"][0]["url"] == (
             "https://ghe.example.com/owner/repo/pull/12"
         )
+
+
+class TestLazyPrFilesObservation:
+    def test_status_and_digest_do_not_fetch_pr_files(self, tmp_path):
+        policy = _policy_text(motions='["backlog"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        pr = _open_pr_entry(8, "a" * 40, main_sha)
+        h = Harness(tmp_path, repo, _state(main_sha, pr_list=[pr]))
+        proc, payload = h.run("status")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run("digest")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert not any(
+            "/pulls/8/files" in " ".join(entry) for entry in h.gh_log()
+        )
+        h.set_state(
+            _state(
+                main_sha,
+                pr_list=[pr],
+                api_extra={
+                    "repos/owner/repo/pulls/8/files?per_page=100&page=1": [
+                        {"filename": "src/a.py"}
+                    ]
+                },
+            )
+        )
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        joined = [" ".join(entry) for entry in h.gh_log()]
+        assert any("/pulls/8/files" in entry for entry in joined)
 
 
 class TestReadOnlyNoWriteMatrix:
@@ -2236,6 +2349,27 @@ class TestCheckTimeout:
         receipts = [row for row in h.ledger_rows() if row["event"] == "receipt"]
         assert receipts and receipts[0]["result"] == "fail"
 
+    def test_policy_check_timeout_kills_process_group_grandchildren(self, tmp_path):
+        marker = tmp_path / "grandchild-ran"
+        checks = (
+            "[[checks]]\n"
+            'name = "slow"\n'
+            "run = '''\n"
+            f"(sleep 2; touch '{marker}') & wait\n"
+            "'''\n"
+            "timeout_seconds = 1\n"
+        )
+        policy = _policy_text(checks=checks)
+        repo, base_sha, head_sha = _feat_repo(tmp_path, policy_text=policy)
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 1
+        assert payload["checks"][0]["result"] == "fail"
+        assert payload["checks"][0]["exit_code"] == 124
+        time.sleep(2.5)
+        assert not marker.exists()
+
 
 class TestLedgerRowValidation:
     def test_empty_and_malformed_rows_are_ledger_corrupt(self, tmp_path):
@@ -2608,6 +2742,38 @@ class TestJobCapTransitions:
         )
         assert proc.returncode == 1
         assert payload["reasons"] == ["cap_reached"]
+
+    def test_pr_sourced_job_create_at_cap_is_denied(self, tmp_path):
+        policy = _policy_text(open_pr_cap=1, motions='["backlog"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        prs = [self._pr(5, main_sha), self._pr(7, main_sha)]
+        h = Harness(tmp_path, repo, _state(main_sha, pr_list=prs))
+        self._seed_merged_pr(h, 5)
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:7", "--motion", "backlog",
+            "--title", "PR 7", "--pr", 7, "--stage", "implemented",
+        )
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["cap_reached"]
+        assert not any(
+            row.get("event") == "job" and row.get("item_key") == "pr:7"
+            for row in h.ledger_rows()
+        )
+
+    def test_pr_sourced_job_create_below_cap_succeeds(self, tmp_path):
+        policy = _policy_text(open_pr_cap=2, motions='["backlog"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        prs = [self._pr(5, main_sha), self._pr(7, main_sha)]
+        h = Harness(tmp_path, repo, _state(main_sha, pr_list=prs))
+        self._seed_merged_pr(h, 5)
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "pr:7", "--motion", "backlog",
+            "--title", "PR 7", "--pr", 7, "--stage", "implemented",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["job_id"]
 
 
 # ---------------------------------------------------------------------------
