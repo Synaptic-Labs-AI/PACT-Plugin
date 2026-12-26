@@ -3622,7 +3622,9 @@ def test_a_refused_round_says_when_its_root_has_moved(tmp_path, capsys, monkeypa
     argv = _begin_argv(root, "r01") if command == "begin" else ["end", *_ARGS, str(root), "--label", "r01"]
     rc, _out, err = run(capsys, *argv)
     moved = _moved_since(command, root, place if to == "aside" else None)
-    lines = [line for line in err.splitlines() if "not a directory" not in line]
+    lines = err.splitlines()
+    if command == "begin":  # its listing of the rounds names the file as well, once
+        lines.remove(review_scratch._not_a_directory_warning(str(root / "r01")))
     what = "target round" if command == "begin" else "round"
     assert rc == review_scratch.REFUSED and lines == [moved] * (to is not None) + [
         f"review-scratch: refused: {what} is not a plain directory inside the root: {_q(root / 'r01')}"
@@ -6960,7 +6962,7 @@ def test_the_changelog_and_command_files_state_the_root_lock():
     ("HELP_BEGIN", "A begin that fails while creating its round removes only the directories it made that are still empty "
                    "and names any other in failed=."),
     ("HELP_SWEEP", "A delete that stops because its aside's name no longer holds the root is not in swept: 'sweep gave up on "
-                   "ASIDE' names it."),
+                   "ASIDE' names it and says that part of it may already be gone."),
     ("HELP_SWEEP", "The summary line's failed= names each entry relative to --parent."),
     ("HELP_SWEEP", "When a deleted root's session made a fresh root at its name meanwhile, a warning says so and that the "
                    "session's earlier rounds are lost."),

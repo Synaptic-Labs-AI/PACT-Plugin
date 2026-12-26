@@ -848,20 +848,23 @@ A root is idle when no single-link file below it was modified or changed (its
 modification or change time) and no directory below it was modified (its
 modification time) within the orphan age; a file with more than one hard link
 never counts, so writes only to hard-linked files (such as git objects a clone
-shares with another checkout) do not keep a root alive; the root's own times
-count only for an empty root with no marker (see below), so a root of only old
-directories is idle. A move or copy into a root is not counted when every
-directory below the root keeps an old modification time and every single-link
-entry and unsearchable directory keeps old modification and change times, since
-a searchable directory is dated by its modification time only and the root's
-own times do not count for a root that holds anything: for example, a
-searchable directory holding an old tree, moved straight into the root's top
-level, or a time-preserving copy of a tree with no single-link file or
-unsearchable directory whose own top directory is the destination or that lands
-at the top level (cp -a src/. dir/, rsync -a src/ dir/, tar -x of an archive
-holding ./, cp -al). A file left with one link when another root's delete
-removes its other name reads as changed then, so a dead root sharing a
-hard-linked file with a root the sweep just deleted waits one more orphan age.
+shares with another checkout) do not keep a root alive, except that a refresh
+of the root's own marker always does (an old marker with a second link is still
+nothing to date), so roots that share one marker file (a cp -al of a root) are
+kept by each other's heartbeat; the root's own times count only for an empty
+root with no marker (see below), so a root of only old directories is idle. A
+move or copy into a root is not counted when every directory below the root
+keeps an old modification time and every single-link entry and unsearchable
+directory keeps old modification and change times, since a searchable directory
+is dated by its modification time only and the root's own times do not count
+for a root that holds anything: for example, a searchable directory holding an
+old tree, moved straight into the root's top level, or a time-preserving copy
+of a tree with no single-link file or unsearchable directory whose own top
+directory is the destination or that lands at the top level (cp -a src/. dir/,
+rsync -a src/ dir/, tar -x of an archive holding ./, cp -al). A file left with
+one link when another root's delete removes its other name reads as changed
+then, so a dead root sharing a hard-linked file with a root the sweep just
+deleted waits one more orphan age.
 A root with nothing to date is kept (no-evidence), except an empty one with no
 marker (see below). A root holding any entry dated over {FUTURE_SLACK_SECONDS / 3600:g} h ahead is kept
 however old its other entries are, while those entries are dated ahead; when
@@ -1104,12 +1107,13 @@ as a JSON escape: \\n, \\t, \\r, \\b and \\f for those five, \\uXXXX for any oth
 such as U+2028. Usage errors from argparse itself echo arguments as typed. The
 summary line's failed= names each entry relative to --parent. A delete that
 stops because its aside's name no longer holds the root is not in swept: 'sweep
-gave up on ASIDE' names it. When a deleted root's session made a fresh root at
-its name meanwhile, a warning says so and that the session's earlier rounds are
-lost. A record file that would pass {SWEEP_CACHE_MAX_BYTES >> 20} MiB drops its oldest records with a
-warning, and a later sweep judges those roots again. After the warnings, a
-'sweep failed "PATH": "ERROR"' line, path and error JSON-quoted, names the full
-path of each entry it failed on.
+gave up on ASIDE' names it and says that part of it may already be gone. When a
+deleted root's session made a fresh root at its name meanwhile, a warning says
+so and that the session's earlier rounds are lost. A record file that would
+pass {SWEEP_CACHE_MAX_BYTES >> 20} MiB drops its oldest records with a warning, and a later sweep
+judges those roots again. After the warnings, a 'sweep failed "PATH": "ERROR"'
+line, path and error JSON-quoted, names the full path of each entry it
+failed on.
 
 The sweep command has no time budget and no entry limit: it walks a root of any
 size to a verdict (the {WALK_DEPTH_LIMIT}-deep limit still applies) and judges again a root a
@@ -3671,9 +3675,10 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
     Each directory's entries are judged before its subdirectories, and the walk
     returns at the first fresh one unless facts' "walk_on" goes on (see
     judge_liveness_fd). Freshness is judged against now; an entry is ahead
-    when it is dated over 1 h past a clock read after its stat. A file is dated by the later of its mtime and ctime, a
-    searchable subdirectory (any x bit) by its mtime, and one with no x bit by the
-    later of its mtime and ctime. A subdirectory that cannot be read gives
+    when it is dated over 1 h past a clock read after its stat. A file is dated
+    by the later of its mtime and ctime (the root's own marker, when it has a
+    second link, by its mtime), a searchable subdirectory (any x bit) by its mtime,
+    and one with no x bit by the later of its mtime and ctime. A subdirectory that cannot be read gives
     "unreadable" when it is searchable; a vanished entry is skipped. A walk that ends with no other
     verdict, found no fresh entry, and skipped one dated over 1 h ahead gives
     no-evidence with FUTURE_DETAIL, however old its other entries are. With a
@@ -3764,9 +3769,13 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
                                 return verdict, []
                         counted = True
                         continue
-                    if st.st_nlink > 1:
+                    linked = st.st_nlink > 1
+                    if linked and not (
+                        fd == root_fd and entry.name == SESSION_MARKER and stat.S_ISREG(st.st_mode)
+                    ):
                         continue
-                    dated = max(st.st_mtime, st.st_ctime)
+                    # A heartbeat sets the marker's mtime; making or removing a link moves only its ctime.
+                    dated = st.st_mtime if linked else max(st.st_mtime, st.st_ctime)
                     if dated > _now() + FUTURE_SLACK_SECONDS:
                         future = True
                         continue
@@ -3775,7 +3784,8 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
                         verdict = fresh(child)
                         if verdict:
                             return verdict, []
-                    counted = True
+                    if not linked:  # a linked marker's heartbeat keeps the root; an old one is no date to delete it by
+                        counted = True
             return None, subdirs
 
         verdict, subdirs = scan(root_fd, display)
@@ -4911,14 +4921,15 @@ class _SweepCandidate:
             return self.quiet_skip(reason, tail)
         return self.unjudged_walk(reason, self.fd, tail=tail, keep=keep)
 
-    def renamed_away(self):
+    def renamed_away(self, deleting=False):
         """Report an aside that left its name while this sweep held it (a begin took it back,
         or someone moved it): no place is named for it, and nothing is said of what is at
-        that name now, if anything."""
+        that name now, if anything. deleting: this sweep had begun its delete."""
         self.warnings.append(
             f"{WARNING_PREFIX}sweep gave up on {quoted(self.new_display)}: its name no "
             "longer holds the directory this sweep was working on, so what that directory still holds "
             "is kept where it now is"
+            + ("; this sweep had begun to delete it, so part of it may already be gone" if deleting else "")
         )
         return self.skip(ASIDE_MOVED)
 
@@ -5512,7 +5523,7 @@ class _SweepCandidate:
         )
         if [item[1] for item in failures] == [ASIDE_MOVED]:
             # A begin took the aside back as its root, or it was moved, while this delete was stopped.
-            return self.renamed_away()
+            return self.renamed_away(deleting=True)
         if failures:
             self._record_undeleted(failures)
         else:

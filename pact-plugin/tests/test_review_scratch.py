@@ -1228,7 +1228,8 @@ def test_a_refused_begin_leaves_the_roots_mode_and_the_round_it_would_have_skipp
     tmp_path, capsys, monkeypatch, setup, says
 ):
     """A begin that refuses changes no permission of the root, so a round that is skipped for its
-    own mode in a shared root is still skipped by the prune that follows."""
+    own mode in a shared root is still skipped by the prune that follows, which finds the
+    session's marker and a newer whole round whatever the set-up did to them."""
     root = make_root(tmp_path)
     rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r2", "--min-free-gb", "0")
     assert rc == 0, err
@@ -1236,6 +1237,8 @@ def test_a_refused_begin_leaves_the_roots_mode_and_the_round_it_would_have_skipp
     skipped = make_round(root, "r1", mtime=1_000, files=("keep.txt",))
     skipped.chmod(0o770)
     root.chmod(0o755)
+    marker = root / review_scratch.SESSION_MARKER
+    session = marker.read_text(encoding="utf-8")
     with monkeypatch.context() as patch:
         setup(patch, root, root / "r2")
         rc, out, err = run(
@@ -1243,8 +1246,11 @@ def test_a_refused_begin_leaves_the_roots_mode_and_the_round_it_would_have_skipp
         )
     assert (rc, out) == (review_scratch.REFUSED, "") and says in err, err
     assert stat.S_IMODE(root.stat().st_mode) == 0o755, err
-    _rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
-    assert (skipped / "keep.txt").is_file(), err
+    marker.write_text(session, encoding="utf-8")
+    (root / "r2").rename(tmp_path / "used")
+    make_round(root, "r2", mtime=2_000)
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
+    assert rc == 0 and (skipped / "keep.txt").is_file(), err
 
 
 @pytest.mark.parametrize(("arm", "code"), [
@@ -4213,6 +4219,10 @@ def _retarget_after_the_round_check(tmp_path, link, victim_parent, monkeypatch):
     monkeypatch.setattr(review_scratch, "check_dir_safety", retargeting_check)
 
 
+def _assert_retargeted(link, victim_root):
+    assert os.path.realpath(link) == os.path.realpath(victim_root.parent), "the link never moved"
+
+
 def test_end_pins_the_root_against_a_retargeted_parent(
     tmp_path, capsys, monkeypatch
 ):
@@ -4225,6 +4235,7 @@ def test_end_pins_the_root_against_a_retargeted_parent(
         "--session", session, "--label", "r01",
     )
     assert rc == 0, err
+    _assert_retargeted(link, victim_root)
     assert out == ""
     assert not (real_root / "r01").exists()
     assert (victim_root / "r01" / "tmp" / "keep.txt").is_file()
@@ -4249,6 +4260,7 @@ def test_begin_pins_the_root_against_a_retargeted_parent(
     assert "pruned=1" in err
     assert not (real_root / "r01").exists()
     assert (real_root / "r02").is_dir()
+    _assert_retargeted(link, victim_root)
     assert (victim_root / "r01" / "tmp" / "keep.txt").is_file()
 
 
@@ -9373,6 +9385,7 @@ def test_sweep_skips_a_foreign_owned_root(tmp_path, capsys, clock, monkeypatch):
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert _reasons(payload).get("pact-review-0a1b2c3d", "<absent>") == "foreign owner"
+    assert not [line for line in err.splitlines() if "warning:" in line and foreign.name in line], err
     assert (foreign / "r01/lane/f.txt").is_file()
     assert not control.exists()
 
@@ -13625,6 +13638,50 @@ def test_a_fresh_hardlink_is_no_evidence_of_activity(tmp_path, capsys, clock):
     assert source.read_text(encoding="utf-8") == "x" and source.stat().st_nlink == 1
 
 
+@pytest.mark.parametrize("case", ["refreshed", "old", "ahead", "below-the-top", "other-name"])
+def test_a_refresh_of_the_roots_own_marker_counts_whatever_its_links(tmp_path, capsys, clock, case):
+    """A heartbeat on a marker with a second link (as cp -al of a root leaves it) keeps the root;
+    such a root with an old marker is still removed, one dated ahead is kept as any other, and no
+    other linked file counts, whatever its name or place."""
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200)
+    marker = root / review_scratch.SESSION_MARKER
+    linked = {"below-the-top": root / "r01" / marker.name, "other-name": root / "notes"}.get(case, marker)
+    if linked != marker:
+        linked.write_text("x", encoding="utf-8")
+    os.link(linked, tmp_path / "second-name")
+    if case == "refreshed":
+        rc, _out, err = run(capsys, "prune", "--session", "0a1b2c3d", "--root", str(root), "--keep", "99")
+        assert rc == 0, err
+    elif case != "old":
+        _age(linked, -AHEAD / HOUR if case == "ahead" else 0)
+    _age(root / "r01", 200)
+    assert os.lstat(linked).st_nlink == 2
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0 and root.is_dir() is (case in ("refreshed", "ahead")), (payload, err)
+    if case == "refreshed":
+        assert _reasons(payload)[root.name] == f"live: {marker}", payload
+    elif case == "ahead":
+        assert _reasons(payload)[root.name] == FUTURE_REASON, payload
+
+
+def test_a_link_made_to_an_old_marker_is_no_heartbeat(tmp_path, capsys, monkeypatch):
+    """Making a link changes the marker's change time only, so a dead root linked just now is
+    removed. The clock is the real one, since no call can set a change time."""
+    now = time.time()
+    monkeypatch.setattr(review_scratch, "_now", lambda: now)
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", files=())
+    (root / "r01").mkdir(mode=0o700)  # no file in it: its own change time would be as new
+    marker = root / review_scratch.SESSION_MARKER
+    os.link(marker, tmp_path / "second-name")
+    for path in (marker, root / "r01"):
+        os.utime(path, (now - 200 * HOUR, now - 200 * HOUR))
+    assert os.stat(marker).st_ctime > now - HOUR
+    rc, payload, err = _sweep(capsys, parent)
+    assert rc == 0 and payload["swept"] == [str(root)] and not root.exists(), (payload, err)
+
+
 # ---------------------------------------------------------------------------
 # More regression arms for sweep, begin, prune and end.
 # ---------------------------------------------------------------------------
@@ -15794,14 +15851,8 @@ def test_an_exit3_hint_never_counts_a_root_in_the_making_as_a_lasting_keep(tmp_p
         (lasting / review_scratch.SESSION_MARKER).write_text("deadbeef\n", encoding="utf-8")
     one_off = None
     if mix == "new-root-and-one-off":
-        # Only busy.txt counts: the marker is hard-linked, and no directory is there to date.
-        one_off = make_session_root(parent, "0a1b2c3f", files=("busy.txt",))
-        os.link(one_off / review_scratch.SESSION_MARKER, tmp_path / "marker-link")
-
-        def emfile(_fd):
-            raise OSError(errno.EMFILE, "Too many open files")
-
-        _wrap_module_stat(monkeypatch, "busy.txt", emfile)
+        one_off = make_session_root(parent, "0a1b2c3f", files=())
+        _fail_listing_of(monkeypatch, one_off, errno.EMFILE)
     changed = os.stat(young).st_ctime
     monkeypatch.setattr(review_scratch, "_now", lambda: changed + 60)
     rc, out, err = run(
@@ -16699,6 +16750,7 @@ def test_a_sweeper_stopped_mid_delete_stops_once_a_begin_renamed_its_aside_back(
     assert warnings == [
         f"review-scratch: warning: sweep gave up on {_q(aside_display)}: its name no longer holds the "
         "directory this sweep was working on, so what that directory still holds is kept where it now is"
+        "; this sweep had begun to delete it, so part of it may already be gone"
     ], warnings
 
 
@@ -19984,7 +20036,8 @@ def test_no_other_keep_reason_brings_the_entry_limit_trigger_by_itself(reason, c
     detail text ('walk-limit', 'mount point at', 'unreadable directory' and an error)
     or from an error before the walk ('marker: ', 'unreadable: ', 'cannot open: '),
     the safety gate's three and a held root's unfinished walk have no constant and
-    are typed here in the shape the sweep prints them."""
+    are typed here as the sweep words them. Each line ends with the default advice;
+    the sweep gives some of these reasons another ending, which is not built here."""
     warning = review_scratch.unjudged_warning("/p/pact-review-0a1b2c3d", reason + cached)
     assert warning.startswith(review_scratch.UNJUDGED_PREFIX), warning
     assert _ENTRY_LIMIT_TRIGGER not in warning, warning
@@ -20907,7 +20960,8 @@ def test_a_dead_sweepers_aside_its_begin_takes_back_during_the_re_check_is_renam
     assert (root / "r01" / "f.txt").is_file() and _asides(parent) == [], err
 
 
-# Nothing can tell another directory at the aside's name apart after the look with the root's name free.
+# Not run: another directory that takes the aside's name after the sweep's look, with the root's name
+# free. The rename moves it to the root's name, and the sweep does not look again to tell the two apart.
 @pytest.mark.parametrize(("moved", "native", "root_name", "other"), [
     ("before", "", root_name, other) for root_name in ("taken", "free") for other in (False, True)
 ] + [
@@ -21333,7 +21387,8 @@ def test_an_aside_gone_once_its_marker_went_is_renamed_away_only_while_its_direc
     assert hooked, "the delete never reached the marker"
     assert len(decided) == 1, ("the delete never decided at the vanished name", decided)
     assert rc == 0 and payload["failed"] == [], err
-    # Only a removed root beside a fresh one lost its rounds.
+    # Only a root removed beside a fresh one is said to have lost its rounds; for one moved away
+    # mid-delete the warning below says part of it may be gone, as r01 is here.
     assert ("earlier rounds are lost" in err) is (after == "removed-and-a-fresh-root-at-its-inode"), err
     if not after.startswith("removed"):
         assert _reasons(payload)[root.name] == review_scratch.ASIDE_MOVED, payload
@@ -21341,6 +21396,7 @@ def test_an_aside_gone_once_its_marker_went_is_renamed_away_only_while_its_direc
         assert (
             f"review-scratch: warning: sweep gave up on {_q(hooked[0])}: its name no longer holds the "
             "directory this sweep was working on, so what that directory still holds is kept where it now is"
+            "; this sweep had begun to delete it, so part of it may already be gone"
         ) in err.splitlines(), err
         kept = root if after == "taken-back" else moved
         assert sorted(os.listdir(kept)) == ["r02"]  # the marker went with the sweeper's unlink
@@ -23590,7 +23646,8 @@ def test_an_error_on_a_live_held_entry_never_calls_it_stale(tmp_path, monkeypatc
     assert (root / "r01" / "live.txt").is_file() and not any("by hand" in line for line in warnings), warnings
 
 
-@pytest.mark.parametrize("code", [errno.EMFILE, errno.EIO], ids=["EMFILE", "EIO"])
+# ESTALE fails the record's match; the other two leave it standing.
+@pytest.mark.parametrize("code", [errno.EMFILE, errno.EIO, errno.ESTALE], ids=["EMFILE", "EIO", "ESTALE"])
 @pytest.mark.parametrize("kind, lookup", [("root", 1), ("aside", 1), ("aside", 2)])
 @pytest.mark.parametrize("by", ["sweep", "begin"])
 def test_a_one_off_error_finding_a_held_entrys_stuck_entry_never_keeps_it_unwalked(
@@ -27041,7 +27098,8 @@ def test_the_changelog_states_what_keeps_a_root_live():
     release note names single-link files and those directories."""
     assert (
         "A root stays live while a file with a single link in it, or a directory below it, changed within the orphan "
-        "age. Writes only to hard-linked files, such as git objects shared with another checkout, do not keep it alive."
+        "age. Writes only to hard-linked files, such as git objects shared with another checkout, do not keep it alive, "
+        "except to its session marker."
     ) in _changelog_entry()
 
 
@@ -27660,6 +27718,7 @@ def test_every_help_text_is_wrapped_to_the_terminal_width(capsys, monkeypatch, c
     past 79 columns."""
     # argparse sizes its usage and subcommand lines from COLUMNS.
     monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setenv("PYTHON_COLORS", "0")  # Python 3.14 colours help under FORCE_COLOR; the codes would count as columns
     with pytest.raises(SystemExit) as stop:
         review_scratch.main([*command, "--help"])
     assert stop.value.code == 0
@@ -28002,7 +28061,9 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "nothing below stops it sooner (such as a directory it cannot read that someone may search, which keeps "
             "the root as that instead), it warns 'contents dated in the future'",
             "a file with more than one hard link never counts, so writes only to hard-linked files (such as git "
-            "objects a clone shares with another checkout) do not keep a root alive;",
+            "objects a clone shares with another checkout) do not keep a root alive, except that a refresh of the "
+            "root's own marker always does (an old marker with a second link is still nothing to date), so roots that "
+            "share one marker file (a cp -al of a root) are kept by each other's heartbeat;",
             "So an aside whose sweeper crashed while deleting it is kept, or renamed back to pact-review-TAG when its "
             "own marker survived and that name is free, until the directories that delete changed are older than the "
             "orphan age, and a later sweep then removes it: a 'found ... live and renamed it back' warning can name "
@@ -28109,9 +28170,9 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "Python's escaped repr), and each quoted text writes a non-printable character as a JSON escape: \\n, "
             "\\t, \\r, \\b and \\f for those five, \\uXXXX for any other, such as U+2028. Usage errors from argparse itself echo arguments as typed. "
             "The summary line's failed= names each entry relative to --parent. A delete that stops because its aside's "
-            "name no longer holds the root is not in swept: 'sweep gave up on ASIDE' names it. When a deleted root's "
-            "session made a fresh root at its name meanwhile, a warning says so and that the session's earlier rounds "
-            "are lost. A record file that would pass 1 MiB drops its oldest records with a warning, and a later sweep "
+            "name no longer holds the root is not in swept: 'sweep gave up on ASIDE' names it and says that part of it may "
+            "already be gone. When a deleted root's session made a fresh root at its name meanwhile, a warning says so "
+            "and that the session's earlier rounds are lost. A record file that would pass 1 MiB drops its oldest records with a warning, and a later sweep "
             "judges those roots again. "
             "After the warnings, a 'sweep failed \"PATH\": \"ERROR\"' line, path and error "
             "JSON-quoted, names the full path of each entry it failed on.",
