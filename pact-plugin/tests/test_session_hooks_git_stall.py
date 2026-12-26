@@ -25,7 +25,23 @@ Summary: The session hooks, each run as its own process with a `git` on PATH
          commit the command does not place is blocked before git is
          launched; `git commit -a` reads the changed file from the work
          tree; and a git that cannot be launched blocks the commit at the
-         list.
+         list. What three Bugbot threads found in the commit check, and the
+         shapes of the same family the review added, each with the real
+         hook: a commit with an environment name that places nothing, set
+         to a value the command does not show, is scanned with the key
+         named; a commit naming paths asks for the paths it writes alone
+         and is left to git, and with a brace in its path asks for the two
+         paths the shell makes and names the key; a directory a backquoted
+         command computes leaves the commit unplaced with git launched not
+         once; and a git command held in a variable is asked of the
+         repository its words name. What a later review lane found in that
+         reader, each with the real hook: a shift in arithmetic and a
+         commit on the next line, asked of the checkout with the key
+         named; three wrapper shapes naming another repository, asked
+         there, and a wrapper directory the command does not show, left
+         unplaced with git launched not once; an echo written to a file,
+         left alone with git launched not once; and a commit after
+         `unset V; cd "$V"`, asked of the checkout with the key named.
 Used by: pytest. Real hook scripts and real repositories; the fake git is
          tests/fixtures/fake_git.py, the frames tests/fixtures/role_frames.py.
          No resolver is patched. About 54 s of real waits: eight waits of
@@ -43,7 +59,7 @@ Used by: pytest. Real hook scripts and real repositories; the fake git is
 Counter-test, measured by a source-only revert of the note (both production
 files, git_helpers.py and project_scope.py, restored from the base commit,
 these tests left in place):
-  this file alone (63 tests): 30 failed, 31 passed, 2 errors. Red: the five
+  this file alone (75 tests): 30 failed, 43 passed, 2 errors. Red: the five
     blocked or launch-count arms, which each wait more than once (the blocked
     start, the nested worktree blocked only there, the include FIFO, the
     listing that stalls alone, the first prompt); the thirteen arms of the
@@ -58,10 +74,11 @@ these tests left in place):
     error through to the hook.
     The errors are the two cache arms, for the hooks.json cache and for the
     note, whose fills read what the pre-fix helper does not keep. Green: the
-    healthy and fast-refusal arms and the twenty-five other commit-check
-    arms; the commit check is not one of the reverted files.
-  with tests/test_git_unanswered_note.py in one session (122 tests):
-    30 failed, 31 passed, 120 errors.
+    healthy and fast-refusal arms and the thirty-seven other commit-check
+    arms, twelve of them the Bugbot and lane shapes; the check is not one of
+    the reverted files.
+  with tests/test_git_unanswered_note.py in one session (134 tests):
+    30 failed, 43 passed, 120 errors.
 """
 
 from __future__ import annotations
@@ -720,6 +737,226 @@ def test_a_commit_that_stages_every_change_reads_the_work_tree_copy(tmp_path):
         "main rev-parse --show-toplevel",
         "main check-ignore -q .env",
     ]
+
+
+# A key in a file that is in HEAD before the commit a line names.
+_KEY_IN_HEAD = 'old = "' + "sk-" + "y" * 24 + '"\n'
+
+
+def _tracked_files(world, files):
+    """Files written in the world's checkout and committed there."""
+    for name, text in files.items():
+        (world.project / name).parent.mkdir(parents=True, exist_ok=True)
+        (world.project / name).write_text(text, encoding="utf-8")
+    real_git("add", "-A", cwd=world.project)
+    real_git("commit", "-qm", "tracked files", cwd=world.project)
+
+
+def test_b1_the_real_hook_scans_a_commit_with_an_excluded_git_name(tmp_path):
+    """B1 (any GIT_ value unplaces the commit): the real hook, as its own
+    process. `GIT_AUTHOR_NAME` set to a variable that is set nowhere moves
+    no repository: the commit is scanned where it runs, the key staged there
+    is named, and every question is asked in the checkout. Before, the hook
+    blocked it as an unknown repository and asked nothing."""
+    world = fake_git.world(tmp_path)
+    _key_staged_in_the_checkout(world)
+    fake_git.fake_git(world.bin, world.log, "real")
+
+    checked = _check(world, 'GIT_AUTHOR_NAME="$PACT_UNSET" git commit -m x')
+
+    assert checked.out == {}, checked.out
+    assert checked.proc.returncode == 2, (checked.proc.returncode, checked.proc.stderr)
+    assert "SACROSANCT VIOLATION: Potential OpenAI API key in k.py" in checked.proc.stderr
+    assert "COMMIT CHECK INCOMPLETE" not in checked.proc.stderr, checked.proc.stderr
+    labels = fake_git.names(main=world.project)
+    assert fake_git.launches(world.log, labels) == _asked_in("main")
+
+
+def test_b2_the_real_hook_asks_for_what_a_commit_naming_paths_writes(tmp_path):
+    """B2 (pathspecs scan every tracked file): the real hook, as its own
+    process. ``git commit -m x .`` in a checkout where src/old.py holds a key
+    that is in HEAD, unchanged, and src/a.py is modified: the hook asks git
+    for the paths the commit writes, then for the top of the work tree and
+    the ignore rule, reads src/a.py alone from the work tree, and leaves the
+    commit to git. Before, it asked for the staged list and for every
+    tracked file under the paths, and the old key blocked the commit."""
+    world = fake_git.world(tmp_path)
+    _tracked_files(world, {".gitignore": ".env\n", "k.py": "k = 1\n", "src/a.py": "a = 1\n",
+                           "src/old.py": _KEY_IN_HEAD})
+    (world.project / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+    fake_git.fake_git(world.bin, world.log, "real")
+
+    checked = _check(world, "git commit -m x .")
+
+    assert checked.out == {"suppressOutput": True}, checked.proc.stderr
+    assert checked.proc.returncode == 0, (checked.proc.returncode, checked.proc.stderr)
+    assert fake_git.launches(world.log, world.labels) == [
+        "main diff --name-only --diff-filter=d -z HEAD -- .",
+        "main rev-parse --show-toplevel",
+        "main check-ignore -q .env",
+    ]
+
+
+def test_b2_the_real_hook_reads_a_brace_in_a_path_as_the_shell_expands_it(tmp_path):
+    """B2 (pathspecs scan every tracked file), found while it was fixed: the
+    real hook, as its own process. ``git commit -m x src/{a,b}.py`` in a
+    checkout where src/a.py and src/b.py are modified and the work-tree copy
+    of src/b.py holds a key: the shell hands git two paths, so the hook asks
+    git for those two, reads both from the work tree and names the key.
+    Before, it handed git the one word with the braces, which names nothing,
+    and left the commit to git."""
+    world = fake_git.world(tmp_path)
+    _tracked_files(world, {".gitignore": ".env\n", "k.py": "k = 1\n", "src/a.py": "a = 1\n",
+                           "src/b.py": "b = 1\n"})
+    (world.project / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+    # Built by pieces so this file holds no key itself.
+    (world.project / "src" / "b.py").write_text('b = "' + "sk-" + "y" * 24 + '"\n',
+                                                encoding="utf-8")
+    fake_git.fake_git(world.bin, world.log, "real")
+
+    checked = _check(world, "git commit -m x src/{a,b}.py")
+
+    assert checked.out == {}, checked.proc.stderr
+    assert checked.proc.returncode == 2, (checked.proc.returncode, checked.proc.stderr)
+    assert "SACROSANCT VIOLATION: Potential OpenAI API key in src/b.py" in checked.proc.stderr
+    assert fake_git.launches(world.log, world.labels) == [
+        "main diff --name-only --diff-filter=d -z HEAD -- src/a.py src/b.py",
+        "main rev-parse --show-toplevel",
+        "main check-ignore -q .env",
+    ]
+
+
+def test_e1_a_backquoted_directory_leaves_the_commit_unplaced_in_the_real_hook(tmp_path):
+    """E1 (the lead's extension): the real hook, as its own process. The
+    command ``git -C `pwd` commit -m x`` with a key staged in the checkout:
+    the repository is computed when the command runs, so the commit is not
+    placed; the hook exits 2 as an incomplete check and launches git not
+    once. Before, it exited 0, launched git not once either, and bash
+    committed the key."""
+    world = fake_git.world(tmp_path)
+    _key_staged_in_the_checkout(world)
+    fake_git.fake_git(world.bin, world.log, "real")
+
+    checked = _check(world, "git -C `pwd` commit -m x")
+
+    assert checked.out == {}, checked.out
+    assert checked.proc.returncode == 2, (checked.proc.returncode, checked.proc.stderr)
+    assert "COMMIT CHECK INCOMPLETE" in checked.proc.stderr, checked.proc.stderr
+    assert "Potential OpenAI API key" not in checked.proc.stderr, checked.proc.stderr
+    assert fake_git.launches(world.log, world.labels) == []
+
+
+def test_e2_the_real_hook_scans_a_git_command_held_in_a_variable(tmp_path):
+    """E2 (the lead's extension): the real hook, as its own process.
+    ``G="git -C <other> commit"; $G -m x`` with a key staged in the other
+    repository and nothing in the checkout: the variable's words are the
+    command, every question is asked in the other repository, and the key is
+    named. Before, the hook exited 0 and asked nothing."""
+    world = fake_git.world(tmp_path)
+    other = _other_repo_with_a_staged_file(world.root, "other")
+    fake_git.fake_git(world.bin, world.log, "real")
+
+    checked = _check(world, f'G="git -C {other} commit"; $G -m x')
+
+    assert checked.out == {}, checked.out
+    assert checked.proc.returncode == 2, (checked.proc.returncode, checked.proc.stderr)
+    assert "SACROSANCT VIOLATION: Potential OpenAI API key in k.py" in checked.proc.stderr
+    labels = fake_git.names(main=world.project, other=other)
+    assert fake_git.launches(world.log, labels) == _asked_in("other")
+
+
+def test_n1_the_real_hook_reads_the_commit_after_a_shift_in_arithmetic(tmp_path):
+    """N1 (a `<<` in arithmetic taken for a here-document): the real hook, as
+    its own process. ``x=$(( 1 << 2 )); echo $x`` and ``git commit -m msg``
+    on the next line, with a key staged in the checkout: the commit is asked
+    of the checkout and the key is named. Before, the second line was
+    skipped as the body of a here-document and the hook exited 0."""
+    world = fake_git.world(tmp_path)
+    _key_staged_in_the_checkout(world)
+    fake_git.fake_git(world.bin, world.log, "real")
+
+    checked = _check(world, 'x=$(( 1 << 2 )); echo $x\ngit commit -m msg')
+
+    assert checked.out == {}, checked.proc.stderr
+    assert checked.proc.returncode == 2, (checked.proc.returncode, checked.proc.stderr)
+    assert "SACROSANCT VIOLATION: Potential OpenAI API key in k.py" in checked.proc.stderr
+    assert fake_git.launches(world.log, world.labels) == _asked_in("main")
+
+
+@pytest.mark.parametrize("shape", [
+    "sudo -u user --chdir={other} git commit -m y", "env --chdir={other} git commit -m y",
+    "timeout 5 sudo --chdir={other} git commit -m y",
+], ids=["sudo-after-user", "env-long", "timeout-sudo"])
+def test_n3_the_real_hook_asks_of_the_directory_a_wrapper_names(tmp_path, shape):
+    """N3 (a wrapper's directory option read only right after the wrapper):
+    the real hook, as its own process, reading the line; nothing runs the
+    wrapper. The key is staged in the other repository and nothing in the
+    checkout: every question is asked there and the key is named. Before,
+    the checkout was asked and the hook exited 0."""
+    world = fake_git.world(tmp_path)
+    other = _other_repo_with_a_staged_file(world.root, "other")
+    fake_git.fake_git(world.bin, world.log, "real")
+
+    checked = _check(world, shape.replace("{other}", str(other)))
+
+    assert checked.out == {}, checked.proc.stderr
+    assert checked.proc.returncode == 2, (checked.proc.returncode, checked.proc.stderr)
+    assert "SACROSANCT VIOLATION: Potential OpenAI API key in k.py" in checked.proc.stderr
+    labels = fake_git.names(main=world.project, other=other)
+    assert fake_git.launches(world.log, labels) == _asked_in("other")
+
+
+def test_n3_the_real_hook_leaves_unplaced_a_directory_it_cannot_read(tmp_path):
+    """N3: the real hook, as its own process. ``env --chdir="$PACT_UNSET" git
+    commit -m y`` with a key staged in the checkout: the directory is a
+    value the command does not show, so the commit is not placed; the hook
+    exits 2 as an incomplete check and launches git not once."""
+    world = fake_git.world(tmp_path)
+    _key_staged_in_the_checkout(world)
+    fake_git.fake_git(world.bin, world.log, "real")
+
+    checked = _check(world, 'env --chdir="$PACT_UNSET" git commit -m y')
+
+    assert checked.out == {}, checked.proc.stderr
+    assert checked.proc.returncode == 2, (checked.proc.returncode, checked.proc.stderr)
+    assert "COMMIT CHECK INCOMPLETE" in checked.proc.stderr
+    assert "`$PACT_UNSET`" in checked.proc.stderr
+    assert fake_git.launches(world.log, world.labels) == []
+
+
+def test_n5_the_real_hook_leaves_an_echo_written_to_a_file(tmp_path):
+    """N5 (an echo redirected to a file blocked the commit): the real hook,
+    as its own process. ``echo git commit > notes.txt`` with a key staged in
+    the checkout: the echo's output goes to a file nothing on the line runs,
+    so git is launched not once and the line is left to the shell. Before,
+    the echo was read as commands and the key was named."""
+    world = fake_git.world(tmp_path)
+    _key_staged_in_the_checkout(world)
+    fake_git.fake_git(world.bin, world.log, "real")
+
+    checked = _check(world, "echo git commit > notes.txt")
+
+    assert checked.out == {"suppressOutput": True}, checked.proc.stderr
+    assert checked.proc.returncode == 0, (checked.proc.returncode, checked.proc.stderr)
+    assert fake_git.launches(world.log, world.labels) == []
+
+
+def test_n6_the_real_hook_scans_the_session_directory_after_an_unset_cd(tmp_path):
+    """N6 (an unset variable for `cd`): the real hook, as its own process.
+    ``unset V; cd "$V" && git commit -m x`` with a key staged in the
+    checkout: ``cd ""`` keeps the directory, so the commit is asked of the
+    checkout and the key is named. Before, the hook blocked it as a commit
+    whose repository it could not read, naming the variable."""
+    world = fake_git.world(tmp_path)
+    _key_staged_in_the_checkout(world)
+    fake_git.fake_git(world.bin, world.log, "real")
+
+    checked = _check(world, 'unset V; cd "$V" && git commit -m x')
+
+    assert checked.out == {}, checked.proc.stderr
+    assert checked.proc.returncode == 2, (checked.proc.returncode, checked.proc.stderr)
+    assert "SACROSANCT VIOLATION: Potential OpenAI API key in k.py" in checked.proc.stderr
+    assert fake_git.launches(world.log, world.labels) == _asked_in("main")
 
 
 def test_a_git_that_cannot_be_launched_blocks_the_commit(tmp_path):

@@ -24,6 +24,19 @@ Tests cover:
     command and in a string handed to a shell, the directory a variable, an
     `export` or a wrapper's own option names, what the commit reads from the
     work tree, and a commit that is not placed (TestWhatTheCommandShows)
+12. what three Bugbot threads found in that reader and the shapes of the
+    same family the review added: the environment names that place a
+    commit, what a commit naming paths reads (a brace in a path expanded
+    as the shell expands it), a `git` among the words of another command
+    reading its option values, a command substitution in a placing
+    option, and a git command held in a variable or named by `echo` in a
+    substitution (TestWhatBugbotFound)
+13. what a later review lane found in that reader: a `<<` in shell
+    arithmetic taken for a here-document, a here-document that never
+    ends, an unchanged tracked key under the paths, a wrapper's directory
+    option read only right after the wrapper, the fallback of one command
+    without an arm, an echo redirected to a file, and an unset variable
+    for `cd` (TestWhatTheLaneAdded)
 """
 import io
 import json
@@ -2488,7 +2501,7 @@ class TestWhatTheCommandShows:
         import git_commit_check
 
         assert git_commit_check._commits_in(
-            "find . -exec git commit -m x \\;", selection=True) == [([], {}, (False, []))]
+            "find . -exec git commit -m x \\;", selection=True) == [([], {}, (False, [], False))]
 
     # ---- variables (single quotes stay as written; the line's assignments
     # are read before the environment; a prefix assignment is for the
@@ -2571,14 +2584,22 @@ class TestWhatTheCommandShows:
         assert git_commit_check._commits_in('VAR=/line; eval \'cd "$VAR" && git commit\'') == [
             (["-C", "/line"], {})]
 
-    def test_an_unset_variable_is_set_nowhere_from_there_on(self, monkeypatch):
-        """`unset` ends what the line assigned and what the environment
-        held: the commit after it is not placed."""
+    def test_an_unset_variable_is_empty_from_there_on(self, monkeypatch):
+        """N6 (an unset variable for `cd`): `unset` ends what the line
+        assigned and what the environment held. A name the shell did not set
+        expands to nothing, and `cd ""` keeps the directory, so the commit is
+        scanned where the session sits; `git -C ""` is asked of an empty
+        directory, which git refuses. Before, the commit was left unplaced.
+        A name set nowhere on the line still is."""
         import git_commit_check
 
+        monkeypatch.delenv("PACT_UNSET_REPOSITORY", raising=False)
         monkeypatch.setenv("REPO", "/environment")
-        answer = git_commit_check._commits_in('REPO=/line; unset REPO; cd "$REPO" && git commit')
-        assert answer[0][0] is None and "`$REPO`" in answer[0][1], answer
+        assert git_commit_check._commits_in(
+            'REPO=/line; unset REPO; cd "$REPO" && git commit') == [([], {})]
+        assert git_commit_check._commits_in('unset REPO; git -C "$REPO" commit') == [(["-C", ""], {})]
+        answer = git_commit_check._commits_in('cd "$PACT_UNSET_REPOSITORY" && git commit')
+        assert answer[0][0] is None and "`$PACT_UNSET_REPOSITORY`" in answer[0][1], answer
 
     # ---- braces, quoted strings, a wrapper's own directory
 
@@ -2635,36 +2656,36 @@ class TestWhatTheCommandShows:
     # ---- what a commit reads besides the index
 
     @pytest.mark.parametrize("command, reads", [
-        ("git commit -m x", (False, [])),
-        ("git commit -a -m x", (True, [])),
-        ("git commit -am x", (True, [])),
-        ("git commit -sam x", (True, [])),
-        ("git commit --all --no-verify -m x", (True, [])),
-        ("git commit -p -m x", (True, [])),
-        ("git commit --interactive", (True, [])),
-        ("git commit --no-all -m x", (False, [])),
-        ("git commit -m x k.py", (False, ["k.py"])),
-        ("git commit -m x -- k.py", (False, ["k.py"])),
-        ("git commit -m x -- -weird.py", (False, ["-weird.py"])),
-        ("git commit -i -m x k.py", (False, ["k.py"])),
-        ("git commit -o -m x k.py", (False, ["k.py"])),
-        ("git commit --author a -m x k.py", (False, ["k.py"])),
-        ("git commit --no-message k.py", (False, ["k.py"])),
-        ("git commit -m x -u k.py", (False, ["k.py"])),
-        ("git commit -m x -S k.py", (False, ["k.py"])),
-        ("git commit -m x --gpg-sign k.py", (False, ["k.py"])),
-        ("git commit -m x --trailer t k.py", (False, ["k.py"])),
-        ("git commit -m x --cleanup x k.py", (False, ["k.py"])),
-        ("git commit -m x -U 3 k.py", (False, ["k.py"])),
-        ("git commit -m x --unknown k.py", (False, ["k.py"])),
-        ("git commit -F - -m x", (False, [])),
-        ("git commit -m -a", (False, [])),
-        ("git commit -m x -", (False, [])),
-        ("git commit -m x $FILE", (True, [])),
-        ("git commit --pathspec-from-file=list -m x", (True, [])),
-        ("git commit --pathspec-from-file list -m x", (True, [])),
-        ("timeout 5 git commit -a -m x", (True, [])),
-        ('sh -c "git commit -m x k.py"', (False, ["k.py"])),
+        ("git commit -m x", (False, [], False)),
+        ("git commit -a -m x", (True, [], False)),
+        ("git commit -am x", (True, [], False)),
+        ("git commit -sam x", (True, [], False)),
+        ("git commit --all --no-verify -m x", (True, [], False)),
+        ("git commit -p -m x", (True, [], False)),
+        ("git commit --interactive", (True, [], False)),
+        ("git commit --no-all -m x", (False, [], False)),
+        ("git commit -m x k.py", (False, ["k.py"], False)),
+        ("git commit -m x -- k.py", (False, ["k.py"], False)),
+        ("git commit -m x -- -weird.py", (False, ["-weird.py"], False)),
+        ("git commit -i -m x k.py", (False, ["k.py"], True)),
+        ("git commit -o -m x k.py", (False, ["k.py"], False)),
+        ("git commit --author a -m x k.py", (False, ["k.py"], False)),
+        ("git commit --no-message k.py", (False, ["k.py"], False)),
+        ("git commit -m x -u k.py", (False, ["k.py"], False)),
+        ("git commit -m x -S k.py", (False, ["k.py"], False)),
+        ("git commit -m x --gpg-sign k.py", (False, ["k.py"], False)),
+        ("git commit -m x --trailer t k.py", (False, ["k.py"], False)),
+        ("git commit -m x --cleanup x k.py", (False, ["k.py"], False)),
+        ("git commit -m x -U 3 k.py", (False, ["k.py"], False)),
+        ("git commit -m x --unknown k.py", (False, ["k.py"], False)),
+        ("git commit -F - -m x", (False, [], False)),
+        ("git commit -m -a", (False, [], False)),
+        ("git commit -m x -", (False, [], False)),
+        ("git commit -m x $FILE", (True, [], False)),
+        ("git commit --pathspec-from-file=list -m x", (True, [], False)),
+        ("git commit --pathspec-from-file list -m x", (True, [], False)),
+        ("timeout 5 git commit -a -m x", (True, [], False)),
+        ('sh -c "git commit -m x k.py"', (False, ["k.py"], False)),
     ], ids=["plain", "dash-a", "bundled", "bundled-signoff", "all", "patch", "interactive",
             "no-all", "path", "separator", "separator-dash", "include", "only", "author",
             "no-message", "untracked-optional", "sign-optional", "gpg-sign-optional",
@@ -3059,16 +3080,19 @@ class TestWhatTheCommandShows:
     # ---- the rest of what this cycle reads, each as far as its refusal
 
     def test_a_here_document_indented_with_tabs_is_not_read_either(self):
-        """The same with `<<-`, whose body may begin with tabs; and a
-        here-document that never ends, whose body runs to the end of the
-        command. The words of a body are not read, and do not make the line
-        a commit the older rule took."""
+        """The same with `<<-`, whose body may begin with tabs. The words of a
+        body are not read, and do not make the line a commit the older rule
+        took. N1: a here-document that never ends has no body to skip; its
+        lines are read as commands, so a commit spelled there is scanned.
+        Before, they were skipped to the end of the command."""
         import git_commit_check
 
         assert git_commit_check._commits_in("cat <<-EOF\n\tgit commit -m x\n\tEOF") == []
         assert git_commit_check._commits_in(
             "git commit -F - <<-EOF\n\tIt's done\n\tEOF") == [([], {})]
-        assert git_commit_check._commits_in("cat <<EOF\ngit commit -m x\ncd /o") == []
+        assert git_commit_check._commits_in("cat <<EOF\ngit commit -m x\ncd /o") == [([], {})]
+        assert git_commit_check._commits_in(
+            "cat <<-EOF\n\tgit commit -m x") == [([], {})]
 
     @pytest.mark.parametrize("command, answer", [
         ('cd /x | cat; VAR="git commit"', (["-C", "/x"], {"VAR": "git commit"})),
@@ -3165,7 +3189,7 @@ class TestWhatTheCommandShows:
         repo = self._repo_with_a_committed_file(tmp_path / "repo", work_tree=_UNSCANNED_KEY)
         monkeypatch.chdir(repo)
         spelled = {"unstaged": ["diff", "--name-only", "--diff-filter=d", "-z"],
-                   "listed": ["ls-files", "-z", "--cached", "--full-name", "--", "k.py"],
+                   "listed": ["diff", "--name-only", "--diff-filter=d", "-z", "HEAD", "--", "k.py"],
                    "root": ["rev-parse", "--show-toplevel"]}
 
         def run_git(argv, **options):
@@ -3185,9 +3209,1159 @@ class TestWhatTheCommandShows:
             git_commit_check.main()
 
         assert exc.value.code == 2
-        assert asked.call_count == (3 if question == "root" else 2), asked.call_args_list
+        # A commit naming paths asks for the staged list not at all; a diff
+        # that fails costs one more question, to see whether a HEAD is there.
+        calls = {"unstaged-error": 2, "unstaged-unanswered": 2, "listed-error": 2,
+                 "listed-unanswered": 1, "root-error": 2, "root-unanswered": 2}
+        scenario = f"{question}-{'error' if answer else 'unanswered'}"
+        assert asked.call_count == calls[scenario], asked.call_args_list
+        if question == "listed" and answer:
+            # HEAD is there, so the refusal of the diff itself is the cause named.
+            assert asked.call_args_list[1].args[0][-4:] == ["rev-parse", "--verify", "--quiet",
+                                                           "HEAD"]
         lines = capsys.readouterr().err.splitlines()
         assert lines[2] == (
             "* COMMIT CHECK INCOMPLETE: the list of files the commit reads from the work "
             f"tree could not be read ({reason}); no file was scanned"), lines
         assert lines[-1] == git_commit_check._WORK_TREE_CLOSER, lines
+
+
+# A key in a file that is in HEAD before the commit a line names.
+_KEY_IN_HEAD = 'old = "' + "sk-" + "y" * 24 + '"\n'
+# The environment names that place a commit (B1), and `GIT_` names that do not.
+_PLACING_NAMES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                  "GIT_OBJECT_DIRECTORY", "GIT_NAMESPACE", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+                  "GIT_CEILING_DIRECTORIES", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS",
+                  "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"]
+_OTHER_GIT_NAMES = ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE",
+                    "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_DATE",
+                    "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_PAGER", "GIT_TERMINAL_PROMPT",
+                    "GIT_ASKPASS", "GIT_SSH_COMMAND", "GIT_TRACE", "GIT_REFLOG_ACTION",
+                    "GIT_DEFAULT_HASH", "GIT_OPTIONAL_LOCKS", "GIT_ATTR_SOURCE", "GIT_INDEX_VERSION",
+                    "GIT_NO_REPLACE_OBJECTS", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                    "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM",
+                    "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"]
+_TRACKED = {"k.py": "k = 1\n", "src/a.py": "a = 1\n", "src/sub/b.py": "b = 1\n",
+            "src/old.py": _KEY_IN_HEAD}
+
+
+class TestWhatBugbotFound:
+    """What three Bugbot threads found in the command reader at d659273d, and
+    the shapes of the same family the lead added to the cycle. B1: any
+    `GIT_` value the command did not show left the commit unplaced. B2: a
+    commit naming paths read every tracked file under the paths and the
+    whole staged list. B3: a `git` among the words of another command read
+    its option values from the exported and prefix variables only. E: a
+    command substitution in an option's value passed unread, and a `git`
+    named by a variable or by a substitution was no command. B2, found
+    while it was fixed: the shell expands a brace in an unquoted path
+    before git sees the word, and the reader handed git the word as it
+    stood. Each arm's
+    docstring names its item. A shape with a wrapper word is read in-process
+    only: the hook's `main()` runs here against the real git, and nothing
+    runs the wrapper."""
+
+    # git on PATH and a home directory of the test's own, as the class before.
+    _isolated = staticmethod(TestWhatTheCommandShows._isolated)
+
+    @staticmethod
+    def _committed(path, tracked_env=False):
+        """A real repository with `.gitignore`, a clean `k.py`, `src/a.py`,
+        `src/sub/b.py` and `src/old.py` committed; `src/old.py` holds a key,
+        in HEAD since before. With `tracked_env`, a `.env` that is tracked
+        although the ignore file lists it."""
+        path.mkdir()
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+
+        def git(*args):
+            subprocess.run(["git", *args], cwd=path, check=True, capture_output=True,
+                           timeout=30)
+
+        git("init", "-q", ".")
+        (path / ".gitignore").write_text(".env\n", encoding="utf-8")
+        git("add", ".gitignore")
+        if tracked_env:
+            (path / ".env").write_text("TOKEN=x\n", encoding="utf-8")
+            git("add", "-f", ".env")
+        for name, text in _TRACKED.items():
+            (path / name).parent.mkdir(parents=True, exist_ok=True)
+            (path / name).write_text(text, encoding="utf-8")
+        git("add", "-A")
+        git(*identity, "commit", "-q", "-m", "init")
+        return path
+
+    @staticmethod
+    def _stage(path, name, text):
+        """A file written and staged in `path`."""
+        (path / name).parent.mkdir(parents=True, exist_ok=True)
+        (path / name).write_text(text, encoding="utf-8")
+        subprocess.run(["git", "add", name], cwd=path, check=True, capture_output=True,
+                       timeout=30)
+
+    # ---- B1: which environment names place a commit
+
+    @pytest.mark.parametrize("name", _PLACING_NAMES)
+    def test_b1_a_placing_name_the_command_does_not_show_leaves_the_commit_unplaced(
+            self, tmp_path, monkeypatch, capsys, name):
+        """B1 (any `GIT_` value unplaces the commit): a name that moves the
+        repository, the work tree, the index, the object store, the way a
+        repository is found or the way a pathspec is matched, set to a value
+        the command does not show, leaves the commit unplaced: exit 2 as an
+        incomplete check that names the variable, and no key is claimed,
+        since nothing is scanned."""
+        self._isolated(tmp_path, monkeypatch)
+        here = TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "here")
+        monkeypatch.chdir(here)
+        monkeypatch.delenv("PACT_UNSET", raising=False)
+        monkeypatch.delenv(name, raising=False)
+
+        code, err = TestWhereTheCommitRuns._run(f'{name}="$PACT_UNSET" git commit -m x', capsys)
+
+        assert code == 2, err
+        assert (f"COMMIT CHECK INCOMPLETE: a commit command in this line could not be read "
+                f"(its repository is unknown: `{name}` is set to `$PACT_UNSET`, which the "
+                "command does not show); no file was scanned") in err, err
+        assert "Potential OpenAI API key" not in err, err
+
+    @pytest.mark.parametrize("name", _OTHER_GIT_NAMES)
+    def test_b1_any_other_git_name_does_not_unplace_the_commit(
+            self, tmp_path, monkeypatch, capsys, name):
+        """B1: a `GIT_` name that moves nothing (who commits, the editor, the
+        pager, a trace, a configuration source) does not leave the commit
+        unplaced, whatever value the command does not show: the commit is
+        scanned where it runs, so a key staged there is named. Before, every
+        `GIT_` name did, and the commit was blocked as an unknown repository
+        without a scan."""
+        self._isolated(tmp_path, monkeypatch)
+        here = TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "here")
+        monkeypatch.chdir(here)
+        monkeypatch.delenv("PACT_UNSET", raising=False)
+        monkeypatch.delenv(name, raising=False)
+
+        code, err = TestWhereTheCommitRuns._run(f'{name}="$PACT_UNSET" git commit -m x', capsys)
+
+        assert code == 2, err
+        assert "SACROSANCT VIOLATION: Potential OpenAI API key in k.py" in err, err
+        assert "COMMIT CHECK INCOMPLETE" not in err, err
+
+    def test_b1_an_excluded_name_with_a_clean_tree_is_left_to_git(
+            self, tmp_path, monkeypatch, capsys):
+        """B1: the same names with nothing to find: the commit is left to
+        git, which commits in the current directory."""
+        self._isolated(tmp_path, monkeypatch)
+        here = TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "here", key=False)
+        monkeypatch.chdir(here)
+        monkeypatch.delenv("PACT_UNSET", raising=False)
+
+        code, err = TestWhereTheCommitRuns._run(
+            'GIT_AUTHOR_NAME="$PACT_UNSET" GIT_CONFIG_COUNT="$PACT_UNSET" git commit -m x',
+            capsys)
+
+        assert code == 0, err
+        assert "VIOLATION" not in err, err
+
+    def test_b1_a_value_the_command_does_not_show_is_left_out_of_the_questions(
+            self, capsys):
+        """B1: a variable the command does not show is left out of the
+        environment of the questions (git itself refuses GIT_CONFIG_COUNT set
+        to such a text); a value the command shows still reaches git. Before,
+        every variable was passed as written."""
+        import git_commit_check
+
+        asked = []
+
+        def run_git(argv, **options):
+            asked.append(options.get("env"))
+            return subprocess.CompletedProcess(argv, 0, stdout=b"")
+
+        for command, present, absent in (
+                ('GIT_PAGER="$PACT_UNSET" git commit -m x', {}, ["GIT_PAGER"]),
+                ('GIT_AUTHOR_NAME="Probe Name" git commit -m x',
+                 {"GIT_AUTHOR_NAME": "Probe Name"}, [])):
+            asked.clear()
+            input_data = {"tool_input": {"command": command}}
+            with (
+                patch("sys.stdin", io.StringIO(json.dumps(input_data))),
+                patch("git_commit_check.run_git", side_effect=run_git),
+                pytest.raises(SystemExit) as exc,
+            ):
+                git_commit_check.main()
+
+            assert exc.value.code == 0 and asked, command
+            # No environment is given when nothing readable is left to give.
+            for given in asked:
+                for name, value in present.items():
+                    assert (given or {}).get(name) == value, command
+                for name in absent:
+                    assert name not in (given or {}), command
+            assert bool(present) == any(given is not None for given in asked), command
+
+    # ---- B2: a commit naming paths reads what git writes
+
+    def test_b2_a_commit_naming_paths_reads_only_what_git_writes(
+            self, tmp_path, monkeypatch, capsys):
+        """B2 (pathspecs scan every tracked file): `git commit -m x .` writes
+        src/a.py alone; src/old.py holds a key that is in HEAD, unchanged.
+        The hook reads src/a.py from the work tree and nothing else, and
+        leaves the commit to git. Before, every tracked file under the paths
+        was read, so the old key blocked the commit."""
+        import git_commit_check
+
+        self._isolated(tmp_path, monkeypatch)
+        here = self._committed(tmp_path / "here")
+        (here / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+        monkeypatch.chdir(here)
+        with patch("git_commit_check.get_work_tree_file_content",
+                   wraps=git_commit_check.get_work_tree_file_content) as read:
+            code, err = TestWhereTheCommitRuns._run("git commit -m x .", capsys)
+
+        assert code == 0, err
+        # Each scan that reads a .py file reads it once: two scans, two reads.
+        assert [call.args[0] for call in read.call_args_list] == [str(here / "src" / "a.py")] * 2
+
+    def test_b2_a_staged_key_outside_the_paths_does_not_block(
+            self, tmp_path, monkeypatch, capsys):
+        """B2: `git commit -m x src/` writes the paths it names and nothing
+        staged outside them. A key staged in k.py, outside the paths, is not
+        written, is not read, and does not block. Before, the whole staged
+        list was scanned for a commit naming paths."""
+        self._isolated(tmp_path, monkeypatch)
+        here = self._committed(tmp_path / "here")
+        self._stage(here, "k.py", _UNSCANNED_KEY)
+        (here / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+        monkeypatch.chdir(here)
+
+        code, err = TestWhereTheCommitRuns._run("git commit -m x src/", capsys)
+
+        assert code == 0, err
+        assert "k.py" not in err, err
+
+    def test_b2_a_key_under_the_paths_blocks(self, tmp_path, monkeypatch, capsys):
+        """B2: a key staged under the paths is written by the commit and
+        is named."""
+        self._isolated(tmp_path, monkeypatch)
+        here = self._committed(tmp_path / "here")
+        self._stage(here, "src/sub/k.py", _UNSCANNED_KEY)
+        monkeypatch.chdir(here)
+
+        code, err = TestWhereTheCommitRuns._run("git commit -m x src/", capsys)
+
+        assert code == 2, err
+        assert "SACROSANCT VIOLATION: Potential OpenAI API key in src/sub/k.py" in err, err
+
+    def test_b2_the_staged_list_is_not_asked_for_a_commit_naming_paths(self, capsys):
+        """B2: for a commit naming paths, with no `--include`, the staged
+        list is neither asked for nor scanned: git writes the named paths
+        only. The paths the commit writes are still asked for."""
+        import git_commit_check
+
+        asked = []
+
+        def run_git(argv, **options):
+            asked.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, stdout=b"")
+
+        input_data = {"tool_input": {"command": "git commit -m x src/a.py"}}
+        with (
+            patch("sys.stdin", io.StringIO(json.dumps(input_data))),
+            patch("git_commit_check.run_git", side_effect=run_git),
+            pytest.raises(SystemExit) as exc,
+        ):
+            git_commit_check.main()
+
+        assert exc.value.code == 0
+        assert not any("cached" in argv for argv in asked), asked
+        assert asked[0][-3:] == ["HEAD", "--", "src/a.py"], asked
+
+    @pytest.mark.parametrize("pathspecs, written", [
+        (["'src/*.py'"], ["src/a.py", "src/sub/b.py"]),
+        ([".", ":!src/sub"], ["src/a.py"]),
+        (["src/a.py", "src/sub"], ["src/a.py", "src/sub/b.py"]),
+        (["src/old.py"], []),
+    ], ids=["glob", "negated", "two-paths", "unchanged"])
+    def test_b2_the_files_read_are_the_files_git_writes_for_a_pathspec(
+            self, tmp_path, monkeypatch, capsys, pathspecs, written):
+        """B2: for a glob and for a negated pathspec, the files the hook
+        reads from the work tree are the paths `git diff --name-only HEAD --
+        <pathspec>` names, and a second world shows git writes exactly those
+        paths and no others. The glob is quoted, as a pathspec written for
+        git is: unquoted, the shell would expand it before git sees it. A
+        path whose file is unchanged is written by no commit and read by
+        none, whatever it holds."""
+        import git_commit_check
+
+        self._isolated(tmp_path, monkeypatch)
+        here = self._committed(tmp_path / "here")
+        there = self._committed(tmp_path / "there")
+        for repo in (here, there):
+            for name, text in (("src/a.py", "a = 2\n"), ("src/sub/b.py", "b = 2\n")):
+                (repo / name).write_text(text, encoding="utf-8")
+        spelled = " ".join(pathspecs)
+        bare = [pathspec.strip("'") for pathspec in pathspecs]
+        named = subprocess.run(["git", "diff", "--name-only", "HEAD", "--", *bare],
+                              cwd=here, capture_output=True, text=True, check=True).stdout.split()
+        assert sorted(named) == sorted(written), named
+        monkeypatch.chdir(here)
+        with patch("git_commit_check.get_work_tree_file_content",
+                   wraps=git_commit_check.get_work_tree_file_content) as read:
+            code, err = TestWhereTheCommitRuns._run(f"git commit -m x -- {spelled}", capsys)
+        assert code == 0, err
+        # Each scan that reads a .py file reads it once: two scans, two reads.
+        assert sorted(os.path.relpath(call.args[0], here) for call in read.call_args_list) == \
+            sorted(written * 2)
+
+        def count():
+            return subprocess.run(["git", "rev-list", "--count", "--all"], cwd=there,
+                                  capture_output=True, text=True).stdout.strip()
+
+        before = count()
+        subprocess.run(["bash", "-c", f"git commit -m x -- {spelled}"], cwd=there,
+                       capture_output=True)
+        if written:
+            changed = subprocess.run(["git", "diff-tree", "--no-commit-id", "--name-only", "-r",
+                                      "HEAD"], cwd=there, capture_output=True, text=True).stdout.split()
+            assert count() != before and sorted(changed) == sorted(written), changed
+        else:
+            assert count() == before
+
+    @staticmethod
+    def _commit_more(path, files):
+        """Files written in `path`, staged and committed there."""
+        for name, text in files.items():
+            TestWhatBugbotFound._stage(path, name, text)
+        subprocess.run(["git", "commit", "-qm", "more"], cwd=path, check=True,
+                       capture_output=True, timeout=30)
+
+    @pytest.mark.parametrize("word, written", [
+        ("src/{a,sub/b}.py", ["src/a.py", "src/sub/b.py"]),
+        ("src/{1..3}.py", ["src/1.py", "src/2.py", "src/3.py"]),
+        ("src/{a,{sub/b,1},old}.py", ["src/a.py", "src/sub/b.py", "src/1.py", "src/old.py"]),
+        ("src/{a,$PACT_B}.py", ["src/a.py", "src/sub/b.py"]),
+    ], ids=["list", "sequence", "nested", "variable"])
+    def test_b2_a_brace_in_a_path_is_expanded_as_the_shell_expands_it(
+            self, tmp_path, monkeypatch, capsys, word, written):
+        """B2 (pathspecs scan every tracked file), found while it was fixed:
+        the shell expands a brace in an unquoted path before git sees the
+        word, so `src/{a,b}.py` commits two files. For a list, a sequence, a
+        nested list and an alternative that is a variable, the files the hook
+        reads from the work tree are the paths the commit writes, and a
+        second world shows bash and git write exactly those. A brace with
+        one item and no sequence is not expanded, by the shell or by the
+        reader. Before, the hook handed git the one word with the braces,
+        which names nothing, and read no file."""
+        import git_commit_check
+
+        self._isolated(tmp_path, monkeypatch)
+        monkeypatch.setenv("PACT_B", "sub/b")
+        here = self._committed(tmp_path / "here")
+        there = self._committed(tmp_path / "there")
+        numbers = {f"src/{number}.py": f"{number} = 1\n" for number in (1, 2, 3)}
+        changed = {"src/a.py": "a = 2\n", "src/sub/b.py": "b = 2\n", "src/old.py": "old = 1\n",
+                   **{name: text.replace(" = 1", " = 2") for name, text in numbers.items()}}
+        for repo in (here, there):
+            self._commit_more(repo, numbers)
+            for name, text in changed.items():
+                (repo / name).write_text(text, encoding="utf-8")
+        monkeypatch.chdir(here)
+        with patch("git_commit_check.get_work_tree_file_content",
+                   wraps=git_commit_check.get_work_tree_file_content) as read:
+            code, err = TestWhereTheCommitRuns._run(f"git commit -m x -- {word}", capsys)
+        assert code == 0, err
+        # Each scan that reads a .py file reads it once: two scans, two reads.
+        assert sorted(os.path.relpath(call.args[0], here) for call in read.call_args_list) == \
+            sorted(written * 2)
+
+        def count():
+            return subprocess.run(["git", "rev-list", "--count", "--all"], cwd=there,
+                                  capture_output=True, text=True).stdout.strip()
+
+        before = count()
+        subprocess.run(["bash", "-c", f"git commit -m x -- {word}"], cwd=there,
+                       capture_output=True)
+        changed_by_git = subprocess.run(
+            ["git", "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"], cwd=there,
+            capture_output=True, text=True).stdout.split()
+        assert count() != before and sorted(changed_by_git) == sorted(written), changed_by_git
+
+    @pytest.mark.parametrize("spelled", ["'src/{a,b}.py'", '"src/{a,b}.py"',
+                                          "src/'{a,b}'.py", "src/\\{a,b\\}.py"],
+                             ids=["single", "double", "part-single", "escaped"])
+    def test_b2_a_brace_inside_quotes_is_left_as_written(
+            self, tmp_path, monkeypatch, capsys, spelled):
+        """B2: a brace inside quotes, or one a backslash quotes, is not
+        expanded by the shell. The word is one path as written, which names
+        no file here; git is asked for it, reads nothing, and the commit is
+        left to git, which refuses the path."""
+        import git_commit_check
+
+        self._isolated(tmp_path, monkeypatch)
+        here = self._committed(tmp_path / "here")
+        for name in ("src/a.py", "src/sub/b.py"):
+            (here / name).write_text("x = 2\n", encoding="utf-8")
+        monkeypatch.chdir(here)
+        with patch("git_commit_check.get_work_tree_file_content",
+                   wraps=git_commit_check.get_work_tree_file_content) as read:
+            code, err = TestWhereTheCommitRuns._run(f"git commit -m x -- {spelled}", capsys)
+        assert code == 0, err
+        assert read.call_args_list == []
+
+    @pytest.mark.parametrize("spelled", ['src/"{a"x,b}.py', 'src/{sub/,}"b".py', "src/{1..600}.py",
+                                          "{a,b}" * 10],
+                             ids=["quoted-inside", "quoted-after", "over-limit", "too-many"])
+    def test_b2_a_brace_beside_a_quote_reads_every_changed_file(
+            self, tmp_path, monkeypatch, capsys, spelled):
+        """B2: a path word with a brace outside quotes in a word that has a
+        quoted part, and one whose brace makes more words than the reader
+        reads (`_BRACE_LIMIT`, 512). The reader cannot expand the first as
+        the shell does, and does not read the second; it reads every tracked
+        file git finds changed, which holds whatever such a commit writes."""
+        import git_commit_check
+
+        self._isolated(tmp_path, monkeypatch)
+        here = self._committed(tmp_path / "here")
+        changed = ["src/a.py", "src/sub/b.py"]
+        for name in changed:
+            (here / name).write_text("x = 2\n", encoding="utf-8")
+        monkeypatch.chdir(here)
+        with patch("git_commit_check.get_work_tree_file_content",
+                   wraps=git_commit_check.get_work_tree_file_content) as read:
+            code, err = TestWhereTheCommitRuns._run(f"git commit -m x -- {spelled}", capsys)
+        assert code == 0, err
+        assert sorted(os.path.relpath(call.args[0], here) for call in read.call_args_list) == \
+            sorted(changed * 2)
+
+    @pytest.mark.parametrize("option, written", [("-m {a,b}.py", ["b.py"]),
+                                                 ("--message {a,b}.py", ["b.py"]),
+                                                 ("-m '{a,b}.py'", []),
+                                                 ('-m "fix {a,b}"', [])],
+                             ids=["short", "long", "quoted", "quoted-message"])
+    def test_b2_a_brace_in_an_options_value_reads_every_changed_file(
+            self, tmp_path, monkeypatch, capsys, option, written):
+        """B2: the shell cuts an unquoted brace in an option's value into
+        several words, and the words after the first are the commit's paths,
+        so `git commit -m {a,b}.py` commits the path `b.py`. Such a commit is
+        read as one that takes every changed file, and a key in the
+        work-tree copy of `b.py` blocks it. A value in quotes is one word, the
+        message, and nothing is read. A second world shows what bash and git
+        write."""
+        import git_commit_check
+
+        self._isolated(tmp_path, monkeypatch)
+        here = self._committed(tmp_path / "here")
+        there = self._committed(tmp_path / "there")
+        for repo in (here, there):
+            self._commit_more(repo, {"b.py": "b = 1\n"})
+        (here / "b.py").write_text(_UNSCANNED_KEY, encoding="utf-8")
+        (there / "b.py").write_text("b = 2\n", encoding="utf-8")
+        monkeypatch.chdir(here)
+        with patch("git_commit_check.get_work_tree_file_content",
+                   wraps=git_commit_check.get_work_tree_file_content) as read:
+            code, err = TestWhereTheCommitRuns._run(f"git commit {option}", capsys)
+
+        def count():
+            return subprocess.run(["git", "rev-list", "--count", "--all"], cwd=there,
+                                  capture_output=True, text=True).stdout.strip()
+
+        before = count()
+        subprocess.run(["bash", "-c", f"git commit {option}"], cwd=there, capture_output=True)
+        if not written:
+            assert count() == before
+            assert code == 0, err
+            assert read.call_args_list == []
+            return
+        changed_by_git = subprocess.run(
+            ["git", "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"], cwd=there,
+            capture_output=True, text=True).stdout.split()
+        assert count() != before and changed_by_git == written, changed_by_git
+        assert code == 2, err
+        assert "SACROSANCT VIOLATION: Potential OpenAI API key in b.py" in err, err
+
+    def test_b2_include_adds_the_staged_list(self, tmp_path, monkeypatch, capsys):
+        """B2: with `-i`, git stages the named paths and commits the index
+        too, so a key staged outside the paths is written and is named."""
+        self._isolated(tmp_path, monkeypatch)
+        here = self._committed(tmp_path / "here")
+        self._stage(here, "k.py", _UNSCANNED_KEY)
+        (here / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+        monkeypatch.chdir(here)
+
+        code, err = TestWhereTheCommitRuns._run("git commit -i -m x src/", capsys)
+
+        assert code == 2, err
+        assert "SACROSANCT VIOLATION: Potential OpenAI API key in k.py" in err, err
+
+    def test_b2_untracked_files_under_the_paths_are_not_read(
+            self, tmp_path, monkeypatch, capsys):
+        """B2: a commit naming paths writes tracked files only; an untracked
+        file under the paths, with a key in it, is neither written nor read."""
+        self._isolated(tmp_path, monkeypatch)
+        here = self._committed(tmp_path / "here")
+        (here / "src" / "new.py").write_text(_UNSCANNED_KEY, encoding="utf-8")
+        (here / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+        monkeypatch.chdir(here)
+
+        code, err = TestWhereTheCommitRuns._run("git commit -m x src/", capsys)
+
+        assert code == 0, err
+
+    def test_b2_a_branch_with_no_commit_has_the_empty_tree_as_its_base(
+            self, tmp_path, monkeypatch, capsys):
+        """B2: git lets a commit name paths on a branch that has no commit
+        yet, and writes those paths alone. The paths are measured from the
+        empty tree there: the named clean path is left to git, and the key
+        staged beside it does not block; naming the key's path blocks."""
+        self._isolated(tmp_path, monkeypatch)
+        here = tmp_path / "here"
+        here.mkdir()
+        subprocess.run(["git", "init", "-q", "."], cwd=here, check=True, capture_output=True,
+                       timeout=30)
+        for name, text in ((".gitignore", ".env\n"), ("a.py", "a = 1\n"),
+                           ("k.py", _UNSCANNED_KEY)):
+            (here / name).write_text(text, encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=here, check=True, capture_output=True,
+                       timeout=30)
+        monkeypatch.chdir(here)
+
+        code, err = TestWhereTheCommitRuns._run("git commit -m x -- a.py", capsys)
+        assert code == 0, err
+        code, err = TestWhereTheCommitRuns._run("git commit -m x -- k.py", capsys)
+        assert code == 2, err
+        assert "SACROSANCT VIOLATION: Potential OpenAI API key in k.py" in err, err
+
+    def test_b2_a_tracked_env_blocks_by_the_ignore_rule_alone(
+            self, tmp_path, monkeypatch, capsys):
+        """B2, the standing rule: in a repository that tracks `.env`, a
+        commit naming paths is blocked by `.env is not ignored by git`, the
+        rule as it is on main (git's check-ignore consults the index). The
+        scan itself names no file: `.env` is outside the paths."""
+        self._isolated(tmp_path, monkeypatch)
+        here = self._committed(tmp_path / "here", tracked_env=True)
+        (here / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+        monkeypatch.chdir(here)
+
+        code, err = TestWhereTheCommitRuns._run("git commit -m x src/", capsys)
+
+        assert code == 2, err
+        assert "SACROSANCT VIOLATION: .env is not ignored by git." in err, err
+        assert "Attempting to commit environment file" not in err, err
+        assert "Potential OpenAI API key" not in err, err
+
+    def test_b2_a_modified_tracked_env_under_the_paths_blocks(
+            self, tmp_path, monkeypatch, capsys):
+        """B2: the same `.env`, modified and named by the commit: git writes
+        it, the hook reads it from the work tree, and it is named."""
+        self._isolated(tmp_path, monkeypatch)
+        here = self._committed(tmp_path / "here", tracked_env=True)
+        (here / ".env").write_text("TOKEN=y\n", encoding="utf-8")
+        monkeypatch.chdir(here)
+
+        code, err = TestWhereTheCommitRuns._run("git commit -m x .", capsys)
+
+        assert code == 2, err
+        assert "SACROSANCT VIOLATION: Attempting to commit environment file: .env" in err, err
+
+    # ---- B3: a wrapped git reads its option values as a direct git does
+
+    @staticmethod
+    def _two_repositories(tmp_path):
+        """A session checkout with nothing staged, a repository with a key
+        staged and one with a clean file staged."""
+        key = TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "key")
+        clean = TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "clean", key=False)
+        here = tmp_path / "here"
+        here.mkdir()
+        return here, key, clean
+
+    @pytest.mark.parametrize("shape", [
+        'REPO={key}; timeout 5 git -C "$REPO" commit -m x',
+        'REPO={key}; xargs -I{} git -C "$REPO" commit -m x',
+        'REPO={key}; stdbuf -oL git --git-dir "$REPO/.git" commit -m x',
+        'REPO={key}; find . -maxdepth 0 -exec git -C "$REPO" commit -m x \\;',
+    ], ids=["timeout", "xargs", "stdbuf-git-dir", "find-exec"])
+    def test_b3_a_wrapped_git_reads_its_options_as_a_direct_git_does(
+            self, tmp_path, monkeypatch, capsys, shape):
+        """B3 (wrapped git ignores shell variables): the hook's environment
+        holds REPO for a clean repository; the line assigns REPO the
+        repository where the key is staged, before a wrapper. The wrapped
+        git's `-C` and `--git-dir` are read with the line's variable, as a
+        direct git's are, and the key is named. Before, they were read from
+        the exported and prefix variables only: the clean repository was
+        scanned and the hook exited 0."""
+        self._isolated(tmp_path, monkeypatch)
+        here, key, clean = self._two_repositories(tmp_path)
+        monkeypatch.chdir(here)
+        monkeypatch.setenv("REPO", str(clean))
+
+        code, err = TestWhereTheCommitRuns._run(shape.replace("{key}", str(key)), capsys)
+
+        assert code == 2, err
+        assert "SACROSANCT VIOLATION: Potential OpenAI API key in k.py" in err, err
+
+    def test_b3_the_same_line_without_the_variable_in_the_environment(
+            self, tmp_path, monkeypatch, capsys):
+        """B3: with REPO in no environment, the line still shows the
+        repository, and the key staged there is named. Before, the commit
+        was left unplaced as an unknown repository."""
+        self._isolated(tmp_path, monkeypatch)
+        here, key, clean = self._two_repositories(tmp_path)
+        monkeypatch.chdir(here)
+        monkeypatch.delenv("REPO", raising=False)
+
+        code, err = TestWhereTheCommitRuns._run(
+            f'REPO={key}; timeout 5 git -C "$REPO" commit -m x', capsys)
+
+        assert code == 2, err
+        assert "SACROSANCT VIOLATION: Potential OpenAI API key in k.py" in err, err
+
+    def test_b3_a_variable_set_nowhere_leaves_a_wrapped_commit_unplaced(
+            self, tmp_path, monkeypatch, capsys):
+        """B3: the shape that already failed closed at d659273d. With the
+        variable in no environment and not on the line, the commit is not
+        placed: exit 2 as an incomplete check that names the variable, and
+        nothing is scanned."""
+        self._isolated(tmp_path, monkeypatch)
+        here, key, clean = self._two_repositories(tmp_path)
+        monkeypatch.chdir(here)
+        monkeypatch.delenv("REPO", raising=False)
+
+        code, err = TestWhereTheCommitRuns._run('timeout 5 git -C "$REPO" commit -m x', capsys)
+
+        assert code == 2, err
+        assert ("COMMIT CHECK INCOMPLETE: a commit command in this line could not be read "
+                "(its repository is unknown: `$REPO` stands for a directory the command "
+                "does not show") in err, err
+        assert "Potential OpenAI API key" not in err, err
+
+    @pytest.mark.parametrize("in_environment, expected", [(False, 2), (True, 0)],
+                             ids=["variable-nowhere", "environment-holds-clean"])
+    def test_b3_an_assignment_before_the_wrapper_is_for_the_environment_only(
+            self, tmp_path, monkeypatch, capsys, in_environment, expected):
+        """B3: bash expands a wrapper's arguments before an assignment
+        written in front of it holds. `REPO=<key repository> timeout 5 git -C
+        "$REPO" commit -m x` reads `$REPO` as the shell does: set nowhere,
+        the commit is not placed (incomplete, naming `$REPO`); with the
+        hook's environment holding a clean repository, that repository is
+        scanned and the commit is left to git, as bash commits there. Before,
+        the assignment fed the words and the key of the line's repository
+        was named for a commit that does not run there."""
+        self._isolated(tmp_path, monkeypatch)
+        here, key, clean = self._two_repositories(tmp_path)
+        monkeypatch.chdir(here)
+        if in_environment:
+            monkeypatch.setenv("REPO", str(clean))
+        else:
+            monkeypatch.delenv("REPO", raising=False)
+
+        code, err = TestWhereTheCommitRuns._run(
+            f'REPO={key} timeout 5 git -C "$REPO" commit -m x', capsys)
+
+        assert code == expected, err
+        assert "Potential OpenAI API key" not in err, err
+        if expected == 2:
+            assert "COMMIT CHECK INCOMPLETE" in err and "`$REPO`" in err, err
+
+    def test_b3_a_string_handed_to_a_shell_sees_the_exported_variables_only(
+            self, tmp_path, monkeypatch, capsys):
+        """B3: the rule of the cycle before stands. A child shell does not
+        see a variable the line assigned without an export, so the `$REPO`
+        in the string is the environment's: the clean repository is scanned
+        and the commit is left to git, as bash commits there."""
+        self._isolated(tmp_path, monkeypatch)
+        here, key, clean = self._two_repositories(tmp_path)
+        monkeypatch.chdir(here)
+        monkeypatch.setenv("REPO", str(clean))
+
+        code, err = TestWhereTheCommitRuns._run(
+            f'REPO={key}; sh -c \'git -C "$REPO" commit -m x\'', capsys)
+
+        assert code == 0, err
+        assert "VIOLATION" not in err, err
+
+    # ---- E: the lead's extension, five shapes of the same family
+
+    @pytest.mark.parametrize("shape", [
+        "git -C $(pwd) commit -m x",
+        "git -C `pwd` commit -m x",
+        "git --git-dir `pwd`/.git commit -m x",
+        "git -C $(pwd)/sub commit -m x",
+        "git -C x`pwd` commit -m x",
+        "timeout 5 git -C `pwd` commit -m x",
+    ], ids=["substitution", "backquotes", "git-dir", "glued-suffix", "glued-prefix",
+            "wrapped"])
+    def test_e1_a_command_substitution_in_a_placing_option_leaves_the_commit_unplaced(
+            self, tmp_path, monkeypatch, capsys, shape):
+        """E1 (the lead's extension; the test lane's `git -C $(pwd) commit`
+        and backquoted `pwd`): the value of `-C`, `--git-dir` or `--work-tree`
+        is computed when the command runs, so the repository is not shown:
+        exit 2 as an incomplete check, and no key is claimed. Before, the
+        subcommand lay past the substitution and no commit was read: exit 0
+        and nothing asked, while bash committed in the current directory."""
+        self._isolated(tmp_path, monkeypatch)
+        here = TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "here")
+        monkeypatch.chdir(here)
+
+        code, err = TestWhereTheCommitRuns._run(shape, capsys)
+
+        assert code == 2, err
+        assert "COMMIT CHECK INCOMPLETE: a commit command in this line could not be read" in err, err
+        assert "Potential OpenAI API key" not in err, err
+
+    @pytest.mark.parametrize("shape, expected", [
+        ("git -C $(pwd) status", 0), ("git commit -m `pwd`", 2),
+        ('git commit -m "$(cat notes.txt)"', 2), ("git -C `pwd` log", 0),
+    ], ids=["status", "backquoted-message", "message", "log"])
+    def test_e1_a_substitution_that_places_nothing_does_not_unplace_a_commit(
+            self, tmp_path, monkeypatch, capsys, shape, expected):
+        """E1: a git command that is not a commit is not blocked by a
+        substitution in its option values; a commit whose message is a
+        command substitution is scanned as before, and a key staged in the
+        current directory is named."""
+        self._isolated(tmp_path, monkeypatch)
+        here = TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "here")
+        monkeypatch.chdir(here)
+
+        code, err = TestWhereTheCommitRuns._run(shape, capsys)
+
+        assert code == expected, err
+        assert ("Potential OpenAI API key in k.py" in err) is (expected == 2), err
+
+    @pytest.mark.parametrize("shape", [
+        'G="git -C {key} commit"; $G -m x',
+        'export G="git -C {key} commit"; $G -m x',
+        'G="git"; $G -C {key} commit -m x',
+    ], ids=["assignment", "export", "name-only"])
+    def test_e2_a_git_command_held_in_a_variable_is_read_as_bash_reads_it(
+            self, tmp_path, monkeypatch, capsys, shape):
+        """E2 (the extension; the test lane's `G="git commit"; $G -m x`): a
+        bare `$G` is split into words as the shell splits its value, so a
+        git command the line keeps in a variable is read: the repository its
+        words name, where the key is staged, is scanned. Before, `$G` was no
+        command word and no commit was read: exit 0 and nothing asked."""
+        self._isolated(tmp_path, monkeypatch)
+        here, key, clean = self._two_repositories(tmp_path)
+        monkeypatch.chdir(here)
+        monkeypatch.delenv("G", raising=False)
+
+        code, err = TestWhereTheCommitRuns._run(shape.replace("{key}", str(key)), capsys)
+
+        assert code == 2, err
+        assert "SACROSANCT VIOLATION: Potential OpenAI API key in k.py" in err, err
+
+    def test_e2_a_variable_the_hook_holds_is_read_as_well(self, tmp_path, monkeypatch, capsys):
+        """E2: a variable the hook's environment holds is read like one the
+        line assigns."""
+        self._isolated(tmp_path, monkeypatch)
+        here, key, clean = self._two_repositories(tmp_path)
+        monkeypatch.chdir(here)
+        monkeypatch.setenv("G", f"git -C {key} commit")
+
+        code, err = TestWhereTheCommitRuns._run("$G -m x", capsys)
+
+        assert code == 2, err
+        assert "SACROSANCT VIOLATION: Potential OpenAI API key in k.py" in err, err
+
+    @pytest.mark.parametrize("shape", [
+        '$(echo git) -C {key} commit -m x',
+        '`echo git` -C {key} commit -m x',
+        '$(echo "git -C {key} commit") -m x',
+    ], ids=["substitution", "backquotes", "several-words"])
+    def test_e3_a_git_name_from_an_echo_substitution_is_read(
+            self, tmp_path, monkeypatch, capsys, shape):
+        """E3 (the extension; the test lane's `$(echo git) commit -m x`): a
+        command name that `echo` produces, in a command substitution or in
+        backquotes, is the output of the echo, as it is for the shell. The
+        git command it names is read, and the key in the repository its
+        words name is named. Before, the name was not read: exit 0 and
+        nothing asked."""
+        self._isolated(tmp_path, monkeypatch)
+        here, key, clean = self._two_repositories(tmp_path)
+        monkeypatch.chdir(here)
+
+        code, err = TestWhereTheCommitRuns._run(shape.replace("{key}", str(key)), capsys)
+
+        assert code == 2, err
+        assert "SACROSANCT VIOLATION: Potential OpenAI API key in k.py" in err, err
+
+    def test_e3_an_echo_substitution_in_a_placing_option_still_leaves_the_commit_unplaced(
+            self, tmp_path, monkeypatch, capsys):
+        """E3: the echo is read where it names the command, not where it
+        gives an option its value: a command substitution in a placing option
+        is a value the reader cannot resolve, and the commit is left
+        unplaced."""
+        self._isolated(tmp_path, monkeypatch)
+        here = TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "here")
+        monkeypatch.chdir(here)
+
+        code, err = TestWhereTheCommitRuns._run("git -C $(echo x) commit -m x", capsys)
+
+        assert code == 2, err
+        assert "COMMIT CHECK INCOMPLETE" in err and "Potential OpenAI API key" not in err, err
+
+    @pytest.mark.parametrize("shape", [
+        '"git" commit -m x', 'G="git commit"; $G -m x', "$(echo git) commit -m x",
+    ], ids=["quoted-name", "variable", "echo"])
+    def test_e4_the_shapes_that_blocked_at_d659273d_still_block(
+            self, tmp_path, monkeypatch, capsys, shape):
+        """E4: the three of the test lane's five shapes that did not let the
+        key through at d659273d: a quoted `git` is the command, and the
+        variable and the echo forms matched the older rule. Each still names
+        the key staged in the current directory."""
+        self._isolated(tmp_path, monkeypatch)
+        here = TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "here")
+        monkeypatch.chdir(here)
+
+        code, err = TestWhereTheCommitRuns._run(shape, capsys)
+
+        assert code == 2, err
+        assert "SACROSANCT VIOLATION: Potential OpenAI API key in k.py" in err, err
+
+
+class TestWhatTheLaneAdded:
+    """What the r17 backend lane found in the cycle-18 reader at d659273d, with
+    the lead's rulings. N1: a `<<` in shell arithmetic was taken for a
+    here-document, and a here-document that never ends skipped the rest of
+    the command. N2: a commit naming paths listed every tracked file under
+    them. N3: a wrapper's directory option was read only right after the
+    wrapper, and only env's short form was known. N4: the per-command
+    fallback had no arm. N5: an echo redirected to a file blocked the commit,
+    and the catch-all of `main()` was named nowhere. N6: an unset variable
+    for `cd` left the commit unplaced. Each arm's docstring names its item.
+    A shape with a wrapper word is read in-process or by the hook only:
+    nothing runs the wrapper, and `sudo` is never run."""
+
+    # git on PATH and a home directory of the test's own, as the classes before.
+    _isolated = staticmethod(TestWhatTheCommandShows._isolated)
+    _committed = staticmethod(TestWhatBugbotFound._committed)
+    _two_repositories = staticmethod(TestWhatBugbotFound._two_repositories)
+    _run = staticmethod(TestWhereTheCommitRuns._run)
+    _key = "SACROSANCT VIOLATION: Potential OpenAI API key in k.py"
+
+    # ---- N1: a shift in arithmetic is no here-document
+
+    @pytest.mark.parametrize("line", [
+        'x=$(( 1 << 2 )); echo $x\ngit commit -m msg',
+        '(( 1 << 2 ))\ngit commit -m x',
+        'z=$(( (1 << 2) + 1 )); echo $z\ngit commit -m msg',
+        'w=$(( $(echo 1) << 2 )); echo $w\ngit commit -m msg',
+        'echo "1 << 2"\ngit commit -m x',
+        'cat <<EOF\ngit commit -m x\nEOF\ngit commit -m y',
+        'x=$(( 1 << EOF ))\ngit commit -m msg\nEOF',
+    ], ids=["shift", "arithmetic-command", "nested", "substitution", "quoted", "here-document",
+            "a-later-line-equals-the-word"])
+    def test_n1_a_shift_in_arithmetic_is_no_here_document(
+            self, tmp_path, monkeypatch, capsys, line):
+        """N1 (a `<<` in shell arithmetic taken for a here-document): with a
+        key staged, the commit on the line after a shift in `$(( ... ))`,
+        after an arithmetic command, with the shift in quotes, and after a
+        true here-document's end line, exits 2 and names the key. The last
+        row has a later line equal to the word after the shift: were the
+        shift a here-document, that line would end its body and the commit
+        before it would be skipped. Before, the rest of the command was
+        skipped as the body of a here-document, and the hook exited 0."""
+        self._isolated(tmp_path, monkeypatch)
+        here = TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "here")
+        monkeypatch.chdir(here)
+
+        code, err = self._run(line, capsys)
+
+        assert code == 2, err
+        assert self._key in err, err
+
+    @pytest.mark.parametrize("body", [
+        "cat <<EOF\ngit commit -m x\nEOF", "cat <<'END'\ngit commit -m x\nEND",
+        "cat <<-EOF\n\tgit commit -m x\n\tEOF",
+    ], ids=["plain", "quoted", "tabbed"])
+    def test_n1_the_body_of_a_here_document_with_an_end_line_is_not_read(
+            self, tmp_path, monkeypatch, capsys, body):
+        """N1: a here-document whose end line is there is still text for its
+        command. A commit spelled in its body is not read: with a clean
+        index the hook asks nothing and exits 0."""
+        self._isolated(tmp_path, monkeypatch)
+        monkeypatch.chdir(self._committed(tmp_path / "here"))
+
+        with patch("git_commit_check.get_staged_files") as listed:
+            code, err = self._run(body, capsys)
+
+        assert code == 0, err
+        listed.assert_not_called()
+
+    def test_n1_a_here_document_that_never_ends_is_read_as_commands(
+            self, tmp_path, monkeypatch, capsys):
+        """N1: a here-document without an end line has no body to skip, so
+        its lines are read as commands. `cat <<EOF` and `git commit -m x` on
+        the next line exits 2 with the key named. Before, the rest of the
+        command was skipped. The shell would not run that commit either:
+        the block is the fail-safe one."""
+        self._isolated(tmp_path, monkeypatch)
+        here = TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "here")
+        monkeypatch.chdir(here)
+
+        code, err = self._run("cat <<EOF\ngit commit -m x", capsys)
+
+        assert code == 2, err
+        assert self._key in err, err
+
+    # ---- N2: an unchanged tracked file under the paths
+
+    def test_n2_an_unchanged_tracked_key_under_the_paths_does_not_block(
+            self, tmp_path, monkeypatch, capsys):
+        """N2 (every tracked file under the paths was read): `src/old.py`
+        holds a key, in HEAD since before, and nothing under the paths
+        writes a key: `git commit -m x .` exits 0 and asks git for the
+        changed paths only. Before, `src/old.py` was read and the commit
+        was blocked."""
+        import git_commit_check
+
+        self._isolated(tmp_path, monkeypatch)
+        here = self._committed(tmp_path / "here")
+        (here / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+        monkeypatch.chdir(here)
+        with patch("git_commit_check.get_work_tree_file_content",
+                   wraps=git_commit_check.get_work_tree_file_content) as read:
+            code, err = self._run("git commit -m x .", capsys)
+
+        assert code == 0, err
+        assert [os.path.relpath(call.args[0], here) for call in read.call_args_list] == [
+            "src/a.py", "src/a.py"], read.call_args_list
+
+    # ---- N3: a wrapper's directory option, wherever it stands
+
+    @pytest.mark.parametrize("command, answer", [
+        ("sudo -u user --chdir=/x git commit -m y", (["-C", "/x"], {})),
+        ("env --chdir=/x git commit -m y", (["-C", "/x"], {})),
+        ("timeout 5 sudo --chdir=/x git commit -m y", (["-C", "/x"], {})),
+        ("env -u NAME --chdir /x git commit -m y", (["-C", "/x"], {})),
+        ("sudo -nD /x git commit -m y", (["-C", "/x"], {})),
+        ("sudo -R /r --chdir=/x git commit -m y", (["-C", "/x"], {})),
+        ("env -S A=1 -C /x git commit -m y", (["-C", "/x"], {"A": "1"})),
+        ("nice -n 5 env --chdir=/x git commit -m y", (["-C", "/x"], {})),
+        ("flock -w 5 /l sudo --chdir=/x git commit -m y", (["-C", "/x"], {})),
+        ("sudo --chdir=a env -C b git commit -m y", (["-C", "a", "-C", "b"], {})),
+        ("sudo --chroot /r --chdir=/x git commit -m y", (["-C", "/x"], {})),
+        ("env --unset NAME --chdir=/x git commit -m y", (["-C", "/x"], {})),
+        ("cd /o; sudo -u user --chdir=/x git commit -m y", (["-C", "/o", "-C", "/x"], {})),
+        ("sudo -- --chdir=/x git commit -m y", ([], {})),
+        ("sudo -C 3 git commit -m y", ([], {})),
+        ("flock /l -c 'git commit -m y'", ([], {})),
+        ("sudo -u user git commit -m y", ([], {})),
+        ("timeout 5 git commit -m x", ([], {})),
+        ("nice -n 3 echo git commit", None),
+    ], ids=["sudo-after-user", "env-long", "timeout-sudo", "env-after-unset", "sudo-bundled",
+            "sudo-after-chroot", "env-split-string", "nice-env", "flock-sudo", "relative-then-relative",
+            "sudo-after-long-chroot", "env-after-long-unset", "after-a-cd", "after-double-dash",
+            "sudo-close-from", "flock-command", "no-directory", "timeout", "nice-echo"])
+    def test_n3_the_reader_on_each_wrapper_shape(self, command, answer):
+        """N3 (a wrapper's directory option read only right after it): the
+        reader's answer for each shape. After an option that takes a value,
+        in the long spelling, bundled, and through nested wrappers, the
+        commit is placed in the directory the wrapper names. After `--` the
+        word is the command sudo runs; sudo's `-C` closes file descriptors
+        and names none. An echo behind a wrapper prints, and is not read."""
+        import git_commit_check
+
+        assert git_commit_check._commits_in(command) == ([] if answer is None else [answer])
+
+    @pytest.mark.parametrize("shape", [
+        "sudo -u user --chdir={x} git commit -m y",
+        "env --chdir={x} git commit -m y",
+        "timeout 5 sudo --chdir={x} git commit -m y",
+        "env -u NAME --chdir {x} git commit -m y",
+        "sudo -nD {x} git commit -m y",
+        "sudo -R /r --chdir={x} git commit -m y",
+        "sudo --chroot /r --chdir={x} git commit -m y",
+        "env --unset NAME --chdir={x} git commit -m y",
+        "env -S A=1 -C {x} git commit -m y",
+        "nice -n 5 env --chdir={x} git commit -m y",
+        "flock -w 5 /tmp/lock sudo --chdir={x} git commit -m y",
+        "stdbuf -o L sudo --chdir={x} git commit -m y",
+        "setsid sudo --chdir={x} git commit -m y",
+        "xargs -I{} sudo --chdir={x} git commit -m y",
+        "sudo --chdir={x} -u user git commit -m y",
+        "nohup sudo --chdir={x} git commit -m y",
+        "time sudo --chdir={x} git commit -m y",
+    ], ids=["sudo-after-user", "env-long", "timeout-sudo", "env-after-unset", "sudo-bundled",
+            "sudo-after-chroot", "sudo-after-long-chroot", "env-after-long-unset", "env-split-string",
+            "nice-env", "flock-sudo", "stdbuf-sudo", "setsid-sudo", "xargs-sudo", "sudo-before-user",
+            "nohup-sudo", "time-sudo"])
+    def test_n3_a_wrappers_directory_option_is_read_wherever_it_stands(
+            self, tmp_path, monkeypatch, capsys, shape):
+        """N3: the key is staged in the directory the wrapper names, and a
+        clean file where the session sits. After an option that takes a
+        value, in the long spelling, bundled, and through nested wrappers,
+        the commit is asked of that directory and the key is named. Before,
+        it was scanned in the session's directory and the hook exited 0.
+        (The hook reads the line; nothing runs the wrapper.)"""
+        self._isolated(tmp_path, monkeypatch)
+        here, key, clean = self._two_repositories(tmp_path)
+        monkeypatch.chdir(here)
+
+        code, err = self._run(shape.replace("{x}", str(key)), capsys)
+
+        assert code == 2, err
+        assert self._key in err, err
+
+    @pytest.mark.parametrize("shape", [
+        "sudo -u user --chdir={x} git commit -m y",
+        "env --chdir={x} git commit -m y",
+        "timeout 5 sudo --chdir={x} git commit -m y",
+    ], ids=["sudo", "env", "timeout-sudo"])
+    def test_n3_the_mirror_names_no_key_of_the_session_directory(
+            self, tmp_path, monkeypatch, capsys, shape):
+        """N3, the mirror: the key is staged where the session sits, and a
+        clean file in the directory the wrapper names. The commit runs there,
+        so the hook exits 0 and names no key. Before, the session's directory
+        was scanned and its key named: a block of a commit of another
+        directory."""
+        self._isolated(tmp_path, monkeypatch)
+        key = TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "key")
+        clean = TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "clean", key=False)
+        monkeypatch.chdir(key)
+
+        code, err = self._run(shape.replace("{x}", str(clean)), capsys)
+
+        assert code == 0, err
+        assert "Potential OpenAI API key" not in err, err
+
+    def test_n3_a_directory_option_the_command_does_not_show_leaves_the_commit_unplaced(
+            self, tmp_path, monkeypatch, capsys):
+        """N3: `env --chdir="$PACT_UNSET" git commit -m y`, with a key staged
+        where the session sits. The directory is a value the command does
+        not show: the commit is not placed, nothing is scanned, and the block
+        names the variable. Before, the option was not known and the key in
+        the session's directory was named for a commit that runs elsewhere."""
+        self._isolated(tmp_path, monkeypatch)
+        monkeypatch.delenv("PACT_UNSET", raising=False)
+        here = TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "here")
+        monkeypatch.chdir(here)
+
+        code, err = self._run('env --chdir="$PACT_UNSET" git commit -m y', capsys)
+
+        assert code == 2, err
+        assert "COMMIT CHECK INCOMPLETE" in err and "`$PACT_UNSET`" in err, err
+        assert "Potential OpenAI API key" not in err, err
+
+    def test_a_here_string_glued_to_its_operator_keeps_its_word(
+            self, tmp_path, monkeypatch, capsys):
+        """Found while N5 was read: a redirection operator glued to the word
+        after it swallowed that word's first character, so `sh <<<$C` reached
+        the reader as `sh C`. The hook's environment holds the line the shell
+        is handed, `git commit`: the word is read whole now, and the key is
+        named. Before, nothing was read and the hook exited 0."""
+        self._isolated(tmp_path, monkeypatch)
+        monkeypatch.setenv("C", "git commit")
+        here = TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "here")
+        monkeypatch.chdir(here)
+
+        code, err = self._run("sh <<<$C", capsys)
+
+        assert code == 2, err
+        assert self._key in err, err
+
+    # ---- N4: the fallback of one command
+
+    def test_n4_the_fallback_of_one_command_answers_what_the_line_no_longer_does(
+            self, tmp_path, monkeypatch, capsys):
+        """N4 (the per-command fallback had no arm): `git status` is read as
+        a git command, so the line is no longer read by the older rule. The
+        command after it holds a string that spells the commit across a
+        newline, which the reader cannot read as commands. The fallback of
+        that command takes it as the older rule did, and the key staged where
+        the session sits is named. Without that layer nothing is read and the
+        hook exits 0."""
+        import git_commit_check
+
+        line = 'git status; cat "git\ncommit -m x"'
+        assert git_commit_check._commits_in(line) == [([], {})]
+        self._isolated(tmp_path, monkeypatch)
+        here = TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "here")
+        monkeypatch.chdir(here)
+
+        code, err = self._run(line, capsys)
+
+        assert code == 2, err
+        assert self._key in err, err
+
+    # ---- N5: what an echo prints is read only when it is executed
+
+    @pytest.mark.parametrize("command", [
+        "echo git commit > notes.txt", "echo git commit >> notes.txt",
+        "echo 'git commit' > notes.txt 2>&1", "printf '%s\\n' 'git commit -m x' > notes.txt",
+        "echo git commit > notes.txt; ls", "echo git commit > notes.txt && ls",
+    ], ids=["write", "append", "with-descriptor", "printf", "then-ls", "and-ls"])
+    def test_n5_an_echo_written_to_a_file_commits_nothing(
+            self, tmp_path, monkeypatch, capsys, command):
+        """N5 (an echo redirected to a file blocked the commit): the echo's
+        output goes to a file that nothing on the line names again. With a
+        key staged, the hook exits 0 and asks nothing. Before, an echo behind
+        a redirection was read as commands and the key was named."""
+        self._isolated(tmp_path, monkeypatch)
+        here = TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "here")
+        monkeypatch.chdir(here)
+
+        with patch("git_commit_check.get_staged_files") as listed:
+            code, err = self._run(command, capsys)
+
+        assert code == 0, err
+        listed.assert_not_called()
+
+    @pytest.mark.parametrize("command, lead", [
+        ("echo git commit | sh", []),
+        ("printf 'git commit -m x\\n' | bash", []),
+        ("echo git commit > s.sh; bash s.sh", []),
+        ("echo git commit > s.sh\nbash s.sh", []),
+        ("echo git commit > s.sh; cat s.sh | sh", []),
+        ("echo git commit > s.sh; sh < s.sh", []),
+        ("echo git commit >(sh)", []),
+        ("cd /o; echo git commit > s.sh; bash s.sh", ["-C", "/o"]),
+        ("cd /o; echo git commit > s.sh; ls", None),
+    ], ids=["pipe-sh", "pipe-bash", "script-then-bash", "script-then-bash-next-line", "cat-into-sh",
+            "sh-reads-it", "process-substitution", "after-a-cd", "after-a-cd-not-run"])
+    def test_n5_an_echo_whose_output_is_executed_is_read_where_it_runs(
+            self, command, lead):
+        """N5: piped into a shell, written into a process substitution, or
+        written to a file that a later command names again: its words run,
+        and the commit among them is read where they run, the directory of
+        the `cd` before them included. The last row writes the file and
+        names it nowhere again: nothing is read."""
+        import git_commit_check
+
+        assert git_commit_check._commits_in(command) == ([] if lead is None else [(lead, {})])
+
+    @pytest.mark.parametrize("command", [
+        "echo git commit | sh", "echo git commit > s.sh; bash s.sh", "echo git commit > s.sh\nbash s.sh",
+    ], ids=["pipe", "script", "script-next-line"])
+    def test_n5_an_echo_whose_output_is_executed_names_the_key(
+            self, tmp_path, monkeypatch, capsys, command):
+        """N5, with the real git: the echo's output is executed, and the key
+        staged where the session sits is named: exit 2."""
+        self._isolated(tmp_path, monkeypatch)
+        here = TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "here")
+        monkeypatch.chdir(here)
+
+        code, err = self._run(command, capsys)
+
+        assert code == 2, err
+        assert self._key in err, err
+
+    # ---- N6: an unset variable for `cd`
+
+    @pytest.mark.parametrize("staged, code", [("here", 2), ("elsewhere", 0)])
+    def test_n6_an_unset_variable_for_cd_keeps_the_directory(
+            self, tmp_path, monkeypatch, capsys, staged, code):
+        """N6 (an unset variable for `cd` left the commit unplaced): `unset V;
+        cd "$V" && git commit -m x`. A name the shell did not set expands to
+        nothing, and `cd ""` keeps the directory, as bash reads it: the
+        commit is scanned where the session sits. The key staged there is
+        named; with a clean file there and the key staged in another
+        directory, the hook exits 0. Before, the commit was not placed and
+        the block named the variable."""
+        self._isolated(tmp_path, monkeypatch)
+        monkeypatch.delenv("V", raising=False)
+        key = TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "key")
+        clean = TestWhatTheCommandShows._repo_with_a_staged_file(tmp_path / "clean", key=False)
+        monkeypatch.chdir(key if staged == "here" else clean)
+
+        found, err = self._run('unset V; cd "$V" && git commit -m x', capsys)
+
+        assert found == code, err
+        assert (self._key in err) == (code == 2), err

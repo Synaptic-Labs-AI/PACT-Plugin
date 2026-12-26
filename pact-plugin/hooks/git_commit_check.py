@@ -13,23 +13,48 @@ Input: JSON from stdin with tool_input containing the command
 Output: Exit code 2 to block, 0 to allow; errors to stderr
 
 The commands taken for a commit: a `git` whose subcommand is `commit`, with
-any options before it, after `cd` words, wrappers and variable assignments;
-the `git commit` among the words of any other command, in a string it hands
-to a shell too; and any other command the rule `git`, whitespace, `commit`
-inside it takes for one, `echo` and `printf` aside. Each commit is scanned
-in the repository it runs in (`_commits_in`) and in what it reads from the
-work tree (`-a`, a path). What the reader does not read is not passed in
-silence:
-- a directory the command does not show (a variable that is set nowhere, a
-  value computed when the command runs, `cd -`, `popd`, a `pushd` without a
-  directory) blocks as an incomplete check that names it;
-- a commit a script or a program makes, and the body of a here-document, are
-  not seen;
+any options before it, after `cd` words, wrappers and variable assignments,
+its name whole or the value of a variable the line assigns; the `git commit`
+among the words of any other command, in a string it hands to a shell too;
+and any other command the rule `git`, whitespace, `commit` inside it takes
+for one, `echo` and `printf` aside. A wrapper's directory option (`env -C`,
+`env --chdir`, `sudo -D`, `sudo --chdir`) is read wherever it stands among
+the wrapper's words, and through nested wrappers. What an echo or a printf
+prints is read as commands when something takes its output: a pipe, into a
+shell or any other command; a process substitution; or a file that a later
+command names again. Each commit is scanned in the repository it runs in
+(`_commits_in`) and in what it writes from the work tree: every tracked file
+it finds changed with `-a`, the paths it names otherwise, a brace in a path
+expanded as the shell expands it. What the reader does not read is not
+passed in silence:
+- a directory or an option value the command does not show (a variable that
+  is set nowhere, a command substitution, `cd -`, `popd`, a `pushd` without
+  a directory) blocks as an incomplete check that names it, and so does an
+  environment name that places the commit (`_PLACING_VARIABLES`) set to a
+  value the command does not show, and a wrapper's directory option set to
+  one;
+- a commit a script or a program makes, the body of a here-document whose
+  end line is there, a command name or a subcommand that a command
+  substitution computes from anything but `echo` of literal words, and a
+  command name built when the command runs, are not seen;
+- a here-document that never ends has no body to skip: its lines are read as
+  commands, and a `<<` in `$(( ... ))` arithmetic is no here-document;
+- a name the line unsets is empty from there on: `cd "$V"` keeps the
+  directory, as in the shell;
+- a long option of a wrapper that `_WRAPPER_VALUE` and `_WRAPPER_FLAG` do
+  not name is read as taking the word after it, unless that is `git`;
+- a path word, or an option's value, with a brace outside quotes in a word
+  that has a quoted part, or one whose brace makes more words than
+  `_BRACE_LIMIT`, is read as naming every changed file, as the reader
+  cannot expand it;
 - a commit that runs in a directory other than the line's own (`ssh` to
   another machine, a container, `find -execdir`), and words that only spell
   `git commit` (`cat "git commit.txt"`), are taken in the line's directory:
   the first can be missed, the second can block a command that commits
-  nothing.
+  nothing;
+- an error outside the reader, caught by `main()`, exits 0 and the commit
+  is allowed, the plugin's fail-open posture; a failure to load this module
+  denies the commit.
 """
 
 from __future__ import annotations
@@ -106,10 +131,12 @@ def _ask(question, where=None, **options):
     words put before the question (`-C <directory>` for each `cd`, then the
     invocation's own option words) and the variables set before `git`, as
     (lead, variables). None asks as the hook always did, in its own directory
-    and with its own environment."""
+    and with its own environment. A variable the command does not show is
+    left out of the environment."""
     lead, variables = where or ((), {})
-    if variables:
-        options["env"] = {**os.environ, **variables}
+    shown = {name: value for name, value in variables.items() if not _placed(value, False)}
+    if shown:
+        options["env"] = {**os.environ, **shown}
     return run_git([*lead, *question], **options)
 
 
@@ -118,9 +145,50 @@ def _ask(question, where=None, **options):
 # builtin written after them in this shell, a `cd` among them.
 _WRAPPERS = frozenset({"sudo", "doas", "env", "nohup", "time", "exec", "command",
                        "builtin", "nice", "ionice"})
+# The words that run the command written after them and are walked for the
+# wrappers among them, `timeout 5 sudo --chdir=/x git commit`.
+_RUNNERS = _WRAPPERS | frozenset({"timeout", "flock", "stdbuf", "setsid", "xargs"})
 # The options of a wrapper that change the directory before its command runs,
 # with the directory as their value: the next word, or attached to them.
-_WRAPPER_DIRECTORY = {"env": frozenset({"-C"}), "sudo": frozenset({"-D", "--chdir"})}
+_WRAPPER_DIRECTORY = {"env": frozenset({"-C", "--chdir"}), "sudo": frozenset({"-D", "--chdir"})}
+# Each wrapper's options, as its man page spells them: those whose value is
+# the word after them or attached with `=`, those that take no value, and how
+# many words stand between its options and its command. A long option in
+# neither table takes the word after it unless that is `git`.
+_WRAPPER_VALUE = {
+    "sudo": frozenset({"-a", "-c", "-C", "-D", "-g", "-h", "-p", "-r", "-R", "-t", "-T", "-u", "-U",
+                       "--auth-type", "--login-class", "--close-from", "--chdir", "--command-timeout",
+                       "--group", "--host", "--other-user", "--prompt", "--role", "--chroot",
+                       "--type", "--user"}),
+    "doas": frozenset({"-u", "-C"}),
+    "env": frozenset({"-u", "-C", "-S", "-P", "--unset", "--chdir", "--split-string", "--argv0"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "ionice": frozenset({"-c", "-n", "-p", "-P", "--class", "--classdata", "--pid", "--pgid"}),
+    "exec": frozenset({"-a"}),
+    "timeout": frozenset({"-s", "-k", "--signal", "--kill-after"}),
+    "flock": frozenset({"-w", "-E", "-c", "--wait", "--timeout", "--conflict-exit-code", "--command"}),
+    "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}),
+    "xargs": frozenset({"-n", "-L", "-P", "-E", "-s", "-d", "-I", "-a", "--max-args", "--max-lines",
+                        "--max-procs", "--eof", "--max-chars", "--delimiter", "--replace", "--arg-file"}),
+}
+_WRAPPER_FLAG = {
+    "sudo": frozenset({"--askpass", "--background", "--bell", "--edit", "--help", "--login",
+                       "--non-interactive", "--preserve-env", "--preserve-groups",
+                       "--remove-timestamp", "--reset-timestamp", "--set-home", "--shell", "--stdin",
+                       "--validate", "--version"}),
+    "env": frozenset({"--ignore-environment", "--null", "--debug", "--list-signal-handling",
+                      "--block-signal", "--default-signal", "--ignore-signal"}),
+    "timeout": frozenset({"--foreground", "--preserve-status", "--verbose", "--help", "--version"}),
+    "flock": frozenset({"--shared", "--exclusive", "--unlock", "--nonblock", "--close", "--no-fork",
+                        "--verbose", "--help", "--version"}),
+    "nice": frozenset({"--help", "--version"}),
+    "ionice": frozenset({"--ignore", "--verbose", "--help", "--version"}),
+    "stdbuf": frozenset({"--help", "--version"}),
+    "setsid": frozenset({"--ctty", "--wait", "--help", "--version"}),
+    "xargs": frozenset({"--null", "--no-run-if-empty", "--exit", "--open-tty", "--show-limits",
+                        "--verbose", "--help", "--version"}),
+}
+_WRAPPER_OPERANDS = {"timeout": 1, "flock": 1}
 # Shell words that open or continue a compound command; the command follows.
 _KEYWORDS = frozenset({"if", "then", "elif", "else", "while", "until", "do", "!"})
 # Git's global options whose value is the next word (its own usage line).
@@ -157,6 +225,26 @@ _COMMIT_LONG_VALUE = frozenset({"file", "author", "date", "message", "reedit-mes
                                 "cleanup", "unified", "inter-hunk-context"})
 # Words of `find`, which stand around a command it runs: not that command's.
 _WRAPPER_WORDS = frozenset({";", "{}"})
+# The most words a brace expansion is read into; a longer one is not read.
+_BRACE_LIMIT = 512
+# What `_sequence` answers for a brace sequence longer than `_BRACE_LIMIT`.
+_TOO_MANY = object()
+# The options of `git commit` that make it commit the index beside the paths.
+_COMMIT_INCLUDE = frozenset({"i", "include"})
+# The environment names that place a commit: where the repository, its work
+# tree, its index or its object store is, how a repository is found, and how
+# a pathspec is matched. Any other `GIT_` name is left to git.
+_PLACING_VARIABLES = frozenset({
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY", "GIT_NAMESPACE", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_CEILING_DIRECTORIES", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"})
+# What `_commit` answers when the words read so far end before the subcommand:
+# a command substitution may hold what follows.
+_PENDING = object()
+# The word that stands for the output of a command substitution inside a
+# command: its value is computed when the command runs.
+_UNRESOLVED = ("word", "$(...)", False, False, False, False)
 # What the shell keeps and a command line does not show.
 _MEMORY = "the directory is the shell's own memory (`cd -`, `popd`, a `pushd` without one)"
 _SUBSTITUTION = ("the directory is computed when the command runs, by the command "
@@ -188,18 +276,21 @@ def _brace_alone(command, position):
 
 def _shell_tokens(command):
     """A shell command as tokens. A word is ("word", text, single, bare,
-    quoted): its quotes are removed; `single` says a part of it stood in
-    single quotes, where the shell expands nothing; `bare` says it began
+    quoted, loose): its quotes are removed; `single` says a part of it stood
+    in single quotes, where the shell expands nothing; `bare` says it began
     unquoted, where the shell expands a leading `~`; `quoted` says it was
-    written as a quoted string, text a shell may read as commands. An
+    written as a quoted string, text a shell may read as commands; `loose`
+    says it holds a brace outside quotes that no backslash quotes, one the
+    shell may expand. An
     operator is ("op", text): a separator, a bracket, a backtick or a
     redirection. The file a redirection names is a word like any other; the
-    reader skips it. The body of a here-document is not read. Raises
+    reader skips it. The body of a here-document is not read when its end
+    line is there; a `<<` inside `$(( ... ))` arithmetic is not one. Raises
     ValueError when a quote is left open or a backslash ends the command:
     the shell does not run it as written."""
     tokens = []
     word = []
-    single = bare = started = quoted = False
+    single = bare = started = quoted = loose = False
     quote = ""
     # The line that ends each here-document's body, and whether tabs may
     # precede it, in the order their bodies come.
@@ -207,15 +298,16 @@ def _shell_tokens(command):
     word_end = " \t\r\n<>&|;(){}"
 
     def flush():
-        nonlocal word, single, bare, started, quoted
+        nonlocal word, single, bare, started, quoted, loose
         if started:
-            tokens.append(("word", "".join(word), single, bare, quoted))
-        word, single, bare, started, quoted = [], False, False, False, False
+            tokens.append(("word", "".join(word), single, bare, quoted, loose))
+        word, single, bare, started, quoted, loose = [], False, False, False, False, False
 
-    def add(char):
-        nonlocal started, bare
+    def add(char, escaped=False):
+        nonlocal started, bare, loose
         bare = bare or not started
         started = True
+        loose = loose or char in "{}" and not escaped
         word.append(char)
 
     def emit(operator):
@@ -224,21 +316,35 @@ def _shell_tokens(command):
 
     def skip_bodies(position):
         """`position` is after the newline that ends the line which opened the
-        here-documents. Returns the position after their bodies."""
+        here-documents. Returns the position after their bodies. A body is
+        skipped only when its end line is there: without one, nothing says
+        where the text stops being commands, so its lines are read as
+        commands."""
         while here_documents and position < len(command):
             end_line, tabs = here_documents.pop(0)
-            while position < len(command):
-                end = command.find("\n", position)
+            found = position
+            while found < len(command):
+                end = command.find("\n", found)
                 end = len(command) if end < 0 else end
-                line = command[position:end]
-                position = min(end + 1, len(command))
+                line = command[found:end]
+                found = min(end + 1, len(command))
                 if (line.lstrip("\t") if tabs else line) == end_line:
+                    position = found
                     break
+            else:
+                here_documents.clear()
         return position
 
+    # The brackets still open inside each `$(( ... ))` or `(( ... ))`, so that
+    # a `<<` in the arithmetic is not read as a here-document.
+    arithmetic = []
+    closing = False
     position = 0
     while position < len(command):
         char = command[position]
+        if closing:
+            # The bracket before was the first of the pair that closes one.
+            closing, arithmetic = False, arithmetic[:-1]
         if quote == "'":
             if char == "'":
                 quote = ""
@@ -265,7 +371,7 @@ def _shell_tokens(command):
                 raise ValueError("a backslash ends the command")
             position += 1
             if command[position] != "\n":
-                add(command[position])
+                add(command[position], True)
         elif char in " \t\r":
             flush()
         elif command.startswith(("&&", "||"), position):
@@ -274,9 +380,25 @@ def _shell_tokens(command):
         elif char == "\n":
             emit("\n")
             position = skip_bodies(position + 1) - 1
+        elif char == "(" and arithmetic:
+            arithmetic[-1] += 1
+            emit(char)
+        elif char == "(" and command[position - 1:position] == "(" \
+                and command[position - 2:position - 1] != "(":
+            # The second bracket of a pair: an arithmetic expansion, or the
+            # arithmetic command, opens here.
+            emit(char)
+            arithmetic.append(0)
+        elif char == ")" and arithmetic and arithmetic[-1]:
+            arithmetic[-1] -= 1
+            emit(char)
+        elif char == ")" and arithmetic:
+            emit(char)
+            closing = True
         # Every look past the command is a `startswith`: a slice past its end
         # is empty, and an empty text is "in" every string.
-        elif char in "<>" or (char == "&" and command.startswith(("<", ">"), position + 1)):
+        elif not arithmetic and (
+                char in "<>" or (char == "&" and command.startswith(("<", ">"), position + 1))):
             # A redirection: a file descriptor written before it is dropped,
             # and the operator ends no command.
             attached = char == "&"
@@ -317,6 +439,11 @@ def _shell_tokens(command):
                 if command.startswith("&", position):
                     position += 1
                 emit(("&" if attached else "") + command[begins:position])
+                # The word after the operator is read next like any one: a
+                # process substitution opens with a bracket of its own.
+                position -= 1
+        elif arithmetic and char in "<>":
+            pass  # a shift or a comparison, not a redirection
         elif char in "{}" and not _brace_alone(command, position):
             add(char)
         elif char in ";|&(){} `":
@@ -353,6 +480,119 @@ def _expanded(word, single, bare, names=None):
     if bare and word.startswith("~"):
         word = os.path.expanduser(word)
     return word
+
+
+def _may_brace(word):
+    """Whether `word` holds a brace the shell may expand: one that does not
+    open a `${NAME}`."""
+    return any(char == "{" and (not position or word[position - 1] != "$")
+               for position, char in enumerate(word))
+
+
+def _sequence(inner):
+    """The words a brace sequence stands for (`1..3`, `a..c`, `01..03`, each
+    with a step after a second `..`), as bash writes them; None when the
+    brace holds no sequence."""
+    match = re.fullmatch(r"(.+?)\.\.(.+?)(?:\.\.([+-]?\d+))?", inner)
+    if not match:
+        return None
+    first, last, step = match.groups()
+    stride = abs(int(step)) if step and int(step) else 1
+    if first.lstrip("+-").isdigit() and last.lstrip("+-").isdigit():
+        start, stop = int(first), int(last)
+        width = max(len(first), len(last)) if any(
+            text.lstrip("+-").startswith("0") for text in (first, last)) else 0
+        spell = str
+    elif len(first) == len(last) == 1 and first.isalpha() and last.isalpha():
+        start, stop, width, spell = ord(first), ord(last), 0, chr
+    else:
+        return None
+    if start > stop:
+        stride = -stride
+    count = abs(stop - start) // abs(stride) + 1
+    if count > _BRACE_LIMIT:
+        return _TOO_MANY
+    return [spell(start + index * stride).zfill(width) for index in range(count)]
+
+
+def _braced(word, depth=0):
+    """The words a brace expansion makes of an unquoted `word`, as bash does
+    before it expands anything else in it; `[word]` when the shell leaves the
+    word as it stands. None when the reader cannot say: more words than
+    `_BRACE_LIMIT`, or braces nested deeper than it reads."""
+    if depth > 16:
+        return None
+    for begin, char in enumerate(word):
+        if char != "{" or (begin and word[begin - 1] == "$"):
+            continue
+        nested, commas, end = 0, [], None
+        position = begin + 1
+        while position < len(word) and end is None:
+            letter = word[position]
+            if letter == "$" and word[position + 1:position + 2] == "{":
+                position = word.find("}", position + 2)  # `${NAME}` is the shell's own
+                if position < 0:
+                    break
+            elif letter == "{":
+                nested += 1
+            elif letter == "}" and nested:
+                nested -= 1
+            elif letter == "}":
+                end = position
+            elif letter == "," and not nested:
+                commas.append(position)
+            position += 1
+        if end is None:
+            continue
+        inner = word[begin + 1:end]
+        if commas:
+            edges = [-1, *(comma - begin - 1 for comma in commas), len(inner)]
+            parts = [inner[a + 1:b] for a, b in zip(edges, edges[1:])]
+        else:
+            parts = _sequence(inner)
+            if parts is None:
+                continue
+            if parts is _TOO_MANY:
+                return None
+        pieces = []
+        for part in parts:
+            inside = _braced(word[:begin] + part + word[end + 1:], depth + 1)
+            if inside is None or len(pieces) + len(inside) > _BRACE_LIMIT:
+                return None
+            pieces.extend(inside)
+        return pieces
+    return [word]
+
+
+def _pathspecs(token, names):
+    """The pathspecs a commit's path word stands for, as the shell hands them
+    to git: the word, or the words a brace expansion makes of an unquoted
+    one, each with its variables expanded. A brace inside quotes, or one a
+    backslash quotes, is the shell's own doing too: the word stands. None
+    where the reader cannot say which they are: a brace outside quotes in
+    a word with a quoted part, or more words than `_BRACE_LIMIT`."""
+    word, single, bare, quoted, loose = token[1:6]
+    pieces = [word]
+    if loose and _may_brace(word):
+        if single or quoted:
+            return None
+        pieces = _braced(word)
+        if pieces is None:
+            return None
+    return [_expanded(piece, single, bare or piece.startswith("~"), names)
+            for piece in pieces]
+
+
+def _splits(words, index):
+    """Whether the word at `index`, the value an option takes, is one the
+    shell would cut into several words, a brace expansion whose later words
+    the commit reads as paths or options, or one the reader cannot say of.
+    False when no word is there."""
+    if index >= len(words) or not (words[index][5] and _may_brace(words[index][1])):
+        return False
+    word, single, _, quoted = words[index][1:5]
+    pieces = None if single or quoted else _braced(word)
+    return pieces is None or len(pieces) > 1
 
 
 def _placed(word, single):
@@ -393,15 +633,18 @@ def _options(words, names):
 
 def _reads(words, names):
     """What a commit's own words say it reads from the work tree: whether
-    every tracked file it finds changed, and the paths it names. The value of
-    an option is never taken for a path. An option the word table does not
+    every tracked file it finds changed, the paths it names, and whether
+    `--include` makes it commit the index beside them. The value of an
+    option is never taken for a path. An option the word table does not
     know takes none, and a `--no-` form is not in the table: git reads the
-    word after either as a path. A path the command does not show makes the
-    answer every changed file. A commit
+    word after either as a path. A path word stands for the words a brace
+    expansion makes of it when it is unquoted. A path, or an option's value,
+    the command does not show, or whose brace the reader cannot expand,
+    makes the answer every changed file. A commit
     found among the words of another command is read with the words after
     it; `find`'s own `;` and `{}` are left out, and any other word of that
     command may be taken for a path, which then matches nothing."""
-    everything, paths, only_paths = False, [], False
+    everything, paths, include, only_paths = False, [], False, False
     index = 0
     while index < len(words):
         text = words[index][1]
@@ -409,11 +652,11 @@ def _reads(words, names):
         if text in _WRAPPER_WORDS:
             continue  # a word of the command the commit was found among
         if only_paths or not text.startswith("-"):
-            path = _expanded(*words[index - 1][1:4], names)
-            if _placed(path, words[index - 1][2]):
-                everything = True
+            named = _pathspecs(words[index - 1], names)
+            if named is None or any(_placed(path, words[index - 1][2]) for path in named):
+                everything = True  # not shown: every changed file is read
             else:
-                paths.append(path)
+                paths.extend(named)
         elif text == "--":
             only_paths = True
         elif text.startswith("--"):
@@ -422,8 +665,10 @@ def _reads(words, names):
                 everything = True  # its paths are read from a file when the commit runs
             elif name in _COMMIT_ALL:
                 everything = True
+            include = include or name in _COMMIT_INCLUDE
             if not equals and (name in _COMMIT_LONG_VALUE or name == "pathspec-from-file"):
-                index += 1  # its value is the next word
+                everything = everything or _splits(words, index)  # its value is the next word
+                index += 1
         else:
             position = 1
             while position < len(text):
@@ -431,11 +676,14 @@ def _reads(words, names):
                 position += 1
                 if letter in _COMMIT_ALL:
                     everything = True
+                elif letter in _COMMIT_INCLUDE:
+                    include = True
                 elif letter in _COMMIT_VALUE or letter in _COMMIT_OPTIONAL:
                     if position == len(text) and letter in _COMMIT_VALUE:
+                        everything = everything or _splits(words, index)
                         index += 1  # the rest of the word, or else the next word
                     break
-    return everything, paths
+    return everything, paths, include
 
 
 def _lead(chain, lead):
@@ -444,12 +692,13 @@ def _lead(chain, lead):
 
 def _unplaced(chain, environment):
     """What keeps a commit from being placed: the first directory of its
-    chain the command does not show, or a `GIT_` variable set to such a
-    value. None when the command shows all of them."""
+    chain the command does not show, or an environment name that places the
+    commit (`_PLACING_VARIABLES`) set to such a value. None when the command
+    shows all of them."""
     unknown = next((directory for directory in chain if isinstance(directory, _Unknown)),
                    None)
     for name, value in environment.items():
-        if name.startswith("GIT_") and _placed(value, False):
+        if name in _PLACING_VARIABLES and _placed(value, False):
             unknown = _Unknown(f"`{name}` is set to `{value}`, which the command does not show")
     return unknown
 
@@ -458,9 +707,12 @@ def _commit(rest, chain, environment, names):
     """What the check must know about a `git` command word whose other words
     are `rest`, when its subcommand is `commit`: where it runs and with what
     variables, and what it reads. The lead is None for a commit whose
-    repository the command does not show; the second word then says what."""
+    repository the command does not show; the second word then says what.
+    `[_PENDING]` when these words end before the subcommand."""
     lead, index, shown = _options(rest, names)
-    if index >= len(rest) or rest[index][1] != "commit":
+    if index >= len(rest):
+        return [_PENDING]
+    if rest[index][1] != "commit":
         return []
     reads = _reads(rest[index + 1:], names)
     unknown = _unplaced(chain, environment)
@@ -495,27 +747,49 @@ def _fallback(chain, lead, shown, environment):
     that the commit could not be placed (a None lead)."""
     unknown = _unplaced(chain, environment)
     if unknown is not None:
-        return None, str(unknown), (False, [])
+        return None, str(unknown), (False, [], False)
     if not shown:
-        return None, _not_shown(lead[-1]), (False, [])
-    return _lead(chain, lead), environment, (False, [])
+        return None, _not_shown(lead[-1]), (False, [], False)
+    return _lead(chain, lead), environment, (False, [], False)
 
 
-def _resolve(words, chain, environment, names, found, depth):
+def _resolve(words, chain, environment, names, handed, found, depth):
     """The commit a command the reader does not know may run: each `git`
     command word among its words, with the options before `commit`, and the
     commit in each string it hands to a shell, read as commands (twice nested
-    at most). Answers whether it found one."""
-    resolved = False
-    for index, token in enumerate(words):
-        if os.path.basename(token[1]) == "git":
-            invocations = _commit(words[index + 1:], chain, environment, names)
-            found.extend(invocations)
-            resolved = resolved or bool(invocations)
+    at most). A wrapped git's own words are expanded with `names`, the
+    variables of the shell that reads them; the strings with `handed`, the
+    variables the shell that reads them starts with. Answers whether it
+    found a commit, and whether a `git` command word ends the words before
+    its subcommand."""
+    resolved = pending = False
+    names_here, directories, index = dict(names), [], 0
+    while index < len(words):
+        token = words[index]
+        name = os.path.basename(token[1])
+        if name in _RUNNERS:
+            # A wrapper among the words: its own directory option is kept for
+            # the commit it runs.
+            assigned = {}
+            index, directory, _ = _wrapper_words(name, index + 1, words, assigned, names_here)
+            names_here.update(assigned)
+            environment = {**environment, **assigned}
+            if directory is not None:
+                directories.append(directory)
+            continue
+        if name == "git":
+            here = [*chain, *(_directory_of(word, names_here) for word in directories)]
+            invocations = _commit(words[index + 1:], here, environment, names_here)
+            if invocations == [_PENDING]:
+                pending = True
+            else:
+                found.extend(invocations)
+                resolved = resolved or bool(invocations)
+        index += 1
     for token in words:
         if token[4] and depth < 2:
             try:
-                inner = _commits_in(token[1], depth + 1, names, environment, True)
+                inner = _commits_in(token[1], depth + 1, handed, environment, True)
             except ValueError:
                 continue
             for lead, variables, reads in inner:
@@ -523,7 +797,94 @@ def _resolve(words, chain, environment, names, found, depth):
                 found.append((_lead(chain, lead), {**environment, **variables}, reads)
                              if lead is not None else (None, variables, reads))
             resolved = resolved or bool(inner)
-    return resolved
+    return resolved, pending
+
+
+def _wrapper_words(wrapper, position, words, variables, names):
+    """The words of one wrapper (`_RUNNERS`), from the word after its name at
+    `position`. Its assignments are kept in `variables`. An option whose
+    value is the word after it takes that word, long or short, bundled or
+    attached; a long option the tables do not know takes the word after it
+    unless that is `git`; `--` ends its options; then so many words as it
+    takes before its command are passed over. The string `env -S` takes is
+    split as `env` splits it, and an assignment in it is kept. The wrapper's
+    directory option, wherever it stands, is answered as the word that names
+    the directory; the words that were the values of its options, which may
+    be strings it hands on, as a list; and the position of the command it
+    runs."""
+    directories = _WRAPPER_DIRECTORY.get(wrapper, ())
+    values = _WRAPPER_VALUE.get(wrapper, ())
+    flags = _WRAPPER_FLAG.get(wrapper, ())
+    before = _WRAPPER_OPERANDS.get(wrapper, 0)
+    directory, taken, ended = None, [], False
+    while position < len(words):
+        word = words[position]
+        text = word[1]
+        following = words[position + 1] if position + 1 < len(words) else None
+        if _is_assignment(word) and not ended:
+            _assigned(variables, word, {**names, **variables})
+            position += 1
+            continue
+        if ended or not text.startswith("-") or text == "-":
+            if not before:
+                break
+            before, position = before - 1, position + 1
+            continue
+        if text == "--":
+            ended, position = True, position + 1
+            continue
+        if text.startswith("--"):
+            option, equals, value = text.partition("=")
+            if option in directories:
+                if equals:
+                    directory, position = ("word", value, word[2], False, False, word[5]), position + 1
+                elif following is not None:
+                    directory, position = following, position + 2
+                else:
+                    position += 1  # its value is missing: the wrapper refuses
+                continue
+            if equals:
+                _wrapper_value(wrapper, option, ("word", value, word[2], False, False, word[5]),
+                               variables, names)
+            takes = not equals and following is not None and (
+                option in values or (option not in flags and not following[1].startswith("-")
+                                     and os.path.basename(following[1]) != "git"))
+            if takes:
+                _wrapper_value(wrapper, option, following, variables, names)
+                taken.append(following)
+                position += 2
+            else:
+                position += 1
+            continue
+        letters, index = text[1:], 0
+        while index < len(letters):
+            letter = "-" + letters[index]
+            if letter not in directories and letter not in values:
+                index += 1
+                continue
+            rest = (("word", letters[index + 1:], word[2], word[3], False, word[5])
+                    if index + 1 < len(letters) else following)
+            if letter in directories:
+                directory = rest
+            elif rest is not None:
+                _wrapper_value(wrapper, letter, rest, variables, names)
+                taken.append(rest)
+            position += 1 if rest is None or index + 1 < len(letters) else 2
+            break
+        else:
+            position += 1
+    return position, directory, taken
+
+
+def _wrapper_value(wrapper, option, word, variables, names):
+    """A value a wrapper's option takes, where the wrapper makes it something
+    of the command's: `env -S` splits its string, and an assignment in it is
+    set for the command."""
+    if wrapper == "env" and option in ("-S", "--split-string"):
+        for piece in word[1].split():
+            if _ASSIGNMENT.match(piece):
+                name, _, value = piece.partition("=")
+                variables[name] = _expanded(value, False, True, names)
 
 
 def _directory_of(word, names):
@@ -533,10 +894,29 @@ def _directory_of(word, names):
     return _Unknown(_not_shown(directory)) if _placed(directory, word[2]) else directory
 
 
-def _read(words, scope, found, last_on_line, depth):
+def _stored_named(word, rest, redirected, stored):
+    """The words an echo or a printf wrote to a file that the command `word
+    rest` names again, among its words or the files its redirections name,
+    out of `stored`. A file a later command reads, runs or changes may be
+    given to a shell after all, so what was written to it is read as
+    commands. Each is taken out of `stored` as it is answered."""
+    if not stored:
+        return []
+    scripts = []
+    for token in (word, *rest, *redirected):
+        printed = stored.pop(os.path.basename(token[1]), None)
+        if printed is not None:
+            scripts.append(printed)
+    return scripts
+
+
+def _read(words, scope, found, executed, depth, written=(), redirected=()):
     """One command between two separators: what it sets in its scope, and the
-    commit it may run, added to `found`. Returns whether it was a `cd`, which
-    changes the directory of the commands after it."""
+    commit it may run, added to `found`. `executed` says whether what an
+    echo or a printf prints is taken as commands; `written` and `redirected`
+    are the files the redirections before it write to and read from. Returns whether it was a `cd`, which changes the
+    directory of the commands after it, and whether a `git` command word ends
+    these words before its subcommand."""
     position, variables = 0, {}
     names = scope["names"]
     while position < len(words) and _is_assignment(words[position]):
@@ -544,51 +924,48 @@ def _read(words, scope, found, last_on_line, depth):
         position += 1
     if position == len(words):
         names.update(variables)  # assignments alone: the shell keeps them for what follows
-        return False
-    wrapped = None  # the directory a wrapper's own option names, when one does
+        return False, False
+    directories, values = [], []  # what the wrappers' own options name and take
     while position < len(words):
         name = os.path.basename(words[position][1])
         if name in _KEYWORDS:
             position += 1
         elif name in _WRAPPERS:
-            position += 1
-            options = _WRAPPER_DIRECTORY.get(name, ())
-            while position < len(words):
-                word = words[position]
-                option, equals, value = word[1].partition("=")
-                if _is_assignment(word):
-                    _assigned(variables, word, {**names, **variables})
-                    position += 1
-                elif not word[1].startswith("-"):
-                    break
-                elif equals and option in options:
-                    wrapped, position = ("word", value, word[2], False, False), position + 1
-                elif word[1][:2] in options and len(word[1]) > 2:
-                    wrapped, position = ("word", word[1][2:], word[2], word[3], False), position + 1
-                elif option in options and position + 1 < len(words):
-                    wrapped, position = words[position + 1], position + 2
-                else:
-                    position += 1  # an option of the wrapper that names no directory
+            # A wrapper's options are read wherever they stand, one wrapper
+            # after another; its directory option names where its command runs.
+            position, directory, taken = _wrapper_words(name, position + 1, words, variables, names)
+            if directory is not None:
+                directories.append(directory)
+            values.extend(taken)
         else:
             break
     if position == len(words):
-        return False
+        return False, False
     name = os.path.basename(words[position][1])
     rest = words[position + 1:]
-    chain = scope["directories"] if wrapped is None else [
-        *scope["directories"], _directory_of(wrapped, names)]
+    chain = [*scope["directories"], *(_directory_of(word, names) for word in directories)]
     text = " ".join(token[1] for token in words[position:])
-    if name in ("echo", "printf") and last_on_line and wrapped is None:
-        # Printed, and nothing on its line takes its output: its words run nowhere.
+    if name in ("echo", "printf") and not executed and not directories:
+        # Printed to the caller, or written to a file no later command gives
+        # to a shell: its words run nowhere.
+        for target in written:
+            scope["written"][os.path.basename(target[1])] = list(words)
         scope["printed"] = scope["printed"] or bool(_LEGACY_COMMIT.search(text))
-        return False
+        return False, False
     environment = {**scope["exported"], **variables}
+    # What a wrapper's options took as their values may be a string it hands on.
+    _resolve(values, chain, environment, names, environment, found, depth)
+    pending = False
     if name == "git":
         # A git command was read: `commit` among its words is its argument
         # then, not a commit the older rule found.
         scope["read"] = True
-        found.extend(_commit(rest, chain, environment, names))
-    elif name in ("cd", "pushd", "popd") and wrapped is None:
+        invocations = _commit(rest, chain, environment, names)
+        if invocations == [_PENDING]:
+            pending = True
+        else:
+            found.extend(invocations)
+    elif name in ("cd", "pushd", "popd") and not directories:
         arguments = [token for token in rest if token[1] not in _CD_OPTIONS]
         if name == "popd" or (name == "pushd" and not arguments) or any(
                 token[1] in ("-", "+", "+-") for token in arguments):
@@ -601,7 +978,7 @@ def _read(words, scope, found, last_on_line, depth):
                 scope["directories"].append(directory)
         elif not arguments:
             scope["directories"].append(_expanded("~", False, True, names))
-        return True
+        return True, False
     elif name == "export":
         for token in rest:
             if _is_assignment(token):
@@ -610,19 +987,25 @@ def _read(words, scope, found, last_on_line, depth):
         scope["exported"].update(variables)
     elif name == "unset":
         for token in rest:
-            # Set nowhere from here on, whatever the hook's environment holds.
-            names[token[1]] = None
+            # Empty from here on, whatever the hook's environment holds: a
+            # name the shell did not set expands to nothing, and `cd ""`
+            # keeps the directory.
+            names[token[1]] = ""
             scope["exported"].pop(token[1], None)
     else:
-        # `eval` reads its string in this shell, which keeps every variable the
-        # line assigned; another command runs it in a shell of its own, which
-        # sees the exported ones only.
-        if not _resolve(words[position:], chain, environment,
-                        names if name == "eval" else environment, found, depth) \
-                and _LEGACY_COMMIT.search(text):
+        # A wrapper's own words are expanded by this shell, as a direct
+        # git's are, with every variable the line assigned; a string it hands
+        # to a shell is expanded by that shell, which sees the exported
+        # variables and the command's own assignments only. `eval` reads its
+        # string in this shell.
+        for script in _stored_named(words[position], rest, redirected, scope["written"]):
+            _resolve(script[1:], chain, environment, names, environment, found, depth)
+        resolved, pending = _resolve(words[position:], chain, environment, names,
+                                     names if name == "eval" else environment, found, depth)
+        if not resolved and _LEGACY_COMMIT.search(text):
             lead, extra, shown = _textual(words[position:], names)
             found.append(_fallback(chain, lead, shown, {**environment, **extra}))
-    return False
+    return False, pending
 
 
 def _scope(scope, kind):
@@ -633,7 +1016,8 @@ def _scope(scope, kind):
     bracket or a backtick pair starts as the one around it; what changes in
     it stays there."""
     opened = dict(directories=list(scope["directories"]), names=dict(scope["names"]),
-                  exported=dict(scope["exported"]), kind=kind, read=False, printed=False)
+                  exported=dict(scope["exported"]), written=scope["written"], kind=kind,
+                  read=False, printed=False)
     opened["start"] = _snapshot(opened)
     return opened
 
@@ -645,6 +1029,30 @@ def _snapshot(scope):
 def _restore(scope, state):
     scope["directories"], scope["names"], scope["exported"] = (
         list(state[0]), dict(state[1]), dict(state[2]))
+
+
+def _words_of(token, names):
+    """The words a bare `$NAME` stands for: the value of the variable, as the
+    line assigns it or as the hook's environment holds it, split into words
+    as the shell splits it. Any other word is itself, and so is a variable
+    that is set nowhere: the commands after show it and say what they could
+    not read."""
+    found = None if token[2] or token[4] else _VARIABLE.fullmatch(token[1])
+    if found is None:
+        return [token]
+    name = found[1] or found[2]
+    value = names[name] if name in names else os.environ.get(name)
+    if value is None:
+        return [token]
+    return [("word", piece, False, False, False, False) for piece in value.split()]
+
+
+def _is_literal_echo(words):
+    """Whether these words are an `echo` of literal words, whose output the
+    reader can write out: no option, no variable, no substitution."""
+    return bool(words) and os.path.basename(words[0][1]) == "echo" and all(
+        not _placed(token[1], token[2]) and not token[1].startswith("-")
+        for token in words[1:])
 
 
 def _commits_in(command, depth=0, names=None, exported=None, selection=False):
@@ -664,8 +1072,9 @@ def _commits_in(command, depth=0, names=None, exported=None, selection=False):
     string it hands to a shell, so `sh -c 'cd X && git commit'` and `eval
     "git commit"` are. A command whose commit the reader still cannot read is
     scanned where its own `cd` word and the chain place it. An echo or a
-    printf is not read when nothing on its line takes its output; when
-    something does, its words are read as commands.
+    printf is read as commands when something takes its output: a pipe into
+    a shell or any other command, a process substitution, or a file that a
+    command after it names again.
 
     The lead of a commit is the chain of directories the `cd`, `pushd` and
     `popd` words before it name, each as `-C`, then its own option words. A
@@ -677,8 +1086,18 @@ def _commits_in(command, depth=0, names=None, exported=None, selection=False):
     the hook's own environment holds it. An assignment that stands alone, and
     one an `export` writes, is for the commands after it too; one written
     before a command is for that command's environment and for a shell it
-    hands a string to, not for the words of the command itself. The variables
-    set before `git` are set for its questions.
+    hands a string to, not for the words of the command itself. The words of
+    a `git` among another command's words are expanded by this shell, as a
+    direct git's are, with every variable the line assigned; a string handed
+    to a shell is expanded by that shell, which sees the exported variables
+    and the command's own assignments only. The variables set before `git`
+    are set for its questions; a value the command does not show is not.
+    A bare `$NAME` whose value the line or the hook's environment holds is
+    the words of its value, and a command name that `echo` prints in a
+    command substitution is the words it prints. A `git` whose subcommand
+    lies past a command substitution is read on past it, the output standing
+    for one word the command does not show: a commit that names it in an
+    option is not placed.
 
     When no command of a line was read and the words it read spell a commit
     as the older rule took one (the body of a here-document is not among
@@ -687,28 +1106,39 @@ def _commits_in(command, depth=0, names=None, exported=None, selection=False):
     tokens = _shell_tokens(command)
     found = []
     scopes = [_scope(dict(directories=[], names={} if names is None else names,
-                          exported={} if exported is None else exported), "shell")]
+                          exported={} if exported is None else exported, written={}), "shell")]
     words = []
-    redirected = skip = False
+    redirected = skip = absorb = False
+    written, reads, kind = [], [], ""
     for index in range(len(tokens) + 1):
         token = tokens[index] if index < len(tokens) else ("op", "\n")
         if token[0] == "word":
             if skip:
                 skip = False
+                (written if kind in (">", ">>", "&>", "&>>") else reads).append(token)
+            elif absorb and not (token[1].startswith("-") or token[1] == "commit"):
+                pass  # glued to, or standing before the subcommand after, an unread word
             else:
-                words.append(token)
+                absorb = False
+                words.extend(_words_of(token, scopes[-1]["names"]))
             continue
         operator = token[1]
-        skip = False
+        skip = absorb = False
         if _is_redirection(operator):
             redirected = True
             # The file a redirection names is not an argument; a here-string
             # is, a shell may read it.
-            skip = operator != "<<<"
+            skip, kind = operator != "<<<", operator
             continue
         scope = scopes[-1]
         before = _snapshot(scope)
-        was_cd = _read(words, scope, found, operator in ("\n", "&") and not redirected, depth)
+        # What an echo prints is taken as commands when a pipe takes it, when
+        # it is written into a process substitution (the bracket ends its
+        # command), or when it ends inside a bracket or a backtick pair; at
+        # the end of its list it goes to the caller or to a file.
+        executed = bool(operator not in ("\n", "&", ";", "&&", "||") or (
+            scope["kind"] != "shell" and operator not in ("\n", "&")))
+        was_cd, pending = _read(words, scope, found, executed, depth, written, reads)
         if operator in (";", "\n", "&"):
             if operator == "&":
                 _restore(scope, scope["start"])
@@ -717,18 +1147,32 @@ def _commits_in(command, depth=0, names=None, exported=None, selection=False):
             # A segment of a pipeline runs in a subshell: nothing of it reaches
             # the commands after.
             _restore(scope, before)
+        following = []
         if operator == "(" or (operator == "`" and scope["kind"] != "backtick"):
             # A `cd` whose directory a command substitution computes: the
             # word before the bracket, or the `cd` alone before a backtick,
             # is not that directory.
             if was_cd and scope["directories"]:
                 scope["directories"][-1] = _Unknown(_SUBSTITUTION)
-            scopes.append(_scope(scope, "bracket" if operator == "(" else "backtick"))
-        elif operator == ")" and scope["kind"] == "bracket":
+            opened = _scope(scope, "bracket" if operator == "(" else "backtick")
+            if pending:
+                # The command goes on past the substitution; its output is one
+                # word the command does not show, in place of the word it
+                # began (a lone `$`) or of the option value it was glued to.
+                awaiting = bool(words) and words[-1][1] in _OPTION_WITH_VALUE
+                opened["carry"] = list(words) if awaiting else list(words[:-1])
+            elif not words or [token[1] for token in words] == ["$"]:
+                opened["names_a_command"] = True
+            scopes.append(opened)
+        elif (operator == ")" and scope["kind"] == "bracket") or (
+                operator == "`" and scope["kind"] == "backtick"):
             scopes.pop()
-        elif operator == "`" and scope["kind"] == "backtick":
-            scopes.pop()
-        words, redirected = [], False
+            if "carry" in scope:
+                following, absorb = [*scope["carry"], _UNRESOLVED], True
+            elif scope.get("names_a_command") and _is_literal_echo(words):
+                following = [("word", piece, False, False, False, False)
+                             for piece in " ".join(token[1] for token in words[1:]).split()]
+        words, redirected, written, reads = following, False, [], []
     # A line nothing was read of: the older rule still decides. The chain
     # holds the `cd` words that were read, so the last `cd` of the text
     # stands for the line only when there is none.
@@ -945,14 +1389,34 @@ def get_unstaged_files(where=None):
     return _paths(result)
 
 
-def get_listed_files(paths, where=None):
-    """The tracked files the pathspecs of a commit name (`paths`), as `git
-    ls-files --cached` lists them with `--full-name`: each relative to the
-    top of the work tree. A pathspec that matches nothing is ignored, so the
-    answer is [] then. None and git's exit status as `get_staged_files`
-    answers them. `where` names the repository the commit runs in."""
-    result = _ask(["ls-files", "-z", "--cached", "--full-name", "--", *paths], where,
-                  text=False, timeout=_READ_SECONDS)
+def get_changed_files(paths, where=None):
+    """The paths a commit naming `paths` writes, as `git diff --name-only HEAD
+    -- <paths>` names them: each tracked path under the pathspecs whose
+    work-tree copy differs from HEAD, a deletion apart, relative to the top
+    of the work tree. On a branch that has no commit yet the paths are
+    measured from the empty tree. A pathspec under which nothing changed
+    gives []. None when git did not answer, and git's exit status when git
+    exited non-zero. `where` names the repository the commit runs in."""
+    question = ["diff", "--name-only", "--diff-filter=d", "-z", "HEAD", "--", *paths]
+    result = _ask(question, where, text=False, timeout=_READ_SECONDS)
+    if result is not None and result.returncode != 0:
+        # No HEAD: a branch with no commit yet. Any other refusal stands.
+        head = _ask(["rev-parse", "--verify", "--quiet", "HEAD"], where, text=True,
+                    timeout=_READ_SECONDS)
+        if head is None:
+            return None
+        if head.returncode == 0:
+            return _GitError(result.returncode, _first_stderr_line(result.stderr))
+        empty = _ask(["hash-object", "-t", "tree", os.devnull], where, text=True,
+                     timeout=_READ_SECONDS)
+        if empty is None:
+            return None
+        if empty.returncode != 0 or not empty.stdout.strip():
+            return _GitError(empty.returncode or 1, _first_stderr_line(empty.stderr))
+        question[4] = empty.stdout.strip()
+        result = _ask(question, where, text=False, timeout=_READ_SECONDS)
+        if result is None:
+            return None
     if result is None:
         return None
     if result.returncode != 0:
@@ -994,14 +1458,14 @@ def _work_tree_files(where, reads):
     """The files a commit reads from the work tree (`reads`, what `_reads`
     answered for it), as {path: its file}, each path relative to the top of
     the work tree. {} when the commit reads the index only, or names paths
-    that match nothing; a path whose file is gone is a deletion, and is left
+    that write nothing; a path whose file is gone is a deletion, and is left
     out. None and git's exit status as `get_staged_files` answers them, for
     the question that failed."""
-    everything, paths = reads
+    everything, paths, _ = reads
     if everything:
         listed = get_unstaged_files(where)
     elif paths:
-        listed = get_listed_files(paths, where)
+        listed = get_changed_files(paths, where)
     else:
         return {}
     if not isinstance(listed, list):
@@ -1403,7 +1867,12 @@ def main():
         staged_anywhere = False
         for lead, variables, reads in invocations:
             where = (lead, variables)
-            staged_files = get_staged_files(where)
+            everything, paths, include = reads
+            # A commit naming paths, without `--include`, writes those paths
+            # and nothing staged beside them: the staged list is neither asked
+            # for nor scanned.
+            only_paths = bool(paths) and not include and not everything
+            staged_files = [] if only_paths else get_staged_files(where)
             work_tree = _work_tree_files(where, reads)
 
             # None is not a list: git did not answer, so no file can be
