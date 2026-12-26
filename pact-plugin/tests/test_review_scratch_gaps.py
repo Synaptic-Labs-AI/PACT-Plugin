@@ -77,6 +77,15 @@ def _isolate_temp_dirs(tmp_path, monkeypatch):
     monkeypatch.delenv("PACT_REVIEW_ORPHAN_HOURS", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _no_child_outlives_its_test():
+    """A forked command still running when its test ends, or fails, would go on changing files."""
+    yield
+    for child in multiprocessing.active_children():
+        child.terminate()
+        child.join(60)
+
+
 @pytest.fixture
 def clock(monkeypatch):
     monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
@@ -3468,7 +3477,7 @@ def test_a_root_moved_as_begin_looks_for_other_asides_is_not_called_another_root
 
 
 @pytest.mark.parametrize("replaced", [False, True])
-def test_end_on_a_missing_round_whose_root_was_moved_says_to_rename_it_back(tmp_path, capsys, monkeypatch, replaced):
+def test_end_on_a_missing_round_whose_root_was_moved_says_where_it_is(tmp_path, capsys, monkeypatch, replaced):
     root = _whole_rounds(tmp_path)
     aside, real = root.with_name(f"{review_scratch.SWEEPING_PREFIX}{TAG}-4242-0badc0d0"), review_scratch.path_state_at
 
@@ -3483,9 +3492,9 @@ def test_end_on_a_missing_round_whose_root_was_moved_says_to_rename_it_back(tmp_
     assert rc == review_scratch.OK and f"end r09 absent={_q(root / 'r09')}\n" in err, err
     [line] = [line for line in err.splitlines() if line.startswith(EARLIER_ROOT)]
     if replaced:
-        assert _q(aside) in line and f"{_q(root)} holds a different root" in line and "rename it back" not in line, err
+        assert _q(aside) in line and f"{_q(root)} holds a different root" in line and "back to" not in line, err
         return
-    assert f"{_q(root)} is at {_q(aside)}; " in line and f"rename it back to {_q(root)}" in line, err
+    assert f"{_q(root)} is at {_q(aside)}; " in line and f"rename the aside back to {_q(root)}" in line, err
     assert "holds a different root" not in err, err
 
 
@@ -5202,16 +5211,17 @@ def test_each_failed_look_is_said_beside_the_aside_found_after_it(
 
 def test_a_begin_that_exits_4_names_its_other_aside(tmp_path, capsys, clock, monkeypatch):
     """A round its prune cannot delete makes begin exit 4; the session's other aside is still named, once."""
-    other, _root, aside, _warning, argv = _two_asides_rig(tmp_path)
+    other, root, aside, _warning, argv = _two_asides_rig(tmp_path)
     (aside / "r01" / "tmp").mkdir()
     (aside / "r01" / "tmp" / "t").write_text("x")
     real = os.unlink
     monkeypatch.setattr(
         os, "unlink", lambda name, *args, **kwargs: _raise_eperm() if name == "t" else real(name, *args, **kwargs)
     )
-    rc, _out, err = run(capsys, *argv)
+    rc, out, err = run(capsys, *argv, "--keep", "1")
     [named] = [line for line in err.splitlines() if line.startswith(EARLIER_ROOT)]
     assert rc == review_scratch.DELETE_FAILED and _q(other) in named, err
+    assert json.loads(out)["pruned"] == [] and f"failed={_q(root / 'r01' / 'tmp' / 't')}" in err, (out, err)
 
 
 @pytest.mark.parametrize("asides", [2, 3])

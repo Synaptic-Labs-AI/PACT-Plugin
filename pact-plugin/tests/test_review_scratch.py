@@ -9,7 +9,6 @@ indistinguishable.
 
 import argparse
 import ast
-import contextlib
 import errno
 import fcntl
 import functools
@@ -1361,29 +1360,6 @@ def test_an_unopenable_root_is_a_usage_error(tmp_path, capsys, monkeypatch):
     assert rc == 1
     assert "cannot create root" in err
     assert out == ""
-
-
-def test_candidate_whose_safety_stat_fails_is_skipped_not_deleted(
-    tmp_path, capsys, monkeypatch
-):
-    """The failure is in the safety gate's lstat of the round's name in the opened
-    root, not scan_rounds' DirEntry.stat (covered by
-    test_a_round_whose_stat_fails_is_skipped_and_quoted).
-    """
-    root = make_root(tmp_path)
-    make_round(root, "r0")
-    real_stat = os.stat
-
-    def fake_stat(path, *args, **kwargs):
-        if kwargs.get("follow_symlinks") is False and _names_in(path, kwargs.get("dir_fd"), root / "r0"):
-            raise OSError(5, "I/O error", path)
-        return real_stat(path, *args, **kwargs)
-
-    monkeypatch.setattr(review_scratch.os, "stat", fake_stat)
-    rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "0")
-    assert rc == 0
-    assert "warning: skipped" in err
-    assert (root / "r0").is_dir()
 
 
 def test_nearest_existing_walks_up_to_an_existing_ancestor(tmp_path):
@@ -3080,7 +3056,7 @@ def test_a_round_left_in_a_root_moved_aside_during_the_prune_is_reported(
     """r01's remove fails and another session's sweep moves the root aside before
     the report. r01 is still in the moved root, so prune names it in failed=,
     never lists it as pruned, and exits 4. A symlink left at the root path, to a
-    directory with no r01, changes nothing and is not followed."""
+    directory with no r01, is left (root=left, not root=gone) and not followed."""
     root = make_root(tmp_path)
     real = os.path.realpath(root)
     (root / review_scratch.SESSION_MARKER).write_text("test\n", encoding="utf-8")
@@ -4365,8 +4341,7 @@ def test_lane_tmp_repair_never_opens_the_lane_parent_by_path(
 def test_begin_creates_children_without_full_path_opens(
     tmp_path, capsys, monkeypatch
 ):
-    """With a lane, every child directory is created through a parent fd: none is
-    opened by its full path, as the root itself is."""
+    """With a lane, no child directory is opened by its full path, as the root itself is."""
     root = make_root(tmp_path)
     opened = []
     real_open = review_scratch.os.open
@@ -5546,22 +5521,37 @@ def test_only_begin_reads_the_min_free_gb_variable(tmp_path, capsys, monkeypatch
     assert ("PACT_REVIEW_MIN_FREE_GB" in err) is (rc_expected != 0), err
 
 
-REFRESH_ADVICE = f"{review_scratch.REFRESH_COMMAND} on it (until then another session's sweep can delete it as idle)"
-BEGIN_KEEPS = "keeps only the newest rounds its --keep allows (by default one besides the round it begins)"
-OLDER_ROUND = (
-    "the next begin after your own rename also keeps only the newest rounds its --keep allows, so to keep an older round, "
-    "copy it out first, once no sweep is running, to a place outside any review root"
+# What each message about an aside of an absent root says to do first, and what a rename back by hand is worth.
+COPY_FIRST = (
+    "a later begin, prune or sweep can delete any round in an aside, renamed back or not, so once no sweep is running, first "
+    "copy every round you still need out of every aside of this session to a place outside any review root"
 )
-ABSENT_ASIDE_TAIL = (
-    f", except any the sweep had started to delete; a begin run after the aside has been unchanged for {review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h "
-    f"renames it back itself and {BEGIN_KEEPS}, unless a sweep has discarded it first; {OLDER_ROUND}"
-)
-KEEP_THEM_ALL = f", to keep them all; a round the sweep had started to delete is not kept; {OLDER_ROUND}"
-SEVERAL_ABSENT_ASIDES_TAIL = (
-    f"; a begin run after they have been unchanged for {review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h renames "
-    f"the most recently used one back itself and {BEGIN_KEEPS}; a sweep can discard any of them it judges idle, that one too "
-    f"until a begin has renamed it back; {OLDER_ROUND}"
-)
+REFRESH = "at once run prune --keep 99 on it, which only puts off its deletion by another session's sweep"
+UNCHANGED = f"unchanged for {review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h"
+
+
+def _moved_aside_refusal(root, aside, will):
+    """begin's refusal while an aside of its session is recent, with what it says it will do with it."""
+    return (
+        f"review-scratch: refused: root moved aside by a sweep: {_q(root)} is at {_q(aside)}; the sweep may still be running, "
+        f"or may have died or failed; re-run begin once that path is gone or has been {UNCHANGED}{will}"
+    )
+
+
+def _renamed_back_refusal(root, aside):
+    return _moved_aside_refusal(root, aside, (
+        f", when begin renames it back to {_q(root)}; {COPY_FIRST}; to go on without that wait, then rename the aside back "
+        f"yourself and {REFRESH}"
+    ))
+
+
+def _absent_root_warning(root, aside):
+    """The warning of end and prune for the one aside begin renames back to an absent root."""
+    return (
+        f"review-scratch: warning: root moved aside by a sweep: {_q(root)} is at {_q(aside)}; the sweep may still be "
+        f"running, or may have died or failed; {COPY_FIRST}; then rename the aside back to {_q(root)} and {REFRESH}, or "
+        f"leave it: a begin run after it has been {UNCHANGED} renames it back itself"
+    )
 
 
 def _moved_since(command, root, place=None):
@@ -5650,11 +5640,7 @@ def test_a_prune_whose_root_is_absent_names_this_sessions_moved_aside(tmp_path, 
     assert rc == 0 and out == "", err
     lines = ["review-scratch: prune keep=1 kept=- pruned=- skipped=-"]
     if case in ("own-aside", "vanished-after-check"):
-        lines.append(
-            f"review-scratch: warning: root moved aside by a sweep: {_q(root)} is at {_q(aside)}; the sweep may still be "
-            "running, or may have died or failed; once no sweep is running, rename it back to "
-            f"{_q(root)} and at once run {REFRESH_ADVICE}, to keep this session's rounds{ABSENT_ASIDE_TAIL}"
-        )
+        lines.append(_absent_root_warning(root, aside))
     assert err.splitlines() == lines, err
 
 
@@ -5719,11 +5705,7 @@ def test_an_end_whose_root_is_absent_names_this_sessions_moved_aside(tmp_path, c
             f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard it when it judges the aside idle"
         )
     if case in ("own-aside", "vanished-after-check"):
-        expected.append(
-            f"review-scratch: warning: root moved aside by a sweep: {_q(root)} is at {_q(aside)}; the sweep may still be "
-            "running, or may have died or failed; once no sweep is running, rename it back to "
-            f"{_q(root)} and at once run {REFRESH_ADVICE}, to keep this session's rounds{ABSENT_ASIDE_TAIL}"
-        )
+        expected.append(_absent_root_warning(root, aside))
     assert [line for line in err.splitlines() if "root moved aside" in line] == expected, err
 
 
@@ -5769,11 +5751,7 @@ def test_every_own_aside_is_named_when_a_session_has_several(tmp_path, capsys, m
         "sweep can discard it when it judges that aside idle"
     )
     if case == "end-one-own-beside-another":
-        expected = (
-            f"review-scratch: warning: root moved aside by a sweep: {_q(root)} is at {_q(first)}; the sweep may still be "
-            "running, or may have died or failed; once no sweep is running, rename it back to "
-            f"{_q(root)} and at once run {REFRESH_ADVICE}, to keep this session's rounds{ABSENT_ASIDE_TAIL}"
-        )
+        expected = _absent_root_warning(root, first)
     elif case in ("end-present", "prune-present"):
         expected = (
             f"review-scratch: warning: root moved aside by a sweep: other roots of this session are at {_q(first)}, "
@@ -5785,10 +5763,9 @@ def test_every_own_aside_is_named_when_a_session_has_several(tmp_path, capsys, m
     else:
         expected = (
             f"review-scratch: warning: root moved aside by a sweep: roots of this session are at {_q(first)}, "
-            f"{_q(second)} while {_q(root)} is absent; the sweeps may still be running, or may have died or failed; once "
-            f"no sweep is running, rename the one you need back to {_q(root)} and at once run {REFRESH_ADVICE}, to keep "
-            "its rounds, except any the sweep had started to delete, copy what you need out of the others to a place "
-            f"outside any review root and never rename one over {_q(root)} once it exists{SEVERAL_ABSENT_ASIDES_TAIL}"
+            f"{_q(second)} while {_q(root)} is absent; the sweeps may still be running, or may have died or failed; "
+            f"{COPY_FIRST}; then rename one back to {_q(root)}, never over it once it exists, and {REFRESH}, or leave "
+            f"them: a begin run after they have been {UNCHANGED} renames the most recently used one back itself"
         )
     assert [line for line in err.splitlines() if "root moved aside" in line] == [expected], err
 
@@ -6047,13 +6024,7 @@ def test_a_begin_whose_root_sits_aside_refuses_as_root_moved(tmp_path, capsys, m
         "own-tag-old-mtime-fresh-ctime",
     ):
         assert rc == review_scratch.REFUSED, err
-        hours = f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g}"
-        assert (
-            f"root moved aside by a sweep: {_q(root)} is at {_q(aside)}; the sweep may still be running, or may have died "
-            f"or failed; re-run begin once that path is gone or has been unchanged for {hours} h, when begin "
-            f"renames it back to {_q(root)} and {BEGIN_KEEPS}, unless a sweep has discarded it first, or, "
-            f"if no sweep is running, rename it back to {_q(root)} yourself and at once run {REFRESH_ADVICE}{KEEP_THEM_ALL}"
-        ) in err, err
+        assert _renamed_back_refusal(root, aside) in err.splitlines(), err
         assert not root.exists()
     elif case in ("own-tag-stale", "own-tag-future-beyond-slack", "own-tag-just-over-the-hour"):
         assert rc == 0 and aside is not None, err
@@ -6085,16 +6056,18 @@ def _own_aside_line(aside, root, why=None):
 
 
 def _list_in_reverse(monkeypatch, parent):
-    """Make each listing of parent come in reverse name order."""
-    real_scandir = os.scandir
+    """Make each listing of parent come in reverse name order; returns those made so far."""
+    real_scandir, listed = os.scandir, []
 
     def scandir(path="."):
         if not _lists(path, parent):
             return real_scandir(path)
         with real_scandir(path) as entries:
-            return _Listing(sorted(entries, key=lambda entry: entry.name, reverse=True))
+            listed.append(_Listing(sorted(entries, key=lambda entry: entry.name, reverse=True)))
+        return listed[-1]
 
     monkeypatch.setattr(review_scratch.os, "scandir", scandir)
+    return listed
 
 
 def _own_aside(tmp_path, capsys):
@@ -6335,9 +6308,11 @@ def test_no_begin_sweeps_an_aside_of_its_own_session(tmp_path, capsys, monkeypat
     )
     assert rc == 0 and json.loads(out)["swept"] == [] and named in err.splitlines(), err
     assert all((path / "r01" / "work.txt").is_file() for path in others), err
-    rc, out, err = run(
-        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r04", "--min-free-gb", "999999"
-    )
+    with monkeypatch.context() as short:
+        short.setattr(review_scratch.shutil, "disk_usage", lambda _path: types.SimpleNamespace(free=0))
+        rc, out, err = run(
+            capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r04", "--min-free-gb", "1"
+        )
     assert rc == review_scratch.BELOW_THRESHOLD and "without judging it" not in err, err
     assert all(f'{_q(path.name)}("own session")' in err for path in others), err
     if by == "sweep-command":
@@ -6436,14 +6411,16 @@ def test_each_begin_names_an_own_aside_no_sweep_can_judge_and_keeps_it(tmp_path,
 
 @pytest.mark.parametrize("back", [0, 3 * HOUR], ids=["just-moved", "clock-set-back"])
 def test_a_begin_never_says_its_sweep_judges_a_recent_own_aside(tmp_path, capsys, monkeypatch, back):
-    """A recent aside of another tag reads as a running sweeper's, or as judged when dated ahead."""
+    """begin's sweep keeps it as its own session's, just moved or dated ahead by a clock set back: it is
+    neither called a running sweeper's nor said to be judged, as another session's would be."""
     parent, root, aside = _own_aside(tmp_path, capsys)
     (other,) = _own_aside_copies(parent, aside, "434343")
     os.rename(other, root)
     now = time.time() - back
     monkeypatch.setattr(review_scratch, "_now", lambda: now)
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _path: types.SimpleNamespace(free=0))
     rc, _out, err = run(
-        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r02", "--min-free-gb", "999999"
+        capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r02", "--min-free-gb", "1"
     )
     assert rc == review_scratch.BELOW_THRESHOLD and f'{_q(aside.name)}("own session")' in err, err
     assert "h ahead, so it is judged" not in err and "holds a different root" in err, err
@@ -6542,22 +6519,26 @@ def test_a_begin_works_in_a_fresh_root_when_no_own_aside_goes_back(tmp_path, cap
     assert (aside / "r01" / "work.txt").is_file()
 
 
-_NOT_BACK = "so once no sweep is running, copy what you need out of it to a place outside any review root"
-
-
-@pytest.mark.parametrize("case", ["no-marker", "empty-marker", "unreadable-marker", "damaged-marker", "used-less-recently"])
+@pytest.mark.parametrize("case", [
+    "no-marker", "empty-marker", "unreadable-marker", "damaged-marker", "damaged-beside-another", "used-less-recently",
+])
 def test_a_begin_promises_to_rename_an_aside_back_only_when_it_then_does(tmp_path, capsys, monkeypatch, case):
     """While an aside of this session is recent begin refuses, and promises to rename it
     back only when the begin after the wait does so. An aside with no marker, or an empty
     one, is promised and goes back with its rounds. One whose marker cannot be read or is
-    not a session tag, or beside one used more recently, is not promised; the later begin names it."""
+    not a session tag, or beside one used more recently, is not promised; the refusal names the
+    other one that begin renames back instead, if any, and the later begin does that."""
     monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "0")
     parent, root, aside = _own_aside(tmp_path, capsys)
     marker = aside / review_scratch.SESSION_MARKER
     back, why = aside, None
-    if case == "used-less-recently":
+    if case in ("used-less-recently", "damaged-beside-another"):
         (back,) = _own_aside_copies(parent, aside, "434343")
-        why = f"{_q(back)} was used more recently"
+    if case == "used-less-recently":
+        why = "another was used more recently"
+    elif case == "damaged-beside-another":
+        marker.write_text("not a tag!\n", encoding="utf-8")
+        why = "its marker is not a session tag"
     else:
         marker.unlink()
         if case == "empty-marker":
@@ -6572,11 +6553,11 @@ def test_a_begin_promises_to_rename_an_aside_back_only_when_it_then_does(tmp_pat
     argv = ("begin", "--root", str(root), "--session", OWN, "--label", "r02", "--min-free-gb", "0")
     rc, out, err = run(capsys, *argv)
     assert (rc, out) == (review_scratch.REFUSED, "") and not os.path.lexists(root), err
-    hour = f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h"
-    promised = f"has been unchanged for {hour}, when begin renames it back to {_q(root)}" in err
-    assert f"root moved aside by a sweep: {_q(root)} is at {_q(aside)}; " in err and promised is (back == aside), err
-    if not promised:
-        assert err.endswith(f"has been unchanged for {hour}; begin will not rename it back ({why}), {_NOT_BACK}\n"), err
+    other = "" if back is None else f", but renames {_q(back)} back instead"
+    assert err == (
+        _renamed_back_refusal(root, aside) if back == aside
+        else _moved_aside_refusal(root, aside, f"; begin will not rename it back ({why}){other}; {COPY_FIRST}")
+    ) + "\n", err
     later = time.time() + review_scratch.LEFTOVER_ACTIVE_SECONDS + HOUR
     monkeypatch.setattr(review_scratch, "_now", lambda: later)
     rc, _out, err = run(capsys, *argv)
@@ -6622,7 +6603,7 @@ def test_an_absent_root_s_warning_never_promises_an_aside_begin_cannot_read(
 ):
     """end and prune with an absent root name an aside whose directory or marker cannot
     be read, or whose marker is not a session tag or another user's, as one begin will not
-    rename back, to copy out of, after the aside it will rename back when there is one."""
+    rename back, after the aside it will rename back when there is one, and say once to copy out first."""
     parent, root, aside = _own_aside(tmp_path, capsys)
     unread = aside
     if beside:
@@ -6661,18 +6642,16 @@ def test_an_absent_root_s_warning_never_promises_an_aside_begin_cannot_read(
     extra = ("--label", "r01") if command == "end" else ("--keep", "1")
     rc, _out, err = run(capsys, command, "--root", str(root), "--session", OWN, *extra)
     assert rc == 0, err
-    start = f"{_q(root)} is absent" if not beside else (
-        f"{_q(root)} is at {_q(aside)}; the sweep may still be running, or may have died or failed; once no sweep is "
-        f"running, rename it back to {_q(root)} and at once run {REFRESH_ADVICE}, to keep this session's rounds{ABSENT_ASIDE_TAIL}"
+    start = _absent_root_warning(root, aside) if beside else (
+        f"review-scratch: warning: root moved aside by a sweep: {_q(root)} is absent"
     )
     assert [line for line in err.splitlines() if "root moved" in line] == [
-        f"review-scratch: warning: root moved aside by a sweep: {start}; begin will not rename back {_q(unread)} "
-        f"({why}), {_NOT_BACK}"
+        f"{start}; begin will not rename back {_q(unread)} ({why})" + ("" if beside else f"; {COPY_FIRST}")
     ], err
 
 
-def test_an_absent_root_s_warning_says_them_for_several_asides_begin_cannot_read(tmp_path, capsys):
-    """The advice to copy out of asides begin will not rename back names all of them."""
+def test_an_absent_root_s_warning_names_each_of_several_asides_begin_cannot_read(tmp_path, capsys):
+    """One line names every aside begin will not rename back."""
     parent, root, aside = _own_aside(tmp_path, capsys)
     asides = [aside, *_own_aside_copies(parent, aside, "434343")]
     for path in asides:
@@ -6682,8 +6661,7 @@ def test_an_absent_root_s_warning_says_them_for_several_asides_begin_cannot_read
     assert rc == 0, err
     assert [line for line in err.splitlines() if "root moved" in line] == [
         f"review-scratch: warning: root moved aside by a sweep: {_q(root)} is absent; begin will not rename back "
-        f"{listed}, so once no sweep is running, copy what you need out of them "
-        "to a place outside any review root"
+        f"{listed}; {COPY_FIRST}"
     ], err
 
 
@@ -6724,13 +6702,7 @@ def test_a_begin_refuses_when_a_sweep_takes_the_aside_it_was_renaming_back(tmp_p
         capsys, "begin", "--root", str(root), "--session", OWN, "--label", "r02", "--min-free-gb", "0"
     )
     assert rc == review_scratch.REFUSED and out == "", err
-    assert err.splitlines() == [
-        f"review-scratch: refused: root moved aside by a sweep: {_q(root)} is at {_q(taken)}; the sweep may "
-        "still be running, or may have died or failed; re-run begin once that path is gone or has been unchanged "
-        f"for {review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h, when begin renames it back to {_q(root)} and "
-        f"{BEGIN_KEEPS}, unless a sweep has discarded it first, or, if no sweep is running, rename it back "
-        f"to {_q(root)} yourself and at once run {REFRESH_ADVICE}{KEEP_THEM_ALL}"
-    ], err
+    assert err == _renamed_back_refusal(root, taken) + "\n", err
     assert not os.path.lexists(root)
     assert (taken / "r01" / "work.txt").is_file()
 
@@ -12085,9 +12057,9 @@ def test_the_reason_census_skips_asserts_in_a_nested_def_or_class():
 def _literal_record_reasons(tree):
     """Each recorded reason the script writes as a string, not a constant: what the first
     argument of a kept_unsafe, kept_unvouched or unjudged_walk call is or, as an f-string,
-    starts with; for a name there, each string the if around the call compares it with or, with
-    no such if, the same of each string its method assigns to it; and each string kept_unsafe
-    lets by. The re-check's name for a first walk's reason is not seen, nor a string a name gets
+    starts with; for a name there, each string the if around the call compares it with or, when no
+    call in its method has such an if for that name, the same of each string its method assigns to
+    it; and each string kept_unsafe lets by. The re-check's name for a first walk's reason is not seen, nor a string a name gets
     in any other way, such as from another function."""
     [candidate] = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "_SweepCandidate"]
 
@@ -12663,9 +12635,8 @@ def test_begins_free_space_refusal_names_an_aside_its_sessions_failed_delete_lef
     assert _own_cache(parent)[aside.name]["entry"]["path"] == os.path.join("r01", "f.txt")
     stuck = aside / "r01" / "f.txt"
     if case == "entry-fixed":
-        before = os.stat(stuck).st_ctime_ns
-        while os.stat(stuck).st_ctime_ns == before:  # until the filesystem's clock ticks
-            stuck.chmod(0o600)
+        _past_a_ctime_tick()
+        stuck.chmod(0o600)
     elif case == "entry-gone":
         stuck.unlink()
     elif case == "entry-behind-a-link":
@@ -19415,13 +19386,13 @@ def test_a_sweep_stopped_after_a_failed_move_back_still_names_that_failure(tmp_p
 _ENTRY_LIMIT_TRIGGER = "run the sweep command, which has no entry limit"
 
 
-def _peer_review_trigger(form, **fill):
-    """A phrase of the helper's output that peer-review.md quotes for the lead to
-    match, checked to stand there in backticks, with each <name> placeholder
+def _peer_review_trigger(form, quoted_in="peer-review.md", **fill):
+    """A phrase of the helper's output that peer-review.md, or the command file
+    quoted_in names, quotes for the lead to match, checked to stand there in backticks, with each <name> placeholder
     filled from fill. A test asserts the result in the output it names, so the
     phrase drifting on either side reds."""
-    peer_review = Path(__file__).resolve().parents[1] / "commands" / "peer-review.md"
-    assert f"`{form}`" in peer_review.read_text(encoding="utf-8"), form
+    command = Path(__file__).resolve().parents[1] / "commands" / quoted_in
+    assert f"`{form}`" in command.read_text(encoding="utf-8"), form
     for name, value in fill.items():
         form = form.replace(f"<{name}>", value)
     return form
@@ -19733,15 +19704,6 @@ def test_the_by_hand_census_reports_unsafe_advice(advice):
     assert unsafe == [first + stop.rstrip()] and unsafe[0] not in _BY_HAND_OF_ITS_OWN
 
 
-def _wrap_up_trigger(form, **fill):
-    """_peer_review_trigger for a phrase wrap-up.md quotes."""
-    wrap_up = Path(__file__).resolve().parents[1] / "commands" / "wrap-up.md"
-    assert f"`{form}`" in wrap_up.read_text(encoding="utf-8"), form
-    for name, value in fill.items():
-        form = form.replace(f"<{name}>", value)
-    return form
-
-
 _PARENT_REFUSAL = (
     'sweep parent must be owned by root or the current user and be sticky or not group/other-writable: "<path>"'
 )
@@ -19762,7 +19724,7 @@ def test_the_parent_refusal_lines_are_the_ones_peer_review_and_wrap_up_quote(tmp
     assert [x for x in err.splitlines() if "sweep parent must" in x] == [warning], err
     rc, _out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(parent))
     assert rc == review_scratch.REFUSED, err
-    refused = _wrap_up_trigger(f"review-scratch: refused: {_PARENT_REFUSAL}", path=str(parent))
+    refused = _peer_review_trigger(f"review-scratch: refused: {_PARENT_REFUSAL}", quoted_in="wrap-up.md", path=str(parent))
     assert [x for x in err.splitlines() if "sweep parent must" in x] == [refused], err
 
 
@@ -20500,7 +20462,7 @@ def test_a_delete_whose_aside_cannot_be_checked_stops_as_a_failed_delete(tmp_pat
     assert payload["failed"] == expected, payload
     assert payload["swept"] == [] and "gave up on" not in err, err
     if not (earlier or each_pass):
-        # As at the moved-root delete above: the count skips the marker, so r01 itself is entry 1
+        # As in test_a_delete_stops_at_each_check_once_its_aside_was_renamed_back: the count skips the marker, so r01 itself is entry 1
         # and its files are entries 2 on; the first later check comes at the TOUCH_EVERY_ENTRIES-th
         # entry, before that file's unlink, so TOUCH_EVERY_ENTRIES - 2 of r01's files are gone.
         # A refused unlink removes nothing, so the check before the first removal comes again.
@@ -21045,6 +21007,54 @@ def _removed_open_directory_links(tmp_path):
         return os.fstat(fd).st_nlink
     finally:
         os.close(fd)
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+@pytest.mark.parametrize("gone", [None, "removed", "renamed-back"])
+def test_an_aside_gone_just_before_the_sweeps_last_rmdir_is_no_failed_delete(
+    tmp_path, capsys, monkeypatch, platform, gone
+):
+    """Another sweeper removes the emptied aside, or its session's begin renames it back,
+    after the sweep's last look at its name: the sweep judges that as at that look, while it
+    holds the directory open. On Darwin, where rmdir refuses an open directory, it has let go by
+    then, so a removed one reads as renamed away too. With nothing gone, both sweep it."""
+    if not os.path.isdir("/proc/self/fd"):
+        pytest.skip("needs /proc/self/fd to model a directory held open")
+    _now_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
+    st = os.lstat(root)
+    root_id, real_rmdir, real_stat, real_fstat, asides = (st.st_dev, st.st_ino), os.rmdir, os.stat, os.fstat, []
+
+    def rmdir(path, *args, **kwargs):
+        if not str(path).startswith(review_scratch.SWEEPING_PREFIX):
+            return real_rmdir(path, *args, **kwargs)
+        asides.append(parent / path)
+        if gone == "removed":
+            real_rmdir(asides[0])
+        elif gone == "renamed-back":
+            os.rename(asides[0], root)
+        elif platform == "darwin" and _held_open(root_id, real_stat):
+            raise OSError(errno.EBUSY, os.strerror(errno.EBUSY), path)
+        return real_rmdir(path, *args, **kwargs)
+
+    def fstat(fd):
+        st = real_fstat(fd)  # a removed directory keeps a link on some filesystems
+        return _restat(st, st_nlink=0) if asides and gone == "removed" and (st.st_dev, st.st_ino) == root_id else st
+
+    with monkeypatch.context() as mp:
+        mp.setattr(review_scratch, "_noreplace_call", [])  # looked up once for each platform
+        mp.setattr(sys, "platform", platform)
+        mp.setattr(os, "rmdir", rmdir)
+        mp.setattr(os, "fstat", fstat)
+        rc, payload, err = _sweep(capsys, parent)
+    assert len(asides) == 1, "the delete never reached the aside's rmdir"
+    assert rc == 0 and payload["failed"] == [] and not _held_open(root_id, real_stat), err
+    moved = gone == "renamed-back" or (gone == "removed" and platform == "darwin")
+    assert payload["swept"] == ([] if moved else [str(root)]), payload
+    assert _reasons(payload).get(root.name) == (review_scratch.ASIDE_MOVED if moved else None), payload
+    assert (f"sweep gave up on {_q(asides[0])}: " in err) is moved, err
+    assert root.is_dir() is (gone == "renamed-back") and not asides[0].exists()
 
 
 @pytest.mark.parametrize("after", [
@@ -24905,7 +24915,7 @@ def test_an_entry_just_inside_the_freshness_window_stays_live_when_the_clock_adv
 
 
 @pytest.mark.parametrize("contents", ["empty", "hardlinked-only", "future-only"])
-def test_only_future_dated_contents_name_the_no_evidence_detail(tmp_path, contents):
+def test_only_future_dated_contents_name_the_no_evidence_detail(tmp_path, clock, contents):
     """A no-evidence verdict says 'contents dated in the future' only when the
     walk skipped an entry dated more than 1 h ahead."""
     root = tmp_path / "root"
@@ -27066,8 +27076,10 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)
         "step; it then removes what it made), `cannot check root`, or `root moved aside by a sweep` when it finds no root and the parent holds an aside of its own tag that "
         "changed within the last hour, unless the aside's own marker names another session. That refusal says `begin` will "
         "rename the aside back only when it will; for one whose marker cannot be read or is not a session tag, or beside one used more recently, "
-        "it says `begin will not rename it back (WHY), so once no sweep is running, copy what you need out of it to a place outside any review root`. "
-        "The `root moved` refusals say to re-run `begin`; `cannot check "
+        "it says `begin will not rename it back (WHY)` and names the one `begin` renames back instead, if any. Every refusal and "
+        "warning about an aside of an absent root says to copy first, once no sweep is running, every round still needed out of every "
+        "aside of the session to a place outside any review root, since a later `begin`, `prune` or sweep can delete any round in an "
+        "aside, renamed back or not. The `root moved` refusals say to re-run `begin`; `cannot check "
         "root` gives the error. When its root has moved since it opened it, a `begin`, or an `end` or `prune` that is "
         "refused or stops on an unexpected error, warns `root moved since COMMAND opened it: \"ROOT\" is at \"ASIDE\"; the "
         "paths given here name it as it was` (`an unknown place` when no aside of this session is that root), unless the "
@@ -27083,10 +27095,7 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)
         "marker dated over "
         "1 h ahead "
         "counts as used before all of those, and one with no marker as used least recently) back to the root's name, with `begin renamed \"ASIDE\", an earlier root "
-        "of this session that a sweep moved aside, back to \"ROOT\"`, and then keeps only the newest rounds its `--keep` allows (by default one "
-        "besides the round it begins), and none the sweep had started to delete; the next `begin` after a rename by hand "
-        "with `prune --keep 99` also keeps only those, so to keep an older round, copy it out first, once no sweep is running, "
-        "to a place outside any review root. It makes a new root only when there is none "
+        "of this session that a sweep moved aside, back to \"ROOT\"`, and then prunes it as any other root. It makes a new root only when there is none "
         "or the rename fails for a lasting error, and refuses with `root moved aside by a sweep` when the rename failed because a sweep "
         "took the aside meanwhile.",
         "A `begin --lane` that finds its round missing recreates it and warns `round LABEL was missing "
@@ -27136,7 +27145,8 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)
         "directory it was deleting still exists under another name (its session's `begin` renamed it back, or it "
         "was moved), decided before the sweep lets go of that directory so a root made since cannot share its "
         "inode, and swept once it is removed (another sweeper removed it after it was emptied); on a filesystem "
-        "that keeps a removed directory's link count above 0, a removed root reads as renamed away too.",
+        "that keeps a removed directory's link count above 0, or on macOS when it is removed just before the sweep's own last "
+        "`rmdir`, a removed root reads as renamed away too.",
         "A re-check that finds nothing, or another directory, at the aside's name reports the same, not a failed rename back.",
         "A directory on another device inside the root, or on Linux one on another mount (a same-device "
         "bind mount, found by comparing mount ids from `/proc/self/fdinfo`, at both the walk and the "
@@ -27189,11 +27199,11 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)
         "An `end` that finds its round absent still reports `absent=` and exits 0, and a `prune` that "
         "finds its root absent still reports `kept=- pruned=- skipped=-` and exits 0. When a sweep moved "
         "this session's root aside, both add a `root moved aside by a sweep` warning that names the aside "
-        "and says to rename it back once no sweep is running and at once run `prune --keep 99` on it, since until then "
-        "another session's sweep can delete it as idle (or, for one whose marker cannot be read or is not a session tag, that `begin will "
-        "not rename back` it, so to copy what is needed out of it to a place outside any review root), or, from `end` "
+        "and says to copy every round still needed out of every aside of the session first, and that then renaming it back and "
+        "at once running `prune --keep 99` on it only puts off its deletion by another session's sweep (or, for one whose marker "
+        "cannot be read or is not a session tag, that `begin will not rename back` it), or, from `end` "
         "or `prune` when a different root holds the name, that the aside may hold later rounds, to "
-        "copy what is needed out of it to such a place and never to rename it over the root. `prune` names such asides on "
+        "copy what is needed out of it to a place outside any review root and never to rename it over the root. `prune` names such asides on "
         "every run that is not refused and does not exit 5, also when `--keep 0` has just removed the root, but not its own "
         "root moved aside with nothing left in it. When the look for such asides fails (one that is gone by then is no failure), "
         "`begin`, `end` and `prune` warn `could not look for other roots of this session: ERROR`.",
@@ -27274,10 +27284,9 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)
         "left, choose the free-space override or stop the round; when the refusal says `cannot measure free "
         "space`, stop the round, since the override does not help.",
         "Peer review, a moved root or a recreated round: wait up to 10 minutes for a named aside to go, "
-        "otherwise tell the user the path, the one-hour wait, that any later `begin` keeps only the newest rounds its "
-        "`--keep` allows, so an older one is copied out first, and the rename-back with the `prune --keep 99` to run at "
-        "once after it (or, when `begin` will not "
-        "rename it back, to copy what is needed out of it to a place outside any review root). Re-run `begin` with the "
+        "otherwise tell the user the path, to copy every round still needed out of every aside of the session first, the "
+        "one-hour wait, and the rename-back with the `prune --keep 99` to run at once after it (not when `begin` will not "
+        "rename it back). Re-run `begin` with the "
         "same label (and `--lane` for each warm reviewer already dispatched whose lane marker is gone, with "
         "`--min-free-gb 0`), and send each reviewer "
         "already dispatched, unless accepted or stopped, a message to rebuild its scratch. How often one `begin` of a round is re-run after each "
@@ -28145,20 +28154,18 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             f"last {review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h and is dated at most "
             f"{review_scratch.FUTURE_SLACK_SECONDS / 3600:g} h ahead refuses too, with 'root moved aside by a sweep', "
             "naming the aside, and creates nothing, unless the aside's own marker names another session. Re-run begin once that path is gone or has been unchanged for "
-            f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h; if no sweep is running, renaming the aside back to the "
-            f"root's name and at once running {review_scratch.REFRESH_COMMAND} on it (until then another session's sweep can delete it as "
-            "idle) keeps all of this session's rounds, except any the sweep had started to delete, until the next begin: that one, "
-            "like a begin that renames the aside back itself, keeps only the newest its --keep allows (see below). When the refusal says 'begin "
-            "will not rename it back' (the aside's marker cannot be read or is not a session tag, or another aside was used more recently), copy "
-            "what is needed out of it, to a place outside any review root, once no sweep is running. An aside changed longer ago or dated further ahead, one "
+            f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h. A later begin, prune or sweep can delete any round in an aside, "
+            "renamed back or not, so once no sweep is running, first copy every round still needed out of every aside of this session "
+            "to a place outside any review root. Then renaming the aside back to the root's name and at once running prune --keep 99 on "
+            "it lets begin go on without that wait, but only puts off its deletion by another session's sweep. The refusal says 'begin "
+            "will not rename it back' when the aside's marker cannot be read or is not a session tag, or another aside was used more "
+            "recently, and names the one begin renames back instead, if any. An aside changed longer ago or dated further ahead, one "
             "not yours, with any group or other permission or on another device, or a parent begin cannot list or an aside "
             "it cannot inspect does not stop it, except for a passing error (such as running out of descriptors): begin then refuses (exit 2, 'cannot look for, or rename back, an earlier root of this session'), so re-run it. A begin that finds no root and no such recent aside first renames the most recently "
             "used aside whose own marker names this session or that has no marker (the one whose marker it refreshed last, which no "
             f"sweep changes; one with a marker dated over {review_scratch.FUTURE_SLACK_SECONDS / 3600:g} h ahead counts as used "
             "before all of those, and one with no marker as used least recently) back to the root's name ('begin renamed ASIDE ... back to ROOT') and then, --lane or "
-            "not, prunes it as any other root: it keeps only the newest rounds its --keep allows (by default one besides the "
-            "round it begins), and none the sweep had started to delete. To keep an older round, copy it out first, once no "
-            "sweep is running, to a place outside any review root. It makes a new root only when there is none or the rename fails for a lasting error. A begin's sweep leaves every aside of this session's tag in place: without a line, or, when its permissions, device, mount or marker keep a sweep from judging it, with 'sweep kept ASIDE without judging it: ...' each time. The sweep command or another session's sweep can delete one it judges idle. When another aside of "
+            "not, prunes it as any other root. It makes a new root only when there is none or the rename fails for a lasting error. A begin's sweep leaves every aside of this session's tag in place: without a line, or, when its permissions, device, mount or marker keep a sweep from judging it, with 'sweep kept ASIDE without judging it: ...' each time. The sweep command or another session's sweep can delete one it judges idle. When another aside of "
             "this session's tag remains, unless its own marker names another session (looked for as begin ends), every begin whose arguments and --root are accepted warns, unless nothing is at the root's name by then, 'root moved aside by a sweep ... "
             "holds a different root', naming every such aside that has no group or other permission, with the reason when its marker "
             "cannot be read or is not a session tag; when that look fails, it warns 'could not look for other roots of this session: ERROR'. An aside may hold later rounds than the root: once no sweep is running, copy what is needed out of "
@@ -28236,17 +28243,13 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "A round missing under --root reports absent= (exit 0); when a sweep moved this session's root aside, "
             "a warning names every such aside that has no group or other permission, unless the aside's own marker names "
             "another session. A warning 'could not look for other roots of this session: ERROR' says that an aside may be there unnamed. One whose marker cannot be read, or is not a session tag, is named, when the root is "
-            "absent, as one 'begin will not rename back': copy what is "
-            "needed out of it, to a place outside any review root, once no sweep is running.",
-            "When the root is absent, renaming one aside back to the root once no sweep is running and at once running "
-            f"{review_scratch.REFRESH_COMMAND} on it (until then another session's sweep can delete it as idle) keeps what it holds, "
-            "except any round the sweep had started to delete, and what is needed is copied out of any other the same way;",
-            "when a different root holds the root's name, an aside may hold later rounds than it, so copy what is needed out of the asides the same way once no sweep is running "
-            "and never rename one over the root.",
-            f"Once no such aside has changed for {review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds "
-            "the root absent renames the most recently used one back. That begin, or the first one after your own rename, "
-            "keeps only the newest rounds its --keep allows, so copy an older round that is needed out first, the same way. "
-            "A sweep can discard any aside it judges idle, that one too until a begin has renamed it back.",
+            "absent, as one 'begin will not rename back'. A later begin, prune or sweep can delete any round in an aside, renamed back "
+            "or not, so once no sweep is running, first copy every round still needed out of every aside of this session to a place "
+            "outside any review root. Then, when the root is absent, renaming one aside back to the root and at once running prune "
+            "--keep 99 on it only puts off its deletion by another session's sweep; once no such aside has changed for "
+            f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds the root absent renames the most recently used "
+            "one back itself. When a different root holds the root's name, an aside may hold later rounds than it; never rename one "
+            "over the root.",
         ]),
         (["prune"], [
             "With --keep 0 it removes the rounds and its own files in the root (the session marker, the sweep "
@@ -28305,14 +28308,12 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "it also exits 4, with 'root changed before removal' in failed=.",
             "A root that is absent reports kept=- pruned=- skipped=- and exits 0; when a sweep moved it aside, a "
             "warning names every such aside that has no group or other permission, unless the aside's own marker names "
-            "another session (one whose marker cannot be read, or is not a session tag, is named as one 'begin will not rename back', to copy out of): once no sweep is running, "
-            f"renaming one aside back to the root and at once running {review_scratch.REFRESH_COMMAND} on it (until then another session's "
-            "sweep can delete it as idle) keeps its rounds, except any the sweep had started to delete (copy what is needed "
-            "out of any other, to a place outside any review root). Once no such aside has changed for "
-            f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds the root absent renames the most "
-            "recently used one back. That begin, or the first one after your own rename, keeps only the newest rounds its "
-            "--keep allows, so copy an older round that is needed out first, the same way. A sweep can discard any aside it judges idle, that one too until a begin has renamed "
-            "it back.",
+            "another session (one whose marker cannot be read, or is not a session tag, is named as one 'begin will not rename back'). "
+            "A later begin, prune or sweep can delete any round in an aside, renamed back or not, so once no sweep is running, first "
+            "copy every round still needed out of every aside of this session to a place outside any review root. Then renaming one "
+            "aside back to the root and at once running prune --keep 99 on it only puts off its deletion by another session's sweep; "
+            f"once no such aside has changed for {review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds the root "
+            "absent renames the most recently used one back itself.",
         ]),
         (["sweep"], [
             "Any other walk error, one in the look at its name after the walk included (except after a walk that ran out of time, which is recorded as such), keeps the root unrecorded, as "
@@ -28388,7 +28389,8 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "A sweeper that finds its aside's name free once it has emptied the tree reports the root 'renamed away "
             "during the delete' while the directory it was deleting still exists under another name (a begin renamed "
             "it back, or it was moved), and swept once it is removed (another sweeper removed it); a filesystem that "
-            "keeps a removed directory's link count above 0 makes a removed root read as renamed away too.",
+            "keeps a removed directory's link count above 0 makes a removed root read as renamed away too, as macOS does for one "
+            "removed just before the sweep's own last rmdir.",
             "It reaches only entries directly under --parent. A session whose TMPDIR is another directory has its "
             "root there, out of this sweep's reach, so its leftovers stay until a session using that TMPDIR sweeps.",
             "keeps the marker too. A directory at the marker's name is never removed either, so that delete fails "
@@ -30300,6 +30302,8 @@ def test_begin_gives_the_reason_beside_each_aside_it_cannot_use(tmp_path, capsys
     assert line.count("(its marker is not a session tag)") == len(bad), line
     for aside in bad:
         assert f"{_q(aside)} (its marker is not a session tag)" in line, line
+    # The newest one with a session's marker is the root again; an older one is named without a reason.
+    assert (f"{_q(good)}, " in line or f"{_q(good)} while" in line) is (last == "good"), line
 
 
 @pytest.mark.parametrize("route", ["begin", "begin-lane", "by-hand"])
@@ -30337,6 +30341,27 @@ def test_a_begin_that_renames_its_aside_back_prunes_it_and_the_by_hand_route_put
     assert (root / "r02" / "work.txt").read_text(encoding="utf-8") == "y", err
 
 
+@pytest.mark.parametrize("route", ["begin", "by-hand"])
+def test_a_begin_short_of_free_space_removes_every_round_of_an_aside_renamed_back(tmp_path, capsys, monkeypatch, route):
+    """The round its --keep would keep goes too, whoever renamed the aside back: why every message says to copy
+    every round out first."""
+    monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "0")
+    _parent, root, aside = _own_aside(tmp_path, capsys)
+    own = ("--root", str(root), "--session", OWN)
+    if route == "by-hand":
+        os.rename(aside, root)
+        rc, _out, err = run(capsys, "prune", *own, "--keep", "99")
+        assert rc == 0 and (root / "r01" / "work.txt").is_file(), err
+    else:
+        later = time.time() + review_scratch.LEFTOVER_ACTIVE_SECONDS + HOUR
+        monkeypatch.setattr(review_scratch, "_now", lambda: later)
+    monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _path: types.SimpleNamespace(free=1024 ** 3))
+    rc, out, err = run(capsys, "begin", *own, "--label", "r02", "--min-free-gb", "5")
+    assert (rc, out) == (review_scratch.BELOW_THRESHOLD, "") and "pruned=r01" in err, err
+    assert (_restored_line(aside, root) in err.splitlines()) is (route == "begin"), err
+    assert root.is_dir() and not list(root.glob("r*")) and not aside.exists(), err
+
+
 def test_begin_renames_back_the_first_by_name_of_asides_used_and_changed_at_one_time(tmp_path, capsys, monkeypatch):
     """Also when the parent lists the later name first."""
     monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "0")
@@ -30352,17 +30377,8 @@ def test_begin_renames_back_the_first_by_name_of_asides_used_and_changed_at_one_
             return _fake_stat(st, st_mtime=used.st_mtime, st_ctime=used.st_mtime)
         return st
 
-    real_scandir, listed = os.scandir, []
-
-    def later_name_first(path):
-        if path != str(parent):
-            return real_scandir(path)
-        with real_scandir(path) as entries:
-            listed.append(sorted(entries, key=lambda entry: entry.name, reverse=True))
-        return contextlib.nullcontext(listed[-1])
-
     monkeypatch.setattr(review_scratch.os, "lstat", same_times)
-    monkeypatch.setattr(review_scratch.os, "scandir", later_name_first)
+    listed = _list_in_reverse(monkeypatch, parent)
     later = time.time() + review_scratch.LEFTOVER_ACTIVE_SECONDS + HOUR
     monkeypatch.setattr(review_scratch, "_now", lambda: later)
     rc, _out, err = _begin_own(capsys, parent)

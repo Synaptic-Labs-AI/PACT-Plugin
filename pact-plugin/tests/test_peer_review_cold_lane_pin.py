@@ -898,19 +898,16 @@ class TestReviewScratchLifecycle:
          "the cold wait for a named aside before each re-run"),
         ("Dispatch: aside still there",
          "If the aside path a `root moved` refusal or `root moved since` warning names is still there after 10 minutes, do not re-run: tell the user the "
-         f"aside path, that `begin` proceeds once the aside has been unchanged for {LEFTOVER_AGE} and then, unless a sweep has "
-         "discarded the aside first, renames it back to the root's name and keeps only the newest rounds its `--keep` allows "
-         "(by default one besides the round it begins), that if no sweep "
-         "is running, renaming the aside back to the root's name and at once running the same script's `prune` with the "
-         "same session tag and root and `--keep 99` keeps them all (until that prune, another session's sweep can delete the "
-         "renamed root as idle), that neither keeps a round the sweep had started to delete, that the next `begin` after that "
-         "rename and prune also keeps only the newest rounds its `--keep` allows, and that to keep an older round, the user "
-         "copies it out first, once no sweep is running, to a place outside any review root. When the refusal",
+         "aside path; to copy first, once no sweep is running, every round still needed out of every aside of this session "
+         "(`.pact-review-sweeping-`, then this session's tag) to a place outside any review root, since a later `begin`, `prune` "
+         "or sweep can delete any round in an aside, renamed back or not; "
+         f"that `begin` proceeds once the aside has been unchanged for {LEFTOVER_AGE}; and that then renaming the aside back to "
+         "the root's name and at once running the same script's `prune` with the same session tag and root and `--keep 99` lets "
+         "`begin` go on without that wait, but only puts off its deletion by another session's sweep. When the refusal",
          "what to tell the user when the aside stays"),
         ("Dispatch: aside still there",
-         "When the refusal says `begin will not rename it back`, tell the user instead the aside path, that `begin` "
-         f"proceeds once the aside has been unchanged for {LEFTOVER_AGE} without renaming it back, and to copy what is "
-         "needed out of it, to a place outside any review root, once no sweep is running. Then record",
+         "When the refusal says `begin will not rename it back`, leave out that rename and name the aside the refusal says "
+         "`begin` renames back instead, if any. Then record",
          "what to tell the user when begin will not rename the aside back"),
         ("Dispatch: aside still there",
          "Then record the round as not started as **Dispatch: re-run limits** says.",
@@ -943,10 +940,11 @@ class TestReviewScratchLifecycle:
          "of the asides, to a place outside any review root, once no sweep is running and never to rename one over the root;",
          "the copy-out advice when a different root holds the name"),
         ("Dispatch: round end",
-         "otherwise tell the user that renaming one aside back to the root's name once no sweep is running and at once "
-         "running the `--keep 99` prune of **Dispatch: aside still there** keeps what "
-         "it holds, except any round the sweep had started to delete, and that what is needed is copied, to a place "
-         "outside any review root, out of any other, and out of any the warning says `begin will not rename back`.", "the rename-back advice when the root is absent"),
+         "otherwise tell the user to copy first, once no sweep is running, every round still needed out of every aside of this "
+         "session to a place outside any review root, since a later `begin`, `prune` or sweep can delete any round in an aside, "
+         "renamed back or not, and that then renaming one aside back to the root's name, but none the warning says `begin will not "
+         "rename back`, and at once running the `--keep 99` prune of **Dispatch: aside still there** only puts off its deletion by "
+         "another session's sweep.", "the copy-out advice when the root is absent"),
         ("Dispatch: round end",
          "If `end` reports `absent=` with a `could not look for other roots of this session` warning and no `root moved "
          "aside by a sweep` one, tell the user that the round is gone or in an aside beside the root that `end` could not "
@@ -1206,37 +1204,6 @@ class TestReviewScratchLifecycle:
     def test_operational_facts_tmpdir_rule_present(self, token, lost):
         assert token in _clause("OPERATIONAL FACTS"), (
             f"the cold prompt's OPERATIONAL FACTS clause lost {lost} ({token!r})"
-        )
-
-    def test_the_moved_root_advice_names_what_each_route_does_to_the_rounds(self):
-        """The moved-root aside instruction says that the begin renames the aside back
-        once it has been unchanged for the hour, unless a sweep discarded it first, and
-        keeps only the rounds its --keep allows, and that the rename-back keeps them all until the next begin, once, in the Dispatch
-        step, which the warm lane's step points to; the wording that said the begin
-        itself discards them, or that a sweep then discards them, is gone."""
-        text = " ".join(_peer_review_text().split())
-        step = " ".join(_substep(_dispatch_block(), "Dispatch: aside still there").split())
-        warm = " ".join(_substep(_review_scratch_block(), "Review scratch: aside still there").split())
-        assert "tell the user what **Dispatch: aside still there** says to tell them" in warm, warm
-        for phrase in (
-            "then, unless a sweep has discarded the aside first, renames it back to the root's name and keeps only the newest "
-            "rounds its `--keep` allows (by default one besides the round it begins)",
-            "renaming the aside back to the root's name and at once running the same script's `prune` with the same session "
-            "tag and root and `--keep 99` keeps them all",
-            "the next `begin` after that rename and prune also keeps only the newest rounds its `--keep` allows",
-        ):
-            found = step.count(phrase)
-            assert found == 1, f"the **Dispatch: aside still there.** step states {phrase!r} {found} times, not once"
-            found = text.count(phrase)
-            assert found == 1, f"peer-review.md states {phrase!r} {found} times, not only in the Dispatch step"
-        for gone in (
-            "keeping its rounds",
-            "discard the rounds in the aside once it judges the aside idle",
-            "a `begin` with `--lane` does not sweep but a later sweep can discard",
-        ):
-            assert _folded(gone) not in _folded(text), f"peer-review.md still says: {gone}"
-        assert _folded("this `begin` discards the rounds in the aside") not in _folded(text), (
-            "peer-review.md says the begin discards the aside's rounds; a sweep does, once it judges the aside idle"
         )
 
     def test_warm_review_scratch_paragraph_present(self):
