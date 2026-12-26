@@ -554,17 +554,18 @@ replaced by then.
 
 Begin's last step is the .pact-review-begun file that makes its round the
 newest (see Newest rounds in review-scratch --help). When it cannot write that
-file it refuses with exit 1 ('cannot write begin record'), names what it pruned
-in pruned=, and removes what it made; an existing round keeps its earlier file.
-A begin refused after it wrote that file in an existing round leaves that round
-the newest. Anything but a plain file at that name in an existing round is
-refused (exit 2, 'begin record must be a regular file') before anything is
-removed. Where commands can overlap (see One at a time there), a prune can
-remove a new round until that step, so begin then checks, with its last check
-of the root, that what it made is still there and that no delete of the round
-has started, and otherwise refuses (exit 2, 'another command removed this
-round, or started to, while begin was creating it'); a removal that makes an
-earlier step fail is refused with that step's error. Either way, re-run begin.
+file it refuses with exit 1, or 3 when the disk or quota is full ('cannot write
+begin record'), names what it pruned in pruned=, and removes what it made; an
+existing round keeps its earlier file. A begin refused after it wrote that file
+in an existing round leaves that round the newest. Anything but a plain file at
+that name in an existing round is refused (exit 2, 'begin record must be a
+regular file') before anything is removed. Where commands can overlap (see One
+at a time there), a prune can remove a new round until that step, so begin then
+checks, with its last check of the root, that what it made is still there and
+that no delete of the round has started, and otherwise refuses (exit 2,
+'another command removed this round, or started to, while begin was creating
+it'); a removal that makes an earlier step fail is refused with that step's
+error. Either way, re-run begin.
 
 A begin with --lane that finds its round missing, or removes what a started
 delete left of it, creates it empty and warns ('recreated it empty'). One that
@@ -636,16 +637,17 @@ wrap-up. When the parent or the script path holds a non-printable character, it
 prints no runnable command: it names the sweep command with that --session and
 the JSON-quoted --parent instead, so the line stays whole. When a full disk or
 quota stops begin from making its root, marker or round, it exits 3 too ('disk
-or quota full'), with that command unless its sweep has finished. The
-free-space refusal counts the stale roots whose stopped delete has to wait,
-names no command for them, and points to their lines below for when a later
-sweep judges them again. It also counts the stale roots that could not be
-deleted, by this sweep or an earlier one, and says to remove them by hand once
-their sessions are dead, as their lines below say, and names among the roots
-kept without judging them one an earlier sweep could not delete and whose check
-this sweep did not finish. It counts the roots a sweep left aside because their
-names were taken and says that a sweep run 1 h or more later judges them again,
-or to remove them by hand once their sessions are dead. An invalid
+or quota full') and says of its sweep what a refusal for free space says; when
+it stops before a sweep it would run, it names the sweep command. An exit-3
+refusal counts the stale roots whose stopped delete has to wait, names no
+command for them, and points to their lines below for when a later sweep judges
+them again. It also counts the stale roots that could not be deleted, by this
+sweep or an earlier one, and says to remove them by hand once their sessions
+are dead, as their lines below say, and names among the roots kept without
+judging them one an earlier sweep could not delete and whose check this sweep
+did not finish. It counts the roots a sweep left aside because their names were
+taken and says that a sweep run 1 h or more later judges them again, or to
+remove them by hand once their sessions are dead. An invalid
 PACT_REVIEW_ORPHAN_HOURS, or a --session that is well-formed but not 8
 lowercase hex characters, skips the sweep with a warning; any error inside the
 sweep stops it with a warning, and begin goes on to create the round and keeps
@@ -659,11 +661,11 @@ not STEP: "TYPE: MESSAGE"' and that exit and message stand. Every exit prints
 the warnings collected by then, a refusal or usage error included, so the
 'begin renamed ASIDE ... back to ROOT' warning is printed on every exit after
 the rename. Every exit warns too when the root was moved aside or replaced by
-then ('root moved since begin opened it', except on exit 3), unless the refusal
-says so; a round made by a begin that exits 0 or 4 with that warning is not at
-the paths it prints, so do not use it and re-run begin. A begin refused because
-its root moved names every such aside, its own root's included, when another
-directory is at the root's name by then.
+then ('root moved since begin opened it', except on an exit 3 for free space),
+unless the refusal says so; a round made by a begin that exits 0 or 4 with that
+warning is not at the paths it prints, so do not use it and re-run begin. A
+begin refused because its root moved names every such aside, its own root's
+included, when another directory is at the root's name by then.
 
 Output: one JSON object on stdout when the round is created (also on exit 4),
 none on exit 1, 2, 3 or 5. Keys: root, round_dir, scratch_dir, tmp, tmpdir_len,
@@ -1321,15 +1323,18 @@ def write_session_marker(root_fd, root_display, session):
             return
         except OSError as exc:
             raise Refusal(f"cannot write session marker {quoted(display)}: {_error_text(exc)}")
+        made = None
         try:
-            written = os.write(fd, payload)
+            try:
+                made = os.fstat(fd)
+                written = os.write(fd, payload)
+            finally:
+                os.close(fd)  # a full disk or quota can show only here
         except OSError as exc:
-            os.close(fd)
-            _unlink_at(root_fd, SESSION_MARKER)
+            _unlink_made(root_fd, SESSION_MARKER, made)
             raise Refusal(f"cannot write session marker {quoted(display)}: {_error_text(exc)}")
-        os.close(fd)
         if written != len(payload):
-            _unlink_at(root_fd, SESSION_MARKER)
+            _unlink_made(root_fd, SESSION_MARKER, made)
             raise Refusal(f"short write to session marker {quoted(display)}")
         return
     raise Refusal(f"cannot replace the empty session marker {quoted(display)}")
@@ -1431,10 +1436,10 @@ def refresh_session_marker_at(root_fd, root_display, session, warnings):
             warnings.append(cannot + _error_text(exc))
             return
         # One close on every path; the marker is unlinked only when the payload
-        # did not land, never because the time update failed.
-        written = None
-        error = None
+        # did not land or the close failed, never because the time update failed.
+        written = error = made = None
         try:
+            made = os.fstat(fd)
             written = os.write(fd, payload)
             if written == len(payload):
                 now = _now()
@@ -1442,9 +1447,12 @@ def refresh_session_marker_at(root_fd, root_display, session, warnings):
         except OSError as exc:
             error = exc
         finally:
-            os.close(fd)
+            try:
+                os.close(fd)
+            except OSError as exc:
+                written, error = None, exc  # a full disk or quota can show only here
         if written != len(payload):
-            _unlink_at(root_fd, SESSION_MARKER)
+            _unlink_made(root_fd, SESSION_MARKER, made)
             if error is None:
                 raise Refusal(f"short write to session marker {quoted(display)}")
         if error is not None:
@@ -1465,6 +1473,12 @@ def _drop_recreated_warning(warnings, root_display):
     """Forget the recreated-marker warning: this run's marker is gone again."""
     recreated = marker_recreated_warning(root_display)
     warnings[:] = [item for item in warnings if item != recreated]
+
+
+def _unlink_made(parent_fd, name, made):
+    """Unlink name while it still holds the file made describes, one this command made."""
+    if _still_at(parent_fd, name, made):
+        _unlink_at(parent_fd, name)
 
 
 def _unlink_at(parent_fd, name):
@@ -4590,7 +4604,7 @@ class _SweepCandidate:
             self._delete()
             return None
         except Exception as exc:
-            if _still_at(self.parent_fd, self.new, self.fst):
+            if self.new and _still_at(self.parent_fd, self.new, self.fst):  # no fst before _identity
                 root = os.path.join(self.pdisp, ROOT_PREFIX + self.tag)
                 self.fail(self.new_display, f"left aside by an unexpected error, from {root}: {type(exc).__name__}: {_error_text(exc)}")
             raise
@@ -6868,7 +6882,10 @@ def cmd_begin(args, progress=None):
     progress.begin_root = (root_real, args.session)
     parent = os.path.dirname(root_real)
     if sweeps and orphan_error is None and orphan_hours != 0 and SWEEP_TAG_RE.fullmatch(args.session):
-        progress.unfinished_sweep = _sweep_command(args, parent, orphan_hours)
+        progress.sweep_hint = (
+            "; the sweep of other sessions' review roots has not finished; to finish it run: "
+            + _sweep_command(args, parent, orphan_hours)
+        )
 
     deadline = _monotonic() + ROOT_LOCK_SECONDS
     for _ in range(ROOT_LOCK_OPENS):
@@ -7132,8 +7149,6 @@ def cmd_begin(args, progress=None):
             sweep_overruns = [
                 item["path"] for item in sweep_result["skipped"] if item["reason"] == OVERRUN_SKIP
             ]
-            if not sweep_left and not sweep_stopped:
-                progress.unfinished_sweep = None
             ran_out = [path for path in sweep_left if path not in sweep_overruns]
             if ran_out:
                 sweep_warnings.append(
@@ -7169,6 +7184,101 @@ def cmd_begin(args, progress=None):
         exit3_sweep_lines = (
             ([] if sweep_skip else [sweep_summary]) + sweep_detail + quiet_lines if sweeps else []
         )
+        # What the free-space refusal below and main's for a full disk say of the sweep.
+        if not sweeps:
+            sweep_hint = ""
+        elif sweep_skip is not None:
+            sweep_hint = f"; the sweep did not run ({sweep_skip})"
+        elif orphan_hours == 0:
+            source = (
+                "--orphan-hours 0" if args.orphan_hours is not None
+                else "PACT_REVIEW_ORPHAN_HOURS=0"
+            )
+            sweep_hint = f"; the sweep is disabled ({source})"
+        else:
+            sweep_hint = (
+                f"; other sessions' review roots under {quoted(parent)} are swept after "
+                f"{_hours_text(orphan_hours)} h idle"
+            )
+            sweep_command = _sweep_command(args, parent, orphan_hours)
+            ran_out_count = len(sweep_left) - len(sweep_overruns)
+            parts = []
+            if ran_out_count:
+                parts.append(
+                    f"stopped at its {SWEEP_BUDGET_SECONDS:g} s time budget with "
+                    f"{ran_out_count} root(s) left"
+                )
+            if sweep_overruns:
+                parts.append(
+                    f"skipped {len(sweep_overruns)} root(s) whose walk overran an "
+                    "earlier begin's budget"
+                )
+            kinds = [kept_line_kind(line) for line in sweep_warnings + quiet_lines]
+            stale_kept = kinds.count("stale-retry")
+            if stale_kept:
+                parts.append(f"kept {stale_kept} stale root(s) it could not move aside")
+            stale_transient = kinds.count("stale-transient")
+            if stale_transient:
+                parts.append(
+                    f"could not delete {stale_transient} stale root(s) for a passing reason"
+                )
+            # Not among parts: the sweep command only keeps these again.
+            stale_later = kinds.count("stale-later")
+            undeletable = kinds.count("undeletable")
+            left_aside = kinds.count("left-aside")
+            if sweep_stopped:
+                parts.append("stopped on an error before it finished")
+            if sweep_refused:
+                sweep_hint += (
+                    f"; the sweep stopped on an error: its parent {quoted(parent)} was "
+                    "refused, so no sweep can run there until that directory is "
+                    "readable, owned by root or you, and sticky or not group/other-writable"
+                )
+            if parts:
+                sweep_hint += (
+                    f"; the sweep {' and '.join(parts)}; to finish it run: "
+                    f"{sweep_command}"
+                )
+            if stale_later:
+                sweep_hint += (
+                    f"; the sweep could not finish deleting {stale_later} stale root(s) (listed "
+                    "below); each line below says when a later sweep judges it again"
+                )
+            if undeletable:
+                sweep_hint += (
+                    f"; the sweep kept {undeletable} stale root(s) that could not be "
+                    "deleted (listed below); remove them by hand once their sessions are dead"
+                )
+            if left_aside:
+                # A sweep within the hour skips them as a running sweeper's.
+                sweep_hint += (
+                    f"; the sweep left {left_aside} root(s) aside because their names "
+                    f"were taken (listed below); a sweep run "
+                    f"{LEFTOVER_ACTIVE_SECONDS / 3600:g} h or more later judges them "
+                    "again, or remove them by hand once their sessions are dead"
+                )
+            kept = [
+                line for line, kind in zip(sweep_warnings + quiet_lines, kinds) if kind == "unjudged"
+            ]
+            passing = sum(line.endswith(JUDGED_AGAIN_TAIL) for line in kept)
+            lasting = len(kept) - passing
+            if lasting:
+                sweep_hint += (
+                    f"; the sweep kept {lasting} root(s) without judging them for a "
+                    "lasting reason (listed below); each line below says what removes it"
+                )
+                # Only an entry-limit keep can change on a re-check now; the
+                # others wait for a person, their future dates or an error to clear.
+                if not parts and any(line.endswith(ENTRY_LIMIT_TAIL) for line in kept):
+                    sweep_hint += (
+                        f"; to re-check them run: {sweep_command}"
+                    )
+            if passing:
+                sweep_hint += (
+                    f"; the sweep kept {passing} root(s) without judging them for a "
+                    "passing reason (listed below); a later sweep judges them again"
+                )
+        progress.sweep_hint = sweep_hint
         settle_failures()
         try:
             free = measure_free(root_real)
@@ -7221,99 +7331,6 @@ def cmd_begin(args, progress=None):
                 in_flight = True
                 return BELOW_THRESHOLD
             if free < threshold_gb * GIB:
-                if not sweeps:
-                    sweep_hint = ""
-                elif sweep_skip is not None:
-                    sweep_hint = f"; the sweep did not run ({sweep_skip})"
-                elif orphan_hours == 0:
-                    source = (
-                        "--orphan-hours 0" if args.orphan_hours is not None
-                        else "PACT_REVIEW_ORPHAN_HOURS=0"
-                    )
-                    sweep_hint = f"; the sweep is disabled ({source})"
-                else:
-                    sweep_hint = (
-                        f"; other sessions' review roots under {quoted(parent)} are swept after "
-                        f"{_hours_text(orphan_hours)} h idle"
-                    )
-                    sweep_command = _sweep_command(args, parent, orphan_hours)
-                    ran_out_count = len(sweep_left) - len(sweep_overruns)
-                    parts = []
-                    if ran_out_count:
-                        parts.append(
-                            f"stopped at its {SWEEP_BUDGET_SECONDS:g} s time budget with "
-                            f"{ran_out_count} root(s) left"
-                        )
-                    if sweep_overruns:
-                        parts.append(
-                            f"skipped {len(sweep_overruns)} root(s) whose walk overran an "
-                            "earlier begin's budget"
-                        )
-                    kinds = [kept_line_kind(line) for line in sweep_warnings + quiet_lines]
-                    stale_kept = kinds.count("stale-retry")
-                    if stale_kept:
-                        parts.append(f"kept {stale_kept} stale root(s) it could not move aside")
-                    stale_transient = kinds.count("stale-transient")
-                    if stale_transient:
-                        parts.append(
-                            f"could not delete {stale_transient} stale root(s) for a passing reason"
-                        )
-                    # Not among parts: the sweep command only keeps these again.
-                    stale_later = kinds.count("stale-later")
-                    undeletable = kinds.count("undeletable")
-                    left_aside = kinds.count("left-aside")
-                    if sweep_stopped:
-                        parts.append("stopped on an error before it finished")
-                    if sweep_refused:
-                        sweep_hint += (
-                            f"; the sweep stopped on an error: its parent {quoted(parent)} was "
-                            "refused, so no sweep can run there until that directory is "
-                            "readable, owned by root or you, and sticky or not group/other-writable"
-                        )
-                    if parts:
-                        sweep_hint += (
-                            f"; the sweep {' and '.join(parts)}; to finish it run: "
-                            f"{sweep_command}"
-                        )
-                    if stale_later:
-                        sweep_hint += (
-                            f"; the sweep could not finish deleting {stale_later} stale root(s) (listed "
-                            "below); each line below says when a later sweep judges it again"
-                        )
-                    if undeletable:
-                        sweep_hint += (
-                            f"; the sweep kept {undeletable} stale root(s) that could not be "
-                            "deleted (listed below); remove them by hand once their sessions are dead"
-                        )
-                    if left_aside:
-                        # A sweep within the hour skips them as a running sweeper's.
-                        sweep_hint += (
-                            f"; the sweep left {left_aside} root(s) aside because their names "
-                            f"were taken (listed below); a sweep run "
-                            f"{LEFTOVER_ACTIVE_SECONDS / 3600:g} h or more later judges them "
-                            "again, or remove them by hand once their sessions are dead"
-                        )
-                    kept = [
-                        line for line, kind in zip(sweep_warnings + quiet_lines, kinds) if kind == "unjudged"
-                    ]
-                    passing = sum(line.endswith(JUDGED_AGAIN_TAIL) for line in kept)
-                    lasting = len(kept) - passing
-                    if lasting:
-                        sweep_hint += (
-                            f"; the sweep kept {lasting} root(s) without judging them for a "
-                            "lasting reason (listed below); each line below says what removes it"
-                        )
-                        # Only an entry-limit keep can change on a re-check now; the
-                        # others wait for a person, their future dates or an error to clear.
-                        if not parts and any(line.endswith(ENTRY_LIMIT_TAIL) for line in kept):
-                            sweep_hint += (
-                                f"; to re-check them run: {sweep_command}"
-                            )
-                    if passing:
-                        sweep_hint += (
-                            f"; the sweep kept {passing} root(s) without judging them for a "
-                            "passing reason (listed below); a later sweep judges them again"
-                        )
                 write_exit3(
                     f"review-scratch: refused: {free / GIB:.1f} GiB free at {quoted(root_real)}, threshold "
                     f"{threshold_gb:g} GiB after pruning {len(pruned)} round(s) "
@@ -7419,8 +7436,14 @@ def cmd_begin(args, progress=None):
             had_lane_fd = lane_fd is not None
             closing = [fd for fd in (lane_tmp_fd, lane_fd, tmp_fd, round_fd) if fd is not None]
             lane_tmp_fd = lane_fd = tmp_fd = round_fd = None  # before the closes: a failing one is not repeated
+            close_errors = []
             for fd in closing:
-                os.close(fd)
+                try:
+                    os.close(fd)
+                except OSError as close_error:
+                    close_errors.append(close_error)  # the rest are still closed
+            if close_errors:
+                raise close_errors[0]
 
             # Remove only what this invocation created, deepest first, and only by
             # rmdir: a directory another run has put anything in is left in place
@@ -7617,7 +7640,7 @@ class _Progress:
         # (path, fstat) of the root of a prune --keep 0 that has not said yet what it leaves
         self.left_root: tuple[str, os.stat_result] | None = None
         self.begin_root: tuple[str, str] | None = None  # begin's root and session, once checked
-        self.unfinished_sweep: str | None = None  # the command for a sweep begin has not run, or not to its end
+        self.sweep_hint = ""  # what a begin refused for space says of its sweep, with any command to run
 
     def collected(self):
         """Every warning so far, once each, for a command that stops, or a begin that is
@@ -7678,9 +7701,8 @@ def main(argv=None):
         progress.write_collected()
         if args.command == "begin" and _no_space(exc) and not str(exc).startswith("root moved "):
             head, *lines = str(exc).split("\n")  # the lines are begin's sweep report
-            hint = progress.unfinished_sweep
-            hint = f"; the sweep of other sessions' review roots has not finished; to finish it run: {hint}" if hint else ""
-            sys.stderr.write("\n".join([f"review-scratch: refused: {head} (exit 3: disk or quota full){hint}", *lines]) + "\n")
+            head = f"review-scratch: refused: {head} (exit 3: disk or quota full){progress.sweep_hint}"
+            sys.stderr.write("\n".join([head, *lines]) + "\n")
             return BELOW_THRESHOLD
         if isinstance(exc, Refusal):
             sys.stderr.write(f"review-scratch: refused: {exc}\n")

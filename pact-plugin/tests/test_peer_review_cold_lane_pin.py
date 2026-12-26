@@ -3115,6 +3115,7 @@ def test_the_limits_on_re_running_begin_stand_in_one_paragraph():
     "Run the same `begin` as often as needed.",
     "Run the same `begin` as many times as it takes.",
     "Run the same `begin` a few times.",
+    "Run the same `begin` a couple of times.",
     "Then run that `begin` several more times.",
     "Run the same `begin` repeatedly.",
 ])

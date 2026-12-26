@@ -6868,7 +6868,7 @@ def test_the_changelog_and_command_files_state_the_root_lock():
     ("HELP_BEGIN", "Anything but a plain file at that name in an existing round is refused (exit 2, 'begin record must be "
                    "a regular file') before anything is removed."),
     ("HELP_BEGIN", "a removal that makes an earlier step fail is refused with that step's error. Either way, re-run begin."),
-    ("HELP_BEGIN", "When it cannot write that file it refuses with exit 1 ('cannot write begin record'), names what it "
+    ("HELP_BEGIN", "When it cannot write that file it refuses with exit 1, or 3 when the disk or quota is full ('cannot write begin record'), names what it "
                    "pruned in pruned=, and removes what it made; an existing round keeps its earlier file. A begin refused "
                    "after it wrote that file in an existing round leaves that round the newest."),
     ("HELP_BEGIN", "Where commands can overlap (see One at a time there), a prune can remove a new round until that step, "
@@ -6947,7 +6947,7 @@ def test_the_changelog_states_the_unfinished_delete_rules():
         "only when that very directory was at the lane's name.",
         "`prune` and `begin` now keep the rounds begun last, not the ones whose directory changed last",
         "ranks behind every round with one, the higher number first.",
-        "refuses with exit 1, `cannot write begin record \"PATH\": ERROR`, names the rounds it pruned",
+        "refuses with exit 1, or 3 when the disk or quota is full, `cannot write begin record \"PATH\": ERROR`, names the rounds it pruned",
     ):
         assert clause in text, clause
 
@@ -6955,8 +6955,9 @@ def test_the_changelog_states_the_unfinished_delete_rules():
 @contextlib.contextmanager
 def _full_disk(after=0, code=errno.ENOSPC):
     """No file or directory can be made once `after` of them have been, or, when it is WRITES, all can but
-    nothing can be written into a file; renames and removals still work."""
-    room, real_open, real_mkdir = [after], os.open, os.mkdir
+    nothing can be written into a file, or, when it is CLOSES, only the close of a file just made says so;
+    renames and removals still work."""
+    room, real_open, real_mkdir, real_close, new = [after], os.open, os.mkdir, os.close, set()
 
     def take(path, dir_fd=None):
         try:
@@ -6978,9 +6979,24 @@ def _full_disk(after=0, code=errno.ENOSPC):
     def write(_fd, _data):
         raise OSError(code, os.strerror(code))
 
+    def open_noting(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if flags & os.O_CREAT:
+            new.add(fd)
+        return fd
+
+    def close(fd):
+        real_close(fd)
+        if fd in new:
+            new.remove(fd)
+            raise OSError(code, os.strerror(code))
+
     with pytest.MonkeyPatch.context() as mp:
         if after == WRITES:
             mp.setattr(os, "write", write)
+        elif after == CLOSES:
+            mp.setattr(os, "open", open_noting)
+            mp.setattr(os, "close", close)
         else:
             mp.setattr(os, "open", open_)
             mp.setattr(os, "mkdir", mkdir)
@@ -6988,6 +7004,7 @@ def _full_disk(after=0, code=errno.ENOSPC):
 
 
 WRITES = "writes"
+CLOSES = "closes"
 FULL = " (exit 3: disk or quota full)"
 UNFINISHED = "; the sweep of other sessions' review roots has not finished; to finish it run: "
 
@@ -7002,8 +7019,9 @@ def _full_disk_rig(tmp_path, tag=TAG):
 
 
 @pytest.mark.parametrize("code", [errno.ENOSPC, errno.EDQUOT], ids=["ENOSPC", "EDQUOT"])
-@pytest.mark.parametrize("after, blank", [(0, False), (1, False), (WRITES, False), (WRITES, True)],
-                         ids=["at-its-root", "at-its-marker", "writing-its-marker", "writing-over-a-blank-marker"])
+@pytest.mark.parametrize("after, blank", [(0, False), (1, False), (WRITES, False), (WRITES, True), (CLOSES, False), (CLOSES, True)],
+                         ids=["at-its-root", "at-its-marker", "writing-its-marker", "writing-over-a-blank-marker",
+                              "closing-its-marker", "closing-over-a-blank-marker"])
 def test_a_begin_stopped_by_a_full_disk_names_the_sweep_that_lets_the_next_begin_go_on(
     tmp_path, capsys, clock, after, blank, code
 ):
@@ -7054,7 +7072,7 @@ def test_a_sweep_on_a_full_disk_deletes_and_leaves_its_record_file_whole(tmp_pat
 
 @pytest.mark.parametrize("why", ["lane", "disabled", "bad-orphan-age", "tag-not-8-hex", "sweep-finished", "sweep-unfinished"])
 def test_a_full_disk_refusal_names_a_sweep_only_when_one_is_left_to_run(tmp_path, capsys, clock, monkeypatch, why):
-    """No command for a begin that would run no sweep, or whose own sweep ran to its end;
+    """No command for a begin that would run no sweep, or whose own sweep left nothing for it;
     one whose sweep ran out of time still names it, on the refusal's own line."""
     parent, dead, root, argv = _full_disk_rig(tmp_path, "test" if why == "tag-not-8-hex" else TAG)
     if why == "lane":
@@ -7082,10 +7100,105 @@ def test_a_full_disk_refusal_names_a_sweep_only_when_one_is_left_to_run(tmp_path
     first = err.splitlines()[0]
     assert first.startswith("review-scratch: refused: cannot create ") and FULL in first, err
     assert dead.exists() is (why != "sweep-finished"), err
+    assert any(line.startswith("review-scratch: sweep parent=") for line in err.splitlines()[1:]) is swept_first, err
     if why == "sweep-unfinished":
-        assert UNFINISHED in first and f" sweep --session {TAG} --parent {shlex.quote(str(parent))}" in first, err
+        assert "1 root(s) left; to finish it run: " in first and first.endswith(
+            f" sweep --session {TAG} --parent {shlex.quote(str(parent))}"
+        ), err
     else:
-        assert first.endswith(FULL) and "to finish it run" not in err, err
+        idle = f"; other sessions' review roots under {_q(parent)} are swept after 96 h idle"
+        assert first.endswith(FULL + (idle if why == "sweep-finished" else "")) and "to finish it run" not in err, err
+
+
+@pytest.mark.parametrize("why, command", [
+    ("finished", None), ("lane", None), ("disabled", None), ("bad-orphan-age", None), ("tag-not-8-hex", None),
+    ("parent-refused", None), ("over-budget", "to finish it run: "), ("stopped", "to finish it run: "),
+    ("not-moved", "to finish it run: "), ("entry-limit", "to re-check them run: "),
+])
+def test_a_full_disk_refusal_after_the_sweep_says_of_it_what_the_free_space_refusal_says(
+    tmp_path, capsys, clock, monkeypatch, why, command
+):
+    said = []
+    for refusal in ("free-space", "full-disk"):
+        base = tmp_path / refusal
+        base.mkdir(mode=0o700)
+        parent, _dead, _root, argv = _full_disk_rig(base, "test" if why == "tag-not-8-hex" else TAG)
+        with monkeypatch.context() as mp:
+            if why == "lane":
+                argv += ["--lane", "sec-x"]
+            elif why == "disabled":
+                argv += ["--orphan-hours", "0"]
+            elif why == "bad-orphan-age":
+                mp.setenv("PACT_REVIEW_ORPHAN_HOURS", "soon")
+            elif why == "parent-refused":
+                parent.chmod(0o777)
+            elif why == "over-budget":
+                mp.setattr(review_scratch, "SWEEP_BUDGET_SECONDS", 0)
+            elif why == "stopped":
+                mp.setattr(review_scratch, "sweep_parent", lambda *_a, **_k: _raise())
+            elif why == "not-moved":
+                mp.setattr(review_scratch, "_rename_noreplace_at", lambda *_a: _raise())
+            elif why == "entry-limit":
+                mp.setattr(review_scratch, "WALK_LIMIT", 1)
+            real = review_scratch.ensure_private_child
+
+            def full(*args, real=real, **kwargs):
+                with _full_disk():
+                    return real(*args, **kwargs)
+
+            if refusal == "full-disk":
+                mp.setattr(review_scratch, "ensure_private_child", full)
+            else:
+                argv[argv.index("--min-free-gb") + 1] = "1e9"
+            rc, out, err = run(capsys, *argv)
+        assert rc == review_scratch.BELOW_THRESHOLD and out == "", err
+        first, *lines = err.splitlines()
+        end = FULL if refusal == "full-disk" else "override with --min-free-gb or PACT_REVIEW_MIN_FREE_GB"
+        _head, found, hint = first.partition(end)
+        assert found and (command is None or command in hint) and (" run: " in hint) is (command is not None), err
+        said.append([text.replace(str(parent), "PARENT") for text in (hint, *lines)])
+    assert said[0] == said[1], said
+
+
+@pytest.mark.parametrize("command", ["begin", "prune"])
+@pytest.mark.parametrize("how", ["write", "short", "close"])
+def test_a_marker_that_took_the_name_of_one_that_failed_is_left(tmp_path, capsys, monkeypatch, command, how):
+    """The command removes only the marker it made, never one put at that name since."""
+    _parent, _dead, root, begin = _full_disk_rig(tmp_path)
+    root.mkdir(mode=0o700)
+    marker, real_write, real_close, made = root / review_scratch.SESSION_MARKER, os.write, os.close, []
+
+    def swap():
+        other = root.with_name("other")
+        other.write_text(TAG + "\n", encoding="utf-8")
+        other.replace(marker)
+
+    def write(fd, data):
+        made.append(fd)
+        if how == "close":
+            return real_write(fd, data)
+        swap()
+        if how == "short":
+            return 2
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    def close(fd):
+        real_close(fd)
+        if how == "close" and made == [fd]:
+            made.append(None)
+            swap()
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    monkeypatch.setattr(os, "write", write)
+    monkeypatch.setattr(os, "close", close)
+    rc, _out, err = run(capsys, *(begin if command == "begin" else ["prune", *_ARGS, str(root), "--keep", "99"]))
+    if how == "short":
+        assert rc == review_scratch.REFUSED and "short write to session marker" in err, err
+    elif command == "begin":
+        assert rc == review_scratch.BELOW_THRESHOLD and "cannot write session marker" in err, err
+    else:
+        assert rc == review_scratch.OK and "cannot refresh session marker" in err and "recreated" not in err, err
+    assert marker.read_text(encoding="utf-8") == TAG + "\n", err
 
 
 def test_a_full_disk_met_in_a_root_that_moved_is_refused_as_a_moved_root(tmp_path, capsys, clock, monkeypatch):
@@ -7129,7 +7242,7 @@ def test_begin_clears_a_kept_rounds_tmp_in_the_root_it_holds(tmp_path, capsys, m
 
 
 @pytest.mark.parametrize("command", ["sweep", "begin"])
-@pytest.mark.parametrize("step", ["_first_walk", "_recheck", "_delete", "after-the-delete"])
+@pytest.mark.parametrize("step", ["_identity", "_first_walk", "_recheck", "_delete", "after-the-delete"])
 def test_an_unexpected_error_names_the_root_it_left_aside(tmp_path, capsys, clock, monkeypatch, command, step):
     """A root the sweep had moved aside when an unexpected error stopped it is named with its
     own name; one not moved yet, or already gone, is not."""
@@ -7152,7 +7265,7 @@ def test_an_unexpected_error_names_the_root_it_left_aside(tmp_path, capsys, cloc
         why = f"left aside by an unexpected error, from {dead}: RuntimeError: boom"
         assert failed == [f"review-scratch: warning: sweep failed {_q(aside)}: {_q(why)}"] and not dead.exists(), err
     else:
-        assert failed == [] and asides == [] and dead.exists() is (step == "_first_walk"), err
+        assert failed == [] and asides == [] and dead.exists() is (step != "after-the-delete"), err
 
 
 def test_a_begin_beside_a_round_dated_at_the_last_second_there_is_removes_what_it_made(tmp_path, capsys, monkeypatch):
@@ -7203,8 +7316,9 @@ def test_a_rollback_close_that_fails_is_not_repeated_and_shows_its_own_error(tmp
     with pytest.MonkeyPatch.context() as mp:
         _fail_the_record(mp, "EACCES")
         failed, again = _fail_one_close(mp, "cmd_begin", root / at, nth)
+        before = sorted(os.listdir("/dev/fd"))
         rc, _out, err = run(capsys, *_begin_argv(root, "r04", "--lane", "sec-x"))
-    assert len(failed) == 1 and again == [], (failed, again)
+    assert len(failed) == 1 and again == [] and sorted(os.listdir("/dev/fd")) == before, (failed, again)
     assert rc == review_scratch.INTERNAL_ERROR and os.strerror(errno.EIO) in err.splitlines()[-1], err
 
 

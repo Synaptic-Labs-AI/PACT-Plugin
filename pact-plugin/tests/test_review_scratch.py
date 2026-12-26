@@ -10187,7 +10187,7 @@ def test_every_failure_and_keep_reason_shows_its_error_through_the_open_file_hin
     assert {kind: counts[kind] >= floor for kind, floor in _HINT_FLOORS.items()} == dict.fromkeys(_HINT_FLOORS, True), counts
 
 
-_HINT_FLOORS = {"failure": 17, "keep": 11, "refusal": 31, "warning": 12, "returned": 5}
+_HINT_FLOORS = {"failure": 18, "keep": 11, "refusal": 31, "warning": 12, "returned": 5}
 
 
 _EMFILE_ERROR = OSError(errno.EMFILE, os.strerror(errno.EMFILE))
@@ -23212,7 +23212,7 @@ def _from_root_sweeps(tmp_path, monkeypatch, case):
 def test_a_held_record_from_a_root_keeps_the_root_rules_on_the_next_sweep(tmp_path, monkeypatch, case):
     """A cannot-delete record that came from a root's nested record keeps that origin
     under the aside's name, so the next sweep still walks the aside first: a live one
-    gets no stale remove-by-hand line, whether a round-start begin stopped at its
+    gets no remove-by-hand line, whether a round-start begin stopped at its
     entry limit or the root's name is taken; a stale one stays held, without a delete
     attempt, 1.5 orphan ages later; one whose only recent time is from before that
     record, as its failed delete leaves it, is held as stale too; one renamed back
@@ -23228,7 +23228,7 @@ def test_a_held_record_from_a_root_keeps_the_root_rules_on_the_next_sweep(tmp_pa
                 f"an earlier sweep could not delete it, so remove {_q(aside)} by hand once its session is dead"
             ], warnings
         else:
-            assert not any("although it is stale" in w for w in warnings), warnings
+            assert not any("although it is stale" in w or "by hand" in w for w in warnings), warnings
     assert attempts == [], attempts
     cache = json.loads((own / review_scratch.SWEEP_CACHE).read_text(encoding="utf-8"))
     if case == "live":
@@ -27015,7 +27015,7 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)
         "root` gives the error. When its root has moved since it opened it, a `begin`, or an `end` or `prune` that is "
         "refused or stops on an unexpected error, warns `root moved since COMMAND opened it: \"ROOT\" is at \"ASIDE\"; the "
         "paths given here name it as it was` (`an unknown place` when no aside of this session is that root), unless the "
-        "refusal says so; `begin` also on exit 0 and 4, when the round is not at the paths it prints. An exit 3, and a "
+        "refusal says so; `begin` also on exit 0 and 4, when the round is not at the paths it prints. An exit 3 for free space, and a "
         "`prune --keep 0` that exits 5, say only that it was moved aside or replaced.",
         "A `begin` whose arguments and `--root` are accepted, while another root of the session, "
         "with no group or other permission and no other session's marker, sits aside, warns `root moved aside "
@@ -27337,8 +27337,9 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)
         "A `begin` that tries to clear the lanes' `tmp`, or a round's own `tmp`, a second time no longer repeats the "
         "warnings its first try printed, such as `skipped lane marker \"PATH\": invalid lane name`.",
         "A full disk or quota that stops it from making its root, session marker or round is also exit 3 (`refused: ... "
-        "(exit 3: disk or quota full)`), with the sweep command after `to finish it run:` unless its own sweep has finished; "
-        "before, it was exit 1 or 2 and named no sweep.",
+        "(exit 3: disk or quota full)`), which says of the sweep what the refusal for free space (next item) says; when it "
+        "stops before a sweep it would run, it names the sweep command after `to finish it run:`. Before, it was exit 1 or 2 "
+        "and named no sweep.",
         "`prune` and `begin` keep a listed round that changed before they started to remove it, and say so.",
     ],
     ids=[
@@ -28132,7 +28133,7 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "their sessions are dead, as their lines below say, and names among the roots kept without judging them one an "
             "earlier sweep could not delete and whose check this sweep did not finish.",
             "Every exit warns too when the root was moved aside or replaced by then ('root moved since begin opened it', "
-            "except on exit 3), unless the refusal says so; a round made by a begin that exits 0 or 4 with that warning is "
+            "except on an exit 3 for free space), unless the refusal says so; a round made by a begin that exits 0 or 4 with that warning is "
             "not at the paths it prints, so do not use it and re-run begin. A begin refused because its root moved names "
             "every such aside, its own root's included, when another directory is at the root's name by then.",
             "It counts the roots a sweep left aside because their names were taken and says that a sweep run "
@@ -28166,9 +28167,10 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "descriptors) when the next sweep can delete it, and when the sweep stopped on an error, except a parent refused for its owner, mode or permissions, for which it says what "
             "to fix instead; when none of these happened but the sweep kept a root without judging it at its entry "
             "limit, it gives the sweep command that re-checks it instead.",
-            "When a full disk or quota stops begin from making its root, marker or round, it exits 3 too ('disk or quota full'), "
-            "with that command unless its sweep has finished.",
-            "The free-space refusal counts the stale roots whose stopped delete has to wait, names no command for them, and points to their "
+            "When a full disk or quota stops begin from making its root, marker or round, it exits 3 too ('disk or quota full') "
+            "and says of its sweep what a refusal for free space says; when it stops before a sweep it would run, it names the "
+            "sweep command.",
+            "An exit-3 refusal counts the stale roots whose stopped delete has to wait, names no command for them, and points to their "
             "lines below for when a later sweep judges them again.",
             "If another session's sweep moved or removed the root after begin saw it or renamed it back and before begin opened it, or "
             "another directory took its name, begin refuses",
