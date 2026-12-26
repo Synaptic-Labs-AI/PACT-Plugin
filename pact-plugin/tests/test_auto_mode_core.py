@@ -9,6 +9,8 @@ test_auto_mode_cli.py.
 
 from pathlib import Path
 
+import pytest
+
 import auto_mode
 from shared.paths import get_auto_mode_dir
 
@@ -466,14 +468,60 @@ class TestCapAndLedgerReaders:
         assert auto_mode.known_item("issue:1", ledger) is True
         assert auto_mode.known_item("issue:9", ledger) is False
 
-    def test_gate_allow_open_prs_uses_latest_gate_row(self):
+    def test_gate_allow_open_prs_revalidates_live_pins(self):
+        head, base, policy_sha = "h" * 40, "b" * 40, "p" * 40
         ledger = [
-            _row("gate", pr=1, decision="allow"),
-            _row("gate", pr=2, decision="allow"),
-            _row("gate", pr=2, decision="deny"),
-            _row("gate", pr=3, decision="allow"),
+            _row("gate", pr=1, decision="allow", head_sha=head, base_sha=base, policy_sha=policy_sha),
+            _row("gate", pr=2, decision="allow", head_sha=head, base_sha=base, policy_sha=policy_sha),
+            _row("gate", pr=2, decision="deny", head_sha=head, base_sha=base, policy_sha=policy_sha),
+            _row("gate", pr=3, decision="allow", head_sha=head, base_sha=base, policy_sha=policy_sha),
         ]
-        assert auto_mode.gate_allow_open_prs(ledger, {1, 2, 3}) == [1, 3]
+        prs = [
+            {"number": 1, "headRefOid": head},
+            {"number": 2, "headRefOid": head},
+            {"number": 3, "headRefOid": head},
+        ]
+        result = auto_mode.gate_allow_open_prs(ledger, prs, base, policy_sha)
+        assert [entry["pr"] for entry in result["fresh"]] == [1, 3]
+        assert result["stale"] == []
+        assert result["fresh"][0]["head_sha"] == head
+
+    def test_gate_allow_open_prs_marks_stale_on_moved_pins(self):
+        head, base, policy_sha = "h" * 40, "b" * 40, "p" * 40
+        ledger = [
+            _row("gate", pr=5, decision="allow", head_sha=head, base_sha=base, policy_sha=policy_sha)
+        ]
+        moved_head = auto_mode.gate_allow_open_prs(
+            ledger, [{"number": 5, "headRefOid": "x" * 40}], base, policy_sha
+        )
+        assert moved_head["fresh"] == []
+        assert moved_head["stale"][0]["reasons"] == ["moved_head"]
+        assert moved_head["stale"][0]["head_sha"] == head
+        assert moved_head["stale"][0]["live_head_sha"] == "x" * 40
+        moved_base = auto_mode.gate_allow_open_prs(
+            ledger, [{"number": 5, "headRefOid": head}], "c" * 40, policy_sha
+        )
+        assert moved_base["stale"][0]["reasons"] == ["moved_base"]
+        changed_policy = auto_mode.gate_allow_open_prs(
+            ledger, [{"number": 5, "headRefOid": head}], base, "q" * 40
+        )
+        assert changed_policy["stale"][0]["reasons"] == ["policy_changed"]
+        all_three = auto_mode.gate_allow_open_prs(
+            ledger, [{"number": 5, "headRefOid": "x" * 40}], "c" * 40, "q" * 40
+        )
+        assert all_three["stale"][0]["reasons"] == ["moved_head", "moved_base", "policy_changed"]
+
+    def test_gate_allow_open_prs_ignores_closed_and_unpinned_prs(self):
+        head, base, policy_sha = "h" * 40, "b" * 40, "p" * 40
+        ledger = [
+            _row("gate", pr=5, decision="allow", head_sha=head, base_sha=base, policy_sha=policy_sha)
+        ]
+        closed = auto_mode.gate_allow_open_prs(ledger, [], base, policy_sha)
+        assert closed == {"fresh": [], "stale": []}
+        no_head = auto_mode.gate_allow_open_prs(
+            ledger, [{"number": 5, "headRefOid": None}], base, policy_sha
+        )
+        assert no_head["fresh"] == [] and no_head["stale"][0]["reasons"][0] == "moved_head"
 
 
 # ---------------------------------------------------------------------------
@@ -545,6 +593,108 @@ class TestDiffParsing:
         added, deleted = auto_mode.parse_diff_lines(diff)
         assert added["src/a.py"] == ["new"]
         assert deleted["src/a.py"] == ["old"]
+
+    def test_parse_numstat_preserves_tab_in_path(self):
+        parsed = auto_mode.parse_numstat("2\t1\tsrc/a\tb.py\0")
+        assert parsed == {"src/a\tb.py": {"added": 2, "deleted": 1, "binary": False}}
+
+    def test_added_content_lines_rendering_as_headers_stay_content(self):
+        diff = (
+            "diff --git a/src/a.py b/src/a.py\n"
+            "--- a/src/a.py\n"
+            "+++ b/src/a.py\n"
+            "@@ -0,0 +1,4 @@\n"
+            "+++ /dev/null\n"
+            "+middle\n"
+            "+++ b/x\n"
+            "+weird\x0brecord\x0cend\n"
+        )
+        added, deleted = auto_mode.parse_diff_lines(diff)
+        assert added == {
+            "src/a.py": ["++ /dev/null", "middle", "++ b/x", "weird\x0brecord\x0cend"]
+        }
+        assert deleted == {"src/a.py": []}
+
+    def test_quoted_non_ascii_test_path_is_unquoted_and_classified(self):
+        diff = (
+            'diff --git "a/pact-plugin/tests/t\\303\\251st_x.py" '
+            '"b/pact-plugin/tests/t\\303\\251st_x.py"\n'
+            '--- "a/pact-plugin/tests/t\\303\\251st_x.py"\n'
+            '+++ "b/pact-plugin/tests/t\\303\\251st_x.py"\n'
+            "@@ -1,3 +1,1 @@\n"
+            "-def test_a():\n"
+            "-    assert True\n"
+            "-def test_b():\n"
+            "+def test_a():\n"
+        )
+        added, deleted = auto_mode.parse_diff_lines(diff)
+        path = "pact-plugin/tests/tést_x.py"
+        assert added == {path: ["def test_a():"]}
+        assert deleted == {path: ["def test_a():", "    assert True", "def test_b():"]}
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 1, "deleted": 3, "binary": False}},
+            added_lines=added,
+            deleted_lines=deleted,
+        )
+        classes = auto_mode.classify_boundary(facts, _policy())
+        assert "fewer_tests" in classes
+        assert "unclassified" not in classes
+
+    def test_manifest_under_non_ascii_directory_detects_major_update(self):
+        diff = (
+            'diff --git "a/p\\303\\244ckage/pyproject.toml" '
+            '"b/p\\303\\244ckage/pyproject.toml"\n'
+            '--- "a/p\\303\\244ckage/pyproject.toml"\n'
+            '+++ "b/p\\303\\244ckage/pyproject.toml"\n'
+            "@@ -1 +1 @@\n"
+            '-widget = "1.9.0"\n'
+            '+widget = "2.0.0"\n'
+        )
+        path = "päckage/pyproject.toml"
+        added, deleted = auto_mode.parse_diff_lines(diff)
+        assert added == {path: ['widget = "2.0.0"']}
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 1, "deleted": 1, "binary": False}},
+            added_lines=added,
+            deleted_lines=deleted,
+        )
+        classes = auto_mode.classify_boundary(facts, _policy())
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_malformed_hunk_accounting_raises_diff_parse_error(self):
+        truncated = (
+            "diff --git a/src/a.py b/src/a.py\n"
+            "--- a/src/a.py\n"
+            "+++ b/src/a.py\n"
+            "@@ -1,1 +1,2 @@\n"
+            "+only one added line\n"
+        )
+        with pytest.raises(auto_mode.DiffParseError):
+            auto_mode.parse_diff_lines(truncated)
+        hunk_before_headers = "diff --git a/src/a.py b/src/a.py\n@@ -1 +1 @@\n+a\n"
+        with pytest.raises(auto_mode.DiffParseError):
+            auto_mode.parse_diff_lines(hunk_before_headers)
+        undecodable = (
+            "diff --git a/src/a.py b/src/a.py\n"
+            '--- "a/src/a.py"\n'
+            '+++ "b/src/\\377bad.py"\n'
+            "@@ -0,0 +1,1 @@\n+x\n"
+        )
+        with pytest.raises(auto_mode.DiffParseError):
+            auto_mode.parse_diff_lines(undecodable)
+        unquoted_bad_prefix = (
+            "diff --git a/src/a.py b/src/a.py\n"
+            "--- a/src/a.py\n"
+            "+++ src/a.py\n"
+            "@@ -0,0 +1,1 @@\n+x\n"
+        )
+        with pytest.raises(auto_mode.DiffParseError):
+            auto_mode.parse_diff_lines(unquoted_bad_prefix)
 
 
 class TestClassifyBoundary:
@@ -653,6 +803,52 @@ class TestClassifyBoundary:
             deleted_lines={"package.json": ["}"],},
         )
         assert "unclassified" in self._classify(facts)
+
+    def test_numstat_raw_path_mismatch_fails_closed_as_unclassified(self):
+        missing_numstat = _facts(files=[_file("src/a.py")], paths=["src/a.py"], numstat={})
+        assert "unclassified" in self._classify(missing_numstat)
+        extra_numstat = _facts(
+            files=[_file("src/a.py")],
+            paths=["src/a.py"],
+            numstat={
+                "src/a.py": {"added": 1, "deleted": 1, "binary": False},
+                "src/b.py": {"added": 1, "deleted": 0, "binary": False},
+            },
+        )
+        assert "unclassified" in self._classify(extra_numstat)
+
+    def test_auto_loaded_config_paths_are_boundary_globals(self):
+        for path in (
+            "conftest.py",
+            "pytest.ini",
+            "sitecustomize.py",
+            "usercustomize.py",
+            "auto.pth",
+            "pact-plugin/conftest.py",
+            "pact-plugin/tests/conftest.py",
+            "pact-plugin/pytest.ini",
+            "pact-plugin/pyproject.toml",
+            "pact-plugin/setup.cfg",
+            "pact-plugin/tox.ini",
+            "pact-plugin/sitecustomize.py",
+            "pact-plugin/usercustomize.py",
+            "pact-plugin/x.pth",
+        ):
+            facts = _facts(
+                files=[_file(path, status="A", old_mode="000000", new_mode="100644")],
+                paths=[path],
+                numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+                added_lines={path: ["x"]},
+            )
+            assert "ci_scripts_instructions" in self._classify(facts), path
+        for path in ("setup.cfg", "tox.ini", "bench/tasks/t1/fixture/pyproject.toml"):
+            facts = _facts(
+                files=[_file(path, status="A", old_mode="000000", new_mode="100644")],
+                paths=[path],
+                numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+                added_lines={path: ["x"]},
+            )
+            assert "ci_scripts_instructions" not in self._classify(facts), path
 
     def test_bench_fixture_manifest_is_exempt_from_manifest_parsing(self):
         path = "bench/tasks/t1/fixture/pyproject.toml"
@@ -904,3 +1100,29 @@ class TestRenderDigest:
         text = auto_mode.render_digest(data)
         assert text.count("- None.") == 3
         assert "state: green" in text
+
+    def test_digest_reports_stale_merge_ready_with_gated_shas(self):
+        data = {
+            "generated_at": T0,
+            "policy_sha": "a" * 40,
+            "policy_tip": "b" * 40,
+            "merge_ready": [],
+            "stale_merge_ready": [
+                {
+                    "pr": 6,
+                    "item_key": "issue:2",
+                    "title": "Fix",
+                    "reasons": ["moved_head"],
+                    "gated_head_sha": "h" * 40,
+                    "gated_base_sha": "g" * 40,
+                    "gated_policy_sha": "p" * 40,
+                }
+            ],
+            "parked_for_other": [],
+            "in_flight": [],
+            "main_health": {"state": "green", "tip": "c" * 40, "failing_checks": []},
+        }
+        text = auto_mode.render_digest(data)
+        assert "STALE PR #6" in text
+        assert "re-gate needed" in text
+        assert "h" * 40 in text and "moved_head" in text

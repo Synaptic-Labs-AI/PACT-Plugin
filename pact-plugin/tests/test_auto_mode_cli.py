@@ -748,6 +748,19 @@ def _pr_state(base_sha, head_sha, pr_number="12", author="michael-wojcik", **ove
     return state
 
 
+def _open_pr_entry(number, head_sha, base_sha, title="Feature PR", author="michael-wojcik"):
+    return {
+        "number": number,
+        "title": title,
+        "author": {"login": author},
+        "labels": [],
+        "headRefOid": head_sha,
+        "baseRefOid": base_sha,
+        "headRefName": "feat",
+        "baseRefName": "main",
+    }
+
+
 class TestCheckReviewGate:
     def test_ae1_allow_then_moved_head_and_moved_base(self, tmp_path):
         repo, base_sha, head_sha = _feat_repo(tmp_path)
@@ -822,9 +835,12 @@ class TestCheckReviewGate:
         repo, base_sha, head_sha = _feat_repo(tmp_path, files={"CHANGELOG.md": "# v9\n"})
         h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
         token, _ = _begin(h)
-        # check has paths ["src/**"] so no check applies to CHANGELOG.md
+        # check refuses a boundary-crossing diff before running any policy check
+        # and writes no receipt.
         proc, payload = h.run("check", "--token", token, "--pr", 12)
-        assert proc.returncode == 0 and payload["checks"] == []
+        assert proc.returncode == 1
+        assert payload["reasons"] == ["boundary:releases"]
+        assert not any(row["event"] == "receipt" for row in h.ledger_rows())
         review_doc = tmp_path / "review.md"
         review_doc.write_text("Reviewed.\n", encoding="utf-8")
         proc, payload = h.run(
@@ -840,8 +856,117 @@ class TestCheckReviewGate:
         # a denied gate is not merge-ready in status/digest
         proc, status = h.run("status")
         assert status["merge_ready"] == []
+        assert status["stale_merge_ready"] == []
         proc, digest = h.run("digest")
         assert digest["merge_ready"] == []
+        assert digest["stale_merge_ready"] == []
+
+    def test_check_refuses_boundary_diff_before_running_checks(self, tmp_path):
+        policy = _policy_text(
+            checks='[[checks]]\nname = "marker"\nrun = "touch check_ran"\n'
+        )
+        repo, base_sha, head_sha = _feat_repo(
+            tmp_path, files={"pytest.ini": "[pytest]\n"}, policy_text=policy
+        )
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 1
+        assert payload["reasons"] == ["boundary:ci_scripts_instructions"]
+        assert not (repo / "check_ran").exists()
+        assert not any(row["event"] == "receipt" for row in h.ledger_rows())
+
+    def test_gate_allow_then_head_move_reports_stale_not_merge_ready(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        state = _pr_state(base_sha, head_sha)
+        state["pr_list"] = [_open_pr_entry(12, head_sha, base_sha)]
+        h = Harness(tmp_path, repo, state)
+        token, _ = _begin(h)
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
+        proc, payload = h.run(
+            "review", "--token", token, "--pr", 12, "--verdict", "merge-ready",
+            "--review-doc", str(review_doc),
+        )
+        assert proc.returncode == 0
+        proc, payload = h.run("gate", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["decision"] == "allow"
+
+        proc, status = h.run("status")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert len(status["merge_ready"]) == 1
+        assert status["merge_ready"][0]["pr"] == 12
+        assert status["merge_ready"][0]["head_sha"] == head_sha
+        assert status["merge_ready"][0]["base_sha"] == base_sha
+        assert status["merge_ready"][0]["policy_sha"] == status["policy"]["policy_sha"]
+        assert status["stale_merge_ready"] == []
+        proc, digest = h.run("digest")
+        assert digest["merge_ready"][0]["head_sha"] == head_sha
+        assert digest["stale_merge_ready"] == []
+
+        _write(repo, "src/a.txt", "moved head\n")
+        new_head = _commit(repo, "move head")
+        moved_state = _pr_state(base_sha, new_head)
+        moved_state["pr_list"] = [_open_pr_entry(12, new_head, base_sha)]
+        h.set_state(moved_state)
+        proc, status = h.run("status")
+        assert proc.returncode == 0
+        assert status["merge_ready"] == []
+        assert len(status["stale_merge_ready"]) == 1
+        stale = status["stale_merge_ready"][0]
+        assert stale["pr"] == 12
+        assert stale["reasons"] == ["moved_head"]
+        assert stale["gated_head_sha"] == head_sha
+        assert stale["live_head_sha"] == new_head
+        proc, digest = h.run("digest")
+        assert digest["merge_ready"] == []
+        assert digest["stale_merge_ready"][0]["reasons"] == ["moved_head"]
+        assert "STALE PR #12" in digest["text"]
+        assert "re-gate needed" in digest["text"]
+        assert head_sha in digest["text"]
+
+    def test_non_ascii_manifest_path_detected_by_check_and_gate(self, tmp_path):
+        repo, base_sha = _setup_repo(
+            tmp_path, files={"päckage/pyproject.toml": 'widget = "1.9.0"\n'}
+        )
+        _git(repo, "checkout", "-b", "feat")
+        _write(repo, "päckage/pyproject.toml", 'widget = "2.0.0"\n')
+        head_sha = _commit(repo, "major bump in non-ascii dir")
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 1
+        assert payload["reasons"] == ["boundary:major_updates"]
+        assert not any(row["event"] == "receipt" for row in h.ledger_rows())
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
+        proc, payload = h.run(
+            "review", "--token", token, "--pr", 12, "--verdict", "merge-ready",
+            "--review-doc", str(review_doc),
+        )
+        assert proc.returncode == 0
+        proc, payload = h.run("gate", "--token", token, "--pr", 12)
+        assert proc.returncode == 1
+        assert payload["reasons"] == ["boundary:major_updates"]
+
+    def test_non_ascii_test_path_deletion_classifies_fewer_tests(self, tmp_path):
+        repo, base_sha = _setup_repo(
+            tmp_path,
+            files={"pact-plugin/tests/tést_x.py": "def test_a():\n    assert True\n"},
+        )
+        _git(repo, "checkout", "-b", "feat")
+        _git(repo, "rm", "-q", "pact-plugin/tests/tést_x.py")
+        head_sha = _commit(repo, "drop non-ascii test")
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 1
+        assert "boundary:fewer_tests" in payload["reasons"]
+        assert "boundary:ci_scripts_instructions" in payload["reasons"]
+        assert "boundary:unclassified" not in payload["reasons"]
 
     def test_check_failed_receipt_denies_gate(self, tmp_path):
         policy = _policy_text(checks='[[checks]]\nname = "fail"\nrun = "exit 3"\npaths = ["src/**"]\n')

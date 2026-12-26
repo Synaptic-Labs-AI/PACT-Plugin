@@ -232,6 +232,22 @@ CI_SCRIPT_JUDGE_GLOBS = (
     "constraints-ci.txt",
     "pact-plugin/telegram/requirements.txt",
     "bench/constraints.txt",
+    # pytest/python auto-loaded code and config in the trees checks execute in.
+    # Nested pyproject/tox/setup.cfg are limited to pact-plugin so bench fixture
+    # pyproject files do not become boundary.
+    "conftest.py",
+    "pytest.ini",
+    "sitecustomize.py",
+    "usercustomize.py",
+    "*.pth",
+    "pact-plugin/**/conftest.py",
+    "pact-plugin/**/pytest.ini",
+    "pact-plugin/**/pyproject.toml",
+    "pact-plugin/**/setup.cfg",
+    "pact-plugin/**/tox.ini",
+    "pact-plugin/**/sitecustomize.py",
+    "pact-plugin/**/usercustomize.py",
+    "pact-plugin/**/*.pth",
 )
 
 STACK_DEPENDENCY_BOT_LOGINS = ("dependabot[bot]", "renovate[bot]")
@@ -299,6 +315,10 @@ class DenyError(Exception):
         super().__init__(", ".join(reasons))
         self.reasons = list(reasons)
         self.payload = dict(payload or {})
+
+
+class DiffParseError(ValueError):
+    """Unified-diff text could not be parsed structurally (fail closed)."""
 
 
 # ---------------------------------------------------------------------------
@@ -1210,7 +1230,20 @@ def latest_receipt(ledger: list[dict], *, kind: str, pr: int, name: str | None =
     return found
 
 
-def gate_allow_open_prs(ledger: list[dict], open_pr_numbers: set[int]) -> list[int]:
+def gate_allow_open_prs(
+    ledger: list[dict], open_prs, default_tip: str | None, policy_sha: str | None
+) -> dict:
+    """Latest allow-gated open PRs, revalidated against the live pins.
+
+    A PR is merge-ready only when its latest gate row is `allow` and that
+    row's head_sha, base_sha and policy_sha still equal the PR's live
+    headRefOid, the live default-branch tip, and the current policy_sha.
+    Otherwise it is stale (re-gate needed) and is not settled.
+
+    Returns {"fresh": [...], "stale": [...]}; each entry carries `pr`, the
+    gated pins (head_sha, base_sha, policy_sha), the live pins
+    (live_head_sha, live_base_sha, live_policy_sha) and `reasons`.
+    """
     latest: dict[int, dict] = {}
     for row in ledger:
         if row.get("event") != "gate":
@@ -1218,11 +1251,43 @@ def gate_allow_open_prs(ledger: list[dict], open_pr_numbers: set[int]) -> list[i
         pr = row.get("pr")
         if isinstance(pr, int) and not isinstance(pr, bool):
             latest[pr] = row
-    return sorted(
-        pr
-        for pr, row in latest.items()
-        if row.get("decision") == "allow" and pr in open_pr_numbers
-    )
+    open_by_number: dict[int, dict] = {}
+    for entry in open_prs:
+        try:
+            number = int(entry.get("number"))
+        except (TypeError, ValueError):
+            continue
+        open_by_number[number] = entry
+    fresh: list[dict] = []
+    stale: list[dict] = []
+    for pr in sorted(latest):
+        row = latest[pr]
+        if row.get("decision") != "allow" or pr not in open_by_number:
+            continue
+        live_head = open_by_number[pr].get("headRefOid")
+        live_head = live_head.lower() if isinstance(live_head, str) else None
+        gated_head = row.get("head_sha")
+        gated_base = row.get("base_sha")
+        gated_policy = row.get("policy_sha")
+        reasons = []
+        if not live_head or gated_head != live_head:
+            reasons.append("moved_head")
+        if not default_tip or gated_base != default_tip:
+            reasons.append("moved_base")
+        if not policy_sha or gated_policy != policy_sha:
+            reasons.append("policy_changed")
+        entry = {
+            "pr": pr,
+            "head_sha": gated_head,
+            "base_sha": gated_base,
+            "policy_sha": gated_policy,
+            "live_head_sha": live_head,
+            "live_base_sha": default_tip,
+            "live_policy_sha": policy_sha,
+            "reasons": reasons,
+        }
+        (stale if reasons else fresh).append(entry)
+    return {"fresh": fresh, "stale": stale}
 
 
 def normalize_title(title: str) -> str:
@@ -1686,6 +1751,7 @@ def select_next(
     pr_files,
     ledger: list[dict],
     proposal: str | None = None,
+    policy_sha: str | None = None,
 ) -> dict:
     """Pure selection decision over an observation snapshot and the ledger."""
     cap = cap_counts(policy, ledger, prs)
@@ -1739,7 +1805,10 @@ def select_next(
     open_alert_ids = {
         str(alert.get("id")) for alert in alerts if alert.get("id") is not None
     }
-    merge_ready_prs = set(gate_allow_open_prs(ledger, set(pr_by_number)))
+    merge_ready_prs = {
+        entry["pr"]
+        for entry in gate_allow_open_prs(ledger, prs, default_tip, policy_sha)["fresh"]
+    }
 
     def skip_reason(item_key: str):
         if item_key in in_flight_keys:
@@ -2048,10 +2117,12 @@ def parse_numstat(text: str) -> dict[str, dict]:
     for chunk in text.split("\0"):
         if not chunk:
             continue
-        parts = chunk.split("\t")
+        parts = chunk.split("\t", 2)
         if len(parts) < 3:
             raise ValueError(f"malformed numstat record: {chunk!r}")
-        added_field, deleted_field, path = parts[0], parts[1], parts[2]
+        added_field, deleted_field, path = parts
+        if not path:
+            raise ValueError(f"numstat record has an empty path: {chunk!r}")
         binary = added_field == "-" or deleted_field == "-"
         try:
             added = None if binary else int(added_field)
@@ -2066,37 +2137,218 @@ def changed_paths_from_diff(raw_diff_text: str) -> list[str]:
     return [entry["path"] for entry in parse_raw_diff(raw_diff_text)]
 
 
+_C_ESCAPES = {
+    "a": 7,
+    "b": 8,
+    "t": 9,
+    "n": 10,
+    "v": 11,
+    "f": 12,
+    "r": 13,
+    '"': 34,
+    "\\": 92,
+}
+
+_HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+_HEADER_META_PREFIXES = (
+    "index ",
+    "old mode ",
+    "new mode ",
+    "new file mode ",
+    "deleted file mode ",
+    "similarity index ",
+    "dissimilarity index ",
+    "rename from ",
+    "rename to ",
+    "copy from ",
+    "copy to ",
+    "Binary files ",
+    "GIT binary patch",
+)
+
+
+def _unquote_c_path(token: str) -> str:
+    """Decode one git C-quoted path string (`"..."` with octal byte escapes)."""
+    if not token.startswith('"'):
+        return token
+    if len(token) < 2 or not token.endswith('"'):
+        raise DiffParseError(f"unterminated quoted path: {token!r}")
+    body = token[1:-1]
+    out = bytearray()
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if char != "\\":
+            out.extend(char.encode("utf-8"))
+            index += 1
+            continue
+        index += 1
+        if index >= len(body):
+            raise DiffParseError(f"dangling escape in quoted path: {token!r}")
+        escape = body[index]
+        if escape in _C_ESCAPES:
+            out.append(_C_ESCAPES[escape])
+            index += 1
+            continue
+        if escape in "01234567":
+            octal = body[index : index + 3]
+            if len(octal) < 3 or any(c not in "01234567" for c in octal):
+                raise DiffParseError(f"invalid octal escape in quoted path: {token!r}")
+            out.append(int(octal, 8) & 0xFF)
+            index += 3
+            continue
+        raise DiffParseError(f"unknown escape \\{escape} in quoted path: {token!r}")
+    try:
+        return out.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise DiffParseError(f"quoted path is not valid UTF-8: {token!r}: {exc}")
+
+
+def _header_path(line: str, prefix: str):
+    """Return the repo path from a `--- <old>` / `+++ <new>` header, or None for /dev/null."""
+    raw = line[4:]
+    if raw.startswith('"'):
+        decoded = _unquote_c_path(raw)
+        if decoded == "/dev/null":
+            return None
+        if not decoded.startswith(prefix):
+            raise DiffParseError(f"path header {line!r} does not start with {prefix!r}")
+        path = decoded[len(prefix) :]
+        if not path:
+            raise DiffParseError(f"empty path in header: {line!r}")
+        return path
+    if raw == "/dev/null":
+        return None
+    if not raw.startswith(prefix):
+        raise DiffParseError(f"path header {line!r} does not start with {prefix!r}")
+    path = raw[len(prefix) :]
+    if not path:
+        raise DiffParseError(f"empty path in header: {line!r}")
+    return path
+
+
 def parse_diff_lines(diff_text: str):
+    """Parse a unified diff's added/deleted lines structurally.
+
+    Splits on "\\n" only and consumes each file's `--- `/`+++ ` header pair
+    only before its first `@@` hunk; each hunk then consumes exactly the
+    old/new line counts its `@@ -a,b +c,d @@` header declares, so an added
+    content line that renders as `+++ ` is content rather than a header.
+    Git-quoted paths are C-unquoted. Malformed hunk accounting raises
+    DiffParseError, which classify_boundary maps to unclassified fail-closed.
+    """
     added: dict[str, list[str]] = {}
     deleted: dict[str, list[str]] = {}
-    current = None
-    in_hunk = False
-    for line in diff_text.splitlines():
+    lines = diff_text.split("\n")
+    total = len(lines)
+    index = 0
+    in_file = False
+    seen_old_header = False
+    seen_new_header = False
+    current_path = None
+    old_path = None
+
+    while index < total:
+        line = lines[index]
         if line.startswith("diff --git "):
-            current = None
-            in_hunk = False
+            if in_file and seen_old_header and not seen_new_header:
+                raise DiffParseError("dangling old path header before next file")
+            in_file = True
+            seen_old_header = False
+            seen_new_header = False
+            current_path = None
+            old_path = None
+            index += 1
             continue
-        if line.startswith("+++ "):
-            header = line[4:]
-            if header.startswith("b/"):
-                current = header[2:]
-                added.setdefault(current, [])
-                deleted.setdefault(current, [])
-            else:
-                current = None
-            in_hunk = False
-            continue
-        if line.startswith("--- "):
-            continue
+        if not in_file:
+            if line == "" and index == total - 1:
+                index += 1
+                continue
+            raise DiffParseError(
+                f"line {index + 1}: content before a diff --git header: {line!r}"
+            )
+        if not seen_new_header:
+            if line.startswith("--- "):
+                if seen_old_header:
+                    raise DiffParseError(f"line {index + 1}: duplicate old path header")
+                old_path = _header_path(line, "a/")
+                seen_old_header = True
+                index += 1
+                continue
+            if line.startswith("+++ "):
+                if not seen_old_header:
+                    raise DiffParseError(
+                        f"line {index + 1}: new path header without old path header"
+                    )
+                new_path = _header_path(line, "b/")
+                current_path = new_path if new_path is not None else old_path
+                if current_path is None:
+                    raise DiffParseError(f"line {index + 1}: both path headers are /dev/null")
+                added.setdefault(current_path, [])
+                deleted.setdefault(current_path, [])
+                seen_new_header = True
+                index += 1
+                continue
+            if not seen_old_header and line.startswith(_HEADER_META_PREFIXES):
+                index += 1
+                continue
+            if line.startswith("@@") and not seen_new_header:
+                raise DiffParseError(f"line {index + 1}: hunk header before path headers")
+            if line == "" and index == total - 1:
+                index += 1
+                continue
+            raise DiffParseError(f"line {index + 1}: unexpected line in file headers: {line!r}")
+
         if line.startswith("@@"):
-            in_hunk = True
+            match = _HUNK_HEADER_RE.match(line)
+            if match is None:
+                raise DiffParseError(f"line {index + 1}: malformed hunk header: {line!r}")
+            old_remaining = int(match.group(2)) if match.group(2) is not None else 1
+            new_remaining = int(match.group(4)) if match.group(4) is not None else 1
+            index += 1
+            while old_remaining > 0 or new_remaining > 0:
+                if index >= total:
+                    raise DiffParseError(
+                        f"truncated hunk: expected {old_remaining} old / "
+                        f"{new_remaining} new lines"
+                    )
+                hunk_line = lines[index]
+                if hunk_line.startswith("\\"):
+                    index += 1
+                    continue
+                if hunk_line.startswith("-") and old_remaining > 0:
+                    deleted.setdefault(current_path, []).append(hunk_line[1:])
+                    old_remaining -= 1
+                    index += 1
+                    continue
+                if hunk_line.startswith("+") and new_remaining > 0:
+                    added.setdefault(current_path, []).append(hunk_line[1:])
+                    new_remaining -= 1
+                    index += 1
+                    continue
+                if hunk_line.startswith(" ") and old_remaining > 0 and new_remaining > 0:
+                    old_remaining -= 1
+                    new_remaining -= 1
+                    index += 1
+                    continue
+                raise DiffParseError(
+                    f"line {index + 1}: hunk accounting mismatch (expected "
+                    f"{old_remaining} old / {new_remaining} new lines): {hunk_line!r}"
+                )
             continue
-        if not in_hunk or current is None:
+        if line.startswith("\\"):
+            index += 1
             continue
-        if line.startswith("+"):
-            added[current].append(line[1:])
-        elif line.startswith("-"):
-            deleted[current].append(line[1:])
+        if line == "" and index == total - 1:
+            index += 1
+            continue
+        if line.startswith("--- ") or line.startswith("+++ "):
+            raise DiffParseError(f"line {index + 1}: duplicate path header after hunks")
+        raise DiffParseError(f"line {index + 1}: unexpected line after hunks: {line!r}")
+
+    if in_file and seen_old_header and not seen_new_header:
+        raise DiffParseError("dangling old path header at end of diff")
     return added, deleted
 
 
@@ -2177,6 +2429,8 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
     blank, comment-only and import-only lines; a deleted test file is
     fewer_tests directly. major_updates parses dependency lines from the
     manifest diffs; an unparseable manifest line fails closed as unclassified.
+    Any raw-diff path absent from numstat, or numstat path absent from the raw
+    diff, also fails closed as unclassified.
     """
     files = diff_facts.get("files") or []
     paths = [entry["path"] for entry in files] or list(diff_facts.get("paths") or [])
@@ -2186,6 +2440,8 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
     all_added_lines = [line for lines in added.values() for line in lines]
 
     matched = {name: False for name in BOUNDARY_CLASS_ORDER}
+    if set(paths) != set(numstat):
+        matched["unclassified"] = True
 
     if any(_matches_any(PERMISSION_GLOBS, path) for path in paths):
         matched["permissions"] = True
@@ -2219,7 +2475,10 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
         if file_status.get(path) == "D":
             matched["fewer_tests"] = True
             break
-        stats = numstat.get(path) or {}
+        stats = numstat.get(path)
+        if stats is None:
+            matched["unclassified"] = True
+            continue
         if stats.get("binary"):
             continue
         added_effective = sum(
@@ -2351,6 +2610,16 @@ def render_digest(data: dict) -> str:
             )
     else:
         lines.append("- None.")
+    stale = data.get("stale_merge_ready") or []
+    for entry in stale:
+        reasons = ", ".join(entry.get("reasons") or [])
+        lines.append(
+            f"- STALE PR #{entry.get('pr')}: {entry.get('title')} — "
+            f"{entry.get('item_key')} — re-gate needed "
+            f"(gated head {entry.get('gated_head_sha')}, base "
+            f"{entry.get('gated_base_sha')}, policy {entry.get('gated_policy_sha')}; "
+            f"reasons: {reasons})"
+        )
     lines.append("")
     lines.append("## Parked for another need")
     parked = data.get("parked_for_other") or []
@@ -2417,13 +2686,6 @@ def _merge_base(repo: Path, base_sha: str, head_sha: str) -> str:
     if proc.returncode != 0 or not proc.stdout.strip():
         raise FactError("ref_unreadable", f"git merge-base {base_sha} {head_sha} failed")
     return proc.stdout.strip().splitlines()[0]
-
-
-def _changed_paths_name_only(repo: Path, merge_base: str, head_sha: str) -> list[str]:
-    proc = _git(repo, ["diff", "--name-only", "-z", merge_base, head_sha], code="ref_unreadable")
-    if proc.returncode != 0:
-        raise FactError("ref_unreadable", "git diff --name-only failed")
-    return [path for path in (proc.stdout or b"").decode("utf-8", "replace").split("\0") if path]
 
 
 def _verify_worktree_at_head(repo: Path, head_sha: str) -> None:
@@ -2548,7 +2810,11 @@ def _collect_diff_facts(repo: Path, merge_base: str, head_sha: str) -> dict:
     except ValueError as exc:
         numstat = {}
         diff_error = diff_error or f"numstat parse error: {exc}"
-    added_lines, deleted_lines = parse_diff_lines(unified_text)
+    try:
+        added_lines, deleted_lines = parse_diff_lines(unified_text)
+    except DiffParseError as exc:
+        added_lines, deleted_lines = {}, {}
+        diff_error = diff_error or f"unified diff parse error: {exc}"
     files = parse_raw_diff(raw_text)
     return {
         "files": files,
@@ -2747,6 +3013,7 @@ def cmd_select(ctx: Context, args):
         observation["pr_files"],
         ledger,
         proposal=getattr(args, "proposal", None),
+        policy_sha=policy["policy_sha"],
     )
     payload = {
         "policy_sha": policy["policy_sha"],
@@ -3029,7 +3296,16 @@ def cmd_check(ctx: Context, args):
     _ensure_commit_local(ctx.repo, base_sha, base_ref)
     _verify_worktree_at_head(ctx.repo, head_sha)
     merge_base = _merge_base(ctx.repo, base_sha, head_sha)
-    changed = _changed_paths_name_only(ctx.repo, merge_base, head_sha)
+    diff_facts = _collect_diff_facts(ctx.repo, merge_base, head_sha)
+    boundary = classify_boundary(diff_facts, policy["effective"])
+    if boundary:
+        # Refuse before executing any policy check: a diff crossing the R11
+        # boundary could modify code or config the check loads.
+        raise DenyError(
+            [f"boundary:{name}" for name in boundary],
+            {"detail": "policy checks refused: the diff crosses the R11 boundary"},
+        )
+    changed = diff_facts["paths"]
     applicable = apply_check_paths(policy["effective"]["checks"], changed)
     results = [_run_policy_check(ctx.repo, check) for check in applicable]
     at = iso_z(utcnow())
@@ -3258,15 +3534,35 @@ def cmd_status(ctx: Context, args):
             pr_by_number[int(entry.get("number"))] = entry
         except (TypeError, ValueError):
             pass
-    allowed = gate_allow_open_prs(ledger, set(pr_by_number))
+    gate_state = gate_allow_open_prs(
+        ledger, open_prs, observation["default_tip"], policy["policy_sha"]
+    )
     pr_to_item = _pr_item_key_map(ledger)
     merge_ready = [
         {
-            "pr": number,
-            "item_key": pr_to_item.get(number, f"pr:{number}"),
-            "title": (pr_by_number.get(number) or {}).get("title", ""),
+            "pr": entry["pr"],
+            "item_key": pr_to_item.get(entry["pr"], f"pr:{entry['pr']}"),
+            "title": (pr_by_number.get(entry["pr"]) or {}).get("title", ""),
+            "head_sha": entry["head_sha"],
+            "base_sha": entry["base_sha"],
+            "policy_sha": entry["policy_sha"],
         }
-        for number in allowed
+        for entry in gate_state["fresh"]
+    ]
+    stale_merge_ready = [
+        {
+            "pr": entry["pr"],
+            "item_key": pr_to_item.get(entry["pr"], f"pr:{entry['pr']}"),
+            "title": (pr_by_number.get(entry["pr"]) or {}).get("title", ""),
+            "reasons": entry["reasons"],
+            "gated_head_sha": entry["head_sha"],
+            "gated_base_sha": entry["base_sha"],
+            "gated_policy_sha": entry["policy_sha"],
+            "live_head_sha": entry["live_head_sha"],
+            "live_base_sha": entry["live_base_sha"],
+            "current_policy_sha": entry["live_policy_sha"],
+        }
+        for entry in gate_state["stale"]
     ]
     parked = [
         {
@@ -3305,6 +3601,7 @@ def cmd_status(ctx: Context, args):
         "in_flight": [_job_summary(job) for job in open_jobs(ledger)],
         "parked": parked,
         "merge_ready": merge_ready,
+        "stale_merge_ready": stale_merge_ready,
         "main_health": _main_health_brief(main_health),
         "cap": cap_counts(policy["effective"], ledger, open_prs),
         "recent_runs": runs[-10:],
@@ -3351,6 +3648,7 @@ def cmd_dry_run(ctx: Context, args):
         observation["pr_files"],
         ledger,
         proposal=getattr(args, "proposal", None),
+        policy_sha=policy["policy_sha"],
     )
     if selection["action"] == "resume":
         action, item, job, reasons, create_ready = "would_run", None, selection["job"], [], False
@@ -3393,16 +3691,37 @@ def cmd_digest(ctx: Context, args):
             pr_by_number[int(entry.get("number"))] = entry
         except (TypeError, ValueError):
             pass
-    allowed = gate_allow_open_prs(ledger, set(pr_by_number))
+    gate_state = gate_allow_open_prs(
+        ledger, observation["open_prs"], observation["default_tip"], policy["policy_sha"]
+    )
     pr_to_item = _pr_item_key_map(ledger)
     merge_ready = [
         {
-            "pr": number,
-            "item_key": pr_to_item.get(number, f"pr:{number}"),
-            "title": (pr_by_number.get(number) or {}).get("title", ""),
-            "url": f"https://github.com/{observation['owner']}/{observation['repo']}/pull/{number}",
+            "pr": entry["pr"],
+            "item_key": pr_to_item.get(entry["pr"], f"pr:{entry['pr']}"),
+            "title": (pr_by_number.get(entry["pr"]) or {}).get("title", ""),
+            "url": f"https://github.com/{observation['owner']}/{observation['repo']}/pull/{entry['pr']}",
+            "head_sha": entry["head_sha"],
+            "base_sha": entry["base_sha"],
+            "policy_sha": entry["policy_sha"],
         }
-        for number in allowed
+        for entry in gate_state["fresh"]
+    ]
+    stale_merge_ready = [
+        {
+            "pr": entry["pr"],
+            "item_key": pr_to_item.get(entry["pr"], f"pr:{entry['pr']}"),
+            "title": (pr_by_number.get(entry["pr"]) or {}).get("title", ""),
+            "url": f"https://github.com/{observation['owner']}/{observation['repo']}/pull/{entry['pr']}",
+            "reasons": entry["reasons"],
+            "gated_head_sha": entry["head_sha"],
+            "gated_base_sha": entry["base_sha"],
+            "gated_policy_sha": entry["policy_sha"],
+            "live_head_sha": entry["live_head_sha"],
+            "live_base_sha": entry["live_base_sha"],
+            "current_policy_sha": entry["live_policy_sha"],
+        }
+        for entry in gate_state["stale"]
     ]
     parked = [
         {
@@ -3427,6 +3746,7 @@ def cmd_digest(ctx: Context, args):
         "policy_sha": policy["policy_sha"],
         "policy_tip": policy["policy_tip"],
         "merge_ready": merge_ready,
+        "stale_merge_ready": stale_merge_ready,
         "parked_for_other": parked,
         "in_flight": in_flight,
         "main_health": _main_health_brief(main_health),
