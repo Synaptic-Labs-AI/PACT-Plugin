@@ -456,11 +456,21 @@ only with the arm command a `wait_filler_gate` denial gives it: it runs that
 command with the awaited task's id in place of its placeholder, and with
 `--predicate teachback_submit` when the awaited deliverable is a teachback,
 as one background task the harness tracks: one `Bash` call with
-`run_in_background: true`, or, where `Bash` is reached only through a REPL
-that refuses that flag, the same command awaited with a short timeout (for
-example 3000 ms) so it moves to the background. Then it ends the turn.
-Without that command, it SETs `intentional_wait` with
-`expected_resolver` naming the lead and ends the turn. An
+`run_in_background: true`. Never arm a teammate-deliverable watcher as an
+awaited `REPL` shell command or poll for the deliverable; no-handle waiting
+is lead-only. If that tracked launch is unavailable, or without that
+command, use the Layer-3 lead-escalation fallback above (this transferred
+watch uses the `awaiting_lead_takeover` reason from the Layer 3 rule above
+rather than the untransferred deliverable reason below, distinct from the
+acceptance-wait reason): SET `intentional_wait` ONLY on your own
+`in_progress` task(s) blocked on the unlaunchable watcher — never on a
+`pending` task or on another teammate's deliverable task — with `reason`
+`awaiting_lead_takeover`, `expected_resolver` `lead` and tz-aware `since`
+(with `covers_since` equal to `since`). Then `SendMessage` the team-lead
+naming the awaited task id, the predicate and that a tracked launch is
+unavailable, and end the turn with no further tool calls. On the lead's
+wake, CLEAR your `intentional_wait`, re-check the raw task predicate, and
+re-arm via the lead or continue per the watcher contract. An
 in-process teammate does not arm a watcher: it SETs `intentional_wait`
 with `expected_resolver` naming the lead and ends the turn. An Agent-tool
 subagent does not arm a watcher; it puts what the lead needs in its final
