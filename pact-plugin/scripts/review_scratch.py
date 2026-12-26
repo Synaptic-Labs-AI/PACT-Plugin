@@ -361,7 +361,8 @@ ctime differs) is kept, with 'changed before removal' at a second try and at
 that later pass with 'prune kept PATH: it changed after prune listed the root',
 or, once the failed try had started to delete it, with its failures in failed=
 (exit 4) and 'round PATH is partly deleted and changed after COMMAND failed to
-remove it; the next prune or begin removes what is left of it' as the warning.
+remove it; the next prune or begin removes what is left of it, with anything
+put in it since' as the warning.
 Below those names a second try lists each directory afresh, so a directory
 swapped in there between tries is deleted with the rest. Every directory a
 delete has emptied is checked, while still open, to be the one its name holds
@@ -386,7 +387,7 @@ round with one, and among those the higher number is newer. Anything but a
 plain file at that name counts as no file. One that cannot be read counts as
 dated by the round directory's own modification time. A round begun again after
 prune or begin listed it is kept as one changed since. After a clock was set
-back by more than 1 h, a file dated ahead keeps the root from a sweep until the
+back by more than {FUTURE_SLACK_SECONDS / 3600:g} h, a file dated ahead keeps the root from a sweep until the
 clock has caught up.
 
 One at a time. begin, prune and end lock the root while they work, so that one
@@ -589,8 +590,11 @@ changed after begin listed the root', and one it cannot hold open with 'begin
 kept PATH: cannot hold it open to check it is the round listed: ERROR'; neither
 counts as pruned or failed. One begin had started to delete that then changed
 stays in failed=, and begin warns that it is partly deleted and the next prune
-or begin removes what is left. One that changed while begin listed the root
-takes no kept slot. One already gone counts as pruned.
+or begin removes what is left, with anything put in it since. One that changed
+between begin's last check of it and the first open of its removal, other than
+by another begin or delete, is kept too, but in failed= as 'changed before
+removal' (exit 4). One that changed while begin listed the root takes no kept
+slot. One already gone counts as pruned.
 
 Every begin prunes this session's surplus rounds and clears the retained
 rounds' tmp directories; one without --lane then sweeps the root's parent (see
@@ -630,7 +634,8 @@ replaces it; --dry-run, or a sweep stopped by an error, writes no cache, so the
 record stays until a sweep that finishes drops it or it lapses at the orphan
 age). One warning lists the roots the budget left (not one that holds a
 cannot-delete record) and another the roots skipped as recorded overruns, and
-an exit-3 refusal gives the sweep command that finishes them, as it does for a
+an exit-3 refusal for free space or a full disk, unlike one that cannot measure
+free space, gives the sweep command that finishes them, as it does for a
 stale root the sweep could not move aside, for a stale root whose delete
 stopped only on a transient error (such as running out of descriptors) when the
 next sweep can delete it, and when the sweep stopped on an error, except a
@@ -645,17 +650,17 @@ the JSON-quoted --parent instead, so the line stays whole. When a full disk or
 quota stops begin from making its root, marker or round, it exits 3 too ('disk
 or quota full') and, after the sweep, says of it what a refusal for free space
 says; when it stops before a sweep it would run, it names the sweep command.
-When nothing is at the root's name by then, either of these refusals gives no
-sweep command while this session has an aside, since a sweep can delete it: it
-names the aside and says to copy what is needed out of it first. After the
-sweep, either of them counts the stale roots whose stopped delete has to wait,
-names no command for them, and points to their lines below for when a later
-sweep judges them again. It also counts the stale roots that could not be
+Either of these refusals gives no sweep command while this session has an aside
+that it names, since a sweep can delete it: it says to copy what is needed out
+of it first. Nor does it give one when its look for such asides fails. After
+the sweep, either of them counts the stale roots whose stopped delete has to
+wait, names no command for them, and points to their lines below for when a
+later sweep judges them again. It also counts the stale roots that could not be
 deleted, by this sweep or an earlier one, and says to remove them by hand once
 their sessions are dead, as their lines below say, and names among the roots
 kept without judging them one an earlier sweep could not delete and whose check
 this sweep did not finish. It counts the roots a sweep left aside because their
-names were taken and says that a sweep run 1 h or more later judges them again,
+names were taken and says that a sweep run {LEFTOVER_ACTIVE_SECONDS / 3600:g} h or more later judges them again,
 or to remove them by hand once their sessions are dead. An invalid
 PACT_REVIEW_ORPHAN_HOURS, or a --session that is well-formed but not 8
 lowercase hex characters, skips the sweep with a warning; any error inside the
@@ -712,7 +717,8 @@ and only while that path is still in the root, even one a sweep has moved aside
 (a round gone by then counts as pruned), except at or under a round it keeps as
 made or changed after it listed the root, whose warning names it instead; one
 it had started to delete stays in failed= when it changed (prune then warns
-that it is partly deleted and the next prune or begin removes what is left).
+that it is partly deleted and the next prune or begin removes what is left,
+with anything put in it since).
 With --keep 0 it removes the rounds and its own files in the root (the session
 marker, the sweep record file and its temporary file, an empty directory named
 like that file or its temporary file, and in a private root a file named like a
@@ -761,8 +767,9 @@ the root, it also exits 4, with 'root changed before removal' in failed=. A
 prune with --keep above 0 warns too when its root was moved aside or replaced
 by the time it ends, and a refused one says where it now is. Every prune that
 is not refused and does not exit 5 names the asides of this session's tag it
-finds, or warns that it could not look for them, as end does, except its own
-root moved aside with nothing left in it. With --keep 0 it also names each file
+finds, or warns that it could not look for them, as end does when it finds the
+round or the root absent, except its own root moved aside with nothing left in
+it. With --keep 0 it also names each file
 named like a round it removes (only in a private root; elsewhere such a file
 keeps the root, with a 'not a directory' warning) on its own line after the
 summary line, as 'review-scratch: prune removed PATH (not a round)'; the
@@ -777,8 +784,11 @@ remove it (its name removed and made again, even on the same inode, or entries
 added or removed in it: its ctime differs from the listing's) is kept with
 'prune kept PATH: it changed after prune listed the root', to which --keep 0
 adds ', so the root is kept'; one that changed while prune listed the root
-takes no kept slot. In both cases, with --keep 0, the root stays (root=left),
-and so does its marker unless prune had already removed it. A listed round it
+takes no kept slot. One changed between prune's last check of it and the first
+open of its removal, other than by another begin or delete, is kept too, but in
+failed= as 'changed before removal' (exit 4). In all these cases, with --keep
+0, the root stays (root=left), and so does its marker unless prune had already
+removed it. A listed round it
 cannot hold open to check is kept the same way, with 'prune kept PATH: cannot
 hold it open to check it is the round listed: ERROR', with the same addition
 under --keep 0, where ERROR is the open's error or, for a round past half the
@@ -1082,7 +1092,7 @@ summary line's failed= names each entry relative to --parent. A delete that
 stops because its aside's name no longer holds the root is not in swept: 'sweep
 gave up on ASIDE' names it. When a deleted root's session made a fresh root at
 its name meanwhile, a warning says so and that the session's earlier rounds are
-lost. A record file that would pass 1 MiB drops its oldest records with a
+lost. A record file that would pass {SWEEP_CACHE_MAX_BYTES >> 20} MiB drops its oldest records with a
 warning, and a later sweep judges those roots again. After the warnings, a
 'sweep failed "PATH": "ERROR"' line, path and error JSON-quoted, names the full
 path of each entry it failed on.
@@ -6775,7 +6785,7 @@ def _partly_deleted_warning(path, command):
     as being deleted and has changed since, so no later try of that command takes it."""
     return (
         f"review-scratch: warning: round {quoted(path)} is partly deleted and changed after {command} failed "
-        "to remove it; the next prune or begin removes what is left of it"
+        "to remove it; the next prune or begin removes what is left of it, with anything put in it since"
     )
 
 
@@ -7093,6 +7103,15 @@ def cmd_begin(args, progress=None):
         pruned.extend(path for path in gone if path in failed_paths and path not in pruned)
         _drop_finished_warnings(warnings, gone, "begin")
 
+    cleanup_errors = []
+
+    def attempt(what, step):
+        """Run one cleanup step; each runs whatever the others do."""
+        try:
+            step()
+        except Exception as exc:
+            cleanup_errors.append((what, exc))
+
     try:
         check_dir_safety_fd(root_fd, "root", root_real)
         refresh_session_marker_at(root_fd, root_real, args.session, warnings)
@@ -7363,13 +7382,13 @@ def cmd_begin(args, progress=None):
                 in_flight = True
                 return BELOW_THRESHOLD
             if free < threshold_gb * GIB:
-                sweep_hint, unnamed_asides = progress.space_advice()
+                sweep_hint, collected = progress.space_advice()
                 write_exit3(
                     f"review-scratch: refused: {free / GIB:.1f} GiB free at {quoted(root_real)}, threshold "
                     f"{threshold_gb:g} GiB after pruning {len(pruned)} round(s) "
                     f"(pruned={label_list(pruned)}); override with "
                     f"--min-free-gb or PACT_REVIEW_MIN_FREE_GB{sweep_hint}",
-                    progress.collected() + unnamed_asides + exit3_sweep_lines,
+                    collected + exit3_sweep_lines,
                     failures,
                     root_real,
                     root_st,
@@ -7467,16 +7486,11 @@ def cmd_begin(args, progress=None):
             if created_round and _still_at(round_fd, BEGIN_RECORD, record_st):
                 unlink_own(BEGIN_RECORD)
             had_lane_fd = lane_fd is not None
-            closing = [fd for fd in (lane_tmp_fd, lane_fd, tmp_fd, round_fd) if fd is not None]
+            closing = ((lane_tmp_fd, lane_tmp), (lane_fd, lane_dir), (tmp_fd, tmp_dir), (round_fd, round_dir))
             lane_tmp_fd = lane_fd = tmp_fd = round_fd = None  # before the closes: a failing one is not repeated
-            close_errors = []
-            for fd in closing:
-                try:
-                    os.close(fd)
-                except OSError as close_error:
-                    close_errors.append(close_error)  # the rest are still closed
-            if close_errors:
-                raise close_errors[0]
+            for fd, path in closing:
+                if fd is not None:
+                    attempt(f"close {quoted(path)}", lambda fd=fd: os.close(fd))
 
             # Remove only what this invocation created, deepest first, and only by
             # rmdir: a directory another run has put anything in is left in place
@@ -7509,7 +7523,7 @@ def cmd_begin(args, progress=None):
                 cleanup_failures.extend(rmdir_at(lane_fd, "tmp", lane_tmp))
             if lane_fd is not None:
                 closing_fd, lane_fd = lane_fd, None
-                os.close(closing_fd)
+                attempt(f"close {quoted(lane_dir)}", lambda fd=closing_fd: os.close(fd))
             lane_end = ""  # what became of the lane this begin made; nothing when it is not known
             if created_lane and round_fd is not None:
                 was_there = _still_at(round_fd, args.lane, lane_st)
@@ -7523,7 +7537,7 @@ def cmd_begin(args, progress=None):
                 cleanup_failures.extend(rmdir_at(round_fd, "tmp", tmp_dir))
             if round_fd is not None:
                 closing_fd, round_fd = round_fd, None
-                os.close(closing_fd)
+                attempt(f"close {quoted(round_dir)}", lambda fd=closing_fd: os.close(fd))
             if created_round and mine:
                 cleanup_failures.extend(rmdir_at(root_fd, args.label, round_dir))
             # A path that is gone is not a leftover, so the failed= report must
@@ -7565,15 +7579,6 @@ def cmd_begin(args, progress=None):
         says_moved = says_moved or str(exc).startswith("root moved ")
         raise
     finally:
-        cleanup_errors = []
-
-        def attempt(what, step):
-            """Run one cleanup step; each runs whatever the others do."""
-            try:
-                step()
-            except Exception as exc:
-                cleanup_errors.append((what, exc))
-
         def judge_made_and_moved():
             # What this begin made and could not remove, judged through the root it holds
             # while it still holds it: a root moved aside meanwhile still holds them, though
@@ -7676,12 +7681,14 @@ class _Progress:
         self.sweep_hint = ""  # what a begin refused for space says of its sweep, with any command to run
         self.sweep_command = ""  # that command
 
-    def collected(self):
+    def collected(self, asides=None):
         """Every warning so far, once each, for a command that stops, or a begin that is
-        done: begin's renamed-back one joins warnings only once begin has opened the root."""
+        done: begin's renamed-back one joins warnings only once begin has opened the root.
+        asides: the warnings on this session's asides, when the caller has looked for them."""
+        asides = self._other_asides() if asides is None else asides
         restored = [self.restored] if self.restored is not None and self.restored not in self.warnings else []
         moved = [self.root_moved] if self.root_moved else []
-        return [*restored, *self.warnings, *self._other_asides(), *moved]
+        return [*restored, *self.warnings, *asides, *moved]
 
     def _other_asides(self):
         """The warnings on this session's other asides as begin ends: its sweep leaves them.
@@ -7697,20 +7704,20 @@ class _Progress:
             return [_look_failed_warning(exc)]
 
     def space_advice(self):
-        """What a begin refused for space says of its sweep, and the warnings on this session's
-        asides that collected() leaves out while nothing is at the root's name. The sweep
-        command can delete such an aside, so beside one the command is left out."""
-        if self.begin_root is None or _name_taken_at(None, self.begin_root[0]):
-            return self.sweep_hint, []
-        try:
-            asides = own_aside_warnings(*self.begin_root)
-        except Exception as exc:
-            asides = [_look_failed_warning(exc)]
+        """What a begin refused for space says of its sweep, and every warning so far. The sweep
+        command can delete an aside of this session, so it is left out when the one look
+        that names them here finds any, or fails."""
+        asides = []
+        if self.begin_root is not None:
+            try:
+                asides = own_aside_warnings(*self.begin_root)
+            except Exception as exc:
+                asides = [_look_failed_warning(exc)]
         hint = self.sweep_hint
         if asides and self.sweep_command:
             for lead in ("; to finish it run: ", "; to re-check them run: "):
                 hint = hint.replace(lead + self.sweep_command, "")
-        return hint, asides
+        return hint, self.collected(asides)
 
     def write_collected(self):
         """Print the collected warnings before the line that says why the command stopped."""
@@ -7748,13 +7755,13 @@ def main(argv=None):
             return cmd_sweep(args)
         return cmd_prune(args, progress)
     except (Refusal, UsageError) as exc:
-        progress.write_collected()
         if args.command == "begin" and _no_space(exc) and not str(exc).startswith("root moved "):
             head, *lines = str(exc).split("\n")  # the lines are begin's sweep report
-            hint, asides = progress.space_advice()
+            hint, collected = progress.space_advice()
             head = f"review-scratch: refused: {head} (exit 3: disk or quota full){hint}"
-            sys.stderr.write("\n".join([*asides, head, *lines]) + "\n")
+            sys.stderr.write("\n".join([*collected, head, *lines]) + "\n")
             return BELOW_THRESHOLD
+        progress.write_collected()
         if isinstance(exc, Refusal):
             sys.stderr.write(f"review-scratch: refused: {exc}\n")
             return REFUSED

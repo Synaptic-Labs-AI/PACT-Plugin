@@ -1017,7 +1017,7 @@ class TestReviewScratchLifecycle:
 
     def test_command_files_drop_the_why_it_is_safe_clauses(self):
         """Clauses that only explained why an action is safe are gone from the
-        command files; the CHANGELOG keeps the reasons.
+        command files; the helper's --help keeps the reasons.
         Only a word-for-word return of the old wording (after folding) is caught."""
         for path in sorted(PEER_REVIEW.parent.glob("*.md")):
             flat = _folded(path.read_text(encoding="utf-8"))
@@ -1029,7 +1029,7 @@ class TestReviewScratchLifecycle:
             ):
                 assert _folded(gone) not in flat, (
                     f"{path.name} carries the rationale clause {gone!r}; command files take bare "
-                    "instructions and the CHANGELOG keeps the reasons"
+                    "instructions and the helper's --help keeps the reasons"
                 )
 
     @pytest.mark.parametrize("subject, rule", [
@@ -1291,12 +1291,13 @@ class TestReviewScratchLifecycle:
          "dispatched: do not re-run;",
          "the bar on re-running a begin whose reviewer made its lane again"),
         ("Review scratch: refusals",
-         "(4) `cannot look for, or rename back, an earlier root of this session`, `another command started to delete this round` or `another command removed this round`: re-run "
+         "(4) `cannot look for, or rename back, an earlier root of this session`, `another command started to delete this round`, `another command removed this round`, or an exit-2 "
+         "refusal that says it `cannot read`, `cannot check`, `cannot inspect`, `cannot verify` or `cannot open` something: re-run "
          "that `begin` as **Dispatch: re-run limits** allows;",
-         "the re-run after another command's delete"),
+         "the re-run after another command's delete or a refusal that proves nothing about the round"),
         ("Review scratch: refusals",
-         "(5) an exit-2 refusal, other than `root basename must be`, that names the round's own path — the root, the "
-         "session marker or the round directory — not the lane's: do not re-run; record the refusal in the review doc and "
+         "(5) an exit-2 refusal, other than `root basename must be`, that says the round's own path — the root, the "
+         "session marker or the round directory — not the lane's, is unsafe or wrong: do not re-run; record the refusal in the review doc and "
          "act as on `GONE` below;",
          "the round-path refusal that is recorded and ends the round"),
         ("Review scratch: refusals",

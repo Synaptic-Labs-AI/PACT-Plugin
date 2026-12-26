@@ -19,7 +19,6 @@ import signal
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 import types
 from pathlib import Path
@@ -29,35 +28,24 @@ from helpers import CHILD_PYTHON
 
 import review_scratch  # pyright: ignore[reportMissingImports]  # conftest adds scripts/ to sys.path
 from test_review_scratch import (
+    HOUR,
+    NOW,
+    OWN,
     _changelog_entry,
+    _fake_stat,
     _fresh_noreplace_lookup,  # noqa: F401
+    _isolate_temp_dirs,  # noqa: F401
     _moved_during_begin,
     _moved_since,
     _owner_bits_back,  # noqa: F401
     _past_a_ctime_tick,
+    _q,
+    _reasons,
     _skip_unless_the_native_rename_works,
     _skip_where_an_open_directory_must_stay,
+    clock,  # noqa: F401
+    needs_non_root,
 )
-
-# Root ignores directory permission bits, so a chmod-based denial arm would fail there.
-needs_non_root = pytest.mark.requires_non_root
-
-
-def _skipped_reasons(payload):
-    """The sweep payload's skip reasons, by base name."""
-    return {os.path.basename(item["path"]): item["reason"] for item in payload["skipped"]}
-
-
-def _q(text):
-    """A printable path as the stderr lines quote it: plain JSON without ASCII
-    escaping, which is what quoted() prints for text with no non-printable character."""
-    assert all(ch == " " or ch.isprintable() for ch in str(text)), ascii(text)
-    return json.dumps(str(text), ensure_ascii=False)
-
-
-NOW = int(time.time()) + 365 * 24 * 3600  # a year past the real clock, so real ctimes read old on any date
-HOUR = 3600
-OWN = "11111111"
 
 
 @pytest.fixture
@@ -72,14 +60,6 @@ def no_root_lock(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _isolate_temp_dirs(tmp_path, monkeypatch):
-    """No arm may reach the real temp directory: begin sweeps dirname(root)."""
-    monkeypatch.setenv("TMPDIR", str(tmp_path))
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    monkeypatch.delenv("PACT_REVIEW_ORPHAN_HOURS", raising=False)
-
-
-@pytest.fixture(autouse=True)
 def _no_child_outlives_its_test():
     """A forked command still running when its test ends, or fails, would go on changing files."""
     yield
@@ -88,26 +68,10 @@ def _no_child_outlives_its_test():
         child.join(60)
 
 
-@pytest.fixture
-def clock(monkeypatch):
-    monkeypatch.setattr(review_scratch, "_now", lambda: NOW)
-
-
 def run(capsys, *argv):
     rc = review_scratch.main(list(argv))
     captured = capsys.readouterr()
     return rc, captured.out, captured.err
-
-
-def _fake_stat(st, **overrides):
-    fields = {
-        name: getattr(st, name)
-        for name in (
-            "st_mode", "st_ino", "st_dev", "st_uid", "st_gid", "st_size", "st_mtime", "st_ctime", "st_ctime_ns"
-        )
-    }
-    fields.update(overrides)
-    return types.SimpleNamespace(**fields)
 
 
 def make_session_root(parent, tag, files, age_hours=200):
@@ -152,7 +116,7 @@ def test_sweep_counts_a_file_exactly_one_hour_ahead(tmp_path, capsys, clock, ahe
     assert rc == 0, err
     payload = json.loads(out)
     assert root.is_dir() and payload["swept"] == [], payload
-    reasons = _skipped_reasons(payload)
+    reasons = _reasons(payload)
     if live:
         assert reasons.get(root.name, "<absent>").startswith("live: ")
     else:
@@ -318,7 +282,7 @@ def test_a_leftover_is_active_for_under_one_hour_whatever_its_pid(
     payload = json.loads(out)
     assert leftover.is_dir() is kept
     if kept:
-        reasons = _skipped_reasons(payload)
+        reasons = _reasons(payload)
         assert reasons.get(leftover.name) == "sweeper running"
     else:
         assert payload["swept"] == [str(leftover)]
@@ -340,7 +304,7 @@ def test_a_recent_ctime_alone_marks_a_leftover_active(tmp_path, capsys, clock, m
     monkeypatch.setattr(review_scratch.os, "stat", recent_ctime)
     rc, out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(parent))
     assert rc == 0, err
-    reasons = _skipped_reasons(json.loads(out))
+    reasons = _reasons(json.loads(out))
     assert reasons.get(leftover.name) == "sweeper running"
     assert leftover.is_dir()
 
@@ -368,7 +332,7 @@ def test_a_second_sweeper_leaves_a_live_sweepers_aside_alone(tmp_path, capsys, c
     rc, out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(parent))
     assert second, "the post-rename re-check never ran on the aside"
     aside, concurrent = second[0]
-    reasons = _skipped_reasons(concurrent)
+    reasons = _reasons(concurrent)
     assert reasons.get(aside) == "sweeper running"
     assert concurrent["swept"] == []
     assert rc == 0, err
@@ -397,7 +361,7 @@ def _sweep_a_root_recreated_during_the_recheck(tmp_path, capsys, monkeypatch):
     message = f"live after rename; left as {parent}/{asides[0]} because {root.name} exists"  # a reason stays unquoted
     left = _q(f"{parent}/{asides[0]}")
     assert f"review-scratch: warning: live after rename; left as {left} because {_q(root.name)} exists" in err
-    reasons = _skipped_reasons(json.loads(out))
+    reasons = _reasons(json.loads(out))
     assert reasons[root.name] == message
 
 
@@ -1795,7 +1759,7 @@ def test_an_entry_put_in_during_prune_keep_0_leaves_the_root_unmarked_for_the_sw
         rc, out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(parent), "--orphan-hours", "24")
         assert rc == review_scratch.OK, err
         assert json.loads(out)["swept"] == [], out
-        assert _skipped_reasons(json.loads(out)).get(root.name) == review_scratch.NO_MARKER_REASON, out
+        assert _reasons(json.loads(out)).get(root.name) == review_scratch.NO_MARKER_REASON, out
         assert os.path.lexists(notes), err
     finally:
         if kind == "dir-000" and os.path.lexists(notes):
@@ -2092,7 +2056,7 @@ def test_a_late_full_directory_at_a_cache_name_leaves_the_root_unmarked_for_the_
     assert _judged_foreign(err, entry), err
     result, err = _sweep_long_after(capsys, monkeypatch, root.parent)
     assert result["swept"] == [], err
-    assert _skipped_reasons(result).get(root.name) == review_scratch.NO_MARKER_REASON, result
+    assert _reasons(result).get(root.name) == review_scratch.NO_MARKER_REASON, result
     assert (entry / "inner.txt").read_text() == "hand-made"
 
 
@@ -2567,11 +2531,11 @@ def _state_unlistable_notes(left):
     left.at("rmdir_root", before=left.notes, after=left.unlistable)
 
 
-def _state_late_entry_that_cannot_be_inspected(left):
+def _state_late_entry_that_cannot_be_inspected(left, unreadable="z-note", make=None):
     real = os.scandir
 
     class Unreadable:
-        name = "z-note"
+        name = unreadable
 
         def stat(self, **_kwargs):
             raise OSError(errno.EIO, os.strerror(errno.EIO))
@@ -2579,14 +2543,24 @@ def _state_late_entry_that_cannot_be_inspected(left):
     def scandir(path):
         with real(path) as found:
             entries = sorted(found, key=lambda entry: entry.name)
-        return contextlib.nullcontext([Unreadable() if entry.name == "z-note" else entry for entry in entries])
+        return contextlib.nullcontext([Unreadable() if entry.name == unreadable else entry for entry in entries])
 
     def late():
         left.notes("a-note")
-        left.notes("z-note")
+        (make or left.notes)(unreadable)
 
     left.at("rmdir_root", before=late)
     left.at("look_at_left_root", before=lambda: left.patch.setattr(review_scratch.os, "scandir", scandir))
+
+
+def _state_late_round_that_cannot_be_inspected(left):
+    _state_late_entry_that_cannot_be_inspected(left, "r99", left.full_dir)
+
+
+def _state_late_marker_that_cannot_be_inspected(left):
+    _state_late_entry_that_cannot_be_inspected(
+        left, review_scratch.SESSION_MARKER, lambda _name: left.marker.write_text("3f2a9c1e\n")
+    )
 
 
 def _state_unlistable_once_opened(left):
@@ -2716,6 +2690,8 @@ _LEFT_STATES = [
     (_state_unlistable_round, 4, "incomplete", True, [], []),
     (_state_unlistable_notes, 4, "incomplete", False, [], []),
     (_state_late_entry_that_cannot_be_inspected, 4, "incomplete", False, ["a-note", "z-note"], []),
+    (_state_late_round_that_cannot_be_inspected, 4, "incomplete", True, ["a-note"], []),
+    (_state_late_marker_that_cannot_be_inspected, 4, "incomplete", True, ["a-note"], []),
     (_state_unlistable_once_opened, 0, "incomplete", False, ["notes"], []),
     (_state_shared, 0, "unjudged", False, [], []),
     (_state_shared_notes_only, 0, "unjudged", False, ["notes"], []),
@@ -2906,7 +2882,7 @@ def test_prune_says_a_later_sweep_keeps_a_root_whose_name_holds_no_session_tag(
     assert _root_lines(err) == [_unjudged_line(left.root, reason)], err
     before = _tree(left.root)
     result, err = _sweep_long_after(capsys, monkeypatch, left.parent)
-    assert _skipped_reasons(result).get(left.root.name) == reason and _tree(left.root) == before != [], err
+    assert _reasons(result).get(left.root.name) == reason and _tree(left.root) == before != [], err
 
 
 def test_prune_says_a_later_sweep_keeps_a_root_on_another_device_than_its_parent(tmp_path, monkeypatch):
@@ -2926,15 +2902,17 @@ def test_prune_says_a_later_sweep_keeps_a_root_on_another_device_than_its_parent
 def test_prune_still_says_what_a_later_sweep_can_do_when_it_cannot_check_the_root(tmp_path, monkeypatch, call):
     """An error reading the root or its parent is not raised: the line is the one for a root a sweep judges."""
     root, _marker = make_review_root(tmp_path, "3f2a9c1e")
-    refused, real = str(root if call == "lstat" else tmp_path), getattr(os, call)
+    refused, real, fired = str(root if call == "lstat" else tmp_path), getattr(os, call), []
 
     def fails(path, *args, **kwargs):
         if path == refused:
+            fired.append(path)
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
         return real(path, *args, **kwargs)
 
     monkeypatch.setattr(review_scratch.os, call, fails)
     assert review_scratch.left_root_warning(str(root), []) == _can_remove_line(root)
+    assert fired == [refused]
 
 
 _LEFT_MARKERS = {
@@ -2962,7 +2940,7 @@ def test_what_is_said_of_a_left_root_whose_marker_does_not_name_it_is_what_a_lat
         marker.write_text("0a1b2c3d\n", encoding="utf-8")
     line = review_scratch.left_root_warning(str(root), None)
     result, err = _sweep_long_after(capsys, monkeypatch, parent)
-    reason = _skipped_reasons(result)[root.name]
+    reason = _reasons(result)[root.name]
     assert line == _unjudged_line(root, reason) and reason.startswith(_LEFT_MARKERS[marker_is]), f"{line}\n{reason}\n{err}"
     assert (root / "r01").is_dir()
 
@@ -6154,7 +6132,7 @@ def test_a_round_left_half_deleted_that_changed_is_called_partly_deleted_once(tm
     assert rc == review_scratch.DELETE_FAILED and f"failed={_q(root / 'r03')}" in err, err
     line = (
         f"review-scratch: warning: round {_q(root / 'r03')} is partly deleted and changed after prune failed to remove "
-        "it; the next prune or begin removes what is left of it"
+        "it; the next prune or begin removes what is left of it, with anything put in it since"
     )
     assert err.splitlines().count(line) == err.count("is partly deleted") == (0 if again else 1), err
     assert (root / "r03" / "late").is_file() and _marked(root / "r03") is not again, err
@@ -6929,7 +6907,7 @@ def test_help_states_the_rules_the_release_notes_leave_to_it(help_text, clause):
     ("HELP_PRUNE", "A prune with --keep above 0 warns too when its root was moved aside or replaced by the time it ends, "
                    "and a refused one says where it now is."),
     ("HELP_PRUNE", "Every prune that is not refused and does not exit 5 names the asides of this session's tag it finds, "
-                   "or warns that it could not look for them, as end does, except its own root moved aside with nothing left in it."),
+                   "or warns that it could not look for them, as end does when it finds the round or the root absent, except its own root moved aside with nothing left in it."),
     ("HELP_SWEEP", "No such line comes when the directory the sweep judged is no longer at the aside's name by then; when it "
                    "leaves that name"),
 ])
@@ -7217,6 +7195,40 @@ def test_a_refusal_for_space_once_the_root_is_moved_names_its_asides_and_no_swee
     assert ("root(s) left" if left == "over-budget" else "lasting reason") in err, err
 
 
+@pytest.mark.parametrize("beside", ["aside", "failed-look"])
+@pytest.mark.parametrize("left", ["over-budget", "entry-limit"])
+@pytest.mark.parametrize("refusal", ["free-space", "full-disk"])
+def test_a_refusal_for_space_beside_an_aside_of_the_session_gives_no_sweep(
+    tmp_path, capsys, clock, monkeypatch, refusal, left, beside
+):
+    """A root is at the name too. The aside is named by the look that leaves the command out,
+    taken once; a look that failed can hide an aside, so it leaves the command out too."""
+    parent, _dead, root, argv = _full_disk_rig(tmp_path)
+    aside = _idle_own_aside(parent) if beside == "aside" else None
+    root.mkdir(mode=0o700)
+    monkeypatch.setattr(review_scratch, "SWEEP_BUDGET_SECONDS" if left == "over-budget" else "WALK_LIMIT", 0)
+    looks, real = [], review_scratch.own_aside_warnings
+
+    def look(*args, **kwargs):
+        looks.append(args)
+        if aside is None:
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "own_aside_warnings", look)
+    if refusal == "free-space":
+        argv[argv.index("--min-free-gb") + 1] = "1"
+        monkeypatch.setattr(review_scratch, "measure_free", lambda _path: 0)
+    else:
+        monkeypatch.setattr(review_scratch, "ensure_private_child", _no_room)
+    rc, out, err = run(capsys, *argv)
+    assert rc == review_scratch.BELOW_THRESHOLD and out == "" and len(looks) == 1, (looks, err)
+    named = "could not look for other roots of this session" if aside is None else f"is at {_q(aside)} while"
+    assert err.count(named) == 1, err
+    assert " run: " not in err and " sweep --session " not in err, err
+    assert ("root(s) left" if left == "over-budget" else "lasting reason") in err, err
+
+
 @pytest.mark.parametrize("command", ["begin", "prune"])
 @pytest.mark.parametrize("how", ["write", "short", "close"])
 def test_a_marker_that_took_the_name_of_one_that_failed_is_left(tmp_path, capsys, monkeypatch, command, how):
@@ -7370,15 +7382,20 @@ def _fail_one_close(mp, caller, path, nth=1):
 
 @pytest.mark.parametrize("at, nth", [("r04", 1), ("r04/sec-x", 1), ("r04/sec-x", 2), ("r04", 2)],
                          ids=["round", "lane", "reopened-lane", "reopened-round"])
-def test_a_rollback_close_that_fails_is_not_repeated_and_shows_its_own_error(tmp_path, capsys, at, nth):
+@pytest.mark.parametrize("record, code", [("EACCES", review_scratch.USAGE), ("ENOSPC", review_scratch.BELOW_THRESHOLD)])
+def test_a_rollback_close_that_fails_is_a_warning_and_the_rollback_goes_on(tmp_path, capsys, at, nth, record, code):
+    """It is not repeated; what begin made still goes, and the first error keeps its exit and message."""
     root = _whole_rounds(tmp_path)
     with pytest.MonkeyPatch.context() as mp:
-        _fail_the_record(mp, "EACCES")
-        failed, again = _fail_one_close(mp, "cmd_begin", root / at, nth)
+        _fail_the_record(mp, record)
+        failed, again = _fail_one_close(mp, "<lambda>", root / at, nth)
         before = sorted(os.listdir("/dev/fd"))
         rc, _out, err = run(capsys, *_begin_argv(root, "r04", "--lane", "sec-x"))
     assert len(failed) == 1 and again == [] and sorted(os.listdir("/dev/fd")) == before, (failed, again)
-    assert rc == review_scratch.INTERNAL_ERROR and os.strerror(errno.EIO) in err.splitlines()[-1], err
+    assert rc == code and "cannot write begin record" in err and os.strerror(getattr(errno, record)) in err, err
+    warning = f"review-scratch: warning: begin could not close {_q(root / at)}: "
+    assert err.count("begin could not ") == err.count(warning) == 1 and os.strerror(errno.EIO) in err, err
+    assert _rounds(root) == ["r03"] and "failed=" not in err, err
 
 
 @pytest.mark.parametrize("command", ["prune", "sweep"])

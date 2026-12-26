@@ -3778,7 +3778,7 @@ def test_session_marker_is_created_with_mode_0600(tmp_path, capsys):
 @pytest.mark.parametrize("made", ["lane-marker", "begin-record", "sweep-record"])
 def test_the_files_the_tool_writes_are_0600_under_a_permissive_umask(tmp_path, capsys, clock, monkeypatch, made):
     """Under umask 0, a lane begin's lane marker and begin record and the sweep record
-    file are created 0o600, as the session marker is: their modes never come from the umask."""
+    file are created 0o600, as the session marker is, though that umask would allow 0o666."""
     if made in ("lane-marker", "begin-record"):
         root = make_root(tmp_path)
         argv = ["begin", "--root", str(root), "--label", "r01", "--lane", "cold", "--min-free-gb", "0"]
@@ -8377,7 +8377,7 @@ def test_a_round_written_to_between_the_two_tries_of_its_removal_is_kept(
     assert left == {"mode-000": 0o000, "begun-again-unmarked": 0o700}.get(mode, 0o1700), oct(left or 0)
     warned = (
         f"review-scratch: warning: round {path} is partly deleted and changed after {command.partition('-')[0]} failed to remove it; "
-        "the next prune or begin removes what is left of it"
+        "the next prune or begin removes what is left of it, with anything put in it since"
     )
     assert err.splitlines().count(warned) == err.count("partly deleted") == (mode == "readable"), err
     if mode == "readable":
@@ -8828,8 +8828,8 @@ def test_begin_keeps_a_round_made_again_under_a_name_it_listed(tmp_path, capsys,
     found made again at its name after its pin, are kept with 'begin kept PATH: it
     changed after begin listed the root', with their work; each counts as kept,
     never as pruned or failed (exit 0). So is a doomed round whose entries changed between
-    the listing and its pin, or between its pin and its removal (a reviewer still
-    writing in it). The free-space prune checks each round it chose against
+    the listing and its pin, or between its pin and its removal (a reviewer adding
+    an entry at its top level; a write deeper in it does not count). The free-space prune checks each round it chose against
     begin's own listing, so a round made again at its name, or whose entries
     changed, after that listing and before the prune (as during begin's sweep) is
     kept the same way."""
@@ -13946,7 +13946,7 @@ def test_prune_drops_the_failures_at_and_under_a_round_its_children_pass_keeps(t
     """A round whose tmp the main pass failed to remove (failed= for its tmp and for
     the round) and which then changes, or is made again at its name, before the
     --keep 0 children pass is kept. Made again, or changed with its deletion mark
-    undone, it is whole: the late or changed warning, every failure at or under it
+    undone, it is not partly deleted to a later command: the late or changed warning, every failure at or under it
     dropped, exit 0 with root=left and no failed=. Still marked, it is partly deleted:
     its failures stay (exit 4), one line says so, and the next prune removes it."""
     root = make_root(tmp_path)
@@ -13990,7 +13990,7 @@ def test_prune_drops_the_failures_at_and_under_a_round_its_children_pass_keeps(t
         assert f"failed={path}: " in err and "prune kept" not in err, err
         assert (
             f"review-scratch: warning: round {path} is partly deleted and changed after prune failed to remove it; "
-            "the next prune or begin removes what is left of it\n"
+            "the next prune or begin removes what is left of it, with anything put in it since\n"
         ) in err, err
         assert "review-scratch: prune keep=0 kept=- pruned=r02 skipped=- root=left" in err, err
         assert (r01 / "LIVE-WORK").is_file()
@@ -21214,14 +21214,15 @@ def test_a_link_swapped_in_for_a_listed_directory_is_kept_once_the_aside_was_ren
     assert (root / depth).is_symlink() and (target / "kept.txt").is_file()
 
 
-def test_a_delete_resumed_after_its_aside_was_renamed_back_keeps_most_files_of_the_directory_it_was_emptying(
+def test_a_delete_resumed_after_its_aside_was_renamed_back_takes_at_most_64_files_of_the_directory_it_was_emptying(
     tmp_path, monkeypatch
 ):
     """Below the top level the delete checks the aside's name before the first and
     every GUARD_EVERY_UNLINKS-th file it removes: renamed back while the delete is
-    emptying a round, the restored root loses at most that many of its files and
-    the delete stops."""
+    emptying a round, the restored root loses up to that many of its files (all, in
+    a directory of 64 or fewer) and the delete stops."""
     every = review_scratch.GUARD_EVERY_UNLINKS
+    assert every == 64
     total = 3 * every + 8
     assert total + 2 < review_scratch.TOUCH_EVERY_ENTRIES  # with notes.txt and r01: no touch's check inside the listing
     parent_fd, name, fd, aside, root = _restored_aside(tmp_path)
@@ -23557,6 +23558,8 @@ def test_a_name_holding_a_newline_cannot_forge_a_stderr_line(tmp_path, capsys, c
             rc, _out, err = run(
                 capsys, "begin", "--root", str(root), "--label", "r2", "--keep", "2", "--min-free-gb", "0"
             )
+    failed = site in ("sweep-failed", "prune-failed", "mount-point")  # begin's sweep never changes its exit
+    assert rc == (review_scratch.DELETE_FAILED if failed else review_scratch.OK), err
     assert _forged_line(err) == [], err
     assert _q(named) in err, (rc, err)
     expected = {
@@ -26853,12 +26856,11 @@ _RACE_NAMES = ", ".join(errno.errorcode[code] for code in _RACE_CODES)
     "runs the same sweep with a 20 s time budget. Its result never changes `begin`'s exit.",
     "Set the age with `--orphan-hours` or `PACT_REVIEW_ORPHAN_HOURS`: 24 or more, or 0, which turns the sweep off.",
     "Exit 3 now also covers a full disk or quota that stops `begin` from making its root, marker or round",
-    "It gives no command when nothing is at the root's name and an aside of the session is there: it names the aside, to "
-    "copy from first.",
+    "It gives no command while it names an aside of the session, to copy from first, or could not look for one.",
     "Exit 5 is new: an unexpected error in any command, with one last line `review-scratch: error: COMMAND stopped on an "
     "unexpected error: \"TYPE: MESSAGE\"` and no traceback.",
     "`prune` and `begin` now keep the rounds begun last, not the ones whose directory changed last.",
-    "is never kept as one of the newest; the next `prune` or `begin` removes the rest.",
+    "is never kept as one of the newest; the next `prune` or `begin` removes the rest, with anything put in it since.",
     "`prune --keep 0` reports `root=removed`, `root=left` or `root=gone`.",
     "run `prune --keep 99` on the session's own root before every `sweep`",
 ])
@@ -26880,7 +26882,7 @@ def test_no_command_file_or_release_note_says_the_sweep_deletes_nothing_in_this_
         assert [phrase for phrase in phrases if phrase in text] == [], path.name
     entry = _changelog_entry()
     assert [phrase for phrase in phrases if phrase in entry] == []
-    assert "Never deleted: this session's own root," in entry, entry
+    assert "Never deleted: the root at this session's own name," in entry, entry
 
 
 def test_the_sweep_help_cache_paragraph_has_no_stray_short_line(capsys):
@@ -27517,7 +27519,7 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "removal' at a second try and at that later pass with 'prune kept PATH: it changed after prune listed the "
             "root', or, once the failed try had started to delete it, with its failures in failed= (exit 4) and 'round PATH "
             "is partly deleted and changed after COMMAND failed to remove it; the next prune or begin removes what is left of "
-            "it' as the warning. Below those "
+            "it, with anything put in it since' as the warning. Below those "
             "names a second try lists each directory afresh, so a directory swapped in there between tries is "
             "deleted with the rest.",
             "begin makes its root private once it has accepted the round --label names, or found none, so a round it skips "
@@ -27556,7 +27558,9 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "'begin kept PATH: it changed after begin listed the root', and one it cannot hold open with 'begin kept "
             "PATH: cannot hold it open to check it is the round listed: ERROR'; neither counts as pruned or failed. "
             "One begin had started to delete that then changed stays in failed=, and begin warns that it is partly deleted "
-            "and the next prune or begin removes what is left. One that changed while begin listed the root takes no kept slot. One already gone counts as pruned.",
+            "and the next prune or begin removes what is left, with anything put in it since. One that changed between begin's "
+            "last check of it and the first open of its removal, other than by another begin or delete, is kept too, but in failed= "
+            "as 'changed before removal' (exit 4). One that changed while begin listed the root takes no kept slot. One already gone counts as pruned.",
             "A begin with --lane that finds its round missing, or removes what a started delete left of it, creates it empty and warns ('recreated it empty'). "
             "One that finds its round there without a .pact-review-begun file (removed and made again by something other than "
             "begin, made by an older version, or left by a begin stopped before its last step) uses it and warns that the file "
@@ -27621,7 +27625,7 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "not at the paths it prints, so do not use it and re-run begin. A begin refused because its root moved names "
             "every such aside, its own root's included, when another directory is at the root's name by then.",
             "It counts the roots a sweep left aside because their names were taken and says that a sweep run "
-            f"{review_scratch.LEFTOVER_ACTIVE_SECONDS / 3600:g} h or more later judges them again, or to remove them by hand "
+            "1 h or more later judges them again, or to remove them by hand "
             "once their sessions are dead.",
             "any error inside the sweep stops it with a warning, and begin goes on to create the round and keeps its "
             "own exit.",
@@ -27646,16 +27650,16 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "lookup of the entry that stopped it); the listing of the parent, the read and write of the sweep's record "
             "file, and the prune of this session's own rounds and the clearing of their tmp directories before it are "
             "not bounded by the budget.",
-            "an exit-3 refusal gives the sweep command that finishes them, as it does for a stale root the sweep could "
+            "an exit-3 refusal for free space or a full disk, unlike one that cannot measure free space, gives the sweep command that finishes them, as it does for a stale root the sweep could "
             "not move aside, for a stale root whose delete stopped only on a transient error (such as running out of "
             "descriptors) when the next sweep can delete it, and when the sweep stopped on an error, except a parent refused for its owner, mode or permissions, for which it says what "
             "to fix instead; when none of these happened but the sweep kept a root without judging it at its entry "
             "limit, it gives the sweep command that re-checks it instead.",
             "When a full disk or quota stops begin from making its root, marker or round, it exits 3 too ('disk or quota full') "
             "and, after the sweep, says of it what a refusal for free space says; when it stops before a sweep it would run, it "
-            "names the sweep command. When nothing is at the root's name by then, either of these refusals gives no sweep "
-            "command while this session has an aside, since a sweep can delete it: it names the aside and says to copy what "
-            "is needed out of it first.",
+            "names the sweep command. Either of these refusals gives no sweep command while this session has an aside that it "
+            "names, since a sweep can delete it: it says to copy what is needed out of it first. Nor does it give one when "
+            "its look for such asides fails.",
             "After the sweep, either of them counts the stale roots whose stopped delete has to wait, names no command for them, and points to their "
             "lines below for when a later sweep judges them again.",
             "If another session's sweep moved or removed the root after begin saw it or renamed it back and before begin opened it, or "
@@ -27711,7 +27715,7 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "remove once in failed=, and only while that path is still in the root, even one a sweep has moved aside "
             "(a round gone by then counts as pruned), except at or under a round it keeps as made or changed after it "
             "listed the root, whose warning names it instead; one it had started to delete stays in failed= when it changed "
-            "(prune then warns that it is partly deleted and the next prune or begin removes what is left).",
+            "(prune then warns that it is partly deleted and the next prune or begin removes what is left, with anything put in it since).",
             "With --keep 0 it also names each file named like a round it removes (only in a private root; elsewhere "
             "such a file keeps the root, with a 'not a directory' warning) on its own line after the summary line, as "
             "'review-scratch: prune removed PATH (not a round)'; the session marker and the sweep record files go "
@@ -27722,7 +27726,7 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "included (unless the root is moved aside or replaced first, see above); with --keep above 0 it is kept without a warning. A listed round that changed before prune starts to remove it "
             "(its name removed and made again, even on the same inode, or entries added or removed in it: its ctime "
             "differs from the listing's) is kept with 'prune kept PATH: it changed after prune listed the root', to "
-            "which --keep 0 adds ', so the root is kept'; one that changed while prune listed the root takes no kept slot. In both cases, with --keep 0, the root stays (root=left), and so does its marker unless prune "
+            "which --keep 0 adds ', so the root is kept'; one that changed while prune listed the root takes no kept slot. One changed between prune's last check of it and the first open of its removal, other than by another begin or delete, is kept too, but in failed= as 'changed before removal' (exit 4). In all these cases, with --keep 0, the root stays (root=left), and so does its marker unless prune "
             "had already removed it.",
             "A listed round it cannot hold open to check is kept the same way, with 'prune kept PATH: cannot hold it "
             "open to check it is the round listed: ERROR', with the same addition under --keep 0, where ERROR is the open's error or, for a "
