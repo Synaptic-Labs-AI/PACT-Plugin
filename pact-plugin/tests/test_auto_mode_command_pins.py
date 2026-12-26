@@ -53,7 +53,7 @@ FORBIDDEN_COMMAND_TOKENS = tuple(
 )
 ALLOWED_COMMAND_PUSHES = (
     "git push -u origin auto-mode/<motion>-<item-slug>",
-    "git push origin HEAD:<headRefName>",
+    'git push origin "HEAD:$head_ref"',
 )
 
 # Per-row contract: (checkpoint literals, answer literals, forbidden answer
@@ -401,6 +401,8 @@ class TestCommandProseContracts:
             ALLOWED_COMMAND_PUSHES
         )
         assert _command_push_violations(text) == []
+        assert "git push origin HEAD:<headRefName>" not in text
+        assert "HEAD:<headRefName>" not in text
 
     def test_command_default_branch_push_reds_the_push_pin(self):
         text = COMMAND.read_text(encoding="utf-8")
@@ -647,6 +649,7 @@ class TestRound2CommandPins:
         )
         assert (
             "review --token <t> --pr <n> --head <reviewed-head> "
+            "--base <reviewed-base> "
             "--verdict <merge-ready|changes-requested> --review-doc <path>"
         ) in block
         assert (
@@ -692,7 +695,7 @@ STEP8_PUBLISH_LITERALS = (
     "**Publish first.**",
     "Pushing the job branch or the PR head branch is allowed and required here; never push the default branch, merge, close a PR, or delete a branch.",
     "git push -u origin auto-mode/<motion>-<item-slug>",
-    "git push origin HEAD:<headRefName>",
+    'git push origin "HEAD:$head_ref"',
     "if the push fails, or the PR comes from a fork or you lack write access, park the item with `--needs access`",
     "Then read the live PR head (`gh pr view <n> --json headRefOid`) and confirm it equals the worktree HEAD",
     "The reviewed head is the live PR head commit peer-review actually reviewed after the publish",
@@ -819,3 +822,238 @@ class TestRound3CommandPins:
         assert literal in _numbered_step(text, 6)
         mutated = text.replace(literal, "", 1)
         assert literal not in _numbered_step(mutated, 6)
+
+
+REVIEWED_BASE_LITERALS = (
+    "Before starting peer-review, capture the reviewed base",
+    "base_ref=$(gh pr view <n> --json baseRefName --jq .baseRefName)",
+    "base_ref=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)",
+    'gh api "repos/{owner}/{repo}/git/ref/heads/$base_ref" --jq .object.sha',
+    "keep that SHA as `<reviewed-base>`",
+    "The reviewed base is `<reviewed-base>`, the base branch tip captured before peer-review started",
+    "`review --base <reviewed-base>` compares it with the live base tip and exits 1 `moved_base` when the base moved during the review.",
+    "--head <reviewed-head> --base <reviewed-base>",
+)
+HEAD_REF_PUSH_LITERALS = (
+    "head_ref=$(gh pr view <n> --json headRefName --jq .headRefName)",
+    'git check-ref-format --branch "$head_ref"',
+    "when it fails, park the item with `--needs access` and end the job",
+    "gh pr view <n> --json headRepositoryOwner,headRepository",
+    'git push origin "HEAD:$head_ref"',
+)
+ITEM_SLUG_LITERALS = (
+    "Define `<item-slug>` deterministically from `item_key` with a safe charset",
+    "lowercase, replace every run of characters outside `[a-z0-9]` with `-`, trim leading and trailing `-`",
+    "(so `issue:123` → `issue-123` and `pr:9` → `pr-9`)",
+    "— never from the title.",
+    "--branch auto-mode/<motion>-<item-slug> --worktree <abs path>",
+    "`--opens-pr --stage planned --branch auto-mode/<motion>-<item-slug>`",
+)
+ORCHESTRATOR_AUTHORED_LITERALS = (
+    "Text passed in double-quoted arguments — `select --proposal`, `park --tried` and `park --recommendation` — is orchestrator-authored",
+    "write it yourself and never interpolate issue, PR, comment or other repository-derived text into it",
+    "repository-derived text reaches the script only through the quoted-heredoc rules in Arguments and step 5",
+)
+MOVED_BASE_SUFFIX = (
+    "when the base moved during the review (`moved_base`), capture the new base tip "
+    "as `<reviewed-base>`, re-run peer-review against the new base tip, then "
+    "`check` and `review` again"
+)
+MOVED_BASE_DENY_CLAUSE = (
+    "on a moved base, capture the new base tip as `<reviewed-base>`, re-run "
+    "peer-review against the new base tip, and re-run the review with "
+    "`--base <reviewed-base>`"
+)
+RESUME_REVIEWED_BASE_POINTER = "`<reviewed-base>` is the base tip captured as in step 8"
+RESUME_MOVED_BASE_CLAUSE = (
+    "when the base moved, capture the new base tip as `<reviewed-base>`, re-run "
+    "peer-review against the new base tip, then re-run `check` and `review` "
+    "passing `--base <reviewed-base>`"
+)
+
+
+def _line_containing(text: str, needle: str) -> str:
+    for line in text.splitlines():
+        if needle in line:
+            return line
+    return ""
+
+
+def _reviewed_base_violations(text: str) -> list[str]:
+    block = _numbered_step(text, 8)
+    problems = [literal for literal in REVIEWED_BASE_LITERALS if literal not in block]
+    if "git push origin HEAD:<headRefName>" in text:
+        problems.append("old unquoted PR head push literal present")
+    return problems
+
+
+def _head_ref_push_violations(text: str) -> list[str]:
+    block = _numbered_step(text, 8)
+    problems = [literal for literal in HEAD_REF_PUSH_LITERALS if literal not in block]
+    if "git push origin HEAD:<headRefName>" in text:
+        problems.append("old unquoted PR head push literal present")
+    return problems
+
+
+def _moved_base_recovery_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    output_line = _line_containing(text, "`review --head` exit 1 with `moved_head`")
+    if MOVED_BASE_SUFFIX not in output_line:
+        problems.append("reading-output moved_base recovery missing")
+    review_line = _line_containing(
+        text, "review --token <t> --pr <n> --head <reviewed-head>"
+    )
+    if MOVED_BASE_SUFFIX not in review_line:
+        problems.append("step8 review moved_base recovery missing")
+    deny_line = _line_containing(text, "`deny` whose `reasons` include `moved_head`")
+    if MOVED_BASE_DENY_CLAUSE not in deny_line:
+        problems.append("step8 deny moved_base recovery missing")
+    resume_line = next(
+        (line for line in text.splitlines() if line.startswith("- `reviewed` —")), ""
+    )
+    if RESUME_REVIEWED_BASE_POINTER not in resume_line:
+        problems.append("resume reviewed-base pointer missing")
+    if RESUME_MOVED_BASE_CLAUSE not in resume_line:
+        problems.append("resume moved_base recovery missing")
+    return problems
+
+
+def _item_slug_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    step4 = _numbered_step(text, 4)
+    for literal in ITEM_SLUG_LITERALS[:4]:
+        if literal not in step4:
+            problems.append(f"step 4 missing item-slug literal: {literal!r}")
+    step5 = _numbered_step(text, 5)
+    for literal in ITEM_SLUG_LITERALS[4:]:
+        if literal not in step5:
+            problems.append(f"step 5 missing item-slug literal: {literal!r}")
+    if "--branch <branch>" in step5:
+        problems.append("old --branch <branch> placeholder present in step 5")
+    return problems
+
+
+def _placeholder_rule_violations(text: str) -> list[str]:
+    return [
+        literal for literal in ORCHESTRATOR_AUTHORED_LITERALS if literal not in text
+    ]
+
+
+def _step6_duplicate_violations(text: str) -> list[str]:
+    block = _numbered_step(text, 6).rstrip()
+    problems: list[str] = []
+    if not block.endswith("park at row 1 only when no plan path can be recorded."):
+        problems.append("step 6 does not end at the row-1 sentence")
+    if block.count("--stage planned --plan-path <path>") != 1:
+        problems.append("step 6 --plan-path count is not 1")
+    if "Record the plan path with the same" in block:
+        problems.append("duplicate step-6 sentence present")
+    return problems
+
+
+class TestRound4CommandPins:
+    def test_reviewed_base_capture_and_review_flags_are_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _reviewed_base_violations(text) == []
+
+    @pytest.mark.parametrize("literal", REVIEWED_BASE_LITERALS)
+    def test_deleting_reviewed_base_literal_reds_the_pin(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _reviewed_base_violations(mutated)
+
+    def test_head_ref_push_validation_and_quoting_are_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _head_ref_push_violations(text) == []
+
+    @pytest.mark.parametrize("literal", HEAD_REF_PUSH_LITERALS)
+    def test_deleting_head_ref_push_literal_reds_the_pin(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _head_ref_push_violations(mutated)
+
+    def test_old_unquoted_head_ref_push_reds_the_pin(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text + "\nRun `git push origin HEAD:<headRefName>`.\n"
+        assert "old unquoted PR head push literal present" in _head_ref_push_violations(
+            mutated
+        )
+
+    def test_moved_base_recovery_wording_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _moved_base_recovery_violations(text) == []
+
+    def test_deleting_moved_base_recovery_clauses_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        no_suffix = text.replace(MOVED_BASE_SUFFIX, "", 2)
+        assert no_suffix != text
+        problems = _moved_base_recovery_violations(no_suffix)
+        assert "reading-output moved_base recovery missing" in problems
+        assert "step8 review moved_base recovery missing" in problems
+        no_deny = text.replace(MOVED_BASE_DENY_CLAUSE, "", 1)
+        assert "step8 deny moved_base recovery missing" in _moved_base_recovery_violations(
+            no_deny
+        )
+        no_resume = text.replace(RESUME_MOVED_BASE_CLAUSE, "", 1)
+        assert "resume moved_base recovery missing" in _moved_base_recovery_violations(
+            no_resume
+        )
+        no_pointer = text.replace(RESUME_REVIEWED_BASE_POINTER, "", 1)
+        assert "resume reviewed-base pointer missing" in _moved_base_recovery_violations(
+            no_pointer
+        )
+
+    def test_item_slug_definition_and_branch_use_are_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _item_slug_violations(text) == []
+
+    def test_item_slug_definition_and_branch_inversion_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(
+            "Define `<item-slug>` deterministically from `item_key` with a safe charset",
+            "Define `<item-slug>` from the item title",
+            1,
+        )
+        assert "step 4 missing item-slug literal" in " ".join(
+            _item_slug_violations(mutated)
+        )
+        mutated = text.replace(
+            "--branch auto-mode/<motion>-<item-slug> --worktree <abs path>",
+            "--branch <branch> --worktree <abs path>",
+            1,
+        )
+        problems = _item_slug_violations(mutated)
+        assert "old --branch <branch> placeholder present in step 5" in problems
+
+    def test_orchestrator_authored_placeholder_rule_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _placeholder_rule_violations(text) == []
+
+    def test_inverting_placeholder_rule_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace("is orchestrator-authored", "is repository-derived", 1)
+        assert ORCHESTRATOR_AUTHORED_LITERALS[0] in _placeholder_rule_violations(
+            mutated
+        )
+        mutated2 = text.replace(ORCHESTRATOR_AUTHORED_LITERALS[1], "", 1)
+        assert ORCHESTRATOR_AUTHORED_LITERALS[1] in _placeholder_rule_violations(
+            mutated2
+        )
+
+    def test_step6_has_no_duplicate_plan_path_sentence(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _step6_duplicate_violations(text) == []
+
+    def test_appending_duplicate_step6_sentence_reds_the_pin(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(
+            "park at row 1 only when no plan path can be recorded.\n",
+            "park at row 1 only when no plan path can be recorded. "
+            "Record the plan path with the same `job` call plus "
+            "`--stage planned --plan-path <path>`.\n",
+            1,
+        )
+        assert mutated != text
+        assert _step6_duplicate_violations(mutated)
