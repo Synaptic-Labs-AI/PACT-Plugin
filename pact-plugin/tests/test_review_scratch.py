@@ -1128,8 +1128,8 @@ def test_group_writable_target_round_is_refused(tmp_path, capsys):
 
 @pytest.mark.parametrize("lane", [(), ("--lane", "warm")], ids=["round-start", "lane"])
 def test_begin_refuses_an_unsafe_target_round_again_when_it_is_run_again(tmp_path, capsys, lane):
-    """A begin that refuses the round it was given leaves the root at the mode it found, so
-    the same begin is refused again, instead of finding a private root and trusting the round."""
+    """A begin that refuses the round it was given leaves the root the group and other permissions
+    it found, so the same begin is refused again, instead of finding a private root and trusting the round."""
     root = make_root(tmp_path)
     round_dir = make_round(root, "r1", files=("keep.txt",))
     os.chmod(round_dir, 0o770)
@@ -1227,8 +1227,8 @@ def _refused_begins():
 def test_a_refused_begin_leaves_the_roots_mode_and_the_round_it_would_have_skipped(
     tmp_path, capsys, monkeypatch, setup, says
 ):
-    """A begin that refuses changes no permission of the root, so a round that is skipped for its
-    own mode in a shared root is still skipped by the prune that follows, which finds the
+    """A begin that refuses changes no group or other permission of the root, so a round that is
+    skipped for its own mode in a shared root is still skipped by the prune that follows, which finds the
     session's marker and a newer whole round whatever the set-up did to them."""
     root = make_root(tmp_path)
     rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r2", "--min-free-gb", "0")
@@ -5993,7 +5993,7 @@ def test_every_own_aside_is_named_when_a_session_has_several(tmp_path, capsys, m
     [
         (None, True),
         ("{parent}/pact-review-0a1b2c3d", True),
-        ("{parent}x/pact-review-0a1b2c3d", False),
+        ("{parent}/../other/pact-review-0a1b2c3d", False),
         ("{parent}/nested/pact-review-0a1b2c3d", False),
         ("{parent}/pact-review-0a1b2c3d\nreview-scratch: forged line", False),
         ("{parent}/.pact-review-sweeping-0a1b2c3d-1-0badc0de", False),
@@ -6006,10 +6006,13 @@ def test_the_cache_reader_drops_a_record_whose_session_root_is_not_under_the_par
     """A record naming a session root keeps only one that is a pact-review-TAG name
     directly under the sweep parent; any other (a tampered record) is dropped
     whole, never raising, so its root is never printed."""
+    parent = tmp_path / "parent"
+    for directory in (parent / "nested", tmp_path / "other"):  # real ones, so each is told apart by its identity
+        directory.mkdir(parents=True)
     record = _cache_record()
     if root is not None:
-        record["root"] = root.format(parent=tmp_path) if isinstance(root, str) else root
-    read = _read_cache_records(tmp_path, {"pact-review-0a1b2c3d": record})
+        record["root"] = root.format(parent=parent) if isinstance(root, str) else root
+    read = _read_cache_records(parent, {"pact-review-0a1b2c3d": record})
     assert ("pact-review-0a1b2c3d" in read) is kept, read
 
 
@@ -17567,7 +17570,7 @@ def _stale_root_that_cannot_move(parent, monkeypatch, how):
         return real_stat(path, *args, **kwargs)
 
     monkeypatch.setattr(review_scratch.os, "stat", failing_stat)
-    return stale, f"sweep name in use: {_q(aside)}: "
+    return stale, f"cannot check sweep name {_q(aside)}: "
 
 
 @pytest.mark.parametrize("how", ["rename-failed", "name-taken", "name-unreadable"])
@@ -22502,8 +22505,8 @@ def test_a_memory_error_in_the_delete_is_reported_as_transient_and_a_later_sweep
 ):
     """A MemoryError while deleting does not escape the sweep: the delete reports it as an
     ENOMEM failure naming the directory it was listing, so the root is kept with the
-    not-recorded warning, nothing is recorded, and the next sweep, with memory,
-    deletes it."""
+    not-recorded warning, nothing is recorded, and a sweep an hour or more later,
+    with memory, deletes it."""
     box = _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
     own = make_session_root(parent, OWN)
@@ -25930,8 +25933,8 @@ def test_a_cannot_delete_record_holds_only_while_its_stuck_entry_keeps_its_chang
     """A cannot-delete record stores its stuck entry's change time beside its device
     and inode, and holds only while all three still match: an entry made again on a
     reused inode (a new change time with the same device and inode, set here by
-    shifting the stored one) or fixed in place (a chmod) makes the next sweep judge
-    the aside afresh and sweep it, and so does a record stored without the change
+    shifting the stored one) or fixed in place (a chmod) makes a sweep an hour or more
+    later judge the aside afresh and sweep it, and so does a record stored without the change
     time, which the sweep never writes; an unchanged entry still keeps it from the cache."""
     box = _now_box(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
@@ -26822,7 +26825,7 @@ def test_a_sweep_judges_afresh_a_root_whose_cannot_delete_record_has_a_malformed
 ):
     """A real cannot-delete record (a first sweep whose delete of r01/f.txt is refused,
     injected) whose stuck entry's change time is then stored as a float by hand
-    (injected) lapses: the next sweep walks the aside afresh, so an idle one is
+    (injected) lapses: a sweep an hour or more later walks the aside afresh, so an idle one is
     deleted and one with a file modified within the orphan age is kept live, neither
     from the record. The entry's lstat is faked (injected) to report that same change
     time as an int, 2**52, which a float holds exactly, so only the record's type
@@ -26996,7 +26999,8 @@ def test_a_record_path_no_file_name_can_hold_does_not_stop_a_sweep_whose_look_at
 def test_which_stamp_changes_a_sweep_cache_record_survives(record, changed, expected):
     """A cannot-delete record that names no stuck entry (the aside
     itself would not go) matches only while device, inode and both times are
-    unchanged, so after another sweeper's rename the next sweep tries the delete again. One that names its
+    unchanged, so once an hour has passed after another
+    sweeper's rename a sweep tries the delete again. One that names its
     stuck entry (pinned) survives a rename's new times but not another inode, and a
     walk-limit record does not survive a changed change time."""
     fst = types.SimpleNamespace(**{"st_" + key: value for key, value in {"dev": 1, "ino": 2, "mtime_ns": 3, "ctime_ns": 4, **changed}.items()})
@@ -28598,7 +28602,7 @@ def test_a_re_check_that_meets_an_unreadable_directory_names_where_it_is_now(
     recorded like any root, and the warning and the record name that directory
     under the root's own name. Left aside because the name was taken, the warning
     and the skip reason name it in the aside, where it still is, and nothing is
-    recorded: the next sweep judges that aside afresh."""
+    recorded: sweeps skip that aside for the hour after its last stamp, and a later one judges it afresh."""
     parent = sweep_parent_dir(tmp_path)
     make_session_root(parent, OWN)
     if root_kind == "marked":

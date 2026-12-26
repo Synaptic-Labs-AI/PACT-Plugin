@@ -5388,7 +5388,7 @@ class _SweepCandidate:
         except FileNotFoundError:
             pass
         except OSError as exc:
-            return self.kept_stale(f"sweep name in use: {quoted(self.new)}: {_error_text(exc)}")
+            return self.kept_stale(f"cannot check sweep name {quoted(self.new)}: {_error_text(exc)}")
         else:
             return self.kept_stale(f"sweep name in use: {quoted(self.new)}")
         try:
