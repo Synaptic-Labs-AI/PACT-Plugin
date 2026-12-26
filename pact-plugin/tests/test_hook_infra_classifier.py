@@ -379,57 +379,62 @@ class TestClosureOracleIsNonVacuous:
 # seam. teammate_idle's coverage in the missed_wake file is the IT-6 smoke and
 # IT-7, which runs the real hook as a subprocess through its inbox hold.
 TESTS_DIR = Path(__file__).parent
+# A hook's L2 files: every value is a tuple, one entry per file that
+# exercises its real seam in its own process.
 COVERED_L2 = {
-    "missed_wake_scan": "test_missed_wake_scan_integration.py",
-    "teammate_idle": "test_missed_wake_scan_integration.py",
-    "session_end": "test_session_end_integration.py",
-    "agent_handoff_emitter": "test_agent_handoff_emitter_integration.py",
-    "session_init": "test_session_init_integration.py",
-    "dispatch_gate": "test_dispatch_gate_integration.py",
+    "missed_wake_scan": ("test_missed_wake_scan_integration.py",),
+    "teammate_idle": ("test_missed_wake_scan_integration.py",),
+    "session_end": ("test_session_end_integration.py",),
+    "agent_handoff_emitter": ("test_agent_handoff_emitter_integration.py",),
+    # test_session_hooks_git_stall.py runs session_init.py as its own
+    # process against a logging fake git, in blocked and healthy layouts.
+    "session_init": ("test_session_init_integration.py",
+                     "test_session_hooks_git_stall.py"),
+    "dispatch_gate": ("test_dispatch_gate_integration.py",),
     # The on-disk authorization token is the post(mint)→pre(read) integration
     # seam for the merge guards; the non-mocked S1 seam test exercises it for
     # real (real mint → real read over a temp token_dir). Guards DENY via
     # exit(2) (fail-LOUD), so they are L2-only / never-L3 (no live-probe).
-    "merge_guard_pre": "test_merge_guard_seam_integration.py",
-    "merge_guard_post": "test_merge_guard_seam_integration.py",
+    "merge_guard_pre": ("test_merge_guard_seam_integration.py",),
+    "merge_guard_post": ("test_merge_guard_seam_integration.py",),
     # validate_handoff's degrade-path handoff_refusal_degraded telemetry is
     # fail-open (silent on loss), so the journal seam gets a real composition
     # test: real init -> session-dir resolution -> real append -> read_events
     # over a tmp root. Its turn-end background block, a seam-dependent decision
     # since it was composed in, is driven for real by
     # test_validate_handoff_turn_end.py.
-    "validate_handoff": "test_validate_handoff_integration.py",
+    "validate_handoff": ("test_validate_handoff_integration.py",),
     # track_files joined SEAM_DEPENDENT_HOOKS with Layer 1 of the
     # background-work registry (task-dir resolution + team config). It goes in
     # COVERED, not BACKLOG: parking a brand-new seam dependency in the backlog
     # would ship an untested seam, which is the inert-feature shape this
     # classifier exists to prevent.
-    "track_files": "test_track_files_background_integration.py",
+    "track_files": ("test_track_files_background_integration.py",),
     # wait_filler_gate joined SEAM_DEPENDENT_HOOKS when its launch advisory began
     # reading team config and the session registry. COVERED, not BACKLOG, for
     # the same reason as track_files above.
-    "wait_filler_gate": "test_launch_advisory_population.py",
+    "wait_filler_gate": ("test_launch_advisory_population.py",),
     # The acceptance-stall test runs the real hook against real team/task/state
     # files, including role exclusion and the full resolution/revision sequence.
-    "acceptance_stall_gate": "test_acceptance_stall_gate.py",
+    "acceptance_stall_gate": ("test_acceptance_stall_gate.py",),
     # The same test runs every frame through the launcher hooks.json runs.
-    "acceptance_stall_launcher": "test_acceptance_stall_gate.py",
+    "acceptance_stall_launcher": ("test_acceptance_stall_gate.py",),
     # stop_background_gate joined SEAM_DEPENDENT_HOOKS with the Stop turn-end
     # gate. Its non-mocked L2 test drives the production hook against a real
     # team config, task store, background-work registry and session registry.
-    "stop_background_gate": "test_stop_background_gate.py",
+    "stop_background_gate": ("test_stop_background_gate.py",),
     # postcompact_archive joined SEAM_DEPENDENT_HOOKS with teammate-compaction
     # attribution. Its non-mocked L2 test runs the real hooks over a temporary
     # projects tree with the platform's transcript layout.
-    "postcompact_archive": "test_compaction_owner_seam.py",
+    "postcompact_archive": ("test_compaction_owner_seam.py",),
     # bootstrap_gate settles staged compaction summaries before a Read, Glob, Grep
     # or Bash that may read one. The same non-mocked L2 test runs the real hook as a
     # child process for a Read, a Glob and a Grep after the transcript record lands.
-    "bootstrap_gate": "test_compaction_owner_seam.py",
+    "bootstrap_gate": ("test_compaction_owner_seam.py",),
     # pin_caps_gate joined SEAM_DEPENDENT_HOOKS when it began gating frames by
     # PACT team membership. Its non-mocked L2 test runs the real hook against a
     # real team config, session context and session registry.
-    "pin_caps_gate": "test_pin_caps_gate_frames.py",
+    "pin_caps_gate": ("test_pin_caps_gate_frames.py",),
     # task_claim_gate, handoff_ordering_gate, bootstrap_marker_writer and
     # bootstrap_prompt_gate read the team store through the session's recorded
     # team. Their non-mocked L2 test runs each hook script as its own child
@@ -437,10 +442,10 @@ COVERED_L2 = {
     # a resume, the first lead prompt and an in-process teammate's call in
     # sequence; a lead completion after a compaction; and a first prompt that
     # surfaces the predecessor's in-flight work.
-    "task_claim_gate": "test_team_split_hook_processes.py",
-    "handoff_ordering_gate": "test_team_split_hook_processes.py",
-    "bootstrap_marker_writer": "test_team_split_hook_processes.py",
-    "bootstrap_prompt_gate": "test_team_split_hook_processes.py",
+    "task_claim_gate": ("test_team_split_hook_processes.py",),
+    "handoff_ordering_gate": ("test_team_split_hook_processes.py",),
+    "bootstrap_marker_writer": ("test_team_split_hook_processes.py",),
+    "bootstrap_prompt_gate": ("test_team_split_hook_processes.py",),
 }
 
 # Documented forward-only BACKLOG: seam hooks whose non-mocked L2 test is a named
@@ -461,9 +466,9 @@ BACKLOG_L2 = frozenset({
 def test_bootstrap_gate_is_covered_by_a_seam_file_that_runs_it_as_a_child_process():
     """The mapped file hands hooks/bootstrap_gate.py to a helper that starts it
     with subprocess.run, so the settle seat is exercised in a real process."""
-    assert COVERED_L2.get("bootstrap_gate") == "test_compaction_owner_seam.py"
+    assert COVERED_L2.get("bootstrap_gate") == ("test_compaction_owner_seam.py",)
     assert "bootstrap_gate" not in BACKLOG_L2
-    tree = ast.parse((TESTS_DIR / COVERED_L2["bootstrap_gate"]).read_text(encoding="utf-8"))
+    tree = ast.parse((TESTS_DIR / COVERED_L2["bootstrap_gate"][0]).read_text(encoding="utf-8"))
     calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
     hands_over = any(call.args and isinstance(call.args[0], ast.Constant)
                      and call.args[0].value == "bootstrap_gate.py" for call in calls)
@@ -482,7 +487,7 @@ def test_the_split_team_hooks_are_covered_by_a_file_that_runs_them_as_child_proc
     and names each one in a call, so its seam is exercised in a real process,
     not in the test's own interpreter."""
     for hook in _PROCESS_SEAM_HOOKS:
-        assert COVERED_L2.get(hook) == "test_team_split_hook_processes.py", hook
+        assert COVERED_L2.get(hook) == ("test_team_split_hook_processes.py",), hook
         assert hook not in BACKLOG_L2, hook
     tree = ast.parse((TESTS_DIR / "test_team_split_hook_processes.py")
                      .read_text(encoding="utf-8"))
@@ -511,10 +516,11 @@ class TestSeamHookL2Presence:
         assert set(COVERED_L2) | set(BACKLOG_L2) == set(SEAM_DEPENDENT_HOOKS)
 
     def test_covered_l2_test_files_exist(self):
-        for hook, fname in sorted(COVERED_L2.items()):
-            assert (TESTS_DIR / fname).exists(), (
-                f"COVERED seam hook {hook!r} maps to missing L2 file {fname!r}"
-            )
+        for hook, files in sorted(COVERED_L2.items()):
+            for fname in files:
+                assert (TESTS_DIR / fname).exists(), (
+                    f"COVERED seam hook {hook!r} maps to missing L2 file {fname!r}"
+                )
 
     def test_presence_fires_on_a_seam_hook_without_test(self):
         # NON-VACUITY (quiet side): a hypothetical new seam hook absent from both
@@ -561,7 +567,10 @@ def _monkeypatches_resolver(text: str) -> list[str]:
 
 # The seam-hook L2 files that exist NOW and must obey the anti-mock invariant.
 _EXISTING_L2_FILES = sorted({
-    f for f in COVERED_L2.values() if (TESTS_DIR / f).exists()
+    fname
+    for files in COVERED_L2.values()
+    for fname in files
+    if (TESTS_DIR / fname).exists()
 })
 
 

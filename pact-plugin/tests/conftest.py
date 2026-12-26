@@ -538,6 +538,33 @@ def _reset_merge_guard_git_caches():
 
 
 @pytest.fixture(autouse=True)
+def _empty_git_unanswered_note():
+    """Empty the note of a git wait before every test.
+
+    ``shared.git_helpers`` keeps, per hook process, the seconds it waited on
+    a git call that timed out (``_UNANSWERED``), and a later family call in
+    that directory is answered from it without launching git. A test that
+    turns the hook guard on and delivers a timeout arms it for every later
+    test of the same worker. The census in tests/test_git_unanswered_note.py
+    names a module that can; this reset makes the order of tests immaterial.
+    The cache of what each hooks directory's hooks.json registers
+    (``_REGISTERED_HOOKS``), which the hook-process guard reads, is emptied
+    with it. Neither the import nor either cache is assumed: a context that
+    cannot import the helper, or whose helper has neither (a source-only
+    revert of it for the counter-test), has nothing to empty and must not
+    fail here.
+    """
+    try:
+        import shared.git_helpers as git_helpers
+    except ImportError:
+        return
+    for cache in (getattr(git_helpers, "_UNANSWERED", None),
+                  getattr(git_helpers, "_REGISTERED_HOOKS", None)):
+        if cache is not None:
+            cache.clear()
+
+
+@pytest.fixture(autouse=True)
 def _scrub_claude_project_dir_env():
     """Pop + restore ``os.environ['CLAUDE_PROJECT_DIR']`` around every test.
     Runs for EVERY test (autouse).
