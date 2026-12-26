@@ -52,9 +52,7 @@ ROLE-BRANCHED. A lead or a separate-process teammate — whose background
 completion starts their next turn — gets a ready-to-run arm command for
 the structural wait watcher (hooks/pact_wait.py, built by
 shared/wait_target.arm_command with the resolved team substituted) and
-launches it as one background task the harness tracks (a run_in_background
-Bash call, or a REPL-awaited command moved to the background by a short
-timeout) before ending the turn. An in-process teammate, whose background
+launches it as one background task the harness tracks (one `Bash` call with run_in_background: true) before ending the turn. An in-process teammate, whose background
 completion wakes no one, gets no arm command: it SETs
 metadata.intentional_wait naming the lead and ends the turn. An Agent-tool
 subagent gets no arm command: it ends the turn and reports. A frame with
@@ -218,13 +216,13 @@ WAIT_CONDITIONS = {
 # The watcher's exit vocabulary, owned here and rendered only inside an arm
 # branch.
 ARM_THEN = (
-    "the watcher exits 0 when the deliverable lands, 3 when the deadline "
+    "The watcher exits 0 when the deliverable lands, 3 when the deadline "
     "passes without it, 4 when it cannot watch at all, 5 on DUPLICATE; a "
     "DUPLICATE exit means a live watcher already covers the target, and that "
     "line names its pid when it can be read: if you armed that watcher, do not arm "
     "another, its exit notifies you; if you did not, run the command that "
     "line ends with as one tracked background task and re-arm when it "
-    "completes; when the line names no command, follow its own instruction"
+    "completes; when the line names no command, follow its own instruction."
 )
 _TIER3_HEADER = (
     "FILLER-LOCK: this exact call has been denied {count} times this "
@@ -233,14 +231,15 @@ _TIER3_HEADER = (
 )
 _ACTIONS = {
     "arm": (
-        "arm the structural watcher — this is the wait it exists for, even "
-        "though you cannot write the deliverable — as one background task "
-        "the harness tracks: one `Bash` call with `run_in_background: true`. "
-        "Never arm a teammate-deliverable watcher as an awaited REPL shell "
-        "command or poll for the deliverable. Substitute the id of the task "
-        "you are waiting on for TASK_ID:\n{command}\n(use --predicate "
-        "teachback_submit when the awaited deliverable is a teachback "
-        "submission), then end your turn with no further tool calls"
+        "normally arm the structural watcher — this is the wait it exists "
+        "for, even though you cannot write the deliverable — as one "
+        "background task the harness tracks: one `Bash` call with "
+        "`run_in_background: true`. Never arm a teammate-deliverable "
+        "watcher as an awaited `REPL` shell command or poll for the "
+        "deliverable. Substitute the id of the task you are waiting on for "
+        "TASK_ID:\n{command}\n(use --predicate teachback_submit when the "
+        "awaited deliverable is a teachback submission); for that direct-"
+        "`Bash` watcher, end your turn with no further tool calls"
     ),
     "intentional_wait": (
         "do NOT arm: SET metadata.intentional_wait on every task the wait "
@@ -268,42 +267,46 @@ OUTLET = {
         "resolver": "`lead`",
         "branches": [
             ("teammate_deliverable", "arm", (
-                "for direct `Bash`, its completion notification re-invokes "
-                "you only once that turn has ended; do not call `Poll` while "
-                "the background watcher is pending. On a lead "
-                "`REPL`-plus-`Poll`-only surface, do not launch `pact_wait`: "
-                "read the raw task first and process an already-present "
-                "predicate without creating a job; otherwise use the "
-                "supplied command's finite timeout as the logical deadline. "
-                "Success is the teammate's original `SendMessage` plus the "
-                "named predicate present in the raw task JSON. Before any "
-                "counted `CronCreate` or `CronDelete`, accept or reject every "
-                "valid pending teachback. Arm exactly one finite expiry: use "
-                "nested `tools.CronList` to reuse the live job keyed "
-                "`PACT-WAIT-EXPIRY team=<team> task=<id> "
-                "predicate=<predicate>`, or create it with nested "
-                "`tools.CronCreate` with `recurring: false` and `durable: "
-                "false`, at the first pinned five-field local-time minute no "
-                "earlier than the logical deadline, with a prompt carrying "
-                "that key, ISO deadline, raw task location and expiry "
-                "procedure. Create and verify any earlier-deadline "
-                "replacement before deleting the old job. Require the "
-                "returned job id and actual `nextFireAt`; scheduling failure "
-                "is a blocker, never a reason for `Monitor`, `ToolSearch`, "
-                "awaited REPL, `Promise.all`, `RemoteTrigger` or `Poll`. End "
-                "the turn immediately. On the original message, re-read the "
-                "raw task and process only a present predicate, then call "
-                "nested `tools.CronDelete` for the recorded id once "
-                "completion decisions permit; leave every other job armed. "
-                "At `schedule_wakeup`, re-read the raw task: before the ISO "
-                "deadline, reschedule the remaining interval without "
-                "reporting EXPIRED; at or after it, predicate present is "
-                "late success and absent is EXPIRED. A message, cron fire or "
-                "successful `CronDelete` alone is never delivery evidence. "
-                "For a direct-`Bash` wait when the user may be away, also "
-                "schedule a recurring `CronCreate` check keyed on the "
-                "deliverable, not on whether a message arrived, and delete "
-                "it when the wait resolves"
+"For that direct-`Bash` watcher, its completion notification "
+                "re-invokes you only once that turn has ended; do not call `Poll` "
+                "while the background watcher is pending. On a lead "
+                "`REPL`-plus-`Poll`-only surface, do not launch `pact_wait`: read "
+                "the raw task first and process an already-present predicate "
+                "without creating a job; otherwise use the supplied command's "
+                "finite timeout (seconds, the `--deadline` unit) as the logical "
+                "deadline. Success is the teammate's original `SendMessage` plus "
+                "the named predicate present in the raw task JSON. Before any "
+                "counted `CronCreate` or `CronDelete`, accept or reject every valid "
+                "pending teachback. Arm exactly one finite expiry: use nested "
+                "`tools.CronList` to find a live job by checking each job's "
+                "`prompt` string for the key `PACT-WAIT-EXPIRY team=<team> "
+                "task=<id> predicate=<predicate>` (jobs carry `id` and `prompt`, "
+                "not a key field), and reuse it if found. In that key, replace "
+                "`<team>`, `<id>` and `<predicate>` with the command's `--team` "
+                "value, `--task` value (the same task id as TASK_ID) and "
+                "`--predicate` value. Otherwise create it with nested "
+                "`tools.CronCreate` with `recurring: false` and `durable: false`, "
+                "at the first pinned five-field local-time minute no earlier than "
+                "the logical deadline, with a prompt carrying that key, ISO "
+                "deadline, raw task location and expiry procedure. Create and "
+                "verify any earlier-deadline replacement before deleting the old "
+                "job. Require the returned job id and actual `nextFireAt`; "
+                "scheduling failure is a blocker, never a reason for `Monitor`, "
+                "`ToolSearch`, awaited `REPL`, `Promise.all`, `RemoteTrigger` or "
+                "`Poll`. End the turn immediately. On the original message, re-read "
+                "the raw task: if the deliverable predicate is absent, leave its "
+                "expiry job armed, never delete it, and end the turn with no "
+                "further tool calls; if present, process it and only then call "
+                "nested `tools.CronDelete` for the recorded job id once completion "
+                "decisions permit (safe if the one-shot job already auto-deleted), "
+                "leaving every other job armed. At `schedule_wakeup`, re-read the "
+                "raw task: before the ISO deadline, reschedule the remaining "
+                "interval without reporting EXPIRED; at or after it, predicate "
+                "present is late success and absent is EXPIRED. A message, cron "
+                "fire or successful `CronDelete` alone is never delivery evidence. "
+                "For a direct-`Bash` wait when the user may be away, also schedule "
+                "a recurring `CronCreate` check keyed on the deliverable, not on "
+                "whether a message arrived, and delete it when the wait resolves"
             )),
             ("own_write", "write_now", None),
             ("other", "end_turn", None),
@@ -316,7 +319,17 @@ OUTLET = {
         ),
         "resolver": "`lead`",
         "branches": [
-            ("teammate_deliverable", "arm", "its completion notice starts your next turn"),
+            ("teammate_deliverable", "arm", (
+"For that direct-`Bash` watcher, its completion notice starts your "
+                "next turn. If direct `Bash` with `run_in_background: true` is "
+                "unavailable, SET `metadata.intentional_wait` on every task the "
+                "wait covers with `reason` `awaiting_lead_completion`, "
+                "`expected_resolver` `lead` and tz-aware `since` (with "
+                "`covers_since` equal to `since`), `SendMessage` the team-lead "
+                "naming the blocked task or wait and that a tracked launch is "
+                "unavailable, and end your turn with no further tool calls; "
+                "no-handle waiting is lead-only"
+            )),
             ("own_write", "write_now", None),
             ("lead_action", "intentional_wait", None),
             ("other", "end_turn", None),
@@ -384,7 +397,7 @@ def render_outlet(entry: dict) -> str:
             + _ACTIONS[action].replace("{resolver}", entry["resolver"])
         )
         if then is not None:
-            sentence += f" — {ARM_THEN} — and, for the watcher you armed, {then}"
+            sentence += f"\n\n{ARM_THEN}\n\n{then}"
         parts.append(sentence + ".")
     return " ".join(parts)
 

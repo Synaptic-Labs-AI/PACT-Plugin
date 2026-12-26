@@ -1,6 +1,6 @@
 # Runbook: Lead Poll Turn-End — Live Acceptance Probe
 
-**Status: Revision 1 RED — team 1 T/H FAILED; team 2 NOT RUN. Revision 2 NOT RUN — no Monitor preflight or acceptance arm executed.**
+**Status: Revision R78 official mechanism PASS (4/4 preflights, 6/6 arms across two teams, three smoke phases PASS; historical Revision 1 RED and Revision 2 NOT RUN retained below as history).**
 
 **Purpose:** measure whether the corrected lead instructions prevent harness
 `Poll` from holding a lead turn open during teammate-deliverable waits. Static

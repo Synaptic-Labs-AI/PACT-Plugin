@@ -457,11 +457,17 @@ command with the awaited task's id in place of its placeholder, and with
 `--predicate teachback_submit` when the awaited deliverable is a teachback,
 as one background task the harness tracks: one `Bash` call with
 `run_in_background: true`. Never arm a teammate-deliverable watcher as an
-awaited REPL shell command or poll for the deliverable. If that tracked
-launch is unavailable, use the no-command `intentional_wait` and lead
-escalation below; no-handle waiting is lead-only. Then it ends the turn.
-Without that command, it SETs `intentional_wait` with
-`expected_resolver` naming the lead and ends the turn. An
+awaited `REPL` shell command or poll for the deliverable; no-handle waiting
+is lead-only. If that tracked launch is unavailable, or without that
+command, use the lead-escalation fallback instead of arming: SET
+`intentional_wait` on every task the wait covers with `reason`
+`awaiting_lead_completion`, `expected_resolver` `lead` and tz-aware `since`
+(with `covers_since` equal to `since`), `SendMessage` the team-lead naming
+the blocked task or wait and that a tracked launch is unavailable, and end
+the turn with no further tool calls. `awaiting_lead_completion` overrides
+`awaiting_blocker_resolution` in this fallback only so `missed_wake_scan`
+surfaces the stale wait (other deliverable waits keep
+`awaiting_blocker_resolution`). An
 in-process teammate does not arm a watcher: it SETs `intentional_wait`
 with `expected_resolver` naming the lead and ends the turn. An Agent-tool
 subagent does not arm a watcher; it puts what the lead needs in its final
