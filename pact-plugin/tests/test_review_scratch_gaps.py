@@ -702,19 +702,54 @@ def _unjudged_cases():
         monkeypatch.setattr(review_scratch, "judge_liveness_fd", stale_then_error)
         return "cannot judge after rename: mount point at X"
 
+    def unsafe_mode(monkeypatch, root, parent):
+        root.chmod(0o770)
+        return "group/other-writable"
+
+    def other_device_root(monkeypatch, root, parent):
+        root_ino, real_stat = root.stat().st_ino, os.stat
+
+        def apart(path, *args, **kwargs):
+            st = real_stat(path, *args, **kwargs)
+            return _fake_stat(st, st_dev=st.st_dev + 1) if st.st_ino == root_ino else st
+
+        monkeypatch.setattr(review_scratch.os, "stat", apart)
+        return "other device"
+
+    def mounted_root(monkeypatch, root, parent):
+        _mount_apart(monkeypatch, root)
+        return review_scratch.MOUNT_ROOT_REASON
+
+    def no_marker(monkeypatch, root, parent):
+        (root / review_scratch.SESSION_MARKER).unlink()
+        (root / "r01").rename(root / "notes")
+        return review_scratch.NO_MARKER_REASON
+
+    def unreadable_directory(monkeypatch, root, parent):
+        (root / "r01" / "sub").chmod(0o300)
+        return f"cannot judge: unreadable directory {_q(str(root / 'r01' / 'sub'))}"
+
     return [
         walk_limit, mount_point, fd_exhaustion, unreadable_entry, bad_marker, round_probe,
-        after_rename, after_rename_error,
+        after_rename, after_rename_error, unsafe_mode, other_device_root, mounted_root, no_marker,
+        pytest.param(unreadable_directory, marks=needs_non_root),
     ]
 
 
 @pytest.mark.parametrize("case", _unjudged_cases(), ids=lambda case: case.__name__)
 def test_sweep_names_every_root_it_keeps_without_judging(tmp_path, capsys, clock, monkeypatch, case):
-    """Each path that keeps a root without a liveness verdict prints the root
-    and its reason, so an operator can remove it by hand."""
+    """Each path below that keeps a root without a liveness verdict prints the root
+    and its reason, so an operator can remove it by hand. Tested elsewhere, with their own
+    advice: a marker naming another session, an empty or refilled unmarked root, contents
+    dated only ahead. A root another user owns is kept without a line
+    (test_sweep_skips_a_foreign_owned_root)."""
     parent, root = _stale_parent(tmp_path)
     reason = case(monkeypatch, root, parent)
-    rc, out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(parent))
+    try:
+        rc, out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(parent))
+    finally:
+        for sub in root.glob("r01/sub"):
+            sub.chmod(0o700)
     assert rc == 0, err
     assert root.is_dir()
     line = [x for x in err.splitlines() if x.startswith(review_scratch.UNJUDGED_PREFIX)]

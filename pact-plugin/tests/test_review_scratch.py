@@ -1141,6 +1141,152 @@ def test_begin_refuses_an_unsafe_target_round_again_when_it_is_run_again(tmp_pat
         assert stat.S_IMODE(os.stat(round_dir).st_mode) == 0o770 and os.listdir(round_dir) == ["keep.txt"], err
 
 
+def _refused_begins():
+    """(id, set up in the target round r2 (monkeypatch, root, round_dir), what the refusal says): each check of
+    begin, from its first look at the root's marker on, that can refuse before it makes the root private."""
+    lane, marker = "warm", review_scratch.LANE_MARKER_PREFIX + "warm"
+
+    def failing_stat(name):
+        def setup(monkeypatch, root, round_dir):
+            def fails(dir_fd, rel, *args, real=review_scratch._lstat_beneath, **kwargs):
+                if os.path.basename(rel) == name:
+                    raise OSError(errno.EIO, os.strerror(errno.EIO), rel)
+                return real(dir_fd, rel, *args, **kwargs)
+
+            monkeypatch.setattr(review_scratch, "_lstat_beneath", fails)
+            monkeypatch.setattr(review_scratch.os, "O_PATH", getattr(os, "O_PATH", 0), raising=False)
+        return setup
+
+    def unlistable_root(monkeypatch, root, round_dir):
+        def fails(*args, **kwargs):
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+        monkeypatch.setattr(review_scratch, "scan_rounds", fails)
+
+    def round_replaced_by_link(monkeypatch, root, round_dir):
+        round_dir.rename(root.parent / "elsewhere")
+        round_dir.symlink_to(root.parent / "elsewhere", target_is_directory=True)
+
+    def round_replaced_by_file(monkeypatch, root, round_dir):
+        round_dir.rename(root.parent / "elsewhere")
+        round_dir.write_text("x", encoding="utf-8")
+
+    def unopenable_round(monkeypatch, root, round_dir):
+        (round_dir / lane).mkdir()
+
+        def fails(parent_fd, name, *args, real=review_scratch.open_dir_at, **kwargs):
+            if name == round_dir.name:
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), name)
+            return real(parent_fd, name, *args, **kwargs)
+
+        monkeypatch.setattr(review_scratch, "open_dir_at", fails)
+
+    def uninspectable_lane(monkeypatch, root, round_dir):
+        (round_dir / lane).mkdir()
+
+        def fails(*args):
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+        monkeypatch.setattr(review_scratch, "unmarked_lane_is_residue", fails)
+
+    def lane_tmp_file(monkeypatch, root, round_dir):
+        register_lane(round_dir, lane)
+        (round_dir / lane).mkdir()
+        (round_dir / lane / "tmp").write_text("x", encoding="utf-8")
+
+    def filled_lane(monkeypatch, root, round_dir):
+        (round_dir / lane).mkdir()
+        (round_dir / lane / "f").write_text("x", encoding="utf-8")
+
+    def begin_record_directory(monkeypatch, root, round_dir):
+        (round_dir / review_scratch.BEGIN_RECORD).unlink()
+        (round_dir / review_scratch.BEGIN_RECORD).mkdir()
+
+    return [
+        ("another-session", lambda _m, root, _r: (root / review_scratch.SESSION_MARKER).write_text("other"),
+         "does not match --session"),
+        ("unlistable-root", unlistable_root, "cannot read root"),
+        ("round-is-a-link", round_replaced_by_link, "target round is not a plain directory"),
+        ("round-is-a-file", round_replaced_by_file, "target round is not a plain directory"),
+        ("unsafe-round", lambda _m, _root, rnd: rnd.chmod(0o770), "round must be owned by the current user"),
+        ("lane-marker-directory", lambda _m, _root, rnd: (rnd / marker).mkdir(), "lane marker must be a regular file"),
+        ("lane-marker-error", failing_stat(marker), "cannot verify lane marker"),
+        ("tmp-file", lambda _m, _root, rnd: (rnd / "tmp").write_text("x"), "scratch path must be a directory"),
+        ("tmp-error", failing_stat("tmp"), "cannot inspect"),
+        ("lane-file", lambda _m, _root, rnd: (rnd / lane).write_text("x"), "scratch path must be a directory"),
+        ("lane-tmp-file", lane_tmp_file, "scratch path must be a directory"),
+        ("begin-record-directory", begin_record_directory, "begin record must be a regular file"),
+        ("begin-record-error", failing_stat(review_scratch.BEGIN_RECORD), "cannot verify begin record"),
+        ("round-cannot-open", unopenable_round, "cannot open round directory"),
+        ("lane-without-marker", filled_lane, "lane directory exists without its marker"),
+        ("lane-error", uninspectable_lane, "cannot inspect lane directory with no marker"),
+    ]
+
+
+@pytest.mark.parametrize(("setup", "says"), [pytest.param(s, t, id=i) for i, s, t in _refused_begins()])
+def test_a_refused_begin_leaves_the_roots_mode_and_the_round_it_would_have_skipped(
+    tmp_path, capsys, monkeypatch, setup, says
+):
+    """A begin that refuses changes no permission of the root, so a round that is skipped for its
+    own mode in a shared root is still skipped by the prune that follows."""
+    root = make_root(tmp_path)
+    rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r2", "--min-free-gb", "0")
+    assert rc == 0, err
+    shutil.rmtree(root / "r2" / "tmp")
+    skipped = make_round(root, "r1", mtime=1_000, files=("keep.txt",))
+    skipped.chmod(0o770)
+    root.chmod(0o755)
+    with monkeypatch.context() as patch:
+        setup(patch, root, root / "r2")
+        rc, out, err = run(
+            capsys, "begin", "--root", str(root), "--label", "r2", "--lane", "warm", "--min-free-gb", "0"
+        )
+    assert (rc, out) == (review_scratch.REFUSED, "") and says in err, err
+    assert stat.S_IMODE(root.stat().st_mode) == 0o755, err
+    _rc, _out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
+    assert (skipped / "keep.txt").is_file(), err
+
+
+@pytest.mark.parametrize(("arm", "code"), [
+    ("usage-error", 1), ("refusal", 2), ("free-space", 3), ("full-disk", 3), ("delete-failed", 4), ("unexpected", 5),
+])
+def test_a_begin_that_stops_after_it_made_the_root_private_names_the_round_it_skipped(
+    tmp_path, capsys, monkeypatch, arm, code
+):
+    """From there on a later command takes that round as any other, so every exit says so."""
+    root = make_root(tmp_path)
+    skipped = make_round(root, "r1", mtime=1_000, files=("keep.txt",))
+    skipped.chmod(0o770)
+    old = make_round(root, "r0", mtime=500)
+    root.chmod(0o755)
+    error = {
+        "usage-error": PermissionError(errno.EACCES, "denied"), "refusal": review_scratch.Refusal("not this round"),
+        "full-disk": OSError(errno.ENOSPC, "full"), "unexpected": RuntimeError("odd"),
+    }.get(arm)
+    if error is not None:
+        def stops(*args, **kwargs):
+            raise error
+
+        monkeypatch.setattr(review_scratch, "ensure_private_child", stops)
+    elif arm == "free-space":
+        monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1))
+    else:
+        def not_removed(_fd, doomed, _stats, _pins, _command, _warnings, failures, _pruned):
+            failures.extend((path, "denied") for path, _, _ in doomed)
+
+        monkeypatch.setattr(review_scratch, "remove_listed_rounds", not_removed)
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r2", "--keep", "1",
+        "--min-free-gb", "15" if arm == "free-space" else "0",
+    )
+    assert rc == code and (arm != "delete-failed" or old.is_dir()), err
+    assert stat.S_IMODE(root.stat().st_mode) == 0o700, err
+    assert err.splitlines().count(
+        f"review-scratch: warning: skipped {_q(skipped)}: not owned by the current user or group/other-writable; "
+        "this begin made the root private, so a later begin or prune treats the round as any other and can delete it"
+    ) == 1, err
+
+
 def test_unsafe_candidate_round_is_skipped_and_reported(tmp_path, capsys):
     root = make_root(tmp_path)
     os.chmod(root, 0o755)  # not private: the strict child check applies
@@ -16151,6 +16297,7 @@ def test_an_error_before_the_walk_drops_an_unreadable_keeps_record_once_that_dir
     finally:
         os.chmod(sub, 0o700)
     assert failed and rc == 0 and ("an earlier record of it" in err) is not restored, err
+    assert (root.name in _own_cache(parent)) is not restored, _own_cache(parent)
 
 
 @needs_non_root
@@ -16551,7 +16698,7 @@ def test_a_sweeper_stopped_mid_delete_stops_once_a_begin_renamed_its_aside_back(
     assert _reasons(swept) == {root.name: review_scratch.ASIDE_MOVED}, swept
     assert warnings == [
         f"review-scratch: warning: sweep gave up on {_q(aside_display)}: its name no longer holds the "
-        "directory it judged idle, so what that directory still holds is kept where it now is"
+        "directory this sweep was working on, so what that directory still holds is kept where it now is"
     ], warnings
 
 
@@ -19151,6 +19298,11 @@ def test_a_root_kept_at_the_re_check_is_read_from_its_record_next_time(
     def second_call_forced(fd, display, now, threshold_s, deadline, **kwargs):
         calls.append(display)
         if len(calls) == 2:
+            if verdict[0] == "unreadable":  # as a real walk does, with r01 for that directory
+                st = os.stat("r01", dir_fd=fd)
+                kwargs["facts"]["unreadable"] = {
+                    "path": "r01", "dev": st.st_dev, "ino": st.st_ino, "ctime_ns": st.st_ctime_ns
+                }
             return verdict
         return real_judge(fd, display, now, threshold_s, deadline, **kwargs)
 
@@ -19158,6 +19310,7 @@ def test_a_root_kept_at_the_re_check_is_read_from_its_record_next_time(
     rc, _payload, err = _sweep(capsys, parent)
     assert rc == 0 and root.is_dir(), err
     assert _own_cache(parent)[root.name]["reason"] == reason, _own_cache(parent)
+    assert ("dir" in _own_cache(parent)[root.name]) is (verdict[0] == "unreadable"), _own_cache(parent)
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0, err
     assert _reasons(payload)[root.name] == f"{reason} (cached)", payload
@@ -20724,7 +20877,7 @@ def test_a_re_check_that_finds_its_aside_taken_back_skips_it_as_renamed_away(tmp
     assert _reasons(payload)[root.name] == review_scratch.ASIDE_MOVED, payload
     assert (
         f"review-scratch: warning: sweep gave up on {_q(asides[0])}: its name no longer holds the "
-        "directory it judged idle, so what that directory still holds is kept where it now is"
+        "directory this sweep was working on, so what that directory still holds is kept where it now is"
     ) in err.splitlines(), err
     assert "rename back failed" not in err and " because " not in err, err
     assert sorted(os.listdir(root)) == [review_scratch.SESSION_MARKER, "r01", "r02"]
@@ -20806,8 +20959,8 @@ def test_an_aside_moved_elsewhere_before_its_rename_back_is_given_up_with_no_pat
     rc, payload, err = _sweep(capsys, parent)
     assert rc == 0 and payload["failed"] == [] and "left as" not in err + json.dumps(payload), err
     assert (
-        f"review-scratch: warning: sweep gave up on {_q(asides[0])}: its name no longer holds the directory it judged "
-        "idle, so what that directory still holds is kept where it now is"
+        f"review-scratch: warning: sweep gave up on {_q(asides[0])}: its name no longer holds the directory this "
+        "sweep was working on, so what that directory still holds is kept where it now is"
     ) in err.splitlines(), err
     assert (tmp_path / "third" / "r01" / "f.txt").is_file() and root.exists() is (root_name == "taken"), err
     assert os.path.isdir(asides[0]) is other, err
@@ -21187,7 +21340,7 @@ def test_an_aside_gone_once_its_marker_went_is_renamed_away_only_while_its_direc
         assert payload["swept"] == [], payload
         assert (
             f"review-scratch: warning: sweep gave up on {_q(hooked[0])}: its name no longer holds the "
-            "directory it judged idle, so what that directory still holds is kept where it now is"
+            "directory this sweep was working on, so what that directory still holds is kept where it now is"
         ) in err.splitlines(), err
         kept = root if after == "taken-back" else moved
         assert sorted(os.listdir(kept)) == ["r02"]  # the marker went with the sweeper's unlink
@@ -27572,8 +27725,9 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "it, with anything put in it since' as the warning. Below those "
             "names a second try lists each directory afresh, so a directory swapped in there between tries is "
             "deleted with the rest.",
-            "begin makes its root private once it has accepted the round --label names, or found none, so a round it skips "
-            "for its mode is an ordinary round to every later command.",
+            "begin makes its root private once the round --label names, if there, and the lane have passed its checks, so a "
+            "round it skips for its mode is an ordinary round to every later command; a begin one of those checks refuses "
+            "leaves the root's group and other permissions as they were.",
             "Exit codes. Exit 0 means ok. Exit 1 means a usage error (a malformed --session, --label or --lane, a "
             "value flag given more than once, a relative --root or --parent or one with a '..' component, an "
             "invalid flag, an invalid PACT_REVIEW_MIN_FREE_GB for begin, with or without --lane, when "
@@ -28424,6 +28578,10 @@ def test_a_re_check_that_meets_an_unreadable_directory_names_where_it_is_now(
             assert review_scratch.SWEEPING_PREFIX not in err, err
             records = json.loads((parent / f"pact-review-{OWN}" / review_scratch.SWEEP_CACHE).read_text(encoding="utf-8"))
             assert records[root.name]["reason"] == why, records
+            sub = os.stat(root / "work" / "sub")
+            assert records[root.name]["dir"] == {
+                "path": "work/sub", "dev": sub.st_dev, "ino": sub.st_ino, "ctime_ns": sub.st_ctime_ns
+            }, records
         else:
             assert _asides(parent) == [os.path.basename(aside)] and list(root.iterdir()) == []
             why = f"cannot judge after rename: unreadable directory {_q(os.path.join(aside, 'work', 'sub'))}"
@@ -30405,8 +30563,8 @@ def test_a_record_of_an_unreadable_directory_lapses_once_that_directory_is_gone(
     try:
         for cached in (False, True):
             _rc, payload, err = _sweep(capsys, parent)
-            reason = _reasons(payload)[root.name]
-            assert "unreadable" in reason and reason.endswith("(cached)") is cached, err
+            why = f"cannot judge: unreadable directory {_q(closed)}"
+            assert _reasons(payload)[root.name] == (f"{why} (cached)" if cached else why), err
     finally:
         os.chmod(closed, 0o700)
     shutil.rmtree(closed)

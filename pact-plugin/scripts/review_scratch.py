@@ -338,9 +338,10 @@ cannot be read there for any reason but a missing /proc/self/fdinfo or a
 malformed file (running out of descriptors, say) is an error for that
 directory, which is kept and reported with it, never taken for the same mount.
 Inside a private root (no group/other bits) only a child's owner is checked.
-begin makes its root private once it has accepted the round --label names, or
-found none, so a round it skips for its mode is an ordinary round to every
-later command.
+begin makes its root private once the round --label names, if there, and the
+lane have passed its checks, so a round it skips for its mode is an ordinary
+round to every later command; a begin one of those checks refuses leaves the
+root's group and other permissions as they were.
 Every removal walk holds one descriptor per directory level of the tree, and
 prune and begin also hold one for each round they are about to remove, at most
 half the soft RLIMIT_NOFILE, from before the first removal until the round is
@@ -4916,7 +4917,7 @@ class _SweepCandidate:
         that name now, if anything."""
         self.warnings.append(
             f"{WARNING_PREFIX}sweep gave up on {quoted(self.new_display)}: its name no "
-            "longer holds the directory it judged idle, so what that directory still holds "
+            "longer holds the directory this sweep was working on, so what that directory still holds "
             "is kept where it now is"
         )
         return self.skip(ASIDE_MOVED)
@@ -6992,8 +6993,9 @@ def cmd_begin(args, progress=None):
         # tightened: inside a private root only a child's owner counts. A root found
         # open to group or other is not private on this run, so children made while it
         # was open are judged by their own mode, not trusted. Tightened only under the
-        # lock, or a prune at work there would trust them, and only once the --label round
-        # is judged, or a re-run would accept a round this run refuses. One opened to group
+        # lock, or a prune at work there would trust them, and only just before the rounds it
+        # skips are named: a begin refused earlier names none, and in a private root the
+        # next command can delete them. One opened to group
         # or other writes during the wait is refused first: tightening it would hide that.
         try:
             check_dir_safety_fd(root_fd, "root", root_real)
@@ -7037,11 +7039,6 @@ def cmd_begin(args, progress=None):
             if not stat.S_ISDIR(target_state.st_mode):
                 raise Refusal(f"target round is not a plain directory inside the root: {quoted(round_dir)}")
             check_dir_safety(round_dir, "round", private_root=private, dir_fd=root_fd)
-        try:
-            check_dir_safety_fd(root_fd, "root", root_real)  # opened to other writers since the first
-            os.fchmod(root_fd, 0o700)
-        except OSError as exc:
-            raise UsageError(f"cannot open root {quoted(root_real)}: {_error_text(exc)}")
         # A target some command started to delete is removed with the rounds pruned below
         # and made afresh, so nothing in it is judged.
         unfinished = target_state is not None and _being_deleted(target_state)
@@ -7091,6 +7088,12 @@ def cmd_begin(args, progress=None):
             finally:
                 os.close(check_round_fd)
 
+        try:
+            check_dir_safety_fd(root_fd, "root", root_real)  # opened to other writers since the first
+            os.fchmod(root_fd, 0o700)
+        except OSError as exc:
+            raise UsageError(f"cannot open root {quoted(root_real)}: {_error_text(exc)}")
+        # Every later stop but a kill or an interrupt prints the warnings collected from here on.
         pruned = progress.pruned
         failures = progress.failures
         others = [item for item in candidates if item[0] != round_dir]
