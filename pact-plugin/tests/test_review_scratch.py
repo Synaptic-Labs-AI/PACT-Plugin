@@ -9676,7 +9676,8 @@ def test_a_carried_record_keeps_its_own_keep_s_advice_and_exit3_class(tmp_path, 
     first, first_class = root_lines(err), _exit3_class(err)
     if kind in ("budget", "live"):  # a budget or found-live record keeps nothing on its first run
         assert not [line for line in first if line.startswith("review-scratch: warning: sweep kept ")], first
-        assert kind == "budget" or first == [], first
+        overran = "review-scratch: warning: sweep skipped roots whose walk overran an earlier begin's time budget; "
+        assert [line.startswith(overran) for line in first] == [True] * (kind == "budget"), first
     record = json.loads((own / review_scratch.SWEEP_CACHE).read_text(encoding="utf-8"))[root.name]
     # What the keep stored beside its reason: which advice it gave, never what the marker reads.
     stored = {
@@ -11888,7 +11889,7 @@ def _round_trip_cannot_delete(tmp_path, capsys, monkeypatch, stuck_entry):
     make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("r01/f.txt",))
     attempts = []
 
-    def fails(parent_fd, name, fd, display, warnings, touch=None):
+    def fails(parent_fd, name, fd, display, warnings, touch=None, **_kwargs):
         attempts.append(name)
         os.close(fd)
         return [(os.path.join(display, "r01", "f.txt") if stuck_entry else display, PROBE_ERROR)]
@@ -12944,7 +12945,7 @@ def test_begins_free_space_refusal_names_an_aside_its_sessions_failed_delete_lef
     parent = _parent_with_own_root(tmp_path)
     make_session_root(parent, "0a1b2c3d", age_hours=200, marker=False, files=("r01/f.txt",))
 
-    def fails(_parent_fd, _name, fd, display, _warnings, touch=None):
+    def fails(_parent_fd, _name, fd, display, _warnings, touch=None, **_kwargs):
         os.close(fd)
         return [(os.path.join(display, "r01", "f.txt"), PROBE_ERROR)]
 
@@ -16811,7 +16812,7 @@ def test_a_sweeper_stopped_mid_delete_stops_once_a_begin_renamed_its_aside_back(
     stopped, resume = threading.Event(), threading.Event()
     deletes, thread_errors = [], []
 
-    def stopping_remove(parent_fd, name, fd, display, warnings, touch=None):
+    def stopping_remove(parent_fd, name, fd, display, warnings, touch=None, **_kwargs):
         if touch is None:
             return REAL_REMOVE_PINNED_TREE(parent_fd, name, fd, display, warnings)
         calls = []
@@ -22438,7 +22439,7 @@ def test_a_directory_swapped_in_at_the_asides_name_after_its_clear_is_kept(tmp_p
     real_remove = review_scratch.remove_pinned_tree
     swapped = []
 
-    def swap_after_the_clear(parent_fd, name, fd, display, warnings, touch=None):
+    def swap_after_the_clear(parent_fd, name, fd, display, warnings, touch=None, **_kwargs):
         real_unlink = os.unlink
 
         def unlink(path, *args, **kwargs):
@@ -22892,7 +22893,7 @@ def _held_root_in_real_time(
     monkeypatch.setattr(review_scratch, "_now", lambda: time.time() + offset[0])
     attempts = []
 
-    def fails_after_a_partial_delete(parent_fd, name, fd, display, warnings, touch=None):
+    def fails_after_a_partial_delete(parent_fd, name, fd, display, warnings, touch=None, **_kwargs):
         attempts.append(display)
         sub = os.path.join(display, "r01", "sub")
         if os.path.isdir(sub):
@@ -23060,7 +23061,7 @@ def test_a_round_start_sweep_names_a_failed_entry_under_the_restored_root(tmp_pa
     root = make_session_root(parent, tag, files=("r01/work.txt",))
     monkeypatch.setattr(review_scratch, "_now", lambda: time.time() + HELD_START_HOURS * HOUR)
 
-    def fails(parent_fd, name, fd, display, warnings, touch=None):
+    def fails(parent_fd, name, fd, display, warnings, touch=None, **_kwargs):
         os.close(fd)
         return [(os.path.join(display, "r01", "work.txt"), PROBE_ERROR)]
 
@@ -23365,7 +23366,7 @@ def test_a_held_root_renamed_aside_by_another_sweeper_keeps_its_nested_record(tm
     monkeypatch.setattr(review_scratch, "_now", lambda: time.time() + offset[0])
     attempts.clear()
 
-    def no_delete(parent_fd, name, fd, display, warnings, touch=None):
+    def no_delete(parent_fd, name, fd, display, warnings, touch=None, **_kwargs):
         attempts.append(display)
         os.close(fd)
         return [(display, PROBE_ERROR)]
@@ -23461,7 +23462,7 @@ def test_a_stale_leftover_matched_by_a_nested_held_record_is_held_for_two_orphan
     attempts = []
     real_remove = review_scratch.remove_pinned_tree
 
-    def counted(parent_fd, name, fd, display, warnings, touch=None):
+    def counted(parent_fd, name, fd, display, warnings, touch=None, **_kwargs):
         attempts.append(display)
         return real_remove(parent_fd, name, fd, display, warnings, touch)
 
@@ -23566,7 +23567,7 @@ def _from_root_sweeps(tmp_path, monkeypatch, case):
     attempts = []
     real_remove = review_scratch.remove_pinned_tree
 
-    def counted(parent_fd, name, fd, display, warnings, touch=None):
+    def counted(parent_fd, name, fd, display, warnings, touch=None, **_kwargs):
         attempts.append(display)
         return real_remove(parent_fd, name, fd, display, warnings, touch)
 
@@ -24060,7 +24061,7 @@ def test_an_aside_keeps_its_record_without_a_walk(tmp_path, capsys, monkeypatch)
 
     attempts = []
 
-    def fails_and_name_taken(parent_fd, name, fd, display, warnings, touch=None):
+    def fails_and_name_taken(parent_fd, name, fd, display, warnings, touch=None, **_kwargs):
         attempts.append(display)
         sub = os.path.join(display, "r01", "sub")
         if os.path.isdir(sub):
@@ -24124,7 +24125,7 @@ def test_a_failed_delete_does_not_rename_back_an_aside_it_cannot_trust(tmp_path,
             raise PermissionError(errno.EACCES, "Permission denied", path)
         return real_unlink(path, *args, **kwargs)
 
-    def remove_then_tamper(parent_fd, name, fd, display, warnings, touch=None):
+    def remove_then_tamper(parent_fd, name, fd, display, warnings, touch=None, **_kwargs):
         failures = real_remove(parent_fd, name, fd, display, warnings, touch=touch)
         if failures and os.path.basename(display).startswith(f"{review_scratch.SWEEPING_PREFIX}{tag}-"):
             marker = os.path.join(display, review_scratch.SESSION_MARKER)
@@ -26488,7 +26489,7 @@ def test_a_rename_back_leaves_another_roots_failed_path_as_it_is(tmp_path, capsy
         make_session_root(parent, tag, age_hours=200, files=("r01/work.txt",)) for tag in ("0a1b2c3d", "0b1b2c3d")
     ]
 
-    def fails(parent_fd, name, fd, display, warnings, touch=None):
+    def fails(parent_fd, name, fd, display, warnings, touch=None, **_kwargs):
         if touch is not None:
             touch()
         os.close(fd)
@@ -26510,7 +26511,7 @@ def test_a_failed_entry_named_like_a_parent_path_is_remapped_and_recorded(tmp_pa
     make_session_root(parent, OWN)
     root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=(name,))
 
-    def fails(parent_fd, entry_name, fd, display, warnings, touch=None):
+    def fails(parent_fd, entry_name, fd, display, warnings, touch=None, **_kwargs):
         if touch is not None:
             touch()
         os.close(fd)
@@ -26531,7 +26532,7 @@ def test_a_failed_path_at_the_asides_parent_is_left_as_it_is(tmp_path, capsys, c
     make_session_root(parent, OWN)
     root = make_session_root(parent, "0a1b2c3d", age_hours=200)
 
-    def fails(parent_fd, entry_name, fd, display, warnings, touch=None):
+    def fails(parent_fd, entry_name, fd, display, warnings, touch=None, **_kwargs):
         if touch is not None:
             touch()
         os.close(fd)
@@ -26701,7 +26702,7 @@ def test_a_root_remade_after_the_move_is_kept_and_the_lost_rounds_are_warned(
 
     monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge)
     if case == "delete-failed":
-        def failing_remove(parent_fd, name, fd, display, warnings, touch=None):
+        def failing_remove(parent_fd, name, fd, display, warnings, touch=None, **_kwargs):
             os.close(fd)  # it owns fd, as remove_pinned_tree does
             return [(display, "PermissionError: no")]
 

@@ -425,7 +425,15 @@ sweep's bit, when that sweep could remove nothing from the round and took its
 bit back, and that command was then killed. Nor does it hold when a delete of a
 round that lacks an owner permission, or a begin that opens a round whose mode
 is not 0700 (one with a group or other permission, say), sets the round's mode
-just as another command sets the bit: that write can take the bit off.
+just as another command sets the bit: that write can take the bit off. A sweep
+that can remove nothing from a round takes its bit off again, unless that fails
+or an entry of the round vanished before the sweep removed anything: its
+session may have removed that entry, or another delete. The bit then stays, and
+a warning 'sweep removed nothing from round PATH but left it marked as being
+deleted' names the round, which may be whole. The session's next begin or prune
+removes it, so first copy what is still needed out of it to a place outside any
+review root. A begin that takes the root back during the sweep can remove such
+a round before the warning.
 
 Exit codes. Exit 0 means ok. Exit 1 means a usage error (a malformed --session,
 --label or --lane, a value flag given more than once, a relative --root or
@@ -2552,7 +2560,7 @@ def _out_of_memory(path):
 
 
 def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, guard=None,
-                 mount_fails=False, rounds=None, in_use=None):
+                 mount_fails=False, rounds=None, in_use=None, left_marked=None):
     """Remove every entry of an open directory, never following a symlink.
 
     rounds says which directory is a round to mark as being deleted (_being_deleted):
@@ -2561,9 +2569,14 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
     removal at any depth of that round, never by a listing, so a delete that stops
     before it (a mount, a guard) leaves the round unmarked. Under "children" it is
     taken off again when that first removal fails, since a sweep can then rename the
-    root back with the round whole. When it cannot be set, nothing in the round is
-    removed: "self" raises _MarkFailed, "children" records the round as a failure
-    and goes on.
+    root back with the round whole. It stays when the entry had vanished instead: the
+    round's own session may have removed it, or another delete that the round is
+    damaged by, and the error cannot tell which. It also stays when it cannot be taken
+    off, and the first error is still the one raised. left_marked, a dict given with
+    "children", then holds that round's name and (st_dev, st_ino) until this delete, or
+    a later one given the same dict, removes something from it. When the mark cannot be
+    set, nothing in the round is removed: "self" raises _MarkFailed, "children" records
+    the round as a failure and goes on.
 
     in_use, when given with "self", is called with fd just before the mark is set and
     just after; when true the mark is taken off and _IdentityChanged raised, with
@@ -2637,19 +2650,32 @@ def clear_dir_fd(fd, display_path, failures, warnings, touch=None, keep=None, gu
                     if in_use is not None and in_use(top["fd"]):
                         raise _IdentityChanged()
                 except BaseException:
-                    os.fchmod(top["fd"], mode)
+                    try:
+                        os.fchmod(top["fd"], mode)
+                    except OSError:
+                        if left_marked is None:
+                            raise
+                        left_marked[top["name"]] = top["id"]
                     raise
         except OSError as exc:
             raise _MarkFailed(exc) from exc
         try:
             step(name, dir_fd=dir_fd)
         except FileNotFoundError:
-            raise  # another delete of this round removed it: the mark stays
+            if left_marked is not None and not mode & stat.S_ISVTX:
+                left_marked[top["name"]] = top["id"]
+            raise  # the mark stays: another delete may have removed it
         except (OSError, MemoryError):
-            if rounds == "children":
-                os.fchmod(top["fd"], mode)
-            raise
+            if rounds == "children" and not mode & stat.S_ISVTX:
+                try:
+                    os.fchmod(top["fd"], mode)
+                except OSError:
+                    if left_marked is not None:
+                        left_marked[top["name"]] = top["id"]
+            raise  # the removal's own error, also when the mark could not be taken off
         top["marked"] = True
+        if left_marked is not None:
+            left_marked.pop(top["name"], None)
 
     def scan(frame):
         """Stream frame's listing: unlink non-directories, return subdirectory names."""
@@ -3529,7 +3555,8 @@ def _left_on_other_mount(fd, root_real):
     except OSError as exc:
         return None if _judged_again(exc) else f"cannot judge: {quoted(root_real)}: {_error_text(exc)}"
     finally:
-        os.close(parent_fd)
+        with contextlib.suppress(OSError):  # the answer stands
+            os.close(parent_fd)
 
 
 def left_root_warning(root_real, entries):
@@ -3550,7 +3577,8 @@ def left_root_warning(root_real, entries):
                     unsafe = _left_on_other_mount(fd, root_real)
                     found = None if unsafe else read_session_marker_at(fd, root_real, owned=True)
                 finally:
-                    os.close(fd)
+                    with contextlib.suppress(OSError):  # the answer stands
+                        os.close(fd)
                 if found is not None and found != os.path.basename(root_real)[len(ROOT_PREFIX):]:
                     unsafe = MARKER_MISMATCH_REASON
         except Refusal as exc:
@@ -3851,9 +3879,9 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
                         "ctime_ns": dir_st.st_ctime_ns,
                     }
                 # An unreadable directory gives no age to trust: keep the candidate. A
-                # leftover aside too: our delete gives each child the owner bits it lacks before
-                # entering it and a root holding one is never moved aside, so one found in an
-                # aside was made after the move, by a live session.
+                # leftover aside too: a root in which this walk finds one is never moved aside,
+                # so a live session made it after the move, or it lay below a directory no one
+                # could search, which a delete made searchable before it stopped.
                 return ("unreadable", f"unreadable directory {quoted(child)}")
             # No one may search it, so nothing below it can be created or changed through a
             # path, and making it searchable again is a chmod that sets its ctime: the later
@@ -3888,11 +3916,11 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
     return ("no-evidence", FUTURE_DETAIL if future else "")
 
 
-def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
+def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None, left_marked=None):
     """Delete a pinned directory: clear through fd, then rmdir name if dev/ino match.
 
     Owns fd and closes it, on Darwin before the rmdir (EBUSY on an open directory
-    there); the caller never closes it again. touch is passed to clear_dir_fd.
+    there); the caller never closes it again. touch and left_marked are passed to clear_dir_fd.
 
     The session marker goes last, and only once everything else is gone: a
     failed delete keeps it, so the sweep can rename the remainder back. A child
@@ -3972,14 +4000,14 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None):
                     os.fchmod(fd, 0o700)
                     clear_dir_fd(
                         fd, display, failures, warnings, walk_touch, keep=SESSION_MARKER,
-                        guard=walk_guard, mount_fails=True, rounds="children",
+                        guard=walk_guard, mount_fails=True, rounds="children", left_marked=left_marked,
                     )
                     if not failures:
                         guard()
                         # Entries made since the first pass go first; the marker only once none failed.
                         clear_dir_fd(
                             fd, display, failures, warnings, walk_touch, keep=SESSION_MARKER,
-                            guard=walk_guard, mount_fails=True, rounds="children",
+                            guard=walk_guard, mount_fails=True, rounds="children", left_marked=left_marked,
                         )
                     if not failures:
                         guard()
@@ -5531,14 +5559,18 @@ class _SweepCandidate:
                 self.stamp(self.fd)
                 stamped[:] = [now]
 
+        left_marked = {}
         failures = remove_pinned_tree(
-            self.parent_fd, self.new, self.fd, self.new_display, self.warnings, touch=touch,
+            self.parent_fd, self.new, self.fd, self.new_display, self.warnings, touch=touch, left_marked=left_marked,
         )
         if [item[1] for item in failures] == [ASIDE_MOVED]:
             # A begin took the aside back as its root, or it was moved, while this delete was stopped.
-            return self.renamed_away(deleting=True)
+            outcome = self.renamed_away(deleting=True)
+            self._warn_of_marked_rounds(left_marked)
+            return outcome
         if failures:
             self._record_undeleted(failures)
+            self._warn_of_marked_rounds(left_marked)
         else:
             self.result["swept"].append(self.display)
             taken_after = _entry_at(self.parent_fd, fresh_root)
@@ -5549,6 +5581,27 @@ class _SweepCandidate:
                     present=taken == taken_after,
                 ))
         return None
+
+    def _warn_of_marked_rounds(self, left_marked):
+        """Name each round in left_marked (clear_dir_fd's) where it now is, while it is there and
+        still marked: under the session's root name when that holds this directory, else
+        under the aside's."""
+        root_name = ROOT_PREFIX + self.tag
+        name = root_name if _still_at(self.parent_fd, root_name, self.fst) else self.new
+        for label, pinned in sorted(left_marked.items()):
+            try:
+                st = os.stat(os.path.join(name, label), dir_fd=self.parent_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                st = None  # cannot tell: warn
+            if st is None or ((st.st_dev, st.st_ino) == pinned and _being_deleted(st)):
+                self.warnings.append(
+                    f"{WARNING_PREFIX}sweep removed nothing from round {quoted(os.path.join(self.pdisp, name, label))} "
+                    "but left it marked as being deleted, because an entry of it vanished first or the mark "
+                    "could not be taken off: the round may be whole, and its session's next begin or prune removes it, "
+                    "so first copy what is still needed out of it to a place outside any review root"
+                )
 
     def _record_undeleted(self, failures):
         for path, error in failures:
@@ -5838,7 +5891,8 @@ def _refuse_passing(exc):
 def _own_tag_asides(root_real, session, failed):
     """(path, lstat) of each aside of this session's tag beside root_real, in name order:
     a directory of this user on the parent's device, whatever its permissions. Anything else at
-    such a name is no root a sweep of this user moved. None when the parent cannot be read. failed is called with each error but a missing parent or aside.
+    such a name is no root a sweep of this user moved. Empty when the parent cannot be read.
+    failed is called with each error but a missing parent or aside.
     """
     parent = os.path.dirname(root_real)
     try:

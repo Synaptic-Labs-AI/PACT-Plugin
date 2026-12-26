@@ -4356,6 +4356,162 @@ def test_a_sweep_leaves_the_mark_when_another_delete_took_the_first_entry(tmp_pa
     assert failures and _tree(aside / "r01") != WHOLE and _marked(aside / "r01"), failures
 
 
+def _marked_round_line(path):
+    return (
+        f"review-scratch: warning: sweep removed nothing from round {_q(path)} but left it marked as being deleted, "
+        "because an entry of it vanished first or the mark could not be taken off: the round may be whole, and its "
+        "session's next begin or prune removes it, so first copy what is still needed out of it to a place outside any review root"
+    )
+
+
+@pytest.mark.parametrize("case", [
+    "vanished", "vanished-in-a-subdirectory", "vanished-in-two-rounds", "vanished-and-root-taken",
+    "vanished-and-taken-back", "nothing-vanished", "vanished-then-removed-one", "vanished-in-a-marked-round",
+    "vanished-and-round-gone", "mark-stuck-after-a-failed-removal", "mark-stuck-after-a-check",
+])
+def test_a_sweep_names_a_round_it_left_marked_though_it_removed_nothing(tmp_path, capsys, monkeypatch, case):
+    """The first entry of a round goes just before the sweep's own first removal, and every other removal
+    in it fails. The live session or another delete may have removed it, so the mark stays and one line says
+    where the round now is. So it does when nothing vanished but the mark cannot be taken off, after a failed
+    removal or after the check that finds the root taken back as the mark is set. No line for a round nothing vanished from (its mark comes off), one the sweep
+    removed something from, one marked before, or one gone in the end."""
+    root = _whole_rounds(tmp_path, labels=("r01", "r02") if case in ("vanished-in-two-rounds", "vanished-and-round-gone") else ("r01",))
+    if case == "vanished-in-a-subdirectory":
+        shutil.rmtree(root / "r01" / "tmp")
+        (root / "r01" / "report").unlink()
+        (root / "r01" / BEGUN).unlink()
+    if case == "vanished-in-a-marked-round":
+        os.chmod(root / "r01", 0o1700)
+    real_unlink, real_rmdir, real_fchmod, calls = os.unlink, os.rmdir, os.fchmod, {}
+    stuck = case.startswith("mark-stuck")
+
+    def fchmod(fd, mode):
+        found = inside(fd)
+        if found is not None and stuck and not mode & stat.S_ISVTX and os.fstat(fd).st_mode & stat.S_ISVTX:
+            calls["stuck"] = True
+            raise OSError(errno.EROFS, os.strerror(errno.EROFS))
+        real_fchmod(fd, mode)
+        if found is not None and case == "mark-stuck-after-a-check" and mode & stat.S_ISVTX:
+            os.rename(found[0], root)
+
+    def inside(dir_fd):
+        """The round dir_fd is in or at, as (aside or root, label), else None."""
+        at = Path(os.readlink(f"/proc/self/fd/{dir_fd}")) if dir_fd is not None else tmp_path
+        for path in (at, *at.parents):
+            if path.name in ("r01", "r02"):
+                return path.parent, path.name
+        return None
+
+    def unlink(name, *args, dir_fd=None, **kwargs):
+        found = inside(dir_fd)
+        if found is None:
+            return real_unlink(name, *args, dir_fd=dir_fd, **kwargs)
+        base, label = found
+        calls[label] = calls.get(label, 0) + 1
+        if case == "vanished-and-round-gone" and label == "r02":
+            raise OSError(errno.EIO, os.strerror(errno.EIO), name)  # so that the sweep fails
+        if calls[label] == 1 and case != "nothing-vanished" and not stuck:
+            if case == "vanished-and-root-taken":
+                root.mkdir(mode=0o700)
+            real_unlink(name, dir_fd=dir_fd)
+            return real_unlink(name, dir_fd=dir_fd)
+        if calls[label] == 2 and case == "vanished-then-removed-one":
+            return real_unlink(name, dir_fd=dir_fd)
+        if calls[label] == 2 and case == "vanished-and-taken-back":
+            os.rename(base, root)
+        if calls[label] == 2 and case == "vanished-and-round-gone":
+            with monkeypatch.context() as mp:
+                mp.setattr(os, "unlink", real_unlink)
+                mp.setattr(os, "rmdir", real_rmdir)
+                shutil.rmtree(base / label)
+        raise OSError(errno.EIO, os.strerror(errno.EIO), name)
+
+    def rmdir(name, *args, dir_fd=None, **kwargs):
+        if inside(dir_fd) is not None or name in ("r01", "r02"):
+            raise OSError(errno.EIO, os.strerror(errno.EIO), name)
+        return real_rmdir(name, *args, dir_fd=dir_fd, **kwargs)
+
+    if not os.path.isdir("/proc/self/fd"):
+        pytest.skip("needs /proc")
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "unlink", unlink)
+        mp.setattr(os, "rmdir", rmdir)
+        mp.setattr(os, "fchmod", fchmod)
+        mp.setattr(review_scratch, "_now", lambda: time.time() + 200 * HOUR)
+        _rc, _out, err = run(capsys, "sweep", "--session", OWN, "--parent", str(tmp_path), "--orphan-hours", "24")
+    assert calls and ("stuck" in calls) == stuck, err
+    assert ("sweep gave up on" in err) == (case in ("vanished-and-taken-back", "mark-stuck-after-a-check")), err
+    asides = [path for path in tmp_path.iterdir() if path.name.startswith(review_scratch.SWEEPING_PREFIX)]
+    assert len(asides) == (case == "vanished-and-root-taken"), err
+    at = asides[0] if asides else root
+    warned = {"vanished-in-two-rounds": ["r01", "r02"]}.get(case, ["r01"])
+    if case in ("nothing-vanished", "vanished-then-removed-one", "vanished-in-a-marked-round", "vanished-and-round-gone"):
+        warned = []
+    lines = [line for line in err.splitlines() if "sweep removed nothing from round" in line]
+    assert lines == [_marked_round_line(at / label) for label in warned], err
+    if case == "vanished-and-round-gone":
+        assert not (at / "r01").exists() and (at / "r02").exists(), err
+        return
+    assert _marked(at / "r01") == (case != "nothing-vanished"), err
+    if not asides:
+        rc, _out, err = run(capsys, "prune", *_ARGS, str(root), "--keep", "99")
+        assert rc == review_scratch.OK and (root / "r01").exists() == (case == "nothing-vanished"), err
+
+
+@pytest.mark.parametrize("stops", ["removal", "check"])
+def test_a_mark_that_cannot_be_taken_off_never_replaces_the_first_error(tmp_path, monkeypatch, stops):
+    root = _whole_rounds(tmp_path, labels=("r01",))
+    real_fchmod, failures, left_marked, fd = os.fchmod, [], {}, os.open(root, os.O_RDONLY)
+
+    def fchmod(at, mode):
+        if not mode & stat.S_ISVTX and os.fstat(at).st_mode & stat.S_ISVTX:
+            raise OSError(errno.EROFS, os.strerror(errno.EROFS))
+        real_fchmod(at, mode)
+
+    def guard():
+        if stops == "check" and _marked(root / "r01"):
+            raise review_scratch._AsideMoved("aside")
+
+    def fail(name, **_kwargs):
+        raise OSError(errno.EIO, os.strerror(errno.EIO), name)
+
+    monkeypatch.setattr(os, "fchmod", fchmod)
+    monkeypatch.setattr(os, "unlink", fail)
+    monkeypatch.setattr(os, "rmdir", fail)
+    try:
+        with pytest.raises(review_scratch._AsideMoved) if stops == "check" else contextlib.nullcontext():
+            review_scratch.clear_dir_fd(
+                fd, str(root), failures, [], keep=review_scratch.SESSION_MARKER, guard=guard, rounds="children",
+                left_marked=left_marked,
+            )
+    finally:
+        os.close(fd)
+    assert _marked(root / "r01") and list(left_marked) == ["r01"]
+    assert {item.errno for item in failures} == (set() if stops == "check" else {errno.EIO}), failures
+
+
+@pytest.mark.parametrize("closing", ["root", "parent"])
+def test_a_failed_close_keeps_the_reason_a_left_root_stays(tmp_path, monkeypatch, closing):
+    root, marker = make_review_root(tmp_path, TAG)
+    if closing == "root":
+        marker.write_text("0a1b2c3d\n", encoding="utf-8")
+    else:
+        monkeypatch.setattr(review_scratch, "_other_mount", lambda *_args: True)
+    expected = review_scratch.left_root_warning(str(root), None)
+    assert "without judging it" in expected
+    failing, real, failed = os.stat(root if closing == "root" else tmp_path), os.close, []
+
+    def close(fd):
+        same = os.path.samestat(os.fstat(fd), failing)
+        real(fd)
+        if same:
+            failed.append(fd)
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    monkeypatch.setattr(os, "close", close)
+    assert review_scratch.left_root_warning(str(root), None) == expected and failed
+
+
 @pytest.mark.parametrize("first", ["file", "empty-directory"])
 def test_a_sweep_marks_a_round_put_in_late_before_its_first_removal(tmp_path, monkeypatch, first):
     """A round made in the aside once the sweep has listed it is deleted by a second pass,
@@ -5074,8 +5230,6 @@ def test_each_exit_says_once_where_a_root_moved_aside_now_is(tmp_path, capsys, m
     moves("root_moved_line")
     moves("_root_at_name")
     extra = ["--orphan-hours", "0", "--min-free-gb", "0"] if argv[0] == "begin" else []
-    if stops is None:  # only the last look finds it moved: the checks before it passed
-        monkeypatch.setattr(review_scratch, "_root_at_name", lambda *_args: "here")
     rc, _out, err = run(capsys, argv[0], *_ARGS, str(root), *argv[1:], *extra)
     assert rc == code, err
     lines = [line for line in err.splitlines() if "root moved" in line or "was moved aside" in line]
@@ -7027,6 +7181,12 @@ def test_help_states_the_rules_the_release_notes_leave_to_it(help_text, clause):
     ("HELP_MAIN", "A command killed right after it set the bit, before its first removal, leaves a whole round with the bit "
                   "set, and the next prune or begin deletes it all the same: such a round in an aside that begin renames "
                   "back to the root's name is not kept."),
+    ("HELP_MAIN", "A sweep that can remove nothing from a round takes its bit off again, unless that fails or an entry of the round vanished "
+                  "before the sweep removed anything: its session may have removed that entry, or another delete. The bit "
+                  "then stays, and a warning 'sweep removed nothing from round PATH but left it marked as being deleted' names the "
+                  "round, which may be whole. The session's next begin or prune removes it, so first copy what is still "
+                  "needed out of it to a place outside any review root. A begin that takes the root back during the sweep can "
+                  "remove such a round before the warning."),
     ("HELP_BEGIN", "begin removes what is left of it together with the rounds it prunes, once its first checks (its arguments, "
                    "the root and the root's marker) have passed, lists it in pruned= and makes the round afresh. A later "
                    "refusal can still follow the removal (such as exit 3 for free space, or a root that has moved by then): the "
