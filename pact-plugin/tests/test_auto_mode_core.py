@@ -956,6 +956,33 @@ class TestClassifyBoundary:
         )
         assert "data_deletion_or_migration" in self._classify(deletion_facts)
 
+    def test_diff_line_predicates_do_not_match_near_misses(self):
+        short_secret = _facts(
+            files=[_file("src/x.py")],
+            paths=["src/x.py"],
+            numstat={"src/x.py": {"added": 3, "deleted": 0, "binary": False}},
+            added_lines={
+                "src/x.py": [
+                    'api_key = "short"',
+                    "token = 'abc'",
+                    "prefix ghp_ is inert",
+                ]
+            },
+        )
+        assert "secrets" not in self._classify(short_secret)
+        prose = _facts(
+            files=[_file("src/x.py")],
+            paths=["src/x.py"],
+            numstat={"src/x.py": {"added": 2, "deleted": 0, "binary": False}},
+            added_lines={
+                "src/x.py": [
+                    "we delete from the cache",
+                    "the truncate table docs cover this",
+                ]
+            },
+        )
+        assert "data_deletion_or_migration" not in self._classify(prose)
+
     def test_major_update_detected_and_minor_not(self):
         major_facts = _facts(
             files=[_file("pyproject.toml")],
@@ -1283,6 +1310,22 @@ class TestClassifyBoundary:
         )
         # 4 deleted lines, 1 effective; 2 added lines, 0 effective -> fewer_tests
         assert "fewer_tests" in self._classify(facts)
+
+    def test_fewer_tests_absent_when_only_comments_and_imports_are_deleted(self):
+        # Raw deleted (3) > raw added (2), but the deleted lines are all
+        # non-effective and the added lines are effective: not fewer_tests.
+        facts = _facts(
+            files=[_file("pact-plugin/tests/test_x.py")],
+            paths=["pact-plugin/tests/test_x.py"],
+            numstat={"pact-plugin/tests/test_x.py": {"added": 2, "deleted": 3, "binary": False}},
+            added_lines={
+                "pact-plugin/tests/test_x.py": ["def test_new():", "    assert True"]
+            },
+            deleted_lines={
+                "pact-plugin/tests/test_x.py": ["# note", "import os", "# old"]
+            },
+        )
+        assert "fewer_tests" not in self._classify(facts)
 
     def test_fail_closed_extras(self):
         rename = _facts(
@@ -1801,16 +1844,16 @@ class TestBoundaryHardeningMatrix:
         assert "unclassified" in self._classify(drifted)
 
     def test_path_with_control_characters_fails_closed_as_unclassified(self):
-        path = "pact-plugin/hooks/a\nb.py"
-        facts = _facts(
-            files=[_file(path)],
-            paths=[path],
-            numstat={path: {"added": 1, "deleted": 0, "binary": False}},
-            added_lines={path: ["x"]},
-        )
-        classes = self._classify(facts)
-        assert "unclassified" in classes
-        assert "ci_scripts_instructions" in classes
+        for path in ("pact-plugin/hooks/a\nb.py", "pact-plugin/hooks/a\tb.py"):
+            facts = _facts(
+                files=[_file(path)],
+                paths=[path],
+                numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+                added_lines={path: ["x"]},
+            )
+            classes = self._classify(facts)
+            assert "unclassified" in classes, path
+            assert "ci_scripts_instructions" in classes, path
 
     def test_submodule_mode_fails_closed_as_unclassified(self):
         path = "vendor/sub"
@@ -2345,3 +2388,197 @@ class TestRemoteUrlParsing:
         assert auto_mode._parse_remote_url("") is None
         assert auto_mode._parse_remote_url("not-a-url") is None
         assert auto_mode._parse_remote_url("https://github.com/onlyowner") is None
+
+
+class TestManifestParserBranches:
+    """Manifest-parser branches added in round 2: positive allowlist entries
+    and the fail-closed unclassified paths."""
+
+    def _classify(self, facts):
+        return auto_mode.classify_boundary(facts, _policy())
+
+    def _manifest_facts(self, path, added_lines, deleted_lines):
+        return _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={
+                path: {
+                    "added": len(added_lines),
+                    "deleted": len(deleted_lines),
+                    "binary": False,
+                }
+            },
+            added_lines={path: added_lines},
+            deleted_lines={path: deleted_lines},
+        )
+
+    def test_unclosed_toml_section_fails_closed(self):
+        facts = self._manifest_facts(
+            "pyproject.toml", ["[project"], ['name = "demo"']
+        )
+        assert "unclassified" in self._classify(facts)
+
+    def test_no_version_spec_is_not_major_and_not_unclassified(self):
+        facts = self._manifest_facts(
+            "package.json", ['"requests": "*"'], ['"requests": "1.9.0"']
+        )
+        classes = self._classify(facts)
+        assert "major_updates" not in classes
+        assert "unclassified" not in classes
+
+    def test_inline_table_dependency_detects_major(self):
+        line_new = (
+            'requests = {version = "2.0.0", features = ["socks", "json"], '
+            'package = "foo,bar"}'
+        )
+        line_old = (
+            'requests = {version = "1.9.0", features = ["socks", "json"], '
+            'package = "foo,bar"}'
+        )
+        facts = self._manifest_facts("Cargo.toml", [line_new], [line_old])
+        classes = self._classify(facts)
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_malformed_inline_tables_fail_closed_or_skip(self):
+        empty = self._manifest_facts(
+            "Cargo.toml", ["requests = {}"], ['requests = {version = "1.9.0"}']
+        )
+        classes = self._classify(empty)
+        assert "unclassified" not in classes
+        assert "major_updates" not in classes
+        malformed = self._manifest_facts(
+            "Cargo.toml", ["requests = {not-a-table}"], ['requests = {version = "1.9.0"}']
+        )
+        assert "unclassified" in self._classify(malformed)
+        unknown_key = self._manifest_facts(
+            "Cargo.toml",
+            ['requests = {version = "2.0.0", bogus = "x"}'],
+            ['requests = {version = "1.9.0"}'],
+        )
+        assert "unclassified" in self._classify(unknown_key)
+
+    def test_go_require_same_line_detects_major(self):
+        facts = self._manifest_facts(
+            "go.mod",
+            ["require github.com/foo/bar v2.0.0"],
+            ["require github.com/foo/bar v1.5.0"],
+        )
+        classes = self._classify(facts)
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_malformed_go_sum_and_go_mod_lines_fail_closed(self):
+        bad_sum = self._manifest_facts(
+            "go.sum",
+            ["github.com/foo/bar v2.0.0 garbage"],
+            ["github.com/foo/bar v1.5.0 h1:abc="],
+        )
+        assert "unclassified" in self._classify(bad_sum)
+        bad_replace = self._manifest_facts(
+            "go.mod",
+            ["replace github.com/a v1.0.0 => github.com/b badtoken"],
+            ["replace github.com/a v1.0.0 => github.com/b v1.0.0"],
+        )
+        assert "unclassified" in self._classify(bad_replace)
+        garbage = self._manifest_facts(
+            "go.mod", ["this is not a go line"], ["require (", ")"]
+        )
+        assert "unclassified" in self._classify(garbage)
+
+    def test_split_top_level_handles_quotes_escapes_and_nesting(self):
+        assert auto_mode._split_top_level('a = "x, y", b = "c\\"d"') == [
+            'a = "x, y"',
+            'b = "c\\"d"',
+        ]
+        assert auto_mode._split_top_level("{a: 1, b: [2, 3]}, c") == [
+            "{a: 1, b: [2, 3]}",
+            "c",
+        ]
+
+    def test_version_from_spec_edges(self):
+        assert auto_mode._version_from_spec(None) == (False, None)
+        assert auto_mode._version_from_spec("*") == (True, None)
+        assert auto_mode._version_from_spec("workspace:*") == (True, None)
+
+    def test_unparseable_non_go_line_fails_closed(self):
+        facts = self._manifest_facts(
+            "pyproject.toml", ["not a manifest line"], ['name = "demo"']
+        )
+        assert "unclassified" in self._classify(facts)
+
+
+class TestCollectDiffFactsFailClosed:
+    class _Proc:
+        def __init__(self, returncode=0, stdout=b""):
+            self.returncode = returncode
+            self.stdout = stdout
+            self.stderr = b""
+
+    def test_git_fact_error_is_captured_as_unclassified(self, monkeypatch, tmp_path):
+        def raising(*args, **kwargs):
+            raise auto_mode.FactError("ref_unreadable", "injected diff failure")
+
+        monkeypatch.setattr(auto_mode, "_git", raising)
+        facts = auto_mode._collect_diff_facts(tmp_path, "a" * 40, "b" * 40)
+        assert "injected diff failure" in facts["diff_error"]
+        assert auto_mode.classify_boundary(facts, _policy()) == ["unclassified"]
+
+    def test_nonzero_diff_exit_is_captured_as_unclassified(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(
+            auto_mode, "_git", lambda *args, **kwargs: self._Proc(returncode=1)
+        )
+        facts = auto_mode._collect_diff_facts(tmp_path, "a" * 40, "b" * 40)
+        assert facts["diff_error"] == "git diff exited non-zero"
+        assert "unclassified" in auto_mode.classify_boundary(facts, _policy())
+
+    def test_parse_errors_are_captured_as_unclassified(self, monkeypatch, tmp_path):
+        raw = b":100644 100644 0000000 0000000 M\0src/a.py\0"
+        numstat = b"1\t0\tsrc/a.py\0"
+        unified = (
+            b"diff --git a/src/a.py b/src/a.py\n"
+            b"--- a/src/a.py\n"
+            b"+++ b/src/a.py\n"
+            b"@@ -0,0 +1,1 @@\n+x\n"
+        )
+
+        def fake_bad_numstat(repo, args, **kwargs):
+            if "--raw" in args:
+                return self._Proc(stdout=raw)
+            if "--numstat" in args:
+                return self._Proc(stdout=b"not-a-numstat\0")
+            return self._Proc(stdout=unified)
+
+        monkeypatch.setattr(auto_mode, "_git", fake_bad_numstat)
+        facts = auto_mode._collect_diff_facts(tmp_path, "a" * 40, "b" * 40)
+        assert "numstat parse error" in facts["diff_error"]
+        assert "unclassified" in auto_mode.classify_boundary(facts, _policy())
+
+        def fake_bad_unified(repo, args, **kwargs):
+            if "--raw" in args:
+                return self._Proc(stdout=raw)
+            if "--numstat" in args:
+                return self._Proc(stdout=numstat)
+            return self._Proc(stdout=b"@@ -1,2 +1,1 @@\n-a\n")
+
+        monkeypatch.setattr(auto_mode, "_git", fake_bad_unified)
+        facts = auto_mode._collect_diff_facts(tmp_path, "a" * 40, "b" * 40)
+        assert "unified diff parse error" in facts["diff_error"]
+        assert "unclassified" in auto_mode.classify_boundary(facts, _policy())
+
+
+class TestHolderFallback:
+    def test_current_holder_uses_getpass_then_env(self, monkeypatch):
+        def raising_gh(*args, **kwargs):
+            raise auto_mode.FactError("gh_unreadable", "injected gh failure")
+
+        monkeypatch.setattr(auto_mode, "_gh_json", raising_gh)
+        monkeypatch.setattr(auto_mode.getpass, "getuser", lambda: "os-user")
+        assert auto_mode._current_holder(Path(".")) == "os-user"
+
+        def raising_getuser():
+            raise RuntimeError("no passwd entry")
+
+        monkeypatch.setattr(auto_mode.getpass, "getuser", raising_getuser)
+        monkeypatch.setenv("USER", "env-user")
+        assert auto_mode._current_holder(Path(".")) == "env-user"

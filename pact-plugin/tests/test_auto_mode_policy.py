@@ -569,3 +569,14 @@ class TestInstructionTestsCheck:
         proc = self._commit_and_run(repo, base_sha)
         assert proc.returncode == 1, (proc.stdout, proc.stderr)
         assert "control characters" in proc.stderr
+
+    def test_spaced_instruction_path_matches_a_referencing_test(self, tmp_path):
+        repo, base_sha = self._base_with_change(
+            tmp_path,
+            {"pact-plugin/tests/test_match.py": "# mentions commands/my foo.md\n"},
+            "pact-plugin/commands/my foo.md",
+            "changed\n",
+        )
+        proc = self._commit_and_run(repo, base_sha)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert "tests/test_match.py" in proc.stdout

@@ -10,6 +10,7 @@ and assert THAT row's arm reds, so these pins fail when the clause they
 protect is removed rather than merely when a token disappears from the file.
 """
 
+import re
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,29 @@ COMMAND = PLUGIN_ROOT / "commands" / "auto-mode.md"
 SCRIPT = PLUGIN_ROOT / "scripts" / "auto_mode.py"
 
 ANSWER_HEADER = ("#", "Workflow checkpoint", "Fixed auto-mode answer")
+
+# Tokens that would mean auto-mode is trying to merge, close, delete or
+# force-write on the remote. Covers the gh verbs, the GraphQL merge mutations,
+# local branch deletion and REST delete shapes.
+FORBIDDEN_NO_MERGE_TOKENS = (
+    "gh pr merge",
+    "gh pr close",
+    "gh pr reopen",
+    "gh pr edit",
+    "git push",
+    "enqueuePullRequest",
+    "deleteBranchOnMerge",
+    '"pr", "merge"',
+    "'pr', 'merge'",
+    "mergePullRequest",
+    "pullRequestMerge",
+    "git branch -D",
+    "git branch -d",
+    "gh api -X DELETE",
+    "-XDELETE",
+    '-X", "DELETE"',
+    "'-X', 'DELETE'",
+)
 
 # Per-row contract: (checkpoint literals, answer literals, forbidden answer
 # literals). Literals are exact substrings as they appear in the row's cell;
@@ -33,11 +57,12 @@ ROW_SPECS = {
             "overwrite/rename/cancel",
         ),
         "answer": (
-            "**Park**",
+            "**Park** only when no `plan_path` is available",
             "resumed job",
             "recorded plan path",
             "skips this question",
             "continues from the plan",
+            "`plan_path` from a prior job",
         ),
     },
     2: {
@@ -45,6 +70,8 @@ ROW_SPECS = {
         "answer": (
             "policy `rules`",
             "item's plan",
+            "latest owner answer on the select item's `owner_answer` field",
+            "or, on resume, the job view's `owner_answer` field",
             "recorded owner answers",
             "otherwise **park**",
         ),
@@ -334,18 +361,74 @@ class TestCommandProseContracts:
     @pytest.mark.parametrize("target", [COMMAND, SCRIPT], ids=["command", "script"])
     def test_no_merge_or_remote_write_command_in_command_or_script(self, target):
         text = target.read_text(encoding="utf-8")
-        for forbidden in (
-            "gh pr merge",
-            "gh pr close",
-            "gh pr reopen",
-            "gh pr edit",
-            "git push",
-            "enqueuePullRequest",
-            "deleteBranchOnMerge",
-            '"pr", "merge"',
-            "'pr', 'merge'",
-        ):
-            assert forbidden not in text, (target.name, forbidden)
+        assert _forbidden_present(text) == [], (target.name, _forbidden_present(text))
+
+    @pytest.mark.parametrize("token", FORBIDDEN_NO_MERGE_TOKENS)
+    def test_each_no_merge_denylist_token_reds_the_script_pin(self, token):
+        script_text = SCRIPT.read_text(encoding="utf-8")
+        assert _forbidden_present(script_text) == []
+        mutated = script_text + "\n# probe: " + token + "\n"
+        assert token in _forbidden_present(mutated)
+
+
+def _forbidden_present(text: str) -> list[str]:
+    return [token for token in FORBIDDEN_NO_MERGE_TOKENS if token in text]
+
+
+def _numbered_step(text: str, number: int) -> str:
+    """Text of one numbered run-loop step, from its heading to the next step."""
+    lines = text.splitlines()
+    start = next(
+        (i for i, line in enumerate(lines) if re.match(rf"^{number}\. \*\*", line)),
+        None,
+    )
+    assert start is not None, f"run-loop step {number} not found"
+    collected = []
+    for line in lines[start:]:
+        if collected and (re.match(r"^\d+\. \*\*", line) or line.startswith("## ")):
+            break
+        collected.append(line)
+    return "\n".join(collected)
+
+
+def _step8_call_order(text: str) -> list[str]:
+    """Order of the check/review/gate invocations inside run-loop step 8."""
+    block = _numbered_step(text, 8)
+    markers = (
+        ("check", " check --token <t> --pr <n>"),
+        ("review", " review --token <t> --pr <n> --head <reviewed-head>"),
+        ("gate", " gate --token <t> --pr <n>"),
+    )
+    found = []
+    for name, marker in markers:
+        index = block.find(marker)
+        assert index != -1, f"step 8 is missing the {name} invocation"
+        found.append((index, name))
+    return [name for _, name in sorted(found)]
+
+
+def _swap_step8_gate_before_checks(text: str) -> str:
+    """In-memory mutation: move the step-8 gate invocation above check/review."""
+    lines = text.splitlines()
+    start = next(i for i, ln in enumerate(lines) if re.match(r"^8\. \*\*", ln))
+    end = next(i for i, ln in enumerate(lines) if re.match(r"^9\. \*\*", ln))
+    check_idx = gate_idx = None
+    for i in range(start, end):
+        if "check --token <t> --pr <n>" in lines[i]:
+            check_idx = i
+        if "gate --token <t> --pr <n>" in lines[i]:
+            gate_idx = i
+    assert check_idx is not None and gate_idx is not None and gate_idx > check_idx
+    gate_line = lines.pop(gate_idx)
+    lines.insert(check_idx, gate_line)
+    return "\n".join(lines) + "\n"
+
+
+UNATTENDED_TEACHBACK_CLAUSE = (
+    "The orchestrator still creates Task A and Task B for each specialist dispatch "
+    "and performs the lead-side teachback acceptance and completion steps unattended, "
+    "with no human prompts for PACT's own task machinery."
+)
 
 
 class TestAnswerTablePins:
@@ -403,3 +486,85 @@ class TestAnswerTableMutationArms:
         assert any("forbidden" in p for p in problems)
         never_choose = _mutate_row(text, 13, "Never choose", "Always choose")
         assert any("Never choose" in p for p in _row_violations(never_choose, 13))
+
+
+class TestRunLoopOrderAndUnattendedPins:
+    def test_step8_calls_check_then_review_then_gate(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _step8_call_order(text) == ["check", "review", "gate"]
+
+    def test_swapping_gate_before_check_review_reds_the_order_pin(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = _swap_step8_gate_before_checks(text)
+        assert _step8_call_order(mutated) == ["gate", "check", "review"]
+
+    def test_unattended_teachback_clause_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert UNATTENDED_TEACHBACK_CLAUSE in text
+        inverted = text.replace(
+            "with no human prompts for PACT's own task machinery.",
+            "with a human prompt for every teachback gate.",
+            1,
+        )
+        assert inverted != text
+        assert UNATTENDED_TEACHBACK_CLAUSE not in inverted
+
+
+class TestRound2CommandPins:
+    def test_step3_pins_the_default_base_rule(self):
+        block = _numbered_step(COMMAND.read_text(encoding="utf-8"), 3)
+        assert (
+            "Only PRs whose base is the repository's default branch are selectable in v1"
+            in block
+        )
+        assert "skipped with reason `non_default_base`" in block
+
+    def test_step4_pins_the_trusted_pr_head_fetch(self):
+        block = _numbered_step(COMMAND.read_text(encoding="utf-8"), 4)
+        assert "git fetch origin refs/pull/<n>/head" in block
+        assert (
+            "the script never fetches a PR head, and `check --pr` exits 3 "
+            "`ref_unreadable` while the head commit is absent"
+        ) in block
+        assert "reuse it — `git -C .worktrees/auto-mode-pr-<n> checkout --detach <head_sha>`" in block
+
+    def test_step6_pins_plan_path_reuse(self):
+        block = _numbered_step(COMMAND.read_text(encoding="utf-8"), 6)
+        assert (
+            "When the `select` payload or the resume job view carries a `plan_path` "
+            "for this item, reuse that plan and continue from it — skip the "
+            "existing-plan question (answer table row 1)."
+        ) in block
+
+    def test_step8_pins_reviewed_head_flag_and_receiptless_refusal(self):
+        block = _numbered_step(COMMAND.read_text(encoding="utf-8"), 8)
+        assert (
+            "--stage reviewed --pr <n> --head <reviewed-head> --review-doc <path>"
+            in block
+        )
+        assert (
+            "review --token <t> --pr <n> --head <reviewed-head> "
+            "--verdict <merge-ready|changes-requested> --review-doc <path>"
+        ) in block
+        assert (
+            "A `moved_head` or `moved_base` exit 1 means the live PR head or "
+            "base tip is not the reviewed head: no receipt is written"
+        ) in block
+
+    def test_reading_output_pins_check_env_and_review_head_exit(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert (
+            "`review --head` exit 1 with `moved_head` or `moved_base` writes no "
+            "receipt"
+        ) in text
+        assert (
+            "Policy checks run with `PACT_AUTO_MODE_BASE_SHA` and "
+            "`PACT_AUTO_MODE_HEAD_SHA` set to the base and head commits under test"
+        ) in text
+        assert (
+            "the shipped `instruction-tests` check diffs against "
+            "`PACT_AUTO_MODE_BASE_SHA` rather than a local branch ref"
+        ) in text
+        assert (
+            "For `check --main`, the base equals the tip, so the diff is empty and passes."
+        ) in text

@@ -12,6 +12,7 @@ fail-closed exit codes.
 import base64
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -1310,9 +1311,26 @@ class TestCheckReviewGate:
 class TestStructuralPins:
     def test_script_never_merges(self):
         source = SCRIPT.read_text(encoding="utf-8")
-        assert "gh pr merge" not in source
-        assert '"pr", "merge"' not in source
-        assert "'pr', 'merge'" not in source
+        for token in (
+            "gh pr merge",
+            "gh pr close",
+            "gh pr reopen",
+            "gh pr edit",
+            "git push",
+            "enqueuePullRequest",
+            "deleteBranchOnMerge",
+            '"pr", "merge"',
+            "'pr', 'merge'",
+            "mergePullRequest",
+            "pullRequestMerge",
+            "git branch -D",
+            "git branch -d",
+            "gh api -X DELETE",
+            "-XDELETE",
+            '-X", "DELETE"',
+            "'-X', 'DELETE'",
+        ):
+            assert token not in source, token
 
     def test_script_is_importable_with_expected_pure_functions(self):
         import auto_mode
@@ -2269,6 +2287,17 @@ class TestReviewHeadPin:
         assert receipts[0]["head_sha"] == head_sha
         assert receipts[0]["base_sha"] == base_sha
 
+    def test_head_only_records_receipt_against_live_base(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
+        proc, payload = h.run(*self._review_args(token, review_doc, "--head", head_sha))
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["receipt"]["head_sha"] == head_sha
+        assert payload["receipt"]["base_sha"] == base_sha
+
     def test_moved_head_is_denied_without_receipt(self, tmp_path):
         repo, base_sha, head_sha = _feat_repo(tmp_path)
         h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
@@ -2400,6 +2429,26 @@ class TestNonDefaultBaseExclusion:
         assert proc.returncode == 0, proc.stderr
         assert payload["action"] == "start"
         assert payload["item"]["item_key"] == "pr:8"
+
+    def test_stack_pr_with_non_default_base_is_skipped(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path, _policy_text(motions='["stack"]'))
+        pr = _open_pr_entry(9, "b" * 40, main_sha)
+        pr["baseRefName"] = "release"
+        api = {
+            "repos/owner/repo/pulls/9/files?per_page=100&page=1": [
+                {"filename": "requirements.txt"}
+            ]
+        }
+        h = Harness(tmp_path, repo, _state(main_sha, pr_list=[pr], api_extra=api))
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, proc.stderr
+        assert payload["action"] == "none"
+        assert payload["item"] is None
+        assert {
+            "item_key": "pr:9",
+            "motion": "stack",
+            "reason": "non_default_base",
+        } in payload["skipped"]
 
 
 class TestCheckEnvironmentPins:
@@ -2559,3 +2608,478 @@ class TestJobCapTransitions:
         )
         assert proc.returncode == 1
         assert payload["reasons"] == ["cap_reached"]
+
+
+# ---------------------------------------------------------------------------
+# Round-2 test pins: job updates, fetcher pagination/malformed responses,
+# fail-closed fallbacks, fresh-worktree errors and missing-head refusals.
+# ---------------------------------------------------------------------------
+
+
+REAL_GIT = shutil.which("git")
+
+
+def _install_git_wrapper(h, body):
+    """Install a Python git shim first on the CLI's PATH; body may exit early."""
+    script = (
+        f"#!{PYTHON}\n"
+        "import json, os, sys\n"
+        f"REAL_GIT = {REAL_GIT!r}\n"
+        f"LOG = {str(h.bin_dir / 'git_calls.jsonl')!r}\n"
+        "args = sys.argv[1:]\n"
+        "with open(LOG, 'a', encoding='utf-8') as fh:\n"
+        "    fh.write(json.dumps(args) + '\\n')\n"
+        + body
+        + "os.execv(REAL_GIT, [REAL_GIT, *args])\n"
+    )
+    path = h.bin_dir / "git"
+    path.write_text(script, encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def _git_wrapper_calls(h):
+    log = h.bin_dir / "git_calls.jsonl"
+    if not log.exists():
+        return []
+    return [
+        json.loads(line)
+        for line in log.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+
+
+class TestJobUpdateBranches:
+    def test_update_persists_motion_title_opens_pr_branch_worktree_plan_path(
+        self, tmp_path
+    ):
+        policy = _policy_text(motions='["bugs", "backlog"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        proc, created = h.run(
+            "job", "--token", token, "--item", "issue:3", "--motion", "bugs",
+            "--title", "First title", "--stage", "planned",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        job_id = created["job_id"]
+        proc, updated = h.run(
+            "job", "--token", token, "--item", "issue:3",
+            "--motion", "backlog", "--title", "Second title",
+            "--opens-pr", "--branch", "auto-mode/backlog-3",
+            "--worktree", "/tmp/am-wt", "--plan-path", "/plans/issue-3.md",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert updated["job_id"] == job_id
+        latest = [
+            row for row in h.ledger_rows()
+            if row.get("event") == "job" and row.get("job_id") == job_id
+        ][-1]
+        assert latest["motion"] == "backlog"
+        assert latest["title"] == "Second title"
+        assert latest["opens_pr"] is True
+        assert latest["branch"] == "auto-mode/backlog-3"
+        assert latest["worktree"] == "/tmp/am-wt"
+        assert latest["plan_path"] == "/plans/issue-3.md"
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, proc.stderr
+        assert payload["action"] == "resume"
+        job = payload["job"]
+        assert job["plan_path"] == "/plans/issue-3.md"
+        assert job["branch"] == "auto-mode/backlog-3"
+        assert job["worktree"] == "/tmp/am-wt"
+        assert job["motion"] == "backlog"
+        assert job["title"] == "Second title"
+        assert job["opens_pr"] is True
+
+
+class TestFetcherPaginationAndMalformed:
+    @staticmethod
+    def _completed(name, conclusion, ident):
+        return {
+            "name": name,
+            "status": "completed",
+            "conclusion": conclusion,
+            "completed_at": "2026-12-26T00:00:00Z",
+            "id": ident,
+        }
+
+    def test_check_runs_pagination_reads_page_two(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        root = f"repos/owner/repo/commits/{main_sha}/check-runs?per_page=100"
+        api = {
+            f"{root}&page=1": {
+                "total_count": 2,
+                "check_runs": [self._completed("ci", "success", 1)],
+            },
+            f"{root}&page=2": {
+                "total_count": 2,
+                "check_runs": [self._completed("release", "failure", 2)],
+            },
+        }
+        h = Harness(tmp_path, repo, _state(main_sha, api_extra=api))
+        proc, payload = h.run("status")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["main_health"]["check_runs"] == "red"
+        assert payload["main_health"]["failing_checks"] == ["release"]
+        joined = [" ".join(entry) for entry in h.gh_log()]
+        assert any("check-runs?per_page=100&page=2" in entry for entry in joined)
+
+    def test_check_runs_malformed_responses_fail_closed(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        path = f"repos/owner/repo/commits/{main_sha}/check-runs?per_page=100&page=1"
+        for shaped in ([], {"total_count": 3}):
+            h = Harness(tmp_path, repo, _state(main_sha, api_extra={path: shaped}))
+            proc, payload = h.run("status")
+            assert proc.returncode == 3, (shaped, proc.stdout, proc.stderr)
+            assert payload["error"] == "main_health_unreadable"
+
+    def test_check_runs_pagination_overflow_fails_closed(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        root = f"repos/owner/repo/commits/{main_sha}/check-runs?per_page=100"
+        api = {
+            f"{root}&page={page}": {
+                "total_count": 2000,
+                "check_runs": [
+                    self._completed(f"check-{page}-{i}", "success", page * 100 + i)
+                    for i in range(100)
+                ],
+            }
+            for page in range(1, 11)
+        }
+        h = Harness(tmp_path, repo, _state(main_sha, api_extra=api))
+        proc, payload = h.run("status")
+        assert proc.returncode == 3, (proc.stdout, proc.stderr)
+        assert payload["error"] == "main_health_unreadable"
+        assert "10 pages" in payload["detail"]
+
+    def test_pr_files_pagination_reads_page_two(self, tmp_path):
+        policy = _policy_text(motions='["stack"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        pr = _open_pr_entry(8, "a" * 40, main_sha)
+        root = "repos/owner/repo/pulls/8/files?per_page=100"
+        page1 = [{"filename": f"requirements-{i}.txt"} for i in range(100)]
+        api = {
+            f"{root}&page=1": page1,
+            f"{root}&page=2": [{"filename": "src/a.txt"}],
+        }
+        h = Harness(tmp_path, repo, _state(main_sha, pr_list=[pr], api_extra=api))
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["action"] == "none"
+        assert payload["item"] is None
+        joined = [" ".join(entry) for entry in h.gh_log()]
+        assert any("pulls/8/files?per_page=100&page=2" in entry for entry in joined)
+
+    def test_pr_files_malformed_response_fails_closed(self, tmp_path):
+        policy = _policy_text(motions='["stack"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        pr = _open_pr_entry(8, "a" * 40, main_sha)
+        api = {"repos/owner/repo/pulls/8/files?per_page=100&page=1": {"not": "a-list"}}
+        h = Harness(tmp_path, repo, _state(main_sha, pr_list=[pr], api_extra=api))
+        proc, payload = h.run("select")
+        assert proc.returncode == 3, (proc.stdout, proc.stderr)
+        assert payload["error"] == "gh_unreadable"
+        assert "not a list" in payload["detail"]
+
+    def test_pr_files_pagination_overflow_fails_closed(self, tmp_path):
+        policy = _policy_text(motions='["stack"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        pr = _open_pr_entry(8, "a" * 40, main_sha)
+        root = "repos/owner/repo/pulls/8/files?per_page=100"
+        api = {
+            f"{root}&page={page}": [
+                {"filename": f"requirements-{page}-{i}.txt"} for i in range(100)
+            ]
+            for page in range(1, 11)
+        }
+        h = Harness(tmp_path, repo, _state(main_sha, pr_list=[pr], api_extra=api))
+        proc, payload = h.run("select")
+        assert proc.returncode == 3, (proc.stdout, proc.stderr)
+        assert payload["error"] == "gh_unreadable"
+        assert "10 pages" in payload["detail"]
+
+    def _alerts_policy(self):
+        return _policy_text(
+            motions='["security"]', extra='security_source = "alerts"\n'
+        )
+
+    @staticmethod
+    def _dependabot(number, ident):
+        return {
+            "id": ident,
+            "number": number,
+            "security_advisory": {"summary": f"alert {number}"},
+        }
+
+    def test_alert_pagination_reads_page_two(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path, self._alerts_policy())
+        dep = "repos/owner/repo/dependabot/alerts?state=open&per_page=100"
+        api = {
+            f"{dep}&page=1": [self._dependabot(100 + i, 100 + i) for i in range(100)],
+            f"{dep}&page=2": [self._dependabot(1, 999)],
+            "repos/owner/repo/code-scanning/alerts?state=open&per_page=100&page=1": [],
+        }
+        h = Harness(tmp_path, repo, _state(main_sha, api_extra=api))
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["item"]["item_key"] == "security:alert:dependabot:1"
+        assert payload["item"]["title"] == "alert 1"
+        joined = [" ".join(entry) for entry in h.gh_log()]
+        assert any(
+            "dependabot/alerts?state=open&per_page=100&page=2" in entry
+            for entry in joined
+        )
+
+    def test_alert_malformed_responses_fail_closed(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path, self._alerts_policy())
+        dep = "repos/owner/repo/dependabot/alerts?state=open&per_page=100&page=1"
+        for shaped in ({"not": "list"}, ["not-an-object"], [{"title": "no id"}]):
+            h = Harness(
+                tmp_path, repo, _state(main_sha, api_extra={dep: shaped})
+            )
+            proc, payload = h.run("select")
+            assert proc.returncode == 3, (shaped, proc.stdout, proc.stderr)
+            assert payload["error"] == "security_source_unreadable"
+            assert "dependabot/alerts" in payload["detail"]
+
+    def test_alert_pagination_overflow_fails_closed(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path, self._alerts_policy())
+        dep = "repos/owner/repo/dependabot/alerts?state=open&per_page=100"
+        api = {
+            f"{dep}&page={page}": [
+                self._dependabot(i, page * 100 + i) for i in range(100)
+            ]
+            for page in range(1, 11)
+        }
+        h = Harness(tmp_path, repo, _state(main_sha, api_extra=api))
+        proc, payload = h.run("select")
+        assert proc.returncode == 3, (proc.stdout, proc.stderr)
+        assert payload["error"] == "security_source_unreadable"
+        assert "10 pages" in payload["detail"]
+
+
+class TestFailClosedFallbacks:
+    def test_state_root_falls_back_to_origin_remote_when_gh_repo_view_fails(
+        self, tmp_path
+    ):
+        repo, main_sha = _setup_repo(tmp_path)
+        _git(repo, "remote", "add", "origin", "git@github.com:owner/repo.git")
+        home = tmp_path / "home"
+        home.mkdir()
+        expected = home / ".claude" / "pact-auto-mode" / "github.com" / "owner" / "repo"
+        h = Harness(tmp_path, repo, _state(main_sha, fail_substrings=["repo view"]))
+        h.env["HOME"] = str(home)
+        proc, payload = h.run("begin", state_dir=False)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["holder"] == "test-holder"
+        assert (expected / "state.json").exists()
+
+    def test_state_root_without_gh_and_without_origin_exits_3(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        home = tmp_path / "home"
+        home.mkdir()
+        h = Harness(tmp_path, repo, _state(main_sha, fail_substrings=["repo view"]))
+        h.env["HOME"] = str(home)
+        proc, payload = h.run("begin", state_dir=False)
+        assert proc.returncode == 3, (proc.stdout, proc.stderr)
+        assert payload["error"] == "gh_unreadable"
+        assert "cannot determine repository identity" in payload["detail"]
+        assert not home.joinpath(".claude").exists()
+
+    def test_state_root_with_invalid_remote_host_exits_3(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        _git(repo, "remote", "add", "origin", "https://bad_host/owner/repo.git")
+        home = tmp_path / "home"
+        home.mkdir()
+        h = Harness(tmp_path, repo, _state(main_sha, fail_substrings=["repo view"]))
+        h.env["HOME"] = str(home)
+        proc, payload = h.run("begin", state_dir=False)
+        assert proc.returncode == 3, (proc.stdout, proc.stderr)
+        assert payload["error"] == "gh_unreadable"
+        assert "invalid repository host" in payload["detail"]
+
+    def test_ensure_commit_ref_name_fetch_fallback_succeeds(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        remote = tmp_path / "remote.git"
+        subprocess.run(
+            ["git", "init", "--bare", str(remote)], check=True, capture_output=True
+        )
+        _git(repo, "remote", "add", "origin", str(remote))
+        _git(repo, "push", "origin", "main", "feat")
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        proc, _ = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
+        proc, _ = h.run(
+            "review", "--token", token, "--pr", 12, "--head", head_sha,
+            "--verdict", "merge-ready", "--review-doc", str(review_doc),
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+        other = tmp_path / "other"
+        subprocess.run(
+            ["git", "clone", "-b", "main", str(remote), str(other)],
+            check=True,
+            capture_output=True,
+        )
+        _git(other, "config", "user.name", "Other")
+        _git(other, "config", "user.email", "other@example.com")
+        _write(other, "docs/base.txt", "new base\n")
+        new_base = _commit(other, "advance main")
+        _git(other, "push", "origin", "main")
+        assert (
+            _git(repo, "cat-file", "-e", f"{new_base}^{{commit}}", check=False).returncode
+            != 0
+        )
+
+        _install_git_wrapper(
+            h,
+            "if 'fetch' in args and any(len(a) == 40 and "
+            "all(c in '0123456789abcdef' for c in a) for a in args):\n"
+            "    sys.stderr.write('injected sha fetch refusal\\n')\n"
+            "    sys.exit(1)\n",
+        )
+        state = _pr_state(base_sha, head_sha)
+        state["api"]["repos/owner/repo/git/ref/heads/main"] = {
+            "object": {"sha": new_base}
+        }
+        h.set_state(state)
+        proc, payload = h.run("gate", "--token", token, "--pr", 12)
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["decision"] == "deny"
+        assert "moved_base" in payload["reasons"]
+        assert (
+            _git(repo, "cat-file", "-e", f"{new_base}^{{commit}}", check=False).returncode
+            == 0
+        )
+        calls = _git_wrapper_calls(h)
+        assert any("fetch" in call and new_base in call for call in calls)
+        assert any("fetch" in call and "main" in call for call in calls)
+
+    def test_begin_holder_falls_back_to_getpass_when_gh_user_fails(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(main_sha, fail_substrings=["api user"]))
+        h.env["LOGNAME"] = "fallback-login"
+        h.env["USER"] = "fallback-user"
+        token, payload = _begin(h)
+        assert payload["holder"] == "fallback-login"
+        runs = [row for row in h.ledger_rows() if row["event"] == "run"]
+        assert runs and runs[0]["holder"] == "fallback-login"
+
+    def test_diff_command_failure_fails_closed_as_boundary_unclassified(
+        self, tmp_path
+    ):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        _install_git_wrapper(
+            h,
+            "if 'diff' in args and '--raw' in args:\n"
+            "    sys.stderr.write('injected diff failure\\n')\n"
+            "    sys.exit(1)\n",
+        )
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["boundary:unclassified"]
+        assert not any(row["event"] == "receipt" for row in h.ledger_rows())
+
+
+class TestFreshWorktreeErrorsAndMissingHead:
+    def test_worktree_add_failure_exits_3_ref_unreadable(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        _install_git_wrapper(
+            h,
+            "if 'worktree' in args and 'add' in args:\n"
+            "    sys.stderr.write('injected worktree add failure\\n')\n"
+            "    sys.exit(1)\n",
+        )
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 3, (proc.stdout, proc.stderr)
+        assert payload["error"] == "ref_unreadable"
+        assert "git worktree add failed" in payload["detail"]
+        assert not any(row["event"] == "receipt" for row in h.ledger_rows())
+        assert _git_out(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+
+    def test_venv_symlink_collision_in_fresh_worktree_exits_3(self, tmp_path):
+        policy = _policy_text(
+            checks='[[checks]]\nname = "ok"\nrun = "true"\npaths = ["src/**"]\n'
+        )
+        repo, _ = _setup_repo(tmp_path, policy)
+        _write(repo, ".venv/keep", "x\n")
+        base_sha = _commit(repo, "track venv dir")
+        _git(repo, "checkout", "-b", "feat")
+        _write(repo, "src/a.txt", "hello\n")
+        head_sha = _commit(repo, "feature change")
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 3, (proc.stdout, proc.stderr)
+        assert payload["error"] == "ref_unreadable"
+        assert "cannot link .venv into check worktree" in payload["detail"]
+        assert not any(row["event"] == "receipt" for row in h.ledger_rows())
+        assert _git_out(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+
+    def test_fresh_worktree_cleanup_errors_are_swallowed(self, tmp_path, monkeypatch):
+        import auto_mode
+
+        repo, main_sha = _setup_repo(tmp_path)
+        real_git = auto_mode._git
+        calls = []
+
+        def fake_git(repo_path, args, **kwargs):
+            calls.append(list(args))
+            if "remove" in args or "prune" in args:
+                raise auto_mode.FactError("ref_unreadable", "injected cleanup failure")
+            return real_git(repo_path, args, **kwargs)
+
+        monkeypatch.setattr(auto_mode, "_git", fake_git)
+        monkeypatch.setattr(auto_mode, "_main_checkout_root", lambda p: None)
+
+        class Ctx:
+            pass
+
+        ctx = Ctx()
+        ctx.repo = repo
+        results = auto_mode._run_checks_in_fresh_worktree(
+            ctx,
+            main_sha,
+            [{"name": "ok", "run": "true", "timeout_seconds": 10}],
+            main_sha,
+        )
+        assert [entry["result"] for entry in results] == ["pass"]
+        assert any("remove" in args for args in calls)
+        assert any("prune" in args for args in calls)
+        _git(repo, "worktree", "prune")
+
+    def test_check_refuses_missing_local_head_exit_3(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        missing = "c" * 40
+        h = Harness(tmp_path, repo, _pr_state(base_sha, missing))
+        token, _ = _begin(h)
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 3, (proc.stdout, proc.stderr)
+        assert payload["error"] == "ref_unreadable"
+        assert "not available locally" in payload["detail"]
+        proc, payload = h.run(
+            "check", "--token", token, "--head", missing, "--base", base_sha
+        )
+        assert proc.returncode == 3, (proc.stdout, proc.stderr)
+        assert payload["error"] == "ref_unreadable"
+        assert "not available locally" in payload["detail"]
+        assert not any(row["event"] == "receipt" for row in h.ledger_rows())
+
+    def test_check_refuses_missing_base_commit_exit_3(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(base_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "check", "--token", token, "--head", head_sha, "--base", "d" * 40
+        )
+        assert proc.returncode == 3, (proc.stdout, proc.stderr)
+        assert payload["error"] == "ref_unreadable"
+        assert not any(row["event"] == "receipt" for row in h.ledger_rows())
