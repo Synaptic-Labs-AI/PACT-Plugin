@@ -1126,8 +1126,9 @@ def test_begin_lane_refuses_a_lane_filled_just_after_its_marker(lane_root, capsy
 def test_begin_lane_never_removes_another_begins_marker(lane_root, capsys, monkeypatch, no_root_lock):
     """Two lane begins for one lane: A creates the marker, content lands in the lane,
     then B finds A's marker and proceeds without re-checking a lane it did not
-    register, so it keeps its exit 0 and A's marker; A finds the content and refuses,
-    removing only its own marker, so a later begin clears nothing in the lane."""
+    register, so it exits 0 and leaves A's marker there; A then finds the content and refuses,
+    removing that marker, its own, so B's lane ends unregistered and a later begin clears
+    nothing in it."""
     lane = lane_root / "r01" / "sec-x"
     real = review_scratch.write_lane_marker
     marker = lane_root / "r01" / ".pact-review-lane-sec-x"
@@ -1874,8 +1875,9 @@ def test_a_begin_cleanup_failure_never_replaces_the_error_in_flight(tmp_path, ca
     """Every cleanup step in begin's finally runs whatever the others do. A step that
     fails while an outcome is already pending (a refusal leaving, exit 2, or an exit-3
     refusal already printed and returned) is printed as its own warning line and that
-    outcome keeps its exit and message; with nothing pending, the failure is the error
-    (exit 5). No descriptor stays open."""
+    outcome keeps its exit and message; with nothing pending, a failed look at what begin made
+    is the error (exit 5), while a failed close is a warning and begin keeps its exit 0 and
+    its JSON. No descriptor stays open."""
     root, _marker = make_review_root(tmp_path, "3f2a9c1e")
     if pending == "refusal":
 
@@ -1921,7 +1923,8 @@ def test_a_begin_cleanup_failure_never_replaces_the_error_in_flight(tmp_path, ca
     )
     after = _fd_listing()
     assert before == after, (before, after)
-    assert out == "", out
+    usable = pending is None and failing == "root-close"
+    assert bool(out) is usable, out
     error = _q(f"{type(boom).__name__}: {review_scratch._error_text(boom)}")
     lines = err.splitlines()
     warning = f"review-scratch: warning: begin could not {what}: {error}"
@@ -1938,6 +1941,9 @@ def test_a_begin_cleanup_failure_never_replaces_the_error_in_flight(tmp_path, ca
         assert lines[0].startswith(refusal), err
         assert lines.count(warning) == 1, err
         assert "unexpected error" not in err, err
+    elif usable:
+        assert rc == review_scratch.OK and json.loads(out)["round_dir"] == str(root / "r01"), err
+        assert lines.count(warning) == 1 and "unexpected error" not in err, err
     else:
         assert rc == review_scratch.INTERNAL_ERROR, err
         assert lines[-1] == f"review-scratch: error: begin stopped on an unexpected error: {error}", err
@@ -2840,10 +2846,12 @@ def test_what_prune_says_of_a_root_it_leaves_is_what_a_later_sweep_does(
         "unread": [_unjudged_line(left.root, f"cannot judge: {_q(left.root)}: {_shown(OSError(errno.EACCES, _UNREAD_MOUNT))}")],
     }[says]
     assert _root_lines(err) == lines, err
-    head = f"review-scratch: warning: prune kept root {_q(left.root)}: it holds entries that are not rounds or "
+    kept = "the root it opened at" if "replaced" in state.__name__ else "root"
+    head = f"review-scratch: warning: prune kept {kept} {_q(left.root)}: it holds entries that are not rounds or "
     named = [line for line in err.splitlines() if line.startswith(head)]
     if hand_made:
-        paths = ", ".join(_q(left.root / name) for name in hand_made)
+        at_new = "replaced" in state.__name__ and code != 5  # each would name a path in the new directory
+        paths = ", ".join(_q(name if at_new else left.root / name) for name in hand_made)
         assert named == [f"{head}review-scratch files: {paths}"], err
     else:
         assert named == [], err
@@ -3978,7 +3986,8 @@ _ARGS = ("--session", TAG, "--root")
 @pytest.mark.parametrize("killed", ["prune", "prune-then-begin", "begin", "end-oldest", "end-newest", "sweep"])
 def test_a_round_a_killed_command_started_to_delete_never_displaces_a_whole_one(tmp_path, capsys, killed):
     """Whatever the instant a prune, begin or end dies, or the helper a sweep deletes an aside
-    with (its rename and re-check are not run here), the next prune --keep 1
+    with (its rename and re-check are not run here), only that sweep can lose the root, no round
+    the command was not to delete is touched, and the next prune --keep 1
     keeps the newest round nothing was removed from, whole, and removes every round
     a delete was started in. After its own killed run or a killed prune, begin keeps
     r03 beside its own round; r03 is whole each time there, so this does not show begin
@@ -3986,6 +3995,7 @@ def test_a_round_a_killed_command_started_to_delete_never_displaces_a_whole_one(
     # begin also clears the tmp of a round it keeps, which makes that round no less whole.
     begins = killed in ("begin", "prune-then-begin")
     whole_tree = [name for name in WHOLE if not begins or name != "tmp/t"]
+    untouched = {"end-oldest": {"r02", "r03"}, "end-newest": {"r01", "r02"}, "sweep": set()}.get(killed, {"r03"})
     died = 0
     for step in _each_step(400):
         base = tmp_path / f"s{step}"
@@ -4009,7 +4019,7 @@ def test_a_round_a_killed_command_started_to_delete_never_displaces_a_whole_one(
         if not _killed_at(step, work):
             break
         died += 1
-        if not root.exists():
+        if killed == "sweep" and not root.exists():
             continue
         found = {
             name: [entry for entry in _tree(root / name) if entry in whole_tree]
@@ -4019,8 +4029,7 @@ def test_a_round_a_killed_command_started_to_delete_never_displaces_a_whole_one(
             # Only an emptied round's own rmdir needs no mark, and a mark alone removes nothing.
             assert tree == whole_tree or _marked(root / name), (step, name, tree)
         whole = [name for name in found if found[name] == whole_tree and not _marked(root / name)]
-        if begins or killed in ("prune", "end-oldest"):
-            assert "r03" in whole, (step, found)
+        assert untouched <= set(whole), (step, found)
         if begins:
             rc, _out, err = run(capsys, "begin", *_ARGS, str(root), "--label", "r04", "--keep", "2",
                                 "--orphan-hours", "0", "--min-free-gb", "0")
@@ -5641,7 +5650,11 @@ def test_a_killed_begin_of_a_new_round_never_displaces_a_whole_one(tmp_path, cap
         if step % 2:
             rc, _out, err = run(capsys, *argv)
             assert rc == review_scratch.OK, (step, err)
-        _prunes_to(capsys, root, "r04" if step % 2 or BEGUN in found else "r03")
+        newest = "r04" if step % 2 or BEGUN in found else "r03"
+        _prunes_to(capsys, root, newest)
+        if newest == "r03":  # begin itself clears the tmp of a round it keeps
+            assert [name for name in _tree(root / "r03") if name != "tmp/t"] == [name for name in WHOLE if name != "tmp/t"], step
+            assert (root / "r03" / "report").read_text() == "r03", step
         if not died:
             break
     assert left == {"tmp", "temporary", BEGUN}, left

@@ -2019,6 +2019,8 @@ class TestLeadFacingRules:
          "the full placeholder record — a fresh dispatch must reproduce every value")),
         ("Spawn result", "create the review doc with that section if it does not exist yet", (
          "the record's creation rule")),
+        ("Spawn result", "When the review doc has no such section yet, because only re-run lines are in it, add the section to it", (
+         "the record's place in a doc a re-run made before any spawn")),
         ("Spawn result", "keep it in a sibling file the review doc names; every mention of the record below means that file", (
          "the sibling-file rule")),
         ("While it runs", "SendMessage it HALT by its recorded agentId", "the HALT route"),
@@ -3034,14 +3036,26 @@ def test_peer_review_says_what_the_lead_does_on_a_begin_or_end_exit_5(marker, cl
     assert _folded(clause) in _peer_review_paragraph(marker), clause
 
 
+def test_the_review_doc_has_one_name_said_once_where_every_step_reads_it():
+    text = _peer_review_text()
+    assert text.count("pr-<PR number>-review.md") == 1
+    intro = next(line for line in text.splitlines() if "pr-<PR number>-review.md" in line)
+    assert intro.startswith("Run the cold lane once in each review round") and intro.endswith(
+        " The review doc is `docs/review/<review doc file name>` in the repository root, where the file name is "
+        "`pr-<PR number>-review.md`; when a review of this PR already uses a doc with another name, go on with that one."
+    ), intro
+    assert "written to the review doc that **Cold Reviewer Lane** names." in text
+
+
 RE_RUN_LIMITS = (
     "**Dispatch: re-run limits.** Each `begin` of a round, still the same one when re-run with a corrected label "
     "or lane, gets these re-runs: after a `root moved` refusal, or an exit 0, 1, 2 or 4 with a `root moved since` warning, two; after an `another review-scratch command is working in root` refusal, one; after any other exit 1 or "
     "2, one; after a kill, one; and, for the round-start `begin` only, after an exit 5, one; after the exit-3 sweep, one; "
     "with the exit-3 override, one. Count each of these on its own for the whole round, whatever came between. Before each "
     "re-run, append one line to the review doc that names the round, the lane when that `begin` has `--lane`, and which of "
-    "these re-runs it is, and read the counts from those lines; when the review doc does not exist yet, create it first as "
-    "**Spawn result** says. The "
+    "these re-runs it is, and read the counts from those lines. Look for the review doc as **Spawn result** does, and when "
+    "it does not exist yet, create it with only a title and that line. When that look or the write errors, tell the user, "
+    "keep the counts in your own context and go on. The "
     "`--lane` `begin` that **Review scratch: round recreated** runs for another lane "
     "is not a re-run, but its own re-runs use that lane's counts. When the way `begin` just stopped has "
     "no re-run left: for the round-start `begin`, record the round as not started, as the \"Cold lane did not run\" line "
