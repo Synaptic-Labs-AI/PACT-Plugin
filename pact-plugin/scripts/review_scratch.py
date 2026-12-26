@@ -15,6 +15,7 @@ review_scratch.py SUBCOMMAND --help for each one.
 """
 
 import argparse
+import contextlib
 import errno
 import fcntl
 import json
@@ -1279,24 +1280,25 @@ def present_at(root_fd, root_real, path, directory=False):
     flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW
     fd = root_fd
     try:
-        for name in parents:
-            try:
-                child_fd = os.open(name, flags, dir_fd=fd)
-            except (FileNotFoundError, NotADirectoryError):
-                return False
-            except OSError as exc:
-                return exc.errno != errno.ELOOP
-            closing, fd = fd, child_fd  # before the close: a failing one is not repeated below
-            if closing != root_fd:
-                os.close(closing)
-        st = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
+        try:
+            for name in parents:
+                try:
+                    child_fd = os.open(name, flags, dir_fd=fd)
+                except (FileNotFoundError, NotADirectoryError):
+                    return False
+                except OSError as exc:
+                    return exc.errno != errno.ELOOP
+                closing, fd = fd, child_fd  # before the close: a failing one is not repeated below
+                if closing != root_fd:
+                    os.close(closing)
+            st = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
+        finally:
+            if fd != root_fd:
+                os.close(fd)
     except FileNotFoundError:
         return False
     except OSError:
         return True
-    finally:
-        if fd != root_fd:
-            os.close(fd)
     return not directory or stat.S_ISDIR(st.st_mode)
 
 
@@ -1460,7 +1462,8 @@ def refresh_session_marker_at(root_fd, root_display, session, warnings):
                 warnings.append(cannot + _error_text(exc))
                 return
             finally:
-                os.close(fd)
+                with contextlib.suppress(OSError):  # the answer stands
+                    os.close(fd)
             # A blank regular marker (as begin reads it) is a failed write's artifact: replace it.
             try:
                 os.unlink(SESSION_MARKER, dir_fd=root_fd)
@@ -3507,7 +3510,8 @@ def look_at_left_root(root_real, root_st):
     except OSError:
         return "here", None
     finally:
-        os.close(fd)
+        with contextlib.suppress(OSError):  # the answer stands
+            os.close(fd)
     return "here", sorted(entries, key=lambda item: item[0])
 
 
@@ -3871,7 +3875,8 @@ def _judge_walk(root_fd, display, now, threshold_s, deadline, entry_cap, touch, 
     finally:
         for fd, _, owned in stack:
             if owned:
-                os.close(fd)
+                with contextlib.suppress(OSError):  # the answer stands
+                    os.close(fd)
     if counted and not future:
         return ("stale", "")
     # An entry dated over 1 h ahead may be live: it keeps the root whatever else is old.
@@ -4146,7 +4151,8 @@ def _restore_undeleted_aside(parent_fd, aside, aside_display, tag, fst):
     except (OSError, Refusal):
         return None
     finally:
-        os.close(fd)
+        with contextlib.suppress(OSError):  # the answer stands
+            os.close(fd)
     try:
         if not _rename_noreplace_at(aside, target, parent_fd):
             if _name_taken_at(parent_fd, target):
@@ -4217,7 +4223,8 @@ def _read_sweep_cache_bytes(own_fd):
             raise
         return None
     finally:
-        os.close(fd)
+        with contextlib.suppress(OSError):  # the answer stands
+            os.close(fd)
 
 
 def _read_sweep_cache(own_fd, pdisp):
@@ -5652,7 +5659,8 @@ class _SweepCandidate:
                 deadline = max(deadline, _monotonic() + REST_WALK_SECONDS)
             return self.judge(fd, path, deadline)
         finally:
-            os.close(fd)
+            with contextlib.suppress(OSError):  # the answer stands
+                os.close(fd)
 
 
 def sweep_parent(parent, own_session, orphan_hours, dry_run, warnings, result=None,
@@ -5928,7 +5936,8 @@ def _own_asides(root_real, session, errors=None):
                 _refuse_passing(exc)
             unread = _error_text(exc) if isinstance(exc, OSError) else str(exc)
         finally:
-            os.close(fd)
+            with contextlib.suppress(OSError):  # the answer stands
+                os.close(fd)
         asides.append((aside, st, used, unread))
     return asides
 
@@ -7790,10 +7799,14 @@ class _Progress:
             sys.stderr.write(warning + "\n")
 
     def stopped_lines(self, command):
-        """The warnings so far and one line naming what was pruned, left and made."""
+        """The warnings so far and one line naming what was pruned, left (each path once,
+        with its first error) and made."""
+        failed = {}
+        for path, error in self.failures:
+            failed.setdefault(path, error)
         line = (
             f"review-scratch: warning: {command} stopped before it finished: "
-            f"pruned={label_list(self.pruned)}{format_failures(self.failures)}"
+            f"pruned={label_list(self.pruned)}{format_failures(failed.items())}"
         )
         if self.made:
             line += "; made=" + ", ".join(quoted(path) for path in self.made)

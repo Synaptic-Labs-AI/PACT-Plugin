@@ -14156,20 +14156,27 @@ def test_begin_stopped_by_an_unexpected_error_prints_its_warnings_then_its_sweep
     ], err
 
 
-def test_prune_stopped_by_an_unexpected_error_reports_what_it_did_before_the_error_line(tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize(("keep", "pruned"), [("1", "r01"), ("0", "r03,r01")])
+def test_prune_stopped_by_an_unexpected_error_reports_what_it_did_before_the_error_line(
+    tmp_path, capsys, monkeypatch, keep, pruned
+):
     """A prune stopped by an unexpected error (exit 5) first prints its warnings and
-    'prune stopped before it finished: pruned=LABELS' with failed= for each
-    leftover, then the error line; no summary line."""
+    'prune stopped before it finished: pruned=LABELS' with failed= once for each
+    leftover, with its first error, then the error line; no summary line. With --keep 0
+    the leftover has failed its retry too."""
     root = make_root(tmp_path)  # no marker: prune recreates it with a warning
     r01 = make_round(root, "r01", mtime=1_000, files=("old.txt",))
     r02 = make_round(root, "r02", mtime=2_000, files=("old.txt",))
     make_round(root, "r03", mtime=3_000, files=("old.txt",))
     real = os.path.realpath(root)
     real_remove = review_scratch.safe_remove_at
+    errors = ["PermissionError: [Errno 13] Permission denied", "OSError: [Errno 5] Input/output error"]
+    tries = []
 
     def safe_remove_at(parent_fd, name, display_path, warnings, expected=None, confirmed=None, listed=None):
         if name == "r02":
-            return [(display_path, "PermissionError: [Errno 13] Permission denied")]
+            tries.append(name)
+            return [(display_path, errors[len(tries) - 1])]
         return real_remove(parent_fd, name, display_path, warnings, expected=expected, confirmed=confirmed, listed=listed)
 
     def leftovers_still_present(*_args, **_kwargs):
@@ -14177,13 +14184,13 @@ def test_prune_stopped_by_an_unexpected_error_reports_what_it_did_before_the_err
 
     monkeypatch.setattr(review_scratch, "safe_remove_at", safe_remove_at)
     monkeypatch.setattr(review_scratch, "leftovers_still_present", leftovers_still_present)
-    rc, out, err = run(capsys, "prune", "--root", str(root), "--keep", "1")
+    rc, out, err = run(capsys, "prune", "--root", str(root), "--keep", keep)
     lines = err.splitlines()
-    assert rc == review_scratch.INTERNAL_ERROR, err
+    assert rc == review_scratch.INTERNAL_ERROR and len(tries) == (2 if keep == "0" else 1), err
     assert out == "", out
     assert lines[-1] == 'review-scratch: error: prune stopped on an unexpected error: "RuntimeError: boom"', err
     assert lines[-2] == (
-        f"review-scratch: warning: prune stopped before it finished: pruned=r01; "
+        f"review-scratch: warning: prune stopped before it finished: pruned={pruned}; "
         f"failed={_q(os.path.join(real, 'r02'))}: {_q('PermissionError: [Errno 13] Permission denied')}"
     ), err
     assert review_scratch.marker_recreated_warning(real) in lines[:-2], err
@@ -17182,9 +17189,9 @@ def _write_cache(own, body):
     ],
 )
 def test_a_doubtful_sweep_cache_means_a_full_walk(tmp_path, capsys, clock, monkeypatch, corruption):
-    """A cache that is not a JSON object of well-typed records, a
-    symlink, or larger than SWEEP_CACHE_MAX_BYTES reads as empty, so the root is
-    walked; the same record well-formed is a hit (the control)."""
+    """A cache that is not a JSON object of well-typed records, a symlink, larger than
+    SWEEP_CACHE_MAX_BYTES or another user's reads as empty, and a record dated ahead,
+    even by half a second, is no hit, so the root is walked; the same record well-formed is a hit (the control)."""
     parent, own, stale, walked = _cache_fixture(tmp_path, monkeypatch)
     st = stale.stat()
     good = {

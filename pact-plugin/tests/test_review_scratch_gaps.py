@@ -7678,15 +7678,101 @@ def test_a_close_before_a_darwin_rmdir_that_fails_is_not_repeated_and_shows_its_
     assert rc == review_scratch.INTERNAL_ERROR and os.strerror(errno.EIO) in err.splitlines()[-1], err
 
 
-def test_a_leftover_whose_look_fails_at_a_close_counts_as_present(tmp_path):
+@pytest.mark.parametrize("at", ["r01", "r01/a"], ids=["on-the-way", "the-last-close"])
+def test_a_leftover_whose_look_fails_at_a_close_counts_as_present(tmp_path, at):
     root, _marker = make_review_root(tmp_path, TAG)
     (root / "r01" / "a").mkdir(parents=True)  # nothing at a/gone, so only the failed close can answer True
     root_fd = os.open(root, os.O_RDONLY)
     try:
         assert not review_scratch.present_at(root_fd, str(root), str(root / "r01" / "a" / "gone"))
         with pytest.MonkeyPatch.context() as mp:
-            failed, again = _fail_one_close(mp, "present_at", root / "r01")
+            failed, again = _fail_one_close(mp, "present_at", root / at)
             assert review_scratch.present_at(root_fd, str(root), str(root / "r01" / "a" / "gone"))
         assert len(failed) == 1 and again == [], (failed, again)
     finally:
         os.close(root_fd)
+
+
+def _the_marker_refresh(parent, root, root_fd):
+    warnings = []
+    review_scratch.refresh_session_marker_at(root_fd, str(root), TAG, warnings)
+    return warnings
+
+
+def _the_left_root(parent, root, root_fd):
+    place, entries = review_scratch.look_at_left_root(str(root), os.lstat(root))
+    return place, [name for name, _st in entries or []]
+
+
+def _the_own_asides(parent, root, root_fd):
+    root.rename(parent / f"{review_scratch.SWEEPING_PREFIX}{TAG}-4242-cafebabe")
+    return [(path, used, unread) for path, _st, used, unread in review_scratch._own_asides(str(root), TAG)]
+
+
+def _the_rename_back(parent, root, root_fd):
+    aside = root.rename(parent / f"{review_scratch.SWEEPING_PREFIX}{TAG}-4242-cafebabe")
+    parent_fd = os.open(parent, os.O_RDONLY)
+    try:
+        return review_scratch._restore_undeleted_aside(parent_fd, aside.name, str(aside), TAG, os.lstat(aside))
+    finally:
+        os.close(parent_fd)
+
+
+def _the_walk(parent, root, root_fd):
+    """Stopped at the fresh r01/f, with r01 still open; r01 alone, since every file here is fresh."""
+    (parent / "alone").mkdir()
+    (root / "r01").rename(parent / "alone" / "r01")
+    alone_fd = os.open(parent / "alone", os.O_RDONLY)
+    try:
+        return review_scratch.judge_liveness_fd(alone_fd, str(parent / "alone"), time.time(), 3600)
+    finally:
+        os.close(alone_fd)
+
+
+def _the_record_file(parent, root, root_fd):
+    return review_scratch._read_sweep_cache_bytes(root_fd)
+
+
+def _the_rest_verdict(parent, root, root_fd):
+    parent_fd = os.open(parent, os.O_RDONLY)
+    try:
+        judge = types.SimpleNamespace(parent_fd=parent_fd, deadline=None, judge=lambda *_args: ("stale", ""))
+        return review_scratch._SweepCandidate._rest_verdict(judge, str(root))  # pyright: ignore[reportArgumentType]
+    finally:
+        os.close(parent_fd)
+
+
+@pytest.mark.parametrize(("ask", "caller", "at"), [
+    (_the_marker_refresh, "refresh_session_marker_at", review_scratch.SESSION_MARKER),
+    (_the_left_root, "look_at_left_root", ""),
+    (_the_walk, "_judge_walk", "r01"),
+    (_the_own_asides, "_own_asides", ""),
+    (_the_rename_back, "_restore_undeleted_aside", ""),
+    (_the_record_file, "_read_sweep_cache_bytes", review_scratch.SWEEP_CACHE),
+    (_the_rest_verdict, "_rest_verdict", ""),
+], ids=["refresh", "left-root", "walk", "own-asides", "rename-back", "record-file", "rest-verdict"])
+def test_a_helper_that_answers_on_any_error_keeps_its_answer_when_its_close_fails(tmp_path, ask, caller, at):
+    """Each of these promises an answer whatever fails; a close that fails after the
+    answer is known neither raises nor changes it."""
+    def answer(parent, fail):
+        parent.mkdir(mode=0o700)
+        root = parent / f"pact-review-{TAG}"
+        (root / "r01").mkdir(mode=0o700, parents=True)
+        root.chmod(0o700)
+        (root / "r01" / "f").write_text("x", encoding="utf-8")
+        (root / review_scratch.SESSION_MARKER).write_text(TAG, encoding="utf-8")
+        (root / review_scratch.SWEEP_CACHE).write_bytes(b"{}")
+        os.utime(root / review_scratch.SESSION_MARKER, (1_000, 1_000))
+        os.utime(root / "r01", (1_000, 1_000))
+        root_fd = os.open(root, os.O_RDONLY)
+        try:
+            with pytest.MonkeyPatch.context() as mp:
+                failed, again = _fail_one_close(mp, caller, os.lstat(root / at)) if fail else ([], [])
+                got = ask(parent, root, root_fd)
+            assert len(failed) == fail and again == [], (failed, again)
+        finally:
+            os.close(root_fd)
+        return repr(got).replace(str(parent), "P")
+
+    expected = answer(tmp_path / "a", False)
+    assert answer(tmp_path / "b", True) == expected and expected != "None", expected
