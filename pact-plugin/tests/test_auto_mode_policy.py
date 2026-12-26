@@ -8,7 +8,9 @@ test_auto_mode_cli.py over temp git repos and a fake gh.
 
 import copy
 import os
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -274,7 +276,8 @@ class TestShippedPolicy:
         assert '"${PACT_AUTO_MODE_BASE_SHA:?' in instruction_run
         assert '"...HEAD"' in instruction_run
         assert '"git", "diff", "--name-only", "-z"' in instruction_run
-        assert "python3 -P -" in instruction_run
+        assert ".venv/bin/python -P -" in instruction_run
+        assert "python3 -P -" not in instruction_run
         assert 'pytest -p no:randomly"' in instruction_run
         assert '*mods, "-q"' in instruction_run
         assert '"origin/main"' not in instruction_run
@@ -421,7 +424,15 @@ class TestInstructionTestsCheck:
         self._git(repo, "commit", "-m", "base")
         py = repo / ".venv" / "bin" / "python"
         py.parent.mkdir(parents=True, exist_ok=True)
-        py.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n", encoding="utf-8")
+        py.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = "-P" ] && [ "$2" = "-" ]; then\n'
+            "  shift 2\n"
+            f"  exec {shlex.quote(sys.executable)} -P - \"$@\"\n"
+            "fi\n"
+            "printf '%s\\n' \"$@\"\n",
+            encoding="utf-8",
+        )
         py.chmod(0o755)
         return repo
 
@@ -460,7 +471,8 @@ class TestInstructionTestsCheck:
         assert "mapfile" not in instruction_run
         assert "sort -z" not in instruction_run
         assert "grep -rlFZ" not in instruction_run
-        assert "python3 -P -" in instruction_run
+        assert ".venv/bin/python -P -" in instruction_run
+        assert "python3 -P -" not in instruction_run
         assert "PACT_AUTO_MODE_BASE_SHA" in instruction_run
 
     def _base_with_change(self, tmp_path, base_files, rel, content):
@@ -579,6 +591,30 @@ class TestInstructionTestsCheck:
         proc = self._commit_and_run(repo, base_sha)
         assert proc.returncode == 1, (proc.stdout, proc.stderr)
         assert "control characters" in proc.stderr
+
+    def test_non_md_protocol_path_runs_only_the_audit_test(self, tmp_path):
+        repo, base_sha = self._base_with_change(
+            tmp_path,
+            {"pact-plugin/tests/test_other.py": "# no refs\n"},
+            "pact-plugin/protocols/notes.txt",
+            "changed\n",
+        )
+        proc = self._commit_and_run(repo, base_sha)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        args = proc.stdout.splitlines()
+        assert "tests/test_audit_protocol.py" in args
+        assert not any(arg.startswith("tests/test_other.py") for arg in args)
+
+    def test_changed_md_without_tests_directory_fails_closed(self, tmp_path):
+        repo, base_sha = self._base_with_change(
+            tmp_path,
+            {"README.md": "x\n"},
+            "pact-plugin/commands/foo.md",
+            "changed\n",
+        )
+        proc = self._commit_and_run(repo, base_sha)
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert "no test module selected" in proc.stderr
 
     def test_spaced_instruction_path_matches_a_referencing_test(self, tmp_path):
         repo, base_sha = self._base_with_change(

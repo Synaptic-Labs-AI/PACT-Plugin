@@ -31,15 +31,16 @@ Exit codes:
   2  command-line misuse; JSON {"error": "usage", "detail": ...}
   3  unreadable/unwritable fact or state; JSON {"error": <code>, "detail": ...}
 
-Decision reasons (exit 1): moved_head, moved_base, boundary:<class>,
-check_failed, review_not_merge_ready, receipt_missing, policy_malformed,
-policy_changed, untrusted_author, motion_disabled, cap_reached, lease_held,
-lease_lost.
+Decision reasons (exit 1): moved_head, moved_base, non_default_base,
+boundary:<class>, check_failed, review_not_merge_ready, receipt_missing,
+policy_malformed, policy_changed, untrusted_author, motion_disabled,
+cap_reached, parked_skip, lease_held, lease_lost.
 
 Select outcomes (exit 0): action none carries reason nothing_actionable or
-parked_skip; skipped entries carry reasons such as non_default_base,
-parked_skip, untrusted_author, settled. Stale merge-ready entries carry
-moved_head, moved_base, policy_changed, gate_denied.
+parked_skip (also an exit-1 reason when cmd_job refuses a parked item);
+skipped entries carry reasons such as non_default_base, parked_skip,
+untrusted_author, settled. Stale merge-ready entries carry moved_head,
+moved_base, non_default_base, policy_changed, gate_denied.
 
 Exit-3 error codes: policy_unreadable, gh_unreadable, main_health_unreadable,
 security_source_unreadable, report_unreadable, ledger_corrupt,
@@ -1296,7 +1297,7 @@ def owned_pr_numbers(ledger: list[dict]) -> set[int]:
     return numbers
 
 
-def cap_counts(policy: dict, ledger: list[dict], prs) -> dict:
+def open_owned_pr_numbers(policy: dict, ledger: list[dict], prs) -> set[int]:
     trusted = {author.lower() for author in policy["trusted_authors"]}
     owned = owned_pr_numbers(ledger)
     open_by_number = {}
@@ -1306,11 +1307,16 @@ def cap_counts(policy: dict, ledger: list[dict], prs) -> dict:
         except (TypeError, ValueError):
             continue
         open_by_number[number] = entry
-    open_owned = 0
-    for number in owned:
-        entry = open_by_number.get(number)
-        if entry is not None and (entry.get("author") or "").lower() in trusted:
-            open_owned += 1
+    return {
+        number
+        for number in owned
+        if number in open_by_number
+        and (open_by_number[number].get("author") or "").lower() in trusted
+    }
+
+
+def cap_counts(policy: dict, ledger: list[dict], prs) -> dict:
+    open_owned = len(open_owned_pr_numbers(policy, ledger, prs))
     unfinished = len(unfinished_jobs(ledger))
     limit = policy["open_pr_cap"]
     return {
@@ -1395,14 +1401,19 @@ def latest_receipt(ledger: list[dict], *, kind: str, pr: int, name: str | None =
 
 
 def gate_allow_open_prs(
-    ledger: list[dict], open_prs, default_tip: str | None, policy_sha: str | None
+    ledger: list[dict],
+    open_prs,
+    default_tip: str | None,
+    policy_sha: str | None,
+    default_branch: str | None = None,
 ) -> dict:
     """Latest gate-gated open PRs, revalidated against the live pins.
 
     A PR is merge-ready only when its latest gate row is `allow` and that
     row's head_sha, base_sha and policy_sha still equal the PR's live
-    headRefOid, its live baseRefOid (falling back to the default-branch tip
-    when absent), and the current policy_sha. An open PR whose latest gate
+    headRefOid, the live default-branch tip, and the current policy_sha.
+    An open PR whose baseRefName is not `default_branch` (when given) is
+    never fresh (reason `non_default_base`). An open PR whose latest gate
     row is not a matching allow is stale: non-allow rows report reason
     `gate_denied` alongside any pin-comparison reasons. Stale PRs are not
     settled and are re-gateable.
@@ -1434,20 +1445,23 @@ def gate_allow_open_prs(
         live_entry = open_by_number[pr]
         live_head = live_entry.get("headRefOid")
         live_head = live_head.lower() if isinstance(live_head, str) else None
-        live_base = live_entry.get("baseRefOid")
-        if isinstance(live_base, str) and live_base:
-            live_base = live_base.lower()
-        else:
-            live_base = default_tip
         gated_head = row.get("head_sha")
         gated_base = row.get("base_sha")
         gated_policy = row.get("policy_sha")
         reasons = []
         if row.get("decision") != "allow":
             reasons.append("gate_denied")
+        base_ref = live_entry.get("baseRefName")
+        if (
+            default_branch
+            and isinstance(base_ref, str)
+            and base_ref
+            and base_ref != default_branch
+        ):
+            reasons.append("non_default_base")
         if not live_head or gated_head != live_head:
             reasons.append("moved_head")
-        if not live_base or gated_base != live_base:
+        if not default_tip or gated_base != default_tip:
             reasons.append("moved_base")
         if not policy_sha or gated_policy != policy_sha:
             reasons.append("policy_changed")
@@ -1457,7 +1471,7 @@ def gate_allow_open_prs(
             "base_sha": gated_base,
             "policy_sha": gated_policy,
             "live_head_sha": live_head,
-            "live_base_sha": live_base,
+            "live_base_sha": default_tip,
             "live_policy_sha": policy_sha,
             "reasons": reasons,
         }
@@ -1771,7 +1785,7 @@ def build_observation(
         stale_owned = {
             entry["pr"]
             for entry in gate_allow_open_prs(
-                ledger, observation["open_prs"], tip, policy["policy_sha"]
+                ledger, observation["open_prs"], tip, policy["policy_sha"], branch
             )["stale"]
         }
         trusted = {author.lower() for author in effective["trusted_authors"]}
@@ -2021,7 +2035,9 @@ def select_next(
     open_alert_keys = {
         key for key in (alert_item_key(alert) for alert in alerts) if key is not None
     }
-    gate_state = gate_allow_open_prs(ledger, prs, default_tip, policy_sha)
+    gate_state = gate_allow_open_prs(
+        ledger, prs, default_tip, policy_sha, default_branch
+    )
     merge_ready_prs = {entry["pr"] for entry in gate_state["fresh"]}
     stale_prs = {entry["pr"] for entry in gate_state["stale"]}
 
@@ -2067,6 +2083,8 @@ def select_next(
         return None
 
     def record_skip(item_key: str, motion: str, reason: str) -> None:
+        if any(entry.get("item_key") == item_key for entry in skipped):
+            return
         skipped.append({"item_key": item_key, "motion": motion, "reason": reason})
 
     def parked_answered(item_key: str) -> bool:
@@ -2326,28 +2344,43 @@ def apply_check_paths(checks, changed_paths) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 
+_RAW_DIFF_MODE_RE = re.compile(r"^[0-7]{6}$")
+_RAW_DIFF_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+_RAW_DIFF_STATUS_RE = re.compile(r"^[A-Z][0-9]*$")
+
+
 def parse_raw_diff(raw_text: str) -> list[dict]:
     tokens = raw_text.split("\0")
+    if tokens and tokens[-1] == "":
+        tokens.pop()
     files = []
     index = 0
     while index < len(tokens):
-        token = tokens[index]
-        if not token or not token.startswith(":"):
-            index += 1
-            continue
-        parts = token[1:].split(" ")
-        if len(parts) < 5:
-            index += 1
-            continue
-        old_mode, new_mode, _old_sha, _new_sha, status = parts[:5]
+        header = tokens[index]
+        if not header.startswith(":"):
+            raise DiffParseError(f"malformed raw diff record: {header!r}")
+        parts = header[1:].split(" ")
+        if len(parts) != 5:
+            raise DiffParseError(f"malformed raw diff header: {header!r}")
+        old_mode, new_mode, old_sha, new_sha, status = parts
+        if (
+            not _RAW_DIFF_MODE_RE.match(old_mode)
+            or not _RAW_DIFF_MODE_RE.match(new_mode)
+            or not _RAW_DIFF_SHA_RE.match(old_sha)
+            or not _RAW_DIFF_SHA_RE.match(new_sha)
+            or not _RAW_DIFF_STATUS_RE.match(status)
+        ):
+            raise DiffParseError(f"malformed raw diff header: {header!r}")
         index += 1
-        if index >= len(tokens):
-            break
-        if status and status[0] in ("R", "C"):
+        if status[0] in ("R", "C"):
+            if index + 1 >= len(tokens):
+                raise DiffParseError(f"raw diff rename missing paths: {header!r}")
             old_path = tokens[index]
-            new_path = tokens[index + 1] if index + 1 < len(tokens) else ""
+            new_path = tokens[index + 1]
+            if not old_path or not new_path:
+                raise DiffParseError(f"raw diff rename has empty path: {header!r}")
             index += 2
-            path = new_path or old_path
+            path = new_path
             files.append(
                 {
                     "path": path,
@@ -2359,6 +2392,8 @@ def parse_raw_diff(raw_text: str) -> list[dict]:
                 }
             )
         else:
+            if index >= len(tokens) or not tokens[index]:
+                raise DiffParseError(f"raw diff record missing path: {header!r}")
             path = tokens[index]
             index += 1
             files.append(
@@ -2367,7 +2402,7 @@ def parse_raw_diff(raw_text: str) -> list[dict]:
                     "old_path": path,
                     "old_mode": old_mode,
                     "new_mode": new_mode,
-                    "status": (status or "?")[0],
+                    "status": status[0],
                     "renamed": False,
                 }
             )
@@ -3311,8 +3346,14 @@ def _run_policy_check(cwd: Path, check: dict, env=None) -> dict:
             try:
                 stdout, stderr = proc.communicate(timeout=5)
             except subprocess.TimeoutExpired:
-                proc.kill()
-                stdout, stderr = proc.communicate()
+                for stream in (proc.stdout, proc.stderr):
+                    if stream is not None:
+                        stream.close()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                stdout, stderr = b"", b""
             combined = (stdout or b"") + (stderr or b"")
             exit_code = 124
     result = "pass" if exit_code == 0 else "fail"
@@ -3438,7 +3479,11 @@ def _collect_diff_facts(repo: Path, merge_bases, head_sha: str) -> dict:
     except DiffParseError as exc:
         added_lines, deleted_lines = {}, {}
         diff_error = diff_error or f"unified diff parse error: {exc}"
-    files = parse_raw_diff(raw_text)
+    try:
+        files = parse_raw_diff(raw_text)
+    except DiffParseError as exc:
+        files = []
+        diff_error = diff_error or f"raw diff parse error: {exc}"
     return {
         "files": files,
         "paths": [entry["path"] for entry in files],
@@ -3763,8 +3808,16 @@ def cmd_job(ctx: Context, args):
                 and job.get("opens_pr")
                 and not job.get("pr")
             )
+            record_pr = record.get("pr")
+            pr_already_owned = (
+                isinstance(record_pr, int)
+                and not isinstance(record_pr, bool)
+                and record_pr
+                in open_owned_pr_numbers(policy["effective"], ledger, open_prs)
+            )
+            new_jobs = 0 if pr_already_owned else 1
             if (
-                cap["open_auto_owned"] + unfinished_other + 1
+                cap["open_auto_owned"] + unfinished_other + new_jobs
                 > policy["effective"]["open_pr_cap"]
             ):
                 raise DenyError(["cap_reached"], {"cap": cap})
@@ -3964,11 +4017,9 @@ def cmd_review(ctx: Context, args):
     reviewed_head = str(args.head).lower() if isinstance(args.head, str) else ""
     if not _is_sha(reviewed_head):
         raise UsageError("--head must be a full 40-hex commit SHA")
-    reviewed_base = None
-    if args.base is not None:
-        reviewed_base = str(args.base).lower()
-        if not _is_sha(reviewed_base):
-            raise UsageError("--base must be a full 40-hex commit SHA")
+    reviewed_base = str(args.base).lower() if isinstance(args.base, str) else ""
+    if not _is_sha(reviewed_base):
+        raise UsageError("--base must be a full 40-hex commit SHA")
     policy = ctx.policy()
     root = ctx.state_root()
     _require_lease_readonly(root, args.token, utcnow())
@@ -3989,7 +4040,7 @@ def cmd_review(ctx: Context, args):
     reasons = []
     if reviewed_head != head_sha:
         reasons.append("moved_head")
-    if reviewed_base is not None and reviewed_base != base_sha:
+    if reviewed_base != base_sha:
         reasons.append("moved_base")
     if reasons:
         raise DenyError(
@@ -4015,7 +4066,7 @@ def cmd_review(ctx: Context, args):
         "kind": "review",
         "pr": args.pr,
         "head_sha": reviewed_head,
-        "base_sha": base_sha,
+        "base_sha": reviewed_base,
         "policy_sha": policy["policy_sha"],
         "verdict": args.verdict,
         "output_digest": digest,
@@ -4040,6 +4091,18 @@ def cmd_gate(ctx: Context, args):
     if not _is_sha(head_sha) or not isinstance(base_ref, str) or not base_ref:
         raise FactError("gh_unreadable", f"gh pr view {pr} missing headRefOid/baseRefName")
     head_sha = head_sha.lower()
+    default_branch = info["default_branch"]
+    if base_ref != default_branch:
+        raise DenyError(
+            ["non_default_base"],
+            {
+                "decision": "deny",
+                "detail": (
+                    f"PR base {base_ref!r} is not the default branch "
+                    f"{default_branch!r}"
+                ),
+            },
+        )
     author_login = _norm_author(pr_view.get("author"))
     base_sha = _gh_base_tip(
         ctx.repo, info["owner"], info["repo"], base_ref, code="gh_unreadable"
@@ -4177,7 +4240,11 @@ def cmd_status(ctx: Context, args):
         except (TypeError, ValueError):
             pass
     gate_state = gate_allow_open_prs(
-        ledger, open_prs, observation["default_tip"], policy["policy_sha"]
+        ledger,
+        open_prs,
+        observation["default_tip"],
+        policy["policy_sha"],
+        observation["default_branch"],
     )
     pr_to_item = _pr_item_key_map(ledger)
     merge_ready = [
@@ -4335,7 +4402,11 @@ def cmd_digest(ctx: Context, args):
         except (TypeError, ValueError):
             pass
     gate_state = gate_allow_open_prs(
-        ledger, observation["open_prs"], observation["default_tip"], policy["policy_sha"]
+        ledger,
+        observation["open_prs"],
+        observation["default_tip"],
+        policy["policy_sha"],
+        observation["default_branch"],
     )
     pr_to_item = _pr_item_key_map(ledger)
     host = observation.get("host") or "github.com"
@@ -4487,7 +4558,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--verdict", choices=REVIEW_VERDICTS, required=True)
     p.add_argument("--review-doc", required=True)
     p.add_argument("--head", required=True, help="the 40-hex commit SHA that was reviewed")
-    p.add_argument("--base", default=None, help="optional 40-hex base tip the review was performed against")
+    p.add_argument(
+        "--base",
+        required=True,
+        help="the 40-hex base tip the review was performed against",
+    )
     p.set_defaults(handler=cmd_review)
 
     p = sub.add_parser("gate", parents=[global_parent])

@@ -445,6 +445,31 @@ class TestSelectNext:
             {"item_key": "pr:4", "motion": "backlog", "reason": "non_default_base"}
         ]
 
+    def test_non_default_base_skip_recorded_once_across_motions(self):
+        policy = _policy(motions=["backlog", "stack"])
+        pr = {
+            "number": 4,
+            "title": "release PR",
+            "author": "michael-wojcik",
+            "headRefOid": "h" * 40,
+            "baseRefName": "release/x",
+        }
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            [],
+            [pr],
+            [],
+            {4: ["src/a.py"]},
+            [],
+            default_branch="main",
+        )
+        assert result["action"] == "none"
+        assert result["skipped"] == [
+            {"item_key": "pr:4", "motion": "backlog", "reason": "non_default_base"}
+        ]
+
     def test_in_flight_job_resumes_before_new_work(self):
         policy = _policy(motions=["bugs"])
         issues = [{"number": 9, "title": "new", "labels": ["bug"]}]
@@ -751,7 +776,7 @@ class TestCapAndLedgerReaders:
 
     def test_gate_allow_open_prs_denied_stale_reports_pin_reasons(self):
         old_head, new_head = "a" * 40, "b" * 40
-        gated_base, live_base = "c" * 40, "d" * 40
+        gated_base, stale_oid, default_tip = "c" * 40, "d" * 40, "9" * 40
         old_policy, new_policy = "e" * 40, "f" * 40
         ledger = [
             _row(
@@ -763,8 +788,8 @@ class TestCapAndLedgerReaders:
                 policy_sha=old_policy,
             )
         ]
-        prs = [{"number": 4, "headRefOid": new_head, "baseRefOid": live_base}]
-        result = auto_mode.gate_allow_open_prs(ledger, prs, "9" * 40, new_policy)
+        prs = [{"number": 4, "headRefOid": new_head, "baseRefOid": stale_oid}]
+        result = auto_mode.gate_allow_open_prs(ledger, prs, default_tip, new_policy)
         assert result["fresh"] == []
         stale = result["stale"][0]
         assert stale["reasons"] == [
@@ -774,48 +799,74 @@ class TestCapAndLedgerReaders:
             "policy_changed",
         ]
         assert stale["live_head_sha"] == new_head
-        assert stale["live_base_sha"] == live_base
+        assert stale["live_base_sha"] == default_tip
         assert stale["live_policy_sha"] == new_policy
 
-    def test_gate_allow_open_prs_revalidates_against_live_base_ref_oid(self):
-        head, gated_base, live_base = "h" * 40, "b" * 40, "r" * 40
-        policy_sha = "p" * 40
+    def test_gate_allow_open_prs_uses_default_tip_not_base_ref_oid(self):
+        head, default_tip, stale_oid, policy_sha = (
+            "h" * 40,
+            "b" * 40,
+            "r" * 40,
+            "p" * 40,
+        )
+        fresh_ledger = [
+            _row(
+                "gate",
+                pr=7,
+                decision="allow",
+                head_sha=head,
+                base_sha=default_tip,
+                policy_sha=policy_sha,
+            )
+        ]
+        pr = {
+            "number": 7,
+            "headRefOid": head,
+            "baseRefOid": stale_oid,
+            "baseRefName": "main",
+        }
+        fresh = auto_mode.gate_allow_open_prs(
+            fresh_ledger, [pr], default_tip, policy_sha, "main"
+        )
+        assert [entry["pr"] for entry in fresh["fresh"]] == [7]
+        assert fresh["stale"] == []
+        assert fresh["fresh"][0]["live_base_sha"] == default_tip
+
+        moved_ledger = [
+            _row(
+                "gate",
+                pr=7,
+                decision="allow",
+                head_sha=head,
+                base_sha=stale_oid,
+                policy_sha=policy_sha,
+            )
+        ]
+        moved = auto_mode.gate_allow_open_prs(
+            moved_ledger, [pr], default_tip, policy_sha, "main"
+        )
+        assert moved["fresh"] == []
+        assert moved["stale"][0]["reasons"] == ["moved_base"]
+        assert moved["stale"][0]["live_base_sha"] == default_tip
+
+    def test_gate_allow_open_prs_non_default_base_is_never_fresh(self):
+        head, default_tip, policy_sha = "h" * 40, "b" * 40, "p" * 40
         ledger = [
             _row(
                 "gate",
                 pr=7,
                 decision="allow",
                 head_sha=head,
-                base_sha=gated_base,
+                base_sha=default_tip,
                 policy_sha=policy_sha,
             )
         ]
-        retargeted = auto_mode.gate_allow_open_prs(
-            ledger,
-            [{"number": 7, "headRefOid": head, "baseRefOid": gated_base}],
-            "d" * 40,
-            policy_sha,
+        pr = {"number": 7, "headRefOid": head, "baseRefName": "release/x"}
+        result = auto_mode.gate_allow_open_prs(
+            ledger, [pr], default_tip, policy_sha, "main"
         )
-        assert [entry["pr"] for entry in retargeted["fresh"]] == [7]
-        assert retargeted["stale"] == []
-        assert retargeted["fresh"][0]["live_base_sha"] == gated_base
-        moved = auto_mode.gate_allow_open_prs(
-            ledger,
-            [{"number": 7, "headRefOid": head, "baseRefOid": live_base}],
-            gated_base,
-            policy_sha,
-        )
-        assert moved["fresh"] == []
-        assert moved["stale"][0]["reasons"] == ["moved_base"]
-        assert moved["stale"][0]["live_base_sha"] == live_base
-        fallback = auto_mode.gate_allow_open_prs(
-            ledger,
-            [{"number": 7, "headRefOid": head}],
-            gated_base,
-            policy_sha,
-        )
-        assert [entry["pr"] for entry in fallback["fresh"]] == [7]
-        assert fallback["fresh"][0]["live_base_sha"] == gated_base
+        assert result["fresh"] == []
+        assert result["stale"][0]["reasons"] == ["non_default_base"]
 
     def test_gate_allow_open_prs_marks_stale_on_moved_pins(self):
         head, base, policy_sha = "h" * 40, "b" * 40, "p" * 40
@@ -901,17 +952,49 @@ class TestAutoModeDirResolver:
 
 class TestDiffParsing:
     def test_parse_raw_diff_and_changed_paths(self):
-        raw = ":100644 100644 aaa bbb M\0src/a.py\0:000000 100644 000 ccc A\0new.txt\0"
+        raw = (
+            ":100644 100644 "
+            + "a" * 40
+            + " "
+            + "b" * 40
+            + " M\0src/a.py\0:000000 100644 "
+            + "0" * 40
+            + " "
+            + "c" * 40
+            + " A\0new.txt\0"
+        )
         assert auto_mode.changed_paths_from_diff(raw) == ["src/a.py", "new.txt"]
         files = auto_mode.parse_raw_diff(raw)
         assert files[0]["status"] == "M"
         assert files[1]["old_mode"] == "000000"
 
     def test_parse_raw_diff_rename(self):
-        raw = ":100644 100644 aaa bbb R100\0old.py\0new.py\0"
+        raw = (
+            ":100644 100644 "
+            + "a" * 40
+            + " "
+            + "b" * 40
+            + " R100\0old.py\0new.py\0"
+        )
         files = auto_mode.parse_raw_diff(raw)
         assert files[0]["path"] == "new.py"
         assert files[0]["renamed"] is True
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "garbage\0",
+            ":100644 100644 " + "a" * 40 + "\0src/a.py\0",
+            ":100644 100644 " + "a" * 40 + " " + "b" * 40 + " M\0",
+            ":100644 100644 " + "a" * 40 + " " + "b" * 40 + " R100\0old.py\0",
+            ":100644 100644 " + "a" * 40 + " " + "b" * 40 + "  M\0src/a.py\0",
+            ":100644 100644 short short M\0src/a.py\0",
+            ":100644 100644 " + "a" * 40 + " " + "b" * 40 + " M\0src/a.py\0extra\0",
+        ],
+    )
+    def test_parse_raw_diff_malformed_records_fail_closed(self, raw):
+        with pytest.raises(auto_mode.DiffParseError):
+            auto_mode.parse_raw_diff(raw)
 
     def test_parse_numstat_and_binary(self):
         text = "3\t1\tsrc/a.py\x00-\t-\timg.png\x00"
@@ -2287,8 +2370,9 @@ class TestLeaseEdgeMatrix:
         doc = auto_mode.__doc__ or ""
         assert "dirty_tree" not in doc
         decision_block = doc.split("Select outcomes (exit 0):")[0]
-        for value in ("non_default_base", "nothing_actionable", "parked_skip"):
-            assert value not in decision_block
+        assert "nothing_actionable" not in decision_block
+        for value in ("non_default_base", "parked_skip"):
+            assert value in decision_block
         select_block = doc.split("Select outcomes (exit 0):", 1)[1].split("Exit-3", 1)[0]
         for value in (
             "non_default_base",
@@ -2724,6 +2808,16 @@ class TestManifestParserBranches:
             assert "major_updates" in classes, (old_line, new_line)
             assert "unclassified" not in classes, (old_line, new_line)
 
+    def test_bare_quoted_multiline_item_with_environment_marker_detects_major(self):
+        facts = self._manifest_facts(
+            "pyproject.toml",
+            ['    "numpy>=2.0; python_version>=3.10",'],
+            ['    "numpy>=1.26; python_version>=3.10",'],
+        )
+        classes = self._classify(facts)
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
     def test_split_top_level_handles_quotes_escapes_and_nesting(self):
         assert auto_mode._split_top_level('a = "x, y", b = "c\\"d"') == [
             'a = "x, y"',
@@ -2771,7 +2865,7 @@ class TestCollectDiffFactsFailClosed:
         assert "unclassified" in auto_mode.classify_boundary(facts, _policy())
 
     def test_parse_errors_are_captured_as_unclassified(self, monkeypatch, tmp_path):
-        raw = b":100644 100644 0000000 0000000 M\0src/a.py\0"
+        raw = b":100644 100644 " + b"a" * 40 + b" " + b"b" * 40 + b" M\0src/a.py\0"
         numstat = b"1\t0\tsrc/a.py\0"
         unified = (
             b"diff --git a/src/a.py b/src/a.py\n"
@@ -2802,6 +2896,28 @@ class TestCollectDiffFactsFailClosed:
         monkeypatch.setattr(auto_mode, "_git", fake_bad_unified)
         facts = auto_mode._collect_diff_facts(tmp_path, "a" * 40, "b" * 40)
         assert "unified diff parse error" in facts["diff_error"]
+        assert "unclassified" in auto_mode.classify_boundary(facts, _policy())
+
+    def test_malformed_raw_diff_is_captured_as_unclassified(self, monkeypatch, tmp_path):
+        raw = b"garbage\0"
+        numstat = b"1\t0\tsrc/a.py\0"
+        unified = (
+            b"diff --git a/src/a.py b/src/a.py\n"
+            b"--- a/src/a.py\n"
+            b"+++ b/src/a.py\n"
+            b"@@ -0,0 +1,1 @@\n+x\n"
+        )
+
+        def fake_git(repo, args, **kwargs):
+            if "--raw" in args:
+                return self._Proc(stdout=raw)
+            if "--numstat" in args:
+                return self._Proc(stdout=numstat)
+            return self._Proc(stdout=unified)
+
+        monkeypatch.setattr(auto_mode, "_git", fake_git)
+        facts = auto_mode._collect_diff_facts(tmp_path, "a" * 40, "b" * 40)
+        assert "raw diff parse error" in facts["diff_error"]
         assert "unclassified" in auto_mode.classify_boundary(facts, _policy())
 
 

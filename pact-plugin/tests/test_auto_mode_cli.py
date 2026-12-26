@@ -901,6 +901,7 @@ class TestCheckReviewGate:
         review_doc.write_text("# Review\nReady to merge.\n", encoding="utf-8")
         proc, payload = h.run(
             "review", "--token", token, "--pr", 12, "--head", head_sha,
+            "--base", base_sha,
             "--verdict", "merge-ready", "--review-doc", str(review_doc),
         )
         assert proc.returncode == 0, (proc.stdout, proc.stderr)
@@ -930,6 +931,7 @@ class TestCheckReviewGate:
         assert proc.returncode == 0, (proc.stdout, proc.stderr)
         proc, payload = h.run(
             "review", "--token", token, "--pr", 12, "--head", new_head,
+            "--base", base_sha,
             "--verdict", "merge-ready", "--review-doc", str(review_doc),
         )
         assert proc.returncode == 0
@@ -960,6 +962,7 @@ class TestCheckReviewGate:
         review_doc.write_text("Reviewed.\n", encoding="utf-8")
         proc, payload = h.run(
             "review", "--token", token, "--pr", 12, "--head", head_sha,
+            "--base", base_sha,
             "--verdict", "merge-ready", "--review-doc", str(review_doc),
         )
         assert proc.returncode == 0
@@ -1003,6 +1006,7 @@ class TestCheckReviewGate:
         review_doc.write_text("Reviewed.\n", encoding="utf-8")
         proc, payload = h.run(
             "review", "--token", token, "--pr", 12, "--head", head_sha,
+            "--base", base_sha,
             "--verdict", "merge-ready", "--review-doc", str(review_doc),
         )
         assert proc.returncode == 0
@@ -1063,6 +1067,7 @@ class TestCheckReviewGate:
         review_doc.write_text("Reviewed.\n", encoding="utf-8")
         proc, payload = h.run(
             "review", "--token", token, "--pr", 12, "--head", head_sha,
+            "--base", base_sha,
             "--verdict", "merge-ready", "--review-doc", str(review_doc),
         )
         assert proc.returncode == 0
@@ -1100,6 +1105,7 @@ class TestCheckReviewGate:
         review_doc.write_text("Reviewed.\n", encoding="utf-8")
         h.run(
             "review", "--token", token, "--pr", 12, "--head", head_sha,
+            "--base", base_sha,
             "--verdict", "merge-ready", "--review-doc", str(review_doc),
         )
         proc, payload = h.run("gate", "--token", token, "--pr", 12)
@@ -1112,6 +1118,7 @@ class TestCheckReviewGate:
         token, _ = _begin(h)
         proc, payload = h.run(
             "review", "--token", token, "--pr", 12, "--head", head_sha,
+            "--base", base_sha,
             "--verdict", "merge-ready", "--review-doc", str(tmp_path / "missing.md"),
         )
         assert proc.returncode == 3
@@ -1120,6 +1127,7 @@ class TestCheckReviewGate:
         empty_doc.write_text("   \n", encoding="utf-8")
         proc, payload = h.run(
             "review", "--token", token, "--pr", 12, "--head", head_sha,
+            "--base", base_sha,
             "--verdict", "merge-ready", "--review-doc", str(empty_doc),
         )
         assert proc.returncode == 3 and payload["error"] == "report_unreadable"
@@ -1128,6 +1136,7 @@ class TestCheckReviewGate:
         review_doc.write_text("Changes requested.\n", encoding="utf-8")
         proc, payload = h.run(
             "review", "--token", token, "--pr", 12, "--head", head_sha,
+            "--base", base_sha,
             "--verdict", "changes-requested", "--review-doc", str(review_doc),
         )
         assert proc.returncode == 0
@@ -1175,6 +1184,7 @@ class TestCheckReviewGate:
         review_doc.write_text("Reviewed.\n", encoding="utf-8")
         proc, payload = h.run(
             "review", "--token", token, "--pr", 0, "--head", head_sha,
+            "--base", base_sha,
             "--verdict", "merge-ready", "--review-doc", str(review_doc),
         )
         assert proc.returncode == 2 and payload["error"] == "usage"
@@ -1216,6 +1226,7 @@ class TestCheckReviewGate:
         review_doc.write_text("Reviewed.\n", encoding="utf-8")
         h.run(
             "review", "--token", token, "--pr", 12, "--head", head_sha,
+            "--base", base_sha,
             "--verdict", "merge-ready", "--review-doc", str(review_doc),
         )
         h.run("check", "--token", token, "--pr", 12)
@@ -1237,6 +1248,7 @@ class TestCheckReviewGate:
         review_doc.write_text("Reviewed.\n", encoding="utf-8")
         h.run(
             "review", "--token", token, "--pr", 12, "--head", head_sha,
+            "--base", base_sha,
             "--verdict", "merge-ready", "--review-doc", str(review_doc),
         )
 
@@ -1453,6 +1465,7 @@ class TestCrissCrossMergeBase:
         review_doc.write_text("Reviewed.\n", encoding="utf-8")
         h.run(
             "review", "--token", token, "--pr", 12, "--head", m2,
+            "--base", m1,
             "--verdict", "merge-ready", "--review-doc", str(review_doc),
         )
         proc, payload = h.run("gate", "--token", token, "--pr", 12)
@@ -1608,6 +1621,8 @@ class TestStaleMergeReadyMatrix:
             12,
             "--head",
             state["pr_view"]["12"]["headRefOid"],
+            "--base",
+            state["api"]["repos/owner/repo/git/ref/heads/main"]["object"]["sha"],
             "--verdict",
             "merge-ready",
             "--review-doc",
@@ -1633,7 +1648,7 @@ class TestStaleMergeReadyMatrix:
         new_base = _commit(repo, "advance main")
         _git(repo, "checkout", "feat")
         moved = _pr_state(base_sha, head_sha)
-        moved["pr_list"] = [_open_pr_entry(12, head_sha, new_base)]
+        moved["pr_list"] = [_open_pr_entry(12, head_sha, base_sha)]
         moved["api"]["repos/owner/repo/git/ref/heads/main"] = {
             "object": {"sha": new_base}
         }
@@ -1706,6 +1721,7 @@ class TestStaleMergeReadyMatrix:
         review_doc.write_text("Reviewed.\n", encoding="utf-8")
         proc, payload = h.run(
             "review", "--token", token, "--pr", 12, "--head", head_sha,
+            "--base", base_sha,
             "--verdict", "merge-ready", "--review-doc", str(review_doc),
         )
         assert proc.returncode == 0, (proc.stdout, proc.stderr)
@@ -1742,7 +1758,17 @@ class TestStaleMergeReadyMatrix:
         assert selected["item"]["item_key"] == "pr:12"
         assert selected["item"]["head_sha"] == new_head
 
-    def test_retargeted_pr_revalidates_against_live_base_ref_oid(self, tmp_path):
+    def test_fresh_gate_with_lagging_base_ref_oid_is_merge_ready(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        state = _pr_state(base_sha, head_sha)
+        state["pr_list"] = [_open_pr_entry(12, head_sha, "0" * 40)]
+        h = self._allow_gate(tmp_path, repo, state)
+        proc, status = h.run("status")
+        assert proc.returncode == 0, proc.stderr
+        assert len(status["merge_ready"]) == 1
+        assert status["stale_merge_ready"] == []
+
+    def test_retargeted_non_default_base_gate_denied(self, tmp_path):
         repo, base_sha, head_sha = _feat_repo(tmp_path)
         _git(repo, "checkout", "-b", "release/x", "main")
         _write(repo, "docs/release.txt", "release\n")
@@ -1764,17 +1790,60 @@ class TestStaleMergeReadyMatrix:
         review_doc.write_text("Reviewed.\n", encoding="utf-8")
         proc, payload = h.run(
             "review", "--token", token, "--pr", 12, "--head", head_sha,
+            "--base", release_sha,
             "--verdict", "merge-ready", "--review-doc", str(review_doc),
         )
         assert proc.returncode == 0, (proc.stdout, proc.stderr)
         proc, payload = h.run("gate", "--token", token, "--pr", 12)
-        assert proc.returncode == 0, (proc.stdout, proc.stderr)
-        assert payload["base_sha"] == release_sha
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert payload["reasons"] == ["non_default_base"]
+        assert not any(row["event"] == "gate" for row in h.ledger_rows())
+
+    def test_retargeted_pr_legacy_allow_is_stale_never_merge_ready(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        _git(repo, "checkout", "-b", "release/x", "main")
+        _write(repo, "docs/release.txt", "release\n")
+        release_sha = _commit(repo, "release branch")
+        _git(repo, "checkout", "feat")
+        state = _pr_state(base_sha, head_sha)
+        state["pr_list"] = [_open_pr_entry(12, head_sha, release_sha)]
+        state["pr_list"][0]["baseRefName"] = "release/x"
+        state["api"]["repos/owner/repo/git/ref/heads/release/x"] = {
+            "object": {"sha": release_sha}
+        }
+        h = Harness(tmp_path, repo, state)
+        _begin(h)
+        proc, policy_payload = h.run("policy")
+        assert proc.returncode == 0, proc.stderr
+        at = "2026-12-26T00:00:00Z"
+        h.state_dir.mkdir(parents=True, exist_ok=True)
+        (h.state_dir / "ledger.jsonl").write_text(
+            json.dumps(
+                {
+                    "v": 1,
+                    "event": "gate",
+                    "at": at,
+                    "pr": 12,
+                    "head_sha": head_sha,
+                    "base_sha": release_sha,
+                    "policy_sha": policy_payload["policy_sha"],
+                    "decision": "allow",
+                    "reasons": [],
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
         proc, status = h.run("status")
         assert proc.returncode == 0, proc.stderr
-        assert len(status["merge_ready"]) == 1
-        assert status["stale_merge_ready"] == []
-        assert status["merge_ready"][0]["base_sha"] == release_sha
+        assert status["merge_ready"] == []
+        assert len(status["stale_merge_ready"]) == 1
+        stale = status["stale_merge_ready"][0]
+        assert "non_default_base" in stale["reasons"]
+        assert "moved_base" in stale["reasons"]
+        proc, digest = h.run("digest")
+        assert digest["merge_ready"] == []
+        assert "non_default_base" in digest["stale_merge_ready"][0]["reasons"]
 
     def test_digest_url_uses_repo_remote_host(self, tmp_path):
         repo, base_sha, head_sha = _feat_repo(tmp_path)
@@ -1787,6 +1856,34 @@ class TestStaleMergeReadyMatrix:
         assert digest["merge_ready"][0]["url"] == (
             "https://ghe.example.com/owner/repo/pull/12"
         )
+
+
+class TestVenvPythonDriver:
+    def test_instruction_driver_uses_venv_python_in_fresh_worktree_and_main(self, tmp_path):
+        checks = (
+            "[[checks]]\n"
+            'name = "venv-driver"\n'
+            "run = '''\n"
+            ".venv/bin/python -P - <<'PY'\n"
+            "import sys\n"
+            "assert sys.argv == ['-']\n"
+            "print('venv-driver-ok')\n"
+            "PY\n"
+            "'''\n"
+        )
+        policy = _policy_text(checks=checks)
+        repo, base_sha, head_sha = _feat_repo(tmp_path, policy_text=policy)
+        venv_bin = repo / ".venv" / "bin"
+        venv_bin.mkdir(parents=True)
+        os.symlink(PYTHON, venv_bin / "python")
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["checks"][0]["result"] == "pass"
+        proc, payload = h.run("check", "--token", token, "--main")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["checks"][0]["result"] == "pass"
 
 
 class TestLazyPrFilesObservation:
@@ -2041,6 +2138,8 @@ class TestCheckPreflightMatrix:
             12,
             "--head",
             head_sha,
+            "--base",
+            base_sha,
             "--verdict",
             "merge-ready",
             "--review-doc",
@@ -2094,6 +2193,8 @@ class TestReviewPinning:
             12,
             "--head",
             head_sha,
+            "--base",
+            new_base,
             "--verdict",
             "merge-ready",
             "--review-doc",
@@ -2370,6 +2471,35 @@ class TestCheckTimeout:
         time.sleep(2.5)
         assert not marker.exists()
 
+    def test_policy_check_timeout_bounded_with_setsid_escaped_grandchild(self, tmp_path):
+        pid_file = tmp_path / "grandchild.pid"
+        checks = (
+            "[[checks]]\n"
+            'name = "slow"\n'
+            "run = '''\n"
+            f"setsid sleep 20 & echo $! > '{pid_file}'; wait\n"
+            "'''\n"
+            "timeout_seconds = 1\n"
+        )
+        policy = _policy_text(checks=checks)
+        repo, base_sha, head_sha = _feat_repo(tmp_path, policy_text=policy)
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        started = time.monotonic()
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        elapsed = time.monotonic() - started
+        pid = int(pid_file.read_text(encoding="utf-8").strip())
+        try:
+            assert proc.returncode == 1
+            assert payload["checks"][0]["result"] == "fail"
+            assert payload["checks"][0]["exit_code"] == 124
+            assert elapsed < 10.0, elapsed
+        finally:
+            try:
+                os.kill(pid, 9)
+            except ProcessLookupError:
+                pass
+
 
 class TestLedgerRowValidation:
     def test_empty_and_malformed_rows_are_ledger_corrupt(self, tmp_path):
@@ -2421,16 +2551,15 @@ class TestReviewHeadPin:
         assert receipts[0]["head_sha"] == head_sha
         assert receipts[0]["base_sha"] == base_sha
 
-    def test_head_only_records_receipt_against_live_base(self, tmp_path):
+    def test_missing_base_is_usage_error(self, tmp_path):
         repo, base_sha, head_sha = _feat_repo(tmp_path)
         h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
         token, _ = _begin(h)
         review_doc = tmp_path / "review.md"
         review_doc.write_text("Reviewed.\n", encoding="utf-8")
         proc, payload = h.run(*self._review_args(token, review_doc, "--head", head_sha))
-        assert proc.returncode == 0, (proc.stdout, proc.stderr)
-        assert payload["receipt"]["head_sha"] == head_sha
-        assert payload["receipt"]["base_sha"] == base_sha
+        assert proc.returncode == 2 and payload["error"] == "usage"
+        assert not any(row["event"] == "receipt" for row in h.ledger_rows())
 
     def test_moved_head_is_denied_without_receipt(self, tmp_path):
         repo, base_sha, head_sha = _feat_repo(tmp_path)
@@ -2439,7 +2568,9 @@ class TestReviewHeadPin:
         review_doc = tmp_path / "review.md"
         review_doc.write_text("Reviewed.\n", encoding="utf-8")
         proc, payload = h.run(
-            *self._review_args(token, review_doc, "--head", base_sha)
+            *self._review_args(
+                token, review_doc, "--head", base_sha, "--base", base_sha
+            )
         )
         assert proc.returncode == 1, (proc.stdout, proc.stderr)
         assert payload["reasons"] == ["moved_head"]
@@ -2478,10 +2609,14 @@ class TestReviewHeadPin:
         token, _ = _begin(h)
         review_doc = tmp_path / "review.md"
         review_doc.write_text("Reviewed.\n", encoding="utf-8")
-        proc, payload = h.run(*self._review_args(token, review_doc))
+        proc, payload = h.run(
+            *self._review_args(token, review_doc, "--base", base_sha)
+        )
         assert proc.returncode == 2 and payload["error"] == "usage"
         proc, payload = h.run(
-            *self._review_args(token, review_doc, "--head", head_sha[:7])
+            *self._review_args(
+                token, review_doc, "--head", head_sha[:7], "--base", base_sha
+            )
         )
         assert proc.returncode == 2 and payload["error"] == "usage"
         proc, payload = h.run(
@@ -2771,6 +2906,28 @@ class TestJobCapTransitions:
         proc, payload = h.run(
             "job", "--token", token, "--item", "pr:7", "--motion", "backlog",
             "--title", "PR 7", "--pr", 7, "--stage", "implemented",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["job_id"]
+
+    def test_reattaching_already_owned_pr_at_cap_is_allowed(self, tmp_path):
+        policy = _policy_text(open_pr_cap=1, motions='["bugs"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha, pr_list=[self._pr(7, main_sha)]))
+        at = "2026-12-26T00:00:00Z"
+        h.state_dir.mkdir(parents=True, exist_ok=True)
+        rows = [
+            {"v": 1, "event": "job", "at": at, "job_id": "j1", "item_key": "issue:1",
+             "motion": "bugs", "title": "T", "opens_pr": True, "stage": "reviewed", "pr": 7},
+            {"v": 1, "event": "job-end", "at": at, "job_id": "j1", "outcome": "merge-ready"},
+        ]
+        (h.state_dir / "ledger.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+        )
+        token, _ = _begin(h)
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:2", "--motion", "bugs",
+            "--title", "T2", "--opens-pr", "--pr", 7,
         )
         assert proc.returncode == 0, (proc.stdout, proc.stderr)
         assert payload["job_id"]
@@ -3081,6 +3238,7 @@ class TestFailClosedFallbacks:
         review_doc.write_text("Reviewed.\n", encoding="utf-8")
         proc, _ = h.run(
             "review", "--token", token, "--pr", 12, "--head", head_sha,
+            "--base", base_sha,
             "--verdict", "merge-ready", "--review-doc", str(review_doc),
         )
         assert proc.returncode == 0, (proc.stdout, proc.stderr)

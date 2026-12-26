@@ -49,7 +49,7 @@ timeout_seconds = 600
 name = "instruction-tests"
 run = '''
 set -eu
-python3 -P - "${PACT_AUTO_MODE_BASE_SHA:?PACT_AUTO_MODE_BASE_SHA is required}" <<'PY'
+.venv/bin/python -P - "${PACT_AUTO_MODE_BASE_SHA:?PACT_AUTO_MODE_BASE_SHA is required}" <<'PY'
 import os
 import subprocess
 import sys
