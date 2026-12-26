@@ -51,28 +51,69 @@ timeout_seconds = 600
 name = "instruction-tests"
 run = '''
 set -e
-files=$(git diff --name-only origin/main...HEAD -- pact-plugin/agents pact-plugin/commands pact-plugin/protocols pact-plugin/skills) || exit 1
-[ -n "$files" ] || exit 0
-mds=$(printf '%s\n' "$files" | grep '\.md$' || true)
-mods=""
-if printf '%s\n' "$files" | grep -q '^pact-plugin/protocols/'; then
-  mods="pact-plugin/tests/test_audit_protocol.py"
+diff_file=$(mktemp)
+trap 'rm -f "$diff_file"' EXIT
+if ! git diff --name-only -z "${PACT_AUTO_MODE_BASE_SHA:?}...HEAD" -- pact-plugin/agents pact-plugin/commands pact-plugin/protocols pact-plugin/skills > "$diff_file"; then
+  exit 1
 fi
-hits=$(printf '%s\n' "$mds" | while IFS= read -r f; do
-  [ -n "$f" ] || continue
-  rel=${f#pact-plugin/}
-  base=${f##*/}
-  grep -rlF --include="*.py" -e "$rel" -e "$base" pact-plugin/tests/ || true
-done)
-mods=$(printf '%s\n' $mods $hits | sed 's|^pact-plugin/||' | sort -u)
-if [ -z "$mods" ]; then
-  if [ -n "$mds" ]; then
+changed=()
+while IFS= read -r -d '' f; do
+  changed+=("$f")
+done < "$diff_file"
+if [ "${#changed[@]}" -eq 0 ]; then
+  exit 0
+fi
+protocols_changed=0
+md_files=()
+for path in "${changed[@]}"; do
+  case "$path" in
+    *$'\n'*|*$'\t'*)
+      echo "instruction-tests: cannot classify path with control characters" >&2
+      exit 1
+      ;;
+    pact-plugin/protocols/*)
+      protocols_changed=1
+      case "$path" in
+        *.md) md_files+=("$path") ;;
+      esac
+      ;;
+    *.md)
+      md_files+=("$path")
+      ;;
+    *)
+      echo "instruction-tests: cannot classify changed path: $path" >&2
+      exit 1
+      ;;
+  esac
+done
+mods_raw=()
+if [ "$protocols_changed" -eq 1 ]; then
+  mods_raw+=("pact-plugin/tests/test_audit_protocol.py")
+fi
+if [ "${#md_files[@]}" -gt 0 ]; then
+  mapfile -d '' -t hits < <(
+    for path in "${md_files[@]}"; do
+      rel="${path#pact-plugin/}"
+      base="${path##*/}"
+      grep -rlFZ --include="*.py" -e "$rel" -e "$base" pact-plugin/tests/ || true
+    done | sort -zu
+  )
+  if [ "${#hits[@]}" -gt 0 ]; then
+    mods_raw+=("${hits[@]}")
+  fi
+fi
+if [ "${#mods_raw[@]}" -eq 0 ]; then
+  if [ "${#md_files[@]}" -gt 0 ]; then
     echo "instruction-tests: instruction files changed but no test module selected" >&2
     exit 1
   fi
   exit 0
 fi
-cd pact-plugin && ../.venv/bin/python -P -m pytest -p no:randomly $mods -q
+mapfile -d '' -t mods < <(printf '%s\0' "${mods_raw[@]}" | sort -zu)
+for i in "${!mods[@]}"; do
+  mods[$i]="${mods[$i]#pact-plugin/}"
+done
+cd pact-plugin && ../.venv/bin/python -P -m pytest -p no:randomly "${mods[@]}" -q
 '''
 paths = ["pact-plugin/agents/**", "pact-plugin/commands/**", "pact-plugin/protocols/**", "pact-plugin/skills/**"]
 timeout_seconds = 1800

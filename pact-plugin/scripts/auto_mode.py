@@ -34,7 +34,7 @@ Exit codes:
 Decision reasons (exit 1): moved_head, moved_base, boundary:<class>,
 check_failed, review_not_merge_ready, receipt_missing, policy_malformed,
 policy_changed, untrusted_author, motion_disabled, cap_reached, parked_skip,
-nothing_actionable, dirty_tree, lease_held, lease_lost.
+nothing_actionable, non_default_base, lease_held, lease_lost.
 
 Exit-3 error codes: policy_unreadable, gh_unreadable, main_health_unreadable,
 security_source_unreadable, report_unreadable, ledger_corrupt,
@@ -304,17 +304,127 @@ _BILLING_RE = re.compile(
     re.IGNORECASE,
 )
 
-_REQ_PAIR_RE = re.compile(
-    r"""^["']?([A-Za-z0-9_.\-\[\]]+)\s*(?:==|>=|<=|~=|!=|>|<)\s*([0-9][0-9A-Za-z.\-+]*)"""
+_VERSION_TOKEN_RE = re.compile(r"(?<![\w.])v?(\d+(?:\.\d+)*[A-Za-z0-9.+-]*)")
+_NO_VERSION_SPECS = frozenset({"*", "", "x", "latest", "next"})
+_SPEC_PROTOCOL_PREFIXES = (
+    "workspace:",
+    "file:",
+    "link:",
+    "portal:",
+    "git+",
+    "git:",
+    "github:",
+    "gitlab:",
+    "bitbucket:",
+    "http://",
+    "https://",
 )
-_DEP_OP_RE = re.compile(
-    r"""^["']?[A-Za-z0-9_.\-\[\]]+\s*(?:==|>=|<=|~=|!=|>|<)"""
+_METADATA_KEYS = frozenset(
+    {
+        "name",
+        "description",
+        "author",
+        "authors",
+        "license",
+        "homepage",
+        "repository",
+        "readme",
+        "keywords",
+        "dynamic",
+        "type",
+        "private",
+        "main",
+        "module",
+        "types",
+        "packageManager",
+        "title",
+        "edition",
+        "build-backend",
+        "requires-python",
+    }
 )
-_DEP_URL_RE = re.compile(r"""^["']?[A-Za-z0-9_.\-\[\]]+\s*@\s*\S+""")
-_DEP_KEYVAL_RE = re.compile(r"""^["']?([A-Za-z0-9_.\-]+)["']?\s*[:=]\s*(.+)$""")
-_DEP_VALUE_RE = re.compile(r"""^["']\s*[~^>=<]*\s*[0-9]""")
-_KEY_PAIR_RE = re.compile(
-    r"""^["']?([A-Za-z0-9_.\-]+)["']?\s*[:=]\s*["'][~^>=<]*([0-9][0-9A-Za-z.\-+]*)"""
+_LOCK_METADATA_KEYS = frozenset(
+    {
+        "resolved",
+        "integrity",
+        "resolution",
+        "checksum",
+        "source",
+        "engines",
+        "os",
+        "cpu",
+        "libc",
+        "requires",
+        "dev",
+        "devOptional",
+        "optional",
+        "peer",
+        "link",
+        "extraneous",
+        "inBundle",
+        "hasInstallScript",
+        "hasShrinkwrap",
+        "workspaces",
+        "funding",
+        "deprecated",
+        "scripts",
+        "publishConfig",
+        "bundleDependencies",
+        "bundledDependencies",
+        "dependencies",
+        "optionalDependencies",
+        "peerDependencies",
+        "peerDependenciesMeta",
+        "dependenciesMeta",
+        "bin",
+        "languageName",
+        "linkType",
+        "requiresBuild",
+        "id",
+    }
+)
+_INLINE_DEP_KEYS = frozenset(
+    {
+        "version",
+        "features",
+        "optional",
+        "default-features",
+        "default_features",
+        "workspace",
+        "path",
+        "git",
+        "branch",
+        "tag",
+        "rev",
+        "package",
+        "registry",
+        "public",
+        "artifact",
+        "lib",
+    }
+)
+_BRACKET_ONLY_RE = re.compile(r"^[\[\]{}(),]+$")
+_TOML_SECTION_RE = re.compile(r"^\[\[?[^\[\]]+\]?\]$")
+_CONTAINER_OPEN_RE = re.compile(
+    r"""^["']?[A-Za-z0-9_.@/\-]*["']?\s*[:=]\s*[\[\{]\s*,?$"""
+)
+_BARE_QUOTED_ITEM_RE = re.compile(r"""^["'][^"']*["']\s*,?$""")
+_LOCK_HEADER_RE = re.compile(r"""^["']?[^\s:=][^:=]*:\s*$""")
+_KEY_VALUE_RE = re.compile(
+    r"""^["']?([A-Za-z0-9_.@/\-]+)["']?\s*([:=])\s*(.+?)\s*$"""
+)
+_REQ_SPEC_RE = re.compile(
+    r"""^["']?([A-Za-z0-9_.@/\-]+(?:\[[^\]\s]+\])?)\s*(?:(==|>=|<=|~=|!=|>|<)\s*(\S+?))?\s*["']?\s*,?\s*$"""
+)
+_REQ_URL_RE = re.compile(r"""^["']?([A-Za-z0-9_.\-\[\]]+)\s+@\s+\S+""")
+_YARN_VERSION_RE = re.compile(r"""^version\s+["']?([^\s"']+)["']?\s*$""")
+_GO_REQUIRE_RE = re.compile(r"^(?:require|exclude)\s+(\S+)\s+(v\d\S*?)(?:\s+//.*)?$")
+_REPLACE_RE = re.compile(r"^replace\s+(.+?)\s*=>\s*(.+?)(?:\s+//.*)?$")
+_SINGLE_LINE_ARRAY_RE = re.compile(
+    r"""^["']?[A-Za-z0-9_.@/\-]*["']?\s*[:=]\s*\[(.*)\]\s*,?\s*$"""
+)
+_INLINE_TABLE_RE = re.compile(
+    r"""^["']?([A-Za-z0-9_.@/\-]+)["']?\s*[:=]\s*(\{.*\})\s*,?\s*$"""
 )
 _IMPORT_LINE_RE = re.compile(r"^(?:import\s|from\s+\S+\s+import\s)")
 
@@ -554,11 +664,16 @@ def _glob_match_one(pattern: str, path: str) -> bool:
         regex_parts.append(re.escape(char))
         index += 1
     regex_parts.append("$")
-    return re.match("".join(regex_parts), path) is not None
+    return re.match("".join(regex_parts), path, re.DOTALL) is not None
 
 
 def glob_match(pattern: str, path: str) -> bool:
     return any(_glob_match_one(expanded, path) for expanded in _brace_expand(pattern))
+
+
+def _path_has_control_chars(path: str) -> bool:
+    """True when a raw-diff path carries a newline or other control character."""
+    return any(ord(char) < 0x20 or ord(char) == 0x7F for char in path)
 
 
 def _matches_any(globs, path: str) -> bool:
@@ -1230,6 +1345,17 @@ def latest_answer_row(item_key: str, ledger: list[dict]):
     return found
 
 
+def latest_plan_path(item_key: str, ledger: list[dict]):
+    """The latest non-empty job plan_path recorded for an item, or None."""
+    path = None
+    for row in ledger:
+        if row.get("event") == "job" and row.get("item_key") == item_key:
+            candidate = row.get("plan_path")
+            if isinstance(candidate, str) and candidate:
+                path = candidate
+    return path
+
+
 def alert_item_key(alert: dict) -> str | None:
     """Stable alert item key: `security:alert:<source>:<number>` (id fallback)."""
     number = alert.get("number")
@@ -1640,6 +1766,9 @@ def build_observation(ctx: "Context", policy: dict, ledger: list[dict]) -> dict:
                 continue
             if login in STACK_DEPENDENCY_BOT_LOGINS:
                 continue
+            base = entry.get("baseRefName")
+            if isinstance(base, str) and base and base != branch:
+                continue
             pr_files[number] = _fetch_pr_files(ctx.repo, owner, name, number)
         observation["pr_files"] = pr_files
     if effective["security_source"] == "alerts":
@@ -1652,7 +1781,14 @@ def build_observation(ctx: "Context", policy: dict, ledger: list[dict]) -> dict:
 # ---------------------------------------------------------------------------
 
 _FAILING_CONCLUSIONS = frozenset(
-    {"failure", "timed_out", "startup_failure", "action_required"}
+    {
+        "failure",
+        "timed_out",
+        "startup_failure",
+        "action_required",
+        "cancelled",
+        "stale",
+    }
 )
 
 
@@ -1801,15 +1937,26 @@ def select_next(
     ledger: list[dict],
     proposal: str | None = None,
     policy_sha: str | None = None,
+    default_branch: str | None = None,
 ) -> dict:
-    """Pure selection decision over an observation snapshot and the ledger."""
+    """Pure selection decision over an observation snapshot and the ledger.
+
+    Callers should pass the live `default_tip` and `policy_sha` pins; an
+    omitted pin classifies allow-gated PRs as stale (re-gateable), which is
+    the fail-closed default. `default_branch`, when given, excludes PRs whose
+    `baseRefName` differs (skip reason `non_default_base`).
+    """
     cap = cap_counts(policy, ledger, prs)
     skipped: list[dict] = []
     in_flight = open_jobs(ledger)
     if in_flight:
+        job_view = _job_view(in_flight[0])
+        answer = latest_answer_row(in_flight[0].get("item_key") or "", ledger)
+        if answer is not None:
+            job_view["owner_answer"] = {"text": answer.get("text"), "at": answer.get("at")}
         return {
             "action": "resume",
-            "job": _job_view(in_flight[0]),
+            "job": job_view,
             "item": None,
             "create_ready": False,
             "reason": None,
@@ -1857,6 +2004,15 @@ def select_next(
     merge_ready_prs = {entry["pr"] for entry in gate_state["fresh"]}
     stale_prs = {entry["pr"] for entry in gate_state["stale"]}
 
+    def is_non_default_base(number: int) -> bool:
+        if not default_branch:
+            return False
+        entry = pr_by_number.get(number)
+        if entry is None:
+            return False
+        base = entry.get("baseRefName")
+        return isinstance(base, str) and bool(base) and base != default_branch
+
     def skip_reason(item_key: str):
         if parked_unanswered(item_key, ledger):
             return "parked_skip"
@@ -1865,6 +2021,8 @@ def select_next(
                 number = int(item_key.split(":", 1)[1])
             except ValueError:
                 return None
+            if is_non_default_base(number):
+                return "non_default_base"
             if number in stale_prs:
                 # A stale gate allow is re-gateable as pr:<n>, not settled.
                 return None
@@ -1891,9 +2049,10 @@ def select_next(
         skipped.append({"item_key": item_key, "motion": motion, "reason": reason})
 
     def started(item: dict) -> dict:
+        item = dict(item)
+        item["plan_path"] = latest_plan_path(item["item_key"], ledger)
         answer = latest_answer_row(item["item_key"], ledger)
         if answer is not None:
-            item = dict(item)
             item["owner_answer"] = {"text": answer.get("text"), "at": answer.get("at")}
         return {
             "action": "start",
@@ -2024,6 +2183,9 @@ def select_next(
             if motion in ("backlog", "stack"):
                 for entry in sorted_prs:
                     number = int(entry["number"])
+                    if is_non_default_base(number):
+                        record_skip(f"pr:{number}", motion, "non_default_base")
+                        continue
                     files = pr_files.get(number) if isinstance(pr_files, dict) else None
                     candidate = {
                         "kind": "pr",
@@ -2429,14 +2591,299 @@ def _major_component(version: str):
     return int(match.group(1))
 
 
-def _parse_dep_pair(line: str):
-    match = _REQ_PAIR_RE.match(line)
+def _version_from_spec(spec: str):
+    """(ok, version) for a dependency version spec; version may be None."""
+    if not isinstance(spec, str):
+        return False, None
+    text = spec.strip()
+    if len(text) >= 2 and text[0] in ("'", '"') and text[-1] == text[0]:
+        text = text[1:-1].strip()
+    if text.lower() in _NO_VERSION_SPECS:
+        return True, None
+    lowered = text.lower()
+    if lowered.startswith("npm:"):
+        rest = text[4:]
+        if "@" in rest:
+            rest = rest.rsplit("@", 1)[1]
+        return _version_from_spec(rest)
+    if lowered.startswith(_SPEC_PROTOCOL_PREFIXES):
+        return True, None
+    match = _VERSION_TOKEN_RE.search(text)
+    if match is None:
+        return False, None
+    return True, match.group(1)
+
+
+def _split_top_level(text: str) -> list[str]:
+    parts: list[str] = []
+    buf: list[str] = []
+    quote = None
+    escaped = False
+    depth = 0
+    for char in text:
+        if escaped:
+            buf.append(char)
+            escaped = False
+            continue
+        if char == "\\":
+            buf.append(char)
+            escaped = True
+            continue
+        if quote:
+            buf.append(char)
+            if char == quote:
+                quote = None
+            continue
+        if char in ("'", '"'):
+            quote = char
+            buf.append(char)
+            continue
+        if char in "[{(":
+            depth += 1
+            buf.append(char)
+            continue
+        if char in "]})":
+            depth = max(0, depth - 1)
+            buf.append(char)
+            continue
+        if char == "," and depth == 0:
+            parts.append("".join(buf).strip())
+            buf = []
+            continue
+        buf.append(char)
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _pairs_from_inline_list(text: str):
+    pairs: list[tuple[str, str | None]] = []
+    for item in _split_top_level(text):
+        item = item.strip()
+        if not item:
+            continue
+        if len(item) >= 2 and item[0] in ("'", '"') and item[-1] == item[0]:
+            item = item[1:-1].strip()
+        if not item or item.lower() in _NO_VERSION_SPECS:
+            continue
+        match = _REQ_SPEC_RE.match(item)
+        if match and match.group(2):
+            ok, version = _version_from_spec(match.group(3))
+            if not ok:
+                return [], False
+            pairs.append((match.group(1).lower(), version))
+            continue
+        ok, version = _version_from_spec(item)
+        if not ok:
+            return [], False
+        if match:
+            pairs.append((match.group(1).lower(), version))
+            continue
+        pairs.append((item.lower(), version))
+    return pairs, True
+
+
+def _parse_inline_table(text: str):
+    """(ok, version) for an inline dependency table/object."""
+    body = text.strip()
+    if not (body.startswith("{") and body.endswith("}")):
+        return False, None
+    inner = body[1:-1].strip()
+    if not inner:
+        return True, None
+    version = None
+    for entry in _split_top_level(inner):
+        entry = entry.strip()
+        if not entry:
+            continue
+        match = _KEY_VALUE_RE.match(entry)
+        if match is None:
+            return False, None
+        key = match.group(1).lower()
+        value = match.group(3).strip()
+        if key not in _INLINE_DEP_KEYS:
+            return False, None
+        if key == "version":
+            ok, version = _version_from_spec(value)
+            if not ok:
+                return False, None
+    return True, version
+
+
+def _manifest_kind(path: str) -> str:
+    base = path.rsplit("/", 1)[-1]
+    if base == "go.mod":
+        return "go_mod"
+    if base == "go.sum":
+        return "go_sum"
+    if base == "package.json":
+        return "npm"
+    if base in ("package-lock.json", "npm-shrinkwrap.json"):
+        return "npm_lock"
+    if base == "Cargo.toml":
+        return "cargo"
+    if base == "Cargo.lock":
+        return "cargo_lock"
+    if base == "yarn.lock":
+        return "yarn"
+    if base == "pnpm-lock.yaml":
+        return "pnpm"
+    if base.endswith(".txt") or base.endswith(".in"):
+        return "requirements"
+    return "toml"
+
+
+def _parse_manifest_line(line: str, kind: str):
+    """(pairs, ok) for one manifest diff line.
+
+    ok=False is the fail-closed case: the line is neither an unambiguous
+    structural token nor a dependency declaration this parser understood.
+    """
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#") or stripped.startswith("//"):
+        return [], True
+    if _BRACKET_ONLY_RE.match(stripped):
+        return [], True
+    if stripped.startswith("["):
+        if _TOML_SECTION_RE.match(stripped):
+            return [], True
+        return [], False
+    if _CONTAINER_OPEN_RE.match(stripped):
+        return [], True
+    if _LOCK_HEADER_RE.match(stripped):
+        return [], True
+    if stripped.startswith("-") and re.match(r"^-{1,2}[A-Za-z]", stripped):
+        return [], True
+    if kind == "go_sum":
+        tokens = stripped.split()
+        if len(tokens) >= 3 and tokens[1].startswith("v"):
+            name = tokens[0]
+            version = tokens[1]
+            if version.endswith("/go.mod"):
+                version = version[: -len("/go.mod")]
+            hashes = tokens[2:]
+            if hashes and (
+                all(tok.startswith("h1:") for tok in hashes)
+                or (
+                    hashes[0] == "go.mod"
+                    and all(tok.startswith("h1:") for tok in hashes[1:])
+                )
+            ):
+                return [(name.lower(), version.lstrip("vV"))], True
+        return [], False
+    if kind == "go_mod":
+        if re.match(r"^(?:module|go|toolchain)\s+\S+", stripped):
+            return [], True
+        if re.match(r"^(?:require|replace|exclude|retract)\s*\($", stripped):
+            return [], True
+        match = _GO_REQUIRE_RE.match(stripped)
+        if match:
+            return [(match.group(1).lower(), match.group(2).lstrip("vV"))], True
+        match = re.match(r"^(\S+)\s+(v\d\S*?)(?:\s+//.*)?$", stripped)
+        if match:
+            return [(match.group(1).lower(), match.group(2).lstrip("vV"))], True
+        match = _REPLACE_RE.match(stripped)
+        if match:
+            pairs = []
+            for side in (match.group(1), match.group(2)):
+                toks = side.split()
+                if len(toks) == 1:
+                    continue
+                if len(toks) == 2 and toks[1].startswith("v"):
+                    pairs.append((toks[0].lower(), toks[1].lstrip("vV")))
+                    continue
+                return [], False
+            return pairs, True
+        return [], False
+    match = _SINGLE_LINE_ARRAY_RE.match(stripped)
     if match:
-        return match.group(1).lower(), match.group(2)
-    match = _KEY_PAIR_RE.match(line)
+        return _pairs_from_inline_list(match.group(1))
+    match = _INLINE_TABLE_RE.match(stripped)
     if match:
-        return match.group(1).lower(), match.group(2)
-    return None
+        if (
+            kind in ("yarn", "pnpm", "npm_lock", "cargo_lock")
+            and match.group(1).lower() in _LOCK_METADATA_KEYS
+        ):
+            return [], True
+        ok, version = _parse_inline_table(match.group(2))
+        if not ok:
+            return [], False
+        return [(match.group(1).lower(), version)], True
+    if _BARE_QUOTED_ITEM_RE.match(stripped):
+        inner = stripped[:-1].strip() if stripped.endswith(",") else stripped
+        inner = inner[1:-1]
+        if inner:
+            match = _REQ_SPEC_RE.match(inner)
+            if match and match.group(2):
+                ok, version = _version_from_spec(match.group(3))
+                if not ok:
+                    return [], False
+                return [(match.group(1).lower(), version)], True
+        return [], True
+    match = _YARN_VERSION_RE.match(stripped)
+    if match:
+        ok, version = _version_from_spec(match.group(1))
+        if not ok:
+            return [], False
+        return [("version", version)], True
+    match = _KEY_VALUE_RE.match(stripped)
+    if match:
+        key = match.group(1).lower()
+        value = match.group(3).strip()
+        if (
+            kind in ("yarn", "pnpm", "npm_lock", "cargo_lock")
+            and key in _LOCK_METADATA_KEYS
+        ):
+            return [], True
+        if value.startswith("{"):
+            ok, version = _parse_inline_table(value)
+            if not ok:
+                return [], False
+            return [(key, version)], True
+        if value.startswith("["):
+            return [], False
+        ok, version = _version_from_spec(value)
+        if ok:
+            return [(key, version)], True
+        if key in _METADATA_KEYS:
+            return [], True
+        return [], False
+    match = re.match(r"""^([A-Za-z0-9_.@/\-]+)\s+["']([^"']+)["']\s*$""", stripped)
+    if match and kind in ("yarn", "pnpm", "cargo_lock", "npm_lock"):
+        ok, version = _version_from_spec(match.group(2))
+        if not ok:
+            return [], False
+        return [(match.group(1).lower(), version)], True
+    match = re.match(r"""^([A-Za-z_][A-Za-z0-9_]*)\s+(.+)$""", stripped)
+    if (
+        match
+        and kind in ("yarn", "pnpm", "npm_lock", "cargo_lock")
+        and match.group(1).lower() in _LOCK_METADATA_KEYS
+    ):
+        return [], True
+    text = stripped.rstrip("\\").strip()
+    if ";" in text:
+        text = text.split(";", 1)[0].strip()
+    match = _REQ_URL_RE.match(text)
+    if match:
+        return [(match.group(1).lower(), None)], True
+    if kind == "requirements" and text.startswith(
+        ("git+", "http://", "https://", "file:", "-e ", "-r ", "-c ")
+    ):
+        return [], True
+    match = _REQ_SPEC_RE.match(text)
+    if match:
+        name = match.group(1)
+        if match.group(2):
+            ok, version = _version_from_spec(match.group(3))
+            if not ok:
+                return [], False
+            return [(name.lower(), version)], True
+        if kind == "requirements":
+            return [(name.lower(), None)], True
+        return [], False
+    return [], False
 
 
 def _is_effective_line(line: str) -> bool:
@@ -2450,31 +2897,6 @@ def _is_effective_line(line: str) -> bool:
     return True
 
 
-def _looks_like_dependency_declaration(line: str) -> bool:
-    """True when a manifest line reads as a dependency pin that failed to parse.
-
-    Structural tokens (`[section]`, brackets, bare strings inside arrays) are
-    not dependency declarations; a version-pin-shaped line that `_parse_dep_pair`
-    could not read is the fail-closed case.
-    """
-    text = line.strip().rstrip(",").strip()
-    if not text:
-        return False
-    if _DEP_OP_RE.match(text):
-        return True
-    if _DEP_URL_RE.match(text):
-        return True
-    if text.startswith(("git+", "http://", "https://", "file:")):
-        return True
-    match = _DEP_KEYVAL_RE.match(text)
-    if match:
-        value = match.group(2).strip()
-        if value.startswith("{"):
-            return "version" in value
-        return bool(_DEP_VALUE_RE.match(value))
-    return False
-
-
 def _analyse_manifests(paths, added, deleted):
     major = False
     unparseable = False
@@ -2485,19 +2907,18 @@ def _analyse_manifests(paths, added, deleted):
         deleted_lines = deleted.get(path) or []
         if not added_lines and not deleted_lines:
             continue
+        kind = _manifest_kind(path)
         old_pairs: dict[str, list[str]] = {}
         new_pairs: dict[str, list[str]] = {}
         for bucket, lines in ((old_pairs, deleted_lines), (new_pairs, added_lines)):
             for line in lines:
-                stripped = line.strip()
-                if not stripped or stripped.startswith("#") or stripped.startswith("//"):
+                pairs, ok = _parse_manifest_line(line, kind)
+                if not ok:
+                    unparseable = True
                     continue
-                pair = _parse_dep_pair(stripped)
-                if pair is None:
-                    if _looks_like_dependency_declaration(stripped):
-                        unparseable = True
-                    continue
-                bucket.setdefault(pair[0], []).append(pair[1])
+                for name, version in pairs:
+                    if version is not None:
+                        bucket.setdefault(name, []).append(version)
         for dep_name, new_versions in new_pairs.items():
             old_versions = old_pairs.get(dep_name)
             if not old_versions:
@@ -2523,11 +2944,12 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
     fewer_tests reads the unified diff's added/deleted lines
     (`git diff --no-renames -U0`), counting effective lines and excluding
     blank, comment-only and import-only lines; a deleted test file is
-    fewer_tests directly. major_updates parses dependency lines from the
-    manifest diffs; a dependency-looking line that fails to parse fails closed
-    as unclassified while structural tokens are ignored. Any raw-diff path
-    absent from numstat, or numstat path absent from the raw diff, also fails
-    closed as unclassified.
+    fewer_tests directly. major_updates parses dependency lines from manifest
+    diffs; a manifest line that is neither a narrowly allowlisted structural
+    token nor a successfully parsed dependency declaration fails closed as
+    unclassified. Any raw-diff path absent from numstat, numstat path absent
+    from the raw diff, or raw-diff path containing control characters also
+    fails closed as unclassified.
     """
     files = diff_facts.get("files") or []
     paths = [entry["path"] for entry in files] or list(diff_facts.get("paths") or [])
@@ -2540,6 +2962,8 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
     if set(paths) != set(numstat):
         matched["unclassified"] = True
     if set(added) - set(paths) or set(deleted) - set(paths):
+        matched["unclassified"] = True
+    if any(_path_has_control_chars(path) for path in paths):
         matched["unclassified"] = True
 
     if any(_matches_any(PERMISSION_GLOBS, path) for path in paths):
@@ -2821,7 +3245,7 @@ def _main_checkout_root(repo: Path) -> Path | None:
     return None
 
 
-def _run_policy_check(cwd: Path, check: dict) -> dict:
+def _run_policy_check(cwd: Path, check: dict, env=None) -> dict:
     name = check["name"]
     timeout = check["timeout_seconds"]
     try:
@@ -2830,6 +3254,7 @@ def _run_policy_check(cwd: Path, check: dict) -> dict:
             cwd=str(cwd),
             capture_output=True,
             timeout=timeout,
+            env=env,
         )
         combined = (proc.stdout or b"") + (proc.stderr or b"")
         exit_code = proc.returncode
@@ -2851,12 +3276,15 @@ def _run_policy_check(cwd: Path, check: dict) -> dict:
     }
 
 
-def _run_checks_in_fresh_worktree(ctx: "Context", head_sha: str, checks) -> list[dict]:
+def _run_checks_in_fresh_worktree(
+    ctx: "Context", head_sha: str, checks, base_sha: str
+) -> list[dict]:
     """Run policy checks in a fresh detached worktree checked out at head_sha.
 
     The worktree holds only the committed tree at head_sha, so untracked or
     ignored files in the job worktree can never execute; the trusted main
     checkout's .venv is symlinked in when present. Cleanup runs in `finally`.
+    Each check receives the pinned base/head SHAs in its environment.
     """
     temp_root = None
     worktree_added = False
@@ -2882,7 +3310,10 @@ def _run_checks_in_fresh_worktree(ctx: "Context", head_sha: str, checks) -> list
                 os.symlink(str(main_root / ".venv"), str(worktree / ".venv"))
             except OSError as exc:
                 raise FactError("ref_unreadable", f"cannot link .venv into check worktree: {exc}")
-        return [_run_policy_check(worktree, check) for check in checks]
+        check_env = os.environ.copy()
+        check_env["PACT_AUTO_MODE_BASE_SHA"] = base_sha
+        check_env["PACT_AUTO_MODE_HEAD_SHA"] = head_sha
+        return [_run_policy_check(worktree, check, env=check_env) for check in checks]
     finally:
         if worktree_added and temp_root is not None:
             try:
@@ -3157,6 +3588,7 @@ def cmd_select(ctx: Context, args):
         ledger,
         proposal=getattr(args, "proposal", None),
         policy_sha=policy["policy_sha"],
+        default_branch=observation["default_branch"],
     )
     payload = {
         "policy_sha": policy["policy_sha"],
@@ -3256,20 +3688,30 @@ def cmd_job(ctx: Context, args):
             )
         if parked_unanswered(args.item, ledger):
             raise DenyError(["parked_skip"], {"item_key": args.item})
-        if existing is None and record.get("opens_pr"):
+        existing_opens_pr = bool(existing.get("opens_pr")) if existing is not None else False
+        existing_pr = existing.get("pr") if existing is not None else None
+        if existing is None:
+            needs_cap_check = bool(record.get("opens_pr"))
+        else:
+            needs_cap_check = (
+                bool(record.get("opens_pr")) and not existing_opens_pr
+            ) or (record.get("pr") != existing_pr)
+        if needs_cap_check:
             open_prs = _fetch_open_prs(ctx.repo)
             cap = cap_counts(policy["effective"], ledger, open_prs)
-            jobs_map = latest_jobs(ledger)
-            jobs_map[record["job_id"]] = record
             closed = closed_job_ids(ledger)
-            unfinished_after = sum(
+            unfinished_other = sum(
                 1
-                for jid, job in jobs_map.items()
+                for jid, job in latest_jobs(ledger).items()
                 if jid not in closed
+                and jid != record["job_id"]
                 and job.get("opens_pr")
-                and (not job.get("pr") or jid == record["job_id"])
+                and not job.get("pr")
             )
-            if cap["open_auto_owned"] + unfinished_after > policy["effective"]["open_pr_cap"]:
+            if (
+                cap["open_auto_owned"] + unfinished_other + 1
+                > policy["effective"]["open_pr_cap"]
+            ):
                 raise DenyError(["cap_reached"], {"cap": cap})
         row = {
             "v": 1,
@@ -3338,7 +3780,7 @@ def _cmd_check_main(ctx: Context, policy: dict, root: Path, token: str):
     tip = _gh_base_tip(ctx.repo, owner, name, branch, code="gh_unreadable")
     _ensure_commit_local(ctx.repo, tip, branch)
     checks = policy["effective"]["checks"]
-    results: list[dict] = _run_checks_in_fresh_worktree(ctx, tip, checks) if checks else []
+    results: list[dict] = _run_checks_in_fresh_worktree(ctx, tip, checks, tip) if checks else []
     failed = any(result["result"] != "pass" for result in results)
     reasons = ["check_failed"] if failed else []
     at = iso_z(utcnow())
@@ -3422,7 +3864,11 @@ def cmd_check(ctx: Context, args):
         )
     changed = diff_facts["paths"]
     applicable = apply_check_paths(policy["effective"]["checks"], changed)
-    results = _run_checks_in_fresh_worktree(ctx, head_sha, applicable) if applicable else []
+    results = (
+        _run_checks_in_fresh_worktree(ctx, head_sha, applicable, base_sha)
+        if applicable
+        else []
+    )
     at = iso_z(utcnow())
     rows = [
         {
@@ -3460,6 +3906,14 @@ def cmd_check(ctx: Context, args):
 
 def cmd_review(ctx: Context, args):
     _require_positive_pr(args.pr)
+    reviewed_head = str(args.head).lower() if isinstance(args.head, str) else ""
+    if not _is_sha(reviewed_head):
+        raise UsageError("--head must be a full 40-hex commit SHA")
+    reviewed_base = None
+    if args.base is not None:
+        reviewed_base = str(args.base).lower()
+        if not _is_sha(reviewed_base):
+            raise UsageError("--base must be a full 40-hex commit SHA")
     policy = ctx.policy()
     root = ctx.state_root()
     _require_lease_readonly(root, args.token, utcnow())
@@ -3477,6 +3931,22 @@ def cmd_review(ctx: Context, args):
     base_sha = _gh_base_tip(
         ctx.repo, info["owner"], info["repo"], base_ref, code="gh_unreadable"
     )
+    reasons = []
+    if reviewed_head != head_sha:
+        reasons.append("moved_head")
+    if reviewed_base is not None and reviewed_base != base_sha:
+        reasons.append("moved_base")
+    if reasons:
+        raise DenyError(
+            reasons,
+            {
+                "detail": (
+                    "the reviewed head/base does not match the live PR pins: "
+                    f"reviewed head {reviewed_head}, live head {head_sha}; "
+                    f"reviewed base {reviewed_base}, live base {base_sha}"
+                )
+            },
+        )
     doc_path = Path(args.review_doc)
     try:
         data = doc_path.read_bytes()
@@ -3489,7 +3959,7 @@ def cmd_review(ctx: Context, args):
     receipt = {
         "kind": "review",
         "pr": args.pr,
-        "head_sha": head_sha,
+        "head_sha": reviewed_head,
         "base_sha": base_sha,
         "policy_sha": policy["policy_sha"],
         "verdict": args.verdict,
@@ -3766,6 +4236,7 @@ def cmd_dry_run(ctx: Context, args):
         ledger,
         proposal=getattr(args, "proposal", None),
         policy_sha=policy["policy_sha"],
+        default_branch=observation["default_branch"],
     )
     if selection["action"] == "resume":
         action, item, job, reasons, create_ready = "would_run", None, selection["job"], [], False
@@ -3960,6 +4431,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pr", type=int, required=True)
     p.add_argument("--verdict", choices=REVIEW_VERDICTS, required=True)
     p.add_argument("--review-doc", required=True)
+    p.add_argument("--head", required=True, help="the 40-hex commit SHA that was reviewed")
+    p.add_argument("--base", default=None, help="optional 40-hex base tip the review was performed against")
     p.set_defaults(handler=cmd_review)
 
     p = sub.add_parser("gate", parents=[global_parent])

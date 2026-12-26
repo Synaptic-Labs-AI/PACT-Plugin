@@ -121,6 +121,15 @@ class TestEvaluateMainHealth:
         assert result["state"] == "red"
         assert result["failing_checks"] == ["release"]
 
+    def test_cancelled_and_stale_conclusions_are_red(self):
+        for conclusion in ("cancelled", "stale"):
+            runs = [
+                {"name": "ci", "status": "completed", "conclusion": conclusion, "completed_at": T0, "id": 1},
+            ]
+            result = auto_mode.evaluate_main_health(_policy(), "psha", "tip1", runs, [])
+            assert result["state"] == "red", conclusion
+            assert result["failing_checks"] == ["ci"]
+
     def test_latest_completed_run_wins_over_older_failure(self):
         runs = [
             {"name": "ci", "status": "completed", "conclusion": "failure", "completed_at": T0, "id": 1},
@@ -361,6 +370,80 @@ class TestSelectNext:
         }
         no_ledger = auto_mode.select_next(policy, _main_health(), "tip1", issues, [], [], {}, [])
         assert "owner_answer" not in no_ledger["item"]
+
+    def test_started_item_exposes_prior_plan_path(self):
+        policy = _policy(motions=["bugs"])
+        issues = [{"number": 4, "title": "bug", "labels": ["bug"]}]
+        ledger = [
+            _job(job_id="j1", item_key="issue:4", plan_path="docs/plans/issue-4.md"),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row("answer", item_key="issue:4", text="continue", at="2026-12-26T12:10:00Z"),
+        ]
+        result = auto_mode.select_next(policy, _main_health(), "tip1", issues, [], [], {}, ledger)
+        assert result["action"] == "start"
+        assert result["item"]["plan_path"] == "docs/plans/issue-4.md"
+        no_plan = auto_mode.select_next(policy, _main_health(), "tip1", issues, [], [], {}, [])
+        assert no_plan["item"]["plan_path"] is None
+
+    def test_resume_job_view_carries_owner_answer(self):
+        policy = _policy(motions=["bugs"])
+        ledger = [
+            _job(job_id="j1", item_key="issue:4", stage="implemented"),
+            _row("answer", item_key="issue:4", text="use option b", at="2026-12-26T12:10:00Z"),
+        ]
+        result = auto_mode.select_next(policy, _main_health(), "tip1", [], [], [], {}, ledger)
+        assert result["action"] == "resume"
+        assert result["job"]["owner_answer"] == {
+            "text": "use option b",
+            "at": "2026-12-26T12:10:00Z",
+        }
+
+    def test_non_default_base_pr_is_not_selectable(self):
+        policy = _policy(motions=["backlog"])
+        prs = [
+            {
+                "number": 4,
+                "title": "release PR",
+                "author": "michael-wojcik",
+                "headRefOid": "h" * 40,
+                "baseRefName": "release/x",
+            },
+            {
+                "number": 5,
+                "title": "main PR",
+                "author": "michael-wojcik",
+                "headRefOid": "i" * 40,
+                "baseRefName": "main",
+            },
+        ]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            [],
+            prs,
+            [],
+            {4: ["src/a.py"], 5: ["src/a.py"]},
+            [],
+            default_branch="main",
+        )
+        assert result["action"] == "start"
+        assert result["item"]["item_key"] == "pr:5"
+        only_release = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            [],
+            [prs[0]],
+            [],
+            {4: ["src/a.py"]},
+            [],
+            default_branch="main",
+        )
+        assert only_release["action"] == "none"
+        assert only_release["skipped"] == [
+            {"item_key": "pr:4", "motion": "backlog", "reason": "non_default_base"}
+        ]
 
     def test_in_flight_job_resumes_before_new_work(self):
         policy = _policy(motions=["bugs"])
@@ -896,7 +979,7 @@ class TestClassifyBoundary:
             files=[_file("package.json")],
             paths=["package.json"],
             numstat={"package.json": {"added": 1, "deleted": 1, "binary": False}},
-            added_lines={"package.json": ['"requests": ">= 2.0"']},
+            added_lines={"package.json": ['"requests": "not-a-version"']},
             deleted_lines={"package.json": ['"requests": "1.0.0"']},
         )
         assert "unclassified" in self._classify(facts)
@@ -908,6 +991,159 @@ class TestClassifyBoundary:
             deleted_lines={"pyproject.toml": ['"requests>=1.0.0"']},
         )
         assert "unclassified" in self._classify(unparseable_dep)
+        garbage = _facts(
+            files=[_file("package.json")],
+            paths=["package.json"],
+            numstat={"package.json": {"added": 1, "deleted": 1, "binary": False}},
+            added_lines={"package.json": ["not a dependency line"]},
+            deleted_lines={"package.json": ['"requests": "1.0.0"']},
+        )
+        assert "unclassified" in self._classify(garbage)
+
+    def test_version_spec_variants_parse_and_detect_major(self):
+        for old, new in (
+            ('"requests": ">= 1.9.0"', '"requests": ">= 2.0.0"'),
+            ('"requests": "=1.9.0"', '"requests": "=2.0.0"'),
+            ('"requests": "v1.9.0"', '"requests": "v2.0.0"'),
+            ('"requests": "npm:other@^1.9.0"', '"requests": "npm:other@^2.0.0"'),
+        ):
+            facts = _facts(
+                files=[_file("package.json")],
+                paths=["package.json"],
+                numstat={"package.json": {"added": 1, "deleted": 1, "binary": False}},
+                added_lines={"package.json": [new]},
+                deleted_lines={"package.json": [old]},
+            )
+            classes = self._classify(facts)
+            assert "major_updates" in classes, (old, new)
+            assert "unclassified" not in classes, (old, new)
+
+    def test_scoped_package_json_key_is_parsed(self):
+        facts = _facts(
+            files=[_file("package.json")],
+            paths=["package.json"],
+            numstat={"package.json": {"added": 1, "deleted": 1, "binary": False}},
+            added_lines={"package.json": ['"@scope/widget": "^2.0.0",']},
+            deleted_lines={"package.json": ['"@scope/widget": "^1.9.0",']},
+        )
+        classes = self._classify(facts)
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_single_line_toml_array_parses(self):
+        facts = _facts(
+            files=[_file("pyproject.toml")],
+            paths=["pyproject.toml"],
+            numstat={"pyproject.toml": {"added": 1, "deleted": 1, "binary": False}},
+            added_lines={"pyproject.toml": ['dependencies = ["widget>=2.0.0", "other>=1.0"]']},
+            deleted_lines={"pyproject.toml": ['dependencies = ["widget>=1.0.0", "other>=1.0"]']},
+        )
+        classes = self._classify(facts)
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_go_mod_parses_require_and_replace(self):
+        facts = _facts(
+            files=[_file("go.mod")],
+            paths=["go.mod"],
+            numstat={"go.mod": {"added": 6, "deleted": 3, "binary": False}},
+            added_lines={
+                "go.mod": [
+                    "module example.com/m",
+                    "go 1.22",
+                    "require (",
+                    "\tgithub.com/foo/bar v2.0.0",
+                    ")",
+                    "replace github.com/a => github.com/b v2.1.0 // indirect",
+                ]
+            },
+            deleted_lines={
+                "go.mod": [
+                    "require (",
+                    "\tgithub.com/foo/bar v1.5.0",
+                    ")",
+                ]
+            },
+        )
+        classes = self._classify(facts)
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_go_sum_parses_module_version_lines(self):
+        facts = _facts(
+            files=[_file("go.sum")],
+            paths=["go.sum"],
+            numstat={"go.sum": {"added": 2, "deleted": 2, "binary": False}},
+            added_lines={
+                "go.sum": [
+                    "github.com/foo/bar v2.0.0 h1:abc=",
+                    "github.com/foo/bar v2.0.0/go.mod h1:def=",
+                ]
+            },
+            deleted_lines={
+                "go.sum": [
+                    "github.com/foo/bar v1.5.0 h1:old=",
+                    "github.com/foo/bar v1.5.0/go.mod h1:old2=",
+                ]
+            },
+        )
+        classes = self._classify(facts)
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_yarn_lock_version_lines_parse(self):
+        facts = _facts(
+            files=[_file("yarn.lock")],
+            paths=["yarn.lock"],
+            numstat={"yarn.lock": {"added": 5, "deleted": 5, "binary": False}},
+            added_lines={
+                "yarn.lock": [
+                    "foo@^2.0.0:",
+                    '  version "2.0.0"',
+                    '  resolved "https://registry.example/foo-2.0.0.tgz"',
+                    "  integrity sha512-abc",
+                    "  dependencies:",
+                ]
+            },
+            deleted_lines={
+                "yarn.lock": [
+                    "foo@^1.9.0:",
+                    '  version "1.9.0"',
+                    '  resolved "https://registry.example/foo-1.9.0.tgz"',
+                    "  integrity sha512-old",
+                    "  dependencies:",
+                ]
+            },
+        )
+        classes = self._classify(facts)
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_pnpm_lock_parses_version_and_resolution(self):
+        facts = _facts(
+            files=[_file("pnpm-lock.yaml")],
+            paths=["pnpm-lock.yaml"],
+            numstat={"pnpm-lock.yaml": {"added": 4, "deleted": 4, "binary": False}},
+            added_lines={
+                "pnpm-lock.yaml": [
+                    "  foo@2.0.0:",
+                    "    version: 2.0.0",
+                    "    resolution: {integrity: sha512-abc}",
+                    "    engines: {node: '>=18'}",
+                ]
+            },
+            deleted_lines={
+                "pnpm-lock.yaml": [
+                    "  foo@1.9.0:",
+                    "    version: 1.9.0",
+                    "    resolution: {integrity: sha512-old}",
+                    "    engines: {node: '>=18'}",
+                ]
+            },
+        )
+        classes = self._classify(facts)
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
 
     def test_structured_manifest_tokens_are_not_unparseable(self):
         facts = _facts(
@@ -1564,6 +1800,18 @@ class TestBoundaryHardeningMatrix:
         )
         assert "unclassified" in self._classify(drifted)
 
+    def test_path_with_control_characters_fails_closed_as_unclassified(self):
+        path = "pact-plugin/hooks/a\nb.py"
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+            added_lines={path: ["x"]},
+        )
+        classes = self._classify(facts)
+        assert "unclassified" in classes
+        assert "ci_scripts_instructions" in classes
+
     def test_submodule_mode_fails_closed_as_unclassified(self):
         path = "vendor/sub"
         facts = _facts(
@@ -1829,6 +2077,12 @@ class TestLeaseEdgeMatrix:
             is False
         )
 
+    def test_module_docstring_drops_dirty_tree_and_pins_documentation(self):
+        doc = auto_mode.__doc__ or ""
+        assert "dirty_tree" not in doc
+        assert "non_default_base" in doc
+        assert "Callers should pass the live" in auto_mode.select_next.__doc__
+
     def test_malformed_lease_records_are_not_live(self):
         for lease in ({"expires_at": "not-a-date"}, {}, "lease", None):
             assert auto_mode.lease_is_live(lease) is False
@@ -1854,6 +2108,10 @@ class TestGlobEdges:
     def test_unclosed_class_is_literal_and_star_does_not_cross_slash(self):
         assert auto_mode.glob_match("src/[unclosed.py", "src/[unclosed.py")
         assert auto_mode.glob_match("src/*.py", "src/a.py")
+
+    def test_dotall_glob_matches_paths_with_newlines(self):
+        assert auto_mode.glob_match("pact-plugin/hooks/**", "pact-plugin/hooks/a\nb.py")
+        assert auto_mode.glob_match("**/conftest.py", "dir/a\nb/conftest.py")
         assert not auto_mode.glob_match("src/*.py", "src/deep/a.py")
         assert auto_mode.glob_match("src/**/a.py", "src/deep/a.py")
         assert auto_mode.glob_match("src/**/a.py", "src/a.py")

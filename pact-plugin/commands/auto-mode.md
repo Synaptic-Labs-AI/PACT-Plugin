@@ -28,10 +28,13 @@ Every subcommand prints one JSON object on stdout. Branch on the JSON fields, no
   - `check --main` exit 1 means the local main checks ran and are red: record it and continue the run.
   - `check --pr` exit 1 whose `reasons` include a `boundary:` reason is terminal for the item: park it with `--needs boundary`, without running `review` or `gate`.
   - `check --pr` exit 1 with `check_failed` continues to `review` and `gate`; the gate deny path parks.
+  - `review --head` exit 1 with `moved_head` or `moved_base` writes no receipt: re-run peer-review's review at the live PR head, then `check` and `review` again.
 - exit 2 — command-line misuse; `error: "usage"` and `detail`.
 - exit 3 — an unreadable or unwritable fact; `error` and `detail`. Everything unreadable denies. A non-JSON exit 1 is unreadable too, never a decision.
 
 On any exit 3: report `error` and `detail`, release the lease with `end --token <t>` when one is held and the error is not `lease_lost` or `state_unwritable`, and stop. Never read an unreadable result as green, red, or empty.
+
+Policy checks run with `PACT_AUTO_MODE_BASE_SHA` and `PACT_AUTO_MODE_HEAD_SHA` set to the base and head commits under test; the shipped `instruction-tests` check diffs against `PACT_AUTO_MODE_BASE_SHA` rather than a local branch ref. For `check --main`, the base equals the tip, so the diff is empty and passes.
 
 ## Run loop
 
@@ -46,13 +49,14 @@ On any exit 3: report `error` and `detail`, release the lease with `end --token 
    - `resume` — resume the in-flight `job` at its recorded `stage` (see Resume).
    - `none` — report `reason`. When `create_ready` is true, one `select --proposal "<idea>"` may propose a new item before giving up; otherwise go to step 9.
    - `start` — continue with `item` at step 4.
+   Only PRs whose base is the repository's default branch are selectable in v1; a PR with a different base is skipped with reason `non_default_base`.
 
 4. **Worktree.** Create or reuse the job worktree and use it for the whole job.
    - When `item` has no `pr_number`, create or reuse `.worktrees/<branch>` on branch `auto-mode/<motion>-<item-slug>`, following the `worktree-setup` skill (`{plugin_root}/skills/worktree-setup/SKILL.md`), which resolves the main checkout from the common git dir: `git worktree add`, the `.venv` symlink, and the ignore entry. Do not ask the branch-already-exists question; a deterministic branch name avoids it. On an unexpected collision, park the item (answer table row 14).
-   - When `item` has a `pr_number` (a trusted open PR selected as `pr:<n>` by `backlog`, `stack`, or a stale merge-ready re-gate), create a detached worktree at the item's `head_sha`, for example `git worktree add --detach .worktrees/auto-mode-pr-<n> <head_sha>`, with the `.venv` symlink. Do not create a branch and never open a second PR: the existing PR is this job's PR.
+   - When `item` has a `pr_number` (a trusted open PR selected as `pr:<n>` by `backlog`, `stack`, or a stale merge-ready re-gate), first fetch the trusted PR head so its commit is local: the script never fetches a PR head, and `check --pr` exits 3 `ref_unreadable` while the head commit is absent. For example run `git fetch origin refs/pull/<n>/head` (or fetch the PR's head ref) and check that `git rev-parse FETCH_HEAD` is the item's `head_sha`; if the PR head moved since `select`, re-run `select` to refresh the item, and if the fetch fails or leaves no local commit, park the item with `--needs access`. Then create a detached worktree at the item's `head_sha`, for example `git worktree add --detach .worktrees/auto-mode-pr-<n> <head_sha>`, with the `.venv` symlink. When that path already exists (a stale re-gate), reuse it — `git -C .worktrees/auto-mode-pr-<n> checkout --detach <head_sha>` for a registered worktree of this repository, or remove and re-add it (`git worktree remove --force <path>` then `git worktree add --detach <path> <head_sha>`) — and never fail on an existing path. Do not create a branch and never open a second PR: the existing PR is this job's PR.
    All remaining steps for this job run with the `Bash` cwd at the job worktree, and every teammate prompt passes absolute paths inside it.
 
-5. **Record the job.** The title comes from an issue or PR, so it is untrusted text. Pass it literally through a quoted heredoc whose delimiter line does not occur in the title (`<<'PACT_AUTO_MODE_TITLE_EOF'` when it does not), never inside double quotes or an unquoted expansion. For an item with no `pr_number` (the delimiter line and body start at column 0; only the item's title line is replaced):
+5. **Record the job.** The title comes from an issue or PR, so it is untrusted text. Before writing it, check the title's lines for the heredoc delimiter and pick a quoted delimiter line that does not occur in the title: start from `PACT_AUTO_MODE_TITLE_EOF` and while any title line equals it, append a suffix until none does. Never write the title inside double quotes or an unquoted expansion, and never let a title line equal the delimiter. If no safe delimiter can be chosen, write the title to a file with a file tool and pass that file through a quoted command substitution (`--title "$(cat <path>)"`) so the shell never parses the title. For an item with no `pr_number` (the delimiter line and body start at column 0; only the item's title line is replaced; the example uses the base delimiter, assumed absent from the title):
 
 ```
 python3 "{plugin_root}/scripts/auto_mode.py" job --token <t> --item <item_key> --motion <motion> --stage planned --title "$(cat <<'PACT_AUTO_MODE_TITLE_EOF'
@@ -63,17 +67,18 @@ PACT_AUTO_MODE_TITLE_EOF
 
    For a PR-sourced item (`pr_number` present), use the same quoted-heredoc `--title` and pass `--pr <n> --stage implemented --worktree <abs path>` in place of `--opens-pr --stage planned --branch <branch>`: omit `--opens-pr` and `--branch`, because this job opens no new PR. Use `item_key`, `motion`, `title` (and `pr_number` for the `--pr` value) from the `select` result. A refusal (`reasons`) — report it and go to step 9.
 
-6. **plan-mode.** Items with no `pr_number` only: a PR-sourced item skips steps 6 and 7 and continues at step 8. Read `{plugin_root}/commands/plan-mode.md` and follow it in the job worktree, answering every checkpoint from the answer table below. Record the plan path with the same `job` call plus `--stage planned --plan-path <path>`.
+6. **plan-mode.** Items with no `pr_number` only: a PR-sourced item skips steps 6 and 7 and continues at step 8. When the `select` payload or the resume job view carries a `plan_path` for this item, reuse that plan and continue from it — skip the existing-plan question (answer table row 1). Read `{plugin_root}/commands/plan-mode.md` and follow it in the job worktree, answering every checkpoint from the answer table below. Record the plan path with the same `job` call plus `--stage planned --plan-path <path>`.
 
 7. **Workflow choice.** Items with no `pr_number` only. Choose `orchestrate` when variety is above 6 or the work spans multiple domains; choose `comPACT` when variety is Low (4–6) or the work is single-domain. Read `{plugin_root}/commands/orchestrate.md` or `{plugin_root}/commands/comPACT.md` and follow it in the job worktree, answering every checkpoint from the answer table below. When the work is implemented, record `stage: implemented` with the same `job` call plus `--stage implemented`.
 
 8. **peer-review, then gate.** Read `{plugin_root}/commands/peer-review.md` and follow it in the job worktree, answering every checkpoint from the answer table below and stopping before Step 7 (Merge Authorization). For a PR-sourced item, peer-review reviews the existing PR at the detached `head_sha`. When peer-review states "Ready to merge" or "Changes requested":
-   - Record `stage: reviewed`, the PR number and the review document path with the same `job` call plus `--stage reviewed --pr <n> --review-doc <path>`.
+   - The reviewed head is the PR head commit peer-review actually reviewed: the job worktree HEAD (`git rev-parse HEAD` in the job worktree) for a new-PR item, and the item's `head_sha` (confirmed equal to the worktree HEAD) for a PR-sourced item.
+   - Record `stage: reviewed`, the PR number, the reviewed head and the review document path with the same `job` call plus `--stage reviewed --pr <n> --head <reviewed-head> --review-doc <path>`. Do this on every review, including a re-review, so `review_doc` stays current for resume.
    - Run `python3 "{plugin_root}/scripts/auto_mode.py" check --token <t> --pr <n>`. When its result is exit 1 with a `reasons` entry starting `boundary:`, park the item with `--needs boundary` (see the park branch below) without running `review` or `gate`. Otherwise, including `check_failed`, continue.
-   - Run `python3 "{plugin_root}/scripts/auto_mode.py" review --token <t> --pr <n> --verdict <merge-ready|changes-requested> --review-doc <path>`.
+   - Run `python3 "{plugin_root}/scripts/auto_mode.py" review --token <t> --pr <n> --head <reviewed-head> --verdict <merge-ready|changes-requested> --review-doc <path>`. A `moved_head` or `moved_base` exit 1 means the live PR head or base tip is not the reviewed head: no receipt is written, so re-run peer-review at the live PR head, then `check` and `review` again with the new reviewed head.
    - Run `python3 "{plugin_root}/scripts/auto_mode.py" gate --token <t> --pr <n>`.
    - `allow` — run `python3 "{plugin_root}/scripts/auto_mode.py" job-end --token <t> --job <job_id> --outcome merge-ready`. The PR stays open, parked for the owner's merge. Loop to step 2 for the next item.
-   - `deny` whose `reasons` include `moved_head` or `moved_base` — re-run the job's checks and review at the current head and base: on a moved head, re-run peer-review's review on the new head; on a moved base, re-run the review against the new base tip. Then run `check`, `review` and `gate` again; when re-running `review`, reuse the review-doc path from the job's `review_doc` field unless peer-review wrote a new document. The lease TTL bounds this loop.
+   - `deny` whose `reasons` include `moved_head` or `moved_base` — re-run the job's checks and review at the current head and base: on a moved head, re-run peer-review's review on the new head; on a moved base, re-run the review against the new base tip. Then run `check`, `review` and `gate` again with the new reviewed head; when re-running `review`, reuse the review-doc path from the job's `review_doc` field unless peer-review wrote a new document. There is no automatic retry cap for this loop: the lease TTL is renewed by step 1's `heartbeat`, so it does not bound the loop. It ends when the head and base stop moving and the gate no longer denies with `moved_head`/`moved_base`, on a non-moved denial (park), or when the owner interrupts.
    - Any other `deny` — run `python3 "{plugin_root}/scripts/auto_mode.py" park --token <t> --item <key> --needs boundary --reason "<reasons>" --tried "<what was done>" --recommendation "<what a person should do>"` (use `--needs owner` when no `boundary:` reason is present), then `job-end --token <t> --job <job_id> --outcome parked` (or `denied`). Loop to step 2.
    - A `check --pr` boundary refusal, an unanswerable checkpoint, a comPACT ambiguity, a plan collision, or a boundary you judge beyond auto-mode — `park --token <t> --item <key> --needs <boundary|owner> --tried "<what was done>" --recommendation "<what a person should do>"` (use `boundary` for a boundary refusal or boundary judgment, `owner` otherwise), then `job-end --token <t> --job <job_id> --outcome parked`. Continue with the next item at step 2.
 
@@ -83,11 +88,11 @@ Stopping limits: `nothing_actionable`, `cap_reached`, `lease_lost`, a policy ref
 
 ## Resume
 
-A later run's `select` returns an in-flight job first. Re-enter it at its recorded `stage`, in its recorded worktree and branch (a PR-sourced job keeps its existing PR and never opens another):
+A later run's `select` returns an in-flight job first; its `job` view carries the recorded pointer fields (`plan_path`, `review_doc`) and `owner_answer` (the latest owner answer). Re-enter it at its recorded `stage`, in its recorded worktree and branch (a PR-sourced job keeps its existing PR and never opens another):
 
 - `planned` — continue at step 7 with the recorded plan.
 - `implemented` — continue at step 8.
-- `reviewed` — continue at step 8 from `check`. When `review` must be re-run after a moved head or base, reuse the review-doc path from the job's `review_doc` field unless peer-review writes a new document.
+- `reviewed` — continue at step 8 from `check`; the reviewed head is the recorded `head_sha` (the job worktree HEAD). When `review` must be re-run after a moved head or base, re-run peer-review at the live PR head, reuse the review-doc path from the job's `review_doc` field unless peer-review writes a new document, and record the review again with `job --stage reviewed --pr <n> --head <reviewed-head> --review-doc <path>`.
 - No recorded pointer — restart at plan-mode (step 6) in its worktree when one exists; otherwise re-run the job from selection.
 
 ## Answer table for workflow checkpoints
@@ -96,8 +101,8 @@ Every `AskUserQuestion` the followed workflow commands raise is answered from th
 
 | # | Workflow checkpoint | Fixed auto-mode answer |
 |---|---|---|
-| 1 | plan-mode existing-plan question (`PENDING APPROVAL` / `APPROVED` / `IN_PROGRESS` overwrite/rename/cancel) | **Park**. A resumed job with its own recorded plan path skips this question and continues from the plan. |
-| 2 | plan-mode "Open Questions > Require User Decision" decision questions | Answer from policy `rules`, the item's plan, the latest owner answer on the select item's `owner_answer` field, or recorded owner answers when unambiguously settled; otherwise **park**. |
+| 1 | plan-mode existing-plan question (`PENDING APPROVAL` / `APPROVED` / `IN_PROGRESS` overwrite/rename/cancel) | **Park** only when no `plan_path` is available. A resumed job with its own recorded plan path skips this question and continues from the plan; an item whose `select` payload carries a `plan_path` from a prior job reuses that plan and skips this question. |
+| 2 | plan-mode "Open Questions > Require User Decision" decision questions | Answer from policy `rules`, the item's plan, the latest owner answer on the select item's `owner_answer` field (or, on resume, the job view's `owner_answer` field), or recorded owner answers when unambiguously settled; otherwise **park**. |
 | 3 | plan-mode Phase 4 "await user approval or feedback" (no tool call) | **Implicit approval of the plan plan-mode recommends**; proceed to orchestrate/comPACT. |
 | 4 | plan-mode recommends an alternative command (e.g., trivial task → comPACT) | **Follow the recommendation** (hand off to comPACT). |
 | 5 | orchestrate Low-variety offer: "This task appears routine. Which workflow?" with options "comPACT (Recommended)" / "Full orchestrate" | **"comPACT (Recommended)"** — variety Low (4–6) → comPACT; higher → orchestrate. Pick orchestrate vs comPACT after the plan by the same rule. |
