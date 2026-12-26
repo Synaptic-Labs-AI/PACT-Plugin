@@ -234,14 +234,29 @@ CI_SCRIPT_JUDGE_GLOBS = (
     "bench/constraints.txt",
     # pytest/python auto-loaded code and config in the trees checks execute in.
     # Nested pyproject/tox/setup.cfg are limited to pact-plugin so bench fixture
-    # pyproject files do not become boundary.
+    # pyproject files do not become boundary. Ruff discovers ruff.toml /
+    # .ruff.toml / pyproject.toml per linted path; pytest 9.2 discovers
+    # pytest.toml / .pytest.toml / pytest.ini / .pytest.ini / pyproject.toml /
+    # tox.ini / setup.cfg walking up from cwd and stops at the first found.
     "conftest.py",
     "pytest.ini",
+    "pytest.toml",
+    ".pytest.toml",
+    ".pytest.ini",
+    "ruff.toml",
+    ".ruff.toml",
+    "setup.cfg",
+    "tox.ini",
     "sitecustomize.py",
     "usercustomize.py",
     "*.pth",
     "pact-plugin/**/conftest.py",
     "pact-plugin/**/pytest.ini",
+    "pact-plugin/**/pytest.toml",
+    "pact-plugin/**/.pytest.toml",
+    "pact-plugin/**/.pytest.ini",
+    "pact-plugin/**/ruff.toml",
+    "pact-plugin/**/.ruff.toml",
     "pact-plugin/**/pyproject.toml",
     "pact-plugin/**/setup.cfg",
     "pact-plugin/**/tox.ini",

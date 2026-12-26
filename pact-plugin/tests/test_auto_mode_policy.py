@@ -242,3 +242,102 @@ class TestShippedPolicy:
         doc = _base_doc()
         doc["schema_version"] = 1
         assert auto_mode.validate_policy(copy.deepcopy(doc))[1] is None
+
+
+class TestPolicyValidationCompleteness:
+    def test_non_table_document_rejected(self):
+        for doc in ([], "policy", None, 7):
+            effective, detail = auto_mode.validate_policy(doc)
+            assert effective is None
+            assert "TOML table" in detail
+
+    def test_empty_motions_subset_is_an_ordered_subset(self):
+        doc = _base_doc()
+        doc["motions"] = []
+        assert _effective(doc)["motions"] == []
+
+    @pytest.mark.parametrize("value", ["bugs", [1], [None], {"bugs": True}])
+    def test_motions_must_be_a_string_array(self, value):
+        doc = _base_doc()
+        doc["motions"] = value
+        assert auto_mode.validate_policy(doc)[0] is None
+
+    @pytest.mark.parametrize("key", ["trusted_authors", "judges", "boundary_extra_paths", "rules"])
+    def test_required_string_arrays_reject_non_list(self, key):
+        doc = _base_doc()
+        doc[key] = "not-a-list"
+        assert auto_mode.validate_policy(doc)[0] is None
+
+    @pytest.mark.parametrize("key", ["trusted_authors", "judges", "boundary_extra_paths", "rules"])
+    def test_required_string_arrays_reject_empty_or_non_string_entries(self, key):
+        for bad in ([""], ["   "], [3]):
+            doc = _base_doc()
+            doc[key] = bad
+            assert auto_mode.validate_policy(doc)[0] is None, (key, bad)
+
+    def test_checks_must_be_a_list_of_tables(self):
+        for bad in ("true", [3], ["not-a-table"]):
+            doc = _base_doc()
+            doc["checks"] = bad
+            assert auto_mode.validate_policy(doc)[0] is None
+
+    def test_check_name_and_paths_validation(self):
+        for bad_check in (
+            {"name": "", "run": "true"},
+            {"name": "  ", "run": "true"},
+            {"name": "c", "run": 3},
+            {"name": "c", "run": "true", "paths": "src/**"},
+            {"name": "c", "run": "true", "paths": [""]},
+        ):
+            doc = _base_doc()
+            doc["checks"] = [bad_check]
+            assert auto_mode.validate_policy(doc)[0] is None, bad_check
+
+    @pytest.mark.parametrize("value", [1.5, "1", None])
+    def test_cap_and_schema_version_reject_non_integers(self, value):
+        doc = _base_doc()
+        doc["open_pr_cap"] = value
+        assert auto_mode.validate_policy(doc)[0] is None
+        doc = _base_doc()
+        doc["schema_version"] = value
+        assert auto_mode.validate_policy(doc)[0] is None
+
+    def test_security_label_must_be_nonempty_string(self):
+        for bad in ("", "   ", 5, None):
+            doc = _base_doc()
+            doc["security_label"] = bad
+            assert auto_mode.validate_policy(doc)[0] is None, bad
+
+    def test_motion_labels_table_and_values_validation(self):
+        doc = _base_doc()
+        doc["motion_labels"] = []
+        assert auto_mode.validate_policy(doc)[0] is None
+        doc = _base_doc()
+        doc["motion_labels"] = {"bugs": "bug"}
+        assert auto_mode.validate_policy(doc)[0] is None
+        doc = _base_doc()
+        doc["motion_labels"] = {"bugs": [""]}
+        assert auto_mode.validate_policy(doc)[0] is None
+
+    def test_climb_targets_table_and_field_validation(self):
+        for bad in (
+            "perf",
+            [3],
+            [{"id": "", "title": "one"}],
+            [{"id": "a", "title": ""}],
+            [{"id": "a"}],
+        ):
+            doc = _base_doc()
+            doc["climb_targets"] = bad
+            assert auto_mode.validate_policy(doc)[0] is None, bad
+        doc = _base_doc()
+        doc["climb_targets"] = []
+        assert _effective(doc)["climb_targets"] == []
+
+    def test_optional_security_and_motion_labels_unknown_keys_fail_closed(self):
+        doc = _base_doc()
+        doc["security_extra"] = True
+        assert auto_mode.validate_policy(doc)[0] is None
+        doc = _base_doc()
+        doc["motion_labels"] = {"climb": ["x"]}
+        assert "motion_labels" in auto_mode.validate_policy(doc)[1]

@@ -821,12 +821,26 @@ class TestClassifyBoundary:
         for path in (
             "conftest.py",
             "pytest.ini",
+            "pytest.toml",
+            ".pytest.toml",
+            ".pytest.ini",
+            "ruff.toml",
+            ".ruff.toml",
+            "setup.cfg",
+            "tox.ini",
             "sitecustomize.py",
             "usercustomize.py",
             "auto.pth",
             "pact-plugin/conftest.py",
             "pact-plugin/tests/conftest.py",
             "pact-plugin/pytest.ini",
+            "pact-plugin/pytest.toml",
+            "pact-plugin/.pytest.toml",
+            "pact-plugin/.pytest.ini",
+            "pact-plugin/ruff.toml",
+            "pact-plugin/.ruff.toml",
+            "pact-plugin/tests/.pytest.ini",
+            "pact-plugin/tests/.ruff.toml",
             "pact-plugin/pyproject.toml",
             "pact-plugin/setup.cfg",
             "pact-plugin/tox.ini",
@@ -841,7 +855,10 @@ class TestClassifyBoundary:
                 added_lines={path: ["x"]},
             )
             assert "ci_scripts_instructions" in self._classify(facts), path
-        for path in ("setup.cfg", "tox.ini", "bench/tasks/t1/fixture/pyproject.toml"):
+        for path in (
+            "bench/tasks/t1/fixture/pyproject.toml",
+            "pact-plugin/commands/orchestrate.md",
+        ):
             facts = _facts(
                 files=[_file(path, status="A", old_mode="000000", new_mode="100644")],
                 paths=[path],
@@ -1126,3 +1143,688 @@ class TestRenderDigest:
         assert "STALE PR #6" in text
         assert "re-gate needed" in text
         assert "h" * 40 in text and "moved_head" in text
+
+
+# ---------------------------------------------------------------------------
+# R17 resume precedence and motion-classifier edges
+# ---------------------------------------------------------------------------
+
+
+class TestResumePrecedence:
+    def test_resume_beats_cap_reached_at_zero_cap(self):
+        policy = _policy(motions=["bugs"], open_pr_cap=0)
+        issues = [{"number": 1, "title": "bug", "labels": ["bug"]}]
+        ledger = [_job(job_id="j1", item_key="issue:4", stage="implemented")]
+        result = auto_mode.select_next(
+            policy, _main_health(), "tip1", issues, [], [], {}, ledger
+        )
+        assert result["action"] == "resume"
+        assert result["reason"] is None
+        assert result["job"]["job_id"] == "j1"
+
+    def test_resume_beats_cap_reached_with_owned_open_pr_and_unfinished_job(self):
+        policy = _policy(motions=["bugs"], open_pr_cap=1)
+        prs = [{"number": 5, "author": "michael-wojcik"}]
+        ledger = [
+            _job(job_id="j0", item_key="pr:5", pr=5),
+            _row("job-end", job_id="j0", outcome="merge-ready"),
+            _job(job_id="j1", item_key="issue:4", stage="planned"),
+        ]
+        result = auto_mode.select_next(
+            policy, _main_health(), "tip1", [], prs, [], {}, ledger
+        )
+        assert result["action"] == "resume"
+        assert result["job"]["job_id"] == "j1"
+        assert result["cap"]["open_auto_owned"] == 1
+        assert result["cap"]["unfinished_jobs"] == 1
+
+    def test_oldest_open_job_resumes_first(self):
+        policy = _policy(motions=["bugs"])
+        ledger = [
+            _job(job_id="j-old", item_key="issue:2", stage="planned"),
+            _job(job_id="j-new", item_key="issue:1", stage="implemented"),
+        ]
+        result = auto_mode.select_next(
+            policy, _main_health(), "tip1", [], [], [], {}, ledger
+        )
+        assert result["action"] == "resume"
+        assert result["job"]["job_id"] == "j-old"
+
+
+class TestClassifyMotionEdges:
+    def test_pr_files_rule_requires_a_nonempty_all_dependency_file_list(self):
+        policy = _policy()
+        base = {"kind": "pr", "author": "michael-wojcik", "owned": False}
+        assert auto_mode.classify_motion(
+            dict(base, files=["pyproject.toml", "src/app.py"]), policy
+        ) == ["backlog"]
+        assert auto_mode.classify_motion(dict(base, files=None), policy) == ["backlog"]
+        assert auto_mode.classify_motion(dict(base, files=[]), policy) == ["backlog"]
+        assert auto_mode.classify_motion(
+            dict(base, files=["src/app.py"]), policy
+        ) == ["backlog"]
+
+    def test_renovate_and_dependabot_are_stack_when_trusted(self):
+        for bot in ("dependabot[bot]", "renovate[bot]"):
+            policy = _policy(trusted_authors=[bot])
+            matches = auto_mode.classify_motion(
+                {"kind": "pr", "author": bot, "owned": False, "files": ["src/app.py"]},
+                policy,
+            )
+            assert matches == ["stack"], bot
+
+    def test_owned_or_untrusted_pr_never_matches_backlog_or_stack(self):
+        policy = _policy()
+        for extra in (
+            {"author": "michael-wojcik", "owned": True},
+            {"author": "stranger", "owned": False},
+        ):
+            assert auto_mode.classify_motion(
+                {"kind": "pr", "files": ["src/app.py"], **extra}, policy
+            ) == []
+
+
+# ---------------------------------------------------------------------------
+# Structural diff / numstat parsing hardening matrix
+# ---------------------------------------------------------------------------
+
+
+class TestParserHardeningMatrix:
+    def test_no_newline_marker_and_omitted_counts(self):
+        diff = (
+            "diff --git a/src/a.py b/src/a.py\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/src/a.py\n"
+            "+++ b/src/a.py\n"
+            "@@ -1 +1 @@\n"
+            "-old\n"
+            "\\ No newline at end of file\n"
+            "+new\n"
+            "\\ No newline at end of file\n"
+        )
+        added, deleted = auto_mode.parse_diff_lines(diff)
+        assert added == {"src/a.py": ["new"]}
+        assert deleted == {"src/a.py": ["old"]}
+
+    def test_zero_count_and_deletion_only_hunks(self):
+        new_file = (
+            "diff --git a/src/new.py b/src/new.py\n"
+            "new file mode 100644\n"
+            "--- /dev/null\n"
+            "+++ b/src/new.py\n"
+            "@@ -0,0 +1,2 @@\n"
+            "+one\n"
+            "+two\n"
+        )
+        added, deleted = auto_mode.parse_diff_lines(new_file)
+        assert added == {"src/new.py": ["one", "two"]}
+        assert deleted == {"src/new.py": []}
+        gone_file = (
+            "diff --git a/src/gone.py b/src/gone.py\n"
+            "deleted file mode 100644\n"
+            "--- a/src/gone.py\n"
+            "+++ /dev/null\n"
+            "@@ -1,2 +0,0 @@\n"
+            "-one\n"
+            "-two\n"
+        )
+        added, deleted = auto_mode.parse_diff_lines(gone_file)
+        assert added == {"src/gone.py": []}
+        assert deleted == {"src/gone.py": ["one", "two"]}
+
+    def test_multi_file_diff_splits_each_file_and_keeps_added_headers_as_content(self):
+        diff = (
+            "diff --git a/src/a.py b/src/a.py\n"
+            "--- a/src/a.py\n"
+            "+++ b/src/a.py\n"
+            "@@ -0,0 +1,2 @@\n"
+            "+++ /dev/null\n"
+            "+tail\n"
+            "diff --git a/src/b.py b/src/b.py\n"
+            "--- a/src/b.py\n"
+            "+++ b/src/b.py\n"
+            "@@ -1 +1 @@\n"
+            "-old\n"
+            "+new\n"
+        )
+        added, deleted = auto_mode.parse_diff_lines(diff)
+        assert added == {"src/a.py": ["++ /dev/null", "tail"], "src/b.py": ["new"]}
+        assert deleted == {"src/a.py": [], "src/b.py": ["old"]}
+
+    def test_unexpected_line_after_completed_hunk_raises(self):
+        diff = (
+            "diff --git a/src/a.py b/src/a.py\n"
+            "--- a/src/a.py\n"
+            "+++ b/src/a.py\n"
+            "@@ -0,0 +1,1 @@\n"
+            "+one\n"
+            "+extra\n"
+        )
+        with pytest.raises(auto_mode.DiffParseError):
+            auto_mode.parse_diff_lines(diff)
+
+    def test_quoted_path_escape_decoding_and_refusals(self):
+        assert auto_mode._unquote_c_path(r'"a\tb\"c\\d"') == 'a\tb"c\\d'
+        assert auto_mode._unquote_c_path(r'"p\303\244th.py"') == "p\u00e4th.py"
+        for bad in (r'"a\q"', r'"a\12"', r'"a\377"', '"abc', r'"abc\"'):
+            with pytest.raises(auto_mode.DiffParseError):
+                auto_mode._unquote_c_path(bad)
+
+    def test_header_path_requires_prefix_and_nonempty_name(self):
+        assert auto_mode._header_path("--- /dev/null", "a/") is None
+        with pytest.raises(auto_mode.DiffParseError):
+            auto_mode._header_path("--- b/x.py", "a/")
+        with pytest.raises(auto_mode.DiffParseError):
+            auto_mode._header_path("--- a/", "a/")
+
+    def test_numstat_malformed_records_raise(self):
+        for bad in ("x", "1\t2\t", "a\tb\tpath"):
+            with pytest.raises(ValueError):
+                auto_mode.parse_numstat(bad)
+
+
+# ---------------------------------------------------------------------------
+# Boundary classifier hardening matrix and gate ordering
+# ---------------------------------------------------------------------------
+
+
+class TestBoundaryHardeningMatrix:
+    def _classify(self, facts, policy=None):
+        return auto_mode.classify_boundary(facts, policy or _policy())
+
+    def test_submodule_mode_fails_closed_as_unclassified(self):
+        path = "vendor/sub"
+        facts = _facts(
+            files=[_file(path, status="M", old_mode="160000", new_mode="160000")],
+            paths=[path],
+            numstat={path: {"added": 1, "deleted": 1, "binary": False}},
+        )
+        assert "unclassified" in self._classify(facts)
+
+    def test_empty_judges_list_cannot_disable_builtin_boundaries(self):
+        policy = _policy(judges=[], boundary_extra_paths=[])
+        builtin = _facts(
+            files=[
+                _file(
+                    ".claude/settings.json",
+                    status="A",
+                    old_mode="000000",
+                    new_mode="100644",
+                )
+            ],
+            paths=[".claude/settings.json"],
+            numstat={
+                ".claude/settings.json": {"added": 1, "deleted": 0, "binary": False}
+            },
+            added_lines={".claude/settings.json": ["{}"]},
+        )
+        classes = self._classify(builtin, policy)
+        assert "permissions" in classes
+        assert "ci_scripts_instructions" in classes
+        product = _facts(
+            files=[_file("pact-plugin/commands/orchestrate.md")],
+            paths=["pact-plugin/commands/orchestrate.md"],
+            numstat={
+                "pact-plugin/commands/orchestrate.md": {
+                    "added": 1,
+                    "deleted": 1,
+                    "binary": False,
+                }
+            },
+            added_lines={"pact-plugin/commands/orchestrate.md": ["text"]},
+            deleted_lines={"pact-plugin/commands/orchestrate.md": ["old"]},
+        )
+        assert self._classify(product, policy) == []
+
+    def test_missing_numstat_for_test_path_fails_closed(self):
+        path = "pact-plugin/tests/test_x.py"
+        facts = _facts(
+            files=[_file(path)],
+            paths=[path],
+            numstat={},
+            added_lines={path: ["def test_a():", "    assert True"]},
+            deleted_lines={path: ["def test_a():", "    assert True"]},
+        )
+        classes = self._classify(facts)
+        assert "unclassified" in classes
+        assert "fewer_tests" not in classes
+
+    def test_grown_test_file_and_deleted_test_file(self):
+        grown = _facts(
+            files=[_file("pact-plugin/tests/test_x.py")],
+            paths=["pact-plugin/tests/test_x.py"],
+            numstat={
+                "pact-plugin/tests/test_x.py": {
+                    "added": 4,
+                    "deleted": 1,
+                    "binary": False,
+                }
+            },
+            added_lines={
+                "pact-plugin/tests/test_x.py": [
+                    "def test_b():",
+                    "    assert True",
+                    "def test_c():",
+                    "    assert True",
+                ]
+            },
+            deleted_lines={"pact-plugin/tests/test_x.py": ["def test_a():"]},
+        )
+        assert "fewer_tests" not in self._classify(grown)
+        deleted = _facts(
+            files=[
+                _file(
+                    "pact-plugin/tests/test_x.py",
+                    status="D",
+                    old_mode="100644",
+                    new_mode="000000",
+                )
+            ],
+            paths=["pact-plugin/tests/test_x.py"],
+            numstat={
+                "pact-plugin/tests/test_x.py": {
+                    "added": 0,
+                    "deleted": 4,
+                    "binary": False,
+                }
+            },
+        )
+        classes = self._classify(deleted)
+        assert "fewer_tests" in classes
+        assert "ci_scripts_instructions" in classes
+        assert "unclassified" not in classes
+
+    def test_major_update_detects_constraints_and_refuses_a_downgrade(self):
+        bumped = _facts(
+            files=[_file("constraints-ci.txt")],
+            paths=["constraints-ci.txt"],
+            numstat={"constraints-ci.txt": {"added": 1, "deleted": 1, "binary": False}},
+            added_lines={"constraints-ci.txt": ["widget==2.0.0"]},
+            deleted_lines={"constraints-ci.txt": ["widget==1.9.0"]},
+        )
+        assert "major_updates" in self._classify(bumped)
+        downgraded = _facts(
+            files=[_file("pyproject.toml")],
+            paths=["pyproject.toml"],
+            numstat={"pyproject.toml": {"added": 1, "deleted": 1, "binary": False}},
+            added_lines={"pyproject.toml": ['widget = "1.9.0"']},
+            deleted_lines={"pyproject.toml": ['widget = "2.0.0"']},
+        )
+        assert "major_updates" not in self._classify(downgraded)
+
+    def test_combined_paths_report_classes_in_fixed_order(self):
+        files = [
+            _file(
+                ".claude/settings.json",
+                status="A",
+                old_mode="000000",
+                new_mode="100644",
+            ),
+            _file(".env", status="A", old_mode="000000", new_mode="100644"),
+            _file("CHANGELOG.md"),
+        ]
+        paths = [entry["path"] for entry in files]
+        facts = _facts(
+            files=files,
+            paths=paths,
+            numstat={
+                ".claude/settings.json": {"added": 1, "deleted": 0, "binary": False},
+                ".env": {"added": 1, "deleted": 0, "binary": False},
+                "CHANGELOG.md": {"added": 1, "deleted": 1, "binary": False},
+            },
+            added_lines={
+                ".claude/settings.json": ["{}"],
+                ".env": ["X=1"],
+                "CHANGELOG.md": ["# new"],
+            },
+            deleted_lines={"CHANGELOG.md": ["# old"]},
+        )
+        assert self._classify(facts) == [
+            "permissions",
+            "secrets",
+            "releases",
+            "ci_scripts_instructions",
+        ]
+
+
+class TestGateDecisionOrdering:
+    def test_full_reason_set_is_ordered_fixed_then_boundary_classes(self):
+        ledger = [
+            _receipt(
+                kind="check",
+                name="lint",
+                result="fail",
+                exit_code=1,
+                output_digest="d",
+                head_sha="x" * 40,
+                policy_sha="q" * 40,
+            ),
+            _receipt(
+                kind="review",
+                verdict="changes-requested",
+                output_digest="r",
+                base_sha="c" * 40,
+            ),
+        ]
+        facts = _facts(
+            files=[
+                _file(
+                    ".claude/settings.json",
+                    status="A",
+                    old_mode="000000",
+                    new_mode="100644",
+                ),
+                _file(".env", status="A", old_mode="000000", new_mode="100644"),
+                _file("CHANGELOG.md"),
+            ],
+            paths=[".claude/settings.json", ".env", "CHANGELOG.md"],
+            numstat={
+                ".claude/settings.json": {"added": 1, "deleted": 0, "binary": False},
+                ".env": {"added": 1, "deleted": 0, "binary": False},
+                "CHANGELOG.md": {"added": 1, "deleted": 1, "binary": False},
+            },
+            added_lines={
+                ".claude/settings.json": ["{}"],
+                ".env": ["X=1"],
+                "CHANGELOG.md": ["# new"],
+            },
+            deleted_lines={"CHANGELOG.md": ["# old"]},
+        )
+        result = auto_mode.gate_decision(
+            7,
+            "h" * 40,
+            "b" * 40,
+            "p" * 40,
+            _policy(),
+            ledger,
+            [{"name": "lint"}, {"name": "absent"}],
+            facts,
+            "stranger",
+        )
+        assert result == {
+            "decision": "deny",
+            "reasons": [
+                "moved_head",
+                "moved_base",
+                "policy_changed",
+                "untrusted_author",
+                "receipt_missing",
+                "check_failed",
+                "review_not_merge_ready",
+                "boundary:permissions",
+                "boundary:secrets",
+                "boundary:releases",
+                "boundary:ci_scripts_instructions",
+            ],
+            "merge_ready": False,
+        }
+
+    def test_boundary_denies_even_with_no_applicable_checks(self):
+        ledger = [_receipt(kind="review", verdict="merge-ready", output_digest="r")]
+        facts = _facts(
+            files=[_file("CHANGELOG.md")],
+            paths=["CHANGELOG.md"],
+            numstat={"CHANGELOG.md": {"added": 1, "deleted": 0, "binary": False}},
+        )
+        result = auto_mode.gate_decision(
+            7,
+            "h" * 40,
+            "b" * 40,
+            "p" * 40,
+            _policy(),
+            ledger,
+            [],
+            facts,
+            "michael-wojcik",
+        )
+        assert result["decision"] == "deny"
+        assert result["reasons"] == ["boundary:releases"]
+
+
+class TestLeaseEdgeMatrix:
+    def test_expiry_boundary_is_not_live(self):
+        lease = {"expires_at": "2026-12-26T12:00:00Z"}
+        assert (
+            auto_mode.lease_is_live(lease, auto_mode.parse_iso("2026-12-26T12:00:00Z"))
+            is False
+        )
+        assert (
+            auto_mode.lease_is_live(lease, auto_mode.parse_iso("2026-12-26T11:59:59Z"))
+            is True
+        )
+        assert (
+            auto_mode.lease_is_live(lease, auto_mode.parse_iso("2026-12-26T12:00:01Z"))
+            is False
+        )
+
+    def test_malformed_lease_records_are_not_live(self):
+        for lease in ({"expires_at": "not-a-date"}, {}, "lease", None):
+            assert auto_mode.lease_is_live(lease) is False
+
+
+class TestGlobEdges:
+    def test_character_classes_negation_and_single_wildcard(self):
+        assert auto_mode.glob_match("src/[ab].py", "src/a.py")
+        assert auto_mode.glob_match("src/[ab].py", "src/b.py")
+        assert not auto_mode.glob_match("src/[ab].py", "src/c.py")
+        assert auto_mode.glob_match("src/[!ab].py", "src/c.py")
+        assert not auto_mode.glob_match("src/[!ab].py", "src/a.py")
+        assert auto_mode.glob_match("src/?.py", "src/x.py")
+        assert not auto_mode.glob_match("src/?.py", "src/xy.py")
+        assert not auto_mode.glob_match("src/?.py", "src//x.py")
+
+    def test_unclosed_class_is_literal_and_star_does_not_cross_slash(self):
+        assert auto_mode.glob_match("src/[unclosed.py", "src/[unclosed.py")
+        assert auto_mode.glob_match("src/*.py", "src/a.py")
+        assert not auto_mode.glob_match("src/*.py", "src/deep/a.py")
+        assert auto_mode.glob_match("src/**/a.py", "src/deep/a.py")
+        assert auto_mode.glob_match("src/**/a.py", "src/a.py")
+
+
+class TestClassifyMotionEdgesExtra:
+    def test_main_red_kind_reads_context_state(self):
+        policy = _policy()
+        assert auto_mode.classify_motion(
+            {"kind": "main_red"}, policy, {"main_health": {"state": "red"}}
+        ) == ["main-red"]
+        assert auto_mode.classify_motion(
+            {"kind": "main_red"}, policy, {"main_health": {"state": "green"}}
+        ) == []
+        assert auto_mode.classify_motion({"kind": "main_red"}, policy) == []
+
+    def test_alert_kind_follows_security_source(self):
+        assert auto_mode.classify_motion(
+            {"kind": "alert"}, _policy(security_source="issues")
+        ) == []
+        assert auto_mode.classify_motion(
+            {"kind": "alert"}, _policy(security_source="alerts")
+        ) == ["security"]
+        assert auto_mode.classify_motion(
+            {"kind": "alert"}, _policy(security_source="off")
+        ) == []
+
+    def test_issue_matching_bug_and_security_returns_both_in_canonical_order(self):
+        matches = auto_mode.classify_motion(
+            {"kind": "issue", "labels": ["bug", "type: security"]}, _policy()
+        )
+        assert matches == ["bugs", "security"]
+
+    def test_climb_target_and_proposal_kinds(self):
+        assert auto_mode.classify_motion({"kind": "climb_target"}, _policy()) == ["climb"]
+        assert auto_mode.classify_motion({"kind": "proposal"}, _policy()) == ["create"]
+
+
+class TestParserErrorMatrix:
+    def test_context_lines_inside_a_hunk_are_consumed(self):
+        diff = (
+            "diff --git a/src/a.py b/src/a.py\n"
+            "--- a/src/a.py\n"
+            "+++ b/src/a.py\n"
+            "@@ -1,3 +1,3 @@\n"
+            " line1\n"
+            "-old\n"
+            "+new\n"
+            " line3\n"
+        )
+        added, deleted = auto_mode.parse_diff_lines(diff)
+        assert added == {"src/a.py": ["new"]}
+        assert deleted == {"src/a.py": ["old"]}
+
+    def test_malformed_hunk_header_raises(self):
+        diff = (
+            "diff --git a/src/a.py b/src/a.py\n"
+            "--- a/src/a.py\n"
+            "+++ b/src/a.py\n"
+            "@@ -x +1 @@\n"
+            "-old\n"
+            "+new\n"
+        )
+        with pytest.raises(auto_mode.DiffParseError):
+            auto_mode.parse_diff_lines(diff)
+
+    def test_garbage_line_between_headers_and_hunk_raises(self):
+        diff = (
+            "diff --git a/src/a.py b/src/a.py\n"
+            "--- a/src/a.py\n"
+            "+++ b/src/a.py\n"
+            "unexpected header noise\n"
+            "@@ -1 +1 @@\n"
+            "-old\n"
+            "+new\n"
+        )
+        with pytest.raises(auto_mode.DiffParseError):
+            auto_mode.parse_diff_lines(diff)
+
+    def test_path_header_structural_errors_fail_closed(self):
+        cases = (
+            # both headers claim /dev/null
+            "diff --git a/x b/x\n--- /dev/null\n+++ /dev/null\n@@ -0,0 +1 @@\n+x\n",
+            # duplicate old header
+            "diff --git a/x b/x\n--- a/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n",
+            # hunk before path headers
+            "diff --git a/x b/x\n@@ -1 +1 @@\n-a\n+b\n",
+            # dangling old header at end of diff
+            "diff --git a/x b/x\n--- a/x\n",
+            # dangling old header before the next file
+            "diff --git a/x b/x\n--- a/x\ndiff --git a/y b/y\n",
+            # duplicate path header after a completed hunk
+            "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n--- a/x\n",
+        )
+        for bad in cases:
+            with pytest.raises(auto_mode.DiffParseError):
+                auto_mode.parse_diff_lines(bad)
+
+
+class TestSelectNextSkippedSurfaces:
+    def test_parked_main_red_tip_is_skipped(self):
+        policy = _policy(motions=["main-red"])
+        ledger = [
+            _row(
+                "park",
+                item_key="main-red:tip1",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            )
+        ]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(state="red", tip="tip1", failing=["ci"]),
+            "tip1",
+            [],
+            [],
+            [],
+            {},
+            ledger,
+        )
+        assert result["action"] == "none"
+        assert result["reason"] == "parked_skip"
+
+    def test_parked_climb_target_is_skipped_and_reported(self):
+        policy = _policy(motions=["climb"], climb_targets=[{"id": "a", "title": "A"}])
+        ledger = [
+            _row("park", item_key="climb:a", needs="owner", tried="t", recommendation="r")
+        ]
+        result = auto_mode.select_next(
+            policy, _main_health(), "tip1", [], [], [], {}, ledger
+        )
+        assert result["action"] == "none"
+        assert result["reason"] == "parked_skip"
+        assert {
+            "item_key": "climb:a",
+            "motion": "climb",
+            "reason": "parked_skip",
+        } in result["skipped"]
+
+    def test_parked_create_proposal_is_skipped_and_reported(self):
+        policy = _policy(motions=["create"])
+        title = "Add widget"
+        key = auto_mode.create_item_key(title)
+        ledger = [
+            _row("park", item_key=key, needs="owner", tried="t", recommendation="r")
+        ]
+        result = auto_mode.select_next(
+            policy, _main_health(), "tip1", [], [], [], {}, ledger, proposal=title
+        )
+        assert result["action"] == "none"
+        assert result["reason"] == "parked_skip"
+        assert {
+            "item_key": key,
+            "motion": "create",
+            "reason": "parked_skip",
+        } in result["skipped"]
+
+    def test_alerts_sort_by_source_then_id_and_skip_missing_ids(self):
+        policy = _policy(motions=["security"], security_source="alerts")
+        alerts = [
+            {"id": "11", "source": "dependabot", "title": "D"},
+            {"id": "12", "source": "code-scanning", "title": "C"},
+            {"source": "dependabot", "title": "no id"},
+        ]
+        result = auto_mode.select_next(
+            policy, _main_health(), "tip1", [], [], alerts, {}, []
+        )
+        assert result["action"] == "start"
+        assert result["item"]["item_key"] == "security:alert:12"
+        assert result["item"]["motion"] == "security"
+        assert result["item"]["title"] == "C"
+        assert result["item"]["target_id"] == "12"
+
+    def test_parked_alert_is_reported_in_skipped(self):
+        policy = _policy(motions=["security"], security_source="alerts")
+        alerts = [{"id": "11", "source": "dependabot", "title": "D"}]
+        ledger = [
+            _row(
+                "park",
+                item_key="security:alert:11",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            )
+        ]
+        result = auto_mode.select_next(
+            policy, _main_health(), "tip1", [], [], alerts, {}, ledger
+        )
+        assert result["action"] == "none"
+        assert result["reason"] == "parked_skip"
+        assert any(
+            entry["item_key"] == "security:alert:11"
+            and entry["reason"] == "parked_skip"
+            for entry in result["skipped"]
+        )
+
+
+class TestRemoteUrlParsing:
+    def test_parse_remote_url_forms_and_rejections(self):
+        assert auto_mode._parse_remote_url(
+            "https://github.com/Owner/Repo.git"
+        ) == ("github.com", "Owner", "Repo")
+        assert auto_mode._parse_remote_url(
+            "git@github.com:Owner/Repo.git"
+        ) == ("github.com", "Owner", "Repo")
+        assert auto_mode._parse_remote_url(
+            "ssh://git@gitlab.example.com/group/repo"
+        ) == ("gitlab.example.com", "group", "repo")
+        assert auto_mode._parse_remote_url("") is None
+        assert auto_mode._parse_remote_url("not-a-url") is None
+        assert auto_mode._parse_remote_url("https://github.com/onlyowner") is None
