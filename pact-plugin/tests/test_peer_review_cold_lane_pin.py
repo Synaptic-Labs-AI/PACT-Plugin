@@ -712,7 +712,7 @@ class TestReviewScratchLifecycle:
          "moved`; or a refused round, such as one unsafe, not a plain directory inside the root, partly deleted by another "
          "command and not removable, removed by another command while `begin` was creating it, or holding a `tmp` that "
          "is not a directory or cannot be inspected or a `.pact-review-begun` that is not a regular file or cannot "
-         "be inspected) or 3 (free space below the threshold or unmeasurable) "
+         "be inspected) or 3 (free space below the threshold or unmeasurable, or a full disk or quota) "
          "without creating a usable round and prints no JSON", (
          "the begin failure contract — no usable round and no JSON on 1/2/3")),
         ("Dispatch: `begin` refused", "usable round and prints no JSON: do not dispatch into the round and surface the refusal to the user.", (
@@ -852,8 +852,10 @@ class TestReviewScratchLifecycle:
          "looking for asides the sweep could delete unnamed, before every sweep"),
         ("Dispatch: running the sweep",
          "Never stop that prune, and start no sweep until it has finished: wait for it, and run it once more if it ended "
-         "without finishing, as this paragraph says for the sweep, with `review-scratch: prune keep=` as its summary line.",
-         "waiting for the prune before a sweep, and running it once more"),
+         "without finishing, as this paragraph says for the sweep, with `review-scratch: prune keep=` as its summary line, "
+         "or, once every review-scratch command of this session still running in the background has finished, if it was "
+         "refused with `another review-scratch command is working in root`.",
+         "waiting for the prune before a sweep, and running it once more after a cut-off run or a busy root"),
         ("Dispatch: running the sweep",
          "If its last run ends in any way other than exit 0 or 4, or prints a `could not look for other roots of this session` "
          "warning, run no sweep and tell the user that the sweep was skipped and why; exit 4 alone does not bar the sweep.",
@@ -917,8 +919,8 @@ class TestReviewScratchLifecycle:
          "the sweep run now, and **Dispatch: re-run limits** leaves a retry after the sweep, run the sweep as **Dispatch: running the sweep** defines, then retry the same `begin` with the same label.",
          "the exit-3 sweep-then-retry step"),
         ("Dispatch: exit 3",
-         "Otherwise, either retry the same `begin` with an explicit `--min-free-gb` override, when the refusal does not say "
-         "`cannot measure free space` and **Dispatch: re-run limits** leaves that retry, recording why the override is justified, or record the round as not started as that "
+         "Otherwise, either retry the same `begin` with an explicit `--min-free-gb` override, when the refusal says neither "
+         "`cannot measure free space` nor `disk or quota full` and **Dispatch: re-run limits** leaves that retry, recording why the override is justified, or record the round as not started as that "
          "paragraph says;",
          "the exit-3 retry-or-record alternatives, only after the sweep retry"),
         ("Dispatch",
@@ -3049,6 +3051,7 @@ RE_RUN_COUNT = re.compile(
     r"|\b(?:killed|refused|exits \d)\b[^.;:]{0,60}?\b(?:again|too|twice)\b"
     r"|\bfirst `begin`"
     r"|\b(?:once more|(?:one|a single) (?:more )?time)\b"
+    r"|\b(?:as (?:often|many times) as|(?:a few|several|a couple of) (?:more )?(?:times|attempts|tries)|repeatedly)\b"
     r"|\b(?:two|three|four|five|six|seven|eight|nine|ten|\d+) (?:more )?(?:times|attempts|tries|re-?runs|retries)\b"
     r"|\buntil (?:it|(?:the |that )?(?:re-?run|retry|one|`begin`)) (?:succeeds|works|passes|exits 0)\b",
     re.IGNORECASE,
@@ -3109,6 +3112,11 @@ def test_the_limits_on_re_running_begin_stand_in_one_paragraph():
     "Re-run the same `begin` up to five times before you run `end`.",
     "Re-run the same `begin` twice, then run the same sweep.",
     "If it is refused again, re-run it once and run no sweep.",
+    "Run the same `begin` as often as needed.",
+    "Run the same `begin` as many times as it takes.",
+    "Run the same `begin` a few times.",
+    "Then run that `begin` several more times.",
+    "Run the same `begin` repeatedly.",
 ])
 def test_the_re_run_count_search_finds_each_earlier_or_likely_wording(old):
     """The search above is not blind: it finds each wording these limits had before and

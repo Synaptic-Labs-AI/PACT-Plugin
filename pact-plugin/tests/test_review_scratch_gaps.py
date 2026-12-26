@@ -13,6 +13,7 @@ import json
 import multiprocessing
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -525,7 +526,7 @@ def _wrap_up_review_scratch_order():
     sweeps = [m.start() for m in re.finditer(r" sweep --session 3f2a9c1e", bullet[0])]
     prunes = [m.start() for m in re.finditer(r'prune --session 3f2a9c1e --root "[^"]*" --keep 0', bullet[0])]
     assert sweeps and prunes, (sweeps, prunes)
-    assert "Before the sweep, always run the prune named below with `--keep 99`" in bullet[0]
+    assert bullet[0].startswith("- **Sweep review scratch**: first run the prune named below with `--keep 99`"), bullet[0]
     if max(sweeps) > min(prunes):
         return ["prune", "prune-keep-99", "sweep"]  # a sweep after the --keep 0 prune: the replay then fails
     return ["prune-keep-99", "sweep", "prune"]
@@ -535,7 +536,7 @@ def test_wrap_up_sweeps_a_named_aside_only_once_the_user_needs_nothing_from_it()
     text = (COMMANDS / "wrap-up.md").read_text(encoding="utf-8")
     [bullet] = [line for line in text.splitlines() if line.startswith("- **Sweep review scratch**")]
     assert (
-        "Before the sweep, always run the prune named below with `--keep 99` in place of `--keep 0`, by the timeout, "
+        "first run the prune named below with `--keep 99` in place of `--keep 0`, by the timeout, "
         "waiting, re-run and reporting rules given for it there, and start no sweep until it has finished. If its last "
         "run ends in any way other than exit 0 or 4, or prints a `could not look for other roots of this session` warning, "
         "skip the sweep, tell the user that it was skipped and why, and go on with the prune below; exit 4 alone does not bar "
@@ -2009,7 +2010,9 @@ def _place(path, kind, outside):
 def _prune_keep_0_with(tmp_path, capsys, monkeypatch, name, kind, late):
     """begin r01, then prune --keep 0 with kind at name in the root, made before
     the prune (judged by the children pass) or at its first leftovers check
-    (judged by _left_unmarkable). Returns (root, entry, outside, err)."""
+    (judged by _left_unmarkable). The prune fails
+    (exit 4) only where it leaves the root with its marker: a late entry of the tool's
+    own, which its rmdir finds. Returns (root, entry, outside, err)."""
     parent = tmp_path / "parent"
     parent.mkdir(mode=0o700, parents=True)
     root = parent / "pact-review-3f2a9c1e"
@@ -2037,8 +2040,9 @@ def _prune_keep_0_with(tmp_path, capsys, monkeypatch, name, kind, late):
         else:
             _place(entry, kind, outside)
             made.append(name)
-        _rc, _out, err = run(capsys, "prune", "--root", str(root), "--session", "3f2a9c1e", "--keep", "0")
-    assert made == [name], err
+        rc, _out, err = run(capsys, "prune", "--root", str(root), "--session", "3f2a9c1e", "--keep", "0")
+    left = (root / review_scratch.SESSION_MARKER).exists()
+    assert made == [name] and rc == (review_scratch.DELETE_FAILED if left else review_scratch.OK), err
     return root, entry, outside, err
 
 
@@ -2131,8 +2135,8 @@ def test_a_root_prune_calls_shared_is_kept_by_the_sweep(tmp_path, capsys, monkey
     assert rc == review_scratch.OK, err
     os.chmod(root, mode)
     (root / "r99").write_text("hand-made")
-    _rc, _out, err = run(capsys, "prune", "--root", str(root), "--session", "3f2a9c1e", "--keep", "0")
-    assert (root / review_scratch.SESSION_MARKER).is_file(), err
+    rc, _out, err = run(capsys, "prune", "--root", str(root), "--session", "3f2a9c1e", "--keep", "0")
+    assert rc == review_scratch.OK and (root / review_scratch.SESSION_MARKER).is_file(), err
     result, err = _sweep_long_after(capsys, monkeypatch, parent)
     assert result["swept"] == [], err
     assert {"path": str(root), "reason": "group/other-accessible"} in result["skipped"], result
@@ -2887,7 +2891,9 @@ def test_prune_says_a_later_sweep_keeps_a_root_whose_name_holds_no_session_tag(
     with monkeypatch.context() as patch:
         left = _LeftRoot(tmp_path, patch, tag)
         state(left)
-        _rc, _out, err = run(capsys, "prune", "--root", str(left.root), "--session", tag, "--keep", "0")
+        rc, _out, err = run(capsys, "prune", "--root", str(left.root), "--session", tag, "--keep", "0")
+    codes = {_state_exit_5: review_scratch.INTERNAL_ERROR, _state_late_round: review_scratch.DELETE_FAILED}
+    assert rc == codes.get(state, review_scratch.OK), err
     reason = "name is not a session tag"
     assert _root_lines(err) == [_unjudged_line(left.root, reason)], err
     before = _tree(left.root)
@@ -3351,7 +3357,7 @@ def test_a_begin_that_retries_a_lane_clear_names_a_bad_lane_marker_once(tmp_path
 
 def test_a_begin_that_cannot_create_its_round_still_names_its_other_old_aside(tmp_path, capsys, clock, monkeypatch):
     """With two old asides and no root, begin renames one back and then cannot make
-    the round (exit 1): it still names the other aside, once, as the next begin does."""
+    the round (a full disk, exit 3): it still names the other aside, once, as the next begin does."""
     other, root, _aside, warning, argv = _two_asides_rig(tmp_path)
     real = review_scratch.ensure_private_child
 
@@ -3360,12 +3366,12 @@ def test_a_begin_that_cannot_create_its_round_still_names_its_other_old_aside(tm
 
     monkeypatch.setattr(review_scratch, "ensure_private_child", full)
     rc, out, err = run(capsys, *argv)
-    assert rc == review_scratch.USAGE and out == "", err
+    assert rc == review_scratch.BELOW_THRESHOLD and out == "", err
     lines = err.splitlines()
     named = [line for line in lines if "root moved aside by a sweep: another root of this session is at" in line]
     assert len(named) == 1 and _q(other) in named[0], err
     assert lines.count(warning) == 1, err
-    assert [line for line in lines if line.startswith("review-scratch: error: cannot create scratch directory ")], err
+    assert [line for line in lines if line.startswith("review-scratch: refused: cannot create scratch directory ")], err
     monkeypatch.setattr(review_scratch, "ensure_private_child", real)
     rc, _out, err = run(capsys, *argv)
     assert rc == review_scratch.OK and err.splitlines().count(named[0]) == 1, err
@@ -3477,9 +3483,13 @@ def test_a_root_moved_as_begin_looks_for_other_asides_is_not_called_another_root
 
 
 @pytest.mark.parametrize("replaced", [False, True])
-def test_end_on_a_missing_round_whose_root_was_moved_says_where_it_is(tmp_path, capsys, monkeypatch, replaced):
+@pytest.mark.parametrize("to_an_aside", [True, False], ids=["to-an-aside", "to-a-plain-name"])
+def test_end_on_a_missing_round_whose_root_was_moved_says_so(tmp_path, capsys, monkeypatch, to_an_aside, replaced):
+    """end warns that its root left its name while it worked, also when the round is absent
+    and when the root's new name is no aside, and names the aside when there is one."""
     root = _whole_rounds(tmp_path)
-    aside, real = root.with_name(f"{review_scratch.SWEEPING_PREFIX}{TAG}-4242-0badc0d0"), review_scratch.path_state_at
+    name = f"{review_scratch.SWEEPING_PREFIX}{TAG}-4242-0badc0d0" if to_an_aside else "elsewhere"
+    aside, real = root.with_name(name), review_scratch.path_state_at
 
     def moved_first(*args):
         root.rename(aside)
@@ -3490,7 +3500,13 @@ def test_end_on_a_missing_round_whose_root_was_moved_says_where_it_is(tmp_path, 
     monkeypatch.setattr(review_scratch, "path_state_at", moved_first)
     rc, _out, err = run(capsys, "end", *_ARGS, str(root), "--label", "r09")
     assert rc == review_scratch.OK and f"end r09 absent={_q(root / 'r09')}\n" in err, err
-    [line] = [line for line in err.splitlines() if line.startswith(EARLIER_ROOT)]
+    left = "replaced during the end command: " if replaced else "moved aside or removed during the end command "
+    assert err.count(f"review-scratch: warning: root {_q(root)} was {left}") == 1 and err.count(f"root {_q(root)} was ") == 1, err
+    named = [line for line in err.splitlines() if line.startswith(EARLIER_ROOT)]
+    if not to_an_aside:
+        assert named == [], err
+        return
+    [line] = named
     if replaced:
         assert _q(aside) in line and f"{_q(root)} holds a different root" in line and "back to" not in line, err
         return
@@ -5571,7 +5587,7 @@ def _fail_the_record(monkeypatch, how):
 @pytest.mark.parametrize("how", ["ENOSPC", "EACCES", "rename"])
 @pytest.mark.parametrize("case", ["new-round", "new-round-lane", "lane-in-an-older-round", "lane-found-as-residue", "lane-of-an-earlier-begin"])
 def test_a_begin_that_cannot_record_itself_fails_and_leaves_nothing_of_its_own(tmp_path, capsys, monkeypatch, case, how):
-    """begin never hands out a round the next prune would rank last: it exits 1, names
+    """begin never hands out a round the next prune would rank last: it exits 1 (3 on a full disk), names
     what it pruned, removes what it made, its lane marker too, and leaves an older
     round its earlier record and the lane and marker an earlier begin made."""
     root = _whole_rounds(tmp_path)
@@ -5586,7 +5602,7 @@ def test_a_begin_that_cannot_record_itself_fails_and_leaves_nothing_of_its_own(t
     with monkeypatch.context() as mp:
         _fail_the_record(mp, how)
         rc, out, err = run(capsys, *argv)
-    assert rc == review_scratch.USAGE and out == "", err
+    assert rc == (review_scratch.BELOW_THRESHOLD if how == "ENOSPC" else review_scratch.USAGE) and out == "", err
     assert f"cannot write begin record {_q(root / label / BEGUN)}: [Errno " in err and "; failed=" not in err, err
     assert RESIDUE_WARNING not in err, err  # it says begin registered the lane, whose marker is gone again
     pruned = "r01" if label == "r04" else "-"
@@ -6934,3 +6950,289 @@ def test_the_changelog_states_the_unfinished_delete_rules():
         "refuses with exit 1, `cannot write begin record \"PATH\": ERROR`, names the rounds it pruned",
     ):
         assert clause in text, clause
+
+
+@contextlib.contextmanager
+def _full_disk(after=0, code=errno.ENOSPC):
+    """No file or directory can be made once `after` of them have been, or, when it is WRITES, all can but
+    nothing can be written into a file; renames and removals still work."""
+    room, real_open, real_mkdir = [after], os.open, os.mkdir
+
+    def take(path, dir_fd=None):
+        try:
+            os.stat(path, dir_fd=dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            if not room[0]:
+                raise OSError(code, os.strerror(code), path) from None
+            room[0] -= 1  # a name that is there takes no room: the call itself then says that it exists
+
+    def open_(path, flags, *args, **kwargs):
+        if flags & os.O_CREAT:
+            take(path, kwargs.get("dir_fd"))
+        return real_open(path, flags, *args, **kwargs)
+
+    def mkdir(path, *args, **kwargs):
+        take(path, kwargs.get("dir_fd"))
+        return real_mkdir(path, *args, **kwargs)
+
+    def write(_fd, _data):
+        raise OSError(code, os.strerror(code))
+
+    with pytest.MonkeyPatch.context() as mp:
+        if after == WRITES:
+            mp.setattr(os, "write", write)
+        else:
+            mp.setattr(os, "open", open_)
+            mp.setattr(os, "mkdir", mkdir)
+        yield
+
+
+WRITES = "writes"
+FULL = " (exit 3: disk or quota full)"
+UNFINISHED = "; the sweep of other sessions' review roots has not finished; to finish it run: "
+
+
+def _full_disk_rig(tmp_path, tag=TAG):
+    """A dead root of another session beside this session's absent one, and a round-start begin."""
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700)
+    dead = make_session_root(parent, "0a1b2c3d", files=("r01/f.txt",))
+    root = parent / f"pact-review-{tag}"
+    return parent, dead, root, ["begin", "--session", tag, "--root", str(root), "--label", "r01", "--min-free-gb", "0"]
+
+
+@pytest.mark.parametrize("code", [errno.ENOSPC, errno.EDQUOT], ids=["ENOSPC", "EDQUOT"])
+@pytest.mark.parametrize("after, blank", [(0, False), (1, False), (WRITES, False), (WRITES, True)],
+                         ids=["at-its-root", "at-its-marker", "writing-its-marker", "writing-over-a-blank-marker"])
+def test_a_begin_stopped_by_a_full_disk_names_the_sweep_that_lets_the_next_begin_go_on(
+    tmp_path, capsys, clock, after, blank, code
+):
+    """begin exits 3 before its own sweep has run; the command it names, and the prune
+    peer-review runs before it, work while the disk is still full, leave no half-written
+    marker, and the next begin succeeds."""
+    parent, dead, root, argv = _full_disk_rig(tmp_path)
+    marker = root / review_scratch.SESSION_MARKER
+    if blank:
+        root.mkdir(mode=0o700)
+        marker.touch(mode=0o600)
+    with _full_disk(after, code):
+        rc, out, err = run(capsys, *argv)
+        assert rc == review_scratch.BELOW_THRESHOLD and out == "" and dead.is_dir(), err
+        refusal, named, command = err.splitlines()[0].partition(FULL + UNFINISHED)
+        assert refusal.startswith("review-scratch: refused: cannot ") and os.strerror(code) in refusal and named, err
+        assert not marker.exists(), err
+        script, *sweep = shlex.split(command)[1:]
+        assert script == os.path.abspath(review_scratch.__file__), err
+        rc, _out, err = run(capsys, "prune", *_ARGS, str(root), "--keep", "99")
+        assert rc == review_scratch.OK and not marker.exists(), err
+        rc, out, err = run(capsys, *sweep)
+        assert rc == review_scratch.OK and json.loads(out)["swept"] == [str(dead)] and not dead.exists(), err
+    rc, out, err = run(capsys, *argv)
+    assert rc == review_scratch.OK and json.loads(out)["round_dir"] == str(root / "r01"), err
+
+
+@pytest.mark.parametrize("after", [0, WRITES], ids=["creates", "writes"])
+@pytest.mark.parametrize("command", ["sweep", "begin"])
+def test_a_sweep_on_a_full_disk_deletes_and_leaves_its_record_file_whole(tmp_path, capsys, clock, command, after):
+    """The records it cannot write are lost, never half written over the ones there. Of begin's own
+    files only the marker holds data, so beside one that is there a begin needs room only to create."""
+    parent, dead, root, begin = _full_disk_rig(tmp_path)
+    sweep = ["sweep", "--session", TAG, "--parent", str(parent)]
+    kept = make_session_root(parent, "1a1b2c3d", files=("r01/f.txt",))
+    (kept / review_scratch.SESSION_MARKER).write_text("2a1b2c3d\n", encoding="utf-8")
+    assert run(capsys, *begin)[0] == review_scratch.OK and not dead.exists()
+    cache = root / review_scratch.SWEEP_CACHE
+    records, names = cache.read_bytes(), sorted(os.listdir(root))
+    assert list(json.loads(records)) == [kept.name]
+    dead = make_session_root(parent, "0a1b2c3d", files=("r01/f.txt",))
+    kept.rename(parent / "pact-review-3a1b2c3d")  # so this sweep has another record to write
+    with _full_disk(after):
+        rc, _out, err = run(capsys, *(sweep if command == "sweep" else begin))
+    assert rc == (review_scratch.BELOW_THRESHOLD if (command, after) == ("begin", 0) else review_scratch.OK), err
+    assert not dead.exists() and cache.read_bytes() == records and sorted(os.listdir(root)) == names, err
+
+
+@pytest.mark.parametrize("why", ["lane", "disabled", "bad-orphan-age", "tag-not-8-hex", "sweep-finished", "sweep-unfinished"])
+def test_a_full_disk_refusal_names_a_sweep_only_when_one_is_left_to_run(tmp_path, capsys, clock, monkeypatch, why):
+    """No command for a begin that would run no sweep, or whose own sweep ran to its end;
+    one whose sweep ran out of time still names it, on the refusal's own line."""
+    parent, dead, root, argv = _full_disk_rig(tmp_path, "test" if why == "tag-not-8-hex" else TAG)
+    if why == "lane":
+        argv += ["--lane", "sec-x"]
+    elif why == "disabled":
+        argv += ["--orphan-hours", "0"]
+    elif why == "bad-orphan-age":
+        monkeypatch.setenv("PACT_REVIEW_ORPHAN_HOURS", "soon")
+    elif why == "sweep-unfinished":
+        monkeypatch.setattr(review_scratch, "SWEEP_BUDGET_SECONDS", 0)
+    swept_first = why.startswith("sweep-")
+    if swept_first:  # the disk fills up once the sweep has run, as begin makes its round
+        real = review_scratch.ensure_private_child
+
+        def full(*args, **kwargs):
+            with _full_disk():
+                return real(*args, **kwargs)
+
+        monkeypatch.setattr(review_scratch, "ensure_private_child", full)
+        rc, out, err = run(capsys, *argv)
+    else:
+        with _full_disk():
+            rc, out, err = run(capsys, *argv)
+    assert rc == review_scratch.BELOW_THRESHOLD and out == "", err
+    first = err.splitlines()[0]
+    assert first.startswith("review-scratch: refused: cannot create ") and FULL in first, err
+    assert dead.exists() is (why != "sweep-finished"), err
+    if why == "sweep-unfinished":
+        assert UNFINISHED in first and f" sweep --session {TAG} --parent {shlex.quote(str(parent))}" in first, err
+    else:
+        assert first.endswith(FULL) and "to finish it run" not in err, err
+
+
+def test_a_full_disk_met_in_a_root_that_moved_is_refused_as_a_moved_root(tmp_path, capsys, clock, monkeypatch):
+    """The full disk is then not what to act on: begin, stopped as it marks the root, exits 2 for the move."""
+    _parent, _dead, root, argv = _full_disk_rig(tmp_path)
+    root.mkdir(mode=0o700)
+    real, moved = review_scratch.check_session, []
+
+    def check_session(*args, **kwargs):
+        with _full_disk():
+            try:
+                return real(*args, **kwargs)
+            finally:
+                moved.append(sys.exc_info()[1])
+                root.rename(root.with_name("elsewhere"))
+
+    monkeypatch.setattr(review_scratch, "check_session", check_session)
+    rc, out, err = run(capsys, *argv)
+    assert len(moved) == 1 and os.strerror(errno.ENOSPC) in str(moved[0]), moved
+    assert rc == review_scratch.REFUSED and out == "", err
+    assert err.startswith("review-scratch: refused: root moved while begin was opening or reading it ") and FULL not in err, err
+
+
+def test_begin_clears_a_kept_rounds_tmp_in_the_root_it_holds(tmp_path, capsys, monkeypatch):
+    """A root moved aside while begin looks at a kept round's tmp and back before its next
+    check: the look goes through the open root, so that tmp is cleared, not passed over."""
+    root = _whole_rounds(tmp_path, labels=("r01",))
+    aside, real, looked = root.with_name("elsewhere"), review_scratch.clear_tmp, []
+
+    def clear_tmp(*args, **kwargs):
+        root.rename(aside)
+        try:
+            return real(*args, **kwargs)
+        finally:
+            looked.append(sorted(os.listdir(aside / "r01" / "tmp")))
+            aside.rename(root)
+
+    monkeypatch.setattr(review_scratch, "clear_tmp", clear_tmp)
+    rc, _out, err = run(capsys, *_begin_argv(root, "r02"))
+    assert rc == review_scratch.OK and looked == [[]] and "r01" not in err, err
+
+
+@pytest.mark.parametrize("command", ["sweep", "begin"])
+@pytest.mark.parametrize("step", ["_first_walk", "_recheck", "_delete", "after-the-delete"])
+def test_an_unexpected_error_names_the_root_it_left_aside(tmp_path, capsys, clock, monkeypatch, command, step):
+    """A root the sweep had moved aside when an unexpected error stopped it is named with its
+    own name; one not moved yet, or already gone, is not."""
+    parent, dead, root, begin = _full_disk_rig(tmp_path)
+    real = review_scratch._SweepCandidate._delete
+
+    def boom(self):
+        if step == "after-the-delete":
+            real(self)
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(review_scratch._SweepCandidate, "_delete" if step == "after-the-delete" else step, boom)
+    argv = begin if command == "begin" else ["sweep", "--session", TAG, "--parent", str(parent)]
+    rc, _out, err = run(capsys, *argv)
+    assert rc == (review_scratch.INTERNAL_ERROR if command == "sweep" else review_scratch.OK) and "boom" in err, err
+    failed = [line for line in err.splitlines() if "sweep failed" in line]
+    asides = [path for path in parent.iterdir() if path.name.startswith(review_scratch.SWEEPING_PREFIX)]
+    if step in ("_recheck", "_delete"):
+        [aside] = asides
+        why = f"left aside by an unexpected error, from {dead}: RuntimeError: boom"
+        assert failed == [f"review-scratch: warning: sweep failed {_q(aside)}: {_q(why)}"] and not dead.exists(), err
+    else:
+        assert failed == [] and asides == [] and dead.exists() is (step == "_first_walk"), err
+
+
+def test_a_begin_beside_a_round_dated_at_the_last_second_there_is_removes_what_it_made(tmp_path, capsys, monkeypatch):
+    """No record can be dated after it (os.utime overflows): begin exits 1 and leaves no round of its own."""
+    root, real = _whole_rounds(tmp_path), review_scratch.scan_rounds
+
+    def scan_rounds(*args, **kwargs):
+        rounds, *rest = real(*args, **kwargs)
+        last = (2**63 - 1) * 10**9
+        return [(path, name, (rank[0], last, *rank[2:])) for path, name, rank in rounds], *rest
+
+    monkeypatch.setattr(review_scratch, "scan_rounds", scan_rounds)
+    rc, out, err = run(capsys, *_begin_argv(root, "r04", "--keep", "9"))
+    assert rc == review_scratch.USAGE and out == "", err
+    assert f"cannot write begin record {_q(root / 'r04' / BEGUN)}: " in err and "; failed=" not in err, err
+    assert _rounds(root) == ["r01", "r02", "r03"], err
+
+
+def _fail_one_close(mp, caller, path, nth=1):
+    """Make `caller`'s nth close of a descriptor on path (or on a directory with the stat
+    given) fail as one that did close can (EIO); returns that descriptor, once closed, and
+    every descriptor closed when it was not open."""
+    real, seen, failed, again = os.close, [], [], []
+
+    def close(fd):
+        try:
+            here = os.fstat(fd)
+        except OSError:
+            again.append(fd)
+            return real(fd)
+        if sys._getframe(1).f_code.co_name == caller:
+            wanted = path if isinstance(path, os.stat_result) else os.lstat(path) if path.exists() else None
+            if wanted is not None and os.path.samestat(here, wanted):
+                seen.append(fd)
+        real(fd)
+        if len(seen) == nth and not failed:
+            failed.append(fd)
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    mp.setattr(os, "close", close)
+    return failed, again
+
+
+@pytest.mark.parametrize("at, nth", [("r04", 1), ("r04/sec-x", 1), ("r04/sec-x", 2), ("r04", 2)],
+                         ids=["round", "lane", "reopened-lane", "reopened-round"])
+def test_a_rollback_close_that_fails_is_not_repeated_and_shows_its_own_error(tmp_path, capsys, at, nth):
+    root = _whole_rounds(tmp_path)
+    with pytest.MonkeyPatch.context() as mp:
+        _fail_the_record(mp, "EACCES")
+        failed, again = _fail_one_close(mp, "cmd_begin", root / at, nth)
+        rc, _out, err = run(capsys, *_begin_argv(root, "r04", "--lane", "sec-x"))
+    assert len(failed) == 1 and again == [], (failed, again)
+    assert rc == review_scratch.INTERNAL_ERROR and os.strerror(errno.EIO) in err.splitlines()[-1], err
+
+
+@pytest.mark.parametrize("command", ["prune", "sweep"])
+def test_a_close_before_a_darwin_rmdir_that_fails_is_not_repeated_and_shows_its_own_error(tmp_path, capsys, clock, command):
+    parent, dead, _root, _argv = _full_disk_rig(tmp_path)
+    if command == "prune":
+        root = _whole_rounds(tmp_path)
+        caller, held, argv = "cmd_prune", os.lstat(root), ["prune", *_ARGS, str(root), "--keep", "0"]
+    else:
+        caller, held, argv = "remove_pinned_tree", os.lstat(dead), ["sweep", "--session", TAG, "--parent", str(parent)]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(sys, "platform", "darwin")
+        failed, again = _fail_one_close(mp, caller, held)
+        rc, _out, err = run(capsys, *argv)
+    assert len(failed) == 1 and again == [], (failed, again)
+    assert rc == review_scratch.INTERNAL_ERROR and os.strerror(errno.EIO) in err.splitlines()[-1], err
+
+
+def test_a_leftover_whose_look_fails_at_a_close_counts_as_present(tmp_path):
+    root, _marker = make_review_root(tmp_path, TAG)
+    (root / "r01" / "a").mkdir(parents=True)  # nothing at a/gone, so only the failed close can answer True
+    root_fd = os.open(root, os.O_RDONLY)
+    try:
+        assert not review_scratch.present_at(root_fd, str(root), str(root / "r01" / "a" / "gone"))
+        with pytest.MonkeyPatch.context() as mp:
+            failed, again = _fail_one_close(mp, "present_at", root / "r01")
+            assert review_scratch.present_at(root_fd, str(root), str(root / "r01" / "a" / "gone"))
+        assert len(failed) == 1 and again == [], (failed, again)
+    finally:
+        os.close(root_fd)
