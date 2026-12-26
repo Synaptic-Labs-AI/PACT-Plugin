@@ -5574,11 +5574,17 @@ records `overall_mechanism_pass: true` with
 `validate_frozen_inputs_c78_errors: []` and `errors` empty in
 `post-restoration-verification.json`.
 
-**Overall verdict: PASS.** Official R78 mechanism PASS is **true**: all 4
-preflights and all 6 arms across two independent teams passed live, all
-three smoke phases (stock, patched and restored) passed, stock 4.9.4 was
-restored byte-equal, cleanup and closeout were clean with zero trust
-actions, and the single grant was consumed. This closes the live acceptance
-requirement for issue #1748; no retry or extra grant is needed. Closeout
-itself made only local repository edits (runbook, run-date row and version
-release notes) and no grant, push or remote merge.
+**Overall verdict: PASS for the pre-merge R78 candidate.** Official R78
+mechanism PASS is **true** for the pre-merge branch HEAD
+`096528543f09d6ba2e9f40e46e96bacc10eed27b` four product files patched onto
+stock `4.9.4`, with in-process teammates and `/goal` active: all 4 preflights
+and all 6 arms across two independent teams passed live, all three smoke
+phases (stock, patched and restored) passed, stock 4.9.4 was restored
+byte-equal, cleanup and closeout were clean with zero trust actions, and the
+single R78 grant was consumed. Pre-remediation closeout commit `de3e60ca`
+made only local runbook, run-date row and version release-notes edits; later
+review-remediation commits intentionally revised advisory and fallback
+strings, so R78 alone does not verify the final post-merge remediated
+product bytes. Final post-merge remediated product bytes require a fresh
+official live re-verification, recorded in a subsequent official
+verification section appended when it runs.

@@ -428,7 +428,7 @@ def test_lead_arm_texts_condition_wake_on_turn_end_and_forbid_poll():
     assert "Arm exactly one finite expiry" in lead_then
     assert "End the turn immediately" in message
     assert "normally arm the structural watcher" in wait_filler_gate._ACTIONS["arm"]
-    assert "for that direct-`Bash` watcher, end your turn with no further tool calls" in (
+    assert "for that direct-`Bash` watcher, end your turn with no further tool calls." in (
         wait_filler_gate._ACTIONS["arm"]
     )
     assert "for the watcher you armed" not in wait_filler_gate._TIER3_REASON
@@ -654,6 +654,8 @@ SELF_STARTED_HEADING = "### Wait Discipline for Self-Started Work"
 
 # One whole clause per role, each carrying its polarity word ("arms" or
 # "does not arm"), so inverting any role's rule reddens its own row.
+
+
 ROLE_WAIT_CLAUSES = [
     (
         "A separate-process teammate (tmux teammateMode) arms the structural "
@@ -667,15 +669,19 @@ ROLE_WAIT_CLAUSES = [
     ),
     (
         "If that tracked launch is unavailable, or without that command, use "
-        "the lead-escalation fallback instead of arming: SET intentional_wait "
-        "on every task the wait covers with reason awaiting_lead_completion, "
-        "expected_resolver lead and tz-aware since (with covers_since equal "
-        "to since), SendMessage the team-lead naming the blocked task or wait "
-        "and that a tracked launch is unavailable, and end the turn with no "
-        "further tool calls. awaiting_lead_completion overrides "
-        "awaiting_blocker_resolution in this fallback only so "
-        "missed_wake_scan surfaces the stale wait (other deliverable waits "
-        "keep awaiting_blocker_resolution)."
+        "the Layer-3 lead-escalation fallback above (this transferred watch "
+        "uses the awaiting_lead_takeover reason from the Layer 3 rule above "
+        "rather than the untransferred deliverable reason below, distinct "
+        "from the acceptance-wait reason): SET intentional_wait ONLY on your "
+        "own in_progress task(s) blocked on the unlaunchable watcher — never "
+        "on a pending task or on another teammate's deliverable task — with "
+        "reason awaiting_lead_takeover, expected_resolver lead and tz-aware "
+        "since (with covers_since equal to since). Then SendMessage the "
+        "team-lead naming the awaited task id, the predicate and that a "
+        "tracked launch is unavailable, and end the turn with no further tool "
+        "calls. On the lead's wake, CLEAR your intentional_wait, re-check the "
+        "raw task predicate, and re-arm via the lead or continue per the "
+        "watcher contract."
     ),
     (
         "An in-process teammate does not arm a watcher: it SETs "
@@ -1018,6 +1024,8 @@ DIRECT_BASH_LAUNCH = (
     "as one background task the harness tracks: one `Bash` call with "
     "`run_in_background: true`"
 )
+
+
 LEAD_NO_HANDLE_CONTRACT = (
     "On a lead `REPL`-plus-`Poll`-only surface, do not launch "
     "`pact_wait`: read the raw task first and process an already-present "
@@ -1030,29 +1038,38 @@ LEAD_NO_HANDLE_CONTRACT = (
     "`tools.CronList` to find a live job by checking each job's `prompt` "
     "string for the key `PACT-WAIT-EXPIRY team=<team> task=<id> "
     "predicate=<predicate>` (jobs carry `id` and `prompt`, not a key "
-    "field), and reuse it if found. In that key, replace `<team>`, `<id>` "
-    "and `<predicate>` with the command's `--team` value, `--task` value "
-    "(the same task id as TASK_ID) and `--predicate` value. Otherwise "
-    "create it with nested `tools.CronCreate` with `recurring: false` and "
-    "`durable: false`, at the first pinned five-field local-time minute "
-    "no earlier than the logical deadline, with a prompt carrying that "
-    "key, ISO deadline, raw task location and expiry procedure. Create "
-    "and verify any earlier-deadline replacement before deleting the old "
-    "job. Require the returned job id and actual `nextFireAt`; scheduling "
-    "failure is a blocker, never a reason for `Monitor`, `ToolSearch`, "
-    "awaited `REPL`, `Promise.all`, `RemoteTrigger` or `Poll`. End the "
-    "turn immediately. On the original message, re-read the raw task: if "
-    "the deliverable predicate is absent, leave its expiry job armed, "
-    "never delete it, and end the turn with no further tool calls; if "
-    "present, process it and only then call nested `tools.CronDelete` for "
-    "the recorded job id once completion decisions permit (safe if the "
-    "one-shot job already auto-deleted), leaving every other job armed. "
-    "At `schedule_wakeup`, re-read the raw task: before the ISO deadline, "
-    "reschedule the remaining interval without reporting EXPIRED; at or "
-    "after it, predicate present is late success and absent is EXPIRED. A "
-    "message, cron fire or successful `CronDelete` alone is never "
-    "delivery evidence."
+    "field). In that key, replace `<team>`, `<id>` and `<predicate>` with "
+    "the command's `--team` value, `--task` value (the same task id as "
+    "TASK_ID) and `--predicate` value. The required fire time is the "
+    "first pinned five-field local-time minute no earlier than the "
+    "logical deadline; a `tools.CronCreate` job uses `recurring: false` "
+    "and `durable: false` at that minute with a prompt carrying that key, "
+    "ISO deadline, raw task location and expiry procedure. Reuse the "
+    "matching live job ONLY when its `nextFireAt` is no later than the "
+    "required fire time (an earlier fire is safe because it reschedules; "
+    "a later fire misses the logical deadline). If no matching job exists "
+    "or its `nextFireAt` is later, record the old matching job's `id` (if "
+    "any), create the replacement with nested `tools.CronCreate`, verify "
+    "the returned new job `id` and actual `nextFireAt` no later than the "
+    "required fire time, and only then call nested `tools.CronDelete` on "
+    "the recorded old job `id` and never on the new job `id`, leaving "
+    "exactly one live expiry for that key. Scheduling failure (no "
+    "returned new job `id` or unverified `nextFireAt`) is a blocker, "
+    "never a reason for `Monitor`, `ToolSearch`, awaited `REPL`, "
+    "`Promise.all`, `RemoteTrigger` or `Poll`. End the turn immediately. "
+    "On the original message, re-read the raw task: if the deliverable "
+    "predicate is absent, leave its expiry job armed, never delete it, "
+    "and end the turn with no further tool calls; if present, process it "
+    "and only then call nested `tools.CronDelete` for the recorded job id "
+    "once completion decisions permit (safe if the one-shot job already "
+    "auto-deleted), leaving every other job armed. At `schedule_wakeup`, "
+    "re-read the raw task: before the ISO deadline, reschedule the "
+    "remaining interval without reporting EXPIRED; at or after it, "
+    "predicate present is late success and absent is EXPIRED. A message, "
+    "cron fire or successful `CronDelete` alone is never delivery "
+    "evidence."
 )
+
 
 def _check_r_launch(table, actions=None):
     """R-LAUNCH: every shared arming action retains direct Bash; the full
