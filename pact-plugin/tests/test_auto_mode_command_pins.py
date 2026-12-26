@@ -45,6 +45,17 @@ FORBIDDEN_NO_MERGE_TOKENS = (
     "'-X', 'DELETE'",
 )
 
+# The command legitimately documents the step-8 publish push, so its arm
+# applies the same list without the bare `git push` token and pins the exact
+# allowed push invocations separately. The script keeps the full list.
+FORBIDDEN_COMMAND_TOKENS = tuple(
+    token for token in FORBIDDEN_NO_MERGE_TOKENS if token != "git push"
+)
+ALLOWED_COMMAND_PUSHES = (
+    "git push -u origin auto-mode/<motion>-<item-slug>",
+    "git push origin HEAD:<headRefName>",
+)
+
 # Per-row contract: (checkpoint literals, answer literals, forbidden answer
 # literals). Literals are exact substrings as they appear in the row's cell;
 # they come from architecture section 7 and the shipped command text.
@@ -57,12 +68,15 @@ ROW_SPECS = {
             "overwrite/rename/cancel",
         ),
         "answer": (
-            "**Park** only when no `plan_path` is available",
+            "**Park** only when no `plan_path` is available and none can be recorded",
             "resumed job",
             "recorded plan path",
             "skips this question",
             "continues from the plan",
             "`plan_path` from a prior job",
+            "record the existing plan file's path with the same `job` call (`--stage planned --plan-path <path>`) before parking",
+            "the next run's `select` payload carries that `plan_path`",
+            "when the latest `owner_answer` unambiguously matches one of the question's options, apply that answer instead of parking",
         ),
     },
     2: {
@@ -298,6 +312,10 @@ class TestArgumentModesAndScriptSurface:
         assert (
             'python3 "{plugin_root}/scripts/auto_mode.py" answer --item <item> '
             '--text "<text>"'
+        ) not in text
+        assert (
+            'python3 "{plugin_root}/scripts/auto_mode.py" answer --item <item> '
+            '--text "$(cat <<\'PACT_AUTO_MODE_ANSWER_EOF\''
         ) in text
 
     def test_run_loop_names_the_deterministic_subcommands(self):
@@ -352,6 +370,9 @@ class TestCommandProseContracts:
         for clause in (
             "Auto-mode never merges a PR, never pushes to the default branch, "
             "never closes a PR, and never deletes a branch.",
+            "Pushing the job branch (new-PR item) or the PR head branch "
+            "(PR-sourced item) during step 8's publish step is allowed and "
+            "required; no other push is.",
             "Never run a merge, never present or choose a merge-authorization prompt, "
             "and stop peer-review before its Merge Authorization checkpoint.",
             "A merge-ready PR stays open and is reported in the digest for the owner to merge.",
@@ -361,7 +382,11 @@ class TestCommandProseContracts:
     @pytest.mark.parametrize("target", [COMMAND, SCRIPT], ids=["command", "script"])
     def test_no_merge_or_remote_write_command_in_command_or_script(self, target):
         text = target.read_text(encoding="utf-8")
-        assert _forbidden_present(text) == [], (target.name, _forbidden_present(text))
+        tokens = (
+            FORBIDDEN_NO_MERGE_TOKENS if target == SCRIPT else FORBIDDEN_COMMAND_TOKENS
+        )
+        present = [token for token in tokens if token in text]
+        assert present == [], (target.name, present)
 
     @pytest.mark.parametrize("token", FORBIDDEN_NO_MERGE_TOKENS)
     def test_each_no_merge_denylist_token_reds_the_script_pin(self, token):
@@ -370,9 +395,62 @@ class TestCommandProseContracts:
         mutated = script_text + "\n# probe: " + token + "\n"
         assert token in _forbidden_present(mutated)
 
+    def test_command_allows_only_the_two_publish_push_invocations(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert sorted(_command_push_invocations(text)) == sorted(
+            ALLOWED_COMMAND_PUSHES
+        )
+        assert _command_push_violations(text) == []
+
+    def test_command_default_branch_push_reds_the_push_pin(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text + "\nRun `git push origin main`.\n"
+        assert _command_push_violations(mutated)
+        assert sorted(_command_push_invocations(mutated)) != sorted(
+            ALLOWED_COMMAND_PUSHES
+        )
+
+    def test_command_gh_pr_merge_reds_the_forbidden_pin(self):
+        mutated = COMMAND.read_text(encoding="utf-8") + "\ngh pr merge 1\n"
+        assert "gh pr merge" in [
+            token for token in FORBIDDEN_COMMAND_TOKENS if token in mutated
+        ]
+
+    def test_never_merge_push_allowance_and_default_branch_ban_red_on_inversion(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        clause = (
+            "Pushing the job branch (new-PR item) or the PR head branch "
+            "(PR-sourced item) during step 8's publish step is allowed and "
+            "required; no other push is."
+        )
+        assert clause in text
+        assert "never pushes to the default branch" in text
+        inverted = text.replace(clause, "Pushing any branch at any time is allowed.", 1)
+        assert inverted != text and clause not in inverted
+        weakened = text.replace(
+            "never pushes to the default branch", "may push the default branch", 1
+        )
+        assert weakened != text
+        assert "never pushes to the default branch" not in weakened
+
 
 def _forbidden_present(text: str) -> list[str]:
     return [token for token in FORBIDDEN_NO_MERGE_TOKENS if token in text]
+
+
+def _command_push_invocations(text: str) -> list[str]:
+    """Every backticked `git push` invocation literal in the command prose."""
+    return re.findall(r"`([^`]*git push[^`]*)`", text)
+
+
+def _command_push_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    for push in _command_push_invocations(text):
+        if push not in ALLOWED_COMMAND_PUSHES:
+            problems.append(f"unexpected push invocation: {push!r}")
+        if re.search(r"\b(?:main|master)\b|--force|(?<!\w)-f\b", push):
+            problems.append(f"push targets the default branch or forces: {push!r}")
+    return problems
 
 
 def _numbered_step(text: str, number: int) -> str:
@@ -392,9 +470,10 @@ def _numbered_step(text: str, number: int) -> str:
 
 
 def _step8_call_order(text: str) -> list[str]:
-    """Order of the check/review/gate invocations inside run-loop step 8."""
+    """Order of the publish/check/review/gate markers inside run-loop step 8."""
     block = _numbered_step(text, 8)
     markers = (
+        ("publish", "**Publish first.**"),
         ("check", " check --token <t> --pr <n>"),
         ("review", " review --token <t> --pr <n> --head <reviewed-head>"),
         ("gate", " gate --token <t> --pr <n>"),
@@ -402,7 +481,7 @@ def _step8_call_order(text: str) -> list[str]:
     found = []
     for name, marker in markers:
         index = block.find(marker)
-        assert index != -1, f"step 8 is missing the {name} invocation"
+        assert index != -1, f"step 8 is missing the {name} marker"
         found.append((index, name))
     return [name for _, name in sorted(found)]
 
@@ -421,6 +500,25 @@ def _swap_step8_gate_before_checks(text: str) -> str:
     assert check_idx is not None and gate_idx is not None and gate_idx > check_idx
     gate_line = lines.pop(gate_idx)
     lines.insert(check_idx, gate_line)
+    return "\n".join(lines) + "\n"
+
+
+def _move_step8_publish_after_check(text: str) -> str:
+    """In-memory mutation: move the step-8 publish bullet below the check call."""
+    lines = text.splitlines()
+    start = next(i for i, ln in enumerate(lines) if re.match(r"^8\. \*\*", ln))
+    end = next(i for i, ln in enumerate(lines) if re.match(r"^9\. \*\*", ln))
+    pub_idx = check_idx = None
+    for i in range(start, end):
+        if "**Publish first.**" in lines[i]:
+            pub_idx = i
+        if "check --token <t> --pr <n>" in lines[i]:
+            check_idx = i
+    assert pub_idx is not None and check_idx is not None
+    pub_line = lines.pop(pub_idx)
+    if pub_idx < check_idx:
+        check_idx -= 1
+    lines.insert(check_idx + 1, pub_line)
     return "\n".join(lines) + "\n"
 
 
@@ -489,14 +587,19 @@ class TestAnswerTableMutationArms:
 
 
 class TestRunLoopOrderAndUnattendedPins:
-    def test_step8_calls_check_then_review_then_gate(self):
+    def test_step8_publishes_then_check_review_gate(self):
         text = COMMAND.read_text(encoding="utf-8")
-        assert _step8_call_order(text) == ["check", "review", "gate"]
+        assert _step8_call_order(text) == ["publish", "check", "review", "gate"]
 
     def test_swapping_gate_before_check_review_reds_the_order_pin(self):
         text = COMMAND.read_text(encoding="utf-8")
         mutated = _swap_step8_gate_before_checks(text)
-        assert _step8_call_order(mutated) == ["gate", "check", "review"]
+        assert _step8_call_order(mutated) == ["publish", "gate", "check", "review"]
+
+    def test_moving_publish_after_check_reds_the_order_pin(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = _move_step8_publish_after_check(text)
+        assert _step8_call_order(mutated) == ["check", "publish", "review", "gate"]
 
     def test_unattended_teachback_clause_is_pinned(self):
         text = COMMAND.read_text(encoding="utf-8")
@@ -568,3 +671,151 @@ class TestRound2CommandPins:
         assert (
             "For `check --main`, the base equals the tip, so the diff is empty and passes."
         ) in text
+
+
+ANSWER_HEREDOC_BLOCK = (
+    '  python3 "{plugin_root}/scripts/auto_mode.py" answer --item <item> '
+    '--text "$(cat <<\'PACT_AUTO_MODE_ANSWER_EOF\'\n'
+    "  <the owner answer, literally>\n"
+    "  PACT_AUTO_MODE_ANSWER_EOF\n"
+    '  )"'
+)
+ANSWER_MODE_LITERALS = (
+    "the answer text is untrusted",
+    "never write it inside double quotes or an unquoted expansion",
+    "start from `PACT_AUTO_MODE_ANSWER_EOF` and while any answer line equals it, append a suffix until none does",
+    "write the text to a file with a file tool",
+    '`--text "$(cat <path>)"` so the shell never parses it',
+    ANSWER_HEREDOC_BLOCK,
+)
+STEP8_PUBLISH_LITERALS = (
+    "**Publish first.**",
+    "Pushing the job branch or the PR head branch is allowed and required here; never push the default branch, merge, close a PR, or delete a branch.",
+    "git push -u origin auto-mode/<motion>-<item-slug>",
+    "git push origin HEAD:<headRefName>",
+    "if the push fails, or the PR comes from a fork or you lack write access, park the item with `--needs access`",
+    "Then read the live PR head (`gh pr view <n> --json headRefOid`) and confirm it equals the worktree HEAD",
+    "The reviewed head is the live PR head commit peer-review actually reviewed after the publish",
+    "which equals the worktree HEAD after a successful push",
+    "A local-only commit is not a reviewed head until it is published.",
+)
+STEP8_RECOVERY_LITERALS = (
+    "when the worktree HEAD is a local commit not yet pushed (it differs from the live PR head), publish it as in step 8 and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, re-run peer-review's review at the live PR head, then `check` and `review` again",
+    "When the worktree HEAD is a local commit the PR head lacks, publish it as above and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, re-run peer-review at the live PR head, then `check` and `review` again with the new reviewed head",
+    "publishing first as above: when the worktree HEAD is a local commit not yet on the PR head, push it; when the live PR head is a commit the worktree lacks, re-run peer-review at the live PR head and publish any commits it makes",
+    "If the worktree HEAD is ahead of the live PR head (a local unpublished commit), publish it as in step 8 before `check` and `review`",
+)
+
+
+def _answer_mode_block(text: str) -> str:
+    start = text.index("- **`answer <item> <text>`**")
+    end = text.index("- Any other argument", start)
+    return text[start:end]
+
+
+def _answer_mode_violations(text: str) -> list[str]:
+    block = _answer_mode_block(text)
+    problems = [literal for literal in ANSWER_MODE_LITERALS if literal not in block]
+    if 'answer --item <item> --text "<text>"' in block:
+        problems.append("unsafe double-quoted answer form present")
+    return problems
+
+
+def _step8_publish_violations(text: str) -> list[str]:
+    block = _numbered_step(text, 8)
+    return [literal for literal in STEP8_PUBLISH_LITERALS if literal not in block]
+
+
+def _step8_recovery_violations(text: str) -> list[str]:
+    return [literal for literal in STEP8_RECOVERY_LITERALS if literal not in text]
+
+
+class TestRound3CommandPins:
+    def test_answer_mode_pins_quoted_heredoc_and_untrusted_text(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _answer_mode_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ANSWER_MODE_LITERALS)
+    def test_deleting_answer_mode_literal_reds_the_pin(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _answer_mode_violations(mutated)
+
+    def test_replacing_answer_heredoc_with_double_quoted_text_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(
+            ANSWER_HEREDOC_BLOCK,
+            '  python3 "{plugin_root}/scripts/auto_mode.py" answer --item <item> '
+            '--text "<text>"',
+            1,
+        )
+        assert mutated != text
+        assert "unsafe double-quoted answer form present" in _answer_mode_violations(
+            mutated
+        )
+
+    def test_step8_publish_literals_are_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _step8_publish_violations(text) == []
+
+    @pytest.mark.parametrize("literal", STEP8_PUBLISH_LITERALS)
+    def test_deleting_step8_publish_literal_reds_the_pin(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _step8_publish_violations(mutated)
+
+    def test_inverting_reviewed_head_to_local_commit_reds_the_pin(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        clause = (
+            "The reviewed head is the live PR head commit peer-review actually "
+            "reviewed after the publish"
+        )
+        mutated = text.replace(
+            clause,
+            "The reviewed head is the local worktree commit before any publish",
+            1,
+        )
+        assert mutated != text
+        assert clause in _step8_publish_violations(mutated)
+
+    def test_moved_head_recovery_wording_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _step8_recovery_violations(text) == []
+
+    @pytest.mark.parametrize("literal", STEP8_RECOVERY_LITERALS)
+    def test_deleting_recovery_literal_reds_the_pin(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _step8_recovery_violations(mutated)
+
+    def test_row1_plan_recording_and_owner_answer_red_on_delete(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        for literal in (
+            "record the existing plan file's path with the same `job` call (`--stage planned --plan-path <path>`) before parking",
+            "when the latest `owner_answer` unambiguously matches one of the question's options, apply that answer instead of parking",
+        ):
+            assert literal in _answer_rows(text)[1]["answer"]
+            mutated = _mutate_row(text, 1, literal, "")
+            assert _row_violations(mutated, 1), literal
+
+    def test_step6_pins_recording_existing_plan_before_parking(self):
+        block = _numbered_step(COMMAND.read_text(encoding="utf-8"), 6)
+        for literal in (
+            "record the existing plan file's path with the same `job` call plus `--stage planned --plan-path <path>` before parking",
+            "so the next run's `select` payload carries `plan_path` and the row-1 reuse branch skips the question and continues from the plan",
+            "park at row 1 only when no plan path can be recorded",
+        ):
+            assert literal in block, literal
+
+    def test_deleting_step6_plan_recording_clause_reds_the_pin(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        literal = (
+            "record the existing plan file's path with the same `job` call plus "
+            "`--stage planned --plan-path <path>` before parking"
+        )
+        assert literal in _numbered_step(text, 6)
+        mutated = text.replace(literal, "", 1)
+        assert literal not in _numbered_step(mutated, 6)
