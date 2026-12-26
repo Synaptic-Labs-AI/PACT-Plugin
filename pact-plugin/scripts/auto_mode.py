@@ -1615,6 +1615,13 @@ _FAILING_CONCLUSIONS = frozenset(
 
 
 def evaluate_main_health(policy: dict, policy_sha: str, tip_sha: str, check_runs, ledger) -> dict:
+    """Pure main-health evaluation over check-runs and the latest main-check row.
+
+    local_checks == "unreadable" is a pure-function value only: `check --main`
+    exits 3 (FactError) instead of writing a main-check row when the local run
+    cannot complete, and the CLI never writes an unreadable row because a
+    sticky one would stop step 2 retrying `check --main` on the next run.
+    """
     latest_by_name: dict[str, tuple] = {}
     for run in check_runs or []:
         if not isinstance(run, dict):
