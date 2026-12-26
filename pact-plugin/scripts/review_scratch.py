@@ -369,7 +369,10 @@ just before it is removed, so an empty directory renamed into that name
 meanwhile fails with 'changed before removal' and is kept; a rename between
 that check and the removal is not covered. Any second try takes a directory by
 name only as the failed try left it (same ctime), so a directory made at that
-name since, even one that reused its inode, is kept.
+name since, even one that reused its inode, is kept. A round made readable to
+hold it open and then kept before its removal starts gets its mode back; one
+kept after a failed try keeps the sticky bit and any owner permission that try
+added.
 
 Newest rounds. How new a round is, for the --keep of prune and begin, is when
 it was last begun, never when something in it changed. As its last step each
@@ -452,7 +455,9 @@ naming what was done before the stop, and end, once it has started to delete
 its round, adds 'end stopped before it finished: ' with removed= or left= and
 failed= for each leftover; a warning names where the root now is when it was
 moved since the command opened it (prune --keep 0 says only that it moved); a
-re-run completes the rest. Reports and warnings go to stderr.
+re-run completes the rest. Reports and warnings go to stderr. The status lines
+of begin and end JSON-quote their paths, and kept= names only rounds still
+there.
 """
 
 HELP_BEGIN = f"""\
@@ -479,7 +484,8 @@ marker, and a later begin that keeps the round then clears that lane's tmp,
 with what was put there. A kept round's tmp or a registered lane's tmp on
 another device than the root, or on Linux on another mount (a mount at the
 round, the lane or that tmp), is not cleared: it is listed in failed= as 'mount
-point' (exit 4), with nothing in it touched.
+point' (exit 4), with nothing in it touched. One whose mount id cannot be read
+is not cleared either: begin warns ('cannot inspect PATH') and keeps its exit.
 
 If another session's sweep moved or removed the root after begin saw it or
 renamed it back and before begin opened it, or another directory took its name,
@@ -637,17 +643,20 @@ wrap-up. When the parent or the script path holds a non-printable character, it
 prints no runnable command: it names the sweep command with that --session and
 the JSON-quoted --parent instead, so the line stays whole. When a full disk or
 quota stops begin from making its root, marker or round, it exits 3 too ('disk
-or quota full') and says of its sweep what a refusal for free space says; when
-it stops before a sweep it would run, it names the sweep command. An exit-3
-refusal counts the stale roots whose stopped delete has to wait, names no
-command for them, and points to their lines below for when a later sweep judges
-them again. It also counts the stale roots that could not be deleted, by this
-sweep or an earlier one, and says to remove them by hand once their sessions
-are dead, as their lines below say, and names among the roots kept without
-judging them one an earlier sweep could not delete and whose check this sweep
-did not finish. It counts the roots a sweep left aside because their names were
-taken and says that a sweep run 1 h or more later judges them again, or to
-remove them by hand once their sessions are dead. An invalid
+or quota full') and, after the sweep, says of it what a refusal for free space
+says; when it stops before a sweep it would run, it names the sweep command.
+When nothing is at the root's name by then, either of these refusals gives no
+sweep command while this session has an aside, since a sweep can delete it: it
+names the aside and says to copy what is needed out of it first. After the
+sweep, either of them counts the stale roots whose stopped delete has to wait,
+names no command for them, and points to their lines below for when a later
+sweep judges them again. It also counts the stale roots that could not be
+deleted, by this sweep or an earlier one, and says to remove them by hand once
+their sessions are dead, as their lines below say, and names among the roots
+kept without judging them one an earlier sweep could not delete and whose check
+this sweep did not finish. It counts the roots a sweep left aside because their
+names were taken and says that a sweep run 1 h or more later judges them again,
+or to remove them by hand once their sessions are dead. An invalid
 PACT_REVIEW_ORPHAN_HOURS, or a --session that is well-formed but not 8
 lowercase hex characters, skips the sweep with a warning; any error inside the
 sweep stops it with a warning, and begin goes on to create the round and keeps
@@ -670,7 +679,9 @@ included, when another directory is at the root's name by then.
 Output: one JSON object on stdout when the round is created (also on exit 4),
 none on exit 1, 2, 3 or 5. Keys: root, round_dir, scratch_dir, tmp, tmpdir_len,
 pruned, swept (empty on a lane begin), lane and lane_tmp (null without --lane)
-and, only with --lane, lane_tmp_len. Exit 3 takes precedence over exit 4.
+and, only with --lane, lane_tmp_len. Exit 3 takes precedence over exit 4. A
+begin that fails while creating its round removes only the directories it made
+that are still empty and names any other in failed=.
 """
 
 HELP_END = f"""\
@@ -723,17 +734,21 @@ name (its session tag is not 8 lowercase hex characters), for its group or
 other permissions, for being on another device than its parent or for its
 marker (not a regular file of yours, or naming another session), the line is 'a
 later sweep keeps root ROOT without judging it: REASON; remove it by hand once
-what it holds is no longer needed'. When any other root holds a session marker
-or an rNN directory, is empty or cannot be listed, the line is 'a later sweep
-can remove root ROOT with everything in it once it is idle past the orphan age,
-so move what you want to keep to a place outside it'. Otherwise it is 'root
-ROOT has no session marker, so a later sweep keeps it until this session marks
-it again (begin, end and a prune with --keep above 0 re-create the marker);
-remove it by hand once what it holds is no longer needed'. A prune --keep 0
-that stops with exit 5 after it opened the root and before it printed that line
-prints it for the root as it then is, or, when the root was moved aside or
-replaced by then, a warning that says so, or neither once prune has removed the
-root. A root moved aside or replaced by another directory gets none of them. If
+what it holds is no longer needed'. When prune could not list any other root or
+inspect an entry in it, the line is 'prune could not read everything in root
+ROOT, so its look was incomplete: a later sweep may remove that root with
+everything in it once it is idle past the orphan age, so move what you want to
+keep to a place outside it first'. When any other root holds a session marker
+or an rNN directory, or is empty, the line is 'a later sweep can remove root
+ROOT with everything in it once it is idle past the orphan age, so move what
+you want to keep to a place outside it'. Otherwise it is 'root ROOT has no
+session marker, so a later sweep keeps it until this session marks it again
+(begin, end and a prune with --keep above 0 re-create the marker); remove it by
+hand once what it holds is no longer needed'. A prune --keep 0 that stops with
+exit 5 after it opened the root and before it printed that line prints it for
+the root as it then is, or, when the root was moved aside or replaced by then,
+a warning that says so, or neither once prune has removed the root. A root
+moved aside or replaced by another directory gets none of them. If
 the root's name is gone by the time prune removes the root (another session's
 sweep moved it aside, or another command removed it), it reports root=gone with
 a warning: such a sweep can delete at any moment an entry put in after prune
@@ -1062,9 +1077,15 @@ refusals and errors the script prints JSON-quote each path they name outside a
 reason and outside an error's own text (an OSError shows its file name in
 Python's escaped repr), and each quoted text writes a non-printable character
 as a JSON escape: \\n, \\t, \\r, \\b and \\f for those five, \\uXXXX for any other,
-such as U+2028. Usage errors from argparse itself echo arguments as typed.
-After the warnings, a 'sweep failed "PATH": "ERROR"' line, path and error
-JSON-quoted, names the full path of each entry it failed on.
+such as U+2028. Usage errors from argparse itself echo arguments as typed. The
+summary line's failed= names each entry relative to --parent. A delete that
+stops because its aside's name no longer holds the root is not in swept: 'sweep
+gave up on ASIDE' names it. When a deleted root's session made a fresh root at
+its name meanwhile, a warning says so and that the session's earlier rounds are
+lost. A record file that would pass 1 MiB drops its oldest records with a
+warning, and a later sweep judges those roots again. After the warnings, a
+'sweep failed "PATH": "ERROR"' line, path and error JSON-quoted, names the full
+path of each entry it failed on.
 
 The sweep command has no time budget and no entry limit: it walks a root of any
 size to a verdict (the {WALK_DEPTH_LIMIT}-deep limit still applies) and judges again a root a
@@ -3434,8 +3455,9 @@ def look_at_left_root(root_real, root_st):
     """prune --keep 0's look at a root it leaves, taken again when an exit 5 stops it
     before its line on the root is printed: (place, entries), where place is
     _root_at_name's answer and entries lists every (name, lstat) in the root,
-    sorted by name. entries is None when the root is not at its name or on any
-    error, so an unreadable root never reads as an empty one."""
+    sorted by name, with None for the lstat of one that cannot be read. entries is
+    None when the root is not at its name or cannot be listed, so an unreadable root
+    never reads as an empty one."""
     try:
         fd = os.open(root_real, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError:
@@ -3451,6 +3473,8 @@ def look_at_left_root(root_real, root_st):
                     entries.append((entry.name, entry.stat(follow_symlinks=False)))
                 except FileNotFoundError:
                     continue
+                except OSError:
+                    entries.append((entry.name, None))
     except OSError:
         return "here", None
     finally:
@@ -3460,7 +3484,8 @@ def look_at_left_root(root_real, root_st):
 
 def left_root_warning(root_real, entries):
     """What a later sweep does to a root prune --keep 0 leaves holding entries, as
-    look_at_left_root gives them (None when they are not known). The sweep keeps a
+    look_at_left_root gives them; when it could not read them all, the line says so
+    and only that a sweep may remove the root. The sweep keeps a
     root not named SWEEP_ROOT_RE, that _candidate_unsafe refuses, or whose marker does not
     name it; it selects any other by its marker or, with no marker, by an rNN directory or
     by being empty."""
@@ -3485,6 +3510,12 @@ def left_root_warning(root_real, entries):
         return (
             f"review-scratch: warning: a later sweep keeps root {quoted(root_real)} without judging it: {unsafe}; "
             "remove it by hand once what it holds is no longer needed"
+        )
+    if entries is None or any(st is None for _, st in entries):
+        return (
+            f"review-scratch: warning: prune could not read everything in root {quoted(root_real)}, so its look was "
+            "incomplete: a later sweep may remove that root with everything in it once it is idle past the orphan "
+            "age, so move what you want to keep to a place outside it first"
         )
     if not entries or any(
         name == SESSION_MARKER or (ROUND_RE.fullmatch(name) and stat.S_ISDIR(st.st_mode)) for name, st in entries
@@ -6771,12 +6802,13 @@ def _name_left_entries(root_real, entries, listed, pruned, failures, foreign, wa
     listed round (listed, by label, as remove_listed_rounds returns it) that is
     still there is not late, unless its name was pruned and made again (also on the
     same inode) or holds another directory: one a try changed and could not remove
-    is in failures or named already."""
+    is in failures or named already. One whose lstat failed is named only when its
+    name alone shows it hand-made."""
     pruned_names = {os.path.basename(path) for path in pruned}
     known = set(foreign)
     for name, st in entries:
         path = os.path.join(root_real, name)
-        is_dir = stat.S_ISDIR(st.st_mode)
+        is_dir = st is not None and stat.S_ISDIR(st.st_mode)
         if path in known or any(failed == path or failed.startswith(path + os.sep) for failed, _ in failures):
             continue
         if not ROUND_RE.fullmatch(name):
@@ -6882,9 +6914,10 @@ def cmd_begin(args, progress=None):
     progress.begin_root = (root_real, args.session)
     parent = os.path.dirname(root_real)
     if sweeps and orphan_error is None and orphan_hours != 0 and SWEEP_TAG_RE.fullmatch(args.session):
+        progress.sweep_command = _sweep_command(args, parent, orphan_hours)
         progress.sweep_hint = (
             "; the sweep of other sessions' review roots has not finished; to finish it run: "
-            + _sweep_command(args, parent, orphan_hours)
+            + progress.sweep_command
         )
 
     deadline = _monotonic() + ROOT_LOCK_SECONDS
@@ -7200,7 +7233,6 @@ def cmd_begin(args, progress=None):
                 f"; other sessions' review roots under {quoted(parent)} are swept after "
                 f"{_hours_text(orphan_hours)} h idle"
             )
-            sweep_command = _sweep_command(args, parent, orphan_hours)
             ran_out_count = len(sweep_left) - len(sweep_overruns)
             parts = []
             if ran_out_count:
@@ -7237,7 +7269,7 @@ def cmd_begin(args, progress=None):
             if parts:
                 sweep_hint += (
                     f"; the sweep {' and '.join(parts)}; to finish it run: "
-                    f"{sweep_command}"
+                    f"{progress.sweep_command}"
                 )
             if stale_later:
                 sweep_hint += (
@@ -7271,7 +7303,7 @@ def cmd_begin(args, progress=None):
                 # others wait for a person, their future dates or an error to clear.
                 if not parts and any(line.endswith(ENTRY_LIMIT_TAIL) for line in kept):
                     sweep_hint += (
-                        f"; to re-check them run: {sweep_command}"
+                        f"; to re-check them run: {progress.sweep_command}"
                     )
             if passing:
                 sweep_hint += (
@@ -7331,12 +7363,13 @@ def cmd_begin(args, progress=None):
                 in_flight = True
                 return BELOW_THRESHOLD
             if free < threshold_gb * GIB:
+                sweep_hint, unnamed_asides = progress.space_advice()
                 write_exit3(
                     f"review-scratch: refused: {free / GIB:.1f} GiB free at {quoted(root_real)}, threshold "
                     f"{threshold_gb:g} GiB after pruning {len(pruned)} round(s) "
                     f"(pruned={label_list(pruned)}); override with "
                     f"--min-free-gb or PACT_REVIEW_MIN_FREE_GB{sweep_hint}",
-                    progress.collected() + exit3_sweep_lines,
+                    progress.collected() + unnamed_asides + exit3_sweep_lines,
                     failures,
                     root_real,
                     root_st,
@@ -7641,6 +7674,7 @@ class _Progress:
         self.left_root: tuple[str, os.stat_result] | None = None
         self.begin_root: tuple[str, str] | None = None  # begin's root and session, once checked
         self.sweep_hint = ""  # what a begin refused for space says of its sweep, with any command to run
+        self.sweep_command = ""  # that command
 
     def collected(self):
         """Every warning so far, once each, for a command that stops, or a begin that is
@@ -7661,6 +7695,22 @@ class _Progress:
             return warnings if _name_taken_at(None, root_real) else []
         except Exception as exc:
             return [_look_failed_warning(exc)]
+
+    def space_advice(self):
+        """What a begin refused for space says of its sweep, and the warnings on this session's
+        asides that collected() leaves out while nothing is at the root's name. The sweep
+        command can delete such an aside, so beside one the command is left out."""
+        if self.begin_root is None or _name_taken_at(None, self.begin_root[0]):
+            return self.sweep_hint, []
+        try:
+            asides = own_aside_warnings(*self.begin_root)
+        except Exception as exc:
+            asides = [_look_failed_warning(exc)]
+        hint = self.sweep_hint
+        if asides and self.sweep_command:
+            for lead in ("; to finish it run: ", "; to re-check them run: "):
+                hint = hint.replace(lead + self.sweep_command, "")
+        return hint, asides
 
     def write_collected(self):
         """Print the collected warnings before the line that says why the command stopped."""
@@ -7701,8 +7751,9 @@ def main(argv=None):
         progress.write_collected()
         if args.command == "begin" and _no_space(exc) and not str(exc).startswith("root moved "):
             head, *lines = str(exc).split("\n")  # the lines are begin's sweep report
-            head = f"review-scratch: refused: {head} (exit 3: disk or quota full){progress.sweep_hint}"
-            sys.stderr.write("\n".join([head, *lines]) + "\n")
+            hint, asides = progress.space_advice()
+            head = f"review-scratch: refused: {head} (exit 3: disk or quota full){hint}"
+            sys.stderr.write("\n".join([*asides, head, *lines]) + "\n")
             return BELOW_THRESHOLD
         if isinstance(exc, Refusal):
             sys.stderr.write(f"review-scratch: refused: {exc}\n")

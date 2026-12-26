@@ -30,6 +30,7 @@ from helpers import CHILD_PYTHON
 import review_scratch  # pyright: ignore[reportMissingImports]  # conftest adds scripts/ to sys.path
 from test_review_scratch import (
     _changelog_entry,
+    _fresh_noreplace_lookup,  # noqa: F401
     _moved_during_begin,
     _moved_since,
     _owner_bits_back,  # noqa: F401
@@ -1722,7 +1723,6 @@ def test_no_native_no_replace_rename_reports_false_for_the_fallback(monkeypatch,
                 return lambda *_a: 0
             raise AttributeError(name)
 
-    monkeypatch.setattr(review_scratch, "_noreplace_call", [])
     monkeypatch.setattr(review_scratch.sys, "platform", platform)
     monkeypatch.setattr(ctypes, "CDLL", lambda *_a, **_k: Libc())
     assert review_scratch._native_noreplace() is None
@@ -2265,7 +2265,7 @@ def test_prune_gives_a_late_round_it_skipped_as_unsafe_no_second_warning(tmp_pat
 
 def test_a_left_root_whose_name_cannot_be_read_counts_as_still_there(tmp_path, monkeypatch):
     """An lstat error other than a missing name does not say the root moved: prune
-    then gives the 'can remove' sentence instead of none."""
+    then says that its look was incomplete instead of nothing."""
     root, _marker = make_review_root(tmp_path, "3f2a9c1e")
     root_st = os.lstat(root)
 
@@ -2377,6 +2377,14 @@ def _can_remove_line(root):
     )
 
 
+def _incomplete_line(root):
+    return (
+        f"review-scratch: warning: prune could not read everything in root {_q(root)}, so its look was incomplete: "
+        "a later sweep may remove that root with everything in it once it is idle past the orphan age, so move what "
+        "you want to keep to a place outside it first"
+    )
+
+
 def _keeps_line(root):
     return (
         f"review-scratch: warning: root {_q(root)} has no session marker, so a later sweep keeps it until this "
@@ -2394,7 +2402,7 @@ def _unjudged_line(root, reason="group/other-accessible"):
 
 def _root_lines(err):
     """The lines that say what a later sweep does to the root."""
-    return [line for line in err.splitlines() if "a later sweep can remove" in line or "a later sweep keeps" in line]
+    return [line for line in err.splitlines() if re.search("a later sweep (can|may|keeps) ", line)]
 
 
 class _LeftRoot:
@@ -2705,10 +2713,10 @@ _LEFT_STATES = [
     (_state_unwritable_marker_and_changed_round, 0, "can", True, ["notes"], []),
     (_state_marker_made_again, 0, "can", True, ["notes"], []),
     (_state_empty, 4, "can", True, [], []),
-    (_state_unlistable_round, 4, "can", True, [], []),
-    (_state_unlistable_notes, 4, "can", False, [], []),
-    (_state_late_entry_that_cannot_be_inspected, 4, "can", False, [], []),
-    (_state_unlistable_once_opened, 0, "can", False, ["notes"], []),
+    (_state_unlistable_round, 4, "incomplete", True, [], []),
+    (_state_unlistable_notes, 4, "incomplete", False, [], []),
+    (_state_late_entry_that_cannot_be_inspected, 4, "incomplete", False, ["a-note", "z-note"], []),
+    (_state_unlistable_once_opened, 0, "incomplete", False, ["notes"], []),
     (_state_shared, 0, "unjudged", False, [], []),
     (_state_shared_notes_only, 0, "unjudged", False, ["notes"], []),
     (_state_shared_exit_5, 5, "unjudged", False, None, []),
@@ -2724,7 +2732,7 @@ _LEFT_STATES = [
     (_state_exit_5_once_the_root_is_gone, 5, None, None, None, []),
     (_state_exit_5_after_the_removal_failed, 5, "can", True, None, []),
     (_state_exit_5_after_the_marker_went, 5, "keeps", False, None, []),
-    (_state_exit_5_after_the_marker_went_and_the_look_fails, 5, "can", False, None, []),
+    (_state_exit_5_after_the_marker_went_and_the_look_fails, 5, "incomplete", False, None, []),
     (_state_exit_5_once_the_root_is_gone_and_the_look_fails, 5, None, None, None, []),
 ]
 
@@ -2742,8 +2750,8 @@ def test_what_prune_says_of_a_root_it_leaves_is_what_a_later_sweep_does(
     for a root moved aside, replaced or removed by this prune before an exit 5; a replaced one gets a line that its name
     holds something else now. A real sweep by another session then never removes a
     root prune said it keeps, a root shared with group or others included; one prune
-    said a sweep can remove, it removes unless the root has no marker and holds a
-    hand-made entry that prune, when it last looked, could not list or inspect. A stop
+    said a sweep can remove, it removes. When prune could not list the root or inspect an
+    entry in it, it says that its look was incomplete and that a sweep may remove it. A stop
     with exit 5 ends on its own error, also when the look at the root fails."""
     with monkeypatch.context() as patch:
         left = _LeftRoot(tmp_path, patch)
@@ -2752,7 +2760,7 @@ def test_what_prune_says_of_a_root_it_leaves_is_what_a_later_sweep_does(
     assert rc == code, err
     lines = {
         "can": [_can_remove_line(left.root)], "keeps": [_keeps_line(left.root)],
-        "unjudged": [_unjudged_line(left.root)], None: [],
+        "incomplete": [_incomplete_line(left.root)], "unjudged": [_unjudged_line(left.root)], None: [],
     }[says]
     assert _root_lines(err) == lines, err
     head = f"review-scratch: warning: prune kept root {_q(left.root)}: it holds entries that are not rounds or "
@@ -2926,7 +2934,7 @@ def test_prune_still_says_what_a_later_sweep_can_do_when_it_cannot_check_the_roo
         return real(path, *args, **kwargs)
 
     monkeypatch.setattr(review_scratch.os, call, fails)
-    assert review_scratch.left_root_warning(str(root), None) == _can_remove_line(root)
+    assert review_scratch.left_root_warning(str(root), []) == _can_remove_line(root)
 
 
 _LEFT_MARKERS = {
@@ -2972,7 +2980,7 @@ def test_a_left_root_whose_marker_cannot_be_read_is_one_a_sweep_keeps_only_for_a
         return real(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "open", failing)
-    line = review_scratch.left_root_warning(str(root), None)
+    line = review_scratch.left_root_warning(str(root), [])
     if code == errno.EMFILE:
         assert line == _can_remove_line(root)
     else:
@@ -6832,13 +6840,9 @@ def test_help_states_the_root_lock(help_text, clause):
 def test_the_changelog_and_command_files_state_the_root_lock():
     repo = Path(__file__).resolve().parents[2]
     changelog = _changelog_entry()
-    assert "`begin`, `prune` and `end` lock the root while they work, so one of them at a time works in it." in changelog
-    assert ("A `sweep` takes no lock, and where the lock cannot be taken (some network filesystems have none) the commands work without "
-            "it, as before." in changelog)
-    assert "Another command waits up to 90 s, then refuses with exit 2" in changelog
-    assert ("A root removed or moved during the wait is opened again, and `begin` refuses (exit 2) one that became group- "
-            "or other-writable during it.") in changelog
-    assert "COMMAND waited 90 s and removed and made no round; re-run COMMAND once that command has ended`" in changelog
+    assert ("`begin`, `prune` and `end` lock the root, so one of them at a time works in it. Where the filesystem has no "
+            "locks they work without one, as before.") in changelog
+    assert "(`another review-scratch command is working in root`, after a wait of up to 90 s)" in changelog
     refusal = "`another review-scratch command is working in root`"
     wait = "wait for every review-scratch command of this session still running in the background to finish, then "
     commands = repo / "pact-plugin" / "commands"
@@ -6855,6 +6859,26 @@ def test_the_changelog_and_command_files_state_the_root_lock():
         f"If `end` is refused with {refusal}, {wait}run the same `end` once more.",
     ):
         assert clause in review, clause
+
+
+@pytest.mark.parametrize("help_text, clause", [
+    ("HELP_MAIN", "A round made readable to hold it open and then kept before its removal starts gets its mode back; one kept "
+                  "after a failed try keeps the sticky bit and any owner permission that try added."),
+    ("HELP_MAIN", "The status lines of begin and end JSON-quote their paths, and kept= names only rounds still there."),
+    ("HELP_BEGIN", "One whose mount id cannot be read is not cleared either: begin warns ('cannot inspect PATH') and keeps "
+                   "its exit."),
+    ("HELP_BEGIN", "A begin that fails while creating its round removes only the directories it made that are still empty "
+                   "and names any other in failed=."),
+    ("HELP_SWEEP", "A delete that stops because its aside's name no longer holds the root is not in swept: 'sweep gave up on "
+                   "ASIDE' names it."),
+    ("HELP_SWEEP", "The summary line's failed= names each entry relative to --parent."),
+    ("HELP_SWEEP", "When a deleted root's session made a fresh root at its name meanwhile, a warning says so and that the "
+                   "session's earlier rounds are lost."),
+    ("HELP_SWEEP", "A record file that would pass 1 MiB drops its "
+                   "oldest records with a warning, and a later sweep judges those roots again."),
+])
+def test_help_states_the_rules_the_release_notes_leave_to_it(help_text, clause):
+    assert clause in " ".join(getattr(review_scratch, help_text).split())
 
 
 @pytest.mark.parametrize("help_text, clause", [
@@ -6911,45 +6935,6 @@ def test_the_changelog_and_command_files_state_the_root_lock():
 ])
 def test_help_states_the_unfinished_delete_rules(help_text, clause):
     assert clause in " ".join(getattr(review_scratch, help_text).split())
-
-
-def test_the_changelog_states_the_unfinished_delete_rules():
-    text = _changelog_entry()
-    for clause in (
-        "it sets the sticky bit on the round's directory (when it cannot, it removes nothing from that round and reports "
-        "it), and `prune` and `begin` remove every round that carries it, outside the `--keep` count, also when you set or "
-        "copied the bit yourself.",
-        "A round whose delete was started is never kept as one of the newest.",
-        "A `begin` killed between writing that marker and this check leaves the marker, and a later `begin` that keeps the "
-        "round then clears that lane's `tmp`, with what was put there.",
-        "Apart from that bit, a delete changes a round's mode only when an owner permission is missing, and `begin` only when "
-        "it is not already `0700`, so neither takes the bit off by writing back a mode that needed no change. A write that "
-        "is needed can still take off a bit another command sets on the round at that moment: a delete's for a round "
-        "that lacks an owner permission, `begin`'s also for one with a group or other permission.",
-        "Remains that cannot be fully removed are tried again and named in `failed=` (exit 4) each time.",
-        "When two commands delete one round at once (without the root lock, beside an older version, or beside a sweep), what "
-        "the other removes first is no failure, and `failed=` can name only what is still there.",
-        "`peer-review` now acts on, and reports, every warning a warm-lane `begin` prints.",
-        "dated now or one second after the newest other round, whichever is later: a `begin` that adds a lane to an older "
-        "round makes that round the newest, and a clock set back never makes an older round win.",
-        "Anything but a plain file at that name in an existing round is refused with exit 2, `begin record must be a regular "
-        "file: \"PATH\"`, before anything is removed.",
-        "Without the root lock, or beside an older version, a `begin` whose new round a `prune` removes before that last step "
-        "refuses instead of printing the paths, and a round begun again after `prune` or `begin` listed it is kept",
-        "one refused after it wrote the file in an existing round leaves that round the newest.",
-        "removes the remains, lists them in `pruned=` and makes the round afresh, or refuses with exit 2",
-        "so it is not used again`), with a warning when the root was moved aside or replaced by then.",
-        "A filesystem that drops the sticky bit gives no such protection. A sweep that could remove nothing from a round takes "
-        "its own bit back, also when another command of the session had begun to delete under it: if that command is then "
-        "killed, what it left carries no bit.",
-        "before its first removal, leaves a whole round with the bit set, which the next `prune` or `begin` deletes",
-        "`prune` with `--keep` above 0 warns when its root was moved aside or replaced while it ran",
-        "only when that very directory was at the lane's name.",
-        "`prune` and `begin` now keep the rounds begun last, not the ones whose directory changed last",
-        "ranks behind every round with one, the higher number first.",
-        "refuses with exit 1, or 3 when the disk or quota is full, `cannot write begin record \"PATH\": ERROR`, names the rounds it pruned",
-    ):
-        assert clause in text, clause
 
 
 @contextlib.contextmanager
@@ -7110,6 +7095,19 @@ def test_a_full_disk_refusal_names_a_sweep_only_when_one_is_left_to_run(tmp_path
         assert first.endswith(FULL + (idle if why == "sweep-finished" else "")) and "to finish it run" not in err, err
 
 
+# What only that case's refusal says of its sweep; a sweep that finished says none of these, a lane begin nothing.
+_SWEEP_SAID = {
+    "disabled": "; the sweep is disabled (--orphan-hours 0)",
+    "bad-orphan-age": "; the sweep did not run (PACT_REVIEW_ORPHAN_HOURS is not a number: 'soon')",
+    "tag-not-8-hex": "; the sweep did not run (--session is not 8 lowercase hex characters)",
+    "parent-refused": "so no sweep can run there until",
+    "over-budget": "time budget with 1 root(s) left",
+    "stopped": "stopped on an error before it finished",
+    "not-moved": "kept 1 stale root(s) it could not move aside",
+    "entry-limit": "kept 1 root(s) without judging them for a lasting reason",
+}
+
+
 @pytest.mark.parametrize("why, command", [
     ("finished", None), ("lane", None), ("disabled", None), ("bad-orphan-age", None), ("tag-not-8-hex", None),
     ("parent-refused", None), ("over-budget", "to finish it run: "), ("stopped", "to finish it run: "),
@@ -7137,7 +7135,7 @@ def test_a_full_disk_refusal_after_the_sweep_says_of_it_what_the_free_space_refu
             elif why == "stopped":
                 mp.setattr(review_scratch, "sweep_parent", lambda *_a, **_k: _raise())
             elif why == "not-moved":
-                mp.setattr(review_scratch, "_rename_noreplace_at", lambda *_a: _raise())
+                mp.setattr(review_scratch, "_rename_noreplace_at", lambda *_a: _raise_eperm())
             elif why == "entry-limit":
                 mp.setattr(review_scratch, "WALK_LIMIT", 1)
             real = review_scratch.ensure_private_child
@@ -7156,8 +7154,67 @@ def test_a_full_disk_refusal_after_the_sweep_says_of_it_what_the_free_space_refu
         end = FULL if refusal == "full-disk" else "override with --min-free-gb or PACT_REVIEW_MIN_FREE_GB"
         _head, found, hint = first.partition(end)
         assert found and (command is None or command in hint) and (" run: " in hint) is (command is not None), err
+        assert [case for case, text in _SWEEP_SAID.items() if text in hint] == [why] * (why in _SWEEP_SAID), err
+        assert (hint == "") is (why == "lane"), err
         said.append([text.replace(str(parent), "PARENT") for text in (hint, *lines)])
     assert said[0] == said[1], said
+
+
+def _no_room(*_args, **_kwargs):
+    raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+
+def _idle_own_aside(parent):
+    """An aside of this session's root, idle past the orphan age, which the sweep command deletes."""
+    root = make_session_root(parent, TAG, files=("r01/f.txt",))
+    return root.rename(parent / f"{review_scratch.SWEEPING_PREFIX}{TAG}-1-0badc0de")
+
+
+def test_a_begin_a_full_disk_keeps_from_renaming_its_aside_back_names_it_and_no_sweep(
+    tmp_path, capsys, clock, monkeypatch
+):
+    """With no root, no other line names the aside, and the sweep command would delete it with
+    this session's rounds: begin says to copy out of it and gives no command."""
+    parent, dead, root, argv = _full_disk_rig(tmp_path)
+    aside = _idle_own_aside(parent)
+    with _full_disk(), monkeypatch.context() as mp:
+        mp.setattr(review_scratch, "_rename_noreplace_at", _no_room)
+        rc, out, err = run(capsys, *argv)
+    assert rc == review_scratch.BELOW_THRESHOLD and out == "" and not root.exists() and dead.is_dir(), err
+    named, refusal = err.splitlines()
+    assert _q(aside) in named and review_scratch.COPY_ADVICE in named, err
+    assert refusal.endswith(FULL + UNFINISHED.removesuffix("; to finish it run: ")), err
+    rc, out, err = run(capsys, "sweep", "--session", TAG, "--parent", str(parent))
+    assert str(aside) in json.loads(out)["swept"], err  # what the command left out would have done
+
+
+@pytest.mark.parametrize("left", ["over-budget", "entry-limit"])
+@pytest.mark.parametrize("refusal", ["free-space", "full-disk"])
+def test_a_refusal_for_space_once_the_root_is_moved_names_its_asides_and_no_sweep(
+    tmp_path, capsys, clock, monkeypatch, refusal, left
+):
+    """The root is moved aside after begin's sweep: nothing is at its name, so without this
+    no line would name the older aside, which the sweep command deletes."""
+    parent, _dead, root, argv = _full_disk_rig(tmp_path)
+    aside = _idle_own_aside(parent)
+    root.mkdir(mode=0o700)
+    moved = parent / f"{review_scratch.SWEEPING_PREFIX}{TAG}-2-0badc0de"
+    monkeypatch.setattr(review_scratch, "SWEEP_BUDGET_SECONDS" if left == "over-budget" else "WALK_LIMIT", 0)
+
+    def move_first(*_args, **_kwargs):
+        if root.exists():
+            root.rename(moved)
+        return 0 if refusal == "free-space" else _no_room()
+
+    if refusal == "free-space":
+        argv[argv.index("--min-free-gb") + 1] = "1"
+    monkeypatch.setattr(review_scratch, "measure_free" if refusal == "free-space" else "ensure_private_child", move_first)
+    rc, out, err = run(capsys, *argv)
+    assert rc == review_scratch.BELOW_THRESHOLD and out == "" and not root.exists(), err
+    [named] = [line for line in err.splitlines() if review_scratch.COPY_ADVICE in line]
+    assert _q(aside) in named and _q(moved) in named, err
+    assert " run: " not in err and " sweep --session " not in err, err
+    assert ("root(s) left" if left == "over-budget" else "lasting reason") in err, err
 
 
 @pytest.mark.parametrize("command", ["begin", "prune"])
@@ -7191,7 +7248,9 @@ def test_a_marker_that_took_the_name_of_one_that_failed_is_left(tmp_path, capsys
 
     monkeypatch.setattr(os, "write", write)
     monkeypatch.setattr(os, "close", close)
+    before = sorted(os.listdir("/dev/fd"))
     rc, _out, err = run(capsys, *(begin if command == "begin" else ["prune", *_ARGS, str(root), "--keep", "99"]))
+    assert sorted(os.listdir("/dev/fd")) == before, "the marker's descriptor was left open"
     if how == "short":
         assert rc == review_scratch.REFUSED and "short write to session marker" in err, err
     elif command == "begin":
