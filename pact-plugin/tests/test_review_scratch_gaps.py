@@ -3142,13 +3142,14 @@ def test_without_o_path_an_unreadable_directory_on_another_device_keeps_its_mode
 @needs_non_root
 def test_begin_names_a_kept_round_that_is_a_mount_once_in_failed(tmp_path, capsys, monkeypatch):
     """A kept round that is itself a mount, found by the tmp clear, is not cleared
-    for lanes too, so failed= names it once, also when free space cannot be measured
-    and begin lists its failures as they were found."""
+    for lanes too, and failed= names it once."""
     root, _marker = make_review_root(tmp_path, "3f2a9c1e")
     round_dir = root / "r01"
     (round_dir / "tmp").mkdir(mode=0o700, parents=True)
     os.chmod(round_dir, 0o100)
     _mounted_apart_at(monkeypatch, "r01")
+    cleared = []
+    monkeypatch.setattr(review_scratch, "clear_lane_tmps", lambda path, *_args: cleared.append(path))
 
     def unmeasurable(_path):
         raise OSError(errno.EIO, os.strerror(errno.EIO))
@@ -3161,7 +3162,7 @@ def test_begin_names_a_kept_round_that_is_a_mount_once_in_failed(tmp_path, capsy
         )
     finally:
         os.chmod(round_dir, 0o700)
-    assert rc == review_scratch.BELOW_THRESHOLD, err
+    assert rc == review_scratch.BELOW_THRESHOLD and cleared == [], (cleared, err)
     assert err.count(f"{_q(round_dir)}: {_q(review_scratch.MOUNT_POINT)}") == 1, err
 
 
@@ -4687,6 +4688,7 @@ def test_another_delete_of_a_round_just_before_this_ones_first_open_is_no_error(
         ("unmeasured", "r04", ["r01"], "clear_tmp", 3, ["r01"]),
         ("low", "r04", ["r01", "r03"], "release_pins", 3, ["r01", "r02", "r03"]),
         ("creation-fails", "r04", ["r01"], "write_begin_record", 1, ["r01"]),
+        ("stops", "r04", ["r01"], "release_pins", 5, ["r01"]),
     ],
 )
 def test_begin_counts_a_round_another_delete_finished_after_its_own_try_failed_as_pruned(
@@ -4713,6 +4715,8 @@ def test_begin_counts_a_round_another_delete_finished_after_its_own_try_failed_a
             real_rmdir(root / name)  # the other delete ends
         if ending == "creation-fails":
             raise OSError(errno.EIO, os.strerror(errno.EIO))
+        if ending == "stops":
+            raise RuntimeError("boom")
         return real_step(*args, **kwargs)
 
     done = []
@@ -4731,7 +4735,8 @@ def test_begin_counts_a_round_another_delete_finished_after_its_own_try_failed_a
         assert json.loads(out)["pruned"] == [str(root / name) for name in pruned], out
         assert (root / label / "tmp").is_dir() and not _marked(root / label), err
     else:
-        assert f"pruned={','.join(sorted(pruned))}{')' if ending == 'low' else ''}" in err.splitlines()[0], err
+        line = next(line for line in err.splitlines() if "pruned=" in line)
+        assert f"pruned={','.join(sorted(pruned))}{')' if ending == 'low' else ''}" in line, err
     failed = [_q(root / "r01")] if ending == "target-stays" else []
     assert re.findall(r'failed=("[^"]*")', err) == failed, err
 

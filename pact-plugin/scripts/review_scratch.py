@@ -328,6 +328,9 @@ cannot be read there for any reason but a missing /proc/self/fdinfo or a
 malformed file (running out of descriptors, say) is an error for that
 directory, which is kept and reported with it, never taken for the same mount.
 Inside a private root (no group/other bits) only a child's owner is checked.
+begin makes its root private once it has accepted the round --label names, or
+found none, so a round it skips for its mode is an ordinary round to every
+later command.
 Every removal walk holds one descriptor per directory level of the tree, and
 prune and begin also hold one for each round they are about to remove, at most
 half the soft RLIMIT_NOFILE, from before the first removal until the round is
@@ -521,7 +524,8 @@ that vanishes between that open and its lock is made again, and refused like a
 moved root (exit 2) once that has happened {ROOT_LOCK_OPENS} times; one that vanishes later,
 before begin's last check of it, stops begin with exit 1, 2 or, when free space
 is short, 3. A root that begin renamed back and that is gone or replaced before
-begin locks it is refused like a moved root at once.
+begin locks it is refused like a moved root at once, unless nothing is at its
+name and begin then renames another aside of this session back.
 
 When a delete of the round --label names was started and not finished (see
 Unfinished deletes in review-scratch --help), begin removes what is left of it
@@ -833,10 +837,11 @@ left it or a round-start begin skips it on its record without a warning (both
 below); one replaced by another directory between the sweep's stat and open, or
 moved away or replaced during its walk (unless the walk found it live), is
 skipped without a warning ('changed during check'). Any other walk error, one
-in the look at its name after the walk included, keeps the root unrecorded, as
-'cannot judge: ...'. Running out of memory or
-descriptors (whose line also says to raise the open-file limit, ulimit -n, if
-it repeats), another one-off error, or an entry removed or replaced under the
+in the look at its name after the walk included (except after a walk that ran
+out of time, which is recorded as such), keeps the root unrecorded, as 'cannot
+judge: ...'. Running out of memory or descriptors (whose line also says to
+raise the open-file limit, ulimit -n, if it repeats), another one-off
+error, or an entry removed or replaced under the
 walk ({WALK_RACE_NAMES}) ends 'not recorded, so a later sweep
 judges it again'; any other errno (such as EIO) ends 'not recorded, so a later
 sweep tries it again; if the error persists, remove it by hand once its session
@@ -4729,10 +4734,12 @@ class _SweepCandidate:
         renameatx_np on macOS), or the filesystem refuses it (ENOSYS, EINVAL,
         ENOTSUP or EOPNOTSUPP), it checks that name and then renames, so an
         empty directory made there between the two is replaced); the restored
-        path, or None when the name is taken or the rename fails (the aside is
-        then kept as it is)."""
+        path, or None when the name is taken, the rename fails or source holds
+        another directory (what is there is then kept as it is)."""
         source = self.name if source is None else source
         target = ROOT_PREFIX + self.tag
+        if self._name_lost(source, self.fst):
+            return None
         try:
             if not _rename_noreplace_at(source, target, self.parent_fd):
                 if _name_taken_at(self.parent_fd, target):
@@ -4795,7 +4802,8 @@ class _SweepCandidate:
 
     def renamed_away(self):
         """Report an aside that left its name while this sweep held it (a begin took it back,
-        or someone moved it): no path is named, since nothing is at that name."""
+        or someone moved it): no place is named for it, and nothing is said of what is at
+        that name now, if anything."""
         self.warnings.append(
             f"{WARNING_PREFIX}sweep gave up on {quoted(self.new_display)}: its name no "
             "longer holds the directory it judged idle, so what that directory still holds "
@@ -4803,13 +4811,28 @@ class _SweepCandidate:
         )
         return self.skip(ASIDE_MOVED)
 
-    def rename_back(self, why):
-        """Move the aside back to its name without replacing anything (where no
+    def _name_lost(self, name, st):
+        """True when nothing, or another directory than st, is at name; an error says nothing."""
+        try:
+            return not os.path.samestat(os.stat(name, dir_fd=self.parent_fd, follow_symlinks=False), st)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+
+    def rename_back(self, why, moved=None):
+        """Move the aside (moved, the stat of what the rename took, by default the
+        directory this sweep judged) back to its name without replacing anything (where no
         native no-replace rename exists (renameat2 on Linux, renameatx_np on
         macOS), or the filesystem refuses it (ENOSYS, EINVAL, ENOTSUP or
         EOPNOTSUPP), it checks that name and then renames, so an empty directory
         made there between the two is replaced); True when done, else the
-        outcome is already recorded (warned skip or failure)."""
+        outcome is already recorded (warned skip or failure). Another directory at the
+        aside's name is left there: this sweep never judged it."""
+        moved = self.fst if moved is None else moved
+        if self._name_lost(self.new, moved):
+            self.renamed_away()
+            return False
         aside = os.path.join(self.pdisp, self.new)  # "/name", not "//name", under the parent "/"
         taken = f"{why}; left as {aside} because {self.name} exists"
         # The warning line quotes the path; the skip reason keeps it bare, since the
@@ -4822,7 +4845,7 @@ class _SweepCandidate:
             # Native no-replace makes the existence check atomic; elsewhere check, then rename.
             if not _rename_noreplace_at(self.new, self.name, self.parent_fd):
                 if _name_taken_at(self.parent_fd, self.name):
-                    if _entry_at(self.parent_fd, self.new) is None:
+                    if self._name_lost(self.new, moved):
                         self.renamed_away()
                         return False
                     self.warnings.append(taken_warning)
@@ -4830,14 +4853,14 @@ class _SweepCandidate:
                     return False
                 os.rename(self.new, self.name, src_dir_fd=self.parent_fd, dst_dir_fd=self.parent_fd)
         except FileExistsError:
-            if _entry_at(self.parent_fd, self.new) is None:
+            if self._name_lost(self.new, moved):
                 self.renamed_away()
                 return False
             self.warnings.append(taken_warning)
             self.skip(taken)
             return False
         except OSError as exc:
-            if _entry_at(self.parent_fd, self.new) is None:
+            if self._name_lost(self.new, moved):
                 self.renamed_away()
                 return False
             self.fail(self.display, f"rename back failed, left as {aside}: {_error_text(exc)}")
@@ -5269,7 +5292,7 @@ class _SweepCandidate:
         if (st2.st_dev, st2.st_ino) != (self.fst.st_dev, self.fst.st_ino):
             # The name held another directory by the time of the rename (a root
             # recreated by its live session): put it back, never leave it aside.
-            if self.rename_back("changed before the rename"):
+            if self.rename_back("changed before the rename", st2):
                 self.skip("changed before the rename")
             return True
         # Stamp the aside so a concurrent sweeper reads it as active (_leftover_active);
@@ -6826,12 +6849,14 @@ def cmd_begin(args, progress=None):
         # tightened: inside a private root only a child's owner counts. A root found
         # open to group or other is not private on this run, so children made while it
         # was open are judged by their own mode, not trusted. Tightened only under the
-        # lock, or a prune at work there would trust them. One opened to group or other
-        # writes during the wait is refused first: tightening it would hide that.
+        # lock, or a prune at work there would trust them, and only once the --label round
+        # is judged, or a re-run would accept a round this run refuses. One opened to group
+        # or other writes during the wait is refused first: tightening it would hide that.
         try:
             check_dir_safety_fd(root_fd, "root", root_real)
             private = root_is_private(root_fd)
-            os.fchmod(root_fd, 0o700)
+            # The owner's own permissions first: the checks below need them.
+            os.fchmod(root_fd, stat.S_IMODE(os.fstat(root_fd).st_mode) | 0o700)
         except OSError as exc:
             raise UsageError(f"cannot open root {quoted(root_real)}: {_error_text(exc)}")
         stats = {}  # each listed round's lstat, for remove_listed_rounds
@@ -6869,6 +6894,11 @@ def cmd_begin(args, progress=None):
             if not stat.S_ISDIR(target_state.st_mode):
                 raise Refusal(f"target round is not a plain directory inside the root: {quoted(round_dir)}")
             check_dir_safety(round_dir, "round", private_root=private, dir_fd=root_fd)
+        try:
+            check_dir_safety_fd(root_fd, "root", root_real)  # opened to other writers since the first
+            os.fchmod(root_fd, 0o700)
+        except OSError as exc:
+            raise UsageError(f"cannot open root {quoted(root_real)}: {_error_text(exc)}")
         # A target some command started to delete is removed with the rounds pruned below
         # and made afresh, so nothing in it is judged.
         unfinished = target_state is not None and _being_deleted(target_state)
@@ -6958,6 +6988,19 @@ def cmd_begin(args, progress=None):
     # for the pinned root, held across the low-free-space extra prune and the
     # creation block, so a retarget of the --root path cannot redirect it and
     # no step re-opens the root.
+
+    def settle_failures():
+        """As in prune: a round another command's delete finished since this one failed is
+        pruned, and what is gone is no leftover. Called before each report, and before
+        begin can make its own round again at a failed path."""
+        failed_paths = {path for path, _ in failures}
+        failures[:] = leftovers_still_present(failures, root_fd, root_real)
+        gone = [
+            path for path, _, _ in [*doomed, *survivors] if not present_at(root_fd, root_real, path)
+        ]
+        pruned.extend(path for path in gone if path in failed_paths and path not in pruned)
+        _drop_finished_warnings(warnings, gone, "begin")
+
     try:
         check_dir_safety_fd(root_fd, "root", root_real)
         refresh_session_marker_at(root_fd, root_real, args.session, warnings)
@@ -6973,18 +7016,6 @@ def cmd_begin(args, progress=None):
         # failed, only when the round was created before that re-check.
         ensure_root_at_path(root_fd, root_real, before_round=True)
         root_st = os.fstat(root_fd)
-
-        def settle_failures():
-            """As in prune: a round another command's delete finished since this one failed is
-            pruned, and what is gone is no leftover. Called before each report, and before
-            begin can make its own round again at a failed path."""
-            failed_paths = {path for path, _ in failures}
-            failures[:] = leftovers_still_present(failures, root_fd, root_real)
-            gone = [
-                path for path, _, _ in [*doomed, *survivors] if not present_at(root_fd, root_real, path)
-            ]
-            pruned.extend(path for path in gone if path in failed_paths and path not in pruned)
-            _drop_finished_warnings(warnings, gone, "begin")
 
         # Only the rounds it removes are held open, and only once the kept slots are known.
         remove_listed_rounds(root_fd, doomed, stats, pins, "begin", warnings, failures, pruned)
@@ -7470,7 +7501,7 @@ def cmd_begin(args, progress=None):
             # their paths read gone.
             progress.made = [path for path in progress.made if present_at(root_fd, root_real, path, directory=True)]
             progress.root_moved = None if says_moved else root_moved_line(root_fd, root_real, args.session)
-            failures[:] = leftovers_still_present(failures, root_fd, root_real)
+            settle_failures()
 
         attempt("judge what it made and whether its root moved", judge_made_and_moved)
         for fd, path in ((lane_tmp_fd, lane_tmp), (lane_fd, lane_dir), (tmp_fd, tmp_dir), (round_fd, round_dir)):
