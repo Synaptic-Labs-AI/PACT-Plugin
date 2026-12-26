@@ -36,11 +36,13 @@ from test_review_scratch import (
     _fresh_noreplace_lookup,  # noqa: F401
     _isolate_temp_dirs,  # noqa: F401
     _moved_during_begin,
+    _mount_apart,
     _moved_since,
     _owner_bits_back,  # noqa: F401
     _past_a_ctime_tick,
     _q,
     _reasons,
+    _shown,
     _skip_unless_the_native_rename_works,
     _skip_where_an_open_directory_must_stay,
     clock,  # noqa: F401
@@ -2386,6 +2388,9 @@ def _root_lines(err):
     return [line for line in err.splitlines() if re.search("a later sweep (can|may|keeps) ", line)]
 
 
+_UNREAD_MOUNT = "cannot check its mount: Permission denied"
+
+
 class _LeftRoot:
     """A root holding round r01, and hooks that put a prune --keep 0 into one final state."""
 
@@ -2398,6 +2403,7 @@ class _LeftRoot:
         self.outside.mkdir()
         (self.root / "r01").mkdir(mode=0o700)
         self.patch = monkeypatch
+        self.lasts = lambda _patch: None  # what a later sweep finds as prune found it, though not on disk
 
     def notes(self, name="notes"):
         (self.root / name).write_text("hand-made")
@@ -2598,6 +2604,43 @@ def _state_shared_notes_only(left):
     left.notes()
 
 
+def _mounted(left):
+    left.lasts = lambda patch: _mount_apart(patch, left.root)
+    left.lasts(left.patch)
+
+
+def _state_mounted(left):
+    _mounted(left)
+    real = os.rmdir
+
+    def rmdir(name, *args, **kwargs):
+        if name == left.root.name:
+            raise OSError(errno.EBUSY, os.strerror(errno.EBUSY), name)
+        return real(name, *args, **kwargs)
+
+    left.patch.setattr(review_scratch.os, "rmdir", rmdir)
+
+
+def _state_mounted_notes_only(left):
+    _mounted(left)
+    left.notes()
+
+
+def _state_unread_mount_id_for_good(left):
+    def mount_id(_fd):
+        raise OSError(errno.EACCES, _UNREAD_MOUNT)
+
+    left.lasts = lambda patch: patch.setattr(review_scratch, "_mount_id", mount_id)
+    left.lasts(left.patch)
+
+
+def _state_unread_mount_id_in_passing(left):
+    def mount_id(_fd):
+        raise OSError(errno.EMFILE, _UNREAD_MOUNT)
+
+    left.patch.setattr(review_scratch, "_mount_id", mount_id)
+
+
 def _state_shared_exit_5(left):
     os.chmod(left.root, 0o750)
     left.at("prune_root_children", before=_raise)
@@ -2713,6 +2756,10 @@ _LEFT_STATES = [
     (_state_shared, 0, "unjudged", False, [], []),
     (_state_shared_notes_only, 0, "unjudged", False, ["notes"], []),
     (_state_shared_exit_5, 5, "unjudged", False, None, []),
+    (_state_mounted, 4, "mounted", False, [], []),
+    (_state_mounted_notes_only, 0, "mounted", False, ["notes"], []),
+    (_state_unread_mount_id_for_good, 4, "unread", False, [], []),
+    (_state_unread_mount_id_in_passing, 4, "can", True, [], []),
     (_state_moved_aside, 0, None, None, ["notes"], []),
     (_state_moved_aside_after_the_removal_failed, 4, None, None, [], []),
     (_state_moved_aside_with_a_late_entry, 0, None, None, [], []),
@@ -2742,7 +2789,7 @@ def test_what_prune_says_of_a_root_it_leaves_is_what_a_later_sweep_does(
     with exit 5) and prints one line on what a later sweep does to that root, or none
     for a root moved aside, replaced or removed by this prune before an exit 5; a replaced one gets a line that its name
     holds something else now. A real sweep by another session then never removes a
-    root prune said it keeps, a root shared with group or others included; one prune
+    root prune said it keeps, a root shared with group or others or on another mount included; one prune
     said a sweep can remove, it removes. When prune could not list the root or inspect an
     entry in it, it says that its look was incomplete and that a sweep may remove it. A stop
     with exit 5 ends on its own error, also when the look at the root fails."""
@@ -2754,6 +2801,8 @@ def test_what_prune_says_of_a_root_it_leaves_is_what_a_later_sweep_does(
     lines = {
         "can": [_can_remove_line(left.root)], "keeps": [_keeps_line(left.root)],
         "incomplete": [_incomplete_line(left.root)], "unjudged": [_unjudged_line(left.root)], None: [],
+        "mounted": [_unjudged_line(left.root, review_scratch.MOUNT_ROOT_REASON)],
+        "unread": [_unjudged_line(left.root, f"cannot judge: {_q(left.root)}: {_shown(OSError(errno.EACCES, _UNREAD_MOUNT))}")],
     }[says]
     assert _root_lines(err) == lines, err
     head = f"review-scratch: warning: prune kept root {_q(left.root)}: it holds entries that are not rounds or "
@@ -2787,6 +2836,7 @@ def test_what_prune_says_of_a_root_it_leaves_is_what_a_later_sweep_does(
     )
     assert err.splitlines().count(replaced) == ("replaced" in state.__name__), err
     if swept is not None:
+        left.lasts(monkeypatch)
         _result, err = _sweep_long_after(capsys, monkeypatch, left.parent)
         kept = [name for name in os.listdir(left.parent) if "3f2a9c1e" in name]
         assert kept == ([] if swept else [left.root.name]), err  # nor left in an aside
@@ -4121,7 +4171,10 @@ def test_a_name_changed_while_the_rounds_are_listed_takes_no_kept_slot(tmp_path,
         argv = ["prune", *_ARGS, str(root), "--keep", command[-1]]
     rc, _out, err = run(capsys, *argv)
     if command == "begin-r01" and act == "link":
-        assert rc == review_scratch.REFUSED and _rounds(root) == ["r01", "r02", "r03"], err
+        assert done and rc == review_scratch.REFUSED and _rounds(root) == ["r01", "r02", "r03"], err
+        assert err.splitlines()[-1] == (
+            f"review-scratch: refused: target round is not a plain directory inside the root: {_q(old)}"
+        ), err
         return
     assert done and rc == review_scratch.OK, err
     changed = act in ("link-and-back", "write", "newest-renamed-onto-it")
@@ -4765,7 +4818,8 @@ def test_begin_counts_a_round_another_delete_finished_after_its_own_try_failed_a
         assert (root / label / "tmp").is_dir() and not _marked(root / label), err
     else:
         line = next(line for line in err.splitlines() if "pruned=" in line)
-        assert f"pruned={','.join(sorted(pruned))}{')' if ending == 'low' else ''}" in line, err
+        assert re.findall(r"pruned=([^;) ]*)", line) == [",".join(sorted(pruned))], err
+    assert _rounds(root) == sorted({"r01", "r02", "r03"} - set(pruned) | ({label} if code == 0 else set())), err
     failed = [_q(root / "r01")] if ending == "target-stays" else []
     assert re.findall(r'failed=("[^"]*")', err) == failed, err
 
@@ -4933,8 +4987,11 @@ _MOVED_ENDINGS = {  # command, the function that ends it with an error, exit cod
 }
 
 
-@pytest.mark.parametrize("back", [False, True], ids=["moved", "back-by-the-report"])
-@pytest.mark.parametrize("ending", _MOVED_ENDINGS)
+@pytest.mark.parametrize(("ending", "back"), [
+    pytest.param(ending, back, id=f"{ending}-{'back-by-the-report' if back else 'moved'}")
+    for ending, (_argv, stops, _code) in _MOVED_ENDINGS.items()
+    for back in ((False, True) if stops else (False,))  # a begin that goes on would not see such a move at all
+])
 def test_each_exit_says_once_where_a_root_moved_aside_now_is(tmp_path, capsys, monkeypatch, ending, back):
     """A begin that exits 0, 4 or 5, and an end or prune that stops, name the aside their root is at
     by then, once and beside no other line on that move; one back at its name gets no line. A
@@ -7314,17 +7371,31 @@ def test_a_begin_whose_root_moves_last_says_to_copy_before_any_sweep(tmp_path, c
     assert err.count("run no sweep before that copy, even if another line says to") == 1 and _q(older) in err, err
 
 
-# How a begin whose root leaves its name ends: the exit, and the helper it leaves in.
+def _os_error(code):
+    return lambda: OSError(code, os.strerror(code))
+
+
+# How a begin whose root leaves its name ends: the exit, the helper it leaves in, and that helper's error.
 _ENDINGS = {
-    "done": (review_scratch.OK, "root_moved_line"),
-    "moved-before-its-round": (review_scratch.REFUSED, "measure_free"),
-    "moved-before-its-prune-for-space": (review_scratch.REFUSED, "measure_free"),
-    "short-of-space": (review_scratch.BELOW_THRESHOLD, "measure_free"),
-    "space-unmeasured": (review_scratch.BELOW_THRESHOLD, "measure_free"),
-    "full-disk": (review_scratch.BELOW_THRESHOLD, "ensure_private_child"),
-    "a-delete-failed": (review_scratch.DELETE_FAILED, "root_moved_line"),
-    "unexpected-error": (review_scratch.INTERNAL_ERROR, "ensure_private_child"),
+    "done": (review_scratch.OK, "root_moved_line", None),
+    "round-not-made": (review_scratch.USAGE, "ensure_private_child", _os_error(errno.EACCES)),
+    "moved-before-its-round": (review_scratch.REFUSED, "measure_free", None),
+    "moved-before-its-prune-for-space": (review_scratch.REFUSED, "measure_free", None),
+    "moved-while-making-its-round": (review_scratch.REFUSED, "ensure_child_in_round", None),
+    "round-refused": (review_scratch.REFUSED, "ensure_private_child", lambda: review_scratch.Refusal("probe")),
+    "short-of-space": (review_scratch.BELOW_THRESHOLD, "measure_free", None),
+    "short-after-its-prune": (review_scratch.BELOW_THRESHOLD, "measure_free", None),
+    "space-unmeasured": (review_scratch.BELOW_THRESHOLD, "measure_free", _os_error(errno.EIO)),
+    "space-unmeasured-after-its-prune": (review_scratch.BELOW_THRESHOLD, "measure_free", _os_error(errno.EIO)),
+    "full-disk": (review_scratch.BELOW_THRESHOLD, "ensure_private_child", _os_error(errno.ENOSPC)),
+    "a-delete-failed": (review_scratch.DELETE_FAILED, "root_moved_line", None),
+    "unexpected-error": (review_scratch.INTERNAL_ERROR, "ensure_private_child", lambda: RuntimeError("boom")),
+    "unexpected-error-before-its-round": (review_scratch.INTERNAL_ERROR, "measure_free", lambda: RuntimeError("boom")),
+    "cleanup-failed": (review_scratch.INTERNAL_ERROR, "release_pins", lambda: RuntimeError("boom")),
 }
+_SHORT_OF_SPACE = (
+    "moved-before-its-prune-for-space", "short-of-space", "short-after-its-prune", "space-unmeasured-after-its-prune",
+)
 
 
 @pytest.mark.parametrize("taken", [False, True], ids=["name-free", "name-taken"])
@@ -7340,21 +7411,22 @@ def test_a_begin_that_asks_for_a_sweep_says_once_to_copy_first(
     older = root.rename(parent / f"{review_scratch.SWEEPING_PREFIX}{TAG}-1-0badc0de")
     make_session_root(parent, TAG, files=("r00/f.txt",))
     monkeypatch.setattr(review_scratch, "WALK_LIMIT", 0)
-    code, leaves_in = _ENDINGS[ending]
-    real = getattr(review_scratch, leaves_in)
+    code, leaves_in, error = _ENDINGS[ending]
+    real, calls = getattr(review_scratch, leaves_in), []
 
     def leave(*args, **kwargs):
+        calls.append(leaves_in)
+        if ending == "cleanup-failed" and not (root / "r01" / BEGUN).exists():
+            return real(*args, **kwargs)  # not begin's cleanup yet
+        if ending.endswith("-after-its-prune") and len(calls) == 1:
+            return 0
         if not moved.exists():
             root.rename(moved)
             if taken:
                 root.mkdir(mode=0o700)
-        if ending == "space-unmeasured":
-            raise OSError(errno.EIO, os.strerror(errno.EIO))
-        if ending == "full-disk":
-            _no_room()
-        if ending == "unexpected-error":
-            raise RuntimeError("boom")
-        return 0 if ending in ("short-of-space", "moved-before-its-prune-for-space") else real(*args, **kwargs)
+        if error is not None:
+            raise error()
+        return 0 if ending in _SHORT_OF_SPACE else real(*args, **kwargs)
 
     def failed_look(_root, _session, failed):
         failed(OSError(errno.EMFILE, os.strerror(errno.EMFILE)))
@@ -7369,7 +7441,7 @@ def test_a_begin_that_asks_for_a_sweep_says_once_to_copy_first(
         monkeypatch.setattr(review_scratch, "_own_tag_asides", failed_look)
     if ending == "a-delete-failed":
         monkeypatch.setattr(review_scratch, "remove_listed_rounds", failed_delete)
-    if ending in ("short-of-space", "moved-before-its-prune-for-space"):
+    if ending in _SHORT_OF_SPACE:
         argv[argv.index("--min-free-gb") + 1] = "1"
     if ending == "short-of-space":
         argv += ["--keep", "1"]  # no round left to prune for space, so it is not checked again

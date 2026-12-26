@@ -745,9 +745,10 @@ failed. A directory at the session marker's name makes prune refuse (exit 2). A
 root --keep 0 leaves gets one line on what a later sweep does to it, read from
 the root after prune tried to remove it. When a sweep refuses the root for its
 name (its session tag is not 8 lowercase hex characters), for its group or
-other permissions, for being on another device than its parent or for its
-marker (not a regular file of yours, or naming another session), the line is 'a
-later sweep keeps root ROOT without judging it: REASON; remove it by hand once
+other permissions, for being on another device than its parent, or on Linux on
+another mount (a lasting error reading that included), or for its marker (not a
+regular file of yours, or naming another session), the line is 'a later sweep
+keeps root ROOT without judging it: REASON; remove it by hand once
 what it holds is no longer needed'. The REASON 'group/other-accessible' goes on
 ', until a begin of this session makes it private'.
 When prune could not list any other root or
@@ -3504,13 +3505,25 @@ def look_at_left_root(root_real, root_st):
     return "here", sorted(entries, key=lambda item: item[0])
 
 
+def _left_on_other_mount(fd, root_real):
+    """Why a sweep keeps the root open at fd for its mount, as _SweepCandidate._identity judges
+    it: another mount than its parent's, or a lasting error reading either; None otherwise."""
+    parent_fd = os.open(os.path.dirname(root_real), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        return MOUNT_ROOT_REASON if _other_mount(fd, parent_fd, [MOUNT_UNREAD]) else None
+    except OSError as exc:
+        return None if _judged_again(exc) else f"cannot judge: {quoted(root_real)}: {_error_text(exc)}"
+    finally:
+        os.close(parent_fd)
+
+
 def left_root_warning(root_real, entries):
     """What a later sweep does to a root prune --keep 0 leaves holding entries, as
     look_at_left_root gives them; when it could not read them all, the line says so
     and only that a sweep may remove the root. The sweep keeps a
-    root not named SWEEP_ROOT_RE, that _candidate_unsafe refuses, or whose marker does not
-    name it; it selects any other by its marker or, with no marker, by an rNN directory or
-    by being empty."""
+    root not named SWEEP_ROOT_RE, that _candidate_unsafe refuses, on another mount
+    (_left_on_other_mount), or whose marker does not name it; it selects any other
+    by its marker or, with no marker, by an rNN directory or by being empty."""
     if not SWEEP_ROOT_RE.fullmatch(os.path.basename(root_real)):
         unsafe = UNSWEPT_NAME_REASON
     else:
@@ -3519,7 +3532,8 @@ def left_root_warning(root_real, entries):
             if unsafe is None:
                 fd = os.open(root_real, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
                 try:
-                    found = read_session_marker_at(fd, root_real, owned=True)
+                    unsafe = _left_on_other_mount(fd, root_real)
+                    found = None if unsafe else read_session_marker_at(fd, root_real, owned=True)
                 finally:
                     os.close(fd)
                 if found is not None and found != os.path.basename(root_real)[len(ROOT_PREFIX):]:

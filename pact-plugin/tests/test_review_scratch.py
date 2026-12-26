@@ -12143,7 +12143,9 @@ def test_every_record_kind_has_a_round_trip():
     and each reason constant
     but NEW_ROOT_REASON, REFILLED_REASON and UNSWEPT_NAME_REASON (keeps that are never
     recorded), and each reason _literal_record_reasons sees written as a string, is the reason of
-    one, so a new kind, a new reason constant or such a string fails here until its round trip is added."""
+    one, so a new kind, a new reason constant or such a string fails here until its round trip is added.
+    The reason of each round trip leads a record of _RECORD_KINDS too, which
+    test_no_record_moves_or_deletes_a_live_root seeds."""
     assert [first for first, _read_by in _record_table()] == list(_TABLE_ROW_KINDS), _record_table()
     assert len(_TABLE_KINDS) == 18 and len(set(_TABLE_KINDS)) == len(_TABLE_KINDS), _TABLE_KINDS
     assert sorted(_ROUND_TRIPS) == sorted(_TABLE_KINDS)
@@ -12161,6 +12163,11 @@ def test_every_record_kind_has_a_round_trip():
     literals = _literal_record_reasons(ast.parse(SCRIPT.read_text(encoding="utf-8")))
     assert literals >= {"group/other-accessible", "cannot judge: ", "walk-limit"}, literals  # each form is seen
     assert literals - {reason for reason, _ in _ROUND_TRIPS.values()} == set()
+    unseeded = {
+        reason for reason, _ in _ROUND_TRIPS.values()
+        if not any(seed.startswith(reason) for seed in _RECORD_KINDS.values())
+    }
+    assert unseeded == set(), unseeded
 
 
 # The methods that take a reason as their reason parameter and compare it with a record's,
@@ -19628,7 +19635,8 @@ _BY_HAND_OF_ITS_OWN = [
     "review-scratch: warning: a later sweep keeps root … without judging it: …; remove it by hand once what it holds "
     "is no longer needed",
     "When a sweep refuses the root for its name (its session tag is not 8 lowercase hex characters), for its group or "
-    "other permissions, for being on another device than its parent or for its marker (not a regular file of yours, or naming another session), "
+    "other permissions, for being on another device than its parent, or on Linux on another mount (a lasting error reading that included), "
+    "or for its marker (not a regular file of yours, or naming another session), "
     "the line is 'a later sweep keeps root ROOT without judging it: REASON; remove it by hand once what it holds is no "
     "longer needed'.",
 ]
@@ -22826,7 +22834,7 @@ _WALK_VERDICTS = {
 }
 
 
-@pytest.mark.parametrize("name_after", ["another-directory", "absent", "cannot-look", "cannot-look-once"])
+@pytest.mark.parametrize("name_after", ["another-directory", "absent", "cannot-look-lasting", "cannot-look-passing"])
 @pytest.mark.parametrize("kept_for", ["held-record", pytest.param("unreadable", marks=needs_non_root), *_WALK_VERDICTS])
 def test_a_root_whose_name_changed_during_its_walk_gets_no_line_about_that_name(
     tmp_path, capsys, clock, monkeypatch, kept_for, name_after
@@ -22846,7 +22854,7 @@ def test_a_root_whose_name_changed_during_its_walk_gets_no_line_about_that_name(
     else:
         os.chmod(root / "r01" / "sub", 0o300)
     moved, walked, failing = tmp_path / "moved", [], name_after.startswith("cannot-look")
-    code = errno.EIO if name_after == "cannot-look" else errno.EMFILE
+    code = errno.EIO if name_after == "cannot-look-lasting" else errno.EMFILE
     real_judge, real_stat = review_scratch.judge_liveness_fd, os.stat
 
     def judge_then_change(fd, where, *args, **kwargs):
@@ -27741,7 +27749,7 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             "A root --keep 0 leaves gets one line on what a later sweep does to it, read from the root after prune "
             "tried to remove it. When a sweep refuses the root for its name (its session tag is not 8 lowercase hex "
             "characters), for its group or other permissions, for being on "
-            "another device than its parent or for its marker (not a regular file of yours, or naming another session), the line is 'a later sweep keeps root ROOT without judging it: REASON; "
+            "another device than its parent, or on Linux on another mount (a lasting error reading that included), or for its marker (not a regular file of yours, or naming another session), the line is 'a later sweep keeps root ROOT without judging it: REASON; "
             "remove it by hand once what it holds is no longer needed'. The REASON 'group/other-accessible' goes on ', until a begin of this session makes it private'. When prune could not list any other root or inspect an entry in it, the line is 'prune could not "
             "read everything in root ROOT, so its look was incomplete: a later sweep may remove that root with everything in it "
             "once it is idle past the orphan age, so move what you want to keep to a place outside it first'. When any other "
@@ -30526,18 +30534,23 @@ def test_an_empty_unmarked_root_is_judged_by_its_age_to_the_second(tmp_path, cap
     assert _reasons(payload) == ({} if reason is None else {root.name: reason}), payload
 
 
-@pytest.mark.parametrize(("fresh_at", "stopped"), [(255, False), (256, True)])
-def test_a_walk_checks_its_time_budget_at_every_256th_entry(tmp_path, capsys, clock, monkeypatch, fresh_at, stopped):
+@pytest.mark.parametrize(
+    ("spent_at", "fresh_at", "stopped"), [(2, 255, False), (2, 256, True), (257, 511, False), (257, 512, True)]
+)
+def test_a_walk_checks_its_time_budget_at_every_256th_entry(
+    tmp_path, capsys, clock, monkeypatch, spent_at, fresh_at, stopped
+):
     """With begin's budget spent as the walk meets its second entry, a fresh file listed
-    255th is still reached, and one listed 256th is not."""
+    255th is still reached, and one listed 256th is not; with it spent at the 257th, past
+    the first check, the same holds for the 511th and the 512th."""
     _list_in_order(monkeypatch)
     parent = sweep_parent_dir(tmp_path)
-    names = tuple(f"f{n:03d}" for n in range(2, 301))
+    names = tuple(f"f{n:03d}" for n in range(2, 601))
     root = make_session_root(parent, "0a1b2c3d", age_hours=200, files=names)  # the marker is listed first
     _age(root / f"f{fresh_at:03d}", 0)
     clock_box = _monotonic_box(monkeypatch)
     _act_before(
-        monkeypatch, "stat", lambda path, *_a, **_k: path == "f002",
+        monkeypatch, "stat", lambda path, *_a, **_k: path == f"f{spent_at:03d}",
         lambda: clock_box.__setitem__(0, review_scratch.SWEEP_BUDGET_SECONDS),
     )
     rc, _out, err = _begin_own(capsys, parent)
