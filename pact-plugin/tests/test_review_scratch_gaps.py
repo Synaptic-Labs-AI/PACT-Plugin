@@ -1497,6 +1497,7 @@ def test_begin_counts_kept_rounds_through_the_root_it_holds(lane_root, capsys, m
     lines = [line for line in err.splitlines() if line.startswith("review-scratch: begin r01 ")]
     assert len(lines) == 1, err
     assert " kept=2 pruned=0 " in lines[0], err
+    assert _moved_since("begin", lane_root) in err.splitlines(), err
 
 
 @pytest.mark.parametrize("deleting", [False, True], ids=["moved", "moved-and-being-deleted"])
@@ -3728,7 +3729,8 @@ def test_a_begin_whose_renamed_back_root_left_its_name_while_it_waited_makes_no_
     tmp_path, capsys, clock, monkeypatch, case
 ):
     """The root begin renamed back is replaced or gone while begin waits for its lock: begin refuses and
-    makes nothing, since its rounds are elsewhere, unless another aside of the session is left to take."""
+    makes nothing, since its rounds are elsewhere, also when an older aside of the session is left to take:
+    that one stays where it is, and the begin after this one takes it."""
     if case == "gone":
         root, other, warning, argv = _rename_back_rig(tmp_path)
     else:
@@ -3745,13 +3747,13 @@ def test_a_begin_whose_renamed_back_root_left_its_name_while_it_waited_makes_no_
     monkeypatch.setattr(review_scratch, "_lock_root", replaced)
     rc, out, err = run(capsys, *argv)
     assert (moved / "r01").is_dir(), err
-    if case == "gone-beside-another-aside":
-        assert rc == review_scratch.OK and f"begin renamed {_q(other)}, " in err and not other.exists(), err
-        assert (root / "r01").is_dir() and (root / "r02").is_dir(), err
-        return
     assert (rc, out) == (review_scratch.REFUSED, "") and warning in err.splitlines(), err
     assert err.splitlines()[-1] == f"review-scratch: refused: {review_scratch.root_moved_refusal(str(root))}", err
-    assert not root.exists() if case == "gone" else list(root.iterdir()) == [], err
+    assert list(root.iterdir()) == [] if case == "replaced" else not root.exists(), err
+    if case == "gone-beside-another-aside":
+        assert (other / "r01").is_dir(), err
+        rc, _out, err = run(capsys, *argv)
+        assert rc == review_scratch.OK and f"begin renamed {_q(other)}, " in err and (root / "r01").is_dir(), err
 
 
 def test_an_error_looking_for_earlier_roots_does_not_hide_the_refusal(tmp_path, capsys, clock, monkeypatch):
@@ -7849,6 +7851,41 @@ def test_a_close_before_a_darwin_rmdir_that_fails_is_not_repeated_and_shows_its_
         rc, _out, err = run(capsys, *argv)
     assert len(failed) == 1 and again == [], (failed, again)
     assert rc == review_scratch.INTERNAL_ERROR and os.strerror(errno.EIO) in err.splitlines()[-1], err
+
+
+@pytest.mark.parametrize("failing", ["0a1b2c3d", "0b1b2c3d"])
+def test_a_close_that_fails_once_a_root_is_deleted_hides_no_delete_and_stops_no_sweep(tmp_path, capsys, clock, failing):
+    parent, dead, _root, _argv = _full_disk_rig(tmp_path)
+    roots = [dead, make_session_root(parent, "0b1b2c3d", files=("r01/f.txt",))]
+    held = os.lstat(parent / f"pact-review-{failing}")
+    with pytest.MonkeyPatch.context() as mp:
+        failed, again = _fail_one_close(mp, "remove_pinned_tree", held)
+        rc, out, err = run(capsys, "sweep", "--session", TAG, "--parent", str(parent))
+    assert len(failed) == 1 and again == [], (failed, again)
+    assert rc == review_scratch.OK and sorted(json.loads(out)["swept"]) == sorted(map(str, roots)), err
+    assert not any(path.exists() for path in roots), err
+
+
+@pytest.mark.parametrize("code", [errno.ENOMEM, errno.EIO, errno.ENOENT], ids=["ENOMEM", "EIO", "ENOENT"])
+def test_only_a_missing_name_makes_begin_say_that_its_root_moved(tmp_path, capsys, monkeypatch, code):
+    """begin saw its root and looks at its name once more before it opens it: any error but a
+    missing name is reported as that error, as when the open itself fails."""
+    root, real, failed = _whole_rounds(tmp_path), os.lstat, []
+
+    def lstat(path, *args, **kwargs):
+        if sys._getframe(1).f_code.co_name == "_ensure_private_dir" and not failed:
+            failed.append(path)
+            raise OSError(code, os.strerror(code))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    rc, out, err = run(capsys, *_begin_argv(root, "r04"))
+    assert failed == [str(root)] and out == "" and _rounds(root) == ["r01", "r02", "r03"], (failed, err)
+    if code == errno.ENOENT:
+        assert rc == review_scratch.REFUSED and review_scratch.root_moved_refusal(str(root)) in err, err
+        return
+    assert rc == review_scratch.USAGE and "root moved" not in err, err
+    assert err.splitlines()[-1] == f"review-scratch: error: cannot open root {_q(root)}: [Errno {code}] {os.strerror(code)}", err
 
 
 @pytest.mark.parametrize("at", ["r01", "r01/a"], ids=["on-the-way", "the-last-close"])

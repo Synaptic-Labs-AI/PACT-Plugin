@@ -524,8 +524,9 @@ renaming the aside back to the root's name, unless its marker cannot be read or
 is not a session tag, and at once running {REFRESH_COMMAND} on
 it lets begin go on without that wait, but only puts off its deletion by
 another session's sweep. The refusal says 'begin will not rename it back' when
-the aside's marker cannot be read or is not a session tag, or another aside was
-used more recently, and names the one begin renames back instead, if any. An
+the aside's marker cannot be read or is not a session tag, another aside was
+used more recently, or its marker is missing, empty or dated ahead while begin
+prefers another, and names the one begin renames back instead, if any. An
 aside changed longer ago or dated further ahead, one not yours, with any group
 or other permission or on another device, or a parent begin cannot list or an
 aside it cannot inspect does not stop it, except for a passing error (such as
@@ -561,8 +562,7 @@ that vanishes between that open and its lock is made again, and refused like a
 moved root (exit 2) once that has happened {ROOT_LOCK_OPENS} times; one that vanishes later,
 before begin's last check of it, stops begin with exit 1, 2 or, when free space
 is short, 3. A root that begin renamed back and that is gone or replaced before
-begin locks it is refused like a moved root at once, unless nothing is at its
-name and begin then renames another aside of this session back.
+begin locks it is refused like a moved root at once.
 
 When a delete of the round --label names was started and not finished (see
 Unfinished deletes in review-scratch --help), begin removes what is left of it
@@ -908,17 +908,16 @@ mount-point, a directory it cannot read that someone may search, no-evidence)
 is reported as 'sweep kept "PATH" without judging it', unless the time budget
 left it or a round-start begin skips it on its record without a warning (both
 below); one replaced by another directory between the sweep's stat and open, or
-moved away or replaced during its walk (unless the walk found it live), is
-skipped without a warning ('changed during check'). Any other walk error, one
-in the look at its name after the walk included (except after a walk that ran
-out of time, which is recorded as such), keeps the root unrecorded, as 'cannot
-judge: ...'. Running out of memory or descriptors (whose line also says to
-raise the open-file limit, ulimit -n, if it repeats), another one-off
-error, or an entry removed or replaced under the
-walk ({WALK_RACE_NAMES}) ends 'not recorded, so a later sweep
-judges it again'; any other errno (such as EIO) ends 'not recorded, so a later
-sweep tries it again; if the error persists, remove it by hand once its session
-is dead'. Either way, the line of one holding a cannot-delete record names that
+moved away or replaced during its walk, is skipped without a warning ('changed
+during check'). Any other walk error, one in the look at its name after the
+walk included (unless the walk found it live or ran out of time), keeps the
+root unrecorded, as 'cannot judge: ...'. Running out of memory or descriptors
+(whose line also says to raise the open-file limit, ulimit -n, if it repeats),
+another one-off error, or an entry removed or replaced under the walk
+({WALK_RACE_NAMES}) ends 'not recorded, so a later sweep judges it
+again'; any other errno (such as EIO) ends 'not recorded, so a later sweep
+tries it again; if the error persists, remove it by hand once its session is
+dead'. Either way, the line of one holding a cannot-delete record names that
 record and says to remove it by hand once its session is dead. An error
 reading, opening or listing a root before its walk keeps it with that error as
 its reason: a one-off error or one of those race errnos ends the same way as in
@@ -1041,18 +1040,19 @@ changed for the orphan age, as when the delete had removed something, which
 re-dates the directory that held it, or when the rest could not be judged stale
 (such as when that took longer than both begin's time budget and {REST_WALK_SECONDS:g} s, or the
 error was still there); but when nothing left in one renamed back has a date to
-judge, the line says to remove it by hand once its session is dead. Otherwise
-the line says to remove it by hand once its session is dead, and, either way,
-it is kept while the entry it could not remove remains unchanged (the same
-device, inode and change time) or, when the aside itself could not be removed,
-while its device, inode and times are unchanged. No such line comes when the
-directory the sweep judged is no longer at the aside's name by then; when it
-leaves that name, or the root's name it was renamed back to, only after that,
-or that name cannot be checked, the line says 'sweep could not delete the
-directory it judged stale, last at PATH: ERROR; that name no longer holds it,
-or could not be checked, so the sweep has not judged what is there now'
-instead. An aside not moved since is not walked while the record holds, so its
-line does not call it stale: 'sweep kept PATH without judging it: cannot
+judge, or that judging meets a mount point or a directory it cannot read that
+someone may search, the line says to remove it by hand once its session is
+dead. Otherwise the line says to remove it by hand once its session is dead,
+and, either way, it is kept while the entry it could not remove remains
+unchanged (the same device, inode and change time) or, when the aside itself
+could not be removed, while its device, inode and times are unchanged. No such
+line comes when the directory the sweep judged is no longer at the aside's name
+by then; when it leaves that name, or the root's name it was renamed back to,
+only after that, or that name cannot be checked, the line says 'sweep could not
+delete the directory it judged stale, last at PATH: ERROR; that name no longer
+holds it, or could not be checked, so the sweep has not judged what is there
+now' instead. An aside not moved since is not walked while the record holds, so
+its line does not call it stale: 'sweep kept PATH without judging it: cannot
 delete: ERROR (cached); remove it by hand once its session is dead'. A root
 renamed back, or an aside moved since that record was made (its session may
 have used it in between), is walked first and kept so only when it is judged
@@ -1868,11 +1868,17 @@ def _ensure_private_dir(path, seen=None):
     another directory took the name); a path made in that case is removed again
     when empty. Any other failure, including a parent that vanished before path
     was made or a path this call made that is gone at the open, stays OSError;
-    one raised after the mkdir carries found_existing, True when path was
-    already there (this call did not make it).
+    one raised by the look at a path seen, or after the mkdir, carries
+    found_existing, True when path was already there (this call did not make it).
     """
-    if seen is not None and not os.path.lexists(path):
-        raise RootVanished(errno.ENOENT, os.strerror(errno.ENOENT), path)
+    if seen is not None:
+        try:
+            os.lstat(path)
+        except FileNotFoundError as exc:
+            raise RootVanished(*exc.args) from exc
+        except OSError as exc:
+            setattr(exc, "found_existing", True)
+            raise
     missing = []
     probe = path
     while not os.path.lexists(probe):
@@ -4053,7 +4059,8 @@ def remove_pinned_tree(parent_fd, name, fd, display, warnings, touch=None, left_
         return []
     finally:
         if fd is not None:
-            os.close(fd)
+            with contextlib.suppress(OSError):  # what was deleted, or failed, stands
+                os.close(fd)
 
 
 RENAME_NOREPLACE = 1  # Linux renameat2 flag
@@ -5302,20 +5309,19 @@ class _SweepCandidate:
             # It passed the activity gate: a half-deleted aside with nothing to date is
             # dead; one holding an entry dated ahead may be live, so it counts as found live.
             verdict = "fresh" if detail == FUTURE_DETAIL else "stale"
-        if verdict != "fresh":
-            # The walk can be long: no line below may give advice on another directory that
-            # took the name meanwhile.
-            try:
-                named = os.stat(self.name, dir_fd=self.parent_fd, follow_symlinks=False)
-            except FileNotFoundError:
+        # The walk can be long: no line below may name, or give advice on, another directory
+        # that took the name meanwhile.
+        try:
+            named = os.stat(self.name, dir_fd=self.parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return self.skip("changed during check")
+        except OSError as exc:
+            if verdict not in ("budget", "fresh"):
+                verdict = "error" if _judged_again(exc) else "persistent-error"
+                detail = f"{quoted(self.display)}: {_error_text(exc)}"
+        else:
+            if not os.path.samestat(named, self.fst):
                 return self.skip("changed during check")
-            except OSError as exc:
-                if verdict != "budget":
-                    verdict = "error" if _judged_again(exc) else "persistent-error"
-                    detail = f"{quoted(self.display)}: {_error_text(exc)}"
-            else:
-                if not os.path.samestat(named, self.fst):
-                    return self.skip("changed during check")
         if (
             self.undeletable is not None
             and verdict in ("budget", "entry-limit")
@@ -5685,6 +5691,8 @@ class _SweepCandidate:
                 tail = f"nothing left in it has a date to judge, so {by_hand}"
             elif verdict in (("stale", ""), ("no-evidence", "")):
                 tail = f"not recorded, so {ASIDE_AGAIN_TAIL if restored is None else JUDGED_AGAIN_TAIL}"
+            elif verdict is not None and verdict[0] in ("unreadable", "mount-point"):
+                tail = f"it holds a directory no sweep can judge, so {by_hand}"
             else:
                 tail = f"not recorded, so {IDLE_AGAIN_TAIL}"
         else:
@@ -6044,10 +6052,10 @@ def active_aside_refusal(root_real, session):
     passing error, which refuses.
     """
     asides = _own_asides(root_real, session)
-    active = next(((aside, unread) for aside, st, _, unread in asides if _leftover_active(st) and not _open_to_others(st)), None)
+    active = next(((aside, used, unread) for aside, st, used, unread in asides if _leftover_active(st) and not _open_to_others(st)), None)
     if active is None:
         return None
-    aside, unread = active
+    aside, used, unread = active
     start = (
         f"root moved aside by a sweep: {quoted(root_real)} is at {quoted(aside)}; the sweep may still be "
         f"running, or may have died or failed; re-run begin once that path is gone or "
@@ -6059,7 +6067,12 @@ def active_aside_refusal(root_real, session):
             f"{start}, when begin renames it back to {quoted(root_real)}; {COPY_ADVICE}; "
             f"to go on without that wait, then rename the aside back yourself and {REFRESH_ADVICE}"
         )
-    why = "another was used more recently" if unread is None else unread
+    if unread is not None:
+        why = unread
+    elif used <= -sys.float_info.max:  # _own_asides' ranks for no date and for one ahead
+        why = "its session marker is missing, empty or dated ahead, so nothing shows when it was last used"
+    else:
+        why = "another was used more recently"
     other = "" if restored is None else f", but renames {quoted(restored)} back instead"
     return f"{start}; begin will not rename it back ({why}){other}; {COPY_ADVICE}"
 
@@ -6107,7 +6120,7 @@ def own_aside_warnings(root_real, session, emptied=None):
         asides = [quoted(aside) if unread is None else f"{quoted(aside)} ({unread})" for aside, _, _, unread in found]
     else:
         asides = [quoted(aside) for aside, _, _, unread in found if unread is None]
-    warning = _aside_warning(root_real, asides, root_present) if asides else None
+    warning = _aside_warning(root_real, asides, root_present, len(found) - len(unreadable)) if asides else None
     if root_present or not unreadable:
         return _advice_once(failed if warning is None else [warning, *failed])
     if warning is None:
@@ -6118,10 +6131,20 @@ def own_aside_warnings(root_real, session, emptied=None):
     ])
 
 
-def _aside_warning(root_real, asides, root_present):
+def _aside_warning(root_real, asides, root_present, judged):
     """own_aside_warnings' text for asides, each quoted (with why begin does not rename it
     back, if so), that can be renamed back, or only copied out of when root_present.
-    Begin can pass over the one with the latest rounds, so none is called older."""
+    Begin can pass over the one with the latest rounds, so none is called older. judged
+    counts those with no such reason: no sweep judges one with a reason, so only the
+    others are said to be at risk from one."""
+    if len(asides) == 1:
+        which, it = "the aside", "the aside"
+    else:
+        which, it = "an aside" if judged == len(asides) else "an aside named without a reason", "that aside"
+    risk = "" if not judged else (
+        f"; once {which} has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can "
+        f"discard it when it judges {it} idle"
+    )
     if len(asides) > 1:
         listed = ", ".join(asides)
         if root_present:
@@ -6131,9 +6154,7 @@ def _aside_warning(root_real, asides, root_present):
                 f"later rounds than that root; the sweeps may "
                 f"still be running, or may have died or failed; once no sweep is running, copy "
                 f"what you need out of them to a place outside any review root; {COPY_BEFORE_SWEEP}; never rename one over {quoted(root_real)}: that "
-                f"fails, or puts the aside inside that root; once an aside has been unchanged "
-                f"for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard it when it judges "
-                f"that aside idle"
+                f"fails, or puts the aside inside that root{risk}"
             )
         return (
             f"review-scratch: warning: root moved aside by a sweep: roots of this "
@@ -6150,8 +6171,7 @@ def _aside_warning(root_real, asides, root_present):
             f"later rounds than that root; the sweep may still "
             f"be running, or may have died or failed; once no sweep is running, copy what you "
             f"need out of it to a place outside any review root; {COPY_BEFORE_SWEEP}; never rename it over {quoted(root_real)}: that fails, or "
-            f"puts the aside inside that root; once the aside has been unchanged for "
-            f"{LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a sweep can discard it when it judges the aside idle"
+            f"puts the aside inside that root{risk}"
         )
     return (
         f"review-scratch: warning: root moved aside by a sweep: {quoted(root_real)} is at {aside}; "
@@ -6978,14 +6998,14 @@ def _open_begin_root(root_real, session, progress):
         refusal = active_aside_refusal(root_real, session)
         if refusal is not None:
             raise Refusal(refusal)
+        if progress.restored_id is not None:  # renamed back earlier in this run, and gone again
+            raise Refusal(root_moved_refusal(root_real))
         # A dead sweeper's aside of this root goes back first; begin then prunes it like any root.
         if restore_own_aside(root_real, session, progress) is None:
             # A sweeper that took the aside meanwhile makes the rename fail: wait for it.
             refusal = active_aside_refusal(root_real, session)
             if refusal is not None:
                 raise Refusal(refusal)
-            if progress.restored_id is not None:  # renamed back earlier in this run, and gone again
-                raise Refusal(root_moved_refusal(root_real))
         else:
             root_state = path_state(root_real)
             if root_state is None:  # moved again: a new root would leave its rounds behind
