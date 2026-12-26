@@ -409,6 +409,9 @@ COVERED_L2 = {
     # reading team config and the session registry. COVERED, not BACKLOG, for
     # the same reason as track_files above.
     "wait_filler_gate": "test_launch_advisory_population.py",
+    # task_lifecycle_gate promoted from BACKLOG_L2: its wait-arm advisory now runs
+    # as a real child process against a real temp config root and task store.
+    "task_lifecycle_gate": "test_task_lifecycle_wait_seam.py",
     # The acceptance-stall test runs the real hook against real team/task/state
     # files, including role exclusion and the full resolution/revision sequence.
     "acceptance_stall_gate": "test_acceptance_stall_gate.py",
@@ -446,15 +449,15 @@ COVERED_L2 = {
 # Documented forward-only BACKLOG: seam hooks whose non-mocked L2 test is a named
 # fast-follow (not this cycle). The requirement BINDS new/modified seam hooks;
 # this list is the auditable record of the known gaps (promote on touch).
-#   - task_lifecycle_gate: heavy unit coverage; L3 real-session probe is the
-#     documented follow-up. Its L2 seam test is fast-follow.
 #   - file_tracker / peer_inject: L2-only (held), watch-list per the classifier.
+# (task_lifecycle_gate promoted to COVERED_L2 when its wait-arm advisory gained a
+#  child-process seam test over a real temp config root and on-disk task store.)
 # (validate_handoff promoted to COVERED_L2 when its degrade telemetry gained
 #  the real-seam composition test — the hook was touched, so the gap closed.
 #  bootstrap_gate was promoted when its settle seat gained a child-process seam
 #  test; that test does not exercise its iter_team_task_jsons reads.)
 BACKLOG_L2 = frozenset({
-    "task_lifecycle_gate", "file_tracker", "peer_inject",
+    "file_tracker", "peer_inject",
 })
 
 

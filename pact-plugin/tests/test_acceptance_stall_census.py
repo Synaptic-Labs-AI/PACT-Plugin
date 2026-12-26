@@ -551,6 +551,8 @@ COVERED = {
         "You keep a persistent agent-memory index of your own": "OR-296/edit",
         "The secretary returns relevant memory entries with IDs": None,
         "For ad-hoc work outside defined PACT workflows": "OR-466",
+        # Ordinary non-pair SendMessage wake: counted while a teachback is pending (OR-466 shape).
+        "When a separate-process teammate escalates an unavailable tracked launch": "OR-466",
         "Standard for all dispatches: tell specialists": None,
     },
 }
@@ -1047,6 +1049,10 @@ NOT_SHELL = {
         "secretary: deliver session briefing",
         "member.name == \"secretary\"",
         "run_in_background: true",
+        # Key and flag spans of the no-handle expiry procedure, not shell commands.
+        "PACT-WAIT-EXPIRY team=<team> task=<id> predicate=<predicate>",
+        "recurring: false",
+        "durable: false",
         "pact-agent-teams/SKILL.md::Wait Discipline for Self-Started Work",
         "LOCK UNAVAILABLE",
         "\"source\": \"wrap-up\"",
