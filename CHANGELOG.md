@@ -18,6 +18,52 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
+## v4.9.11: sweep dead sessions' review scratch, let prune remove the whole root
+
+### Summary
+
+Review roots left behind by sessions that ended without wrap-up are now removed by another session's `begin` or wrap-up once they have been idle for longer than the orphan age (96 hours by default). `prune --keep 0` now removes the whole root unless it holds entries the tool did not make, and `prune` and `begin` keep a listed round that changed before they started to remove it, and say so. The exact rules are in `review_scratch.py --help` and in `review_scratch.py COMMAND --help` for each command; this section lists what changed for a user.
+
+### What landed
+
+#### The new `sweep` command
+
+- `review_scratch.py sweep --session TAG --parent DIR [--orphan-hours H] [--dry-run]` removes other sessions' review roots (`pact-review-<8 hex>`) directly under DIR that are idle past the orphan age. It prints one JSON line (`swept`, `skipped`, `failed`, `dry_run`) and exits 4 when a delete failed.
+- Every round-start `begin` (one without `--lane`) runs the same sweep with a 20 s time budget. Its result never changes `begin`'s exit.
+- Set the age with `--orphan-hours` or `PACT_REVIEW_ORPHAN_HOURS`: 24 or more, or 0, which turns the sweep off.
+- A root stays live while a file with a single link in it, or a directory below it, changed within the orphan age. Writes only to hard-linked files, such as git objects shared with another checkout, do not keep it alive. A session paused for longer than the orphan age can lose its review scratch.
+- Never deleted: the root at this session's own name, a directory that is neither a review root nor an aside (next item), a root under another `TMPDIR`, and a root the sweep finds live or cannot judge (a marker naming another session, group or other permissions, another device or mount, a directory it cannot read that someone may search, or, unless the root is empty, no marker and no round). A root it cannot judge gets a line that says why and what to do, though a later `begin` can skip it without one: `sweep kept "PATH" without judging it: REASON`.
+- The sweep renames a root aside to `.pact-review-sweeping-TAG-PID-HEX`, checks it again and then deletes it or renames it back. When its session comes back meanwhile, `begin` renames the aside back, or `begin`, `end` and `prune` name it with the advice to copy what is needed out of it before any sweep; a warning that they could not look for one gives the same advice. A later sweep deletes an aside that is idle past the orphan age. The `sweep` command and another session's sweep do so to this session's asides too; its own `begin` does not.
+
+#### Changed exits
+
+- Exit 1, before exit 2: a malformed or too-long `--session`, `--label` or `--lane`, and a relative `--root` or one with a `..` component. A flag given twice is now also exit 1; before, the last value won.
+- Exit 2 is new for a root that moved while a command worked in it (`root moved ...`, `root moved aside by a sweep`), for a root another command is working in (`another review-scratch command is working in root`, after a wait of up to 90 s), and for a `--lane` directory that exists without its marker (`lane directory exists without its marker`).
+- Exit 3 now also covers a full disk or quota that stops `begin` from making its root, marker or round (`disk or quota full`); before, it was exit 1 or 2. It covers one that stops `begin` from renaming its aside back too. A refusal for free space or a full disk names the sweep command after `to finish it run:` or `to re-check them run:` when a sweep has work left. It gives no command while it names an aside of the session, to copy from first, or could not look for one.
+- Exit 5 is new: an unexpected error in any command, with one last line `review-scratch: error: COMMAND stopped on an unexpected error: "TYPE: MESSAGE"` and no traceback.
+
+#### Changed defaults and output
+
+- `prune` and `begin` now keep the rounds begun last, not the ones whose directory changed last. Each `begin` puts a `.pact-review-begun` file in its round for this.
+- A round whose delete was started and not finished (it carries the sticky bit) is never kept as one of the newest; the next `prune` or `begin` removes the rest, with anything put in it since.
+- `begin`, `prune` and `end` lock the root, so one of them at a time works in it. Where the filesystem has no locks they work without one, as before.
+- `prune --keep 0` reports `root=removed`, `root=left` or `root=gone`. For a root it leaves, it names the entries the tool did not make and says what a later sweep does to that root, or that its look at the root was incomplete.
+- Paths in the `begin` and `end` status lines, warnings and errors are JSON-quoted (`removed="PATH"`), so a script that parses them must unquote them.
+- `failed=` names only what is still there, and `begin`'s JSON has a new `swept` key.
+- Inside a private root (no group or other permission), a group- or other-writable round is no longer refused or skipped. A `begin` that skips one and then makes the root private says that a later `begin` or `prune` can delete it.
+- Deletes no longer follow a link put at the root's name after the check, and a directory swapped in at a round's name is kept.
+
+#### What the lead is told to do
+
+- `peer-review` and `wrap-up` run `prune --keep 99` on the session's own root before every `sweep`, and ask the user first when an aside of the session is still there. `wrap-up` then runs `sweep` and `prune --keep 0` (`--keep 1` while a review round is live).
+- `peer-review` says how to go on after each exit of `begin` and `end`, how often to re-run a `begin`, and when to tell reviewers to rebuild their scratch.
+- `pause` and `refresh` warn that a session idle for more than about 4 days can lose its review scratch.
+- These commands give `begin`, `end`, `prune` and `sweep` a shell timeout of at least 10 minutes and never stop them.
+
+### Why
+
+On one host, the roots of three ended sessions held 9.3 GB: the rounds, and the clones reviewers made inside those rounds, of sessions that never reached wrap-up.
+
 ## v4.9.10: remove lead watcher handle on REPL-only wait surfaces
 
 ### Summary
