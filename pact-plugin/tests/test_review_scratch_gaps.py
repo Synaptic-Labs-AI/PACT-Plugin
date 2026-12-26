@@ -2819,9 +2819,9 @@ _LEFT_STATES = [
 def test_what_prune_says_of_a_root_it_leaves_is_what_a_later_sweep_does(
     tmp_path, capsys, monkeypatch, state, code, says, swept, hand_made, late
 ):
-    """prune --keep 0 names the hand-made entries and late round directories it sees in a
-    root it leaves (not one put in too late for it to list, nor all of them once it stops
-    with exit 5) and prints one line on what a later sweep does to that root, or none
+    """prune --keep 0 names the hand-made entries, late round directories and files or links
+    with a round's name it sees in a root it leaves (not one put in too late for it to
+    list, nor all of them once it stops with exit 5) and prints one line on what a later sweep does to that root, or none
     for a root moved aside, replaced or removed by this prune before an exit 5; a replaced one gets a line that its name
     holds something else now. A real sweep by another session then never removes a
     root prune said it keeps, a root shared with group or others or on another mount included; one prune
@@ -2850,6 +2850,9 @@ def test_what_prune_says_of_a_root_it_leaves_is_what_a_later_sweep_does(
     assert [line for line in err.splitlines() if "a round made after prune" in line] == [
         _late_round_line(left.root / name) for name in late
     ], err
+    assert [line for line in err.splitlines() if line.endswith(": not a directory")] == [
+        f"review-scratch: warning: skipped {_q(left.root / 'r99')}: not a directory"
+    ] * (state in (_state_late_round_file, _state_late_round_link, _state_shared)), err
     if code == 5:
         assert err.splitlines()[-1].endswith('prune stopped on an unexpected error: "RuntimeError: stopped here"'), err
     moved = "moved aside" in state.__name__.replace("_", " ")
@@ -3974,7 +3977,8 @@ _ARGS = ("--session", TAG, "--root")
 
 @pytest.mark.parametrize("killed", ["prune", "prune-then-begin", "begin", "end-oldest", "end-newest", "sweep"])
 def test_a_round_a_killed_command_started_to_delete_never_displaces_a_whole_one(tmp_path, capsys, killed):
-    """Whatever the instant a prune, begin, end or sweep dies, the next prune --keep 1
+    """Whatever the instant a prune, begin or end dies, or the helper a sweep deletes an aside
+    with (its rename and re-check are not run here), the next prune --keep 1
     keeps the newest round nothing was removed from, whole, and removes every round
     a delete was started in. After its own killed run or a killed prune, begin keeps
     r03 beside its own round; r03 is whole each time there, so this does not show begin
@@ -6966,7 +6970,7 @@ def test_the_changelog_and_command_files_state_the_root_lock():
     ("HELP_SWEEP", "The summary line's failed= names each entry relative to --parent."),
     ("HELP_SWEEP", "When a deleted root's session made a fresh root at its name meanwhile, a warning says so and that the "
                    "session's earlier rounds are lost."),
-    ("HELP_SWEEP", "A record file that would pass 1 MiB drops its "
+    ("HELP_SWEEP", f"A record file that would pass {review_scratch.SWEEP_CACHE_MAX_BYTES >> 20} MiB drops its "
                    "oldest records with a warning, and a later sweep judges those roots again."),
 ])
 def test_help_states_the_rules_the_release_notes_leave_to_it(help_text, clause):
@@ -7180,7 +7184,7 @@ def test_a_full_disk_refusal_names_a_sweep_only_when_one_is_left_to_run(tmp_path
     assert any(line.startswith("review-scratch: sweep parent=") for line in err.splitlines()[1:]) is swept_first, err
     if why == "sweep-unfinished":
         assert "1 root(s) left; to finish it run: " in first and first.endswith(
-            f" sweep --session {TAG} --parent {shlex.quote(str(parent))}"
+            f" sweep --session {TAG} --parent {shlex.quote(str(parent))} --orphan-hours 96"
         ), err
     else:
         idle = f"; other sessions' review roots under {_q(parent)} are swept after 96 h idle"

@@ -649,11 +649,11 @@ next sweep can delete it, and when the sweep stopped on an error, except a
 parent refused for its owner, mode or permissions, for which it says what to
 fix instead; when none of these happened but the sweep kept a root without
 judging it at its entry limit, it gives the sweep command that re-checks it
-instead. That command repeats --orphan-hours only when this begin was given it;
-otherwise the age comes from PACT_REVIEW_ORPHAN_HOURS, as for sweep and
-wrap-up. When the parent or the script path holds a non-printable character, it
-prints no runnable command: it names the sweep command with that --session and
-the JSON-quoted --parent instead, so the line stays whole. When a full disk or
+instead. That command always gives --orphan-hours with the age this begin used,
+whatever PACT_REVIEW_ORPHAN_HOURS is where it is run. When the parent or the
+script path holds a non-printable character, it prints no runnable command: it
+names the sweep command with that --session, the JSON-quoted --parent and that
+--orphan-hours instead, so the line stays whole. When a full disk or
 quota stops begin from making its root, marker or round, it exits 3 too ('disk
 or quota full') and, after the sweep, says of it what a refusal for free space
 says; when it stops before a sweep it would run, it names the sweep command.
@@ -782,8 +782,9 @@ is not refused and does not exit 5 names the asides of this session's tag it
 finds, or warns that it could not look for them, as end does when it finds the
 round or the root absent, except its own root moved aside with nothing left in
 it. With --keep 0 it also names each file
-named like a round it removes (only in a private root; elsewhere such a file
-keeps the root, with a 'not a directory' warning) on its own line after the
+named like a round it removes (only in a private root; elsewhere, or when it
+appears after prune last listed the root, such a file keeps the root, with a
+'not a directory' warning) on its own line after the
 summary line, as 'review-scratch: prune removed PATH (not a round)'; the
 session marker and the sweep record files go unnamed. prune removes only the
 very directories it listed. A round made after it listed the root, at a new
@@ -6861,7 +6862,8 @@ def _name_left_entries(root_real, entries, listed, pruned, failures, foreign, wa
     """Name each of entries, what look_at_left_root found in a root prune --keep 0
     leaves, that nothing names yet: a hand-made one is appended to foreign (a
     directory at the marker or cache names too: the tool makes only files there),
-    a round-named directory prune never listed gets the late-round warning. A
+    a round-named directory prune never listed gets the late-round warning, a file or
+    link with a round's name the not-a-directory one. A
     listed round (listed, by label, as remove_listed_rounds returns it) that is
     still there is not late, unless its name was pruned and made again (also on the
     same inode) or holds another directory: one a try changed and could not remove
@@ -6879,9 +6881,11 @@ def _name_left_entries(root_real, entries, listed, pruned, failures, foreign, wa
                 foreign.append(path)
             continue
         named = tuple(f"review-scratch: warning: {verb} {quoted(path)}: " for verb in ("prune kept", "skipped"))
-        if not is_dir or any(warning.startswith(named) for warning in warnings):
+        if st is None or any(warning.startswith(named) for warning in warnings):
             continue
-        if (
+        if not is_dir:
+            warnings.append(_not_a_directory_warning(path))
+        elif (
             name in pruned_names or name not in listed
             or _listed_identity(st)[: len(listed[name])] != listed[name]
         ):
@@ -6930,9 +6934,9 @@ def _open_begin_root(root_real, session, progress):
 
 def _sweep_command(args, parent, orphan_hours):
     """The sweep command begin's exit 3 names. args.session matched SWEEP_TAG_RE, so it goes in
-    unquoted. Only an explicit --orphan-hours is repeated; otherwise the age stays with
-    PACT_REVIEW_ORPHAN_HOURS, as for sweep and wrap-up."""
-    same_age = f" --orphan-hours {_hours_text(orphan_hours)}" if args.orphan_hours is not None else ""
+    unquoted. It always names the age in force, so a shell with another (or no)
+    PACT_REVIEW_ORPHAN_HOURS sweeps at the age begin used."""
+    same_age = f" --orphan-hours {_hours_text(orphan_hours)}"
     script = os.path.abspath(__file__)
     if parent.isprintable() and script.isprintable():
         return (
