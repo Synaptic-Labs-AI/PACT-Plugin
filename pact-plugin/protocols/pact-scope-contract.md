@@ -93,7 +93,7 @@ Output:
   status: completed  # Non-happy-path uses completed with metadata (e.g., {"stalled": true} or {"blocked": true}) per task lifecycle conventions
 ```
 
-> **State persistence**: Input fields are stored in per-scope sub-task metadata during ATOMIZE and read on entry from the task file — `TaskGet` does NOT surface task metadata, so read the raw JSON: `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{taskId}.json" | jq .metadata.<key>`. The `{team_name}` segment is the realigned team name — read it from `pact-session-context.json` (`team_name` field).
+> **State persistence**: Input fields are stored in per-scope sub-task metadata during ATOMIZE and read on entry from the task file — `TaskGet` does NOT surface task metadata, so read the raw JSON: `cat "{config_dir}/tasks/{team_name}/{taskId}.json" | jq .metadata.<key>`. The `{team_name}` segment is the realigned team name — read it from `pact-session-context.json` (`team_name` field). `{config_dir}` is this session's Claude config root — the value of `$CLAUDE_CONFIG_DIR` when set and non-empty, otherwise `$HOME/.claude`. Take it from `{session_dir}`, which is `{config_dir}/pact-sessions/<project>/<session id>`, by dropping its last three path segments, rather than shelling out for the variable. If `{session_dir}` is unavailable, read it with one `Bash` call, `echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"`, and use the path it prints. Substitute it before running any command; never assume `~/.claude`.
 
 #### Current Executor: rePACT
 
@@ -145,7 +145,7 @@ When Claude Code Agent Teams reaches stable release, it could serve as an altern
 
 - Teammates load CLAUDE.md, MCP servers, and skills automatically but do **not** inherit the team-lead's conversation history — they receive only the spawn prompt (scope contract + feature context).
 - No nested teams are allowed. This parallels PACT's 1-level nesting limit but is enforced architecturally by Agent Teams rather than by convention.
-- Agent Teams supports peer-to-peer messaging between teammates (`SendMessage` type: `"message"` with `recipient`), which goes beyond PACT's current hub-and-spoke model. Scoped orchestration would use this for sibling scope coordination during the CONSOLIDATE phase.
+- Agent Teams supports peer-to-peer messaging between teammates (`SendMessage` type: `"message"` with `recipient`), which PACT teammates use for direct consultation (see [Peer Communication](../skills/pact-agent-teams/SKILL.md#peer-communication)). Scoped orchestration would use this for sibling scope coordination during the CONSOLIDATE phase.
 
 #### Design Constraints
 

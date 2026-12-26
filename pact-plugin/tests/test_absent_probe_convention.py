@@ -1,0 +1,1166 @@
+"""Instruction files probe for possibly-absent files with Glob or Grep count.
+
+Agents that check for a usually-missing file with ls, stat, test, cat, Read or
+grep -c get a tool error on every absence. The convention in
+skills/pact-agent-teams/SKILL.md and agents/pact-orchestrator.md replaces those
+probes with the Glob tool (existence) and the Grep tool in count mode (a line in
+a file Glob has shown exists). This module pins that convention in three arms
+over every LLM-loaded instruction file (agents/, commands/, protocols/ including
+the SSOT, skills/**); Arms A and C also read every string literal in hooks/**/*.py,
+the text hooks send to the model, docstrings excluded:
+
+* Arm A, shell-shape lint: no inline code span and no fenced line runs
+  a probe command (ls, stat, cat, head, tail, wc, less, more, file, du, nl,
+  test -e|f|... / [ -e|f|... / [[ -e|f|..., grep -c / grep -q) as any word of a
+  pipeline stage, whatever words precede it, on a path-like argument after it
+  (shell comments dropped) without a guard (||, or a leading
+  if/elif/while/until; X && Y is not a guard, since it fails when X does).
+  cat of a task-store file (<config dir>/tasks/<team>/<id>.json, or the
+  <task file> placeholder) piped to jq is a read, not a probe; cat of any other
+  file piped to jq is still a probe.
+* Arm B, per-site pins: every edited site names Glob (or Grep count) with the
+  path/pattern split it needs, and the two convention copies carry the same
+  seven bullets.
+* Arm C, paragraph arm: a paragraph naming a known optional path together with
+  an existence phrase must also name Glob, or Grep with count. This catches a
+  NEW probe site written in prose, which Arm B cannot know about. A probe phrased
+  with a path or phrase outside these two lists is caught only by Arm A and by
+  review.
+
+Headings are stripped before any token search, and backticks are stripped on
+both sides of every substring comparison.
+
+PROOFS (each predicted, then observed on a scratch copy of pact-plugin/, never
+the worktree; "observed" names every test that went red):
+  Arm / proof                     planted change (scratch copy)                         failing test(s), observed
+  A  delete guard                 telegram-setup: drop ' && echo "EXISTS" || echo "MISSING"'
+                                                                                         test_no_instruction_file_carries_a_bare_probe (1 failed)
+  A  plant probe                  secretary step 4: new paragraph running `ls -la {session_dir}/compact-summary.txt`
+                                                                                         test_no_instruction_file_carries_a_bare_probe (1 failed)
+  A  drop a PROBE_WORDS entry     e.g. tail (each entry, test and grep red their arms)  [tail] + [stdbuf] + [wrapper-two-option-args] (3 failed)
+  A  scan only the first word     stage_is_probe stops after word 0                      every wrapper arm, doas and unlisted-wrapper included (24 failed)
+  A  drop comment stripping       commands(unit) instead of commands(_strip_comments(unit))
+                                                                                         [comment-with-paren] + the live sweep (2 failed)
+  A  drop quote tracking          _strip_comments treats every # after a space as a comment
+                                                                                         [quoted-space-hash-pattern] (1 failed)
+  A  read operands to stage end   stage_is_probe reads tokens[i + 1:] per qualifying probe word
+                                                                                         [grep-q] (1 failed)
+  A  quadratic term in the scan   stage_is_probe rereads tokens[j:] for every j, or for the first half or tenth
+                                                                                         [sudo-x] + [grep-q] + [cat] (3 failed each)
+  A/C drop the hook strings       instruction_texts returns the Markdown files only       both hook-string controls (2 failed)
+  A/C drop constant substitution  hook_texts renders every f-string placeholder as {x}    hook Arm C control + post-compaction step test (2 failed)
+  C  hook prose probe             session_init: "(1) Read <dir>/<summary> if it exists"  Arm C live test + post-compaction step test (2 failed)
+  A  hook shell probe             session_init: new string "Run `cat {session_dir}/compact-summary.txt` first."
+                                                                                         test_no_instruction_file_carries_a_bare_probe (1 failed)
+  A  cut at every probe word      HEAD's stage_is_probe: any probe word ends the previous operands
+                                                                                         [grep-q-test-pattern] + [grep-qF-test-pattern] + [grep-c-bracket-pattern] + [wc-test-operand] (4 failed)
+  A  basename of every token      _command_word returns os.path.basename(word)           [path-operand-ends-in-probe-name] (1 failed)
+  A  both of the two rows above   the path-ends-in-a-probe-name rows also go red          the four above + [ls-path-ends-cat] + [cat-path-ends-head]
+                                                                                         + [ls-path-ends-file] + [grep-path-ends-ls] + [test-path-ends-cat]
+                                                                                         + [path-operand-ends-in-probe-name] (10 failed)
+  A  drop the basename match      _command_word keeps the full path                      [full-path-ls] + [full-path-grep] (2 failed)
+  A  drop the grep family         GREP_WORDS = {"grep"}                                   the egrep, fgrep, zgrep and rg arms (7 failed)
+  B  delete secretary Glob clause secretary Session check: drop "Run Glob with path {session_dir} and pattern ./compact-summary.txt,"
+                                                                                         test_site_names_its_glob_probe[agents/pact-secretary.md::**Session check.**] (1 failed)
+  B  invert anchoring             secretary: ./compact-summary.txt -> compact-summary.txt (both)
+                                                                                         same Session check row only (1 failed)
+  B  delete harvest count mode    harvest Step 8: drop "output_mode count"               test_site_names_its_glob_probe[...Decide whether your section ex] (1 failed)
+  B  invert refuse arm            harvest Step 8: "is NOT 0: refuse and report" -> "is 0: create it"
+                                                                                         same harvest row only (1 failed)
+  B  reintroduce grep -c          harvest Step 8: "count with grep -c or the Grep tool"  test_harvest_skill_carries_no_grep_count (1 failed)
+  B  delete cat|jq exemption      orchestrator copy only                                  test_copy_has_seven_bullets_with_load_bearing_phrases[agents/pact-orchestrator.md]
+                                                                                         + test_the_two_copies_differ_only_by_the_in_process_clause (2 failed)
+  B  invert background wait       agent-teams copy: "Read the output only once Glob returns the marker"
+                                  -> "Read the output before Glob returns the marker"   test_copy_has_seven_bullets_with_load_bearing_phrases[skills/pact-agent-teams/SKILL.md]
+                                                                                         + test_the_two_copies_differ_only_by_the_in_process_clause (2 failed)
+  C  plant new prose probe        wrap-up: new paragraph "Read docs/plans/x.md if it exists."
+                                                                                         test_no_paragraph_checks_an_optional_path_without_glob (1 failed)
+  C  delete pin-memory Glob       pin-memory: drop both "Check the ... with Glob" sentences
+                                                                                         pin-memory Arm B row + Arm C live test (2 failed)
+  B  strip PREPARE Glob check     orchestrate: drop "Check it with Glob ..." and the emit's Glob clause
+                                                                                         PREPARE row only (1 failed; the paragraph's
+                                                                                         "If Glob finds nothing" keeps Arm C quiet)
+  Population rename               skills/pact-handoff-harvest -> renamed dir              population test + 5 harvest rows + no-grep-c test (7 failed)
+  Revert to the merge base        every instruction .md at the merge base with main      every test that reads an instruction file except the
+                                                                                         secretary single-use row (its clause predates the branch)
+                                                                                         and test_secretary_sends_no_read_error_to_the_root_check;
+                                                                                         the population test and the controls stay green
+"""
+
+from __future__ import annotations
+
+import ast
+import gc
+import os
+import re
+import shlex
+import time
+from pathlib import Path
+
+import pytest
+
+PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+
+# ---------------------------------------------------------------- population
+
+
+def population(root: Path = PLUGIN_ROOT) -> list[Path]:
+    files: list[Path] = []
+    for sub in ("agents", "commands", "protocols"):
+        files.extend(sorted((root / sub).glob("*.md")))
+    files.extend(sorted((root / "skills").rglob("*.md")))
+    return files
+
+
+def _str_constants(trees) -> dict[str, str]:
+    """Module-level NAME = "text" assignments whose name has one value across the hooks."""
+    seen: dict[str, set] = {}
+    for tree in trees:
+        for node in tree.body:
+            if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Name)
+                    and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)):
+                seen.setdefault(node.targets[0].id, set()).add(node.value.value)
+    return {name: next(iter(vals)) for name, vals in seen.items() if len(vals) == 1}
+
+
+def hook_texts(root: Path = PLUGIN_ROOT) -> list[tuple[str, str]]:
+    """(file:line, text) for each string literal in hooks/**/*.py, docstrings excluded.
+
+    An f-string's placeholder becomes the text of the str constant it names, so an
+    emitted path held in a constant stays visible, and {x} otherwise.
+    """
+    files = sorted((root / "hooks").rglob("*.py"))
+    trees = [ast.parse(p.read_text(encoding="utf-8")) for p in files]
+    consts = _str_constants(trees)
+    out = []
+    for path, tree in zip(files, trees):
+        rel = path.relative_to(root).as_posix()
+        skip = set()
+        for node in ast.walk(tree):
+            body = getattr(node, "body", None)
+            if isinstance(body, list) and body and isinstance(body[0], ast.Expr) \
+                    and isinstance(body[0].value, ast.Constant):
+                skip.add(id(body[0].value))
+            if isinstance(node, ast.JoinedStr):
+                skip.update(id(v) for v in node.values)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.JoinedStr):
+                text = "".join(
+                    v.value if isinstance(v, ast.Constant)
+                    else consts.get(v.value.id, "{x}") if isinstance(v.value, ast.Name) else "{x}"
+                    for v in node.values)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in skip:
+                text = node.value
+            else:
+                continue
+            out.append((f"{rel}:{node.lineno}", text))
+    return out
+
+
+def instruction_texts(root: Path = PLUGIN_ROOT) -> list[tuple[str, str]]:
+    texts = [(p.relative_to(root).as_posix(), p.read_text(encoding="utf-8")) for p in population(root)]
+    return texts + hook_texts(root)
+
+
+EDITED_SITES = (
+    "agents/pact-secretary.md",
+    "agents/pact-orchestrator.md",
+    "agents/pact-auditor.md",
+    "commands/comPACT.md",
+    "commands/orchestrate.md",
+    "commands/plan-mode.md",
+    "commands/peer-review.md",
+    "commands/pin-memory.md",
+    "protocols/pact-audit.md",
+    "protocols/pact-workflows.md",
+    "protocols/pact-protocols.md",
+    "skills/pact-agent-teams/SKILL.md",
+    "skills/pact-handoff-harvest/SKILL.md",
+)
+
+FENCE = "```"
+FENCE_MARKS = ("```", "~~~")
+
+
+def _fence_mark(line: str) -> str | None:
+    """The fence marker a line opens or closes with, or None."""
+    stripped = line.lstrip()
+    for mark in FENCE_MARKS:
+        if stripped.startswith(mark):
+            return mark
+    return None
+
+
+def _read(rel: str, root: Path = PLUGIN_ROOT) -> str:
+    return (root / rel).read_text(encoding="utf-8")
+
+
+def _unfenced_lines(text: str) -> list[str]:
+    """Lines outside fences, headings dropped; fence and heading lines become blank."""
+    out, fence = [], None
+    for line in text.splitlines():
+        mark = _fence_mark(line)
+        if mark and fence in (None, mark):
+            fence = None if fence else mark
+            out.append("")
+            continue
+        if fence or re.match(r"\s*#{1,6}\s", line):
+            out.append("")
+            continue
+        out.append(line)
+    return out
+
+
+def paragraphs(text: str) -> list[str]:
+    """Blank-line-delimited paragraphs, fences and headings stripped."""
+    paras, cur = [], []
+    for line in _unfenced_lines(text):
+        if line.strip():
+            cur.append(line)
+        elif cur:
+            paras.append("\n".join(cur))
+            cur = []
+    if cur:
+        paras.append("\n".join(cur))
+    return paras
+
+
+def _plain(s: str) -> str:
+    return s.replace("`", "")
+
+
+class TestPopulation:
+    def test_population_is_non_empty_and_holds_every_edited_site(self):
+        rels = {p.relative_to(PLUGIN_ROOT).as_posix() for p in population()}
+        assert len(rels) > 50, f"instruction population collapsed to {len(rels)} files"
+        missing = [s for s in EDITED_SITES if s not in rels]
+        assert not missing, f"edited sites missing from the population: {missing}"
+
+
+# ---------------------------------------------------------------- Arm A
+
+# The commands the lint covers, matched on a word's basename: ls, stat, cat, head,
+# tail, wc, less, more, file, du, nl; test, [ and [[ with a file operator; grep,
+# egrep, fgrep, zgrep and rg with -q or -c (or their long forms).
+PROBE_WORDS = frozenset({"ls", "stat", "cat", "head", "tail", "wc", "less", "more", "file", "du", "nl"})
+GREP_WORDS = frozenset({"grep", "egrep", "fgrep", "zgrep", "rg"})
+TEST_WORDS = frozenset({"test", "[", "[["})
+TEST_FILE_OP = re.compile(r"-[abcdefghkprsuwxGLNOS]$")
+GREP_QUIET_OR_COUNT = re.compile(r"(?:^|\s)(?:-(?:(?![efABCmdD])[A-Za-z])*[cq]\S*|--(?:quiet|silent|count))(?:\s|$)")
+# A pipe (also a markdown-escaped one) or a closing paren ends a command's operands.
+STAGE_END = re.compile(r"(\\?\||\))")
+PATHLIKE = re.compile(r"[/{~$]|\.\w{1,5}\b|<[^<>]*\bfile>")
+# Only a fallback makes a probe exit 0 on absence; X && Y still fails when X does.
+# A guard covers only the commands of its own list: an || covers every command
+# before it in that and-or list, and an if/elif/while/until condition covers its list.
+CONDITION = re.compile(r"^\s*(?:if|elif|while|until|!)\s")
+# The paths an if/elif condition tests; a command in its then-body that reads one
+# of them is guarded by that test.
+TESTED_PATH = re.compile(r"(?:test|\[\[?)\s+-[bcdefghkprsuwxGLNOS]\s+(\S+)")
+# An -a, -o or ! inside one test joins it with another test.
+COMPOUND_TEST = re.compile(r"\s(?:-a|-o|!)\s")
+BODY_END = re.compile(r"^\s*(?:fi|else|elif)\b")
+# cat of a task file piped to jq is a read of a file that exists, not a probe. A task
+# file is the task store's <config dir>/tasks/<team>/<id>.json, or the <task file> placeholder.
+TASK_FILE_READ = re.compile(
+    r"<task file>|(?:\}|\.claude|\{config_dir\})/tasks/[^/\s\"']+/[^/\s\"']+\.json"
+)
+SPAN = re.compile(r"`([^`\n]+)`")
+
+
+def units(text: str):
+    """(line_no, unit) for every inline span outside fences and every fenced line."""
+    fence = None
+    for no, line in enumerate(text.splitlines(), 1):
+        mark = _fence_mark(line)
+        if mark and fence in (None, mark):
+            fence = None if fence else mark
+            continue
+        if fence:
+            yield no, line
+        else:
+            for m in SPAN.finditer(line):
+                yield no, m.group(1)
+
+
+# grep options that take an argument: the last one in a short cluster takes the
+# next token unless the cluster carries it; a long one takes it unless joined by =.
+GREP_ARG_SHORT = "efABCmdD"
+GREP_ARG_LONG = re.compile(
+    r"--(?:regexp|file|after-context|before-context|context|max-count|directories|devices"
+    r"|include|exclude|exclude-dir|exclude-from|label|binary-files)$"
+)
+
+
+def grep_file_operands(rest: str) -> str:
+    """The operands of a grep that name files: an option's argument is skipped,
+    -e/-f (or --regexp/--file) supply the pattern, and otherwise the first
+    operand is the pattern."""
+    try:
+        tokens = shlex.split(rest)
+    except ValueError:
+        return rest
+    files, has_pattern, takes_arg, options_end = [], False, False, False
+    for token in tokens:
+        if takes_arg:
+            takes_arg = False
+        elif token == "--" and not options_end:
+            options_end = True
+        elif token.startswith("--") and not options_end:
+            name = token.split("=", 1)[0]
+            if name in ("--regexp", "--file"):
+                has_pattern = True
+            takes_arg = "=" not in token and bool(GREP_ARG_LONG.match(name))
+        elif token.startswith("-") and len(token) > 1 and not options_end:
+            for at, letter in enumerate(token[1:], 1):
+                if letter in GREP_ARG_SHORT:
+                    has_pattern = has_pattern or letter in "ef"
+                    takes_arg = at == len(token) - 1
+                    break
+        elif not has_pattern:
+            has_pattern = True
+        else:
+            files.append(token)
+    return " ".join(files)
+
+
+def _and_or_lists(unit: str):
+    """The unit's and-or lists, split on ; and newlines outside quotes, each as
+    (commands, operators) split on && and || outside quotes. Inside quotes, ; & | )
+    become _ so no later pattern reads them as shell syntax."""
+    lists, cmds, ops, cur, quote, i = [], [], [], "", None, 0
+    while i < len(unit):
+        c = unit[i]
+        if quote:
+            if c == quote:
+                quote = None
+            cur += "_" if c in ";&|)" else c
+        elif c in "'\"":
+            quote = c
+            cur += c
+        elif c == "\\" and i + 1 < len(unit):
+            cur += unit[i:i + 2]
+            i += 1
+        elif c in ";\n":
+            lists.append((cmds + [cur], ops))
+            cmds, ops, cur = [], [], ""
+        elif unit[i:i + 2] in ("&&", "||"):
+            cmds.append(cur)
+            ops.append(unit[i:i + 2])
+            cur = ""
+            i += 1
+        else:
+            cur += c
+        i += 1
+    lists.append((cmds + [cur], ops))
+    return lists
+
+
+def _operands(text: str) -> set:
+    try:
+        return set(shlex.split(text))
+    except ValueError:
+        return set(text.split())
+
+
+def commands(unit: str):
+    """(command, guarded) for each command of a unit. An || guards every command
+    before it in its and-or list; an if/elif/while/until condition guards its own
+    list; a then-body command guards nothing but is itself guarded when it reads a
+    path its if-condition tested."""
+    tested = set()
+    for cmds, ops in _and_or_lists(unit):
+        head = cmds[0]
+        if BODY_END.match(head):
+            tested = set()
+        condition = bool(CONDITION.match(head))
+        if re.match(r"^\s*(?:if|elif)\s", head):
+            # A negated or compound condition does not prove one path exists, so it
+            # guards no read.
+            negated = re.match(r"^\s*(?:if|elif)\s+!", head)
+            compound = len(cmds) > 1 or COMPOUND_TEST.search(head)
+            tested = set() if negated or compound else {
+                p.strip("\"'") for p in TESTED_PATH.findall(head)}
+        for i, cmd in enumerate(cmds):
+            reads_tested = bool(tested) and not condition and bool(
+                {p.strip("\"'") for p in _operands(cmd)} & tested)
+            yield cmd, condition or "||" in ops[i:] or reads_tested
+
+
+def _words(text: str) -> list[str]:
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return text.split()
+
+
+def _command_word(token: str) -> str:
+    """The command a token names: its basename when it has no folder or sits in a
+    bin folder (/bin/ls), else the token itself, so a path operand that ends in a
+    probe name (/a/b/cat) names no command."""
+    word = re.split(r"[(`{]", token)[-1]
+    folder = os.path.dirname(word)
+    return os.path.basename(word) if not folder or os.path.basename(folder) == "bin" else word
+
+
+def _qualifies(word: str, first: str, has_path: bool, has_quiet: bool) -> bool:
+    """Whether a probe word starts a probe that can count: a test word with a file
+    operator, a grep-family word with -q or -c, any other probe word with a path."""
+    if word in TEST_WORDS:
+        return bool(TEST_FILE_OP.match(first))
+    if word in GREP_WORDS:
+        return has_quiet
+    return has_path
+
+
+def stage_is_probe(stage: str, piped_to: str) -> bool:
+    """True when any word of a pipeline stage is a probe command with a path-like
+    operand after it, whatever words come before it: a wrapper needs no list. A
+    probe's operands run to the next word that starts a qualifying probe, so a probe
+    word used as an operand (grep -q test F) does not cut them, and the scan from
+    the right reads each word a bounded number of times."""
+    tokens = _words(stage)
+    words = [_command_word(token) for token in tokens]
+    starts, end, has_path, has_quiet = [], len(tokens), False, False
+    for i in range(len(tokens) - 1, -1, -1):
+        word = words[i]
+        if word in PROBE_WORDS or word in GREP_WORDS or word in TEST_WORDS:
+            first = tokens[i + 1] if i + 1 < end else ""
+            if _qualifies(word, first, has_path, has_quiet):
+                starts.append((i, end))
+                end, has_path, has_quiet = i, False, False
+                continue
+        token = tokens[i]
+        has_path = has_path or bool(PATHLIKE.search(token)) or token.endswith("file>")
+        has_quiet = has_quiet or bool(GREP_QUIET_OR_COUNT.search(token))
+    for i, stop in reversed(starts):
+        word, rest = words[i], tokens[i + 1:stop]
+        if word in TEST_WORDS:
+            operands = " ".join(rest[1:])
+        elif word in GREP_WORDS:
+            operands = grep_file_operands(shlex.join(rest))
+        else:
+            operands = " ".join(rest)
+        if not PATHLIKE.search(operands):
+            continue
+        if word == "cat" and TASK_FILE_READ.search(operands) and re.match(r"\s*jq\b", piped_to):
+            continue
+        return True
+    return False
+
+
+def _strip_comments(unit: str) -> str:
+    """Each line of unit up to a # that starts a word outside quotes."""
+    lines = []
+    for line in unit.split("\n"):
+        quote = None
+        for i, c in enumerate(line):
+            if quote:
+                quote = None if c == quote else quote
+            elif c in "'\"":
+                quote = c
+            elif c == "#" and (i == 0 or line[i - 1].isspace()):
+                line = line[:i]
+                break
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def unit_is_bare_probe(unit: str) -> bool:
+    for cmd, guarded in commands(_strip_comments(unit)):
+        if guarded:
+            continue
+        parts = STAGE_END.split(cmd)
+        stages, ends = parts[0::2], parts[1::2]
+        for k, stage in enumerate(stages):
+            piped_to = stages[k + 1] if k < len(ends) and ends[k].endswith("|") else ""
+            if stage_is_probe(stage, piped_to):
+                return True
+    return False
+
+
+def arm_a_violations(root: Path = PLUGIN_ROOT) -> list[str]:
+    hits = []
+    for label, text in instruction_texts(root):
+        for no, unit in units(text):
+            if unit_is_bare_probe(unit):
+                hits.append(f"{label}:{no}: {unit.strip()[:160]}")
+    return hits
+
+
+def scan_cpu_time(unit: str) -> float:
+    """CPU seconds one scan of unit takes, with the garbage collector off; the
+    collector is turned back on only if it was on before."""
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        start = time.process_time()
+        assert not unit_is_bare_probe(unit)
+        return time.process_time() - start
+    finally:
+        if was_enabled:
+            gc.enable()
+
+
+class TestArmAShellShapeLint:
+    @pytest.mark.parametrize(
+        "unit",
+        [
+            "ls -la {session_dir}/compact-summary.txt",
+            "grep -c '^## x' \"{ledger path}\"",
+            "cat {session_dir}/x.txt",
+            '  test -f "$P"',
+            "stat ~/.claude/x",
+            '[[ -f "$P" ]]',
+            "test -x /a/b",
+            "ls x.txt && echo found",
+            "grep -q '^x' {session_dir}/notes.md",
+            'head -5 "$F"',
+            "wc -l docs/plans/x.md",
+            "grep -q -e '^x' {session_dir}/notes.md",
+            "grep -q -e -x /a/b.txt",
+            "grep -e '^x' -q /a/b.txt",
+            "grep --quiet '^x' /a/b.txt",
+            "grep --count '^x' {session_dir}/notes.md",
+            "grep --silent '^x' /a/b.txt",
+            "grep -qA3 '^x' /a/b.txt",
+            "grep -A 3 -q '^x' /a/b.txt",
+            "grep -q --max-count=1 '^x' /a/b.txt",
+            "ls /a/b.txt; foo || true",
+            "if true; then :; fi; ls /a/b.txt",
+            "foo || ls /a/b.txt",
+            "cat /a/b.txt | head",
+            "cat {session_dir}/x.json | jq .",
+            'cat "$HOME/.claude/tasks/t/1.json" | head -5',
+            "grep -q ';' /a/b.txt",
+            "cat {project}/tasks/notes.md | jq .",
+            "cat docs/tasks/a/b.json | jq .",
+            "if test -f /a/b; then cat /a/c; fi",
+            "if test -f /a/b; then :; fi; cat /a/b",
+            "echo 'x;' ; ls /a/b.txt",
+            "grep -q 'a&b' /a/b.txt",
+            "grep -q 'a|b' /a/b.txt",
+            "grep -q 'a)b' /a/b.txt",
+            "cat <task file> | head",
+            "if ! test -f /a/b; then cat /a/b; fi",
+            "if ! [ -f /a/b ]; then cat /a/b; fi",
+            'if [ -n "$P" ]; then cat "$P"; fi',
+            'if test -z "$P"; then cat "$P"; fi',
+            "if test -f /a && ! test -f /b; then cat /b; fi",
+            "if test -f /a || test -f /b; then cat /a; fi",
+            "if [ -f /a -o -f /b ]; then cat /a; fi",
+            "if test -a /a/b; then cat /a/b; fi",
+            "tail -20 /a/b.log",
+            "wc -c /a/b.txt",
+            "less /a/b.txt",
+            "more /a/b.txt",
+            "file /a/b.bin",
+            "du -sh /a/b",
+            "nl /a/b.txt",
+            "sudo ls /a/b.txt",
+            "sudo -u root cat /a/b.txt",
+            "env LC_ALL=C head -5 /a/b.txt",
+            "timeout 5 stat /a/b",
+            "nice -n 5 wc -l /a/b.txt",
+            "nohup cat /a/b.log",
+            "command ls /a/b",
+            "exec cat /a/b.txt",
+            "time ls /a/b",
+            "stdbuf -oL tail /a/b.log",
+            "xargs cat /a/b.txt",
+            "sudo -E env X=1 ls /a/b",
+            "doas ls /a/b.txt",
+            "unbuffer -p cat /a/b.txt",
+            "grep -q '#x' /a/b.txt",
+            "ls /a/b.txt # list it",
+            "sudo -u root -g wheel tail /a/b.log",
+            "/bin/ls /a/b.txt",
+            "/usr/bin/grep -q x /a/b.txt",
+            "egrep -q x /a/b.txt",
+            "fgrep -c x /a/b.txt",
+            "zgrep -q x /a/b.gz",
+            "rg -c x /a/b.txt",
+            "rg -q x /a/b.txt",
+            "rg --count x /a/b.txt",
+            "rg --quiet x /a/b.txt",
+            "grep -q ' #x' /a/b.txt",
+            "grep -q test /a/b.txt",
+            "grep -qF 'test' notes.md",
+            "grep -c '[' /a/b.txt",
+            "wc -l test /a/b.txt",
+            "ls /a/b/cat",
+            "cat {session_dir}/head",
+            "ls ~/.claude/x/file",
+            "grep -q x /a/ls",
+            "test -f /a/b/cat",
+            "test -e '<repository root>/docs/plans/{feature-slug}-plan.md' && echo PRESENT",
+        ],
+        ids=["ls", "grep-c", "cat", "fenced-test-f", "stat", "double-bracket", "test-x", "and-only",
+             "grep-q", "head", "wc-l", "grep-q-e", "grep-e-dash-pattern", "grep-e-before-q",
+             "grep-long-quiet", "grep-long-count", "grep-long-silent", "grep-attached-arg",
+             "grep-arg-then-file", "grep-long-arg-joined", "guard-in-another-list", "if-block-then-probe",
+             "fallback-runs-probe", "cat-piped-to-head", "cat-non-task-file-to-jq", "cat-task-file-to-head",
+             "quoted-semicolon-in-pattern", "tasks-dir-not-task-store", "docs-tasks-json", "then-body-reads-other-path",
+             "read-after-fi", "quoted-semicolon-before-probe", "quoted-ampersand-in-pattern", "quoted-pipe-in-pattern",
+             "quoted-paren-in-pattern", "task-file-placeholder-to-head", "negated-test-then-read",
+             "negated-bracket-then-read", "string-test-n-then-read", "string-test-z-then-read",
+             "compound-and-negated-then-read", "compound-or-then-read",
+             "one-test-or-then-read", "test-a-then-read",
+             "tail", "wc-c", "less", "more", "file", "du", "nl", "sudo", "sudo-option-arg", "env-assignment", "timeout", "nice", "nohup", "command", "exec", "time", "stdbuf", "xargs", "chained-wrappers",
+             "doas", "unlisted-wrapper", "quoted-hash-pattern", "probe-before-comment", "wrapper-two-option-args",
+             "full-path-ls", "full-path-grep", "egrep-q", "fgrep-c", "zgrep-q", "rg-c", "rg-q", "rg-long-count",
+             "rg-long-quiet", "quoted-space-hash-pattern",
+             "grep-q-test-pattern", "grep-qF-test-pattern", "grep-c-bracket-pattern", "wc-test-operand",
+             "ls-path-ends-cat", "cat-path-ends-head", "ls-path-ends-file", "grep-path-ends-ls",
+             "test-path-ends-cat", "symlink-confirm-without-fallback"],
+    )
+    def test_positive_controls_are_flagged(self, unit):
+        assert unit_is_bare_probe(unit), f"Arm A missed a bare probe: {unit!r}"
+
+    @pytest.mark.parametrize(
+        "unit",
+        [
+            "cat F | jq .x",
+            "test -f P && echo A || echo B",
+            '[ -n "$X" ] || exit 1',
+            'if [ -f "$P" ]; then',
+            "ls",
+            "test",
+            "ls x.txt || true",
+            "until test -f /a/b; do sleep 1; done",
+            "echo \"$TOKEN\" | grep -qE '^\\d+:[A-Za-z0-9_-]{35}$'",
+            "git log --oneline | head -20",
+            "cmd | grep -A 3 -q a/b",
+            "cmd | grep -m 1 --count x.y",
+            "cmd | grep --max-count 1 --quiet a/b",
+            "cmd | grep --context 2 -c a/b",
+            "cmd | grep --quiet a/b",
+            "ls /a/b.txt || true; echo done",
+            "test -f /a/b && echo A || echo B",
+            "if test -f /a/b && grep -q x /a/b; then",
+            'cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/{team_name}/{taskId}.json" | jq .metadata',
+            "cat <task file> | jq ...",
+            "if test -f /a/b; then cat /a/b; fi",
+            'if [ -f "$P" ]; then cat "$P"; fi',
+            "cat {config_dir}/tasks/{team_name}/{taskId}.json | jq .",
+            "grep -q 'a;b' /a/b.txt || true",
+            "git log | tail -5",
+            "sudo echo /a/b.txt",
+            "du -sh",
+            "env X=1 make all",
+            "# exit 2: context file missing/unreadable",
+            "cmd  # then cat /a/b.txt",
+            "grep -q '#x' -",
+            "# exit (2): context file missing/unreadable",
+            "rg x /a/b.txt",
+            "egrep x /a/b.txt",
+            "find /a -name b.txt",
+            "cp /a/b/file /c/d.txt",
+            "test -e '<repository root>/docs/plans/{feature-slug}-plan.md' && echo PRESENT || echo ABSENT",
+            "test -e '/r/docs/plans/x-plan.md' -o -L '/r/docs/plans/x-plan.md' && echo PRESENT || echo ABSENT",
+        ],
+        ids=["cat-pipe", "guarded-test", "string-test", "if-guard", "bare-ls-word", "bare-test-word",
+             "or-fallback", "until-guard", "grep-q-stdin", "head-stdin", "grep-short-arg-stdin",
+             "grep-m-arg-stdin", "grep-long-arg-stdin", "grep-context-arg-stdin", "grep-long-quiet-stdin",
+             "fallback-in-own-list", "and-or-fallback", "if-condition-and-list", "task-file-to-jq",
+             "task-file-placeholder-to-jq", "then-body-reads-tested-path", "then-body-reads-tested-var",
+             "config-dir-task-store-to-jq", "quoted-semicolon-with-fallback",
+             "tail-stdin", "wrapper-non-probe", "du-no-path", "env-non-probe",
+             "comment-line", "trailing-comment", "quoted-hash-pattern-stdin",
+             "comment-with-paren", "rg-no-count", "egrep-no-quiet", "find-not-covered",
+             "path-operand-ends-in-probe-name", "symlink-confirm",
+             "symlink-confirm-dash-L"],
+    )
+    def test_negative_controls_pass(self, unit):
+        assert not unit_is_bare_probe(unit), f"Arm A flagged a non-probe: {unit!r}"
+
+    @pytest.mark.parametrize("word", ["sudo -x ", "grep -q ", "cat "], ids=["sudo-x", "grep-q", "cat"])
+    def test_scan_cpu_time_grows_well_below_quadratically(self, word):
+        # The shorter input is 30,000 characters and the longer has eight times its words;
+        # the limit is one and a half times that ratio (a quadratic scan gives about 64x).
+        # Each size is timed as the best of its alternating runs of process CPU time, with
+        # the garbage collector off. A noisy runner can inflate one run, so after three
+        # pairs the check takes up to four more until the best times pass; a quadratic
+        # scan fails all seven.
+        short_unit = word * (30_000 // len(word))
+        long_unit = short_unit * 8
+        short = long = float("inf")
+        for attempt in range(7):
+            short, long = min(short, scan_cpu_time(short_unit)), min(long, scan_cpu_time(long_unit))
+            if attempt >= 2 and long / short < 12:
+                break
+        assert long / short < 12, f"{long / short:.1f}x the CPU time for 8x the words ({short:.4f} s, {long:.4f} s)"
+
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_scan_cpu_time_leaves_the_gc_state_as_it_found_it(self, enabled):
+        was_enabled = gc.isenabled()
+        if enabled:
+            gc.enable()
+        else:
+            gc.disable()
+        try:
+            scan_cpu_time("echo hi")
+            assert gc.isenabled() is enabled
+        finally:
+            if was_enabled:
+                gc.enable()
+            else:
+                gc.disable()
+
+    def test_a_dash_a_is_and_not_a_file_test(self):
+        # -a is the AND of COMPOUND_TEST, so it must not also name a tested path.
+        assert TESTED_PATH.findall("if test -a /a/b") == []
+        assert COMPOUND_TEST.search("if test -a /a/b")
+
+    def test_a_fenced_probe_is_seen_line_by_line(self):
+        text = "intro\n" + FENCE + "bash\nX=1\nls -la \"$X\"/f.txt\n" + FENCE + "\n"
+        assert [u for _, u in units(text) if unit_is_bare_probe(u)] == ['ls -la "$X"/f.txt']
+
+    def test_a_tilde_fenced_probe_is_seen_and_a_nested_marker_does_not_close_it(self):
+        text = "intro\n~~~bash\n```\nls -la \"$X\"/f.txt\n~~~\nls -la after/f.txt\n"
+        assert [u for _, u in units(text) if unit_is_bare_probe(u)] == ['ls -la "$X"/f.txt']
+
+    def test_no_instruction_file_carries_a_bare_probe(self):
+        hits = arm_a_violations()
+        assert not hits, (
+            "bare existence probes. Read a file that always exists with the Read tool; "
+            "check one that may be missing with the Glob tool, and a line in it with the "
+            "Grep tool in count mode once Glob shows it exists. Do not add a || true "
+            "guard instead.\n" + "\n".join(hits)
+        )
+
+
+# ---------------------------------------------------------------- Arm B
+
+# (file, anchor, required substrings, expected paragraph count)
+REGISTRY = (
+    ("protocols/pact-protocols.md", "When debugging session start failures that produce no per-session directory",
+     ("check for this log with the Glob tool", "path {config_dir}/pact-sessions", "pattern ./_session_init_failures.log",
+      "Read it only if Glob returns it"), 1),
+    ("protocols/pact-state-recovery.md", "When debugging session start failures that produce no per-session directory",
+     ("check for this log with the Glob tool", "path {config_dir}/pact-sessions", "pattern ./_session_init_failures.log",
+      "Read it only if Glob returns it"), 1),
+    # Secretary step 4: one clause per outcome, each with its next action.
+    ("agents/pact-secretary.md", "Check for compact summary",
+     ("Take your session directory {session_dir} from your Session context.",
+      "If your Session context injected none, resolve the session directory with the resolution step your "
+      "pact-handoff-harvest skill defines and use the directory it returns;",
+      "if that step fails, you have no session directory, so skip the session check and go to the root check."), 1),
+    ("agents/pact-secretary.md", "**Session check.**",
+     ("Run Glob with path {session_dir} and pattern ./compact-summary.txt, and take the first of these that applies:",
+      "If Glob returns it, Read it and skip the root check."
+      " If the Read returns it, process it as below; if the Read errors, leave the file where it is, report the error and the file's path in the session briefing, and go on to step 5.",
+      "If Glob returns nothing, go to the root check.",
+      "If that first Glob errors with Directory does not exist for an injected {session_dir}, the injected "
+      "directory is wrong: resolve the session directory with the resolution step your pact-handoff-harvest "
+      "skill defines, use the directory it returns as your session directory from here on, and run the same "
+      "Glob once against it.",
+      "If that Glob returns it, Read it and skip the root check."
+      " If the Read returns it, process it as below; if the Read errors, leave the file where it is, report the error and the file's path in the session briefing, and go on to step 5.",
+      "If the resolution step fails, or that Glob returns nothing or errors, go on to the root check.",
+      "On any other Glob error, including Directory does not exist for a directory the resolution step "
+      "returned, go to the root check.",
+      "**Root check**, run ONCE: Glob with path {config_dir}/pact-sessions and pattern ./compact-summary.txt.",
+      "If Glob returns it, Read it."
+      " If the Read returns it, process it as below; if the Read errors, leave the file where it is, report the error and the file's path in the session briefing, and go on to step 5.",
+      "If Glob returns nothing, or errors with Directory does not exist for {config_dir}/pact-sessions, there is no"
+      " summary to read: go on to step 5.",
+      "On any other Glob error, report the error in the session briefing and go on to step 5."), 1),
+    ("agents/pact-secretary.md", "To process a summary you read",
+     ("compare it against pact-memory context", "include the findings in the session briefing",
+      "and archive it as described below."), 1),
+    ("agents/pact-secretary.md", "Never test for either file",
+     ("Never test for either file with ls, stat, test, cat, head, wc -l, grep -q, grep -c or Read",
+      "never shorten the pattern to a bare compact-summary.txt"), 1),
+    ("agents/pact-secretary.md", "**Archive that file. Never delete it.**",
+     ("Use the session directory you settled on above: the injected one, or the one the resolution step returned.",
+      "To confirm the move, run Glob with path that session directory and pattern ./ followed by the archive "
+      "name, then Read the file Glob returns.",
+      "If Glob returns it and the Read returns its content, report that absolute path in the session briefing.",
+      "Otherwise, when Glob returns nothing or errors, or the Read errors or shows the file empty, report the "
+      "move as failed in the briefing."), 1),
+    ("agents/pact-secretary.md", "The file is single-use",
+     ("If that resolution step itself fails, or the move fails, leave the file where it is and report that in "
+      "the briefing.",), 1),
+    ("skills/pact-handoff-harvest/SKILL.md", "Decide whether your section exists",
+     ("pattern ./session_processed_tasks.md", "Grep", "output_mode count",
+      "pattern ^## team={your team_id}", "is NOT 0: refuse and report"), 1),
+    ("skills/pact-handoff-harvest/SKILL.md", "Enumerate the sections with the Grep tool rather than by reading the file",
+     ("First check that the ledger exists with Step 8's Glob check.",
+      "there is nothing to prune: skip this item.",
+      "On any other Glob error, prune nothing and report the error to the team-lead.",
+      "path {ledger path}, pattern ^## team=, output_mode content, -n true, head_limit 0",
+      "no lines means there is no section to prune",
+      "A Grep error means the sections cannot be enumerated: prune nothing and report the error to the team-lead."), 1),
+    ("skills/pact-handoff-harvest/SKILL.md", "**Address.**",
+     ("find '{config_dir}/pact-sessions/' -mindepth 2 -maxdepth 2 -type d -name 'XXXXXXXX-*'",
+      "exits 0 when none match", "or a non-zero exit mean the section cannot be verified: it stays"), 1),
+    ("skills/pact-handoff-harvest/SKILL.md", "**Existence.**",
+     ("pattern ./{project}/{session_id}/session-journal.jsonl", "path {config_dir}/pact-sessions",
+      "are the last two folder names of the session directory",
+      "whether it came from the header or from the find line",
+      "A Glob error, such as {config_dir}/pact-sessions not existing, means the section cannot be verified: it stays."), 1),
+    ("skills/pact-handoff-harvest/SKILL.md", "Look for session-journal.jsonl in",
+     ("pattern ./{project}/*/session-journal.jsonl", "path {config_dir}/pact-sessions",
+      "If Glob reports its results truncated, set them aside and split the search by the first character"
+      " of the session folder name",
+      "plus one with ./{project}/[!0-9a-f]*/session-journal.jsonl for a folder that starts with any other character",
+      "add a Glob for a folder named exactly that prefix",
+      "plus one with ./{project}/0[!0-9a-f]*/session-journal.jsonl for a next character outside 0-9 and a-f",
+      "A search with [!0-9a-f] in its pattern is not split further: if it is truncated, process the matches it"
+      " returned and report to the team-lead that it was truncated, naming its pattern.",
+      "Keep splitting the other searches until none is truncated, then process every match of the untruncated"
+      " searches.",
+      "If any Glob in this step errors, skip this recovery and report the error to the team-lead.",
+      "If that name is not a project by the rule in item 1 (**Address**) of the prune in Consolidation Step 3,"
+      " skip this recovery and report the name to the team-lead"), 1),
+    ("agents/pact-auditor.md", "decision-logs/{feature}-{domain}.md exists and is non-empty",
+     ("check with Glob, path the repository root, pattern ./docs/decision-logs/{feature}-{domain}.md,"
+      " then Read the file Glob returns to check it is non-empty.",
+      "Emit YELLOW with the expected path if it is absent or empty.",
+      "If Glob or the Read errors, emit YELLOW naming the expected path and the error."), 1),
+    ("protocols/pact-audit.md", "decision-logs/{feature}-{domain}.md exists and is non-empty",
+     ("check with Glob, path the repository root, pattern ./docs/decision-logs/{feature}-{domain}.md,"
+      " then Read the file Glob returns to check it is non-empty.",
+      "Emit YELLOW with the expected path if it is absent or empty.",
+      "If Glob or the Read errors, emit YELLOW naming the expected path and the error."), 1),
+    ("protocols/pact-protocols.md", "decision-logs/{feature}-{domain}.md exists and is non-empty",
+     ("check with Glob, path the repository root, pattern ./docs/decision-logs/{feature}-{domain}.md,"
+      " then Read the file Glob returns to check it is non-empty.",
+      "Emit YELLOW with the expected path if it is absent or empty.",
+      "If Glob or the Read errors, emit YELLOW naming the expected path and the error."), 1),
+    ("commands/comPACT.md", "briefly if they exist",
+     ("find them with the Glob tool, path the worktree, pattern ./docs/plans/**/*.md, then ./docs/preparation/**/*.md, then ./docs/architecture/**/*.md;"
+      " zero matches means that folder holds none.",), 2),
+    ("protocols/pact-workflows.md", "briefly if they exist",
+     ("find them with Glob, path the repository root, pattern ./docs/plans/**/*.md, then ./docs/preparation/**/*.md, then ./docs/architecture/**/*.md;"
+      " zero matches means that folder holds none",), 1),
+    ("protocols/pact-protocols.md", "briefly if they exist",
+     ("find them with Glob, path the repository root, pattern ./docs/plans/**/*.md, then ./docs/preparation/**/*.md, then ./docs/architecture/**/*.md;"
+      " zero matches means that folder holds none",), 1),
+    ("commands/orchestrate.md", "Check for plan** in",
+     ("Glob, path the repository root, pattern ./docs/plans/*.md; zero matches means no plan exists",), 1),
+    ("commands/plan-mode.md", "If a plan already exists for this feature slug",
+     ("check with Glob, path the repository root, pattern ./docs/plans/{feature-slug}-plan.md;"
+      " a match is the existing plan, zero matches means no plan exists,",
+      "and on a Glob error stop and report the error to the user without writing the plan; before acting on zero matches,"
+      " run test -e '<repository root>/docs/plans/{feature-slug}-plan.md' -o -L '<repository root>/docs/plans/{feature-slug}-plan.md'"
+      " && echo PRESENT || echo ABSENT, and on PRESENT treat the plan as existing"), 1),
+    ("commands/plan-mode.md", "Orchestrator should check for existing plan",
+     ("with Glob, path the repository root, pattern ./docs/plans/*.md; zero matches means no plan exists",), 1),
+    ("commands/peer-review.md", "Spawn result.",
+     ("check whether the review doc exists with Glob, path the repository root,"
+      " pattern ./docs/review/<review doc file name>, before you Read it; zero matches means it does not exist.",
+      "If Glob or the Read errors, give the user the error, the subagent's agentId and every placeholder value it was"
+      " dispatched with, and stop: do not create or overwrite the review doc.",
+      "Otherwise, record the subagent's agentId at once",
+      "create the review doc with that section if it does not exist yet; before creating it, run"
+      " test -e '<repository root>/docs/review/<review doc file name>' -o -L '<repository root>/docs/review/<review doc file name>'"
+      " && echo PRESENT || echo ABSENT, and on PRESENT Read it and record into it."), 1),
+    ("commands/bootstrap.md", "Last-resort fallback for {plugin_root}",
+     ("first read <config dir>: the absolute path in $CLAUDE_CONFIG_DIR when it is set and not empty, and otherwise"
+      " the absolute path of the .claude folder in your home folder, never a path that starts with ~.",
+      "Then check the plugin's protocols link with Glob, path <config dir>/protocols/pact-plugin and pattern ./pact-protocols.md.",
+      "Give the link itself as path: Glob follows neither a link inside pattern nor a .. after a link in path.",
+      "If Glob returns the file, use",
+      "On zero matches or a Glob error, stop and report the issue to the user rather than continuing with a broken path.",), 1),
+    ("commands/pin-memory.md", "Target file",
+     ("Run the .claude/CLAUDE.md check with Glob: path the project directory, pattern ./.claude/CLAUDE.md.",
+      "Run the CLAUDE.md check with Glob: path the project directory, pattern ./CLAUDE.md.",
+      "Confirm a check that returns nothing with standalone find calls, each started at a folder that exists.",
+      "For the CLAUDE.md check, run find '<project directory>/' -maxdepth 1 -name 'CLAUDE.md': a printed path means"
+      " the file exists and no output means it does not.",
+      "For the .claude/CLAUDE.md check, run the .claude find, find '<project directory>/' -maxdepth 1 -name '.claude':"
+      " no output means the file does not exist, and a printed path only means run the find inside .claude/,"
+      " find '<project directory>/.claude/' -maxdepth 1 -name 'CLAUDE.md', whose printed path means the file exists"
+      " and whose no output means it does not.",
+      "For either check, on a find error, stop and tell the user."), 1),
+    ("commands/orchestrate.md", "Emit artifact_paths for auditor decision-logs",
+     ("check with Glob, path the worktree, pattern ./docs/decision-logs/{feature}-*.md; when ≥1 is present",), 1),
+    ("commands/plan-mode.md", "Try the names {feature-slug}-plan-{YYYY-MM-DD}.md",
+     ("Check each with Glob, path the repository root, pattern ./docs/plans/<name>:"
+      " a match means try the next name, and zero matches means use that name. Before using it, run"
+      " test -e '<repository root>/docs/plans/<name>' -o -L '<repository root>/docs/plans/<name>' && echo PRESENT || echo ABSENT;"
+      " PRESENT means try the next name.",
+      "If Glob errors, stop and report the error to the user without writing the plan."), 1),
+    ("commands/plan-mode.md", "Plan-doc self-check",
+     ("run Glob with path the repository's docs/plans folder and pattern ./{feature-slug}-plan.md,"
+      " then Read the file Glob returns.",
+      "Zero matches or a Directory does not exist error means missing, and a Read that shows the file empty"
+      " means empty."), 1),
+    ("commands/peer-review.md", "confirm the review doc exists on disk and is non-empty",
+     ("run Glob with path the repository's docs/review folder and pattern ./<review doc file name>,"
+      " then Read the file Glob returns.",
+      "Zero matches or a Directory does not exist error means missing, and a Read that shows the file empty"
+      " means empty.",
+      "An empty or missing review doc is a failure to investigate (the summary did not land), not a no-op"
+      " — resolve it before continuing."), 1),
+    ("commands/orchestrate.md", "for a PREPARE phase that",
+     ("Check it with Glob, path the worktree's docs/preparation folder, pattern ./{feature}.md,"
+      " then Read the file Glob returns:",
+      "zero matches or a Directory does not exist error means missing, and a Read that shows the file empty means empty",
+      "run Glob with path the worktree's docs/preparation folder and pattern ./**/*, and write",
+      "If Glob finds nothing or errors because the directory does not exist, do NOT emit",
+      "If Glob reports its result truncated, emit the paths it returned and tell the user the list is incomplete.",
+      "On any other Glob error, report the error to the user and do NOT emit."), 1),
+    ("commands/orchestrate.md", "for an ARCHITECT phase that",
+     ("Check it with Glob, path the worktree's docs/architecture folder, pattern ./{feature}.md,"
+      " then Read the file Glob returns:",
+      "zero matches or a Directory does not exist error means missing, and a Read that shows the file empty means empty",
+      "run Glob with path the worktree's docs/architecture folder and pattern ./**/*, and write",
+      "If Glob finds nothing or errors because the directory does not exist, do NOT emit",
+      "If Glob reports its result truncated, emit the paths it returned and tell the user the list is incomplete.",
+      "On any other Glob error, report the error to the user and do NOT emit."), 1),
+)
+
+
+def _anchored(rel: str, anchor: str, root: Path = PLUGIN_ROOT) -> list[str]:
+    return [p for p in paragraphs(_read(rel, root)) if _plain(anchor) in _plain(p)]
+
+
+@pytest.mark.parametrize(
+    "rel,anchor,required,count", REGISTRY,
+    ids=[f"{r[0]}::{r[1][:30]}" for r in REGISTRY],
+)
+def test_site_names_its_glob_probe(rel, anchor, required, count):
+    paras = _anchored(rel, anchor)
+    assert len(paras) == count, f"{rel}: anchor {anchor!r} in {len(paras)} paragraphs, expected {count}"
+    for para in paras:
+        missing = [s for s in required if _plain(s) not in _plain(para)]
+        assert not missing, f"{rel} ({anchor!r}) lacks {missing}"
+
+
+def test_compact_names_the_docs_glob_as_code():
+    # The tool name and its parameter are code, so both mission strings backtick them.
+    text = _read("commands/comPACT.md")
+    backticked = ("find them with the `Glob` tool, `path` the worktree, `pattern` `./docs/plans/**/*.md`, then"
+                  " `./docs/preparation/**/*.md`, then `./docs/architecture/**/*.md`; zero matches means that folder"
+                  " holds none.")
+    assert text.count(backticked) == 2, text.count(backticked)
+
+
+def test_secretary_sends_no_read_error_to_the_root_check():
+    # A Read error on a summary Glob returned is reported and goes to step 5; read as
+    # Glob returning nothing, it fell through to the root singleton.
+    assert "treat it as Glob returning nothing" not in _plain(_read("agents/pact-secretary.md"))
+
+
+def test_harvest_skill_carries_no_grep_count():
+    assert "grep -c" not in _read("skills/pact-handoff-harvest/SKILL.md")
+
+
+def test_every_glob_pattern_built_from_a_project_starts_with_dot_slash():
+    # An unanchored pattern starting with the project name can read as a Glob
+    # construct; ./ keeps it a path under the search root.
+    spans = re.findall(r"`([^`]*\{project\}/[^`]*)`", _read("skills/pact-handoff-harvest/SKILL.md"))
+    patterns = [s for s in spans if "pact-sessions/" not in s]
+    assert patterns, "no Glob pattern built from {project} found in the harvest skill"
+    assert not [p for p in patterns if not p.startswith("./{project}/")], patterns
+
+
+def test_peer_review_checks_the_review_doc_before_creating_it():
+    para = _anchored("commands/peer-review.md", "Spawn result.")[0]
+    check = _plain(para).find("check whether the review doc exists with Glob")
+    error = _plain(para).find("If Glob or the Read errors, give the user the error, the subagent's agentId and every"
+                              " placeholder value it was dispatched with, and stop: do not create or overwrite")
+    record = _plain(para).find("Otherwise, record the subagent's agentId at once")
+    create = _plain(para).find("create the review doc with that section if it does not exist yet")
+    assert -1 < check < error < record < create, (check, error, record, create)
+
+
+def test_bootstrap_checks_the_plugin_link_before_using_it():
+    para = _anchored("commands/bootstrap.md", "Last-resort fallback for {plugin_root}")[0]
+    check = _plain(para).find("check the plugin's protocols link with Glob")
+    get = _plain(para).find(
+        "No injected path carries <config dir> in this case, so read it with one Bash call,"
+        ' echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}", and use the path it prints.')
+    use = _plain(para).find("If Glob returns the file, use")
+    stop = _plain(para).find("On zero matches or a Glob error, stop and report")
+    assert -1 < get < check < use < stop, (get, check, use, stop)
+    # The plugin root it hands on is the printed absolute path, never a $ form.
+    assert "$" not in _plain(para)[use:], _plain(para)[use:]
+    # The Glob path is written out absolute: the only ~ in the paragraph is the one that forbids it.
+    assert _plain(para).count("~") == 1, _plain(para)
+
+
+CONVENTION_HEADING = "Probing for Files That May Not Exist"
+CONVENTION_COPIES = ("skills/pact-agent-teams/SKILL.md", "agents/pact-orchestrator.md")
+CONVENTION_PHRASES = (
+    "To learn whether a file that may not exist exists, including a background command's completion marker,"
+    " use the Glob tool.",
+    "put the uncertain part in pattern, with at least one / in it: ./<name> for a file directly in path",
+    "Zero matches means absent. Read only a path Glob returned.",
+    "A file that is itself a symbolic link never appears in Glob results, so before you create or name a file because"
+    " Glob returned nothing, confirm with one guarded shell check, test -e '<path>' -o -L '<path>' && echo PRESENT || echo"
+    " ABSENT; on PRESENT treat the file as found: Read it and continue as the found branch says.",
+    "For a file under the config root, where compound commands are not allowed, the site gives its own confirm instead:"
+    " one standalone find '<folder>/' -maxdepth 1 -name '<file name>', started at a folder that exists; a printed path"
+    " means found, no output means absent, and a find error is reported and not acted on.",
+    "A link whose target is missing counts as found; if its Read errors, report the error and do not create the file.",
+    "Put every folder that may not exist in pattern, never in path.",
+    "There are two exceptions. For a file this step, or the phase it closes, has just written, set path to"
+    " that file's folder; an error that the directory does not exist means the file is missing.",
+    "For the protocols link PACT creates, protocols/pact-plugin in the config folder, give the link itself as"
+    " path, because Glob does not follow a link inside pattern; an error that the directory does not exist"
+    " means the link is missing.",
+    "Glob matches files, never directories. To learn whether a directory exists, glob a file that lives in it.",
+    "use the Grep tool with output_mode count on a file Glob has shown exists",
+    "On a Glob error for which neither an exception above nor the step itself names a next step, report the error"
+    " and do not act on the check's result; do not retry the check with Read or a shell command.",
+    "Do not probe with ls, stat, test, cat, head, wc -l, grep -q, grep -c or Read.",
+    "A shell check guarded so it cannot fail, by an || fallback or inside an if, is not a probe; keep it.",
+    "A read of the form cat <task file> | jq ... is not a probe; keep it.",
+    "Never treat a background command's output file existing as the command having finished:"
+    " the file exists from launch.",
+    "Otherwise have the command write its output and a marker, the marker only at its end, in a scratch"
+    " directory and never under the config root,",
+    "Read the output only once Glob returns the marker.",
+)
+# The whole path bullet: the rule, then exactly two exceptions.
+EXCEPTION_BULLET = (
+    "Put every folder that may not exist in `pattern`, never in `path`. There are two exceptions.",
+    " For a file this step, or the phase it closes, has just written, set `path` to that file's folder;"
+    " an error that the directory does not exist means the file is missing.",
+    " For the protocols link PACT creates, `protocols/pact-plugin` in the config folder, give the link"
+    " itself as `path`, because `Glob` does not follow a link inside `pattern`; an error that the"
+    " directory does not exist means the link is missing.",
+)
+# The in-process clause applies to a teammate only, so the orchestrator copy omits it.
+IN_PROCESS_CLAUSE = (
+    " If you run in-process you get no notice and cannot `Glob` while idle: check within the same"
+    " turn, or SET `intentional_wait` naming the job before you idle, per the agent-teams skill's"
+    " Wait Discipline for Self-Started Work."
+)
+
+
+def convention_bullets(rel: str, root: Path = PLUGIN_ROOT) -> list[str]:
+    lines = _read(rel, root).splitlines()
+    heads = [i for i, line in enumerate(lines)
+             if re.match(r"#{2,6}\s+" + re.escape(CONVENTION_HEADING) + r"\s*$", line)]
+    assert len(heads) == 1, f"{rel}: {len(heads)} '{CONVENTION_HEADING}' headings"
+    bullets = []
+    for line in lines[heads[0] + 1:]:
+        if line.startswith("- "):
+            bullets.append(line)
+        elif line.strip() or bullets:
+            break
+    return bullets
+
+
+class TestConvention:
+    @pytest.mark.parametrize("rel", CONVENTION_COPIES)
+    def test_copy_has_seven_bullets_with_load_bearing_phrases(self, rel):
+        bullets = convention_bullets(rel)
+        assert len(bullets) == 7, f"{rel}: {len(bullets)} convention bullets"
+        body = _plain("\n".join(bullets))
+        missing = [p for p in CONVENTION_PHRASES if _plain(p) not in body]
+        assert not missing, f"{rel}: convention lacks {missing}"
+
+    @pytest.mark.parametrize("rel", CONVENTION_COPIES)
+    def test_the_path_bullet_names_exactly_two_exceptions(self, rel):
+        # A phrase pin stays green when a third exception is added beside the
+        # two, such as a general one for any folder that may be a link.
+        bullet = _plain(convention_bullets(rel)[1])
+        assert bullet == _plain("- " + "".join(EXCEPTION_BULLET)), (
+            f"{rel}: the path bullet must name exactly the two exceptions, the file this step"
+            f" just wrote and the protocols link, and no other: {bullet!r}"
+        )
+
+    def test_the_agent_teams_copy_carries_the_in_process_clause(self):
+        assert IN_PROCESS_CLAUSE in "\n".join(convention_bullets(CONVENTION_COPIES[0]))
+
+    def test_the_orchestrator_copy_omits_the_in_process_clause(self):
+        body = _plain("\n".join(convention_bullets(CONVENTION_COPIES[1])))
+        assert "in-process" not in body and "intentional_wait" not in body, body
+
+    def test_the_two_copies_differ_only_by_the_in_process_clause(self):
+        a, b = (convention_bullets(rel) for rel in CONVENTION_COPIES)
+        assert [line.replace(IN_PROCESS_CLAUSE, "") for line in a] == b, "the two convention copies diverged"
+
+
+# ---------------------------------------------------------------- Arm C
+
+PATH_LITERALS = (
+    "compact-summary.txt", "session_processed_tasks", "session-journal.jsonl",
+    "docs/decision-logs/", "docs/plans/", "docs/preparation/", "docs/architecture/",
+    "docs/review/", ".claude/CLAUDE.md",
+)
+EXISTENCE_PHRASE = re.compile(
+    r"if it exists|if they exist|if the file exists|if present|if absent|if it is absent"
+    r"|does not exist|exists and is non-empty|check ONCE|if a plan already exists",
+    re.IGNORECASE,
+)
+NEGATION = re.compile(r"\b(?:never|not|no|without|avoid|instead of)\b|n't\b", re.IGNORECASE)
+
+
+def _named_unnegated(para: str, tool: str) -> bool:
+    """True when some mention of tool has no negation earlier in its own clause."""
+    plain = _plain(para)
+    for m in re.finditer(rf"\b{tool}\b", plain):
+        clause = re.split(r"[.;:]\s", plain[:m.start()])[-1]
+        if not NEGATION.search(clause):
+            return True
+    return False
+
+
+def _probe_named(para: str) -> bool:
+    return _named_unnegated(para, "Glob") or (_named_unnegated(para, "Grep") and "count" in para)
+
+
+def arm_c_violations(root: Path = PLUGIN_ROOT) -> list[str]:
+    hits = []
+    for label, text in instruction_texts(root):
+        for para in paragraphs(text):
+            if not any(lit in para for lit in PATH_LITERALS):
+                continue
+            if not EXISTENCE_PHRASE.search(para) or _probe_named(para):
+                continue
+            hits.append(f"{label}: {_plain(para).strip()[:200]}")
+    return hits
+
+
+def test_arm_c_flags_a_planted_prose_probe(tmp_path):
+    for sub in ("agents", "commands", "protocols", "skills"):
+        (tmp_path / sub).mkdir()
+    (tmp_path / "agents" / "x.md").write_text(
+        "Read `{session_dir}/compact-summary.txt` if it exists.\n", encoding="utf-8")
+    assert len(arm_c_violations(tmp_path)) == 1
+
+
+def test_arm_c_flags_a_probe_whose_only_glob_is_negated(tmp_path):
+    for sub in ("agents", "commands", "protocols", "skills"):
+        (tmp_path / sub).mkdir()
+    (tmp_path / "agents" / "x.md").write_text(
+        "Read `docs/plans/x.md` if it exists; never use `Glob` for this.\n", encoding="utf-8")
+    assert len(arm_c_violations(tmp_path)) == 1
+
+
+def test_no_paragraph_checks_an_optional_path_without_glob():
+    hits = arm_c_violations()
+    assert not hits, "existence checks of optional paths that name no Glob / Grep count:\n" + "\n".join(hits)
+
+
+def _plant_hook(tmp_path, source):
+    (tmp_path / "hooks").mkdir()
+    (tmp_path / "hooks" / "x.py").write_text(source, encoding="utf-8")
+
+
+def test_arm_a_flags_a_probe_in_a_hook_string(tmp_path):
+    _plant_hook(tmp_path, 'MSG = f"Run `ls {session_dir}/compact-summary.txt` first."\n')
+    assert len(arm_a_violations(tmp_path)) == 1
+
+
+def test_arm_c_flags_a_prose_probe_in_a_hook_string(tmp_path):
+    # Arm C needs a listed path, so the planted sentence names compact-summary.txt
+    # through a constant, the way session_init.py builds its instruction.
+    _plant_hook(tmp_path, 'NAME = "compact-summary.txt"\n'
+                          'MSG = f"Read `{session_dir}/{NAME}` if it exists."\n')
+    assert len(arm_c_violations(tmp_path)) == 1
+
+
+def test_hook_texts_hold_the_post_compaction_step():
+    texts = [t for label, t in hook_texts() if label.startswith("hooks/session_init.py:")]
+    step = "(1) Run Glob with path `{x}` and pattern `./compact-summary.txt`, and Read {x} only if Glob returns it,"
+    assert any(step in t for t in texts), (
+        "the post-compaction step in hooks/session_init.py is not among the hook texts")

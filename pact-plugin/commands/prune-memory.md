@@ -32,7 +32,7 @@ nothing is the one state that should never occur.
 Invoke the advisory CLI to get the current state:
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/check_pin_caps.py" --status
+python3 "{plugin_root}/scripts/check_pin_caps.py" --status
 ```
 
 The CLI emits a JSON payload with `evictable_pins`:
@@ -170,7 +170,7 @@ Demote the pin into long-term memory and **verify it arrived** before anything
 is removed:
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/archive_pin.py" --index N
+python3 "{plugin_root}/scripts/archive_pin.py" --index N
 ```
 
 The script exits 0 on every successful run and reports its verdict inside the
@@ -292,7 +292,7 @@ project memory file, which for a linked worktree is the main checkout's, so
 the file it reads is not always the one the invocation seems to name. The
 expected file is the path on the `Project memory file:` line of the SessionStart
 context; if that line is gone, it is the path printed by
-`python3 "${CLAUDE_PLUGIN_ROOT}/skills/pact-memory/scripts/cli.py" project-file`.
+`python3 "{plugin_root}/skills/pact-memory/scripts/cli.py" project-file`.
 If either source says the file is unavailable, STOP and report it; do not edit.
 Compare resolved paths (`realpath` of both). **If `claude_md_path` is not the
 expected file, STOP and report it; do not edit.**
@@ -416,13 +416,13 @@ legitimate eviction would be a data-loss bug arriving from the observability
 layer, which is the one place nobody is watching for it.
 
 ```bash
-if ! python3 "${CLAUDE_PLUGIN_ROOT}/hooks/shared/session_journal.py" write \
+if ! python3 "{plugin_root}/hooks/shared/session_journal.py" write \
   --type pin_prune_skipped --session-dir '{session_dir}' --stdin <<'JSON'
 {"outcome": "cancelled", "pin_count": 12, "age_distribution": {"oldest": 60, "newest": 3, "median": 33}}
 JSON
 then
   echo "[JOURNAL WRITE FAILED] prune-memory.md: telemetry write failed; continuing" >&2
-elif ! python3 -I "${CLAUDE_PLUGIN_ROOT}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON'
+elif ! python3 -I "{plugin_root}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON'
 {"session_dir":"{session_dir}","exact":{"type":"pin_prune_skipped","outcome":"cancelled","pin_count":12}}
 JSON
 then
@@ -447,13 +447,13 @@ combine them.
 set was empty rather than standing in for a value:
 
 ```bash
-if ! python3 "${CLAUDE_PLUGIN_ROOT}/hooks/shared/session_journal.py" write \
+if ! python3 "{plugin_root}/hooks/shared/session_journal.py" write \
   --type pin_prune_skipped --session-dir '{session_dir}' --stdin <<'JSON'
 {"outcome": "no_candidates", "pin_count": 0, "age_distribution": {}}
 JSON
 then
   echo "[JOURNAL WRITE FAILED] prune-memory.md: telemetry write failed; continuing" >&2
-elif ! python3 -I "${CLAUDE_PLUGIN_ROOT}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON'
+elif ! python3 -I "{plugin_root}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON'
 {"session_dir":"{session_dir}","exact":{"type":"pin_prune_skipped","outcome":"no_candidates","pin_count":0}}
 JSON
 then
@@ -464,13 +464,13 @@ fi
 `unknown_state`, where the CLI could not parse CLAUDE.md, so no age is known:
 
 ```bash
-if ! python3 "${CLAUDE_PLUGIN_ROOT}/hooks/shared/session_journal.py" write \
+if ! python3 "{plugin_root}/hooks/shared/session_journal.py" write \
   --type pin_prune_skipped --session-dir '{session_dir}' --stdin <<'JSON'
 {"outcome": "unknown_state", "pin_count": 12, "age_distribution": {}, "reason": "Pin slots: unknown (CLAUDE.md unparseable)"}
 JSON
 then
   echo "[JOURNAL WRITE FAILED] prune-memory.md: telemetry write failed; continuing" >&2
-elif ! python3 -I "${CLAUDE_PLUGIN_ROOT}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON'
+elif ! python3 -I "{plugin_root}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON'
 {"session_dir":"{session_dir}","exact":{"type":"pin_prune_skipped","outcome":"unknown_state","pin_count":12}}
 JSON
 then
@@ -481,13 +481,13 @@ fi
 `archive_refused`, where the archive definitively failed and the pin survives:
 
 ```bash
-if ! python3 "${CLAUDE_PLUGIN_ROOT}/hooks/shared/session_journal.py" write \
+if ! python3 "{plugin_root}/hooks/shared/session_journal.py" write \
   --type pin_prune_skipped --session-dir '{session_dir}' --stdin <<'JSON'
 {"outcome": "archive_refused", "pin_count": 12, "age_distribution": {"oldest": 60, "newest": 3, "median": 33}, "reason": "memory CLI timed out"}
 JSON
 then
   echo "[JOURNAL WRITE FAILED] prune-memory.md: telemetry write failed; continuing" >&2
-elif ! python3 -I "${CLAUDE_PLUGIN_ROOT}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON'
+elif ! python3 -I "{plugin_root}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON'
 {"session_dir":"{session_dir}","exact":{"type":"pin_prune_skipped","outcome":"archive_refused","pin_count":12}}
 JSON
 then
@@ -500,13 +500,13 @@ declined — note it still carries a `reason`, because unlike a bare Cancel this
 exit always has one:
 
 ```bash
-if ! python3 "${CLAUDE_PLUGIN_ROOT}/hooks/shared/session_journal.py" write \
+if ! python3 "{plugin_root}/hooks/shared/session_journal.py" write \
   --type pin_prune_skipped --session-dir '{session_dir}' --stdin <<'JSON'
 {"outcome": "delete_unsafe", "pin_count": 12, "age_distribution": {"oldest": 60, "newest": 3, "median": 33}, "reason": "block occurs 2 times; removal would be ambiguous"}
 JSON
 then
   echo "[JOURNAL WRITE FAILED] prune-memory.md: telemetry write failed; continuing" >&2
-elif ! python3 -I "${CLAUDE_PLUGIN_ROOT}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON'
+elif ! python3 -I "{plugin_root}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON'
 {"session_dir":"{session_dir}","exact":{"type":"pin_prune_skipped","outcome":"delete_unsafe","pin_count":12}}
 JSON
 then
@@ -518,13 +518,13 @@ fi
 removed without a verified archive:
 
 ```bash
-if ! python3 "${CLAUDE_PLUGIN_ROOT}/hooks/shared/session_journal.py" write \
+if ! python3 "{plugin_root}/hooks/shared/session_journal.py" write \
   --type pin_prune_skipped --session-dir '{session_dir}' --stdin <<'JSON'
 {"outcome": "unverified_eviction", "pin_count": 12, "age_distribution": {"oldest": 60, "newest": 3, "median": 33}, "reason": "curator acknowledged the pin block was captured elsewhere"}
 JSON
 then
   echo "[JOURNAL WRITE FAILED] prune-memory.md: telemetry write failed; continuing" >&2
-elif ! python3 -I "${CLAUDE_PLUGIN_ROOT}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON'
+elif ! python3 -I "{plugin_root}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON'
 {"session_dir":"{session_dir}","exact":{"type":"pin_prune_skipped","outcome":"unverified_eviction","pin_count":12}}
 JSON
 then
@@ -535,13 +535,13 @@ fi
 The success event is emitted at Step 5, once the removal Edit has landed:
 
 ```bash
-if ! python3 "${CLAUDE_PLUGIN_ROOT}/hooks/shared/session_journal.py" write \
+if ! python3 "{plugin_root}/hooks/shared/session_journal.py" write \
   --type pin_pruned --session-dir '{session_dir}' --stdin <<'JSON'
 {"heading": "First Pin", "memory_id": "0f3a9c1d7e2b48f6a5c04d8e1b7f2a93", "pin_count": 12}
 JSON
 then
   echo "[JOURNAL WRITE FAILED] prune-memory.md: telemetry write failed; continuing" >&2
-elif ! python3 -I "${CLAUDE_PLUGIN_ROOT}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON'
+elif ! python3 -I "{plugin_root}/hooks/shared/session_journal.py" verify-last --stdin <<'JSON'
 {"session_dir":"{session_dir}","exact":{"type":"pin_pruned","memory_id":"0f3a9c1d7e2b48f6a5c04d8e1b7f2a93","pin_count":12}}
 JSON
 then

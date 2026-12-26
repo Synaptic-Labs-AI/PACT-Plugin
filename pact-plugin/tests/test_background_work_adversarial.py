@@ -398,7 +398,7 @@ class TestTheValidatedNameIsTheNameUSED:
         return {
             "session_id": "sid-x", "tool_name": "Bash", "agent_type": agent_type,
             "agent_id": "0123456789abcdef",   # hex, no "@" — Step 2 must miss
-            "tool_input": {"command": "echo hi", "run_in_background": True},
+            "tool_input": {"command": "npm run dev", "run_in_background": True},
         }
 
     def test_the_fixture_name_is_not_a_shipped_stem(self):
@@ -837,8 +837,8 @@ class TestAdvisoryNeverAltersTheVerdict:
         `_gate` sends a teammate frame by default because the advisory reaches
         teammate frames only; a frame with no identity would make this column
         constant and the control vacuous."""
-        assert _gate("echo hi", True)[2] is True
-        assert _gate("echo hi", False)[2] is False
+        assert _gate("npm run dev", True)[2] is True
+        assert _gate("npm run dev", False)[2] is False
 
     def test_a_DENIED_command_carries_no_advisory(self):
         """A denied command never runs, so there is no background work to
@@ -865,7 +865,7 @@ class TestTheLaunchAdvisoryReachesTeammateFramesOnly:
     test_launch_advisory_population.py.
     """
 
-    LAUNCH = ("echo hi", True)
+    LAUNCH = ("npm run dev", True)
 
     def test_a_TEAMMATE_frame_gets_the_advisory(self):
         rc, _decision, advisory = _gate(*self.LAUNCH)

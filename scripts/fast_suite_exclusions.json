@@ -69,7 +69,7 @@
       ]
     },
     "tests/test_claude_md_locator_census.py": {
-      "sha256": "0fc5a83d482286e23545890ba98d62645bb19d13d862697a2a73c1f54d7b7358",
+      "sha256": "0ead47036b5d8c7dd2afc36636ff175e14ec68996216ccf6a0f164ab1c3fb8d2",
       "reason": "Flagged sites 572, 621, 637 and 649 are the tracked-population reads and their non-vacuity arm: 572 reads each shipped Python file the tracked population returns; 621 reads the shell-script population the same way; 637 runs git init and git add in a tmp_path rig with an argv list and no shell; 649 reads that same rig population. The module's scans of the shipped tree are unchanged, and its scan roots are what the exclusion's scanned_tree reach is computed from.",
       "extra_reads": []
     },

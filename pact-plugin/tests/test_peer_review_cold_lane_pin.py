@@ -488,7 +488,6 @@ WARM_SCOPED_INVENTORY = {
     '- **Task A** — TEACHBACK gate. `subject = "{reviewer-type}: ': _TGD_SCOPE,
     "Both are created BEFORE the `Agent(...)` spawn call. The rev": _TGD_SCOPE,
     "# A-FIRST ORDERING (required): create Task A (the teachback ": _TGD_SCOPE,
-    '1. `TaskCreate(subject="{reviewer-type}: TEACHBACK for revie': _DISPATCH_SCOPE,
     "6. **Journal event**: write one `variety_assessed` event per": _DISPATCH_SCOPE,
     "7. Spawn the reviewer with the canonical dispatch form. The ": _DISPATCH_SCOPE,
     "Agent(": _DISPATCH_SCOPE,
@@ -503,6 +502,15 @@ WARM_SCOPED_INVENTORY = {
     "- After CODE phase specialists have reported → Standard Harv": (
         "persona", "Every agent except the peer-review cold reviewer delivers a structured HANDOFF"),
 }
+# Paragraphs the census passes only through an incidental "warm" inside
+# them (the step 1-5 paragraph's peers sub-bullet), not through their own
+# scope. Each must sit under its scope sentence: after it, with no heading
+# or "---" rule between them, so the steps cannot leave the warm scope
+# while the incidental word keeps the census green.
+WARM_SCOPE_BOUND = {
+    '1. `TaskCreate(subject="{reviewer-type}: TEACHBACK for revie': _DISPATCH_SCOPE,
+}
+SECTION_BREAK = re.compile(r"^(?:#{1,6} .*|---)$", re.MULTILINE)
 
 
 def _validity_sentence(marker: str) -> str:
@@ -1960,7 +1968,10 @@ class TestClassGuards:
     says warm or cold in its own words, or sits in the inventory
     below, whose entries are scoped by a qualified sentence in their
     container. The inventory must match exactly, so a new unqualified
-    paragraph fails, and so does an entry that stopped matching. CANNOT
+    paragraph fails, and so does an entry that stopped matching. Each
+    paragraph in WARM_SCOPE_BOUND, which the census passes only through an
+    incidental warm word inside it, must also sit under its scope sentence
+    with no heading or '---' rule between them. CANNOT
     CATCH: whether a qualified paragraph is right about the cold lane — the
     census detects a candidate for a human to classify, it does not judge
     one; nor a warm-only rule worded without the trigger words.
@@ -2111,6 +2122,26 @@ class TestClassGuards:
         assert scope in text, (
             f"the inventoried paragraph {anchor!r} relied on {scope!r} to "
             f"scope it, and that sentence is gone"
+        )
+
+
+    @pytest.mark.parametrize("anchor", sorted(WARM_SCOPE_BOUND))
+    def test_scope_bound_paragraph_sits_under_its_scope_sentence(self, anchor):
+        which, scope = WARM_SCOPE_BOUND[anchor]
+        text = _peer_review_text() if which == "pr" else _persona_text()
+        at = text.find(anchor)
+        assert at != -1 and text.find(anchor, at + 1) == -1, (
+            f"the scope-bound paragraph {anchor!r} no longer occurs exactly once"
+        )
+        scope_at = text.rfind(scope, 0, at)
+        assert scope_at != -1, (
+            f"no {scope!r} precedes the paragraph {anchor!r}, so nothing scopes "
+            f"its steps to warm reviewers"
+        )
+        breaks = SECTION_BREAK.findall(text, scope_at, at)
+        assert not breaks, (
+            f"{breaks!r} separates {scope!r} from the paragraph {anchor!r}: the "
+            f"steps have left the warm scope, whatever words the paragraph keeps"
         )
 
 

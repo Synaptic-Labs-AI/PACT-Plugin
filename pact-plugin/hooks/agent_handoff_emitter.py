@@ -24,9 +24,68 @@ Emission invariant: write ONE event for each distinct handoff content, iff
 AND
 (2)  task_metadata.get("handoff") is truthy
 AND
+(2b) the frame is not an in-process teammate frame (a non-blank, non-lead
+     agent_type that passes pact_context.is_canonical_journal_frame) on an
+     OWNED task in a resolved task store; those defer to the lead-side emit
+     at the real completion,
+     because TaskCompleted also fires at an in-process teammate's turn end. A
+     frame with no agent_type and an unowned task keep this emit: the
+     lead-side emit needs an owner
+AND
 (3)  the sidecar marker for this (team, task_id, occupant, handoff content)
      does not yet exist. The CONTENT term is what makes a post-completion
      HANDOFF revision emit again rather than be suppressed.
+
+Deferral when the session context is not persisted: if the session context
+file is absent or unusable, the hook cannot resolve the task store or the
+journal. The check is get_journal_path() == "", which means "no session
+context": in production it is "" exactly when pact_context.get_session_dir()
+is, and it is the name existing test harnesses patch to model a writable
+process. It writes no journal row and claims NO emitted-marker. It prints
+one stderr line,
+  PACT handoff emit deferred: reason=<session_context_missing|session_context_no_project_dir> frame=<lead|teammate> source=agent_handoff_emitter task_id=<id>
+where reason is session_context_missing with no usable context file and
+session_context_no_project_dir when the file loaded with a blank project_dir.
+It prints nothing in two frames, or for a teachback task:
+- an is_lead frame (a lead started with --agent): its completion passes
+  through task_lifecycle_gate._emit_lead_side_agent_handoff, which checks
+  eligibility, prints the same line and writes the one handoff_emit_deferred
+  failure-log entry;
+- frame=unknown, which stdin does not identify as a PACT session: a non-PACT
+  agent_type (Explore, general-purpose) with no teammate_name, or no
+  agent_type, no team whose leadSessionId is this session and no
+  teammate_name, such as a lead started without --agent before its team
+  config exists;
+- a teachback task (its task_subject is a teachback subject), which never
+  carries a row.
+Every other frame prints: frame=teammate for a non-lead agent_type that
+names a PACT specialist (a separate-process teammate or a PACT Agent-tool
+subagent) or a frame with a teammate_name (an in-process teammate, whose
+agent_type is its member name), and frame=lead for a lead started without
+--agent that the team config names. The emitter writes NO failure-log
+entry: it cannot read the task, so it cannot tell whether a row would have
+been written. The payload has no owner or metadata, so a task with no
+HANDOFF prints too.
+The platform can fire TaskCompleted more than once for one task: an
+in-process teammate's task fires in the teammate's own frame at each of its
+turn ends. Each fire writes its own line. Group lines by task_id: repeats
+for one task are one event, not several losses. A frame=teammate line alone
+does not show a lost row: a separate-process teammate's row is journaled by
+the lead-side emit, and a turn end is not a completion. A row is missing
+only when the task is completed and has none. For a teammate that completes
+its own task with no context, this line is the only report: the lead-side
+emit is silent outside an is_lead frame.
+It exits 0 with suppressOutput. For a lead frame or a frame with no
+agent_type, re-dispatching TaskCompleted after the context is persisted emits
+exactly once (the marker is content-keyed and was never claimed). A
+re-dispatch from an in-process teammate or Agent-tool subagent frame on an
+owned task is skipped and writes no row: the lead-side emit already ran at
+the completing TaskUpdate and does not run again, so that teammate recovers
+by re-writing metadata.handoff once the context exists. A HANDOFF on an
+owned task that is never completed gets no row from an in-process teammate or
+Agent-tool subagent frame. An unowned task, a frame with no team config, or a
+task read with no resolved task store still gets a row at that frame's
+TaskCompleted fire.
 
 The transition signal is `hook_event_name`. The disk-status read is a
 fallback only — used when stdin lacks `hook_event_name`. The disk-state
@@ -51,15 +110,19 @@ revision that the occupant-only key suppressed. The marker
 machinery lives in shared/agent_handoff_marker.py (SSOT shared with
 task_lifecycle_gate.py's #869 lead-side emit).
 
-# livelock-safe: pure journal-writer; zero emission sinks. Writes at most
+# livelock-safe: journal-writer; its only emission sinks are the stderr
+# diagnostic lines pinned by identity in the livelock guard. Writes at most
 # one agent_handoff event per (team, task_id, occupant) via an O_EXCL
 # sidecar marker gated on (a) hook_event_name OR disk-status, (b)
 # handoff-presence in task_metadata, and exits 0 suppressOutput on every
-# code path. Does NOT consume intentional_wait, does NOT emit systemMessage
-# or stderr prompts, and does NOT block completion.
+# code path. Does NOT consume intentional_wait, does NOT emit systemMessage,
+# and does NOT block completion. stderr: at most one diagnostic line per fire,
+# on a terminal path (fallback fields, mixed-store suppression, or a
+# no-context deferral); exit 0, not shown to the agent.
 
 Input: JSON from stdin with task_id, task_subject, task_description,
-       teammate_name, team_name (TaskCompleted schema).
+       teammate_name, team_name, agent_type, session_id (TaskCompleted
+       schema).
 Output: {"suppressOutput": true} on every path; exit 0.
 """
 
@@ -77,13 +140,20 @@ from shared.agent_handoff_marker import (
     handoff_content_key,
     handoff_unclaim,
     is_signal_task,
+    journal_task_id,
     occupant_hash,
     report_safe,
-    sanitize_path_component,
+    task_id_is_missing,
 )
+from shared.frame_role import FRAME_UNKNOWN, classify_frame, deferral_line
 from shared.session_journal import append_event, get_journal_path, make_event
 from shared.task_metadata_snapshot import emit_task_metadata_snapshot
-from shared.task_utils import read_task_json, resolve_task_dir, task_dir_for
+from shared.task_utils import (
+    is_teachback_subject,
+    read_task_json,
+    resolve_task_dir,
+    task_dir_for,
+)
 
 # Suppress false "hook error" display in Claude Code UI on bare exit paths.
 _SUPPRESS_OUTPUT = json.dumps({"suppressOutput": True})
@@ -118,6 +188,53 @@ def main() -> None:
 
         pact_context.init(input_data)
 
+        # No persisted session context: nothing below can resolve the task
+        # store or the journal, so the fire would exit silently at the owner
+        # or handoff gate. get_journal_path() == "" MEANS "no session
+        # context": it is "" exactly when get_session_dir() is, and it is the
+        # name existing harnesses patch to model a writable process. Record why
+        # and DEFER. No marker is claimed, so a later fire with context (the
+        # lead-side emit, or a host re-dispatch) emits exactly once. Stay
+        # silent in an is_lead frame: the lead-side emit reports that same
+        # completion after checking eligibility. Print in every other frame,
+        # because outside an is_lead frame the lead-side emit is silent, so a
+        # teammate self-completion has no other report. A frame classified
+        # unknown is not identified by stdin as a PACT session (a non-PACT
+        # Agent-tool subagent such as Explore, or a lead started without
+        # --agent before its team config exists) and stays silent. No
+        # failure-log entry here: the task is unreadable, so eligibility is
+        # unknown; the lead-side emit, which checks it first, writes the entry.
+        # This is also the #917 marker-claim precondition: it runs before
+        # handoff_already_emitted, so a fire with no journal never claims the
+        # O_EXCL marker. A journal that resolves but fails to write is handled by
+        # the compensating unclaim after append_event. Do not add a second
+        # get_journal_path() check before the claim: the context is cached per
+        # process, so it would test the same value and could never fire.
+        # F3 twin: task_lifecycle_gate._emit_lead_side_agent_handoff.
+        if not get_journal_path():
+            frame = classify_frame(input_data)
+            raw_id = input_data.get("task_id")
+            # The payload's only eligibility signal is the subject: no owner,
+            # no metadata, and no disk read on this path.
+            subject_value = input_data.get("task_subject")
+            if (
+                frame != FRAME_UNKNOWN
+                and not pact_context.is_lead(input_data)
+                and not (
+                    isinstance(subject_value, str)
+                    and is_teachback_subject(subject_value)
+                )
+            ):
+                try:
+                    print(
+                        deferral_line("agent_handoff_emitter", frame, raw_id),
+                        file=sys.stderr,
+                    )
+                except Exception:
+                    pass
+            print(_SUPPRESS_OUTPUT)
+            sys.exit(0)
+
         # Fallback substitution attempts preservation of the agent_handoff
         # event when the platform omits required fields: the journal schema
         # rejects empty strings on str-typed required fields, so if task_id
@@ -132,13 +249,13 @@ def main() -> None:
         # no-owner paths that suppress emission anyway.
         raw_task_id = input_data.get("task_id")
         raw_task_subject = input_data.get("task_subject")
-        task_id_was_missing = not raw_task_id
+        task_id_was_missing = task_id_is_missing(raw_task_id)
         # #917 R2 (validate-before-claim): treat a WHITESPACE-only subject as
         # missing, not just a falsy one. The journal schema rejects empty /
         # whitespace-only str fields (session_journal._validate_event_schema),
         # so a "   " subject would pass this bare-falsy check, claim the O_EXCL
         # marker, then FAIL append_event — the claim-without-write poison the
-        # writability gate only NARROWED. Substituting the sentinel here makes
+        # no-context deferral only NARROWED. Substituting the sentinel here makes
         # the subject deterministically schema-valid before the claim.
         # THE SUBSTITUTION IS THE SHARED HELPER, not a local copy. It is
         # STRICT: any value that is not a non-empty stripped STRING becomes
@@ -150,7 +267,6 @@ def main() -> None:
         task_subject_was_missing = not (
             isinstance(raw_task_subject, str) and raw_task_subject.strip()
         )
-        task_id = raw_task_id or "unknown"
         task_subject = emit_side_subject(raw_task_subject)
 
         # task_id (from stdin) is sanitized for the two filesystem sinks it
@@ -168,7 +284,7 @@ def main() -> None:
         # converge on one O_EXCL marker key by construction. The deprecated
         # stdin `team_name` read is dropped (a teammate-frame stdin value could
         # diverge from the SSOT and split the marker dir).
-        task_id = sanitize_path_component(str(task_id))
+        task_id = journal_task_id(raw_task_id)
         # No live store (or an ambiguous both-disagree substrate) -> "" and
         # CONTINUE, exactly as the pre-migration reject-to-empty flow did: the
         # downstream read then misses naturally and the status gate suppresses,
@@ -193,7 +309,7 @@ def main() -> None:
         # agent name — it fails the journal's non-empty-str `agent` schema
         # (session_journal._validate_event_schema) and would claim the O_EXCL
         # marker then fail append_event (the claim-without-write poison the
-        # writability gate only narrowed). Treat it as ABSENT so the stdin
+        # no-context deferral only narrowed). Treat it as ABSENT so the stdin
         # teammate_name fallback can still preserve the handoff; suppress only
         # when NEITHER source yields a non-whitespace name.
         # This owner fallback is RECORDED IN PROSE by the harvest, at Step 3
@@ -339,9 +455,9 @@ def main() -> None:
         # belongs to another store must write NEITHER event, and evaluating
         # that guard after this call left the snapshot in the journal under
         # the payload subject while the handoff was suppressed. The hardened
-        # exits below (signal gate, handoff-presence gate, writability gate,
-        # marker gate) would make an after-the-emit call unreachable for
-        # exactly the tasks whose seam coverage matters here — self-completed
+        # exits below (signal gate, handoff-presence gate, marker gate) would
+        # make an after-the-emit call unreachable for exactly the tasks whose
+        # seam coverage matters here — self-completed
         # tasks with sibling metadata but no/malformed handoff, and signal
         # tasks (which DO snapshot; the agent_handoff suppression below is
         # untouched). Isolation from the handoff path is carried by the
@@ -368,6 +484,37 @@ def main() -> None:
         except Exception:
             pass
 
+        # In-process teammate or Agent-tool subagent frame: a non-blank,
+        # non-lead agent_type in the lead's session, so it passes
+        # is_canonical_journal_frame. TaskCompleted also fires at an in-process
+        # teammate's TURN END while it holds an in-progress task, so such a
+        # fire may not be a completion. A subagent frame on an owned task is
+        # skipped too, harmlessly: the lead-side emit writes its row at the
+        # TaskUpdate(status=completed) that completes the task. The lead-side
+        # emit (task_lifecycle_gate._emit_lead_side_agent_handoff) writes the
+        # row at the real completion and runs only in a canonical journal
+        # frame, so step aside only when this frame passes that same test: the
+        # two then fail closed together. Keep this emit when the test cannot
+        # resolve, when agent_type is absent (a lead launched without --agent),
+        # and for an unowned task (this emit's teammate_name fallback), which
+        # the lead-side emit never writes. The snapshot above still fires.
+        # This skip relies on that lead-side emit: the row is written only if
+        # the completing TaskUpdate(status=completed) reaches PostToolUse in a
+        # canonical journal frame. Step aside only when a store resolved: the
+        # lead-side emit reads the named store and nothing else, so with no
+        # store it cannot write the row this emit read from the base dir.
+        frame_agent_type = input_data.get("agent_type")
+        if (
+            team_name
+            and isinstance(owner_value, str)
+            and isinstance(frame_agent_type, str)
+            and frame_agent_type.strip()
+            and not pact_context.is_lead(input_data)
+            and pact_context.is_canonical_journal_frame(input_data)
+        ):
+            print(_SUPPRESS_OUTPUT)
+            sys.exit(0)
+
         # `or {}` handles explicit JSON null in addition to missing key —
         # .get("metadata", {}) returns None when the key is present with a
         # null value, which would crash the subsequent .get("type") call
@@ -391,35 +538,10 @@ def main() -> None:
         # truthy-but-non-dict handoff (str/list) would pass a bare presence
         # check, claim the marker, then FAIL append_event's schema validation
         # — an orphaned/poisoned marker (the same failure class the #917
-        # writability gate below closes for the unwritable case). isinstance
+        # no-context deferral above closes for the unwritable case). isinstance
         # makes a malformed handoff DEFER (claim nothing) too.
         handoff = task_metadata.get("handoff")
         if not isinstance(handoff, dict) or not handoff:
-            print(_SUPPRESS_OUTPUT)
-            sys.exit(0)
-
-        # #917: canonical-journal writability precondition. The O_EXCL marker
-        # below is an optimistic "we emitted it" promise claimed BEFORE
-        # append_event. On a teammate TaskCompleted frame, b1 resolves the
-        # marker team_name from the session context (get_pact_context, above)
-        # while its OWN session context may be unpersisted (teammate persist is
-        # is_lead-gated, #877) -> get_journal_path() == "" -> the append below
-        # would FAIL after the marker is claimed, poisoning it and permanently
-        # suppressing the lead-side b2 emit via handoff_already_emitted().
-        # Gate the claim
-        # on writability so a non-writable fire DEFERS to a writable one (the
-        # lead's b2) instead of poisoning. This is a PURE read (get_journal_path
-        # does not create the marker); mark-then-write exactly-once below is
-        # unchanged — only the precondition is added. The marker team_name and
-        # get_journal_path()/append_event() now resolve from the SAME
-        # get_pact_context()/get_session_dir() source, so a resolvable team_name
-        # implies a resolvable journal path: the gate fires at least as often as
-        # it must and cannot false-negative a fire that append would have
-        # written.
-        # F3: this gate is the TWIN of task_lifecycle_gate._emit_lead_side_agent_handoff
-        # — keep both in parity. Mark-then-write / O_EXCL contract:
-        # shared/agent_handoff_marker.already_emitted.
-        if not get_journal_path():
             print(_SUPPRESS_OUTPUT)
             sys.exit(0)
 
@@ -478,7 +600,7 @@ def main() -> None:
         # #917 R1 (compensating-unclaim): we OWN the marker here (already_emitted
         # returned False = a fresh O_EXCL claim). If the write returns False
         # (schema rejection, or a resolvable-but-unwritable journal dir — the
-        # residual paths the writability gate does NOT cover) OR raises, roll the
+        # paths the no-context deferral does not cover) OR raises, roll the
         # claim back so a later writable/valid fire can re-emit instead of being
         # permanently suppressed by the poisoned marker. Best-effort + fail-safe:
         # worst case the marker persists (today's pre-R1 behavior). F3 twin:

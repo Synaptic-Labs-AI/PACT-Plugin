@@ -62,7 +62,7 @@ state, session isolation, normalization-coupled counting (one content
 address across decorated spellings), uniform tier-3 outlet verdict
 across duration spellings and decorated forms, saturation boundary
 armed both sides (totals 6/7, re-fire shape), stale-budget field
-ignored not degrading, growth caps, unset-env degrade (O4), allow
+ignored not degrading, growth caps, unset-env home root (O4), allow
 fast-path emitted-byte identity (O2), docstring no-raw-tabs (O1),
 CROSS-PROCESS subprocess probes (gradient, tier-3 outlet), concurrency
 no-lost-update, and a writer->reaper integration close-out. The two
@@ -249,7 +249,7 @@ ALLOW_ARMS = [
     ("A2", "sleep 5 | tee log"),
     ("A3", "true; git status"),
     ("A4", "sleep 5 || echo done"),
-    ("A5", "echo true"),
+    ("A5", "echo true > marker"),
     ("A6", "ffmpeg -ss 30 -i in.mp4 out.mp4"),
     ("A7", 'git commit -m "sleep 30 while waiting"'),
     ("A8", "pytest -k test_true_marker"),
@@ -260,7 +260,7 @@ ALLOW_ARMS = [
     ("A13", "echo x\nsleep 30"),
     # A14-A23: documented under-block shapes — asserted as ALLOW to pin the
     # honest-mistake scope boundary (deliberate evasion is out of scope).
-    ("A14", "true && true"),
+    ("A14", "true & true"),
     ("A15", "(sleep 5)"),
     ("A16", '"true"'),
     ("A16", "'sleep' 5"),
@@ -469,8 +469,8 @@ def test_s3_shared_loads_only_for_a_teammate_background_launch(tmp_path):
     `shared` package, and the team config and registry reads behind it, load
     only for a teammate-shaped frame launching background work. The positive
     control proves the probe can see the import at all."""
-    launch = {"command": "echo hi", "run_in_background": True}
-    plain = {"command": "echo hi"}
+    launch = {"command": "ls", "run_in_background": True}
+    plain = {"command": "ls"}
     teammate = {"agent_type": "probe-coder", "session_id": "sid", "tool_name": "Bash"}
     lead = {"agent_type": "PACT:pact-orchestrator", "session_id": "sid", "tool_name": "Bash"}
 
@@ -1644,8 +1644,9 @@ def test_state_raise_degrades_tier1_with_stderr_note(
 
 def test_growth_caps_degrade_without_persisting(tmp_path, monkeypatch, capsys):
     """Unbounded-growth guards: a section at the 64-pair cap (fresh key)
-    and a file at the 32-section cap (fresh agent) degrade to the
-    stateless tier-1 deny and leave the file byte-untouched."""
+    gets the tier-1 text and keeps its pairs, while its total still counts;
+    a file at the 32-section cap (fresh agent) degrades to the stateless
+    tier-1 deny and leaves the file byte-untouched."""
     import wait_filler_gate
 
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
@@ -1657,11 +1658,12 @@ def test_growth_caps_degrade_without_persisting(tmp_path, monkeypatch, capsys):
         "total": 64, "valve_budget": 2,
     }}
     state.write_text(json.dumps(capped_pairs), encoding="utf-8")
-    frozen = state.read_text(encoding="utf-8")
     code, payload, _err = _invoke(_gradient_frame("sleep 30"), capsys)
     assert code == 2
     assert _deny_reason(payload) == wait_filler_gate._DENY_REASON
-    assert state.read_text(encoding="utf-8") == frozen
+    written = json.loads(state.read_text(encoding="utf-8"))[""]
+    assert written["pairs"] == capped_pairs[""]["pairs"]
+    assert written["total"] == 65
 
     capped_sections = {f"agent{n:02x}": {
         "pairs": {}, "total": 1, "valve_budget": 2,
@@ -1676,24 +1678,59 @@ def test_growth_caps_degrade_without_persisting(tmp_path, monkeypatch, capsys):
     assert state.read_text(encoding="utf-8") == frozen
 
 
-def test_unset_config_env_degrades_stateless_tier1(
+def test_unset_config_env_uses_the_home_config_root(
     tmp_path, monkeypatch, capsys
 ):
     """O4: with CLAUDE_CONFIG_DIR unset (the conftest autouse scrub leaves
-    it unset; this arm deliberately does not set it), a session_id-bearing
-    filler denial is today's tier-1 deny — permanently, no gradient — and
-    NOTHING is written under the (redirected) home root. Documented,
-    bounded degradation; dogfood-probe material, not a bug."""
+    it unset; this arm deliberately does not set it), the gradient keeps its
+    state under <home>/.claude, the root pact_wait resolves the same way, so
+    the second denial is tier 2."""
     import wait_filler_gate
 
-    for _ in range(3):
+    reasons = []
+    for _ in range(2):
         code, payload, _err = _invoke(
             _gradient_frame("sleep 30", session_id="s-o4"), capsys
         )
         assert code == 2
-        assert _deny_reason(payload) == wait_filler_gate._DENY_REASON
-    assert not (Path.home() / "pact-filler-state").exists()
+        reasons.append(_deny_reason(payload))
+    assert reasons[0] == wait_filler_gate._DENY_REASON
+    assert reasons[1] != wait_filler_gate._DENY_REASON
+    assert (Path.home() / ".claude" / "pact-filler-state" / "s-o4.json").is_file()
     assert not (tmp_path / "pact-filler-state").exists()
+
+
+@pytest.mark.parametrize(
+    "raw", [None, "", "  ", "~", "~/cfg", "/abs/cfg", "/abs//cfg/", "rel", "rel/./x"]
+)
+def test_config_root_matches_the_shared_resolver(monkeypatch, raw):
+    """Same root as shared/paths for every spelling, up to the lexical
+    normalisation Path applies (equal filesystem paths)."""
+    import wait_filler_gate
+    from shared.paths import get_claude_config_dir
+
+    if raw is None:
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    else:
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", raw)
+    assert str(Path(wait_filler_gate._config_root())) == str(get_claude_config_dir())
+
+
+def test_explicit_config_root_does_not_load_shared_paths(monkeypatch):
+    """An absolute or relative CLAUDE_CONFIG_DIR is resolved without loading
+    shared/paths.py (and with it pathlib) on the no-team inert path."""
+    import importlib.util
+
+    import wait_filler_gate
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("shared/paths.py was loaded")
+
+    monkeypatch.setattr(importlib.util, "spec_from_file_location", refuse)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/abs/cfg")
+    assert wait_filler_gate._config_root() == "/abs/cfg"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "~/cfg")
+    assert wait_filler_gate._config_root() is None
 
 
 def test_allow_fast_path_emits_identical_bytes(capsys):

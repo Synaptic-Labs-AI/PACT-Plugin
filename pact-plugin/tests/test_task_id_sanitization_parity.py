@@ -201,9 +201,12 @@ class TestTaskIdSanitizationParity:
         module-local regex copy) would break this identity and reopen the
         cross-family drift class."""
         from agent_handoff_emitter import (
-            sanitize_path_component as emitter_binding,
+            journal_task_id as emitter_binding,
         )
 
         assert tlg.sanitize_path_component is ahm.sanitize_path_component
-        assert emitter_binding is ahm.sanitize_path_component
+        # The emitter sanitises through the shared journal_task_id, which
+        # calls the shared sanitize_path_component.
+        assert emitter_binding is ahm.journal_task_id
+        assert tlg.journal_task_id is ahm.journal_task_id
         assert tms.sanitize_path_component is ahm.sanitize_path_component

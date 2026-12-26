@@ -422,9 +422,9 @@ COVERED_L2 = {
     # attribution. Its non-mocked L2 test runs the real hooks over a temporary
     # projects tree with the platform's transcript layout.
     "postcompact_archive": "test_compaction_owner_seam.py",
-    # bootstrap_gate settles staged compaction summaries before a Read or Bash
-    # that names one. The same non-mocked L2 test runs the real hook as a child
-    # process after the transcript record lands.
+    # bootstrap_gate settles staged compaction summaries before a Read, Glob, Grep
+    # or Bash that may read one. The same non-mocked L2 test runs the real hook as a
+    # child process for a Read, a Glob and a Grep after the transcript record lands.
     "bootstrap_gate": "test_compaction_owner_seam.py",
     # pin_caps_gate joined SEAM_DEPENDENT_HOOKS when it began gating frames by
     # PACT team membership. Its non-mocked L2 test runs the real hook against a
@@ -749,6 +749,10 @@ _ALLOWED_DYNAMIC_IMPORT_LINES = frozenset({
      'spec = importlib.util.spec_from_file_location("_pact_background_launch", path)'),
     ("wait_filler_gate.py",
      'spec = importlib.util.spec_from_file_location("_pact_state_file", path)'),
+    ("wait_filler_gate.py",
+     'spec = importlib.util.spec_from_file_location("_pact_turn_scope", path)'),
+    ("wait_filler_gate.py",
+     'spec = importlib.util.spec_from_file_location("_pact_paths", path)'),
     ("wait_filler_gate.py", "module = importlib.util.module_from_spec(spec)"),
     ("stop_background_gate.py", "import importlib.util"),
     ("stop_background_gate.py",
@@ -793,11 +797,11 @@ class TestOracleStaticImportBoundBackstop:
 
     @pytest.mark.parametrize(
         "helper",
-        ["background_launch.py", "state_file.py", "turn_end_jobs.py"],
+        ["background_launch.py", "paths.py", "state_file.py", "turn_end_jobs.py", "turn_scope.py"],
     )
     def test_the_by_path_loaded_helper_imports_only_the_stdlib(self, helper):
-        """A helper loaded by file path (background_launch.py and
-        state_file.py by wait_filler_gate, turn_end_jobs.py by
+        """A helper loaded by file path (background_launch.py, paths.py,
+        state_file.py and turn_scope.py by wait_filler_gate, turn_end_jobs.py by
         stop_background_gate) is an edge
         the oracle cannot see. The edge hides nothing only while the file imports nothing
         but the stdlib: a `shared` or relative import reaches back into the

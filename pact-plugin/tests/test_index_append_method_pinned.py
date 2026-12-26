@@ -84,24 +84,6 @@ def _normalized(path: Path) -> str:
     return _phrase(_raw(path))
 
 
-def _lines_outside_fences(path: Path) -> list:
-    """Stripped lines of the file, excluding fenced-code-block content and
-    the fence delimiter lines themselves. A heading-shaped line inside a
-    ``` / ~~~ fence is example text, not a real section heading, and must
-    not satisfy a heading pin (a section deletion that leaves behind a
-    fenced example of its own heading would otherwise stay green)."""
-    lines = []
-    in_fence = False
-    for line in _raw(path).splitlines():
-        stripped = line.strip()
-        if stripped.startswith("```") or stripped.startswith("~~~"):
-            in_fence = not in_fence
-            continue
-        if not in_fence:
-            lines.append(stripped)
-    return lines
-
-
 # ---------------------------------------------------------------------------
 # Phrase pins — whitespace-normalized presence.
 # ---------------------------------------------------------------------------
@@ -114,12 +96,15 @@ PHRASE_PINS = [
     # The shell one-liner form named by its exact call sequence — the form
     # both observed near-misses used. The arrows are literal text.
     (SKILL, "read_text() → replace() → write_text() in one shell command is still a whole-file rewrite"),
+    # What counts as a stale anchor: a non-matching anchor, or a file changed since the read.
+    (SKILL, "If the Edit fails on a stale anchor (its anchor no longer matches, or the file has been "
+            "modified since you read it), another instance wrote while you were working"),
     # The stale-anchor response: re-read, re-anchor, retry.
-    (SKILL, "re-read the file from disk, re-anchor on the fresh text, and retry the Edit"),
+    (SKILL, "you were working — re-read the file from disk, re-anchor on the fresh text, and retry the Edit"),
     # The anti-fallback clause (sentence-initial capital N on this surface).
     (SKILL, "Never answer a failed Edit with a rewrite"),
     # The presence-check names the satellite indexes explicitly.
-    (SKILL, "check the MEMORY-*.md and INDEX_*.md satellites the preamble names"),
+    (SKILL, "as lost, check the MEMORY-*.md and INDEX_*.md satellites the preamble names"),
     # The audit-direction procedure: reachability command in read-only mode.
     (SKILL, "without --emit-edit, which reports every leaf no index still points at"),
     # --- lead-variant ORCHESTRATOR surface ---
@@ -128,11 +113,12 @@ PHRASE_PINS = [
     # The one-liner form named on the lead surface.
     (ORCHESTRATOR, "a scripted read-replace-write from a shell one-liner"),
     # Stale-anchor semantics on the lead surface.
-    (ORCHESTRATOR, "If the Edit fails on a stale anchor, the file changed under you"),
+    (ORCHESTRATOR, "If the Edit fails on a stale anchor (its anchor no longer matches, or the file has been "
+                   "modified since you read it), the file changed under you"),
     # The stale-anchor response on the lead surface (the condition above
     # and the anti-fallback below leave this imperative clause unpinned
     # without it — measured: deleting it alone leaves both green).
-    (ORCHESTRATOR, "re-read from disk, re-anchor, and retry"),
+    (ORCHESTRATOR, "the file changed under you — re-read from disk, re-anchor, and retry"),
     # Anti-fallback, lowercase n — mid-sentence on this surface; the
     # distinct case from the SKILL pin above is deliberate (per-surface
     # casing — do not normalize case to unify these pins).
@@ -223,3 +209,14 @@ def test_retired_scope_phrase_absent(doc_path: Path, retired: str):
 # restored ALONGSIDE the new clauses (co-existence); a bare clause
 # deletion flips the presence pins itself.
 # ---------------------------------------------------------------------------
+
+# The reachability paragraph's source line, whole and raw: its command and its
+# stale-anchor stop (no match, or a file modified since the read; re-read before
+# reapplying). A phrase pin would accept a sentence inserted around the phrase.
+REACHABILITY_LINE = "To place that pointer without guessing where the cut falls, run — one standalone command, your memory directory as its argument: `python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/protocols/pact-plugin/../scripts/memory_reachability.py\" '<your agent-memory directory>' --emit-edit`. It does not write to your memory files; it reports which leaves no index still points at, then prints the pointer lines together with the exact anchor line to place them under. Apply that block with `Edit`, exactly as printed. If the `Edit` reports no match, or that the file has been modified since you read it, the file changed while you were working — STOP, re-run the command, re-read the file from disk, and apply the fresh block; never broaden the match or replace every occurrence to force it through."
+
+
+def test_reachability_paragraph_line_is_pinned_whole():
+    head = "To place that pointer without guessing where the cut falls"
+    hits = [line for line in _raw(SKILL).splitlines() if line.startswith(head)]
+    assert hits == [REACHABILITY_LINE], hits

@@ -2964,6 +2964,14 @@ class TestEveryReaderOpensWithoutAnOptionalFlag:
         session_end._fsync_directory(tmp_path)
         assert len(synced) == 1
 
+    def test_the_watcher_lock_record_reader(self, tmp_path, without_optional_open_flags):
+        import session_end
+
+        (tmp_path / "wait-x.lock").write_text('{"pid": 1, "until": 1}')
+        assert session_end._read_lock_record(str(tmp_path / "wait-x.lock")) == {
+            "pid": 1, "until": 1,
+        }
+
 
 class _OpenFlagReads(ast.NodeVisitor):
     """Every read of an `os.O_*` flag in one module, as (scope, at_import,
@@ -3104,6 +3112,8 @@ _RUN_WITHOUT_OPTIONAL_FLAGS = {
         TestEveryReaderOpensWithoutAnOptionalFlag.test_the_prune_ledger_writer,
     ("session_end", "_fsync_directory"):
         TestEveryReaderOpensWithoutAnOptionalFlag.test_the_ledger_folder_flush,
+    ("session_end", "_read_lock_record"):
+        TestEveryReaderOpensWithoutAnOptionalFlag.test_the_watcher_lock_record_reader,
 }
 
 # Run in a child: import the modules once with every flag, drop only those

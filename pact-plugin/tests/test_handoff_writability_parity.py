@@ -1,11 +1,16 @@
 """
 Location: pact-plugin/tests/test_handoff_writability_parity.py
-Summary: C3a marker-claim WRITABILITY parity smoke test for the #917 fix.
+Summary: C3a marker-claim parity smoke test for the #917 fix: the no-context
+deferral ("if not get_journal_path():") in each emit path, which runs before
+the marker claim.
 Used by: the pact-plugin test suite (standing merge gate).
 
-The #917 fix gates the OPTIMISTIC O_EXCL agent_handoff marker-claim on
-canonical-journal writability: get_journal_path() must be non-empty BEFORE
-already_emitted() (the marker test-and-set) runs, in BOTH emit paths —
+The #917 fix gates the OPTIMISTIC O_EXCL agent_handoff marker-claim on the
+no-context deferral ("if not get_journal_path():"). In b1 it runs before the
+task is read; in b2 it runs after the eligibility checks (owner, teachback,
+signal task, handoff present). In both it runs before the marker claim:
+get_journal_path() must be non-empty BEFORE already_emitted() (the marker
+test-and-set) runs, in BOTH emit paths —
 
   b1 = agent_handoff_emitter.main()                       (TaskCompleted)
   b2 = task_lifecycle_gate._emit_lead_side_agent_handoff  (lead TaskUpdate-completed)
@@ -37,6 +42,7 @@ not a mock. append_event is spied so "writes" means "the journal write was
 attempted exactly once" (the dedup semantic the marker exists for). This file
 imports NO captured-frame fixture promotion — it stands alone.
 """
+import ast
 import inspect
 import io
 import json
@@ -82,10 +88,12 @@ def _drive_b1(*, writable: bool, tmp_path: Path, monkeypatch, pact_context, appe
     (get_pact_context), the SAME source b2 reads — so this driver sets up the
     real context (team_name=TEAM) via the `pact_context` fixture, exactly as
     _drive_b2 does. This is the post-rebind convergence: both paths key the
-    O_EXCL marker off the identical context team_name. The writability gate is
-    independent of this (it reads get_journal_path), so the UNWRITABLE-defer
-    #917 property is preserved: an empty journal still defers before the marker
-    claim even with the team_name resolvable."""
+    O_EXCL marker off the identical context team_name. The no-context deferral
+    ("if not get_journal_path():") in each emit path, which runs before the
+    marker claim, is independent of this (it reads
+    get_journal_path), so the UNWRITABLE-defer #917 property is preserved: an
+    empty journal still defers before the marker claim even with the team_name
+    resolvable."""
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("HOME", str(tmp_path))
     pact_context(team_name=TEAM, session_id="s1")
@@ -162,7 +170,7 @@ class TestWritabilityGateParity:
         driver(False, tmp_path, monkeypatch, pact_context, calls)
         assert _marker_files(tmp_path) == [], (
             f"{label}: an UNWRITABLE fire must claim NO marker — a marker file "
-            "means the writability gate is missing or runs AFTER already_emitted "
+            "means the no-context deferral is missing or runs AFTER already_emitted "
             "(claim-without-write poison, #917)."
         )
         assert calls == [], f"{label}: an unwritable fire must write no event."
@@ -173,7 +181,7 @@ class TestWritabilityGateParity:
     ):
         """Positive control: get_journal_path() resolvable → the fire claims
         exactly ONE marker and writes exactly ONE event. Proves the defer above
-        is the writability gate, not 'always suppress'."""
+        is the no-context deferral, not 'always suppress'."""
         calls: list = []
         driver(True, tmp_path, monkeypatch, pact_context, calls)
         assert len(_marker_files(tmp_path)) == 1, (
@@ -216,7 +224,7 @@ class TestHandoffTypeGateParity:
     """M1: a truthy-but-NON-DICT metadata.handoff must DEFER on BOTH paths —
     claim NO marker, write NO event — exactly like the unwritable case. The
     journal is WRITABLE here, so the ONLY defer cause under test is the handoff
-    TYPE (isolated from the #917 writability gate). The valid-dict positive
+    TYPE (isolated from the #917 no-context deferral). The valid-dict positive
     control is TestWritabilityGateParity::test_writable_fire_claims_marker_and_
     emits_once, so this is not 'always suppress'. NON-VACUOUS: dropping the
     isinstance(dict) guard lets the marker get claimed (file appears) and these
@@ -241,10 +249,15 @@ class TestHandoffTypeGateParity:
 
 def test_writability_check_precedes_marker_claim_in_source():
     """Source-ordering pin (relational): BOTH call sites must perform the
-    get_journal_path() writability check BEFORE the already_emitted() marker
-    claim in their source. Backstops the behavioral defer-test against a
-    refactor that keeps both symbols but reorders them. Fails if a future edit
-    drops the gate from either path.
+    no-context deferral ("if not get_journal_path():") BEFORE the
+    already_emitted() marker claim in their source, and exactly ONCE. The
+    deferral sits at a different point in each: b1 checks before it reads the
+    task, b2 after its eligibility checks (owner, teachback, signal, handoff). Backstops
+    the behavioral defer-test against a refactor that keeps both symbols but
+    reorders them. Fails if a future edit drops the gate from either path, or
+    re-adds a second get_journal_path() check before the claim: the context is
+    cached per process, so a second check tests the same value and can never
+    fire.
 
     Targets the executable CALL STATEMENTS (`if not get_journal_path():` and
     `if handoff_already_emitted(`) rather than the bare symbol names — both
@@ -264,7 +277,7 @@ def test_writability_check_precedes_marker_claim_in_source():
     ):
         src = inspect.getsource(fn)
         assert GATE_CALL in src, (
-            f"{name} lost its `{GATE_CALL}` writability gate (#917)."
+            f"{name} lost its `{GATE_CALL}` no-context deferral (#917)."
         )
         assert MARKER_CALL in src, (
             f"{name} no longer calls handoff_already_emitted() — test may be "
@@ -276,6 +289,38 @@ def test_writability_check_precedes_marker_claim_in_source():
             "O_EXCL test-and-set so a non-writable fire defers without claiming "
             "(#917)."
         )
+        assert src.count(GATE_CALL) == 1, (
+            f"{name}: exactly one get_journal_path() gate; a second one before "
+            "the claim tests the same cached value and is unreachable"
+        )
+
+
+def test_no_context_fire_does_not_retry_inside_the_hook():
+    """PACT does not retry inside the hook: each writer calls get_journal_path
+    once, outside any loop, and neither sleeps nor loops with while. A fire
+    with no context defers at once; only a later fire can write the row
+    (pinned by test_unwritable_fire_defers_no_marker_no_event and
+    test_redispatch_after_the_context_persists_emits_exactly_once)."""
+    for fn in (b1.main, tlg._emit_lead_side_agent_handoff):
+        tree = ast.parse(inspect.getsource(fn))
+        called = [
+            node.func.id if isinstance(node.func, ast.Name) else node.func.attr
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, (ast.Name, ast.Attribute))
+        ]
+        assert called.count("get_journal_path") == 1, (fn.__name__, called)
+        assert "sleep" not in called, fn.__name__
+        assert not any(isinstance(n, ast.While) for n in ast.walk(tree)), fn.__name__
+        # A for loop is legitimate elsewhere in these functions, but not
+        # around the journal check: that would be a retry.
+        loops = [n for n in ast.walk(tree) if isinstance(n, (ast.For, ast.AsyncFor))]
+        assert not any(
+            isinstance(inner, ast.Call)
+            and (getattr(inner.func, "id", None) == "get_journal_path"
+                 or getattr(inner.func, "attr", None) == "get_journal_path")
+            for loop in loops for inner in ast.walk(loop)
+        ), fn.__name__
 
 
 class TestMarkerKeyConvergence:

@@ -240,6 +240,7 @@ The teachback gate is lightweight ("understanding-confirm" with no implementatio
 1. `TaskCreate(subject="{specialist}: TEACHBACK for plan consultation on {feature}", description="<teachback gate brief; cross-ref to Task B for the mission>")` — Task A.
 2. `TaskCreate(subject="{specialist}: plan consultation for {feature}", description=<see below>, metadata=<see below>)` — Task B. `metadata` carries per-dispatch variety stamping per pact-variety.md (4-rationale schema); the wiring write below is denied without it.
    - Task B's `description` is "PLANNING CONSULTATION ONLY — No implementation.\n\nFIRST claim this task (`TaskUpdate` status=in_progress) before beginning the consultation — pre-assigned to you but still pending; you flip it, not the lead.\n\nTask: {task description}\n\n[full template content from above]\n\nIf upstream context is referenced, read the upstream task file first — `TaskGet` does NOT surface metadata."
+   - Add to Task B's `description` the peers line per the orchestrator's Recommended Agent Prompting Structure (§13): "Your peers: {teammate-names} — idle peers stay consultable.", plus the "Team config: {path}" line when §13 calls for it.
 3. `TaskUpdate(A_id, owner="{specialist-name}", addBlocks=[B_id])`
 4. `TaskUpdate(B_id, owner="{specialist-name}", addBlockedBy=[A_id])`
 5. **Journal event**: write one `variety_assessed` event per dispatched Task B before spawning, mirroring that task's `metadata.variety` stamp — the four dimension scores and the total, `*_rationale` strings omitted, and the top-level `"scope": "dispatch"` discriminator present (the feature-level assessment event carries no `scope` field; journal readers key on that difference). If a journal block fails at a write or its read-back, read the last few lines of `{session_dir}/session-journal.jsonl`: if the expected event is there, the write landed, so do not write it again; otherwise re-run only that write and its read-back, once. Then run, in order, each write that follows it in the block, each with its read-back.
@@ -369,7 +370,7 @@ TaskUpdate(
 
 Save the synthesized plan to `docs/plans/{feature-slug}-plan.md`.
 
-**Plan-doc self-check**: after writing the plan, confirm `docs/plans/{feature-slug}-plan.md` exists on disk and is non-empty before continuing. An empty or missing plan doc is a failure to investigate (the synthesis did not land), not a no-op — resolve it before completing the planning task.
+**Plan-doc self-check**: after writing the plan, confirm `docs/plans/{feature-slug}-plan.md` exists on disk and is non-empty before continuing: run `Glob` with `path` the repository's `docs/plans` folder and `pattern` `./{feature-slug}-plan.md`, then `Read` the file `Glob` returns. Zero matches or a `Directory does not exist` error means missing, and a `Read` that shows the file empty means empty. An empty or missing plan doc is a failure to investigate (the synthesis did not land), not a no-op — resolve it before completing the planning task.
 
 **Emit `artifact_paths`**: write a path-only `artifact_paths` journal event pointing at the plan doc so it (and the consultation work it synthesizes) is recoverable after garbage-collection independently of any HANDOFF. The plan doc is the lead's own product, so the lead knows its absolute path directly — enumerate it here, not from any HANDOFF.
 
@@ -395,7 +396,7 @@ TaskUpdate(taskId, owner="secretary")
 
 **Handling existing plans**:
 
-If a plan already exists for this feature slug:
+If a plan already exists for this feature slug (check with `Glob`, `path` the repository root, `pattern` `./docs/plans/{feature-slug}-plan.md`; a match is the existing plan, zero matches means no plan exists, and on a `Glob` error stop and report the error to the user without writing the plan; before acting on zero matches, run `test -e '<repository root>/docs/plans/{feature-slug}-plan.md' -o -L '<repository root>/docs/plans/{feature-slug}-plan.md' && echo PRESENT || echo ABSENT`, and on `PRESENT` treat the plan as existing):
 1. Check the existing plan's status and use `AskUserQuestion` tool when user input is needed:
    - **PENDING APPROVAL**: Ask user with options: "Overwrite existing plan" / "Rename new plan" / "Cancel"
    - **APPROVED**: Ask user with options: "Overwrite (plan not yet started)" / "Cancel"
@@ -403,8 +404,7 @@ If a plan already exists for this feature slug:
    - **IMPLEMENTED**: Previous version completed; create new version with date suffix (no question needed)
    - **SUPERSEDED**: Safe to overwrite (no question needed)
 2. If creating a new version:
-   - First attempt: `{feature-slug}-plan-{YYYY-MM-DD}.md`
-   - If that exists: `{feature-slug}-plan-{YYYY-MM-DD}-v2.md` (increment as needed)
+   - Try the names `{feature-slug}-plan-{YYYY-MM-DD}.md`, then `{feature-slug}-plan-{YYYY-MM-DD}-v2.md`, `-v3.md` and so on. Check each with `Glob`, `path` the repository root, `pattern` `./docs/plans/<name>`: a match means try the next name, and zero matches means use that name. Before using it, run `test -e '<repository root>/docs/plans/<name>' -o -L '<repository root>/docs/plans/<name>' && echo PRESENT || echo ABSENT`; `PRESENT` means try the next name. If `Glob` errors, stop and report the error to the user without writing the plan.
 3. Update the old plan's status to SUPERSEDED if overwriting
 
 **Use this structure:**
@@ -696,7 +696,7 @@ If during Phase 0 analysis you determine:
 After the user approves the plan:
 
 1. User runs `/PACT:orchestrate {same task}`
-2. Orchestrator should check for existing plan in `docs/plans/`
+2. Orchestrator should check for existing plan in `docs/plans/` with `Glob`, `path` the repository root, `pattern` `./docs/plans/*.md`; zero matches means no plan exists
 3. If plan exists, use it as the implementation specification
 4. Specialists receive relevant sections of the plan as context
 

@@ -904,7 +904,7 @@ PROGRAMS = frozenset({
     "sh", "sleep", "sort", "stat", "tail", "tee", "test", "tmux", "touch", "tr",
     "true", "uv", "wc", "which", "xargs",
 })
-_TASK_FILE = '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/tasks/'
+_TASK_FILE = '"{config_dir}/tasks/'
 SHELL_COMMANDS = {
     "CA": {
         "git diff": "read",
@@ -916,6 +916,8 @@ SHELL_COMMANDS = {
         "cat " + _TASK_FILE + '{team_name}/{A_id}.json" | jq .metadata.teachback_submit': "read",
         "cat ... | jq .metadata.handoff": "read",
         "git diff --cached --stat": "read",
+        # The {config_dir} definition's echo: echo is on no read-only list, so it counts.
+        'echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"': "counted",
     },
     "OR": {
         "claude --agent PACT:pact-orchestrator": "counted",
@@ -924,6 +926,8 @@ SHELL_COMMANDS = {
         "git branch -d": "counted",
         "SHA=<head>": "counted",  # first line of the watcher loop, armed in the background
         "git worktree list": "read",
+        "test -e '<path>' -o -L '<path>' && echo PRESENT || echo ABSENT": "read",
+        "find '<folder>/' -maxdepth 1 -name '<file name>'": "read",
         "cat " + _TASK_FILE + '{team_name}/{taskId}.json" | jq .metadata.<key>': "read",
         "gh pr list": "read",
         "gh issue create": "counted",
@@ -945,6 +949,17 @@ SHELL_COMMANDS = {
         "sleep 60": "counted",
         "done": "counted",
         "echo \"TIMED OUT after 30 minutes — still pending:\"; printf '%s\\n' \"$OUT\"; exit 1": "counted",
+        # Named by the file-probe rule as a form not to probe with, and a form
+        # to keep; the placeholder reads as a redirect, so as written it counts.
+        "grep -c": "read",
+        "grep -q": "read",
+        "wc -l": "read",
+        "cat <task file> | jq ...": "counted",
+        # The completion-marker form the file-probe rule tells an agent to run a
+        # background command with; it writes files, so it counts.
+        "<command> > out 2>&1; echo rc=$? > out.done": "counted",
+        # The {config_dir} definition's echo: echo is on no read-only list, so it counts.
+        'echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"': "counted",
     },
 }
 # Commands the lead files named before their git and gh lists moved into
@@ -970,6 +985,7 @@ RETIRED_COMMANDS = {
 NOT_SHELL = {
     "CA": frozenset({
         "ToolSearch \"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\"",
+        "{config_dir}/pact-sessions/<project>/<session id>",  # the path {session_dir} has, not a command
         "TaskUpdate(taskId, status=\"completed\")",
         "SendMessage(to=\"<teammate>\", \"[team-lead→<teammate>] Task #<id> accept…",
         "Task #<id>",
@@ -1025,6 +1041,7 @@ NOT_SHELL = {
     }),
     "OR": frozenset({
         "WITHOUT duplicate protection",
+        "{config_dir}/pact-sessions/<project>/<session id>",  # the path {session_dir} has, not a command
         "by path only",
         "Project memory file:",
         "secretary: deliver session briefing",

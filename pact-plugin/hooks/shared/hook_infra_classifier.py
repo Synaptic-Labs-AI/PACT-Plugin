@@ -90,8 +90,9 @@ SEAM_DEPENDENT_HOOKS: frozenset[str] = frozenset({
     # to it alone can break every seam the gate crosses.
     "acceptance_stall_launcher",
     # wait_filler_gate: the background-launch advisory reads team config and the
-    # session registry to tell a teammate from an Agent-tool subagent. That path
-    # never denies and fails open, so it is L2-only.
+    # session registry to tell a teammate from an Agent-tool subagent. The lead
+    # turn end reads pact_wait's lock files and the platform's transcript; see
+    # L3_LIVE_PROBE_HOOKS.
     "wait_filler_gate",
     # stop_background_gate: the Stop turn-end gate resolves the team from the
     # session context or the session registry, reads the task store and the
@@ -152,11 +153,16 @@ SEAM_DEPENDENT_HOOKS: frozenset[str] = frozenset({
 # changed transcript layout, every staged summary expires unmatched: it is
 # journaled as {unknown, expired}, but the lead's own summary is then parked as
 # unattributed and never becomes compact-summary.txt.
+#
+# wait_filler_gate ends the lead's turn when a watcher of this session holds its
+# lock (pact_wait's holder record) or when filler repeats in one turn (the
+# transcript line that opened it). On a broken lock or transcript seam both
+# fall back to a plain deny with no error, so the turn end silently never fires.
 L3_LIVE_PROBE_HOOKS: frozenset[str] = frozenset({
     "missed_wake_scan", "teammate_idle", "agent_handoff_emitter",
     "task_lifecycle_gate", "stop_background_gate", "validate_handoff",
     "session_init", "postcompact_archive", "bootstrap_gate",
-    "acceptance_stall_gate", "acceptance_stall_launcher",
+    "acceptance_stall_gate", "acceptance_stall_launcher", "wait_filler_gate",
 })
 
 # Seam-dependent hooks ASSESSED in the CODE-phase fails-silent check and HELD at
@@ -276,6 +282,13 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
         "pact_context", "paths",
         "session_journal", "session_registry", "session_state", "state_file",
         "task_metadata_snapshot", "task_utils",
+        "frame_role", "failure_log",  # the no-context deferral report
+        # failure_log's file_lock edge (claude_md_manager) and what that
+        # module imports at module level and inside functions:
+        "actor_identity", "background_launch", "background_work",
+        "claude_md_manager", "claude_md_markers", "cloud_roster",
+        "failure_cause", "intentional_wait", "pin_caps", "project_scope",
+        "staleness", "subagent_meta",
     }),  # task_metadata_snapshot reached via the teammate-frame snapshot
          # seam (emit_task_metadata_snapshot); its own transitive edges
          # (agent_handoff_marker, session_journal) were already here.
@@ -372,6 +385,11 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
         "actor_identity", "subagent_meta",
         "cloud_roster",  # actor_identity's roster read (#1670)
         "wait_target",  # the arm-command builder
+        "frame_role", "failure_log",  # the no-context deferral report
+        # failure_log's file_lock edge (claude_md_manager) and what that
+        # module imports at module level and inside functions:
+        "claude_md_manager", "claude_md_markers", "failure_cause",
+        "pin_caps", "project_scope", "staleness",
     }),  # actor_identity reached via the self-completion rule's actor
          # resolution (#1666 item 4); subagent_meta is its module-level
          # edge (the registry-free frame and meta.json readers). Its own
@@ -389,7 +407,9 @@ _SEAM_HOOK_HELPER_CLOSURE: dict[str, frozenset[str]] = {
         "paths", "session_journal", "session_registry",
         "session_state",
     }),  # compaction_owner reached via the function-level import that settles
-         # staged compaction summaries before a Read or Bash names one.
+         # staged compaction summaries before a Read or Bash whose input names
+         # one, or a Glob or Grep whose search root may hold one (a Grep of one
+         # existing file other than the summary does not settle).
          # #1023 SHRANK this closure: the carve-out's binding 5 no longer
          # imports bootstrap_marker_writer (it reads the gate-local
          # _secretary_in_members JOIN witness via the already-top-level

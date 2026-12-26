@@ -211,6 +211,36 @@ class TestAppendRecordFormat:
         assert len(entries) == 1
         assert entries[0]["error"] == ""
 
+    def test_dedupe_key_skips_only_a_repeat_of_the_same_classification(
+            self, failure_log_home):
+        """A dedupe_key suppresses a repeat under the same classification
+        only: the same key under another classification is a second entry."""
+        append_failure("handoff_emit_deferred", "a", dedupe_key="k")
+        append_failure("handoff_emit_deferred", "b", dedupe_key="k")
+        append_failure("other", "c", dedupe_key="k")
+        entries = read_failures()
+        assert [e["error"] for e in entries] == ["a", "c"]
+        assert entries[0]["dedupe_key"] == entries[1]["dedupe_key"]
+
+    def test_dedupe_key_is_hashed_whole_not_cut(self, failure_log_home):
+        """Two dedupe keys that agree for their first 300 characters, past the
+        200-character cap on the other fields, and differ after it are two
+        entries: the whole key is hashed, never a cut copy."""
+        shared = "k" * 300
+        append_failure("handoff_emit_deferred", "a", dedupe_key=shared + "1")
+        append_failure("handoff_emit_deferred", "b", dedupe_key=shared + "2")
+        assert [e["error"] for e in read_failures()] == ["a", "b"]
+
+    def test_dedupe_key_with_a_lone_surrogate_writes_one_entry(self, failure_log_home):
+        """A dedupe key holding a lone surrogate, as a JSON stdin id can
+        decode to, is hashed and logged once: one entry with a 64-character
+        hex dedupe_key, not a swallowed encode error and no entry."""
+        append_failure("handoff_emit_deferred", "a", dedupe_key="s\x00h\x00\ud800")
+        entries = read_failures()
+        assert [e["error"] for e in entries] == ["a"]
+        assert len(entries[0]["dedupe_key"]) == 64
+        int(entries[0]["dedupe_key"], 16)
+
 
 # ---------------------------------------------------------------------------
 # append_failure: rotation
@@ -257,6 +287,24 @@ class TestRotation:
         assert len(entries) == MAX_ENTRIES
         assert entries[0]["error"] == "entry-1"
         assert entries[-1]["error"] == "entry-overflow"
+
+    @pytest.mark.parametrize("fillers, logged", [
+        (MAX_ENTRIES - 1, True),   # the log is full: rotation drops the match
+        (MAX_ENTRIES - 2, False),  # one slot free: the match is kept
+    ])
+    def test_dedupe_ignores_an_entry_the_rotation_drops(
+            self, failure_log_home, fillers, logged):
+        """A keyed entry that this append's rotation drops does not suppress
+        a repeat of its dedupe_key: the repeat is logged. While the entry
+        stays in the log, the repeat is suppressed."""
+        append_failure("handoff_emit_deferred", "first", dedupe_key="k")
+        for i in range(fillers):
+            append_failure("missing_session_id", f"entry-{i}")
+        append_failure("handoff_emit_deferred", "repeat", dedupe_key="k")
+        errors = [e["error"] for e in read_failures()]
+        assert ("repeat" in errors) is logged
+        assert ("first" in errors) is not logged
+        assert len(errors) == min(fillers + 1 + logged, MAX_ENTRIES)
 
 
 # ---------------------------------------------------------------------------
@@ -305,6 +353,30 @@ class TestConcurrency:
 
         for i in range(num_threads):
             assert seen_per_worker[i] == writes_per_thread
+
+    def test_concurrent_repeats_of_one_dedupe_key_log_once(
+            self, failure_log_home):
+        """Eight threads released together append one dedupe_key: exactly
+        one entry, because the check runs under the lock with the append."""
+        num_threads = 8
+        barrier = threading.Barrier(num_threads)
+
+        def worker(worker_id: int):
+            barrier.wait()
+            append_failure(
+                "handoff_emit_deferred", f"worker-{worker_id}", dedupe_key="k"
+            )
+
+        threads = [
+            threading.Thread(target=worker, args=(i,))
+            for i in range(num_threads)
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        assert len(read_failures()) == 1
 
     def test_concurrent_append_and_read_never_observes_partial_state(
         self, failure_log_home
