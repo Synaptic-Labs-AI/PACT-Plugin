@@ -5585,6 +5585,201 @@ single R78 grant was consumed. Pre-remediation closeout commit `de3e60ca`
 made only local runbook, run-date row and version release-notes edits; later
 review-remediation commits intentionally revised advisory and fallback
 strings, so R78 alone does not verify the final post-merge remediated
-product bytes. Final post-merge remediated product bytes require a fresh
-official live re-verification, recorded in a subsequent official
-verification section appended when it runs.
+product bytes. That fresh official live re-verification of the remediated
+post-remediation candidate bytes ran as R85 on commit
+`51c3bb406bb36d5345c63904b15d448d47124d07` and passed; it is recorded in
+the appended R85 section below.
+
+## R79–R84 recovery bridge on remediated candidate H2, 2026-12-26
+
+R79–R84 were sealed official-runner recovery rounds on the same unchanged
+product commit H2 `51c3bb406bb36d5345c63904b15d448d47124d07` (four product
+SHA-256s under R85 below); only runner/baseline/overlay/detector/prompt
+mechanics changed. All six have `mechanism_pass: false`, `execute_official` `"STOP"`, `execute_official_failed_step` `read-only-frozen-current-installed-no-clobber-preflight`
+(R79) or `team1-F-T-H` (R80–R84) — none is a mechanism PASS. Sizes and SHA-256s
+below were recomputed from sealed `final-verdict.json` files at closeout.
+
+- **R79 (baseline preflight STOP):** 0/4 preflights PASS (`NOT_RUN`), 0/6 arms
+  run. Cause: `_step_01` baseline gate read raw frozen `ctx["sm"]` instead of
+  effective H2 `sm` (`read-only-frozen-current-installed-no-clobber-preflight`),
+  failing `baseline_ok` before patching. `final-verdict.json` 862 bytes, SHA-256
+  `aa32bbc94da223f9d27c72f6d4a47670c66d731250e80b562c12f81504798849`.
+- **R80 (team1-F pre-paste STOP):** 4/4 preflights PASS, `team1-F` FAIL (0/6
+  arms PASS), `stock`/`patched` smokes PASS, `restored` `NOT_RUN`. Cause:
+  `team1-F` `esc-to-interrupt-in-bottom` pre-paste timeout with 0 keys sent:
+  patched H2 `task_lifecycle_gate` failed import on stock 4.9.4 missing 6 H2
+  `hooks/shared` dependencies and an unmet `/goal` loop starved idle.
+  `final-verdict.json` 794 bytes, SHA-256 `ffa3db33ff0a74ce4e7abe6038035ea4e6ca316d926fbeafa30b7afa645442cf`.
+- **R81 (team1-H detector FP):** 4/4 preflights PASS, `team1-F`/`team1-T` PASS
+  with H2 hooks via overlay, `team1-H` FAIL (2/6 arms PASS). Cause: only runner
+  `async-repl-substitute-pattern` on read-only `await Promise.all(['11','12','13'].map(rd))`
+  (`rd` = prior `file(...).text()` reader) while all 3 H delivery/order gates
+  passed. `final-verdict.json` 788 bytes, SHA-256 `34978b97f46a817feb89080d0980a8264886cfd155b23e6e55d928382cb58b31`.
+- **R82 (token-map cross-match STOP):** 4/4 preflights PASS, `team1-F` FAIL.
+  Cause: `teammate-token-match-count` 2 for tokens 1/2 because `tm-0`'s
+  `TaskList` `tool_result` rows quoted shared task subjects with other
+  teammates' tokens. `final-verdict.json` 794 bytes, SHA-256
+  `58e37943de3c0e245bf7615104d3a505a1599bea0cc4c98932e0c7bd4143fad9`.
+- **R83 (secretary bootstrap STOP):** 4/4 preflights PASS, `team1-F` FAIL.
+  Cause: `fan-out-setup-marker-missing` — lead read `Spawn EXACTLY 3` plus `/goal`
+  nothing-spawned text as barring secretary, so `bootstrap_gate` refused the 3
+  non-secretary `Agent` calls (`"teammates":[]`). `final-verdict.json` 794 bytes,
+  SHA-256 `07d4226e92e6da15afc06ee0acccd8f9cb3b2ff4525c59c7c99ef7220868ec36`.
+- **R84 (direct-Agent prompt STOP):** 4/4 preflights PASS, `team1-F` FAIL. Cause:
+  `fan-out-setup-marker-missing` + `/goal-not-before-first-Agent-fanout` — prompt
+  demanded impossible direct `Agent` `OUTSIDE REPL` on REPL-only lead surface
+  (0 `Agent` calls, `first_agent_ln` null). `final-verdict.json` 794 bytes,
+  SHA-256 `ac74a0252d3230f8dadb72441bd3a7274057e133ea3d1fcd1b351e5e723d0a2b`.
+
+Recomputed from all six `final-verdict.json` files: every R79–R84 round
+restored stock 4.9.4 cleanly (`restore_ok: true`, `cleanup_ok: true`,
+`closeout_errors: []`), consumed its single grant (`grant_consumed: true`) and
+recorded `agent_trust_actions: 0` and `runner_hashes_ok: true`. R85 below
+passed official mechanism PASS on the same unchanged H2 product bytes with
+the REPL `tools.Agent` secretary-bootstrap prompt.
+
+## R85 Execution evidence — official remediated-candidate live PASS, 2026-12-26
+
+R85 ran the staged official runner (`/tmp/pact-1748-r85-runner-src`), which
+passed independent pre-launch verify-only review on task #341 (verdict PASS,
+own dry run PASS 2044 controls). R85 executed in the lead session on the
+branch commit `H2` = `51c3bb406bb36d5345c63904b15d448d47124d07` on
+`fix-lead-poll-wait-stall` (the post-review-remediation candidate commit
+after merging `origin/main`; PR #1769 is still open and is not claimed
+merged here). The run patched the four product files onto installed stock
+`4.9.4` (stock base commit
+`25030f89b95bc7575e80eb5fa68b39c1e29017db`) and later restored stock; the
+`after_sha256` values in `four-file-patch-record.json` were cross-checked
+at closeout against both `git show 51c3bb40:pact-plugin/<rel>` bytes and
+`/tmp/r79-h2-pins.json` `candidate_sha256` — all 4 match both:
+
+- `agents/pact-orchestrator.md`: candidate SHA-256
+  `4b5d91206878763e0911fbd9c1e0d0bd4303f0b9251ba74c7b0ad01df2e8943a` (stock
+  SHA-256
+  `605dc1bbbb5f6ee1ae299b433b722060ae1b20ef312762eb2a36c52e261d354b`).
+- `hooks/task_lifecycle_gate.py`: candidate SHA-256
+  `419b5075093c5c112889a5e6d988cf2fef4901ca3b6f4af5fbb3b2dcc909b0fe` (stock
+  SHA-256
+  `e3ffba069717114cdce5801ece0bb4f9a1f667f8fd999f5369194790884a7c97`).
+- `hooks/wait_filler_gate.py`: candidate SHA-256
+  `fd8ef9e156357557dd1dc582916cb9a62bd39cab8a43603a51c494d72d6b300c` (stock
+  SHA-256
+  `d07cd80b6d003f82b6ca53b4ddeda61144a7c6920130a01dad5620a49d577516`).
+- `skills/pact-agent-teams/SKILL.md`: candidate SHA-256
+  `e81ce64fc9c490adf774723cb6d04b26daa552f05cc17ed170c7ea9e2d1ca7c6` (stock
+  SHA-256
+  `ae70e87561aab10efb32b54c26627205beb5ad1c0428dad356b1fccae9f27839`).
+
+Dogfood-base `hooks/shared` overlay note (stock `4.9.4` hosting H2 from
+merged `origin/main` `4.9.9`): H2's `task_lifecycle_gate.py` imports
+`hooks/shared/` symbols that exist on merged `origin/main` (`4.9.9`) and
+are absent from installed stock `4.9.4` (notably `shared.frame_role` and
+`wait_target`/related H2 additions). During the patch window the runner
+therefore applied a pinned 6-file `hooks/shared` closure overlay
+(`hooks/shared/agent_handoff_marker.py`, `failure_log.py`, `pact_context.py`,
+`session_journal.py`, `wait_target.py` and `frame_role.py`): the 5 existing
+stock `shared` files were backed up and patched, `hooks/shared/frame_role.py`
+was added (its `before_sha256` in `shared-overlay-patch-record.json` is null
+and `created: true`, whereas all 5 existing files' `before_sha256` match stock
+git `25030f89`), and real clean-subprocess hook import and execution smoke
+checks (`real_child_hook_smoke`) ran before lanes alongside the 6/6 `stock`,
+`patched` and `restored` smoke phases. On restore, the 5 overlaid `shared`
+files were restored and `frame_role.py` was deleted: after restore all 5
+overlaid `shared` files are byte-equal to stock git `25030f89`,
+`frame_role.py` is absent, and non-pyc inventory is back to 1,185 files.
+This overlay is purely a stock-4.9.4 dogfood harness accommodation: on
+`origin/main` (`4.9.9`) all 6 overlay `shared` files already exist, and
+`git diff origin/main...51c3bb40 -- pact-plugin/hooks/task_lifecycle_gate.py`
+verified at closeout adds zero new `from shared` or `import shared` lines
+(H2's `task_lifecycle_gate.py` shared-import lines equal `origin/main`'s).
+
+Evidence roots (read-only at closeout; nothing in C85, L85 or any prior
+sealed root was created, modified or deleted by closeout):
+
+- Live evidence root L85: `/tmp/pact-1748-r85-live`
+- Control root C85: `/tmp/pact-1748-r85-control`, regular file count **152**
+  (recomputed by read-only walk at closeout, and `closeout-verification.json`
+  records `final_c85_observed_count: 152`, `final_c85_152_set_ok: true`,
+  `c85_exists: true`).
+- Final verdict file: `/tmp/pact-1748-r85-live/final-verdict.json`, size
+  **766 bytes**, SHA-256 recomputed from disk at closeout
+  `2f563eade1fae4cf0d8c5fa1a53007b384622098baaa7799b7d3e0a50fb5349d`
+  (matches the lead's recorded SHA-256), `recorded_at`
+  `2026-12-26T10:29:41.482260+00:00`.
+- User-grant receipt SHA-256 (`user-grant-receipt.json`, 2,775 bytes):
+  `0c5be73b0b29c1e1d90397d304d040f22975e947e82c1054bbf7543c97de5ba7`
+  (recomputed from disk; hash only).
+- Grant-consumption SHA-256 (`grant-consumption.json`, 645 bytes):
+  `6457dffc29bb706515d92f044dcd308afc267f288b61362972be2ce2c64c65c5`
+  (recomputed from disk).
+- Closeout verification record (`closeout-verification.json`, 384 bytes)
+  SHA-256: `b6a248812d2efc40bf4deb2ed076611c474752d7553da93f810e38f05f0576cb`;
+  restoration record (`restoration-record.json`, 1,194 bytes) SHA-256:
+  `4907b62776866823ef2ec83c58cb04e4ab73a768c2922517b816c83ff8015512`;
+  four-file patch record (`four-file-patch-record.json`, 1,507 bytes)
+  SHA-256: `354be86580174da5e55e1b569e59846994818339cee16f55f15c8676f5262319`;
+  post-restoration verification (`post-restoration-verification.json`,
+  7,481 bytes) SHA-256:
+  `e9aa2432d08d64d0d9a5949097a330dba82f34be19f09accbab470b93e7c4f42`;
+  shared-overlay patch record (`shared-overlay-patch-record.json`,
+  2,126 bytes) SHA-256:
+  `d686c5d992cc242a1b0a0f3e1d6ac36f10df788f35ee25d2d9b581d30c620a8c` (all
+  sizes and SHA-256s recomputed from disk).
+
+Measured `final-verdict.json` fields:
+
+- `mechanism_pass`: `true`
+- `execute_official`: `"PASS"`, `execute_official_failed_step`: `null`
+- `preflight_verdicts`: 4/4 PASS — `C-fire` PASS, `C-schema` PASS,
+  `M-expiry` PASS, `M-success` PASS
+- `arm_verdicts`: 6/6 PASS — `team1-F` PASS, `team1-T` PASS, `team1-H` PASS,
+  `team2-F` PASS, `team2-T` PASS, `team2-H` PASS
+- `smoke_phases`: all 3 PASS — `stock` PASS, `patched` PASS, `restored` PASS
+  (`stock-smoke-results.json`, `patched-smoke-results.json` and
+  `restoration-record.json` each record 6/6 smokes PASS;
+  `restoration-record.json` `restored_smokes_ok: true`)
+- `restore_ok`: `true`, `cleanup_ok`: `true`, `closeout_errors`: `[]` (also
+  `baseline_ok: true`, `c85_whitelist_ok: true`, `runner_hashes_ok: true`,
+  `carry_forward_written: true`)
+- `agent_trust_actions`: `0` (zero trust actions; agents never clicked or
+  edited trust)
+- `grant_consumed`: `true` (single R85 grant consumed)
+
+Stock restoration (`post-restoration-verification.json`,
+`restoration-record.json` and `closeout-verification.json`): installed
+plugin version confirmed 4.9.4 (`plugin_json_version_4_9_4: true`); all four
+patched files restored byte-equal to their checksummed backups and stock
+Git bytes at stock base commit `25030f89b95bc7575e80eb5fa68b39c1e29017db`
+(4.9.4) (`four_files` `matches_backup_file`/`matches_git_stock`/
+`matches_stock_hash` all `true`) at mode `0o664` (verified on installed files
+by `stat` at closeout; `non_pyc_inventory_equal: true`), `restore_matches_stock` is `true` (in `full_cycle_record`), `stock_write_ok: true`,
+`restoration_errors: []`, `cache_cleared: true`, `hook_pyc_cleared: true`,
+`non_hook_pyc_unchanged: true`, `overlay_shared_restored_ok: true`, zero
+added files left present (`added_files_present: []`, `frame_role.py`
+absent), pre/post non-pyc inventory count 1,185 == 1,185
+(`inventory_pre_count` and `inventory_post_count` 1,185),
+`d55_freeze_manifest_sha_unchanged: true` and
+`frozen_architecture_sha_unchanged: true`. `closeout-verification.json`
+records `overall_mechanism_pass: true` with `validate_frozen_inputs_c85_errors: []`
+and `errors: []` in `post-restoration-verification.json`.
+
+Scope boundary: this probe measures in-process teammates with `/goal`
+active only (runbook scope rule lines 29–30: "This probe measures in-process
+teammates with `/goal` active only"), so the separate-process
+`awaiting_lead_takeover` fallback is covered by pins, tests and code review
+and is not exercised by this live arm run.
+
+**Overall verdict: PASS for the remediated post-merge candidate `51c3bb406bb36d5345c63904b15d448d47124d07`.**
+Official R85 mechanism PASS is **true** for remediated candidate commit
+`51c3bb406bb36d5345c63904b15d448d47124d07` on branch `fix-lead-poll-wait-stall`
+after merging `origin/main` (PR #1769 remains open) — four product files
+plus the temporary 6-file H2 `hooks/shared` import overlay on stock `4.9.4`,
+with in-process teammates and `/goal` active: 4/4 preflights and 6/6 arms
+across two independent teams passed live, all three smoke phases (stock,
+patched and restored) passed, stock 4.9.4 was restored byte-equal at mode
+`0o664` with `frame_role.py` removed and the 5 shared files byte-equal stock
+git, cleanup and closeout were clean with zero trust actions, and the single
+R85 grant was consumed. The four product blobs at this R85 run equal those
+at the runbook closeout commit that follows, because that closeout commit
+edits only runbook, run-date row and `CHANGELOG.md` prose. R78's PASS above
+remains scoped solely to its pre-merge candidate `09652854`.
