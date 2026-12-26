@@ -204,6 +204,7 @@ The orchestrator manages the cycle, delegating each phase to the appropriate spe
 | `/PACT:pin-memory` | Pin critical context permanently | Gotchas, key decisions to preserve |
 | `/PACT:prune-memory` | Interactively evict an existing pin | When `pin_caps_gate` blocks a new pin |
 | `/PACT:telegram-setup` | Set up Telegram notifications | Interact with sessions from mobile |
+| `/PACT:auto-mode` | On-demand unattended run loop, one job at a time | Take queued work to an open PR or a parked item; never merges |
 
 ### comPACT examples
 
@@ -388,7 +389,7 @@ The `env` settings enable Agent Teams and restore the task tools PACT must have 
 
 > **Note:** If you set `CLAUDE_CONFIG_DIR`, the `agent-memory`, `teams` and `pact-sessions` entries above mean those directories inside `$CLAUDE_CONFIG_DIR`, so write those entries with that directory in place of `~/.claude`, and in an `allow` rule start an absolute path with `//`, as in `Write(//opt/claude/agent-memory/**)`. The `pact-memory` and `pact-telegram` rules keep `~/.claude` either way, because PACT's memory database and Telegram config live under your home directory by default, and `CLAUDE_CONFIG_DIR` does not move them. PACT's hooks also keep session tracking in `pact-memory/session-tracking` inside the config directory, which needs no permission rule. With `CLAUDE_CONFIG_DIR` set, the global settings file is `$CLAUDE_CONFIG_DIR/settings.json`.
 
-> **Host requirement:** the host's shell must be able to reach the Claude config directory (`~/.claude`, or `$CLAUDE_CONFIG_DIR` when set), including its `agent-memory`, `teams`, `tasks`, `pact-sessions` and `protocols` directories and, on a default install, its `plugins` directory, because PACT's instructions read those from the shell. With `CLAUDE_CONFIG_DIR` set, the shell must also reach `~/.claude/pact-memory`, where the memory database stays, and `~/.claude/pact-backlog`, where the cross-session backlog stays. Agent-memory writes use the file tools, not the shell. PACT does not support a host whose shell cannot reach these directories. `CLAUDE_CONFIG_DIR` must be an absolute path, because PACT's shell commands do not expand a leading `~` in it.
+> **Host requirement:** the host's shell must be able to reach the Claude config directory (`~/.claude`, or `$CLAUDE_CONFIG_DIR` when set), including its `agent-memory`, `teams`, `tasks`, `pact-sessions` and `protocols` directories and, on a default install, its `plugins` directory, because PACT's instructions read those from the shell. With `CLAUDE_CONFIG_DIR` set, the shell must also reach `~/.claude/pact-memory`, where the memory database stays, and `~/.claude/pact-backlog`, where the cross-session backlog stays, and `~/.claude/pact-auto-mode`, where auto-mode state stays. Agent-memory writes use the file tools, not the shell. PACT does not support a host whose shell cannot reach these directories. `CLAUDE_CONFIG_DIR` must be an absolute path, because PACT's shell commands do not expand a leading `~` in it.
 
 > **Note:** Bash allow rules are intentionally omitted — they are [fragile](https://docs.anthropic.com/en/docs/claude-code/settings#permission-settings) for commands with arguments. When agents run `mkdir` or `rm` in `~/.claude/` paths, select **"Yes, and always allow from this project"** to add the rule automatically.
 
@@ -669,7 +670,7 @@ When installed as a plugin, PACT lives in your plugin cache:
 │   └── cache/
 │       └── pact-plugin/
 │           └── PACT/
-│               └── 4.9.9/      # Plugin version
+│               └── 4.10.0/     # Plugin version
 │                   ├── agents/
 │                   ├── commands/
 │                   ├── skills/

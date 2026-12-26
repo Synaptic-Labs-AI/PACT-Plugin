@@ -18,6 +18,24 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
+## v4.10.0: on-demand auto-mode command and gate script
+
+### Summary
+
+PACT gains `/PACT:auto-mode`, an on-demand command that runs one job at a time through plan-mode, orchestrate or comPACT, and peer-review in its own worktree, gates the result through a deterministic script, and ends as an open pull request parked for the owner's merge or as a parked item. Auto-mode never merges, and there is no scheduler. The policy file `.pact/auto-mode.toml` is read from the live default-branch tip, and state lives under `~/.claude/pact-auto-mode/`.
+
+### What landed
+
+- `commands/auto-mode.md` (new): one command with the arguments `[status | dry-run | answer <item>]`; a blank run executes the loop (lease, optional `check --main` when main health is unknown, select, worktree, job, plan-mode, orchestrate/comPACT by the variety rule, peer-review stopping before the merge-authorization checkpoint, check/review/gate, park or job-end, digest/end). A fixed answer table covers every workflow checkpoint; an unlisted or undecidable checkpoint parks the item.
+- `scripts/auto_mode.py` (new): deterministic gate script for policy read from the default-branch tip, lease and append-only ledger, selection by motion order (`main-red`, `bugs`, `security`, `backlog`, `stack`, `climb`, `create`), main-health evaluation over latest completed check-runs and local checks, receipts pinned at the exact head and live base-branch tip, the boundary classifier, the gate decision, and the read-only `status`, `dry-run` and `digest` views.
+- `.pact/auto-mode.toml` (new): the repository's shipped auto-mode policy.
+- `hooks/shared/paths.py`: adds `get_auto_mode_dir`, home-pinned under `~/.claude/pact-auto-mode` and shared across worktrees.
+- Release and docs: `plugin.json` registers `./commands/auto-mode.md` and bumps the version to `4.10.0`; `marketplace.json`, both READMEs (command table, quick start, and the host requirement naming `~/.claude/pact-auto-mode`) and this file follow the MINOR bump. `tests/test_commands_structure.py` adds `auto-mode` to `EXPECTED_COMMANDS`; `tests/test_readme_config_dir_note.py` updates its pinned host line and its code-derived directory set.
+
+### Why
+
+PACT's workflows were driven command by command by the operator. Auto-mode adds an outer loop that selects queued work deterministically, steers PACT's existing workflows through a fixed checkpoint table, and stops at an open pull request, leaving the merge to the owner. The gate script keeps the mechanical decisions testable and fail-closed, so a run cannot loosen its own policy or merge.
+
 ## v4.9.9: agent memory on relocated or sandboxed config directories
 
 ### Summary
