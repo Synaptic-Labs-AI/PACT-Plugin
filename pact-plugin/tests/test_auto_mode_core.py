@@ -337,11 +337,30 @@ class TestSelectNext:
         issues = [{"number": 4, "title": "bug", "labels": ["bug"]}]
         ledger = [
             _row("park", item_key="issue:4", needs="owner", tried="t", recommendation="r"),
-            _row("answer", item_key="issue:4", text="go ahead"),
+            _row("answer", item_key="issue:4", text="go ahead", at="2026-12-26T12:10:00Z"),
         ]
         result = auto_mode.select_next(policy, _main_health(), "tip1", issues, [], [], {}, ledger)
         assert result["action"] == "start"
         assert result["item"]["item_key"] == "issue:4"
+        assert result["item"]["owner_answer"] == {
+            "text": "go ahead",
+            "at": "2026-12-26T12:10:00Z",
+        }
+
+    def test_latest_answer_text_is_exposed_on_select_item(self):
+        policy = _policy(motions=["bugs"])
+        issues = [{"number": 4, "title": "bug", "labels": ["bug"]}]
+        ledger = [
+            _row("answer", item_key="issue:4", text="first", at="2026-12-26T12:01:00Z"),
+            _row("answer", item_key="issue:4", text="second", at="2026-12-26T12:02:00Z"),
+        ]
+        result = auto_mode.select_next(policy, _main_health(), "tip1", issues, [], [], {}, ledger)
+        assert result["item"]["owner_answer"] == {
+            "text": "second",
+            "at": "2026-12-26T12:02:00Z",
+        }
+        no_ledger = auto_mode.select_next(policy, _main_health(), "tip1", issues, [], [], {}, [])
+        assert "owner_answer" not in no_ledger["item"]
 
     def test_in_flight_job_resumes_before_new_work(self):
         policy = _policy(motions=["bugs"])
@@ -422,8 +441,10 @@ class TestSelectNext:
         alerts = [{"id": "11", "source": "dependabot", "number": 4, "title": "bump"}]
         result = auto_mode.select_next(policy, _main_health(), "tip1", [], [], alerts, {}, [])
         assert result["action"] == "start"
-        assert result["item"]["item_key"] == "security:alert:11"
-        ledger = [_row("park", item_key="security:alert:11", needs="owner", tried="t", recommendation="r")]
+        assert result["item"]["item_key"] == "security:alert:dependabot:4"
+        ledger = [
+            _row("park", item_key="security:alert:dependabot:4", needs="owner", tried="t", recommendation="r")
+        ]
         skipped_result = auto_mode.select_next(policy, _main_health(), "tip1", [], [], alerts, {}, ledger)
         assert skipped_result["action"] == "none"
 
@@ -436,6 +457,70 @@ class TestSelectNext:
         ]
         result = auto_mode.select_next(policy, _main_health(), "tip1", [], [], [], {}, ledger)
         assert result["action"] == "none"
+
+    def test_stale_merge_ready_owned_pr_is_selectable_for_regate(self):
+        policy = _policy(motions=["backlog"])
+        head, base, policy_sha = "h" * 40, "b" * 40, "p" * 40
+        prs = [
+            {"number": 7, "title": "Feature", "author": "michael-wojcik", "headRefOid": head}
+        ]
+        ledger = [
+            _job(job_id="j1", item_key="pr:7", pr=7),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+            _row(
+                "gate",
+                pr=7,
+                decision="allow",
+                head_sha=head,
+                base_sha=base,
+                policy_sha=policy_sha,
+            ),
+        ]
+        fresh = auto_mode.select_next(
+            policy,
+            _main_health(),
+            base,
+            [],
+            prs,
+            [],
+            {7: ["src/a.py"]},
+            ledger,
+            policy_sha=policy_sha,
+        )
+        assert fresh["action"] == "none"
+        stale = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "n" * 40,
+            [],
+            prs,
+            [],
+            {7: ["src/a.py"]},
+            ledger,
+            policy_sha=policy_sha,
+        )
+        assert stale["action"] == "start"
+        assert stale["item"]["item_key"] == "pr:7"
+        assert stale["item"]["motion"] == "backlog"
+        assert stale["item"]["head_sha"] == head
+
+    def test_dependency_pr_with_stack_disabled_is_not_backlog(self):
+        policy = _policy(motions=["backlog"])
+        prs = [
+            {"number": 3, "title": "bump", "author": "michael-wojcik", "headRefOid": "h" * 40}
+        ]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "tip1",
+            [],
+            prs,
+            [],
+            {3: ["requirements.txt"]},
+            [],
+        )
+        assert result["action"] == "none"
+        assert result["reason"] == "nothing_actionable"
 
 
 class TestCapAndLedgerReaders:
@@ -768,6 +853,18 @@ class TestClassifyBoundary:
             added_lines={"src/x.py": ['api_key = "abcdefgh1234"']},
         )
         assert "secrets" in self._classify(secret_facts)
+        quoted_secret = _facts(
+            files=[_file("src/config.json")],
+            paths=["src/config.json"],
+            numstat={"src/config.json": {"added": 1, "deleted": 0, "binary": False}},
+            added_lines={
+                "src/config.json": [
+                    '"password": "hunter22"',
+                    "'access_token': 'abcdefgh123'",
+                ]
+            },
+        )
+        assert "secrets" in self._classify(quoted_secret)
         deletion_facts = _facts(
             files=[_file("src/x.py")],
             paths=["src/x.py"],
@@ -799,10 +896,44 @@ class TestClassifyBoundary:
             files=[_file("package.json")],
             paths=["package.json"],
             numstat={"package.json": {"added": 1, "deleted": 1, "binary": False}},
-            added_lines={"package.json": ["{"],},
-            deleted_lines={"package.json": ["}"],},
+            added_lines={"package.json": ['"requests": ">= 2.0"']},
+            deleted_lines={"package.json": ['"requests": "1.0.0"']},
         )
         assert "unclassified" in self._classify(facts)
+        unparseable_dep = _facts(
+            files=[_file("pyproject.toml")],
+            paths=["pyproject.toml"],
+            numstat={"pyproject.toml": {"added": 1, "deleted": 1, "binary": False}},
+            added_lines={"pyproject.toml": ['"requests>=notaversion"']},
+            deleted_lines={"pyproject.toml": ['"requests>=1.0.0"']},
+        )
+        assert "unclassified" in self._classify(unparseable_dep)
+
+    def test_structured_manifest_tokens_are_not_unparseable(self):
+        facts = _facts(
+            files=[_file("pyproject.toml")],
+            paths=["pyproject.toml"],
+            numstat={"pyproject.toml": {"added": 5, "deleted": 3, "binary": False}},
+            added_lines={
+                "pyproject.toml": [
+                    "[project]",
+                    "dependencies = [",
+                    '    "widget>=2.0.0",',
+                    "]",
+                    "requires-python = \">=3.12\"",
+                ]
+            },
+            deleted_lines={
+                "pyproject.toml": [
+                    '    "widget>=1.0.0",',
+                    "dependencies = []",
+                    "name = \"demo\"",
+                ]
+            },
+        )
+        classes = self._classify(facts)
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
 
     def test_numstat_raw_path_mismatch_fails_closed_as_unclassified(self):
         missing_numstat = _facts(files=[_file("src/a.py")], paths=["src/a.py"], numstat={})
@@ -953,13 +1084,29 @@ class TestClassifyBoundary:
 
     def test_class_order_is_fixed(self):
         facts = _facts(
-            files=[_file(".claude/settings.json")],
-            paths=[".claude/settings.json"],
-            numstat={".claude/settings.json": {"added": 1, "deleted": 1, "binary": False}},
-            added_lines={".claude/settings.json": ['api_key = "abcdefgh1234"']},
+            files=[
+                _file("CHANGELOG.md"),
+                _file(".claude/settings.json"),
+            ],
+            paths=["CHANGELOG.md", ".claude/settings.json"],
+            numstat={
+                "CHANGELOG.md": {"added": 2, "deleted": 0, "binary": False},
+                ".claude/settings.json": {"added": 1, "deleted": 0, "binary": False},
+            },
+            added_lines={
+                "CHANGELOG.md": ["## v1"],
+                ".claude/settings.json": ['api_key = "abcdefgh1234"'],
+            },
         )
         classes = self._classify(facts)
-        assert classes == sorted(classes, key=auto_mode.BOUNDARY_CLASS_ORDER.index)
+        # Literal order, deliberately not alphabetical: permissions, secrets,
+        # releases, then the CI-script judge class (.claude/**).
+        assert classes == [
+            "permissions",
+            "secrets",
+            "releases",
+            "ci_scripts_instructions",
+        ]
 
 
 # ---------------------------------------------------------------------------
@@ -1047,6 +1194,17 @@ class TestGateDecision:
         ]
         result = self._decide(ledger)
         assert result["reasons"] == ["check_failed", "review_not_merge_ready"]
+
+    def test_missing_or_unknown_check_result_denies_as_check_failed(self):
+        for result_value in (None, "unknown"):
+            ledger = self._passing_ledger()
+            if result_value is None:
+                ledger[0].pop("result")
+            else:
+                ledger[0]["result"] = result_value
+            result = self._decide(ledger)
+            assert result["decision"] == "deny", result_value
+            assert result["reasons"] == ["check_failed"], result_value
 
     def test_boundary_denies_with_passing_receipts(self):
         facts = _facts(
@@ -1322,6 +1480,60 @@ class TestParserHardeningMatrix:
             with pytest.raises(ValueError):
                 auto_mode.parse_numstat(bad)
 
+    def test_header_path_strips_git_trailing_tab_for_spaced_paths(self):
+        assert auto_mode._header_path("--- a/my test.py\t", "a/") == "my test.py"
+        assert auto_mode._header_path("+++ b/my test.py\t", "b/") == "my test.py"
+        assert (
+            auto_mode._header_path('--- "a/a \\"b c.txt"\t', "a/") == 'a "b c.txt'
+        )
+
+    def test_spaced_path_diff_lines_keys_match_repo_paths(self):
+        diff = (
+            "diff --git a/tests/my test.py b/tests/my test.py\n"
+            "--- a/tests/my test.py\t\n"
+            "+++ b/tests/my test.py\t\n"
+            "@@ -1,4 +1,1 @@\n"
+            "-def test_a():\n"
+            "-    assert 1\n"
+            "-    assert 2\n"
+            "-    assert 3\n"
+            "+def test_a():\n"
+        )
+        added, deleted = auto_mode.parse_diff_lines(diff)
+        assert added == {"tests/my test.py": ["def test_a():"]}
+        assert deleted == {"tests/my test.py": ["def test_a():", "    assert 1", "    assert 2", "    assert 3"]}
+        facts = _facts(
+            files=[_file("tests/my test.py")],
+            paths=["tests/my test.py"],
+            numstat={"tests/my test.py": {"added": 1, "deleted": 4, "binary": False}},
+            added_lines=added,
+            deleted_lines=deleted,
+        )
+        classes = auto_mode.classify_boundary(facts, _policy())
+        assert "fewer_tests" in classes
+        assert "unclassified" not in classes
+
+    def test_quoted_spaced_path_header_is_unquoted(self):
+        diff = (
+            'diff --git "a/tests/q \\"uote\\" name.py" "b/tests/q \\"uote\\" name.py"\n'
+            '--- "a/tests/q \\"uote\\" name.py"\t\n'
+            '+++ "b/tests/q \\"uote\\" name.py"\t\n'
+            "@@ -1,2 +1,1 @@\n-a\n-b\n+c\n"
+        )
+        added, deleted = auto_mode.parse_diff_lines(diff)
+        path = 'tests/q "uote" name.py'
+        assert added == {path: ["c"]}
+        assert deleted == {path: ["a", "b"]}
+
+    def test_multiple_merge_bases_fail_closed_without_diffing(self, tmp_path):
+        facts = auto_mode._collect_diff_facts(
+            tmp_path, ["a" * 40, "b" * 40], "c" * 40
+        )
+        assert facts["files"] == []
+        assert "2 merge bases" in facts["diff_error"]
+        classes = auto_mode.classify_boundary(facts, _policy())
+        assert classes == ["unclassified"]
+
 
 # ---------------------------------------------------------------------------
 # Boundary classifier hardening matrix and gate ordering
@@ -1331,6 +1543,26 @@ class TestParserHardeningMatrix:
 class TestBoundaryHardeningMatrix:
     def _classify(self, facts, policy=None):
         return auto_mode.classify_boundary(facts, policy or _policy())
+
+    def test_top_level_module_and_venv_paths_are_boundary(self):
+        for path in ("pact-plugin/pytest.py", "pact-plugin/pytest/__init__.py", ".venv/bin/python"):
+            facts = _facts(
+                files=[_file(path)],
+                paths=[path],
+                numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+                added_lines={path: ["x"]},
+            )
+            assert "ci_scripts_instructions" in self._classify(facts), path
+
+    def test_added_or_deleted_key_drift_fails_closed_as_unclassified(self):
+        drifted = _facts(
+            files=[_file("tests/my test.py")],
+            paths=["tests/my test.py"],
+            numstat={"tests/my test.py": {"added": 1, "deleted": 2, "binary": False}},
+            added_lines={"tests/my test.py\t": ["x"]},
+            deleted_lines={"tests/my test.py\t": ["a", "b"]},
+        )
+        assert "unclassified" in self._classify(drifted)
 
     def test_submodule_mode_fails_closed_as_unclassified(self):
         path = "vendor/sub"
@@ -1601,6 +1833,12 @@ class TestLeaseEdgeMatrix:
         for lease in ({"expires_at": "not-a-date"}, {}, "lease", None):
             assert auto_mode.lease_is_live(lease) is False
 
+    def test_null_or_non_object_state_is_state_unwritable(self):
+        for data in (None, [], "x", {"schema_version": 2, "lease": None}):
+            with pytest.raises(auto_mode.FactError) as exc:
+                auto_mode._normalize_state(data)
+            assert exc.value.code == "state_unwritable"
+
 
 class TestGlobEdges:
     def test_character_classes_negation_and_single_wildcard(self):
@@ -1785,10 +2023,31 @@ class TestSelectNextSkippedSurfaces:
             policy, _main_health(), "tip1", [], [], alerts, {}, []
         )
         assert result["action"] == "start"
-        assert result["item"]["item_key"] == "security:alert:12"
+        assert result["item"]["item_key"] == "security:alert:code-scanning:12"
         assert result["item"]["motion"] == "security"
         assert result["item"]["title"] == "C"
         assert result["item"]["target_id"] == "12"
+
+    def test_same_number_alerts_from_two_sources_have_distinct_keys(self):
+        policy = _policy(motions=["security"], security_source="alerts")
+        alerts = [
+            {"id": "1", "source": "dependabot", "number": 1, "title": "D"},
+            {"id": "1", "source": "code-scanning", "number": 1, "title": "C"},
+        ]
+        first = auto_mode.select_next(
+            policy, _main_health(), "tip1", [], [], alerts, {}, []
+        )
+        first_key = first["item"]["item_key"]
+        assert first_key == "security:alert:code-scanning:1"
+        ledger = [
+            _row("job", job_id="j1", item_key=first_key, motion="security", opens_pr=True),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+        ]
+        second = auto_mode.select_next(
+            policy, _main_health(), "tip1", [], [], alerts, {}, ledger
+        )
+        assert second["action"] == "start"
+        assert second["item"]["item_key"] == "security:alert:dependabot:1"
 
     def test_parked_alert_is_reported_in_skipped(self):
         policy = _policy(motions=["security"], security_source="alerts")
@@ -1796,7 +2055,7 @@ class TestSelectNextSkippedSurfaces:
         ledger = [
             _row(
                 "park",
-                item_key="security:alert:11",
+                item_key="security:alert:dependabot:11",
                 needs="owner",
                 tried="t",
                 recommendation="r",
@@ -1808,7 +2067,7 @@ class TestSelectNextSkippedSurfaces:
         assert result["action"] == "none"
         assert result["reason"] == "parked_skip"
         assert any(
-            entry["item_key"] == "security:alert:11"
+            entry["item_key"] == "security:alert:dependabot:11"
             and entry["reason"] == "parked_skip"
             for entry in result["skipped"]
         )

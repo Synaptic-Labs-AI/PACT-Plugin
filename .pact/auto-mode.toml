@@ -19,6 +19,11 @@ judges = [
   "pact-plugin/protocols/pact-ct-teachback.md",
   "pact-plugin/commands/peer-review.md",
   "pact-plugin/commands/plan-mode.md",
+  "pact-plugin/commands/auto-mode.md",
+  "pact-plugin/commands/orchestrate.md",
+  "pact-plugin/commands/comPACT.md",
+  "pact-plugin/skills/worktree-setup/SKILL.md",
+  "pact-plugin/agents/**",
 ]
 boundary_extra_paths = []
 rules = [
@@ -44,6 +49,30 @@ timeout_seconds = 600
 
 [[checks]]
 name = "instruction-tests"
-run = "files=$(git diff --name-only origin/main...HEAD -- pact-plugin/agents pact-plugin/commands pact-plugin/protocols pact-plugin/skills); mods=$(for f in $files; do case \"$f\" in *.md) r=${f#pact-plugin/}; grep -rl --include=\"*.py\" \"$r\" pact-plugin/tests/ 2>/dev/null;; esac; done | sed \"s|^pact-plugin/||\" | sort -u); if [ -n \"$mods\" ]; then cd pact-plugin && ../.venv/bin/python -m pytest $mods -q; fi"
+run = '''
+set -e
+files=$(git diff --name-only origin/main...HEAD -- pact-plugin/agents pact-plugin/commands pact-plugin/protocols pact-plugin/skills) || exit 1
+[ -n "$files" ] || exit 0
+mds=$(printf '%s\n' "$files" | grep '\.md$' || true)
+mods=""
+if printf '%s\n' "$files" | grep -q '^pact-plugin/protocols/'; then
+  mods="pact-plugin/tests/test_audit_protocol.py"
+fi
+hits=$(printf '%s\n' "$mds" | while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  rel=${f#pact-plugin/}
+  base=${f##*/}
+  grep -rlF --include="*.py" -e "$rel" -e "$base" pact-plugin/tests/ || true
+done)
+mods=$(printf '%s\n' $mods $hits | sed 's|^pact-plugin/||' | sort -u)
+if [ -z "$mods" ]; then
+  if [ -n "$mds" ]; then
+    echo "instruction-tests: instruction files changed but no test module selected" >&2
+    exit 1
+  fi
+  exit 0
+fi
+cd pact-plugin && ../.venv/bin/python -P -m pytest -p no:randomly $mods -q
+'''
 paths = ["pact-plugin/agents/**", "pact-plugin/commands/**", "pact-plugin/protocols/**", "pact-plugin/skills/**"]
 timeout_seconds = 1800

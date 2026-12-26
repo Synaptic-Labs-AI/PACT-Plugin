@@ -119,6 +119,9 @@ def _run_cli(args, env, cwd):
         "pact-plugin/tests/.pytest.ini",
         "pact-plugin/.ruff.toml",
         "pact-plugin/tests/ruff.toml",
+        ".venv/bin/python",
+        "pact-plugin/pytest.py",
+        "pact-plugin/pytest/__init__.py",
     ],
 )
 def test_check_refuses_preflight_for_auto_loaded_config(tmp_path, config_path):
@@ -159,6 +162,7 @@ def test_check_refuses_preflight_for_auto_loaded_config(tmp_path, config_path):
     env = dict(os.environ)
     env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
     env["FAKE_GH_STATE"] = str(state_file)
+    env["PACT_AUTO_MODE_ALLOW_POLICY_REF"] = "1"
     env.pop("GIT_DIR", None)
     state_dir = tmp_path / "state"
     common = ["--state-dir", str(state_dir), "--policy-ref", "main", "--repo", str(repo)]

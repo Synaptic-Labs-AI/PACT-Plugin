@@ -17,7 +17,8 @@ Globals (accepted before or after the subcommand):
   --state-dir <path>   state root override (default:
                        ~/.claude/pact-auto-mode/<host>/<owner>/<repo>/)
   --policy-ref <ref>   read the policy from a git ref instead of the live
-                       default-branch tip (tests/offline seam)
+                       default-branch tip (tests/offline seam; requires
+                       PACT_AUTO_MODE_ALLOW_POLICY_REF=1)
 
 Subcommands: policy, begin, end, heartbeat, select, job, job-end, check,
 review, gate, park, answer, status, dry-run, digest.
@@ -41,9 +42,10 @@ state_unwritable, ref_unreadable (and unexpected_error for a crash, which the
 orchestrator treats as unreadable).
 
 Policy safety: policy is read only from the live default-branch tip via the
-GitHub contents API (or --policy-ref); a change under review can never loosen
-the rule that judges it. Receipts pin head, live base-branch tip, and
-policy_sha. The gate always evaluates the R11 boundary classifier.
+GitHub contents API (or the env-gated tests/offline --policy-ref seam); a
+change under review can never loosen the rule that judges it. Receipts pin
+head, live base-branch tip, and policy_sha. The gate always evaluates the R11
+boundary classifier.
 """
 
 from __future__ import annotations
@@ -79,7 +81,7 @@ CANONICAL_MOTIONS = ("main-red", "bugs", "security", "backlog", "stack", "climb"
 LEASE_TTL_SECONDS = 3 * 60 * 60
 LEASE_TTL = timedelta(seconds=LEASE_TTL_SECONDS)
 
-STAGES = ("planned", "implemented", "reviewed", "gated")
+STAGES = ("planned", "implemented", "reviewed")
 JOB_OUTCOMES = ("merge-ready", "parked", "denied", "abandoned")
 PARK_NEEDS = ("owner", "boundary", "access", "later")
 REVIEW_VERDICTS = ("merge-ready", "changes-requested")
@@ -221,12 +223,18 @@ CI_SCRIPT_JUDGE_GLOBS = (
     ".github/**",
     ".claude/**",
     ".cursor/**",
+    ".venv/**",
     "scripts/**",
     "pact-plugin/scripts/**",
     "pact-plugin/hooks/**",
     "pact-plugin/tests/**",
     "pact-plugin/conftest.py",
     "pact-plugin/pyrightconfig.json",
+    # Top-level modules/packages under pact-plugin shadow stdlib or installed
+    # imports (pact-plugin/pytest.py wins `python -m pytest` from that cwd);
+    # anything there is executable input when a policy check runs.
+    "pact-plugin/*.py",
+    "pact-plugin/*/__init__.py",
     "pyproject.toml",
     "constraints-ci.in",
     "constraints-ci.txt",
@@ -268,7 +276,6 @@ CI_SCRIPT_JUDGE_GLOBS = (
 STACK_DEPENDENCY_BOT_LOGINS = ("dependabot[bot]", "renovate[bot]")
 
 SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
-SHA_OR_SHORT_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 SLUG_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 HOST_RE = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
 
@@ -287,7 +294,7 @@ _DATA_DELETION_PATTERNS = (
 _SECRET_PATTERNS = (
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     re.compile(
-        r"(?i)(?:api[_-]?key|secret|password|access[_-]?token)\w*\s*[:=]\s*[\"'][^\"']{8,}[\"']"
+        r"(?i)(?:api[_-]?key|secret|password|access[_-]?token)\w*[\"']?\s*[:=]\s*[\"'][^\"']{8,}[\"']"
     ),
     re.compile(r"\b(?:ghp_|gho_|github_pat_)\w+"),
 )
@@ -298,8 +305,14 @@ _BILLING_RE = re.compile(
 )
 
 _REQ_PAIR_RE = re.compile(
-    r"^([A-Za-z0-9_.\-\[\]]+)\s*(?:==|>=|<=|~=|!=|>|<)\s*([0-9][0-9A-Za-z.\-+]*)"
+    r"""^["']?([A-Za-z0-9_.\-\[\]]+)\s*(?:==|>=|<=|~=|!=|>|<)\s*([0-9][0-9A-Za-z.\-+]*)"""
 )
+_DEP_OP_RE = re.compile(
+    r"""^["']?[A-Za-z0-9_.\-\[\]]+\s*(?:==|>=|<=|~=|!=|>|<)"""
+)
+_DEP_URL_RE = re.compile(r"""^["']?[A-Za-z0-9_.\-\[\]]+\s*@\s*\S+""")
+_DEP_KEYVAL_RE = re.compile(r"""^["']?([A-Za-z0-9_.\-]+)["']?\s*[:=]\s*(.+)$""")
+_DEP_VALUE_RE = re.compile(r"""^["']\s*[~^>=<]*\s*[0-9]""")
 _KEY_PAIR_RE = re.compile(
     r"""^["']?([A-Za-z0-9_.\-]+)["']?\s*[:=]\s*["'][~^>=<]*([0-9][0-9A-Za-z.\-+]*)"""
 )
@@ -370,10 +383,6 @@ def _is_int(value) -> bool:
 
 def _is_sha(value) -> bool:
     return isinstance(value, str) and SHA_RE.match(value) is not None
-
-
-def _is_sha_or_short(value) -> bool:
-    return isinstance(value, str) and SHA_OR_SHORT_RE.match(value) is not None
 
 
 def _validate_slug_segments(owner: str, name: str) -> None:
@@ -826,7 +835,7 @@ def _load_policy_live(ctx: "Context") -> dict:
         ctx.repo,
         [
             "api",
-            f"repos/{owner}/{name}/contents/{PINNED_POLICY_PATH}?ref={quote(branch, safe='')}",
+            f"repos/{owner}/{name}/contents/{PINNED_POLICY_PATH}?ref={quote(branch, safe='/')}",
         ],
         code="policy_unreadable",
         timeout=30,
@@ -846,7 +855,7 @@ def _load_policy_live(ctx: "Context") -> dict:
         raise FactError("policy_unreadable", f"policy content could not be decoded: {exc}")
     ref_data = _gh_json(
         ctx.repo,
-        ["api", f"repos/{owner}/{name}/git/ref/heads/{quote(branch, safe='')}"],
+        ["api", f"repos/{owner}/{name}/git/ref/heads/{quote(branch, safe='/')}"],
         code="policy_unreadable",
         timeout=30,
     )
@@ -933,8 +942,6 @@ def _lease_is_valid_shape(lease) -> bool:
 
 
 def _normalize_state(data) -> dict:
-    if data is None:
-        return {"schema_version": 1, "lease": None}
     if not isinstance(data, dict) or data.get("schema_version") != 1:
         raise FactError("state_unwritable", "state.json has a missing or unsupported schema_version")
     lease = data.get("lease")
@@ -949,7 +956,7 @@ def _read_state_readonly(root: Path) -> dict:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return {"schema_version": 1, "lease": None}
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise FactError("state_unwritable", f"state.json unreadable: {exc}")
     try:
         data = json.loads(text)
@@ -1050,7 +1057,7 @@ def read_ledger(root: Path) -> list[dict]:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return []
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise FactError("ledger_corrupt", f"ledger.jsonl unreadable: {exc}")
     rows = []
     for lineno, line in enumerate(text.splitlines(), start=1):
@@ -1141,14 +1148,6 @@ def merge_ready_item_keys(ledger: list[dict]) -> set[str]:
     return out
 
 
-def job_outcome(ledger: list[dict], job_id: str):
-    outcome = None
-    for row in ledger:
-        if row.get("event") == "job-end" and row.get("job_id") == job_id:
-            outcome = row.get("outcome")
-    return outcome
-
-
 def unfinished_jobs(ledger: list[dict]) -> list[dict]:
     closed = closed_job_ids(ledger)
     return [
@@ -1220,6 +1219,24 @@ def latest_park_row(item_key: str, ledger: list[dict]):
     if last is not None and last.get("event") == "park":
         return last
     return None
+
+
+def latest_answer_row(item_key: str, ledger: list[dict]):
+    """The latest `answer` row for an item, or None."""
+    found = None
+    for row in ledger:
+        if row.get("event") == "answer" and row.get("item_key") == item_key:
+            found = row
+    return found
+
+
+def alert_item_key(alert: dict) -> str | None:
+    """Stable alert item key: `security:alert:<source>:<number>` (id fallback)."""
+    number = alert.get("number")
+    ident = str(number) if number is not None else alert.get("id")
+    if ident is None:
+        return None
+    return f"security:alert:{alert.get('source') or ''}:{ident}"
 
 
 def known_item(item_key: str, ledger: list[dict]) -> bool:
@@ -1329,6 +1346,7 @@ def _job_view(job: dict) -> dict:
         "pr": job.get("pr"),
         "head_sha": job.get("head_sha"),
         "base_sha": job.get("base_sha"),
+        "review_doc": job.get("review_doc"),
         "run_id": job.get("run_id"),
     }
 
@@ -1347,6 +1365,8 @@ def _job_summary(job: dict) -> dict:
 def _main_health_brief(main_health: dict) -> dict:
     return {
         "state": main_health.get("state"),
+        "check_runs": main_health.get("check_runs"),
+        "local_checks": main_health.get("local_checks"),
         "tip": main_health.get("tip"),
         "failing_checks": main_health.get("failing_checks") or [],
     }
@@ -1589,6 +1609,7 @@ def build_observation(ctx: "Context", policy: dict, ledger: list[dict]) -> dict:
         "owner": owner,
         "repo": name,
         "slug": info["slug"],
+        "host": info.get("host") or "github.com",
         "default_branch": branch,
         "default_tip": tip,
         "check_runs": _fetch_check_runs(ctx.repo, owner, name, tip),
@@ -1598,8 +1619,14 @@ def build_observation(ctx: "Context", policy: dict, ledger: list[dict]) -> dict:
         "alerts": [],
     }
     effective = policy["effective"]
-    if "stack" in effective["motions"]:
+    if "stack" in effective["motions"] or "backlog" in effective["motions"]:
         owned = owned_pr_numbers(ledger)
+        stale_owned = {
+            entry["pr"]
+            for entry in gate_allow_open_prs(
+                ledger, observation["open_prs"], tip, policy["policy_sha"]
+            )["stale"]
+        }
         trusted = {author.lower() for author in effective["trusted_authors"]}
         pr_files: dict[int, list[str]] = {}
         for entry in observation["open_prs"]:
@@ -1607,7 +1634,7 @@ def build_observation(ctx: "Context", policy: dict, ledger: list[dict]) -> dict:
             login = (entry.get("author") or "").lower()
             if not isinstance(number, int):
                 continue
-            if number in owned:
+            if number in owned and number not in stale_owned:
                 continue
             if login not in trusted:
                 continue
@@ -1815,7 +1842,6 @@ def select_next(
                 {"item_key": f"pr:{number}", "motion": None, "reason": "untrusted_author"}
             )
 
-    in_flight_keys = {job.get("item_key") for job in in_flight}
     all_job_keys = all_job_item_keys(ledger)
     merge_ready_keys = merge_ready_item_keys(ledger)
     open_issue_numbers = set()
@@ -1824,19 +1850,29 @@ def select_next(
             open_issue_numbers.add(int(entry.get("number")))
         except (TypeError, ValueError):
             pass
-    open_alert_ids = {
-        str(alert.get("id")) for alert in alerts if alert.get("id") is not None
+    open_alert_keys = {
+        key for key in (alert_item_key(alert) for alert in alerts) if key is not None
     }
-    merge_ready_prs = {
-        entry["pr"]
-        for entry in gate_allow_open_prs(ledger, prs, default_tip, policy_sha)["fresh"]
-    }
+    gate_state = gate_allow_open_prs(ledger, prs, default_tip, policy_sha)
+    merge_ready_prs = {entry["pr"] for entry in gate_state["fresh"]}
+    stale_prs = {entry["pr"] for entry in gate_state["stale"]}
 
     def skip_reason(item_key: str):
-        if item_key in in_flight_keys:
-            return "in_flight"
         if parked_unanswered(item_key, ledger):
             return "parked_skip"
+        if item_key.startswith("pr:"):
+            try:
+                number = int(item_key.split(":", 1)[1])
+            except ValueError:
+                return None
+            if number in stale_prs:
+                # A stale gate allow is re-gateable as pr:<n>, not settled.
+                return None
+            if item_key in merge_ready_keys:
+                return "settled"
+            if number not in pr_by_number or number in merge_ready_prs:
+                return "settled"
+            return None
         if item_key in merge_ready_keys:
             return "settled"
         if item_key.startswith("issue:"):
@@ -1846,15 +1882,8 @@ def select_next(
                 return None
             if number not in open_issue_numbers:
                 return "settled"
-        if item_key.startswith("pr:"):
-            try:
-                number = int(item_key.split(":", 1)[1])
-            except ValueError:
-                return None
-            if number not in pr_by_number or number in merge_ready_prs:
-                return "settled"
         if item_key.startswith("security:alert:"):
-            if item_key.split(":", 2)[2] not in open_alert_ids:
+            if item_key not in open_alert_keys:
                 return "settled"
         return None
 
@@ -1862,6 +1891,10 @@ def select_next(
         skipped.append({"item_key": item_key, "motion": motion, "reason": reason})
 
     def started(item: dict) -> dict:
+        answer = latest_answer_row(item["item_key"], ledger)
+        if answer is not None:
+            item = dict(item)
+            item["owner_answer"] = {"text": answer.get("text"), "at": answer.get("at")}
         return {
             "action": "start",
             "job": None,
@@ -1884,10 +1917,13 @@ def select_next(
             "pr_number": None,
             "tip_sha": None,
             "target_id": None,
+            "head_sha": None,
         }
 
     def pr_item(pr: dict, motion: str) -> dict:
         number = int(pr["number"])
+        head_sha = pr.get("headRefOid")
+        head_sha = head_sha.lower() if isinstance(head_sha, str) and head_sha else None
         return {
             "item_key": f"pr:{number}",
             "motion": motion,
@@ -1898,6 +1934,7 @@ def select_next(
             "pr_number": number,
             "tip_sha": None,
             "target_id": None,
+            "head_sha": head_sha,
         }
 
     sorted_issues = sorted(issues, key=lambda entry: int(entry.get("number", 0)))
@@ -1923,6 +1960,7 @@ def select_next(
                 "pr_number": None,
                 "tip_sha": tip,
                 "target_id": None,
+                "head_sha": None,
             }
             reason = skip_reason(key)
             if reason == "parked_skip":
@@ -1935,14 +1973,16 @@ def select_next(
             if motion == "security" and policy["security_source"] == "alerts":
                 for alert in sorted(
                     alerts,
-                    key=lambda entry: (str(entry.get("source", "")), str(entry.get("id", ""))),
+                    key=lambda entry: (
+                        str(entry.get("source") or ""),
+                        str(entry.get("number", entry.get("id", ""))),
+                    ),
                 ):
-                    ident = alert.get("id")
-                    if ident is None:
+                    key = alert_item_key(alert)
+                    if key is None:
                         continue
                     if motion not in classify_motion({"kind": "alert"}, policy):
                         continue
-                    key = f"security:alert:{ident}"
                     reason = skip_reason(key)
                     if reason == "parked_skip":
                         record_skip(key, motion, reason)
@@ -1958,7 +1998,8 @@ def select_next(
                             "issue_number": None,
                             "pr_number": None,
                             "tip_sha": None,
-                            "target_id": str(ident),
+                            "target_id": key.rsplit(":", 1)[1],
+                            "head_sha": None,
                         }
                     )
                 continue
@@ -1989,7 +2030,7 @@ def select_next(
                         "number": number,
                         "labels": entry.get("labels") or [],
                         "author": entry.get("author") or "",
-                        "owned": number in owned,
+                        "owned": number in owned and number not in stale_prs,
                         "files": files,
                     }
                     if motion not in classify_motion(candidate, policy):
@@ -2025,6 +2066,7 @@ def select_next(
                         "pr_number": None,
                         "tip_sha": None,
                         "target_id": target_id,
+                        "head_sha": None,
                     }
                 )
             continue
@@ -2051,6 +2093,7 @@ def select_next(
                     "pr_number": None,
                     "tip_sha": None,
                     "target_id": None,
+                    "head_sha": None,
                 }
             )
 
@@ -2230,6 +2273,11 @@ def _unquote_c_path(token: str) -> str:
 def _header_path(line: str, prefix: str):
     """Return the repo path from a `--- <old>` / `+++ <new>` header, or None for /dev/null."""
     raw = line[4:]
+    # Git appends one TAB after an unquoted OR C-quoted header path that
+    # contains whitespace. A real path ending in TAB is C-quoted, so stripping
+    # one trailing TAB here never shortens a name.
+    if raw.endswith("\t"):
+        raw = raw[:-1]
     if raw.startswith('"'):
         decoded = _unquote_c_path(raw)
         if decoded == "/dev/null":
@@ -2402,6 +2450,31 @@ def _is_effective_line(line: str) -> bool:
     return True
 
 
+def _looks_like_dependency_declaration(line: str) -> bool:
+    """True when a manifest line reads as a dependency pin that failed to parse.
+
+    Structural tokens (`[section]`, brackets, bare strings inside arrays) are
+    not dependency declarations; a version-pin-shaped line that `_parse_dep_pair`
+    could not read is the fail-closed case.
+    """
+    text = line.strip().rstrip(",").strip()
+    if not text:
+        return False
+    if _DEP_OP_RE.match(text):
+        return True
+    if _DEP_URL_RE.match(text):
+        return True
+    if text.startswith(("git+", "http://", "https://", "file:")):
+        return True
+    match = _DEP_KEYVAL_RE.match(text)
+    if match:
+        value = match.group(2).strip()
+        if value.startswith("{"):
+            return "version" in value
+        return bool(_DEP_VALUE_RE.match(value))
+    return False
+
+
 def _analyse_manifests(paths, added, deleted):
     major = False
     unparseable = False
@@ -2421,7 +2494,8 @@ def _analyse_manifests(paths, added, deleted):
                     continue
                 pair = _parse_dep_pair(stripped)
                 if pair is None:
-                    unparseable = True
+                    if _looks_like_dependency_declaration(stripped):
+                        unparseable = True
                     continue
                 bucket.setdefault(pair[0], []).append(pair[1])
         for dep_name, new_versions in new_pairs.items():
@@ -2450,9 +2524,10 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
     (`git diff --no-renames -U0`), counting effective lines and excluding
     blank, comment-only and import-only lines; a deleted test file is
     fewer_tests directly. major_updates parses dependency lines from the
-    manifest diffs; an unparseable manifest line fails closed as unclassified.
-    Any raw-diff path absent from numstat, or numstat path absent from the raw
-    diff, also fails closed as unclassified.
+    manifest diffs; a dependency-looking line that fails to parse fails closed
+    as unclassified while structural tokens are ignored. Any raw-diff path
+    absent from numstat, or numstat path absent from the raw diff, also fails
+    closed as unclassified.
     """
     files = diff_facts.get("files") or []
     paths = [entry["path"] for entry in files] or list(diff_facts.get("paths") or [])
@@ -2463,6 +2538,8 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
 
     matched = {name: False for name in BOUNDARY_CLASS_ORDER}
     if set(paths) != set(numstat):
+        matched["unclassified"] = True
+    if set(added) - set(paths) or set(deleted) - set(paths):
         matched["unclassified"] = True
 
     if any(_matches_any(PERMISSION_GLOBS, path) for path in paths):
@@ -2586,7 +2663,7 @@ def gate_decision(
             reasons.add("moved_base")
         if receipt.get("policy_sha") != policy_sha:
             reasons.add("policy_changed")
-        if receipt.get("result") == "fail":
+        if receipt.get("result") != "pass":
             reasons.add("check_failed")
 
     review = latest_receipt(ledger, kind="review", pr=pr)
@@ -2703,30 +2780,12 @@ def _ensure_commit_local(repo: Path, sha: str, ref_name: str | None = None) -> N
     )
 
 
-def _merge_base(repo: Path, base_sha: str, head_sha: str) -> str:
-    proc = _git(repo, ["merge-base", base_sha, head_sha], code="ref_unreadable", text=True)
-    if proc.returncode != 0 or not proc.stdout.strip():
+def _merge_bases(repo: Path, base_sha: str, head_sha: str) -> list[str]:
+    proc = _git(repo, ["merge-base", "--all", base_sha, head_sha], code="ref_unreadable", text=True)
+    lines = [line.strip() for line in (proc.stdout or "").splitlines() if line.strip()]
+    if proc.returncode != 0 or not lines:
         raise FactError("ref_unreadable", f"git merge-base {base_sha} {head_sha} failed")
-    return proc.stdout.strip().splitlines()[0]
-
-
-def _verify_worktree_at_head(repo: Path, head_sha: str) -> None:
-    proc = _git(repo, ["rev-parse", "HEAD"], code="ref_unreadable", text=True)
-    if proc.returncode != 0:
-        raise FactError("ref_unreadable", f"cannot resolve HEAD in {repo}")
-    actual = proc.stdout.strip()
-    status = _git(
-        repo, ["status", "--porcelain", "--untracked-files=no"], code="ref_unreadable", text=True
-    )
-    if status.returncode != 0:
-        raise FactError("ref_unreadable", "git status failed")
-    if actual != head_sha:
-        raise DenyError(
-            ["dirty_tree"],
-            {"detail": f"repository HEAD {actual} does not match expected head {head_sha}"},
-        )
-    if (status.stdout or "").strip():
-        raise DenyError(["dirty_tree"], {"detail": "working tree has uncommitted changes"})
+    return lines
 
 
 def _main_checkout_root(repo: Path) -> Path | None:
@@ -2792,7 +2851,69 @@ def _run_policy_check(cwd: Path, check: dict) -> dict:
     }
 
 
-def _collect_diff_facts(repo: Path, merge_base: str, head_sha: str) -> dict:
+def _run_checks_in_fresh_worktree(ctx: "Context", head_sha: str, checks) -> list[dict]:
+    """Run policy checks in a fresh detached worktree checked out at head_sha.
+
+    The worktree holds only the committed tree at head_sha, so untracked or
+    ignored files in the job worktree can never execute; the trusted main
+    checkout's .venv is symlinked in when present. Cleanup runs in `finally`.
+    """
+    temp_root = None
+    worktree_added = False
+    try:
+        temp_root = Path(tempfile.mkdtemp(prefix="pact-auto-mode-check-"))
+        worktree = temp_root / "wt"
+        add = _git(
+            ctx.repo,
+            ["worktree", "add", "--detach", str(worktree), head_sha],
+            code="ref_unreadable",
+            timeout=120,
+            text=True,
+        )
+        if add.returncode != 0:
+            raise FactError(
+                "ref_unreadable",
+                f"git worktree add failed: {(add.stderr or '').strip()[:200]}",
+            )
+        worktree_added = True
+        main_root = _main_checkout_root(ctx.repo)
+        if main_root is not None and (main_root / ".venv").exists():
+            try:
+                os.symlink(str(main_root / ".venv"), str(worktree / ".venv"))
+            except OSError as exc:
+                raise FactError("ref_unreadable", f"cannot link .venv into check worktree: {exc}")
+        return [_run_policy_check(worktree, check) for check in checks]
+    finally:
+        if worktree_added and temp_root is not None:
+            try:
+                _git(
+                    ctx.repo,
+                    ["worktree", "remove", "--force", str(temp_root / "wt")],
+                    code="ref_unreadable",
+                    timeout=120,
+                )
+            except FactError:
+                pass
+            try:
+                _git(ctx.repo, ["worktree", "prune"], code="ref_unreadable", timeout=60)
+            except FactError:
+                pass
+        if temp_root is not None:
+            shutil.rmtree(temp_root, ignore_errors=True)
+
+
+def _collect_diff_facts(repo: Path, merge_bases, head_sha: str) -> dict:
+    bases = [merge_bases] if isinstance(merge_bases, str) else list(merge_bases or [])
+    if len(bases) != 1:
+        return {
+            "files": [],
+            "paths": [],
+            "numstat": {},
+            "added_lines": {},
+            "deleted_lines": {},
+            "diff_error": f"criss-cross merge: {len(bases)} merge bases ({', '.join(bases)})",
+        }
+    merge_base = bases[0]
     diff_error = None
     try:
         raw = _git(
@@ -3084,6 +3205,7 @@ def cmd_job(ctx: Context, args):
                 "pr": args.pr,
                 "head_sha": args.head,
                 "base_sha": args.base,
+                "review_doc": args.review_doc,
             }
         else:
             job_id = existing["job_id"]
@@ -3102,6 +3224,7 @@ def cmd_job(ctx: Context, args):
                     "pr",
                     "head_sha",
                     "base_sha",
+                    "review_doc",
                 )
             }
             if args.motion is not None:
@@ -3124,6 +3247,8 @@ def cmd_job(ctx: Context, args):
                 record["head_sha"] = args.head
             if args.base is not None:
                 record["base_sha"] = args.base
+            if args.review_doc is not None:
+                record["review_doc"] = args.review_doc
         if record["motion"] not in policy["effective"]["motions"]:
             raise DenyError(
                 ["motion_disabled"],
@@ -3131,7 +3256,7 @@ def cmd_job(ctx: Context, args):
             )
         if parked_unanswered(args.item, ledger):
             raise DenyError(["parked_skip"], {"item_key": args.item})
-        if record.get("opens_pr"):
+        if existing is None and record.get("opens_pr"):
             open_prs = _fetch_open_prs(ctx.repo)
             cap = cap_counts(policy["effective"], ledger, open_prs)
             jobs_map = latest_jobs(ledger)
@@ -3140,7 +3265,9 @@ def cmd_job(ctx: Context, args):
             unfinished_after = sum(
                 1
                 for jid, job in jobs_map.items()
-                if jid not in closed and job.get("opens_pr") and not job.get("pr")
+                if jid not in closed
+                and job.get("opens_pr")
+                and (not job.get("pr") or jid == record["job_id"])
             )
             if cap["open_auto_owned"] + unfinished_after > policy["effective"]["open_pr_cap"]:
                 raise DenyError(["cap_reached"], {"cap": cap})
@@ -3160,6 +3287,7 @@ def cmd_job(ctx: Context, args):
             "pr": record.get("pr"),
             "head_sha": record.get("head_sha"),
             "base_sha": record.get("base_sha"),
+            "review_doc": record.get("review_doc"),
             "at": iso_z(now),
         }
         _append_ledger_unlocked(root, row)
@@ -3199,56 +3327,18 @@ def cmd_job_end(ctx: Context, args):
     return {"job_id": args.job, "outcome": args.outcome}, 0
 
 
+def _require_positive_pr(value) -> None:
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise UsageError("--pr must be a positive integer")
+
+
 def _cmd_check_main(ctx: Context, policy: dict, root: Path, token: str):
     info = ctx.repo_info()
     owner, name, branch = info["owner"], info["repo"], info["default_branch"]
     tip = _gh_base_tip(ctx.repo, owner, name, branch, code="gh_unreadable")
     _ensure_commit_local(ctx.repo, tip, branch)
     checks = policy["effective"]["checks"]
-    results: list[dict] = []
-    temp_root = None
-    worktree_added = False
-    try:
-        temp_root = Path(tempfile.mkdtemp(prefix="pact-auto-mode-main-"))
-        worktree = temp_root / "wt"
-        add = _git(
-            ctx.repo,
-            ["worktree", "add", "--detach", str(worktree), tip],
-            code="ref_unreadable",
-            timeout=120,
-            text=True,
-        )
-        if add.returncode != 0:
-            raise FactError(
-                "ref_unreadable",
-                f"git worktree add failed: {(add.stderr or '').strip()[:200]}",
-            )
-        worktree_added = True
-        main_root = _main_checkout_root(ctx.repo)
-        if main_root is not None and (main_root / ".venv").exists():
-            try:
-                os.symlink(str(main_root / ".venv"), str(worktree / ".venv"))
-            except OSError as exc:
-                raise FactError("ref_unreadable", f"cannot link .venv into main worktree: {exc}")
-        for check in checks:
-            results.append(_run_policy_check(worktree, check))
-    finally:
-        if worktree_added and temp_root is not None:
-            try:
-                _git(
-                    ctx.repo,
-                    ["worktree", "remove", "--force", str(temp_root / "wt")],
-                    code="ref_unreadable",
-                    timeout=120,
-                )
-            except FactError:
-                pass
-            try:
-                _git(ctx.repo, ["worktree", "prune"], code="ref_unreadable", timeout=60)
-            except FactError:
-                pass
-        if temp_root is not None:
-            shutil.rmtree(temp_root, ignore_errors=True)
+    results: list[dict] = _run_checks_in_fresh_worktree(ctx, tip, checks) if checks else []
     failed = any(result["result"] != "pass" for result in results)
     reasons = ["check_failed"] if failed else []
     at = iso_z(utcnow())
@@ -3288,8 +3378,7 @@ def cmd_check(ctx: Context, args):
         return _cmd_check_main(ctx, policy, root, args.token)
 
     if args.pr is not None:
-        if args.pr <= 0:
-            raise UsageError("--pr must be a positive integer")
+        _require_positive_pr(args.pr)
         info = ctx.repo_info()
         pr_view = _gh_pr_view(
             ctx.repo, args.pr, "headRefOid,baseRefOid,baseRefName", code="gh_unreadable"
@@ -3307,18 +3396,22 @@ def cmd_check(ctx: Context, args):
         subject = f"pr:{args.pr}"
         pr_number = args.pr
     else:
-        if not _is_sha_or_short(str(args.head)) or not _is_sha_or_short(str(args.base)):
-            raise UsageError("--head/--base must be commit SHAs")
+        if not _is_sha(str(args.head)) or not _is_sha(str(args.base)):
+            raise UsageError("--head/--base must be full 40-hex commit SHAs")
         head_sha = str(args.head).lower()
         base_sha = str(args.base).lower()
         base_ref = None
         subject = f"head:{head_sha}"
         pr_number = 0
 
+    if not _has_commit(ctx.repo, head_sha):
+        raise FactError(
+            "ref_unreadable",
+            f"head commit {head_sha} is not available locally; fetch the reviewed head before checking",
+        )
     _ensure_commit_local(ctx.repo, base_sha, base_ref)
-    _verify_worktree_at_head(ctx.repo, head_sha)
-    merge_base = _merge_base(ctx.repo, base_sha, head_sha)
-    diff_facts = _collect_diff_facts(ctx.repo, merge_base, head_sha)
+    merge_bases = _merge_bases(ctx.repo, base_sha, head_sha)
+    diff_facts = _collect_diff_facts(ctx.repo, merge_bases, head_sha)
     boundary = classify_boundary(diff_facts, policy["effective"])
     if boundary:
         # Refuse before executing any policy check: a diff crossing the R11
@@ -3329,7 +3422,7 @@ def cmd_check(ctx: Context, args):
         )
     changed = diff_facts["paths"]
     applicable = apply_check_paths(policy["effective"]["checks"], changed)
-    results = [_run_policy_check(ctx.repo, check) for check in applicable]
+    results = _run_checks_in_fresh_worktree(ctx, head_sha, applicable) if applicable else []
     at = iso_z(utcnow())
     rows = [
         {
@@ -3366,6 +3459,7 @@ def cmd_check(ctx: Context, args):
 
 
 def cmd_review(ctx: Context, args):
+    _require_positive_pr(args.pr)
     policy = ctx.policy()
     root = ctx.state_root()
     _require_lease_readonly(root, args.token, utcnow())
@@ -3407,11 +3501,12 @@ def cmd_review(ctx: Context, args):
 
 
 def cmd_gate(ctx: Context, args):
+    pr = args.pr
+    _require_positive_pr(pr)
     policy = ctx.policy()
     root = ctx.state_root()
     _require_lease_readonly(root, args.token, utcnow())
     info = ctx.repo_info()
-    pr = args.pr
     pr_view = _gh_pr_view(
         ctx.repo, pr, "headRefOid,baseRefName,author", code="gh_unreadable"
     )
@@ -3430,8 +3525,8 @@ def cmd_gate(ctx: Context, args):
             f"PR head {head_sha} is not available locally; fetch the job branch before gating",
         )
     _ensure_commit_local(ctx.repo, base_sha, base_ref)
-    merge_base = _merge_base(ctx.repo, base_sha, head_sha)
-    diff_facts = _collect_diff_facts(ctx.repo, merge_base, head_sha)
+    merge_bases = _merge_bases(ctx.repo, base_sha, head_sha)
+    diff_facts = _collect_diff_facts(ctx.repo, merge_bases, head_sha)
     applicable = apply_check_paths(policy["effective"]["checks"], diff_facts["paths"])
     ledger = read_ledger(root)
     decision = gate_decision(
@@ -3717,12 +3812,13 @@ def cmd_digest(ctx: Context, args):
         ledger, observation["open_prs"], observation["default_tip"], policy["policy_sha"]
     )
     pr_to_item = _pr_item_key_map(ledger)
+    host = observation.get("host") or "github.com"
     merge_ready = [
         {
             "pr": entry["pr"],
             "item_key": pr_to_item.get(entry["pr"], f"pr:{entry['pr']}"),
             "title": (pr_by_number.get(entry["pr"]) or {}).get("title", ""),
-            "url": f"https://github.com/{observation['owner']}/{observation['repo']}/pull/{entry['pr']}",
+            "url": f"https://{host}/{observation['owner']}/{observation['repo']}/pull/{entry['pr']}",
             "head_sha": entry["head_sha"],
             "base_sha": entry["base_sha"],
             "policy_sha": entry["policy_sha"],
@@ -3734,7 +3830,7 @@ def cmd_digest(ctx: Context, args):
             "pr": entry["pr"],
             "item_key": pr_to_item.get(entry["pr"], f"pr:{entry['pr']}"),
             "title": (pr_by_number.get(entry["pr"]) or {}).get("title", ""),
-            "url": f"https://github.com/{observation['owner']}/{observation['repo']}/pull/{entry['pr']}",
+            "url": f"https://{host}/{observation['owner']}/{observation['repo']}/pull/{entry['pr']}",
             "reasons": entry["reasons"],
             "gated_head_sha": entry["head_sha"],
             "gated_base_sha": entry["base_sha"],
@@ -3826,7 +3922,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("select", parents=[global_parent])
     p.add_argument("--proposal", default=None)
-    p.add_argument("--token", default=None)
     p.set_defaults(handler=cmd_select)
 
     p = sub.add_parser("job", parents=[global_parent])
@@ -3842,6 +3937,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pr", type=int, default=None)
     p.add_argument("--head", default=None)
     p.add_argument("--base", default=None)
+    p.add_argument("--review-doc", default=None)
     p.set_defaults(handler=cmd_job)
 
     p = sub.add_parser("job-end", parents=[global_parent])
@@ -3911,12 +4007,19 @@ def main(argv=None) -> int:
     except UsageError as exc:
         _emit({"error": "usage", "detail": str(exc)})
         return 2
-    ctx = Context(
-        getattr(args, "repo", os.getcwd()),
-        getattr(args, "state_dir", None),
-        getattr(args, "policy_ref", None),
-    )
     try:
+        if getattr(args, "policy_ref", None) and os.environ.get(
+            "PACT_AUTO_MODE_ALLOW_POLICY_REF"
+        ) != "1":
+            raise UsageError(
+                "--policy-ref is a tests/offline seam; set "
+                "PACT_AUTO_MODE_ALLOW_POLICY_REF=1 to allow it"
+            )
+        ctx = Context(
+            getattr(args, "repo", os.getcwd()),
+            getattr(args, "state_dir", None),
+            getattr(args, "policy_ref", None),
+        )
         payload, code = args.handler(ctx, args)
     except UsageError as exc:
         _emit({"error": "usage", "detail": str(exc)})

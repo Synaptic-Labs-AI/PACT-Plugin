@@ -1,6 +1,6 @@
 ---
 description: Run one on-demand PACT auto-mode pass — select the next eligible item, take it through plan-mode, orchestrate or comPACT, and peer-review in its own worktree, gate the result, and park a merge-ready PR for your merge
-argument-hint: "[status | dry-run | answer <item>]"
+argument-hint: "[status | dry-run | answer <item> <text>]"
 ---
 
 ## What this command is for
@@ -24,7 +24,10 @@ Read `$ARGUMENTS`:
 Every subcommand prints one JSON object on stdout. Branch on the JSON fields, not on the exit code alone:
 
 - exit 0 — done, `allow`, or no item (`action: "none"`).
-- exit 1 — deny or refusal; `reasons` lists the reasons.
+- exit 1 — deny or refusal; `reasons` lists the reasons. Exit 1 is a decision, not a run-stopping error unless a step says so:
+  - `check --main` exit 1 means the local main checks ran and are red: record it and continue the run.
+  - `check --pr` exit 1 whose `reasons` include a `boundary:` reason is terminal for the item: park it with `--needs boundary`, without running `review` or `gate`.
+  - `check --pr` exit 1 with `check_failed` continues to `review` and `gate`; the gate deny path parks.
 - exit 2 — command-line misuse; `error: "usage"` and `detail`.
 - exit 3 — an unreadable or unwritable fact; `error` and `detail`. Everything unreadable denies. A non-JSON exit 1 is unreadable too, never a decision.
 
@@ -37,30 +40,42 @@ On any exit 3: report `error` and `detail`, release the lease with `end --token 
    - `policy_malformed` or `policy_unreadable` — report the detail and stop.
    - Success — continue. `heartbeat --token <t>` renews the lease while a long workflow step runs.
 
-2. **Main health when needed.** When policy `main_red_local_checks` is true (read the effective policy from `status` or `policy`) and the `select` result below reports `main_health.local_checks` as `unknown` for the current tip, run `python3 "{plugin_root}/scripts/auto_mode.py" check --token <t> --main` before selecting an item.
+2. **Main health when needed.** Run `python3 "{plugin_root}/scripts/auto_mode.py" status` and read `policy.effective.main_red_local_checks` and `main_health.local_checks`. When the policy value is true and `main_health.local_checks` is `unknown` for the tip, run `python3 "{plugin_root}/scripts/auto_mode.py" check --token <t> --main` before selecting an item. `check --main` exit 1 is local-check data (the checks ran and failed): record it and continue; the next `select` reads the recorded result.
 
 3. **Select.** Run `python3 "{plugin_root}/scripts/auto_mode.py" select`. Pass `--proposal "<one-line idea>"` only when a previous `select` returned `create_ready: true`. Branch on `action`:
    - `resume` — resume the in-flight `job` at its recorded `stage` (see Resume).
    - `none` — report `reason`. When `create_ready` is true, one `select --proposal "<idea>"` may propose a new item before giving up; otherwise go to step 9.
    - `start` — continue with `item` at step 4.
 
-4. **Worktree.** Create or reuse the job worktree at `.worktrees/<branch>` on branch `auto-mode/<motion>-<item-slug>`, following the `worktree-setup` skill (`{plugin_root}/skills/worktree-setup/SKILL.md`), which resolves the main checkout from the common git dir: `git worktree add`, the `.venv` symlink, and the ignore entry. All remaining steps for this job run with the Bash cwd at the job worktree, and every teammate prompt passes absolute paths inside it. Do not ask the branch-already-exists question; a deterministic branch name avoids it. On an unexpected collision, park the item (answer table row 14).
+4. **Worktree.** Create or reuse the job worktree and use it for the whole job.
+   - When `item` has no `pr_number`, create or reuse `.worktrees/<branch>` on branch `auto-mode/<motion>-<item-slug>`, following the `worktree-setup` skill (`{plugin_root}/skills/worktree-setup/SKILL.md`), which resolves the main checkout from the common git dir: `git worktree add`, the `.venv` symlink, and the ignore entry. Do not ask the branch-already-exists question; a deterministic branch name avoids it. On an unexpected collision, park the item (answer table row 14).
+   - When `item` has a `pr_number` (a trusted open PR selected as `pr:<n>` by `backlog`, `stack`, or a stale merge-ready re-gate), create a detached worktree at the item's `head_sha`, for example `git worktree add --detach .worktrees/auto-mode-pr-<n> <head_sha>`, with the `.venv` symlink. Do not create a branch and never open a second PR: the existing PR is this job's PR.
+   All remaining steps for this job run with the `Bash` cwd at the job worktree, and every teammate prompt passes absolute paths inside it.
 
-5. **Record the job.** Run `python3 "{plugin_root}/scripts/auto_mode.py" job --token <t> --item <item_key> --motion <motion> --title "<title>" --opens-pr --stage planned --branch <branch> --worktree <path>`, using `item_key`, `motion` and `title` from the `select` result. A refusal (`reasons`) — report it and go to step 9.
+5. **Record the job.** The title comes from an issue or PR, so it is untrusted text. Pass it literally through a quoted heredoc whose delimiter line does not occur in the title (`<<'PACT_AUTO_MODE_TITLE_EOF'` when it does not), never inside double quotes or an unquoted expansion. For an item with no `pr_number` (the delimiter line and body start at column 0; only the item's title line is replaced):
 
-6. **plan-mode.** Read `{plugin_root}/commands/plan-mode.md` and follow it in the job worktree, answering every checkpoint from the answer table below. Record the plan path with the same `job` call plus `--stage planned --plan-path <path>`.
+```
+python3 "{plugin_root}/scripts/auto_mode.py" job --token <t> --item <item_key> --motion <motion> --stage planned --title "$(cat <<'PACT_AUTO_MODE_TITLE_EOF'
+<the item's title, literally>
+PACT_AUTO_MODE_TITLE_EOF
+)" --opens-pr --branch <branch> --worktree <abs path>
+```
 
-7. **Workflow choice.** Choose `orchestrate` when variety is above 6 or the work spans multiple domains; choose `comPACT` when variety is Low (4–6) or the work is single-domain. Read `{plugin_root}/commands/orchestrate.md` or `{plugin_root}/commands/comPACT.md` and follow it in the job worktree, answering every checkpoint from the answer table below. When the work is implemented, record `stage: implemented` with the same `job` call plus `--stage implemented`.
+   For a PR-sourced item (`pr_number` present), use the same quoted-heredoc `--title` and pass `--pr <n> --stage implemented --worktree <abs path>` in place of `--opens-pr --stage planned --branch <branch>`: omit `--opens-pr` and `--branch`, because this job opens no new PR. Use `item_key`, `motion`, `title` (and `pr_number` for the `--pr` value) from the `select` result. A refusal (`reasons`) — report it and go to step 9.
 
-8. **peer-review, then gate.** Read `{plugin_root}/commands/peer-review.md` and follow it in the job worktree, answering every checkpoint from the answer table below and stopping before Step 7 (Merge Authorization). When peer-review states "Ready to merge" or "Changes requested":
-   - Record `stage: reviewed` and the PR number with the same `job` call plus `--stage reviewed --pr <n>`.
-   - Run `python3 "{plugin_root}/scripts/auto_mode.py" check --token <t> --pr <n>`.
+6. **plan-mode.** Items with no `pr_number` only: a PR-sourced item skips steps 6 and 7 and continues at step 8. Read `{plugin_root}/commands/plan-mode.md` and follow it in the job worktree, answering every checkpoint from the answer table below. Record the plan path with the same `job` call plus `--stage planned --plan-path <path>`.
+
+7. **Workflow choice.** Items with no `pr_number` only. Choose `orchestrate` when variety is above 6 or the work spans multiple domains; choose `comPACT` when variety is Low (4–6) or the work is single-domain. Read `{plugin_root}/commands/orchestrate.md` or `{plugin_root}/commands/comPACT.md` and follow it in the job worktree, answering every checkpoint from the answer table below. When the work is implemented, record `stage: implemented` with the same `job` call plus `--stage implemented`.
+
+8. **peer-review, then gate.** Read `{plugin_root}/commands/peer-review.md` and follow it in the job worktree, answering every checkpoint from the answer table below and stopping before Step 7 (Merge Authorization). For a PR-sourced item, peer-review reviews the existing PR at the detached `head_sha`. When peer-review states "Ready to merge" or "Changes requested":
+   - Record `stage: reviewed`, the PR number and the review document path with the same `job` call plus `--stage reviewed --pr <n> --review-doc <path>`.
+   - Run `python3 "{plugin_root}/scripts/auto_mode.py" check --token <t> --pr <n>`. When its result is exit 1 with a `reasons` entry starting `boundary:`, park the item with `--needs boundary` (see the park branch below) without running `review` or `gate`. Otherwise, including `check_failed`, continue.
    - Run `python3 "{plugin_root}/scripts/auto_mode.py" review --token <t> --pr <n> --verdict <merge-ready|changes-requested> --review-doc <path>`.
    - Run `python3 "{plugin_root}/scripts/auto_mode.py" gate --token <t> --pr <n>`.
-   - `allow` — run `python3 "{plugin_root}/scripts/auto_mode.py" job-end --token <t> --job <job_id> --outcome merge-ready`. The PR stays open, parked for the owner's merge. Loop to step 3 for the next item.
-   - `deny` whose `reasons` include `moved_head` or `moved_base` — re-run the job's checks and review at the current head and base: on a moved head, re-run peer-review's review on the new head; on a moved base, re-run the review against the new base tip. Then run `check`, `review` and `gate` again. The lease TTL bounds this loop.
-   - Any other `deny` — run `python3 "{plugin_root}/scripts/auto_mode.py" park --token <t> --item <key> --needs boundary --reason "<reasons>" --tried "<what was done>" --recommendation "<what a person should do>"` (use `--needs owner` when no `boundary:` reason is present), then `job-end --token <t> --job <job_id> --outcome parked` (or `denied`). Loop to step 3.
-   - An unanswerable checkpoint, a comPACT ambiguity, a plan collision, or a boundary you judge beyond auto-mode — `park --token <t> --item <key> --needs owner --tried "<what was done>" --recommendation "<what a person should do>"`, then `job-end --token <t> --job <job_id> --outcome parked`. Continue with the next item at step 3.
+   - `allow` — run `python3 "{plugin_root}/scripts/auto_mode.py" job-end --token <t> --job <job_id> --outcome merge-ready`. The PR stays open, parked for the owner's merge. Loop to step 2 for the next item.
+   - `deny` whose `reasons` include `moved_head` or `moved_base` — re-run the job's checks and review at the current head and base: on a moved head, re-run peer-review's review on the new head; on a moved base, re-run the review against the new base tip. Then run `check`, `review` and `gate` again; when re-running `review`, reuse the review-doc path from the job's `review_doc` field unless peer-review wrote a new document. The lease TTL bounds this loop.
+   - Any other `deny` — run `python3 "{plugin_root}/scripts/auto_mode.py" park --token <t> --item <key> --needs boundary --reason "<reasons>" --tried "<what was done>" --recommendation "<what a person should do>"` (use `--needs owner` when no `boundary:` reason is present), then `job-end --token <t> --job <job_id> --outcome parked` (or `denied`). Loop to step 2.
+   - A `check --pr` boundary refusal, an unanswerable checkpoint, a comPACT ambiguity, a plan collision, or a boundary you judge beyond auto-mode — `park --token <t> --item <key> --needs <boundary|owner> --tried "<what was done>" --recommendation "<what a person should do>"` (use `boundary` for a boundary refusal or boundary judgment, `owner` otherwise), then `job-end --token <t> --job <job_id> --outcome parked`. Continue with the next item at step 2.
 
 9. **Digest and release.** Run `python3 "{plugin_root}/scripts/auto_mode.py" digest` and print its `text`. Run `python3 "{plugin_root}/scripts/auto_mode.py" end --token <t>`.
 
@@ -68,12 +83,11 @@ Stopping limits: `nothing_actionable`, `cap_reached`, `lease_lost`, a policy ref
 
 ## Resume
 
-A later run's `select` returns an in-flight job first. Re-enter it at its recorded `stage`, in its recorded worktree and branch:
+A later run's `select` returns an in-flight job first. Re-enter it at its recorded `stage`, in its recorded worktree and branch (a PR-sourced job keeps its existing PR and never opens another):
 
 - `planned` — continue at step 7 with the recorded plan.
 - `implemented` — continue at step 8.
-- `reviewed` — continue at step 8 from `check`.
-- `gated` — read the latest `gate` row: `allow` → `job-end --outcome merge-ready`; `moved_head` or `moved_base` → re-run `check`, `review` and `gate`; any other denial → `park`, then `job-end --outcome parked`.
+- `reviewed` — continue at step 8 from `check`. When `review` must be re-run after a moved head or base, reuse the review-doc path from the job's `review_doc` field unless peer-review writes a new document.
 - No recorded pointer — restart at plan-mode (step 6) in its worktree when one exists; otherwise re-run the job from selection.
 
 ## Answer table for workflow checkpoints
@@ -83,7 +97,7 @@ Every `AskUserQuestion` the followed workflow commands raise is answered from th
 | # | Workflow checkpoint | Fixed auto-mode answer |
 |---|---|---|
 | 1 | plan-mode existing-plan question (`PENDING APPROVAL` / `APPROVED` / `IN_PROGRESS` overwrite/rename/cancel) | **Park**. A resumed job with its own recorded plan path skips this question and continues from the plan. |
-| 2 | plan-mode "Open Questions > Require User Decision" decision questions | Answer from policy `rules`, the item's plan, or recorded owner answers when unambiguously settled; otherwise **park**. |
+| 2 | plan-mode "Open Questions > Require User Decision" decision questions | Answer from policy `rules`, the item's plan, the latest owner answer on the select item's `owner_answer` field, or recorded owner answers when unambiguously settled; otherwise **park**. |
 | 3 | plan-mode Phase 4 "await user approval or feedback" (no tool call) | **Implicit approval of the plan plan-mode recommends**; proceed to orchestrate/comPACT. |
 | 4 | plan-mode recommends an alternative command (e.g., trivial task → comPACT) | **Follow the recommendation** (hand off to comPACT). |
 | 5 | orchestrate Low-variety offer: "This task appears routine. Which workflow?" with options "comPACT (Recommended)" / "Full orchestrate" | **"comPACT (Recommended)"** — variety Low (4–6) → comPACT; higher → orchestrate. Pick orchestrate vs comPACT after the plan by the same rule. |

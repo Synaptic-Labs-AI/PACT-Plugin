@@ -7,6 +7,7 @@ test_auto_mode_cli.py over temp git repos and a fake gh.
 """
 
 import copy
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -233,8 +234,43 @@ class TestShippedPolicy:
             for author in effective["trusted_authors"]
         )
         assert ".pact/auto-mode.toml" in effective["judges"]
+        assert effective["judges"] == [
+            ".pact/auto-mode.toml",
+            ".claude-plugin/**",
+            "dev/**",
+            "testing/**",
+            "pact-plugin/skills/pact-coding-standards/**",
+            "pact-plugin/skills/pact-security-patterns/**",
+            "pact-plugin/protocols/pact-completion-authority.md",
+            "pact-plugin/protocols/pact-variety.md",
+            "pact-plugin/protocols/pact-ct-teachback.md",
+            "pact-plugin/commands/peer-review.md",
+            "pact-plugin/commands/plan-mode.md",
+            "pact-plugin/commands/auto-mode.md",
+            "pact-plugin/commands/orchestrate.md",
+            "pact-plugin/commands/comPACT.md",
+            "pact-plugin/skills/worktree-setup/SKILL.md",
+            "pact-plugin/agents/**",
+        ]
+        assert effective["rules"] == [
+            "Every PR is reviewed with /PACT:peer-review until merge-ready.",
+            "No AI attribution in commits, PRs, issues or releases; attribution is solely the repository owner.",
+            "docs/ working artifacts stay untracked; never commit docs/.",
+            "A plugin version bump rides the same PR and touches the five release files plus a CHANGELOG section.",
+            "A protocol edit mirrors the identical change into pact-plugin/protocols/pact-protocols.md in the same commit.",
+        ]
+        assert effective["motion_labels"] == {
+            "bugs": ["type: bug", "bug"],
+            "security": ["type: security"],
+            "backlog": [],
+            "stack": ["dependencies"],
+        }
         names = [check["name"] for check in effective["checks"]]
         assert names == ["lint-gate", "instruction-tests"]
+        instruction_run = effective["checks"][1]["run"]
+        assert "../.venv/bin/python -P -m pytest" in instruction_run
+        assert "test_audit_protocol.py" in instruction_run
+        assert "no test module selected" in instruction_run
         assert effective["security_source"] == "issues"
         assert effective["main_red_local_checks"] is True
 
@@ -341,3 +377,116 @@ class TestPolicyValidationCompleteness:
         doc = _base_doc()
         doc["motion_labels"] = {"climb": ["x"]}
         assert "motion_labels" in auto_mode.validate_policy(doc)[1]
+
+
+class TestInstructionTestsCheck:
+    """Behavior of the shipped instruction-tests check's shell body, offline."""
+
+    def _check_run(self):
+        doc = auto_mode.load_policy_text(SHIPPED_POLICY.read_text(encoding="utf-8"))
+        effective, detail = auto_mode.validate_policy(doc)
+        assert detail is None, detail
+        return [
+            check["run"]
+            for check in effective["checks"]
+            if check["name"] == "instruction-tests"
+        ][0]
+
+    def _git(self, repo, *args):
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60
+        )
+        assert proc.returncode == 0, (args, proc.stderr)
+        return proc.stdout.strip()
+
+    def _base_repo(self, parent, files):
+        repo = parent / "repo"
+        repo.mkdir(parents=True)
+        self._git(repo, "init", "-b", "main")
+        self._git(repo, "config", "user.email", "t@example.com")
+        self._git(repo, "config", "user.name", "T")
+        for rel, content in files.items():
+            target = repo / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        self._git(repo, "add", "-A")
+        self._git(repo, "commit", "-m", "base")
+        self._git(repo, "branch", "origin/main")
+        py = repo / ".venv" / "bin" / "python"
+        py.parent.mkdir(parents=True, exist_ok=True)
+        py.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n", encoding="utf-8")
+        py.chmod(0o755)
+        return repo
+
+    def _commit_change(self, repo, rel, content):
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        self._git(repo, "add", "-A")
+        self._git(repo, "commit", "-m", "change")
+
+    def _run(self, repo):
+        return subprocess.run(
+            ["bash", "-c", self._check_run()],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def test_diff_error_fails_closed(self, tmp_path):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        self._git(repo, "init", "-b", "main")
+        self._git(repo, "config", "user.email", "t@example.com")
+        self._git(repo, "config", "user.name", "T")
+        (repo / "README.md").write_text("x\n", encoding="utf-8")
+        self._git(repo, "add", "-A")
+        self._git(repo, "commit", "-m", "base")
+        proc = self._run(repo)
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+
+    def test_protocol_change_runs_the_audit_test(self, tmp_path):
+        repo = self._base_repo(
+            tmp_path, {"pact-plugin/tests/test_other.py": "# no refs\n"}
+        )
+        self._commit_change(
+            repo, "pact-plugin/protocols/pact-s4-checkpoints.md", "changed\n"
+        )
+        proc = self._run(repo)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert "tests/test_audit_protocol.py" in proc.stdout
+        args = proc.stdout.splitlines()
+        assert "-P" in args and "-m" in args and "pytest" in args and "-q" in args
+        assert "-p" in args and "no:randomly" in args
+
+    def test_changed_instruction_file_with_no_matched_test_fails_closed(self, tmp_path):
+        repo = self._base_repo(
+            tmp_path, {"pact-plugin/tests/test_other.py": "# no refs\n"}
+        )
+        self._commit_change(
+            repo, "pact-plugin/commands/unknown-command.md", "changed\n"
+        )
+        proc = self._run(repo)
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert "no test module selected" in proc.stderr
+
+    def test_changed_instruction_file_matches_by_basename(self, tmp_path):
+        repo = self._base_repo(
+            tmp_path,
+            {"pact-plugin/tests/test_match.py": "# mentions foo-command.md\n"},
+        )
+        self._commit_change(repo, "pact-plugin/commands/foo-command.md", "changed\n")
+        proc = self._run(repo)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert "tests/test_match.py" in proc.stdout
+
+    def test_changed_instruction_file_matches_by_relative_path(self, tmp_path):
+        repo = self._base_repo(
+            tmp_path,
+            {"pact-plugin/tests/test_rel.py": "# mentions commands/bar-command.md\n"},
+        )
+        self._commit_change(repo, "pact-plugin/commands/bar-command.md", "changed\n")
+        proc = self._run(repo)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert "tests/test_rel.py" in proc.stdout

@@ -382,10 +382,18 @@ ALPHABET_FLOOR = frozenset(path for path in DECLARED_CARRIERS if path.endswith("
 # it, so it is a NON-MEMBER by a correct predicate.
 POPULATION_EXEMPTIONS: dict = {
     "scripts/auto_mode.py": (
-        "not an instruction surface: route-token hits are the R11 boundary "
-        "classifier's data globs (pact-plugin/scripts/archive_pin.py, "
-        "pact-plugin/skills/pact-memory/scripts/**) and gh's --limit flag; "
-        "teaches no store route and never opens the memory store"
+        "not an instruction surface: its three route-token hits are inert "
+        "data, not store routes — the R11 boundary classifier's globs list "
+        "pact-plugin/scripts/archive_pin.py and "
+        "pact-plugin/skills/pact-memory/scripts/**, and its gh issue/pr list "
+        "calls pass --limit. RESIDUAL BLIND SPOT (arm 3): this whole-file "
+        "exemption hides scripts/auto_mode.py from the token arms, so a "
+        "future store-reaching call added to this file would not be reported "
+        "by them. A NON_ROUTE_INVOCATIONS carve-out cannot replace this "
+        "entry: that map is file-global, and carving --limit would idle a "
+        "ROUTE_TOKEN (the must-do-work arm reddens) while carving "
+        "archive_pin.py would hide the tool's real name; re-check this file "
+        "whenever its route-token hits change."
     ),
 }
 

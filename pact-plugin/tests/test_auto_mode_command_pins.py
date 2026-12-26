@@ -249,7 +249,7 @@ class TestCommandFrontmatter:
         assert len(descriptions) == 1
         assert descriptions[0].split(":", 1)[1].strip()
         hints = [line for line in frontmatter if line.startswith("argument-hint:")]
-        assert hints == ['argument-hint: "[status | dry-run | answer <item>]"']
+        assert hints == ['argument-hint: "[status | dry-run | answer <item> <text>]"']
         hint_value = hints[0].split(":", 1)[1].strip().strip('"')
         assert "dry-run" in hint_value
         assert not hint_value.rstrip("]").rstrip().endswith("-")
@@ -368,6 +368,11 @@ class TestAnswerTableMutationArms:
     @pytest.mark.parametrize("number", sorted(ROW_SPECS))
     def test_deleting_row_anchor_reds_only_that_row(self, number):
         text = COMMAND.read_text(encoding="utf-8")
+        baseline = {row: _row_violations(text, row) for row in ROW_SPECS}
+        assert baseline[number] == [], (
+            f"row {number} is already broken before the mutation, so a red "
+            f"cannot be attributed to the deleted anchor: {baseline[number]}"
+        )
         anchor = ROW_SPECS[number]["answer"][0]
         mutated = _mutate_row(text, number, anchor, "")
         assert _row_violations(mutated, number), (
@@ -376,12 +381,19 @@ class TestAnswerTableMutationArms:
         for other in ROW_SPECS:
             if other == number:
                 continue
-            assert _row_violations(mutated, other) == [], (
-                f"row {number} mutation leaked into row {other}"
+            after = _row_violations(mutated, other)
+            assert after == baseline[other], (
+                f"row {number} mutation changed row {other}'s diagnostics "
+                f"from {baseline[other]!r} to {after!r}; a non-empty baseline "
+                f"means row {other} was already broken before this mutation "
+                f"and the red must not be attributed to row {number}"
             )
 
     def test_row_13_stop_clause_reds_under_delete_and_invert(self):
         text = COMMAND.read_text(encoding="utf-8")
+        assert _row_violations(text, 13) == [], (
+            "row 13 is already broken before any mutation"
+        )
         anchor = "**Do not ask; stop before the checkpoint.**"
         deleted = _mutate_row(text, 13, anchor, "")
         assert any("stop before the checkpoint" in p for p in _row_violations(deleted, 13))

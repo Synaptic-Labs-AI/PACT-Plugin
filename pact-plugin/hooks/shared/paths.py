@@ -4,8 +4,9 @@ Summary: Single source of truth for PACT's state roots.
          get_claude_config_dir() resolves $CLAUDE_CONFIG_DIR (fail-loud,
          monkeypatch-safe, single-path), falling back to ~/.claude; every PACT
          hook that reads/writes state under the config dir derives its base
-         from it. get_backlog_dir() is the one deliberate exception — it is
-         home-pinned so the backlog does not fragment per backend.
+         from it. get_backlog_dir() and get_auto_mode_dir() are the two
+         deliberate exceptions — both are home-pinned so state does not
+         fragment per backend.
 Used by: shared/{constants,session_registry,failure_log,merge_guard_common,
          task_utils,pact_context,...}.py, the hook entrypoints
          (dispatch_gate, session_init, session_end, ...), and
