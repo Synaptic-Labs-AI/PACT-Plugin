@@ -3418,7 +3418,7 @@ def test_a_root_moved_during_begins_sweep_is_never_called_another_root(
     other, root, aside, _warning, argv = _two_asides_rig(tmp_path)
     if origin == "made":
         monkeypatch.setattr(review_scratch, "restore_own_aside", lambda *_args: None)
-    moved, back = root.with_name(f"{review_scratch.SWEEPING_PREFIX}{TAG}-4242-0badc0de"), stop.startswith("back")
+    moved, back = root.with_name(f"{review_scratch.SWEEPING_PREFIX}{TAG}-4242-0badc0d0"), stop.startswith("back")
     measured = []
 
     def swept(*_args, **_kwargs):
@@ -3453,7 +3453,7 @@ def test_a_root_moved_as_begin_looks_for_other_asides_is_not_called_another_root
     """As it ends, begin checks its root is at its name only after it listed the asides, so a
     root moved just before that is not among them."""
     _other, root, _aside, _warning, argv = _two_asides_rig(tmp_path)
-    moved, real = root.with_name(f"{review_scratch.SWEEPING_PREFIX}{TAG}-4242-0badc0de"), review_scratch.own_aside_warnings
+    moved, real = root.with_name(f"{review_scratch.SWEEPING_PREFIX}{TAG}-4242-0badc0d0"), review_scratch.own_aside_warnings
 
     def moved_first(*args, **kwargs):
         if root.exists():
@@ -3470,7 +3470,7 @@ def test_a_root_moved_as_begin_looks_for_other_asides_is_not_called_another_root
 @pytest.mark.parametrize("replaced", [False, True])
 def test_end_on_a_missing_round_whose_root_was_moved_says_to_rename_it_back(tmp_path, capsys, monkeypatch, replaced):
     root = _whole_rounds(tmp_path)
-    aside, real = root.with_name(f"{review_scratch.SWEEPING_PREFIX}{TAG}-4242-0badc0de"), review_scratch.path_state_at
+    aside, real = root.with_name(f"{review_scratch.SWEEPING_PREFIX}{TAG}-4242-0badc0d0"), review_scratch.path_state_at
 
     def moved_first(*args):
         root.rename(aside)
@@ -3496,7 +3496,7 @@ def test_a_refused_round_says_when_its_root_has_moved(tmp_path, capsys, monkeypa
     the root is now; with the root in place there is no such line."""
     root, _marker = make_review_root(tmp_path, TAG)
     (root / "r01").write_text("x")
-    place = tmp_path / (f"{review_scratch.SWEEPING_PREFIX}{TAG}-4242-0badc0de" if to == "aside" else "elsewhere")
+    place = tmp_path / (f"{review_scratch.SWEEPING_PREFIX}{TAG}-4242-0badc0d0" if to == "aside" else "elsewhere")
     real = review_scratch.path_state_at
 
     def then_moved(*args):
@@ -3522,7 +3522,7 @@ def test_a_refused_round_says_when_its_root_has_moved(tmp_path, capsys, monkeypa
 def test_a_refused_prune_says_when_its_root_has_moved(tmp_path, capsys, monkeypatch, bad, keep, to):
     """As for a refused round, for the root prune cannot list and for its session marker."""
     root = _whole_rounds(tmp_path)
-    place = root.with_name(f"{review_scratch.SWEEPING_PREFIX}{TAG}-4242-0badc0de")
+    place = root.with_name(f"{review_scratch.SWEEPING_PREFIX}{TAG}-4242-0badc0d0")
     step = "scan_rounds" if bad == "root" else "check_session_at"
     real = getattr(review_scratch, step)
 
@@ -5065,7 +5065,7 @@ def test_a_begin_refused_after_it_looked_for_its_other_asides_names_each_once(
     other, root, aside, _warning, argv = _two_asides_rig(tmp_path)
     if made:
         monkeypatch.setattr(review_scratch, "restore_own_aside", lambda *_args: None)
-    moved = root.with_name(f"{review_scratch.SWEEPING_PREFIX}{TAG}-4242-0badc0de")
+    moved = root.with_name(f"{review_scratch.SWEEPING_PREFIX}{TAG}-4242-0badc0d0")
     real_free, real_moved, measured = review_scratch.measure_free, review_scratch._root_moved, []
 
     def free(*args):

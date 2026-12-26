@@ -418,30 +418,31 @@ PACT_REVIEW_MIN_FREE_GB for begin, with or without --lane, when --min-free-gb
 is not given, or an invalid PACT_REVIEW_ORPHAN_HOURS for sweep when
 --orphan-hours is not given), a root, round or lane begin cannot create
 (including a root it cannot open, such as an unreadable one; a root it opens
-but cannot list is exit 2, 'cannot read root', which begin, making the root
-0o700 once it has locked it, reaches only through a race or a denial outside
-ordinary permissions, such as a security module like SELinux or a FUSE or
-network filesystem refusing the listing). A round-start begin with an invalid
-PACT_REVIEW_ORPHAN_HOURS skips its sweep with a warning and keeps its own exit;
-begin --lane, end and prune never read PACT_REVIEW_ORPHAN_HOURS, and end, prune
-and sweep never read PACT_REVIEW_MIN_FREE_GB. Exit 2 means a safety refusal,
-including a root of /, a wrong root name, the home directory, a symlinked,
-non-directory or unsafe root, an unreadable root for end and prune, a marker
-naming another session, and, for the sweep command, a missing, unopenable or
-unsafe sweep parent (not checked when the sweep is disabled). Exit 3 means free
-space below the threshold or unmeasurable (begin, fail closed). Exit 4 means a
-deletion failed (most are retried once first). Exit 5 means the command stopped
-on an unexpected error, shown as one last line, 'review-scratch: error: COMMAND
-stopped on an unexpected error: "TYPE: MESSAGE"'; before it, each command
-prints its warnings, and begin and prune add 'COMMAND stopped before it
-finished: pruned=LABELS', with failed= for each leftover and, for begin, made=
-for each round, tmp, lane or lane tmp it made, while a directory is at that
-name (a root it made stays, as on any refusal), naming what was done before the
-stop, and end, once it has started to delete its round, adds 'end stopped
-before it finished: ' with removed= or left= and failed= for each leftover; a
-warning names where the root now is when it was moved since the command opened
-it (prune --keep 0 says only that it moved); a re-run completes the rest.
-Reports and warnings go to stderr.
+but cannot list is exit 2, 'cannot read root', which begin, adding the owner
+permissions the root lacks once it has locked it (and making it 0o700 once it
+has accepted the --label round), reaches only through a race or a denial
+outside ordinary permissions, such as a security module like SELinux or a FUSE
+or network filesystem refusing the listing). A round-start begin with an
+invalid PACT_REVIEW_ORPHAN_HOURS skips its sweep with a warning and keeps its
+own exit; begin --lane, end and prune never read PACT_REVIEW_ORPHAN_HOURS, and
+end, prune and sweep never read PACT_REVIEW_MIN_FREE_GB. Exit 2 means a safety
+refusal, including a root of /, a wrong root name, the home directory, a
+symlinked, non-directory or unsafe root, an unreadable root for end and prune,
+a marker naming another session, and, for the sweep command, a missing,
+unopenable or unsafe sweep parent (not checked when the sweep is disabled).
+Exit 3 means free space below the threshold or unmeasurable (begin, fail
+closed). Exit 4 means a deletion failed (most are retried once first). Exit 5
+means the command stopped on an unexpected error, shown as one last line,
+'review-scratch: error: COMMAND stopped on an unexpected error: "TYPE:
+MESSAGE"'; before it, each command prints its warnings, and begin and prune add
+'COMMAND stopped before it finished: pruned=LABELS', with failed= for each
+leftover and, for begin, made= for each round, tmp, lane or lane tmp it made,
+while a directory is at that name (a root it made stays, as on any refusal),
+naming what was done before the stop, and end, once it has started to delete
+its round, adds 'end stopped before it finished: ' with removed= or left= and
+failed= for each leftover; a warning names where the root now is when it was
+moved since the command opened it (prune --keep 0 says only that it moved); a
+re-run completes the rest. Reports and warnings go to stderr.
 """
 
 HELP_BEGIN = f"""\
@@ -489,9 +490,11 @@ aside by a sweep', naming the aside, and creates nothing, unless the aside's
 own marker names another session. Re-run begin once that path is gone or has
 been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h; if no sweep is running, renaming the aside back to the
 root's name and at once running {REFRESH_COMMAND} on it (until then another
-session's sweep can delete it as idle) keeps this session's rounds, except any
-the sweep had started to delete. When the refusal says 'begin will not rename
-it back' (the aside's marker cannot be read or is not a session tag, or another
+session's sweep can delete it as idle) keeps all of this session's rounds,
+except any the sweep had started to delete, until the next begin: that one,
+like a begin that renames the aside back itself, keeps only the newest its
+--keep allows (see below). When the refusal says 'begin will not rename it
+back' (the aside's marker cannot be read or is not a session tag, or another
 aside was used more recently), copy what is needed out of it, to a place
 outside any review root, once no sweep is running. An aside changed longer ago
 or dated further ahead, one not yours, with any group or other permission or on
@@ -503,8 +506,11 @@ such recent aside first renames the most recently used aside whose own marker
 names this session or that has no marker (the one whose marker it refreshed
 last, which no sweep changes; one with a marker dated over {FUTURE_SLACK_SECONDS / 3600:g} h ahead counts as
 used before all of those, and one with no marker as used least recently) back
-to the root's name, so its rounds are kept, except any the sweep had started to
-delete ('begin renamed ASIDE ... back to ROOT'); it makes a new root only when
+to the root's name ('begin renamed ASIDE ... back to ROOT') and then, --lane or
+not, prunes it as any other root: it keeps only the newest rounds its --keep
+allows (by default one besides the round it begins), and none the sweep had
+started to delete. To keep an older round, copy it out first, once no sweep is
+running, to a place outside any review root. It makes a new root only when
 there is none or the rename fails for a lasting error. A begin's sweep leaves
 every aside of this session's tag in place: without a line, or, when its
 permissions, device, mount or marker keep a sweep from judging it, with 'sweep
@@ -673,8 +679,10 @@ and what is needed is copied out of any other the same way; when a different
 root holds the root's name, an aside may hold later rounds than it, so copy
 what is needed out of the asides the same way once no sweep is running and
 never rename one over the root. Once no such aside has changed for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin
-that finds the root absent renames the most recently used one back; a sweep can
-discard any aside it judges idle, that one too until a begin has renamed it
+that finds the root absent renames the most recently used one back. That begin,
+or the first one after your own rename, keeps only the newest rounds its --keep
+allows, so copy an older round that is needed out first, the same way. A sweep
+can discard any aside it judges idle, that one too until a begin has renamed it
 back.
 """
 
@@ -763,8 +771,11 @@ back to the root and at once running {REFRESH_COMMAND} on it (until then another
 session's sweep can delete it as idle) keeps its rounds, except any the sweep
 had started to delete (copy what is needed out of any other, to a place outside
 any review root). Once no such aside has changed for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h, a begin that finds
-the root absent renames the most recently used one back; a sweep can discard
-any aside it judges idle, that one too until a begin has renamed it back.
+the root absent renames the most recently used one back. That begin, or the
+first one after your own rename, keeps only the newest rounds its --keep
+allows, so copy an older round that is needed out first, the same way. A sweep
+can discard any aside it judges idle, that one too until a begin has renamed it
+back.
 Prints no JSON.
 """
 
@@ -4828,7 +4839,8 @@ class _SweepCandidate:
         EOPNOTSUPP), it checks that name and then renames, so an empty directory
         made there between the two is replaced); True when done, else the
         outcome is already recorded (warned skip or failure). Another directory at the
-        aside's name is left there: this sweep never judged it."""
+        aside's name is left there, since this sweep never judged it, unless it takes
+        the name between that look and the rename, which then moves it."""
         moved = self.fst if moved is None else moved
         if self._name_lost(self.new, moved):
             self.renamed_away()
@@ -5820,6 +5832,12 @@ def _aside_to_restore(asides):
 
 # A rename changes no date a sweep judges by; begin would refresh the marker too, but keeps 2 rounds.
 REFRESH_ADVICE = f"{REFRESH_COMMAND} on it (until then another session's sweep can delete it as idle)"
+# What a begin that renames an aside back leaves of it: it prunes with its own --keep.
+BEGIN_KEEPS = "keeps only the newest rounds its --keep allows (by default one besides the round it begins)"
+OLDER_ROUND_ADVICE = (
+    "the next begin after your own rename also keeps only the newest rounds its --keep allows, so to keep an older round, "
+    "copy it out first, once no sweep is running, to a place outside any review root"
+)
 
 
 def active_aside_refusal(root_real, session):
@@ -5850,9 +5868,10 @@ def active_aside_refusal(root_real, session):
     if aside == restored:
         return (
             f"{start}, when begin renames it back to "
-            f"{quoted(root_real)} to keep this session's rounds unless a sweep has discarded it first, "
+            f"{quoted(root_real)} and {BEGIN_KEEPS}, unless a sweep has discarded it first, "
             f"or, if no sweep is running, rename it back to {quoted(root_real)} yourself and at once run "
-            f"{REFRESH_ADVICE}; a round the sweep had started to delete is not kept"
+            f"{REFRESH_ADVICE}, to keep them all; a round the sweep had started to delete is not kept; "
+            f"{OLDER_ROUND_ADVICE}"
         )
     why = f"{quoted(restored)} was used more recently" if unread is None else unread
     return (
@@ -5932,8 +5951,8 @@ def _aside_warning(root_real, asides, root_present):
             f"except any the sweep had started to delete, copy what you need out of the "
             f"others to a place outside any review root and never rename one over {quoted(root_real)} once it exists; a begin run "
             f"after they have been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h renames the most "
-            f"recently used one back itself; a sweep can discard any of them it judges idle, "
-            f"that one too until a begin has renamed it back"
+            f"recently used one back itself and {BEGIN_KEEPS}; a sweep can discard any of them it judges idle, "
+            f"that one too until a begin has renamed it back; {OLDER_ROUND_ADVICE}"
         )
     aside = asides[0]
     if root_present:
@@ -5953,7 +5972,7 @@ def _aside_warning(root_real, asides, root_present):
         f"to keep this session's rounds, except "
         f"any the sweep had started to delete; a begin "
         f"run after the aside has been unchanged for {LEFTOVER_ACTIVE_SECONDS / 3600:g} h renames it "
-        f"back itself, unless a sweep has discarded it first"
+        f"back itself and {BEGIN_KEEPS}, unless a sweep has discarded it first; {OLDER_ROUND_ADVICE}"
     )
 
 
@@ -6768,7 +6787,7 @@ def _open_begin_root(root_real, session, progress):
         refusal = active_aside_refusal(root_real, session)
         if refusal is not None:
             raise Refusal(refusal)
-        # A dead sweeper's aside of this root goes back first, so its rounds are kept.
+        # A dead sweeper's aside of this root goes back first; begin then prunes it like any root.
         if restore_own_aside(root_real, session, progress) is None:
             # A sweeper that took the aside meanwhile makes the rename fail: wait for it.
             refusal = active_aside_refusal(root_real, session)

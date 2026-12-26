@@ -898,11 +898,14 @@ class TestReviewScratchLifecycle:
          "the cold wait for a named aside before each re-run"),
         ("Dispatch: aside still there",
          "If the aside path a `root moved` refusal or `root moved since` warning names is still there after 10 minutes, do not re-run: tell the user the "
-         f"aside path, that `begin` proceeds once the aside has been unchanged for {LEFTOVER_AGE} and then renames it back "
-         "to the root's name, keeping its rounds unless a sweep has discarded the aside first, that if no sweep "
+         f"aside path, that `begin` proceeds once the aside has been unchanged for {LEFTOVER_AGE} and then, unless a sweep has "
+         "discarded the aside first, renames it back to the root's name and keeps only the newest rounds its `--keep` allows "
+         "(by default one besides the round it begins), that if no sweep "
          "is running, renaming the aside back to the root's name and at once running the same script's `prune` with the "
-         "same session tag and root and `--keep 99` keeps them (until that prune, another session's sweep can delete the "
-         "renamed root as idle), and that neither keeps a round the sweep had started to delete. When the refusal",
+         "same session tag and root and `--keep 99` keeps them all (until that prune, another session's sweep can delete the "
+         "renamed root as idle), that neither keeps a round the sweep had started to delete, that the next `begin` after that "
+         "rename and prune also keeps only the newest rounds its `--keep` allows, and that to keep an older round, the user "
+         "copies it out first, once no sweep is running, to a place outside any review root. When the refusal",
          "what to tell the user when the aside stays"),
         ("Dispatch: aside still there",
          "When the refusal says `begin will not rename it back`, tell the user instead the aside path, that `begin` "
@@ -1207,8 +1210,8 @@ class TestReviewScratchLifecycle:
 
     def test_the_moved_root_advice_names_what_each_route_does_to_the_rounds(self):
         """The moved-root aside instruction says that the begin renames the aside back
-        once it has been unchanged for the hour, keeping its rounds unless a sweep
-        discarded it first, and that the rename-back keeps them, once, in the Dispatch
+        once it has been unchanged for the hour, unless a sweep discarded it first, and
+        keeps only the rounds its --keep allows, and that the rename-back keeps them all until the next begin, once, in the Dispatch
         step, which the warm lane's step points to; the wording that said the begin
         itself discards them, or that a sweep then discards them, is gone."""
         text = " ".join(_peer_review_text().split())
@@ -1216,15 +1219,18 @@ class TestReviewScratchLifecycle:
         warm = " ".join(_substep(_review_scratch_block(), "Review scratch: aside still there").split())
         assert "tell the user what **Dispatch: aside still there** says to tell them" in warm, warm
         for phrase in (
-            "then renames it back to the root's name, keeping its rounds unless a sweep has discarded the aside first",
+            "then, unless a sweep has discarded the aside first, renames it back to the root's name and keeps only the newest "
+            "rounds its `--keep` allows (by default one besides the round it begins)",
             "renaming the aside back to the root's name and at once running the same script's `prune` with the same session "
-            "tag and root and `--keep 99` keeps them",
+            "tag and root and `--keep 99` keeps them all",
+            "the next `begin` after that rename and prune also keeps only the newest rounds its `--keep` allows",
         ):
             found = step.count(phrase)
             assert found == 1, f"the **Dispatch: aside still there.** step states {phrase!r} {found} times, not once"
             found = text.count(phrase)
             assert found == 1, f"peer-review.md states {phrase!r} {found} times, not only in the Dispatch step"
         for gone in (
+            "keeping its rounds",
             "discard the rounds in the aside once it judges the aside idle",
             "a `begin` with `--lane` does not sweep but a later sweep can discard",
         ):
