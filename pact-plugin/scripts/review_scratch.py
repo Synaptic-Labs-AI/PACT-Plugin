@@ -535,14 +535,15 @@ with 'sweep kept ASIDE without judging it: ...' each time. The sweep command or
 another session's sweep can delete one it judges idle. When another aside of
 this session's tag remains, unless its own marker names another session (looked
 for as begin ends), every begin whose arguments and --root are accepted warns,
-unless nothing is at the root's name by then, 'root moved aside by a sweep ...
-holds a different root', naming every such aside that has no group or other
-permission, with the reason when its marker cannot be read or is not a session
-tag; when that look fails, it warns 'could not look for other roots of this
-session: ERROR'. An aside may hold later rounds than the root: once no sweep is
-running, copy what is needed out of them, to a place outside any review root,
-run no sweep before that copy, even if another line says to, and never rename
-one over the root. A root that begin makes and that vanishes
+unless nothing is at the root's name by then and its sweep reported nothing,
+'root moved aside by a sweep ... holds a different root' (or 'is absent'),
+naming every such aside that has no group or other permission, with the reason
+when its marker cannot be read or is not a session tag; when that look fails,
+it warns 'could not look for other roots of this session: ERROR', since an
+aside may be there unnamed. An aside may hold later rounds than the root: once
+no sweep is running, copy what is needed out of them, to a place outside any
+review root, run no sweep before that copy, even if another line says to, and
+never rename one over the root. A root that begin makes and that vanishes
 before begin opens it is a creation failure (exit 1, 'cannot create root'). One
 that vanishes between that open and its lock is made again, and refused like a
 moved root (exit 2) once that has happened {ROOT_LOCK_OPENS} times; one that vanishes later,
@@ -5963,7 +5964,17 @@ def active_aside_refusal(root_real, session):
 
 def _look_failed_warning(exc):
     error = quoted(f"{type(exc).__name__}: {_error_text(exc)}")
-    return f"review-scratch: warning: could not look for other roots of this session: {error}"
+    # A failed look can hide an aside, which the sweep command would delete.
+    return f"review-scratch: warning: could not look for other roots of this session: {error}; {COPY_ADVICE}"
+
+
+def _advice_once(lines):
+    """lines without the COPY_ADVICE that ends any after the first that gives it."""
+    kept, given = [], False
+    for line in lines:
+        kept.append(line.removesuffix(f"; {COPY_ADVICE}") if given else line)
+        given = given or COPY_BEFORE_SWEEP in line
+    return kept
 
 
 def own_aside_warnings(root_real, session, emptied=None):
@@ -5996,13 +6007,13 @@ def own_aside_warnings(root_real, session, emptied=None):
         asides = [quoted(aside) for aside, _, _, unread in found if unread is None]
     warning = _aside_warning(root_real, asides, root_present) if asides else None
     if root_present or not unreadable:
-        return failed if warning is None else [warning, *failed]
+        return _advice_once(failed if warning is None else [warning, *failed])
     if warning is None:
         warning = f"review-scratch: warning: root moved aside by a sweep: {quoted(root_real)} is absent"
-    return [
+    return _advice_once([
         f"{warning}; begin will not rename back {', '.join(unreadable)}" + ("" if asides else f"; {COPY_ADVICE}"),
         *failed,
-    ]
+    ])
 
 
 def _aside_warning(root_real, asides, root_present):
@@ -7077,6 +7088,11 @@ def cmd_begin(args, progress=None):
             if reason is None:
                 safe_others.append(item)
             else:
+                if not private and dir_unsafe_reason(item[0], private_root=True, dir_fd=root_fd) is None:
+                    reason += (
+                        "; this begin made the root private, so a later begin or prune treats the round as any other "
+                        "and can delete it"
+                    )
                 report_unsafe(item[0], reason, warnings)
         survivor_count = max(args.keep - 1, 0)
         # As in prune: a round whose delete was started never fills a kept slot.
@@ -7704,20 +7720,19 @@ class _Progress:
         asides = self._other_asides() if asides is None else asides
         restored = [self.restored] if self.restored is not None and self.restored not in self.warnings else []
         moved = [self.root_moved] if self.root_moved else []
-        if any(COPY_BEFORE_SWEEP in line for line in [*self.warnings, *asides]):
-            moved = [line.replace(f"; {COPY_ADVICE}", "") for line in moved]
-        return [*restored, *self.warnings, *asides, *moved]
+        return _advice_once([*restored, *self.warnings, *asides, *moved])
 
     def _other_asides(self):
         """The warnings on this session's other asides as begin ends: its sweep leaves them.
-        Empty when nothing is at the root's name, since the next begin then looks for them;
-        an error here never hides the stop's own."""
+        Empty when nothing is at the root's name, since the next begin then looks for them, unless
+        begin's sweep has lines, which can ask for a sweep that deletes one; an error here
+        never hides the stop's own."""
         if self.begin_root is None:
             return []
         root_real, session = self.begin_root
         try:
             warnings = own_aside_warnings(root_real, session)
-            return warnings if _name_taken_at(None, root_real) else []
+            return warnings if self.sweep_lines or _name_taken_at(None, root_real) else []
         except Exception as exc:
             return [_look_failed_warning(exc)]
 

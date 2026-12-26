@@ -3671,7 +3671,8 @@ def test_an_error_looking_for_earlier_roots_does_not_hide_the_refusal(tmp_path, 
     lines = err.splitlines()
     assert lines[-1].startswith("review-scratch: refused: target round is not a plain directory"), err
     assert lines.count(
-        'review-scratch: warning: could not look for other roots of this session: "RuntimeError: boom"'
+        'review-scratch: warning: could not look for other roots of this session: "RuntimeError: boom"; '
+        + review_scratch.COPY_ADVICE
     ) == 1, err
 
 
@@ -5186,6 +5187,7 @@ def test_a_command_that_cannot_look_for_its_other_asides_says_so(tmp_path, capsy
     said = [line for line in err.splitlines() if "could not look for other roots of this session: " in line]
     assert rc == review_scratch.OK and len(said) == (code != errno.ENOENT), err
     assert all(line.startswith("review-scratch: warning: ") and os.strerror(code) in line for line in said), err
+    assert all(line.endswith("; run no sweep before that copy, even if another line says to") for line in said), err
     assert EARLIER_ROOT not in err, err
 
 
@@ -5223,6 +5225,7 @@ def test_each_failed_look_is_said_beside_the_aside_found_after_it(
     said = [line for line in err.splitlines() if "could not look for other roots of this session: " in line]
     assert rc == review_scratch.OK and len(said) == 2, err
     assert os.strerror(errno.EIO) in said[0] and os.strerror(errno.EMFILE) in said[1], err
+    assert err.count("run no sweep before that copy, even if another line says to") == 1, err
     named = [line for line in err.splitlines() if line.startswith(EARLIER_ROOT)]
     assert len(named) == (found != "none") and all(_q(last) in line for line in named), err
     assert ("begin will not rename back" in err) is (found == "bad-marker"), err
@@ -7281,16 +7284,16 @@ def test_a_refusal_for_space_beside_an_aside_of_the_session_gives_no_sweep(
     asks = {"entry-limit": "run the sweep command, which has", "overrun": "left for the sweep command: "}.get(left)
     if asks is not None:
         assert err.count(asks) == 1, err
-        if aside is not None:
-            assert -1 < err.find("; run no sweep before that copy, even if another line says to; ") < err.index(asks), err
+        assert err.count("; run no sweep before that copy, even if another line says to") == 1, err
+        assert err.index("; run no sweep before that copy, even if another line says to") < err.index(asks), err
 
 
 @pytest.mark.parametrize("known", [True, False], ids=["aside", "unknown-place"])
 @pytest.mark.parametrize("taken", [False, True], ids=["name-free", "name-taken"])
 def test_a_begin_whose_root_moves_last_says_to_copy_before_any_sweep(tmp_path, capsys, clock, monkeypatch, taken, known):
     """A kept root's line asks for the sweep command, which deletes an older aside of the
-    session. With nothing at the root's name no line names that aside, so the line on the
-    move says to copy first; with another root there the asides' own line does, once."""
+    session: the asides' own line names it and says to copy first, once, also with nothing
+    at the root's name."""
     parent, _dead, root, argv = _full_disk_rig(tmp_path)
     older = _idle_own_aside(parent)
     root.mkdir(mode=0o700)
@@ -7307,8 +7310,74 @@ def test_a_begin_whose_root_moves_last_says_to_copy_before_any_sweep(tmp_path, c
     monkeypatch.setattr(review_scratch, "root_moved_line", moved_first)
     rc, out, err = run(capsys, *argv)
     assert rc == review_scratch.OK and out and "run the sweep command, which has" in err, err
-    assert _moved_since("begin", root, aside if known else None, advised=taken) in err.splitlines(), err
-    assert err.count("run no sweep before that copy, even if another line says to") == 1 and (_q(older) in err) is taken, err
+    assert _moved_since("begin", root, aside if known else None, advised=True) in err.splitlines(), err
+    assert err.count("run no sweep before that copy, even if another line says to") == 1 and _q(older) in err, err
+
+
+# How a begin whose root leaves its name ends: the exit, and the helper it leaves in.
+_ENDINGS = {
+    "done": (review_scratch.OK, "root_moved_line"),
+    "moved-before-its-round": (review_scratch.REFUSED, "measure_free"),
+    "moved-before-its-prune-for-space": (review_scratch.REFUSED, "measure_free"),
+    "short-of-space": (review_scratch.BELOW_THRESHOLD, "measure_free"),
+    "space-unmeasured": (review_scratch.BELOW_THRESHOLD, "measure_free"),
+    "full-disk": (review_scratch.BELOW_THRESHOLD, "ensure_private_child"),
+    "a-delete-failed": (review_scratch.DELETE_FAILED, "root_moved_line"),
+    "unexpected-error": (review_scratch.INTERNAL_ERROR, "ensure_private_child"),
+}
+
+
+@pytest.mark.parametrize("taken", [False, True], ids=["name-free", "name-taken"])
+@pytest.mark.parametrize("look", ["fine", "failed"])
+@pytest.mark.parametrize("ending", _ENDINGS)
+def test_a_begin_that_asks_for_a_sweep_says_once_to_copy_first(
+    tmp_path, capsys, clock, monkeypatch, ending, look, taken
+):
+    """However begin ends: its sweep left a root to the sweep command, which also deletes this
+    session's older aside."""
+    parent, _dead, root, argv = _full_disk_rig(tmp_path)
+    make_session_root(parent, TAG, files=("r00/f.txt",))
+    older = root.rename(parent / f"{review_scratch.SWEEPING_PREFIX}{TAG}-1-0badc0de")
+    make_session_root(parent, TAG, files=("r00/f.txt",))
+    monkeypatch.setattr(review_scratch, "WALK_LIMIT", 0)
+    code, leaves_in = _ENDINGS[ending]
+    real = getattr(review_scratch, leaves_in)
+
+    def leave(*args, **kwargs):
+        if not moved.exists():
+            root.rename(moved)
+            if taken:
+                root.mkdir(mode=0o700)
+        if ending == "space-unmeasured":
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        if ending == "full-disk":
+            _no_room()
+        if ending == "unexpected-error":
+            raise RuntimeError("boom")
+        return 0 if ending in ("short-of-space", "moved-before-its-prune-for-space") else real(*args, **kwargs)
+
+    def failed_look(_root, _session, failed):
+        failed(OSError(errno.EMFILE, os.strerror(errno.EMFILE)))
+        return []
+
+    def failed_delete(_fd, _doomed, _stats, _pins, _command, _warnings, failures, _pruned):
+        failures.append((str(root / "r00"), "OSError: denied"))
+
+    moved = parent / f"{review_scratch.SWEEPING_PREFIX}{TAG}-2-0badc0de"
+    monkeypatch.setattr(review_scratch, leaves_in, leave)
+    if look == "failed":
+        monkeypatch.setattr(review_scratch, "_own_tag_asides", failed_look)
+    if ending == "a-delete-failed":
+        monkeypatch.setattr(review_scratch, "remove_listed_rounds", failed_delete)
+    if ending in ("short-of-space", "moved-before-its-prune-for-space"):
+        argv[argv.index("--min-free-gb") + 1] = "1"
+    if ending == "short-of-space":
+        argv += ["--keep", "1"]  # no round left to prune for space, so it is not checked again
+    rc, _out, err = run(capsys, *argv)
+    assert rc == code and moved.is_dir() and root.exists() is taken, err
+    assert "run the sweep command, which has" in err, err
+    assert err.count(review_scratch.COPY_BEFORE_SWEEP) == 1, err
+    assert look == "failed" or _q(older) in err, err
 
 
 @pytest.mark.parametrize("command", ["begin", "prune"])

@@ -1155,7 +1155,9 @@ def test_unsafe_candidate_round_is_skipped_and_reported(tmp_path, capsys):
 
 
 def test_unsafe_survivor_round_tmp_is_not_cleared(tmp_path, capsys):
-    """An unsafe round is never cleared, and it fills no retention slot."""
+    """The begin that finds an unsafe round does not clear it, and it fills no retention slot.
+    That begin makes the root private, so the next one takes the round as any other: the
+    warning says so."""
     root = make_root(tmp_path)
     safe = make_round(root, "r0", mtime=1_000, files=("tmp/old.txt",))
     unsafe = make_round(root, "r1", mtime=2_000, files=("tmp/keep.txt",))
@@ -1179,6 +1181,52 @@ def test_unsafe_survivor_round_tmp_is_not_cleared(tmp_path, capsys):
     # The one safe candidate fills the surviving slot and has its tmp cleared.
     assert (safe / "tmp").is_dir()
     assert not (safe / "tmp" / "old.txt").exists()
+    [line] = [line for line in err.splitlines() if f"skipped {_q(unsafe)}" in line]
+    assert line.endswith(
+        ": not owned by the current user or group/other-writable; this begin made the root private, so a later begin "
+        "or prune treats the round as any other and can delete it"
+    ), err
+    rc, _out, err = run(
+        capsys, "begin", "--root", str(root), "--label", "r2", "--keep", "2", "--min-free-gb", "0"
+    )
+    assert rc == 0 and f"skipped {_q(unsafe)}" not in err and not (unsafe / "tmp" / "keep.txt").exists(), err
+
+
+@pytest.mark.parametrize("mode", [0o755, 0o700], ids=["shared-root", "private-root"])
+def test_begin_never_says_a_later_command_can_delete_a_round_of_another_user(tmp_path, capsys, monkeypatch, mode):
+    """Such a round stays skipped in a private root too."""
+    root = make_root(tmp_path)
+    foreign = make_round(root, "r0")
+    os.chmod(root, mode)
+    real = os.stat
+
+    def stat_as_foreign(path, *args, **kwargs):
+        st = real(path, *args, **kwargs)
+        return _fake_stat(st, st_uid=os.geteuid() + 1) if path == "r0" else st
+
+    monkeypatch.setattr(review_scratch.os, "stat", stat_as_foreign)
+    rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r2", "--min-free-gb", "0")
+    assert rc == 0 and f"skipped {_q(foreign)}: not owned by the current user" in err, err
+    assert "made the root private" not in err, err
+
+
+def test_begin_never_says_it_made_a_root_private_that_was_private(tmp_path, capsys, monkeypatch):
+    """There only an error skips a round of this user's, and it can be gone at the next look."""
+    root = make_root(tmp_path)
+    unread = make_round(root, "r0")
+    os.chmod(root, 0o700)
+    real, looks = review_scratch.dir_unsafe_reason, []
+
+    def fails_once(path, *args, **kwargs):
+        if path == str(unread):
+            looks.append(path)
+            if len(looks) == 1:
+                return "unsafe or unreadable: Input/output error"
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "dir_unsafe_reason", fails_once)
+    rc, _out, err = run(capsys, "begin", "--root", str(root), "--label", "r2", "--min-free-gb", "0")
+    assert rc == 0 and f"skipped {_q(unread)}: unsafe or unreadable: Input/output error\n" in err, err
 
 
 def test_unsafe_candidate_does_not_consume_a_retention_slot(tmp_path, capsys):
@@ -4275,8 +4323,7 @@ def test_lane_tmp_repair_never_opens_the_lane_parent_by_path(
     The lane tmp is mode 000, so creation must repair it through the lane
     descriptor. A recovery that re-opens the lane directory by full path can be
     retargeted to a victim tree before the chmod; this fake swaps `cold` to the
-    victim exactly on that path-based parent open (the lane-dir ensure open
-    carries O_NOFOLLOW and is not the recovery's parent open). With the
+    victim on any path-based open of it, with O_NOFOLLOW or without. With the
     descriptor-relative repair the trigger never fires: the real lane tmp
     becomes 0o700 and the victim's 0o000 tmp is untouched."""
     root = make_root(tmp_path)
@@ -4302,7 +4349,6 @@ def test_lane_tmp_repair_never_opens_the_lane_parent_by_path(
             kwargs.get("dir_fd") is None
             and isinstance(path, (str, bytes, os.PathLike))
             and os.fspath(path) == lane_path
-            and not (flags & os.O_NOFOLLOW)
         ):
             fired["n"] += 1
             if not (round_dir / "cold.real").exists():
@@ -15145,6 +15191,7 @@ BEGIN_JSON_KEYS = {"root", "round_dir", "scratch_dir", "tmp", "tmpdir_len", "pru
     ("lane-no-root", review_scratch.OK, True),
     ("lane-root-swept", review_scratch.OK, True),
     ("lane-round-removed", review_scratch.OK, True),
+    ("lane-round-removed-and-a-prune-fails", review_scratch.DELETE_FAILED, True),
     ("lane-existing-round", review_scratch.OK, False),
     ("round-start-no-root", review_scratch.OK, False),
     ("round-start-after-sweep", review_scratch.OK, False),
@@ -15155,7 +15202,7 @@ def test_a_lane_begin_that_recreates_its_round_warns(tmp_path, capsys, monkeypat
     """A --lane begin that has to create its round warns that the round was missing;
     one into an existing round, any round-start begin, and a lane begin that exits
     3 or is refused after deciding to create the round do not. Each begin that exits
-    0, into a new or an existing round, prints exactly the keys of BEGIN_JSON_KEYS,
+    0 or 4, into a new or an existing round, prints exactly the keys of BEGIN_JSON_KEYS,
     and lane_tmp_len with --lane."""
     parent = sweep_parent_dir(tmp_path)
     root = parent / f"pact-review-{OWN}"
@@ -15166,11 +15213,22 @@ def test_a_lane_begin_that_recreates_its_round_warns(tmp_path, capsys, monkeypat
         assert rc == 0, err
         if case in ("lane-root-swept", "round-start-after-sweep"):
             shutil.rmtree(root)
-        elif case in ("lane-round-removed", "lane-below-threshold", "lane-root-moved-before-round"):
+        elif case != "lane-existing-round":
             shutil.rmtree(root / "r01")
     args = [*base, *(lane if case.startswith("lane") else [])]
     if case == "lane-below-threshold":
         args[args.index("--min-free-gb") + 1] = "1000000"
+    elif case == "lane-round-removed-and-a-prune-fails":
+        make_round(root, "r00", files=("stuck.txt",))
+        args += ["--keep", "1"]
+        real_unlink = os.unlink
+
+        def stuck(path, *a, **kw):
+            if path == "stuck.txt":
+                raise OSError(errno.EACCES, os.strerror(errno.EACCES), path)
+            return real_unlink(path, *a, **kw)
+
+        monkeypatch.setattr(review_scratch.os, "unlink", stuck)
     elif case == "lane-root-moved-before-round":
         aside = parent / f"{review_scratch.SWEEPING_PREFIX}{OWN}-{os.getpid()}-0badc0de"
         real_measure = review_scratch.measure_free
@@ -15182,7 +15240,7 @@ def test_a_lane_begin_that_recreates_its_round_warns(tmp_path, capsys, monkeypat
         monkeypatch.setattr(review_scratch, "measure_free", moved_by_a_sweeper)
     rc, out, err = run(capsys, *args)
     assert rc == expected_rc, err
-    if expected_rc != review_scratch.OK:
+    if expected_rc not in (review_scratch.OK, review_scratch.DELETE_FAILED):
         assert out == "", out
         assert "recreated it empty" not in err, err
         # Each arm's own refusal, so one from an unrelated earlier step reds.
@@ -17547,6 +17605,16 @@ def test_an_exit3_counts_the_stopped_deletes_that_must_wait_beside_one_to_finish
     assert "; the sweep could not finish deleting 2 stale root(s) (listed below)" in refusal, refusal
 
 
+def test_a_remainder_that_cannot_be_judged_gets_the_waiting_line_and_no_command(tmp_path, capsys, monkeypatch):
+    _now_box(monkeypatch)
+    parent = sweep_parent_dir(tmp_path)
+    make_session_root(parent, "0a1b2c3d", age_hours=200, files=("r01/f.txt",))
+    monkeypatch.setattr(review_scratch._SweepCandidate, "_rest_verdict", lambda *_args: None)
+    err = _begin_with_f_txt_undeletable(capsys, monkeypatch, parent)
+    [line] = [line for line in err.splitlines() if review_scratch.STALE_MARK in line]
+    assert line.endswith(f"; not recorded, so {review_scratch.IDLE_AGAIN_TAIL}") and "to finish it run:" not in err, err
+
+
 def test_a_root_a_stopped_delete_took_a_whole_round_from_can_be_deleted_at_once(tmp_path, capsys, monkeypatch):
     """A round deleted whole re-dates only the root itself, whose own times do not count, so
     begin names the sweep command, and that command deletes the rest."""
@@ -18808,13 +18876,16 @@ def test_an_emptiness_check_error_with_the_name_taken_names_the_error(tmp_path, 
             return ("no-evidence", "")
         return real_judge(fd, display, *args, **kwargs)
 
+    calls = []
+
     def is_empty_fails(fd):
+        calls.append(fd)
         raise OSError(errno.EMFILE, "Too many open files")
 
     monkeypatch.setattr(review_scratch, "judge_liveness_fd", judge)
     monkeypatch.setattr(review_scratch, "_is_empty_dir", is_empty_fails)
     rc, payload, err = _sweep(capsys, parent)
-    assert rc == 0, err
+    assert rc == 0 and len(calls) == 1, err
     asides = _asides(parent)
     assert len(asides) == 1, sorted(p.name for p in parent.iterdir())
     aside = f"{parent}/{asides[0]}"
@@ -27564,9 +27635,9 @@ def test_sweep_help_starts_its_output_paragraph_apart_and_leaves_no_ragged_line_
             f"sweep changes; one with a marker dated over {review_scratch.FUTURE_SLACK_SECONDS / 3600:g} h ahead counts as used "
             "before all of those, and one with no marker as used least recently) back to the root's name ('begin renamed ASIDE ... back to ROOT') and then, --lane or "
             "not, prunes it as any other root. It makes a new root only when there is none or the rename fails for a lasting error. A begin's sweep leaves every aside of this session's tag in place: without a line, or, when its permissions, device, mount or marker keep a sweep from judging it, with 'sweep kept ASIDE without judging it: ...' each time. The sweep command or another session's sweep can delete one it judges idle. When another aside of "
-            "this session's tag remains, unless its own marker names another session (looked for as begin ends), every begin whose arguments and --root are accepted warns, unless nothing is at the root's name by then, 'root moved aside by a sweep ... "
-            "holds a different root', naming every such aside that has no group or other permission, with the reason when its marker "
-            "cannot be read or is not a session tag; when that look fails, it warns 'could not look for other roots of this session: ERROR'. An aside may hold later rounds than the root: once no sweep is running, copy what is needed out of "
+            "this session's tag remains, unless its own marker names another session (looked for as begin ends), every begin whose arguments and --root are accepted warns, unless nothing is at the root's name by then and its sweep reported nothing, 'root moved aside by a sweep ... "
+            "holds a different root' (or 'is absent'), naming every such aside that has no group or other permission, with the reason when its marker "
+            "cannot be read or is not a session tag; when that look fails, it warns 'could not look for other roots of this session: ERROR', since an aside may be there unnamed. An aside may hold later rounds than the root: once no sweep is running, copy what is needed out of "
             "them, to a place outside any review root, run no sweep before that copy, even if another line says to, and never rename one over the root. A root that begin makes and that vanishes "
             "before begin opens it is a creation failure (exit 1, 'cannot create root'). One that vanishes between that open "
             f"and its lock is made again, and refused like a moved root (exit 2) once that has happened {review_scratch.ROOT_LOCK_OPENS} times; "

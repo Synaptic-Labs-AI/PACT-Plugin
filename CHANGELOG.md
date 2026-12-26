@@ -33,13 +33,13 @@ Review roots left behind by sessions that ended without wrap-up are now removed 
 - Set the age with `--orphan-hours` or `PACT_REVIEW_ORPHAN_HOURS`: 24 or more, or 0, which turns the sweep off.
 - A root stays live while a file with a single link in it, or a directory below it, changed within the orphan age. Writes only to hard-linked files, such as git objects shared with another checkout, do not keep it alive. A session paused for longer than the orphan age can lose its review scratch.
 - Never deleted: the root at this session's own name, a directory that is neither a review root nor an aside (next item), a root under another `TMPDIR`, and a root the sweep finds live or cannot judge (a marker naming another session, group or other permissions, another device or mount, a directory it cannot read that someone may search, or, unless the root is empty, no marker and no round). A root it cannot judge gets a line that says why and what to do, though a later `begin` can skip it without one: `sweep kept "PATH" without judging it: REASON`.
-- The sweep renames a root aside to `.pact-review-sweeping-TAG-PID-HEX`, checks it again and then deletes it or renames it back. When its session comes back meanwhile, `begin` renames the aside back, or `begin`, `end` and `prune` name it with the advice to copy what is needed out of it before any sweep. A later sweep deletes an aside that is idle past the orphan age. The `sweep` command and another session's sweep do so to this session's asides too; its own `begin` does not.
+- The sweep renames a root aside to `.pact-review-sweeping-TAG-PID-HEX`, checks it again and then deletes it or renames it back. When its session comes back meanwhile, `begin` renames the aside back, or `begin`, `end` and `prune` name it with the advice to copy what is needed out of it before any sweep; they give the same advice when they could not look for one. A later sweep deletes an aside that is idle past the orphan age. The `sweep` command and another session's sweep do so to this session's asides too; its own `begin` does not.
 
 #### Changed exits
 
 - Exit 1, before exit 2: a malformed or too-long `--session`, `--label` or `--lane`, and a relative `--root` or one with a `..` component. A flag given twice is now also exit 1; before, the last value won.
 - Exit 2 is new for a root that moved while a command worked in it (`root moved ...`, `root moved aside by a sweep`), for a root another command is working in (`another review-scratch command is working in root`, after a wait of up to 90 s), and for a `--lane` directory that exists without its marker (`lane directory exists without its marker`).
-- Exit 3 now also covers a full disk or quota that stops `begin` from making its root, marker or round, or from renaming its aside back (`disk or quota full`); before, it was exit 1 or 2. A refusal for free space or a full disk names the sweep command after `to finish it run:` or `to re-check them run:` when a sweep has work left. It gives no command while it names an aside of the session, to copy from first, or could not look for one.
+- Exit 3 now also covers a full disk or quota that stops `begin` from making its root, marker or round (`disk or quota full`); before, it was exit 1 or 2. It covers one that stops `begin` from renaming its aside back too. A refusal for free space or a full disk names the sweep command after `to finish it run:` or `to re-check them run:` when a sweep has work left. It gives no command while it names an aside of the session, to copy from first, or could not look for one.
 - Exit 5 is new: an unexpected error in any command, with one last line `review-scratch: error: COMMAND stopped on an unexpected error: "TYPE: MESSAGE"` and no traceback.
 
 #### Changed defaults and output
@@ -50,7 +50,7 @@ Review roots left behind by sessions that ended without wrap-up are now removed 
 - `prune --keep 0` reports `root=removed`, `root=left` or `root=gone`. For a root it leaves, it names the entries the tool did not make and says what a later sweep does to that root, or that its look at the root was incomplete.
 - Paths in the `begin` and `end` status lines, warnings and errors are JSON-quoted (`removed="PATH"`), so a script that parses them must unquote them.
 - `failed=` names only what is still there, and `begin`'s JSON has a new `swept` key.
-- Inside a private root (no group or other permission), a group- or other-writable round is no longer refused or skipped.
+- Inside a private root (no group or other permission), a group- or other-writable round is no longer refused or skipped. A `begin` that skips one and then makes the root private says that a later `begin` or `prune` can delete it.
 - Deletes no longer follow a link put at the root's name after the check, and a directory swapped in at a round's name is kept.
 
 #### What the lead is told to do
