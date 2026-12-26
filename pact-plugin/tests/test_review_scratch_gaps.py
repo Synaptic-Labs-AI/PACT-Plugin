@@ -901,9 +901,10 @@ def test_begin_lane_registers_a_stopped_lane_begins_residue_with_a_warning(lane_
 def test_begin_lane_rerun_with_its_marker_present_succeeds_without_a_warning(lane_root, capsys):
     rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
     assert rc == review_scratch.OK, err
-    (lane_root / "r01" / "sec-x" / "tmp" / "f").write_text("work")
+    work = lane_root / "r01" / "sec-x" / "tmp" / "f"
+    work.write_text("work")
     rc, _out, err = _lane_begin(capsys, lane_root, "sec-x")
-    assert rc == review_scratch.OK, err
+    assert rc == review_scratch.OK and work.read_text() == "work", err
     assert UNMARKED not in err and RESIDUE_WARNING not in err
 
 
@@ -1636,7 +1637,7 @@ def test_an_exit_5_begin_warns_of_a_link_left_at_the_roots_name(tmp_path, capsys
         "--min-free-gb", "0", "--orphan-hours", "0",
     )
     assert rc == review_scratch.INTERNAL_ERROR, err
-    assert _moved_since("begin", root, aside) in err.splitlines(), err
+    assert _moved_since("begin", root, aside, advised=True) in err.splitlines(), err
 
 
 def test_prune_keep_0_keeps_the_marker_of_a_root_still_holding_a_round(tmp_path, capsys, monkeypatch):
@@ -2108,6 +2109,22 @@ def test_a_root_prune_calls_shared_is_kept_by_the_sweep(tmp_path, capsys, monkey
     assert (root / "r99").read_text() == "hand-made"
 
 
+def test_a_shared_root_prune_leaves_is_kept_only_until_a_begin_makes_it_private(tmp_path, capsys, monkeypatch):
+    """prune's line on such a root names that limit: after the session's next begin a sweep
+    past the age deletes the root with its hand-made files."""
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700)
+    root, _marker = make_review_root(parent, "3f2a9c1e")
+    (root / "notes").write_text("hand-made")
+    os.chmod(root, 0o750)
+    rc, _out, err = run(capsys, "prune", *_ARGS, str(root), "--keep", "0")
+    assert rc == review_scratch.OK and _root_lines(err) == [_unjudged_line(root)], err
+    rc, _out, err = run(capsys, "begin", *_ARGS, str(root), "--label", "r01", "--min-free-gb", "0", "--orphan-hours", "0")
+    assert rc == review_scratch.OK and (root / "notes").is_file(), err
+    result, err = _sweep_long_after(capsys, monkeypatch, parent)
+    assert result["swept"] == [str(root)] and not root.exists(), err
+
+
 def test_prune_names_an_entry_put_in_just_before_it_removes_the_root(tmp_path, capsys, monkeypatch):
     """An entry put into the root after prune --keep 0's last listing and before
     its removal of the root is named in the 'prune kept root' warning, beside
@@ -2357,7 +2374,7 @@ def _keeps_line(root):
     )
 
 
-def _unjudged_line(root, reason="group/other-accessible"):
+def _unjudged_line(root, reason="group/other-accessible, until a begin of this session makes it private"):
     return (
         f"review-scratch: warning: a later sweep keeps root {_q(root)} without judging it: {reason}; remove it by "
         "hand once what it holds is no longer needed"
@@ -2945,7 +2962,7 @@ def test_what_is_said_of_a_left_root_whose_marker_does_not_name_it_is_what_a_lat
     assert (root / "r01").is_dir()
 
 
-@pytest.mark.parametrize("code", [errno.EMFILE, errno.EACCES])
+@pytest.mark.parametrize("code", [errno.EMFILE, errno.ENOSPC, errno.EDQUOT, errno.EACCES])
 def test_a_left_root_whose_marker_cannot_be_read_is_one_a_sweep_keeps_only_for_a_lasting_error(
     tmp_path, monkeypatch, code
 ):
@@ -2959,7 +2976,7 @@ def test_a_left_root_whose_marker_cannot_be_read_is_one_a_sweep_keeps_only_for_a
 
     monkeypatch.setattr(os, "open", failing)
     line = review_scratch.left_root_warning(str(root), [])
-    if code == errno.EMFILE:
+    if code != errno.EACCES:
         assert line == _can_remove_line(root)
     else:
         assert line.startswith(f"review-scratch: warning: a later sweep keeps root {_q(root)} without judging it: marker: "), line
@@ -5024,7 +5041,7 @@ def test_a_root_left_aside_is_named(tmp_path, capsys, clock, monkeypatch, ending
     assert len(also) == (ending.startswith("begin") and fresh), err
     assert all(line.startswith(EARLIER_ROOT) and _q(other) in line and "holds a different root" in line for line in also), err
     if ending.startswith("begin"):
-        assert named == _moved_since("begin", root, aside), err
+        assert named == _moved_since("begin", root, aside, advised=fresh), err
     else:
         assert named.startswith(EARLIER_ROOT) and _q(other) in named and ("holds a different root" in named) is fresh, err
 
@@ -7148,6 +7165,20 @@ def _idle_own_aside(parent):
     return root.rename(parent / f"{review_scratch.SWEEPING_PREFIX}{TAG}-1-0badc0de")
 
 
+def test_a_begin_makes_no_new_root_when_only_the_rename_back_hits_a_full_disk(tmp_path, capsys, clock, monkeypatch):
+    """A new root would leave the earlier rounds aside; the next begin renames them back."""
+    parent, _dead, root, argv = _full_disk_rig(tmp_path)
+    aside = _idle_own_aside(parent)
+    with monkeypatch.context() as mp:
+        mp.setattr(review_scratch, "_rename_noreplace_at", _no_room)
+        rc, out, err = run(capsys, *argv)
+    assert rc == review_scratch.BELOW_THRESHOLD and out == "" and _q(aside) in err, err
+    assert "cannot look for, or rename back, an earlier root" in err and " run: " not in err, err
+    assert aside.is_dir() and not root.exists(), err
+    rc, _out, err = run(capsys, *argv)
+    assert rc == review_scratch.OK and root.is_dir() and not aside.exists(), err
+
+
 def test_a_begin_a_full_disk_keeps_from_renaming_its_aside_back_names_it_and_no_sweep(
     tmp_path, capsys, clock, monkeypatch
 ):
@@ -7195,25 +7226,44 @@ def test_a_refusal_for_space_once_the_root_is_moved_names_its_asides_and_no_swee
     assert ("root(s) left" if left == "over-budget" else "lasting reason") in err, err
 
 
-@pytest.mark.parametrize("beside", ["aside", "failed-look"])
-@pytest.mark.parametrize("left", ["over-budget", "entry-limit"])
+@pytest.mark.parametrize("beside", ["aside", "failed-look", "both"])
+@pytest.mark.parametrize("left", ["over-budget", "entry-limit", "overrun"])
 @pytest.mark.parametrize("refusal", ["free-space", "full-disk"])
 def test_a_refusal_for_space_beside_an_aside_of_the_session_gives_no_sweep(
     tmp_path, capsys, clock, monkeypatch, refusal, left, beside
 ):
     """A root is at the name too. The aside is named by the look that leaves the command out,
-    taken once; a look that failed can hide an aside, so it leaves the command out too."""
+    taken once; a look that failed can hide an aside, so it leaves the command out too, and
+    one that names an aside but cannot inspect another says both. A
+    kept root's line below still asks for the sweep command, so the aside's line comes first
+    and says to run no sweep before the copy."""
     parent, _dead, root, argv = _full_disk_rig(tmp_path)
-    aside = _idle_own_aside(parent) if beside == "aside" else None
+    aside = _idle_own_aside(parent) if beside != "failed-look" else None
+    hidden = parent / f"{review_scratch.SWEEPING_PREFIX}{TAG}-2-0badc0de"
+    if beside == "both":
+        hidden.mkdir(mode=0o700)
     root.mkdir(mode=0o700)
-    monkeypatch.setattr(review_scratch, "SWEEP_BUDGET_SECONDS" if left == "over-budget" else "WALK_LIMIT", 0)
-    looks, real = [], review_scratch.own_aside_warnings
+    if left == "overrun":  # an earlier begin's budget ran out in the dead root's walk
+        with monkeypatch.context() as mp:
+            mp.setattr(review_scratch, "judge_liveness_fd", lambda *_args, **_kwargs: ("budget", ""))
+            assert run(capsys, *argv)[0] == review_scratch.OK
+        argv[argv.index("r01")] = "r02"
+    else:
+        monkeypatch.setattr(review_scratch, "SWEEP_BUDGET_SECONDS" if left == "over-budget" else "WALK_LIMIT", 0)
+    looks, real, real_lstat = [], review_scratch.own_aside_warnings, os.lstat
+
+    def lstat(path, *args, **kwargs):
+        if path == str(hidden):
+            raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+        return real_lstat(path, *args, **kwargs)
 
     def look(*args, **kwargs):
         looks.append(args)
         if aside is None:
             raise OSError(errno.EIO, os.strerror(errno.EIO))
-        return real(*args, **kwargs)
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "lstat", lstat)
+            return real(*args, **kwargs)
 
     monkeypatch.setattr(review_scratch, "own_aside_warnings", look)
     if refusal == "free-space":
@@ -7223,10 +7273,42 @@ def test_a_refusal_for_space_beside_an_aside_of_the_session_gives_no_sweep(
         monkeypatch.setattr(review_scratch, "ensure_private_child", _no_room)
     rc, out, err = run(capsys, *argv)
     assert rc == review_scratch.BELOW_THRESHOLD and out == "" and len(looks) == 1, (looks, err)
-    named = "could not look for other roots of this session" if aside is None else f"is at {_q(aside)} while"
-    assert err.count(named) == 1, err
+    assert err.count("could not look for other roots of this session") == (beside != "aside"), err
+    assert aside is None or err.count(f"is at {_q(aside)} while") == 1, err
     assert " run: " not in err and " sweep --session " not in err, err
-    assert ("root(s) left" if left == "over-budget" else "lasting reason") in err, err
+    said = {"over-budget": "root(s) left", "entry-limit": "lasting reason", "overrun": "earlier begin's budget"}
+    assert said[left] in err, err
+    asks = {"entry-limit": "run the sweep command, which has", "overrun": "left for the sweep command: "}.get(left)
+    if asks is not None:
+        assert err.count(asks) == 1, err
+        if aside is not None:
+            assert -1 < err.find("; run no sweep before that copy, even if another line says to; ") < err.index(asks), err
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["aside", "unknown-place"])
+@pytest.mark.parametrize("taken", [False, True], ids=["name-free", "name-taken"])
+def test_a_begin_whose_root_moves_last_says_to_copy_before_any_sweep(tmp_path, capsys, clock, monkeypatch, taken, known):
+    """A kept root's line asks for the sweep command, which deletes an older aside of the
+    session. With nothing at the root's name no line names that aside, so the line on the
+    move says to copy first; with another root there the asides' own line does, once."""
+    parent, _dead, root, argv = _full_disk_rig(tmp_path)
+    older = _idle_own_aside(parent)
+    root.mkdir(mode=0o700)
+    aside = parent / (f"{review_scratch.SWEEPING_PREFIX}{TAG}-2-0badc0d0" if known else "elsewhere")
+    monkeypatch.setattr(review_scratch, "WALK_LIMIT", 0)
+    real = review_scratch.root_moved_line
+
+    def moved_first(*args, **kwargs):
+        root.rename(aside)
+        if taken:
+            root.mkdir(mode=0o700)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(review_scratch, "root_moved_line", moved_first)
+    rc, out, err = run(capsys, *argv)
+    assert rc == review_scratch.OK and out and "run the sweep command, which has" in err, err
+    assert _moved_since("begin", root, aside if known else None, advised=taken) in err.splitlines(), err
+    assert err.count("run no sweep before that copy, even if another line says to") == 1 and (_q(older) in err) is taken, err
 
 
 @pytest.mark.parametrize("command", ["begin", "prune"])
