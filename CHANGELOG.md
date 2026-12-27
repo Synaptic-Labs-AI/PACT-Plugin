@@ -32,6 +32,7 @@ In a Claude Code cloud session, teammates started by PACT, the session secretary
 - Team-split recovery: starting the secretary again now points to the same spawn template as bootstrap.
 - Cold reviewer in peer review: its spawn instructions now say to leave the argument out. It is told not to use Task tools, and the lead needs the spawn to return at once.
 - Plugin README: the note that limited the argument to older runtimes is replaced by the current rule.
+- Session record: PACT now marks a cloud session whose recorded entrypoint is `remote_projects` as having no terminal, as it already did for `remote`. The mark is for diagnosis; no PACT behavior depends on it.
 - Tests and runbook: `tests/test_non_tty_pins.py` now requires the argument and its condition in every specialist spawn template, and fails on text that brings back the old advice. The live-probe runbook gains cloud arms that compare a spawn with and without the argument, and requires them before a merge that changes how teammates are spawned.
 
 ### Why
