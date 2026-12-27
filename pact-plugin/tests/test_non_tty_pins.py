@@ -140,7 +140,11 @@ _RECOVERY_ROLE_CONTROLS = (
         "If the schema has `run_in_background` and the dispatch left out "
         "`run_in_background: false`, go straight to F and skip D and E.",
         "non-interactive `-p`",
+        "named, non-fork, non-isolation Agent call, from an interactive session "
+        "or a cloud session.",
         "The lead corrects `Task(...)`",
+        "Never add a parameter absent from the live schema or substitute "
+        "subagent-definition frontmatter for an Agent argument; "
         "the teammate does not rewrite the lead's call.",
     ), ("the teammate rewrites the lead's call", "the teammate must rewrite the lead's call")),
     ((
@@ -155,8 +159,8 @@ _RECOVERY_ROLE_CONTROLS = (
     ((
         "Do this only when the live schema has `run_in_background` and the "
         "failed spawn left out `run_in_background: false`.",
-        "The lead stops the failed teammate by name with `TaskStop`",
-        "leaves its tasks open under the same owner",
+        "The lead stops the failed teammate by name with `TaskStop`, "
+        "treats a not-found error as already stopped, leaves its tasks open under the same owner",
         "spawns one replacement with the same name and prompt plus `run_in_background: false`.",
         "The lead sends nothing to that name between the stop and the respawn.",
         "If the failed spawn already carried the flag, the schema lacks the parameter, "
@@ -179,7 +183,8 @@ _ROOT_ROLE_MARKERS = (
     "confirm registration and addressability",
     "then apply display-mode inheritance",
     "Only the lead may replace a teammate, once, when the live schema has the "
-    "spawn flag and the dispatch left it out",
+    "spawn flag and the dispatch left it out; that replacement comes before the "
+    "registration and display-mode checks",
     "the teammate relays the structured content for the lead to write",
     "the teammate stops and the lead reports the team-formation/messaging blocker",
 )
@@ -335,20 +340,20 @@ def _unquoted(args: str) -> str:
     return re.sub(_QUOTED, '""', args)
 
 
-def _specialist_sites():
+def _specialist_sites() -> list[tuple[str, int, str, str]]:
     """(rel, line, arguments, rest) for each shipped site but the cold reviewer."""
     return [
-        (rel, *site)
-        for rel, *site in _all_sites()
-        if not _is_cold_reviewer(rel, site[1])
+        (rel, lineno, args, rest)
+        for rel, lineno, args, rest in _all_sites()
+        if not _is_cold_reviewer(rel, args)
     ]
 
 
-def _all_sites():
+def _all_sites() -> list[tuple[str, int, str, str]]:
     return [
-        (path.relative_to(_REPO_ROOT).as_posix().removeprefix("pact-plugin/"), *site)
+        (path.relative_to(_REPO_ROOT).as_posix().removeprefix("pact-plugin/"), lineno, args, rest)
         for path in _SHIPPED_FILES
-        for site in _agent_dispatch_sites(_read(path))
+        for lineno, args, rest in _agent_dispatch_sites(_read(path))
     ]
 
 
@@ -435,6 +440,7 @@ class TestCurrentAgentDispatchContract:
             "Leave run_in_background out of this call even when the live Agent schema has it."
             in _plain(_read(_PLUGIN_ROOT / _COLD_REVIEWER[0]))
         )
+        assert "no name=, no team_name=, no run_in_background," in _plain(_read(_PERSONA))
 
     def test_mandatory_agent_template_states_the_rule(self):
         region = _section(
@@ -451,7 +457,9 @@ class TestCurrentAgentDispatchContract:
             assert marker in region, f"MANDATORY Agent template lacks {marker!r}"
         assert not _AGENT_BACKGROUND_PARAMETER.search(region)
         for marker in (
-            f"**Spawn flag**: {_INLINE_RULE}",
+            f"**Spawn flag**: {_INLINE_RULE} Read the schema in this session, "
+            "loading the tool first if it is deferred.",
+            "Put every spawn that is ready in one message",
             "The schema check is the whole test: do not decide by harness, runtime version or memory.",
         ):
             assert marker in _plain(region), f"spawn flag paragraph lacks {marker!r}"
@@ -516,6 +524,17 @@ class TestCurrentRecoveryContract:
                     assert marker in branch, f"{name} {heading} lacks role marker {marker!r}"
                 for marker in forbidden:
                     assert marker not in branch, f"{name} {heading} has role confusion {marker!r}"
+
+    def test_branches_c_and_f_read_the_same_in_every_copy(self):
+        # The persona's branch C alone names the right call beside the wrong one.
+        persona_only = " instead of `Agent(...)` as the malformed spawn shape"
+        for heading in (_RECOVERY_BRANCHES[2][0], _RECOVERY_BRANCHES[5][0]):
+            copies = {
+                name: _collapsed(_recovery_branch_slices(region)[heading]).replace(persona_only, "")
+                for name, region in _current_recovery_regions().items()
+            }
+            assert len(copies) == 7
+            assert len(set(copies.values())) == 1, f"{heading} differs between copies: {copies}"
 
     def test_root_first_spawn_summary_uses_ordered_recovery(self):
         summary = _root_first_spawn_summary(_read(_ROOT_README))
@@ -606,7 +625,8 @@ class TestCurrentProbeArms:
 
     def test_runbook_states_the_rule_and_when_the_cloud_arm_is_required(self):
         intro = _plain(_read(_RUNBOOK).split("## §0", 1)[0])
-        assert f"pass {SPAWN_FLAG} {_CONDITION}." in intro
+        assert f"**The spawn flag rule:** pass {SPAWN_FLAG} {_CONDITION}." in intro
+        assert "A later commit that touches the dispatch shape needs arm 0 again" in intro
         assert "needs ARM 2 before merge, at the final commit that changes behavior." in intro
 
     def test_current_arms_follow_the_flag_rule_and_keep_controls(self):
