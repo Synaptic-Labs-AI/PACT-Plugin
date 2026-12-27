@@ -45,7 +45,7 @@ Review roots left behind by sessions that ended without wrap-up are now removed 
 #### Changed defaults and output
 
 - `prune` and `begin` now keep the rounds begun last, not the ones whose directory changed last. Each `begin` puts a `.pact-review-begun` file in its round for this.
-- A round whose delete was started and not finished (it carries the sticky bit) is never kept as one of the newest; the next `prune` or `begin` removes the rest, with anything put in it since. A sweep that leaves such a mark on a round that may still be whole names it (`sweep removed nothing from round "PATH" but left it marked as being deleted`), so that it can be copied first.
+- A round whose delete was started and not finished (it carries the sticky bit) is never kept as one of the newest; the next `prune` or `begin` removes the rest, with anything put in it since. They name each such round they remove (`prune --keep 0` does not), since a sticky bit set by anything else (a `chmod 1777`, a container that uses the round as its `/tmp`) counts the same. A sweep that leaves such a mark on a round that may still be whole names it (`sweep removed nothing from round "PATH" but left it marked as being deleted`), so that it can be copied first.
 - `begin`, `prune` and `end` lock the root, so one of them at a time works in it. Where the filesystem has no locks they work without one, as before.
 - `prune --keep 0` reports `root=removed`, `root=left` or `root=gone`. For a root it leaves, it names the entries the tool did not make and says what a later sweep does to that root, or that its look at the root was incomplete.
 - Paths in the `begin` and `end` status lines, warnings and errors are JSON-quoted (`removed="PATH"`), so a script that parses them must unquote them.

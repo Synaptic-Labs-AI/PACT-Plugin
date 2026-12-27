@@ -6248,7 +6248,7 @@ def test_the_undeletable_line_quotes_the_recorded_root_and_reason():
         "own-tag-just-under-the-hour", "own-tag-just-over-the-hour", "own-tag-old-mtime-fresh-ctime",
     ],
 )
-def test_a_begin_whose_root_sits_aside_refuses_as_root_moved(tmp_path, capsys, monkeypatch, lane, case):
+def test_a_begin_with_no_root_refuses_renames_back_or_starts_afresh_by_the_aside_it_finds(tmp_path, capsys, monkeypatch, lane, case):
     """A begin that finds its root gone while a sweep aside of its own tag,
     changed within the last hour and safe to judge, sits in the parent refuses
     with 'root moved aside' (exit 2), names the aside and creates nothing. One
@@ -15589,6 +15589,7 @@ def test_a_lane_begin_that_recreates_its_round_warns(tmp_path, capsys, monkeypat
     args = [*base, *(lane if case.startswith("lane") else [])]
     if case == "lane-below-threshold":
         args[args.index("--min-free-gb") + 1] = "1000000"
+        monkeypatch.setattr(review_scratch.shutil, "disk_usage", lambda _path: types.SimpleNamespace(free=1024 ** 3))
     elif case == "lane-round-removed-and-a-prune-fails":
         make_round(root, "r00", files=("stuck.txt",))
         args += ["--keep", "1"]
@@ -19631,7 +19632,7 @@ def test_an_aside_name_taken_after_its_check_is_never_replaced(
 
 
 def test_a_lane_begin_refuses_orphan_hours(tmp_path, capsys):
-    """--orphan-hours means nothing to a lane begin, so it is refused."""
+    """--orphan-hours means nothing to a lane begin, so it is refused before anything is made."""
     root = make_root(tmp_path)
     rc, out, err = run(
         capsys, "begin", "--root", str(root), "--label", "r01", "--lane", "x", "--orphan-hours", "96"
@@ -19639,6 +19640,7 @@ def test_a_lane_begin_refuses_orphan_hours(tmp_path, capsys):
     assert rc == review_scratch.USAGE, err
     assert out == ""
     assert "--orphan-hours applies only to a round-start begin (without --lane)" in err
+    assert list(root.iterdir()) == []
 
 
 def test_a_delete_racing_another_deleter_is_not_a_failure(tmp_path, monkeypatch):

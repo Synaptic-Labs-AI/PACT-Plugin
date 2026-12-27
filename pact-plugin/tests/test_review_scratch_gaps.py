@@ -3251,6 +3251,8 @@ def test_without_o_path_an_unreadable_directory_on_another_device_keeps_its_mode
         rc, _out, err = run(capsys, command, "--root", str(root), "--session", "3f2a9c1e", *extra)
     assert rc == review_scratch.DELETE_FAILED and target.is_dir(), err
     assert stat.S_IMODE(os.lstat(target).st_mode) == 0, err
+    said = f"skipped {_q(target)}: mount point\n" if command == "end" else f"failed={_q(target)}: {_q(review_scratch.MOUNT_POINT)}"
+    assert said in err, err  # not refused for another reason
 
 
 @_LINUX_MOUNT_IDS
@@ -4681,6 +4683,29 @@ def test_begin_removes_what_is_left_of_its_round_and_makes_it_afresh(tmp_path, c
     assert rc == review_scratch.OK, err
     assert json.loads(out)["pruned"] == [str(root / "r01")] and " kept=3 pruned=1 " in err, err
     assert _tree(root / "r01") == [BEGUN, "tmp"] and not _marked(root / "r01")
+
+
+@pytest.mark.parametrize("argv, named", [
+    (["prune", "--keep", "99"], "prune"), (["prune", "--keep", "0"], None),
+    (["begin", "--label", "r04", "--keep", "99"], "begin"), (["begin", "--label", "r03", "--keep", "99"], "begin"),
+    (["begin", "--label", "r03", "--keep", "99", "--lane", "sec-x"], None),
+], ids=["prune", "prune-keep-0", "begin", "begin-that-round", "lane-begin-that-round"])
+def test_a_round_removed_because_something_set_its_sticky_bit_is_named(tmp_path, capsys, argv, named):
+    """The newest round, whole, with mode 1777, goes whatever --keep says, and one line says why,
+    unless --keep 0 removes every round or the --lane begin's own warning says it."""
+    root = _whole_rounds(tmp_path)
+    os.chmod(root / "r03", 0o1777)
+    more = ["--orphan-hours", "0"] if argv[0] == "begin" and "--lane" not in argv else []
+    more += ["--min-free-gb", "0"] if argv[0] == "begin" else []
+    root.chmod(0o700)
+    rc, _out, err = run(capsys, argv[0], *_ARGS, str(root), *argv[1:], *more)
+    assert rc == review_scratch.OK and not (root / "r03" / "report").exists(), err
+    line = (
+        f"review-scratch: warning: {named} removed {_q(root / 'r03')}: it was marked as being deleted (its sticky bit was "
+        "set), so --keep did not count it"
+    )
+    assert [text for text in err.splitlines() if " removed " in text and "sticky" in text] == [line] * bool(named), err
+    assert err.count("round r03 was marked as being deleted, so begin removed") == ("--lane" in argv), err
 
 
 def test_begin_refuses_a_partly_deleted_round_it_cannot_remove(tmp_path, capsys, monkeypatch):
@@ -7167,6 +7192,9 @@ def test_help_states_the_rules_the_release_notes_leave_to_it(help_text, clause):
                   "sticky bit on the round's directory; when it cannot, it removes nothing from that round and reports it."),
     ("HELP_MAIN", "A round with that bit set is never one prune or begin keeps, whatever its times and --keep: the next "
                   "prune or begin removes what a killed delete left of it, and so does an end of that round."),
+    ("HELP_MAIN", "A begin, or a prune with --keep above 0, that removed a round whose bit was set when it listed the root "
+                  "says so: 'COMMAND removed PATH: it was marked as being deleted (its sticky bit was set), so --keep did not "
+                  "count it', except that a begin --lane says it of the round it makes again in its 'recreated it empty' warning."),
     ("HELP_MAIN", "One that still cannot be fully removed (a mount in it, say) is tried again, and named in failed= "
                   "(exit 4), by each of them."),
     ("HELP_MAIN", "it removes nothing from that round and reports it. A sticky bit you set on a round or copy onto one counts "

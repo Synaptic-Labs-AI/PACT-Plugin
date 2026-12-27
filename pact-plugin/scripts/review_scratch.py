@@ -433,7 +433,11 @@ a warning 'sweep removed nothing from round PATH but left it marked as being
 deleted' names the round, which may be whole. The session's next begin or prune
 removes it, so first copy what is still needed out of it to a place outside any
 review root. A begin that takes the root back during the sweep can remove such
-a round before the warning.
+a round before the warning. A begin, or a prune with --keep above 0, that
+removed a round whose bit was set when it listed the root says so: 'COMMAND
+removed PATH: it was marked as being deleted (its sticky bit was set), so
+--keep did not count it', except that a begin --lane says it of the round it
+makes again in its 'recreated it empty' warning.
 
 Exit codes. Exit 0 means ok. Exit 1 means a usage error (a malformed --session,
 --label or --lane, a value flag given more than once, a relative --root or
@@ -2388,6 +2392,8 @@ def remove_listed_rounds(root_fd, items, stats, pins, command, warnings, failure
         else:
             pruned.append(path)
             _release_pin(pins, label)
+            if _being_deleted(stats[label]) and not keeps_root:  # a prune --keep 0 removes every round
+                warnings.append(_marked_round_warning(path, command))
     return tried, kept
 
 
@@ -2401,6 +2407,15 @@ def _changed_round_state(root_fd, name, begun_again):
         return False, begun_again is not None and begun_again(root_fd, name)
     except OSError:
         return False, False
+
+
+def _marked_round_warning(path, command):
+    """The warning for a round prune or begin removed whatever --keep says, since it was
+    marked: a live one can have got its sticky bit from outside this script."""
+    return (
+        f"review-scratch: warning: {command} removed {quoted(path)}: it was marked as being deleted "
+        "(its sticky bit was set), so --keep did not count it"
+    )
 
 
 def _changed_round_warning(path, command, keeps_root=False):
@@ -7802,7 +7817,9 @@ def cmd_begin(args, progress=None):
             f"51-char budget.\n"
         )
     for warning in progress.collected():
-        sys.stderr.write(warning + "\n")
+        # The --lane warning below says it of the round this begin made again.
+        if args.lane is None or warning != _marked_round_warning(round_dir, "begin"):
+            sys.stderr.write(warning + "\n")
     if args.lane is not None and created_round:
         # In the prescribed order the round-start begin creates the round first, so a
         # lane begin that had to create it found it removed (or never made).

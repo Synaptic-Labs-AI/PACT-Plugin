@@ -1591,6 +1591,8 @@ class TestReadOnlyClause:
          "lint runs violate the read-only rule")),
         (".ruff_cache, .hypothesis) are excepted", ("the exception's "
          "operative verb with its lint cache — 'are not excepted' fails")),
+        ("Never set the sticky bit on {scratch_dir} itself nor mount it as a container's /tmp; use a folder inside it.", (
+         "the bar on the bit that makes the next prune or begin delete the round")),
         ("quoted heredoc", "the quoted-heredoc rule for prose and command text"),
         ("never with an unquoted heredoc", "the unquoted-heredoc prohibition"),
         ("Never run a push, merge, close or branch-delete command", (
