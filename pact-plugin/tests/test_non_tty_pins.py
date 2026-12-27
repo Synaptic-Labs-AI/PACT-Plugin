@@ -122,10 +122,10 @@ EXPECTED_AGENT_SITES = {
 _RECOVERY_BRANCHES = (
     ("A. **Load deferred tools.**", TOOLSEARCH_LITERAL),
     ("B. **Check the lead session.**", "start the required new session"),
-    ("C. **Compare the call with the live Agent schema.**", "go straight to F and skip D and E"),
+    ("C. **Compare the call with the live Agent schema.**", "the lead adds it."),
     ("D. **Confirm named-teammate creation and addressability.**", "ordinary subagent"),
     ("E. **Apply display-mode inheritance.**", "`--settings`"),
-    ("F. **Replace a teammate spawned without the flag, once.**", "do not respawn: go to G"),
+    ("F. **Replace the failed teammate once, after a correction.**", "do not respawn: go to G"),
     ("G. **Relay residual structured content.**", "`SendMessage` reaches `team-lead` or `main`"),
     ("H. **Stop on messaging failure.**", "team-formation/messaging"),
 )
@@ -147,16 +147,17 @@ _RECOVERY_ROLE_CONTROLS = (
     ((
         "The lead compares its dispatch with the live schema",
         "corrects every fault in it before any replacement.",
-        "non-interactive `-p`",
-        "Then, if the schema has `run_in_background` and the dispatch left out "
-        "`run_in_background: false`, go straight to F and skip D and E.",
-        "named, non-fork, non-isolation Agent call, from an interactive session "
-        "or a cloud session.",
+        "Teammate creation requires agent teams enabled and a named, non-fork, non-isolation "
+        "Agent call, from an interactive session or a cloud session.",
         "The lead corrects `Task(...)`",
+        "a missing `name`, fork/isolation, or non-interactive `-p` usage.",
+        "When the live schema has `run_in_background` and the dispatch left out "
+        "`run_in_background: false`, the lead adds it.",
         "Never add a parameter absent from the live schema or substitute "
         "subagent-definition frontmatter for an Agent argument; "
         "the teammate does not rewrite the lead's call.",
-    ), ("the teammate rewrites the lead's call", "the teammate must rewrite the lead's call")),
+    ), ("the teammate rewrites the lead's call", "the teammate must rewrite the lead's call",
+        "skip D and E")),
     ((
         "The lead uses platform spawn, roster, and messaging evidence",
         "the lead corrects team enablement/registration instead.",
@@ -167,16 +168,15 @@ _RECOVERY_ROLE_CONTROLS = (
         "then corrects launch configuration before replacement; the teammate does not change it.",
     ), ("the teammate changes launch configuration", "the teammate must change launch configuration")),
     ((
-        "Do this only when the live schema has `run_in_background`, the failed spawn left out "
-        "`run_in_background: false`, and every other fault that C names is corrected.",
+        "Do this only when C, D or E corrected the call or its launch.",
         "The lead stops the failed teammate with `TaskStop`, by name, or by the agent ID "
         "its spawn returned when it had no name.",
         "The lead treats a not-found error as already stopped, leaves its tasks open under the same owner",
-        "spawns one replacement: the call as corrected in C, with the tasks' owner as its name, "
-        "the same prompt, and `run_in_background: false`.",
+        "spawns one replacement: the corrected call, with the tasks' owner as its name "
+        "and the same prompt.",
         "The lead sends nothing to the stopped teammate between the stop and the respawn.",
-        "If the failed spawn already carried the flag, the schema lacks the parameter, "
-        "or the replacement also lacks Task tools, do not respawn: go to G.",
+        "If C, D and E corrected nothing, or the replacement also lacks Task tools, "
+        "do not respawn: go to G.",
         "The teammate never changes the dispatch.",
     ), ("the teammate changes the dispatch", "the teammate must change the dispatch")),
     (("the teammate relays the teachback/HANDOFF content and the lead writes metadata.",), ()),
@@ -194,9 +194,8 @@ _ROOT_ROLE_MARKERS = (
     "compare the dispatch with the live Agent schema",
     "confirm registration and addressability",
     "then apply display-mode inheritance",
-    "Only the lead may replace a teammate, once, when the live schema has the "
-    "spawn flag and the dispatch left it out; that replacement comes before the "
-    "registration and display-mode checks",
+    "Only the lead may replace a teammate, once, after these checks, and only when "
+    "one of them corrected the call or its launch.",
     "the teammate relays the structured content for the lead to write",
     "the teammate stops and the lead reports the team-formation/messaging blocker",
 )
@@ -702,19 +701,65 @@ class TestCurrentProbeArms:
             r"background|foreground|\bflag|schema|argument|parameter|propert", paste, re.IGNORECASE)
 
 
-@pytest.mark.parametrize("rel, clause", [
+# Sentences that tell the lead or a teammate to act, wait or refrain, held whole
+# so that deleting or reversing one fails here. The protocol mirror is compared
+# with its extract by verify-protocol-extracts.sh.
+@pytest.mark.parametrize("rel, sentences", [
+    # The auditor's spawn can hold the lead, and only the lead can release the coders.
     ("agents/pact-auditor.md",
-     "and end your first turn. Do not poll for coder output in this turn"),
-    ("protocols/pact-audit.md", "and end the first turn without polling"),
-    ("protocols/pact-protocols.md", "and end the first turn without polling"),
+     "4. SET the intentional_wait task metadata (reason awaiting_coder_output, resolver lead) "
+     "and end your first turn. Do not poll for coder output in this turn: your spawn can hold "
+     "the orchestrator until the turn ends, and no coder can start work while it is held. "
+     "5. The orchestrator wakes you with SendMessage when coders start work, or as soon as "
+     "your spawn returns when a coder was already working. After that, the orchestrator's "
+     "stage-ready relay wakes you each time a coder stages. On each wake, CLEAR the wait and go "
+     "to Phase B. If there is nothing to audit yet, poll git status --porcelain on a bounded "
+     "cadence within that turn. When the cadence is exhausted, SET the same wait again and end "
+     "the turn."),
+    ("protocols/pact-audit.md",
+     "SET intentional_wait (reason awaiting_coder_output, resolver lead) and end the first turn "
+     "without polling: the auditor's spawn can hold the orchestrator until that turn ends, and "
+     "no coder can start work while it is held. The first wake is the orchestrator's SendMessage "
+     "after it accepts a coder's teachback, or as soon as the auditor's spawn returns when a coder "
+     "was already working; each later wake is the orchestrator's stage-ready relay. No PACT hook "
+     "sends a message, so do not end a turn with a background process as the route back; "
+     "backgrounding a long command is fine while the auditor stays in its turn and polls it. "
+     "On each wake, CLEAR the wait. If there is no output yet, poll git status --porcelain on a "
+     "bounded cadence within that turn; when the cadence is exhausted, SET the same wait again "
+     "and end the turn."),
     ("commands/orchestrate.md",
-     "Once you accept the first coder teachback, send it a wake-signal SendMessage"),
+     "The auditor ends its first turn after warm-up and waits for you. Once you accept the first "
+     "coder teachback, send it a wake-signal SendMessage: \"coders started — observe their work "
+     "now.\" One wake covers teachbacks accepted together. If a coder was already working when you "
+     "spawned the auditor, send this wake as soon as the spawn returns."),
+    ("commands/orchestrate.md",
+     "Follow the standard dispatch pattern (TaskCreate + TaskUpdate + the phase's canonical "
+     "dispatch form)."),
     ("commands/comPACT.md",
-     "Wake it with SendMessage once you accept the first coder teachback"),
+     "Wake it with SendMessage once you accept the first coder teachback, or as soon as its spawn "
+     "returns when a coder was already working, and again on every stage-ready, as **Dispatch "
+     "auditor** in [orchestrate.md](orchestrate.md) describes."),
+    # The first spawn is checked, and may be replaced once or relayed for.
+    ("agents/pact-orchestrator.md",
+     "you do NOT complete it unless branch G of First-spawn verification (§11) applies to the "
+     "secretary, and completing it does not end the secretary's role."),
+    ("agents/pact-orchestrator.md",
+     "After your first spawn in a session, the secretary included — and after any subsequent spawn"),
+    ("agents/pact-secretary.md",
+     "If your Task tools are still missing after the team-lead's dispatch recovery, say so in the "
+     "briefing SendMessage; the team-lead then completes this task for you."),
+    ("commands/bootstrap.md",
+     "One exception: when the secretary still lacks Task tools and branch G of the persona's "
+     "First-spawn verification applies, complete the briefing task yourself once the briefing arrives."),
+    ("commands/bootstrap.md",
+     "Spawn the secretary **only once per session**, except for the one replacement that branch F "
+     "of the persona's First-spawn verification allows —"),
+    ("protocols/pact-completion-authority.md",
+     "If the secretary still lacks Task tools and branch G of Dispatch recovery applies, the "
+     "team-lead completes the briefing task once the briefing arrives."),
 ])
-def test_the_auditor_ends_its_first_turn_and_the_lead_wakes_it(rel, clause):
-    # Its spawn can hold the lead, and only the lead can release the coders.
-    assert clause in _plain(_read(_PLUGIN_ROOT / rel))
+def test_instructions_someone_depends_on_are_kept_whole(rel, sentences):
+    assert sentences in _plain(_read(_PLUGIN_ROOT / rel))
 
 
 class TestDocPathSitesCiteTheRealignedName:
