@@ -858,6 +858,179 @@ class TestSelectNext:
         assert result["action"] == "none"
         assert result["reason"] == "cap_reached"
 
+    def test_cap_full_with_stale_regate_still_blocks_fresh_issue(self):
+        policy = _policy(motions=["bugs", "backlog"], open_pr_cap=1)
+        head, default_tip, policy_sha = "h" * 40, "n" * 40, "p" * 40
+        prs = [
+            {
+                "number": 7,
+                "title": "Feature",
+                "author": "michael-wojcik",
+                "headRefOid": head,
+                "baseRefName": "main",
+            }
+        ]
+        issues = [{"number": 3, "title": "Bug", "labels": ["bug"]}]
+        ledger = [
+            _job(job_id="j1", item_key="pr:7", pr=7),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+            _row(
+                "gate",
+                pr=7,
+                decision="allow",
+                head_sha=head,
+                base_sha="o" * 40,
+                policy_sha=policy_sha,
+            ),
+        ]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            default_tip,
+            issues,
+            prs,
+            [],
+            {7: ["src/a.py"]},
+            ledger,
+            policy_sha=policy_sha,
+            default_branch="main",
+        )
+        assert result["action"] == "start"
+        assert result["item"]["item_key"] == "pr:7"
+
+    def test_cap_full_with_stale_regate_still_blocks_fresh_pr(self):
+        policy = _policy(motions=["backlog"], open_pr_cap=1)
+        head, default_tip, policy_sha = "h" * 40, "n" * 40, "p" * 40
+        prs = [
+            {
+                "number": 8,
+                "title": "Fresh",
+                "author": "michael-wojcik",
+                "headRefOid": "f" * 40,
+                "baseRefName": "main",
+            },
+            {
+                "number": 9,
+                "title": "Stale",
+                "author": "michael-wojcik",
+                "headRefOid": head,
+                "baseRefName": "main",
+            },
+        ]
+        ledger = [
+            _job(job_id="j1", item_key="pr:9", pr=9),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+            _row(
+                "gate",
+                pr=9,
+                decision="allow",
+                head_sha=head,
+                base_sha="o" * 40,
+                policy_sha=policy_sha,
+            ),
+        ]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            default_tip,
+            [],
+            prs,
+            [],
+            {8: ["src/a.py"], 9: ["src/a.py"]},
+            ledger,
+            policy_sha=policy_sha,
+            default_branch="main",
+        )
+        assert result["action"] == "start"
+        assert result["item"]["item_key"] == "pr:9"
+
+    def test_stale_regate_at_cap_excludes_non_default_base(self):
+        policy = _policy(motions=["backlog"], open_pr_cap=1)
+        head, default_tip, policy_sha = "h" * 40, "n" * 40, "p" * 40
+        prs = [
+            {
+                "number": 7,
+                "title": "Release",
+                "author": "michael-wojcik",
+                "headRefOid": head,
+                "baseRefName": "release/x",
+            }
+        ]
+        ledger = [
+            _job(job_id="j1", item_key="pr:7", pr=7),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+            _row(
+                "gate",
+                pr=7,
+                decision="allow",
+                head_sha=head,
+                base_sha="o" * 40,
+                policy_sha=policy_sha,
+            ),
+        ]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            default_tip,
+            [],
+            prs,
+            [],
+            {7: ["src/a.py"]},
+            ledger,
+            policy_sha=policy_sha,
+            default_branch="main",
+        )
+        assert result["action"] == "none"
+        assert result["reason"] == "cap_reached"
+        assert result["skipped"] == []
+
+    def test_stale_regate_at_cap_excludes_parked_unanswered(self):
+        policy = _policy(motions=["backlog"], open_pr_cap=1)
+        head, default_tip, policy_sha = "h" * 40, "n" * 40, "p" * 40
+        prs = [
+            {
+                "number": 7,
+                "title": "Feature",
+                "author": "michael-wojcik",
+                "headRefOid": head,
+                "baseRefName": "main",
+            }
+        ]
+        ledger = [
+            _job(job_id="j1", item_key="pr:7", pr=7),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row(
+                "park",
+                item_key="pr:7",
+                needs="boundary",
+                tried="checked",
+                recommendation="wait",
+            ),
+            _row(
+                "gate",
+                pr=7,
+                decision="allow",
+                head_sha=head,
+                base_sha="o" * 40,
+                policy_sha=policy_sha,
+            ),
+        ]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            default_tip,
+            [],
+            prs,
+            [],
+            {7: ["src/a.py"]},
+            ledger,
+            policy_sha=policy_sha,
+            default_branch="main",
+        )
+        assert result["action"] == "none"
+        assert result["reason"] == "cap_reached"
+        assert result["skipped"] == []
+
     def test_dependency_pr_with_stack_disabled_is_not_backlog(self):
         policy = _policy(motions=["backlog"])
         prs = [
@@ -3225,6 +3398,35 @@ class TestManifestParserBranches:
         )
         assert "unclassified" in self._classify(facts)
 
+    def test_cargo_legacy_line_path_section_variants(self):
+        cases = (
+            (
+                ["[dev-dependencies.serde]", 'version = "2.0"'],
+                ["[dependencies]", 'serde = "1.0"'],
+            ),
+            (
+                ['[dependencies."serde"]', 'version = "2.0"'],
+                ["[dependencies]", 'serde = "1.0"'],
+            ),
+            (
+                ["[target.'cfg(unix)'.dependencies.serde]", 'version = "2.0"'],
+                ["[dependencies]", 'serde = "1.0"'],
+            ),
+        )
+        for added, deleted in cases:
+            facts = self._manifest_facts("Cargo.toml", added, deleted)
+            classes = self._classify(facts)
+            assert "major_updates" in classes, added
+            assert "unclassified" not in classes, added
+
+    def test_yarn_version_line_form_outside_lockfiles_fails_closed(self):
+        facts = self._manifest_facts(
+            "package.json", ['version "2.0.0"'], ['version "1.0.0"']
+        )
+        classes = self._classify(facts)
+        assert "unclassified" in classes
+        assert "major_updates" not in classes
+
 
 class TestStructuralManifestAnalysis:
     """Full-manifest structural comparison (round 6): package JSON/TOML,
@@ -3287,6 +3489,30 @@ class TestStructuralManifestAnalysis:
             classes = self._classify(self._content_facts("Cargo.toml", old, new))
             assert "major_updates" in classes, new_header
             assert "unclassified" not in classes, new_header
+
+    def test_cargo_target_workspace_and_build_dependency_tables(self):
+        cases = (
+            (
+                '[target.\'cfg(unix)\'.dependencies]\nserde = "2.0"\n',
+                '[dependencies]\nserde = "1.0"\n',
+            ),
+            (
+                '[target."cfg(unix)".dev-dependencies.serde]\nversion = "2.0"\n',
+                '[dependencies]\nserde = "1.0"\n',
+            ),
+            (
+                '[workspace.dependencies]\nserde = "2.0"\n',
+                '[workspace.dependencies]\nserde = "1.0"\n',
+            ),
+            (
+                '[build-dependencies]\ncc = "2.0"\n',
+                '[build-dependencies]\ncc = "1.0"\n',
+            ),
+        )
+        for new, old in cases:
+            classes = self._classify(self._content_facts("Cargo.toml", old, new))
+            assert "major_updates" in classes, new
+            assert "unclassified" not in classes, new
 
     def test_cargo_dependency_shaped_and_unparseable_toml_fail_closed(self):
         old = '[dependencies]\nserde = "1.0"\n'

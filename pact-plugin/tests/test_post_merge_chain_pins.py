@@ -285,6 +285,7 @@ USER_FACING = {"pause.md", "refresh.md", "plan-mode.md"}
 
 # Every other command, with the reason it has no end-of-flow checkpoint.
 EXEMPT = {
+    "auto-mode.md": "on-demand run loop; never merges and ends in a status/park/digest report, with no end-of-flow checkpoint",
     "bootstrap.md": "session-start ritual; hands control to the user's first request",
     "imPACT.md": "runs inside another workflow and returns to it",
     "next.md": "backlog report; the user's decision is recorded, no workflow follows",

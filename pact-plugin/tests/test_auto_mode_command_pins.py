@@ -1065,7 +1065,7 @@ EQUALS_FORM_LITERALS = (
     'job --token <t> --item <item_key> --motion <motion> --stage planned --title="$(cat <<\'PACT_AUTO_MODE_TITLE_EOF\'',
     '--proposal="<one-line idea>"',
     'select --proposal="<idea>"',
-    'park --token <t> --item <key> --needs boundary --reason "<reasons>" --tried="<what was done>" --recommendation="<what a person should do>"',
+    'park --token <t> --item <key> --needs boundary --reason="<reasons>" --tried="<what was done>" --recommendation="<what a person should do>"',
     '--item <key> --needs <boundary|owner> --tried="<what was done>" --recommendation="<what a person should do>"',
     '--text="$(cat "<path>")"',
     '--title="$(cat "<path>")"',
@@ -1076,6 +1076,7 @@ FORBIDDEN_SEPARATE_TOKEN_FLAGS = (
     '--proposal "',
     '--tried "',
     '--recommendation "',
+    '--reason "',
 )
 UNTRUSTED_TEXT_FLAG_RE = re.compile(
     r"--(text|title|proposal|tried|recommendation)(?![A-Za-z0-9_-])(.?)"
