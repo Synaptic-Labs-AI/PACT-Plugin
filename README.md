@@ -204,7 +204,9 @@ The orchestrator manages the cycle, delegating each phase to the appropriate spe
 | `/PACT:pin-memory` | Pin critical context permanently | Gotchas, key decisions to preserve |
 | `/PACT:prune-memory` | Interactively evict an existing pin | When `pin_caps_gate` blocks a new pin |
 | `/PACT:telegram-setup` | Set up Telegram notifications | Interact with sessions from mobile |
-| `/PACT:auto-mode` | On-demand unattended run loop, one job at a time | Take queued work to an open PR or a parked item; never merges |
+| `/PACT:auto-mode` | On-demand unattended run loop, one job at a time; requires `.pact/auto-mode.toml` on the repository's default branch | Take queued work to an open PR or a parked item; never merges |
+
+`/PACT:auto-mode` requires the repository to provide a `.pact/auto-mode.toml` policy on its default branch: required keys `schema_version` (`1`), `motions`, `open_pr_cap`, `trusted_authors`, `checks`, `judges`, `boundary_extra_paths`, `rules`; optional `security_source`, `security_label`, `motion_labels`, `climb_targets`, `main_red_local_checks`. The `.pact/auto-mode.toml` in the PACT-Plugin repository is the example.
 
 ### comPACT examples
 

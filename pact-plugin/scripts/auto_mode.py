@@ -1338,6 +1338,7 @@ def read_ledger(root: Path) -> list[dict]:
             raise FactError("ledger_corrupt", f"ledger.jsonl line {lineno}: {exc}")
         if (
             not isinstance(row, dict)
+            or not _is_int(row.get("v"))
             or row.get("v") != 1
             or not isinstance(row.get("event"), str)
             or not isinstance(row.get("at"), str)
@@ -4443,14 +4444,19 @@ def _parse_npm_lock_content(text: str, *, prior=None):
                         ok, parsed = _version_from_spec(version)
                         if not ok:
                             bad = True
-                        elif parsed is None:
-                            if not version.strip().lower().startswith(
+                        elif parsed is None and not (
+                            _npm_alias_target(version) is not None
+                            or version.strip().lower().startswith(
                                 _SPEC_PROTOCOL_PREFIXES
-                            ):
-                                bad = True
+                            )
+                        ):
+                            bad = True
                         else:
+                            pair_name = (
+                                _npm_alias_target(version) or name.lower()
+                            )
                             dependencies_pairs.setdefault(
-                                name.lower(), []
+                                pair_name, []
                             ).append(parsed)
                 if "dependencies" in entry:
                     walk(entry.get("dependencies"))

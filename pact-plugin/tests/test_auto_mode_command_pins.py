@@ -455,6 +455,17 @@ class TestCommandProseContracts:
         assert "git push origin HEAD:<headRefName>" not in text
         assert "HEAD:<headRefName>" not in text
 
+    @pytest.mark.parametrize("separator", [" ", "  ", "\t"])
+    def test_command_backticked_push_whitespace_variants_red_the_push_pin(
+        self, separator
+    ):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text + f"\nRun `git{separator}push origin main`.\n"
+        assert _command_push_violations(mutated)
+        assert sorted(_command_push_invocations(mutated)) != sorted(
+            ALLOWED_COMMAND_PUSHES
+        )
+
     def test_command_default_branch_push_reds_the_push_pin(self):
         text = COMMAND.read_text(encoding="utf-8")
         mutated = text + "\nRun `git push origin main`.\n"
@@ -502,8 +513,8 @@ def _command_forbidden_present(text: str) -> list[str]:
 
 
 def _command_push_invocations(text: str) -> list[str]:
-    """Every backticked `git push` invocation literal in the command prose."""
-    return re.findall(r"`([^`]*git push[^`]*)`", text)
+    """Every backticked git-push invocation literal (whitespace variants included)."""
+    return re.findall(r"`([^`]*git\s+push[^`]*)`", text)
 
 
 def _non_backticked_push_mentions(text: str) -> list[str]:
@@ -1930,7 +1941,7 @@ class TestRound17CommandPins:
 ROUND18_EQUAL_HEAD_LITERAL = (
     "When the worktree HEAD equals the live PR head (`gh pr view <n> --json headRefOid`), there is nothing to push: skip the fork and write-access check and continue read-only to record `stage: reviewed`, then run `check`, `review` and `gate`."
 )
-ROUND18_DIFFERS_HEAD_LITERAL = r'''When the worktree HEAD differs from the live PR head, establish the ancestry direction before pushing: read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and run `git merge-base --is-ancestor "$live_head" HEAD`. When that check fails (non-zero: the worktree lacks the live PR head, or the histories diverged), do not push; re-run peer-review at the live PR head, then `check` and `review` again with the new reviewed head. Only when `git merge-base --is-ancestor "$live_head" HEAD` succeeds — the worktree HEAD is ahead of the live PR head, from local commits made during review — does the publish apply: read the PR head branch into a shell variable (`head_ref=$(gh pr view <n> --json headRefName --jq .headRefName)`) and validate it (`git check-ref-format --branch "$head_ref"`; when it fails, park the item with `--needs access` and end the job); reject before pushing a `head_ref` that equals the default branch name (`default_branch=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)`), is literally `HEAD`, or begins with `refs/` (a full ref such as `refs/heads/main` would make the refspec address the default branch), parking the item with `--needs access` and ending the job in each case; read the PR's head repository (`head_repo=$(gh pr view <n> --json headRepositoryOwner,headRepository --jq '"\(.headRepositoryOwner.login)/\(.headRepository.name)"')`) and compare it with the current repository's slug (`repo_slug=$(gh repo view --json nameWithOwner --jq .nameWithOwner)`): when `$head_repo` equals `$repo_slug`, the PR is from this repository — push the new commit to that branch with a quoted refspec, for example `git push origin "HEAD:$head_ref"`; if the push fails, or the PR comes from a fork or you lack write access, park the item with `--needs access` (see the park branch below) and end the job.'''
+ROUND18_DIFFERS_HEAD_LITERAL = r'''When the worktree HEAD differs from the live PR head, establish the ancestry direction before pushing: read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and run `git merge-base --is-ancestor "$live_head" HEAD`. When that check fails (non-zero: the worktree lacks the live PR head, or the histories diverged), do not push; re-run peer-review at the live PR head, then `check` and `review` again with the new reviewed head. Only when `git merge-base --is-ancestor "$live_head" HEAD` succeeds — the worktree HEAD is ahead of the live PR head, from local commits made during review — does the publish apply: for a new-PR item, push the job branch from the job worktree (the job-branch push command above) and create the PR if peer-review has not (peer-review Step 2); for a PR-sourced item, read the PR head branch into a shell variable (`head_ref=$(gh pr view <n> --json headRefName --jq .headRefName)`) and validate it (`git check-ref-format --branch "$head_ref"`; when it fails, park the item with `--needs access` and end the job); reject before pushing a `head_ref` that equals the default branch name (`default_branch=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)`), is literally `HEAD`, or begins with `refs/` (a full ref such as `refs/heads/main` would make the refspec address the default branch), parking the item with `--needs access` and ending the job in each case; read the PR's head repository (`head_repo=$(gh pr view <n> --json headRepositoryOwner,headRepository --jq '"\(.headRepositoryOwner.login)/\(.headRepository.name)"')`) and compare it with the current repository's slug (`repo_slug=$(gh repo view --json nameWithOwner --jq .nameWithOwner)`): when `$head_repo` equals `$repo_slug`, the PR is from this repository — push the new commit to that branch with a quoted refspec, for example `git push origin "HEAD:$head_ref"`; if the push fails, or the PR comes from a fork or you lack write access, park the item with `--needs access` (see the park branch below) and end the job.'''
 ROUND18_FORK_GATE_LITERALS = (
     ROUND18_EQUAL_HEAD_LITERAL,
     ROUND18_DIFFERS_HEAD_LITERAL,
@@ -1995,3 +2006,47 @@ class TestRound19CommandPins:
         mutated = text.replace(literal, "", 1)
         assert mutated != text
         assert literal in _round19_publish_violations(mutated)
+
+
+ROUND20_PREREQ_LITERALS = (
+    "The repository must provide `.pact/auto-mode.toml` on its default branch: every subcommand reads that file there, and a missing or unreadable file exits 3 `policy_unreadable`. Its schema: required `schema_version` (must be `1`), `motions`, `open_pr_cap`, `trusted_authors`, `checks`, `judges`, `boundary_extra_paths` and `rules`; optional `security_source`, `security_label`, `motion_labels`, `climb_targets` and `main_red_local_checks`; an unknown key or invalid value exits 1 `policy_malformed`. The `.pact/auto-mode.toml` in the PACT-Plugin repository is the shipped example of the exact shapes.",
+    "When `policy_unreadable` reports a missing `.pact/auto-mode.toml`, tell the owner the repository must provide that file on its default branch (schema: required `schema_version`, `motions`, `open_pr_cap`, `trusted_authors`, `checks`, `judges`, `boundary_extra_paths`, `rules`; optional `security_source`, `security_label`, `motion_labels`, `climb_targets`, `main_red_local_checks`; the PACT-Plugin repository's `.pact/auto-mode.toml` is the example).",
+)
+ROUND20_NEW_PR_ANCESTRY_LITERALS = (
+    "For a new-PR item, when no PR exists yet, push the job branch from the job worktree — for example `git push -u origin auto-mode/<motion>-<item-slug>` — and create the PR if peer-review has not (peer-review Step 2).",
+    "For a new-PR item whose PR already exists, and for a PR-sourced item (the worktree is detached at `head_sha`), check the live PR head before pushing.",
+    "does the publish apply: for a new-PR item, push the job branch from the job worktree (the job-branch push command above) and create the PR if peer-review has not (peer-review Step 2); for a PR-sourced item,",
+)
+ROUND20_PROSE_LITERALS = (
+    *ROUND20_PREREQ_LITERALS,
+    *ROUND20_NEW_PR_ANCESTRY_LITERALS,
+)
+
+
+def _round20_prose_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    if ROUND20_PREREQ_LITERALS[0] not in text:
+        problems.append(ROUND20_PREREQ_LITERALS[0])
+    step1 = _numbered_step(text, 1)
+    if ROUND20_PREREQ_LITERALS[1] not in step1:
+        problems.append(ROUND20_PREREQ_LITERALS[1])
+    step8 = _numbered_step(text, 8)
+    for literal in ROUND20_NEW_PR_ANCESTRY_LITERALS:
+        if literal not in step8:
+            problems.append(literal)
+    return problems
+
+
+class TestRound20CommandPins:
+    def test_prereq_doc_and_new_pr_ancestry_prose_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        for literal in ROUND20_PROSE_LITERALS:
+            assert text.count(literal) == 1, literal
+        assert _round20_prose_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ROUND20_PROSE_LITERALS)
+    def test_deleting_round20_prose_literal_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _round20_prose_violations(mutated)

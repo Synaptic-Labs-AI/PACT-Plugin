@@ -1803,6 +1803,22 @@ class TestLedgerLineRoundTrip:
         assert "\u2029" in raw
         assert auto_mode.read_ledger(tmp_path) == rows
 
+    def test_round20_read_ledger_rejects_bool_version(self, tmp_path):
+        (tmp_path / "ledger.jsonl").write_text(
+            '{"v":true,"event":"job","at":"2026-12-26T12:00:00Z"}\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(auto_mode.FactError) as excinfo:
+            auto_mode.read_ledger(tmp_path)
+        assert excinfo.value.code == "ledger_corrupt"
+        (tmp_path / "ledger.jsonl").write_text(
+            '{"v":1,"event":"job","at":"2026-12-26T12:00:00Z"}\n',
+            encoding="utf-8",
+        )
+        assert auto_mode.read_ledger(tmp_path) == [
+            {"v": 1, "event": "job", "at": "2026-12-26T12:00:00Z"}
+        ]
+
     def test_empty_ledger_and_trailing_newline(self, tmp_path):
         assert auto_mode.read_ledger(tmp_path) == []
         (tmp_path / "ledger.jsonl").write_text("", encoding="utf-8")
@@ -8884,6 +8900,27 @@ snapshots:
                 self._content_facts("package-lock.json", old, new)
             )
             assert "unclassified" in classes, key
+        isolated = lock(
+            {
+                "node_modules/a": {"resolved": "projects/a", "link": True},
+                "projects/a": {"name": "a", "version": "1.0.0"},
+                "node_modules/foo": {
+                    "version": "1.0.0",
+                    "resolved": "x",
+                    "integrity": "y",
+                },
+                "node_modules/./bar": {
+                    "resolved": "projects/a",
+                    "link": True,
+                },
+            }
+        )
+        _, bad = auto_mode._parse_npm_lock_content(isolated, prior=prior)
+        assert bad is True
+        classes = self._classify(
+            self._content_facts("package-lock.json", old, isolated)
+        )
+        assert "unclassified" in classes
 
     def test_round19_npm_v2_workspace_lockfile(self):
         base = {
@@ -8916,7 +8953,7 @@ snapshots:
         base_text = json.dumps(base)
         pairs, bad = auto_mode._parse_npm_lock_content(base_text)
         assert bad is False
-        assert pairs == {"lodash": ["4.17.21"]}
+        assert pairs == {"lodash": ["4.17.21"], "a": [None]}
         assert self._classify(
             self._content_facts("package-lock.json", base_text, base_text)
         ) == []
@@ -8959,7 +8996,7 @@ snapshots:
             }
         )
         pairs, bad = auto_mode._parse_npm_lock_content(non_workspace)
-        assert bad is False and pairs == {}
+        assert bad is False and pairs == {"b": [None]}
         missing_version = json.dumps(
             {
                 "lockfileVersion": 2,
@@ -8990,6 +9027,78 @@ snapshots:
                 "package-lock.json", v3_workspace, v3_workspace
             )
         ) == []
+
+    def test_round20_npm_lock_dependencies_protocol_aliases(self):
+        old = '{"lockfileVersion":1,"dependencies":{"foo":{"version":"1.0.0"}}}'
+        for version in (
+            "file:../foo",
+            "git+https://evil.example/foo.git#abc",
+            "https://evil.example/foo.tgz",
+            "workspace:*",
+        ):
+            new = (
+                '{"lockfileVersion":1,"dependencies":{"foo":'
+                '{"version":"%s"}}}' % version
+            )
+            pairs, bad = auto_mode._parse_npm_lock_content(new)
+            assert bad is False, version
+            assert pairs == {"foo": [None]}, version
+            classes = self._classify(
+                self._content_facts("package-lock.json", old, new)
+            )
+            assert "major_updates" in classes, version
+            assert "unclassified" not in classes, version
+
+        old_pkg = '{"dependencies":{"foo":"1.0.0"}}'
+        new_pkg = '{"dependencies":{"foo":"file:../foo"}}'
+        classes = self._classify(
+            self._content_facts("package.json", old_pkg, new_pkg)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        old_v3 = (
+            '{"lockfileVersion":3,"packages":{"node_modules/foo":'
+            '{"version":"1.0.0"}}}'
+        )
+        new_v3 = (
+            '{"lockfileVersion":3,"packages":{"node_modules/foo":'
+            '{"version":"file:../foo"}}}'
+        )
+        classes = self._classify(
+            self._content_facts("package-lock.json", old_v3, new_v3)
+        )
+        assert "unclassified" in classes
+
+        for version, expected in (
+            ("npm:bar@1.0.0", {"bar": ["1.0.0"]}),
+            ("npm:bar@^2.0.0", {"bar": ["2.0.0"]}),
+            ("npm:bar", {"bar": [None]}),
+            ("npm:@scope/pkg@1.0.0", {"@scope/pkg": ["1.0.0"]}),
+        ):
+            new = (
+                '{"lockfileVersion":1,"dependencies":{"foo":'
+                '{"version":"%s"}}}' % version
+            )
+            pairs, bad = auto_mode._parse_npm_lock_content(new)
+            assert bad is False, version
+            assert pairs == expected, version
+            classes = self._classify(
+                self._content_facts("package-lock.json", old, new)
+            )
+            assert "unclassified" in classes, version
+        old_alias = (
+            '{"lockfileVersion":1,"dependencies":{"foo":'
+            '{"version":"npm:bar@^1.0.0"}}}'
+        )
+        new_alias = (
+            '{"lockfileVersion":1,"dependencies":{"foo":'
+            '{"version":"npm:bar@^2.0.0"}}}'
+        )
+        classes = self._classify(
+            self._content_facts("package-lock.json", old_alias, new_alias)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
 
     def test_round19_requirement_include_item_parity(self):
         for item in (

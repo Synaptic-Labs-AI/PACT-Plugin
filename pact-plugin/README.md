@@ -96,9 +96,11 @@ H. **Stop on messaging failure.** If `SendMessage` is also unavailable or unreac
 /PACT:orchestrate <task>          # Full multi-agent workflow
 /PACT:comPACT <domain> <task>     # Self-contained tasks, no PACT phases
 /PACT:plan-mode <task>            # Strategic planning before implementation
-/PACT:auto-mode [status | dry-run | answer <item> <text>]  # On-demand unattended run, one job at a time
+/PACT:auto-mode [status | dry-run | answer <item> <text>]  # On-demand unattended run; requires .pact/auto-mode.toml on the default branch
 /PACT:pause                       # Consolidate memory, persist state, shut down teammates
 ```
+
+`/PACT:auto-mode` requires the repository to provide `.pact/auto-mode.toml` on its default branch: required keys `schema_version` (`1`), `motions`, `open_pr_cap`, `trusted_authors`, `checks`, `judges`, `boundary_extra_paths`, `rules`; optional `security_source`, `security_label`, `motion_labels`, `climb_targets`, `main_red_local_checks`. The `.pact/auto-mode.toml` in the PACT-Plugin repository is the example.
 
 ## What's New in v4.0+
 
