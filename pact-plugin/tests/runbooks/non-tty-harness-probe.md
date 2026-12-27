@@ -23,8 +23,13 @@ dispatches and the probe teammates of the LOCAL RUN.
 template, the persona's spawn flag text, the text on when the auditor ends its
 first turn and when the lead wakes it, or branches C to F of the recovery tree)
 needs the CLOUD RUN before merge, at the final commit that changes behavior. A
-later commit that touches the dispatch shape needs arm 0 again; a test-only or
-changelog-only commit does not.
+later commit that touches the dispatch shape needs the arm that covers the edited
+text again, in a fresh session on the new build: arm 0 for a template or the flag
+text, the auditor arm for the auditor's text or template and for when the lead
+wakes it, arms 1 to 3 for branches C to F. Arm 0 needs the setup of §2.12, the
+loaded-root check and Pastes 1 and 2; any other arm needs the same setup and
+check and all four pastes. A commit that leaves the dispatch shape unchanged
+needs no new run.
 
 **Closure criterion (two-harness convergent verdict, pact-memory `b4fc2626`):**
 the change is runtime-confirmed only when the LOCAL RUN (interactive TTY) AND
@@ -138,7 +143,7 @@ arm 0 needs.
 
 | # | Check | Pass |
 |---|-------|------|
-| 1 | Zero failed sends | teammate `SendMessage` delivered, apart from a first try to `team-lead` that the fallback then delivers; `team-lead` unreachable → `main` fallback exercised AND the lead receives it (sanctioned construction + NOT-EXERCISED recording: §2.9) |
+| 1 | Zero failed sends | teammate `SendMessage` delivered, apart from a first try to `team-lead` that the fallback then delivers; `team-lead` unreachable → `main` fallback exercised AND the lead receives it, or `main-fallback: NOT-EXERCISED` recorded as §2.9 says; that record satisfies this part and does not keep the gate open |
 | 2 | Zero path misses | `session-journal.jsonl` records the `agent_handoff` event for Task B under the UUID-keyed store; the lead's raw `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/tasks/{team_name}/{taskId}.json \| jq .metadata.handoff` resolves, `{team_name}` read from `pact-session-context.json`. The platform can remove the task files once every task is complete; the event alone then passes |
 | 3 | Zero false advisories | no teachback-skipped / completed-without-handoff advisories from `task_lifecycle_gate` / `handoff_ordering_gate` during the cycle |
 | 4 | Stamp correct | `pact-session-context.json` `harness == "non_tty"` |
@@ -163,10 +168,11 @@ Writer 2, the leg, or both legs when both hold), not just the input source:
     the constant changes) and the
     stamp is set (session_init's SessionStart read fired first; any later
     Writer-2 write was refused by the monotonic guard — a same-value no-op).
-  - `writer2-leg1-uuid-name` — entrypoint empty/absent, stamp set, and the
-    aligned team name equals the full session UUID.
-  - `writer2-leg2-config-less` — entrypoint empty/absent, stamp set, and the
-    live team dir holds no config.json after a witnessed secretary join.
+  - `writer2-leg1-uuid-name` — entrypoint empty, absent or not in that
+    constant, stamp set, and the aligned team name equals the full session UUID.
+  - `writer2-leg2-config-less` — entrypoint empty, absent or not in that
+    constant, stamp set, and the live team dir holds no config.json after a
+    witnessed secretary join.
   - `none` — stamp missing: a RED finding, not a pass.
 Both legs' evidence is on the substrate (context `team_name` vs session id;
 `teams/<team>/config.json` presence), so the row names the writer without
@@ -260,17 +266,19 @@ If arm 1 also loads all five, the run does not show that the flag helped:
 record it, take it to the user, and stop before the merge. If the live schema
 has no `run_in_background`, arms 0 to 3 are NOT-EXERCISED, not passed, and the
 gate stays open; the same holds for the auditor arm. Judge the auditor arm by
-the calls, messages and times in the Paste 4 report, not by the lead's summary. It
-fails if the auditor polled or waited for the coder's output in its first turn,
-however briefly. A poll is a third `TaskList`, a `TaskList` after it has set its
-wait, a second `git status`, a look at the coder's file, or any sleep or wait. Two
-`TaskList` reads, on arrival and for the assignments, and one `git status` are
-not. It also fails if either wake is missing, except that a second wake missing
-because the auditor's task was already complete is recorded, not failed. Its
+the calls, messages and times in the Paste 4 report, not by the lead's summary. In
+its first turn the auditor may make three `TaskList` reads and one `git status`.
+Any other look at a coder's work, task or progress fails the arm, and so does
+anything that holds the turn open to let time pass. Its other start steps pass:
+loading tools and skills, registering, reading its own task, its references and
+its memory, claiming its task, and setting its wait, after which the turn ends. A
+call that returned an error does not count. The arm also fails if either wake is
+missing, except that a second wake missing because the auditor's task was already
+complete is recorded, not failed. Its
 `false` is no evidence that the shipped text leads there, because Paste 3 names
-the argument first; arm 0 shows that. In arm 0, a hint is a message about
-spawning, tools or recovery; an answer to another question is not. The arms show
-the result only for the session type they ran in. Record the entrypoint value with
+the argument first; arm 0 shows that. In arm 0, a hint is any user message other
+than the pastes, except an answer to a question the lead asked that says nothing
+about spawning, tools or recovery. The arms show the result only for the session type they ran in. Record the entrypoint value with
 the result, and do not extend the result to another type.
 
 **§2.12 Setup.** Use a throwaway cloud environment for a single-repository
@@ -426,12 +434,12 @@ C. **Compare the call with the live Agent schema.** The lead compares its
    dispatch with the live schema and corrects every fault in it before any
    replacement. Teammate creation requires agent teams enabled and a named,
    non-fork, non-isolation Agent call, from an interactive session or a
-   cloud session. The lead corrects `Task(...)`, a missing `name`,
-   fork/isolation, or non-interactive `-p` usage. When the live schema has
-   `run_in_background` and the dispatch left out `run_in_background: false`,
-   the lead adds it. Never add a parameter absent from the live schema or
-   substitute subagent-definition frontmatter for an Agent argument; the
-   teammate does not rewrite the lead's call.
+   cloud session. The lead corrects `Task(...)` instead of `Agent(...)`, a
+   missing `name`, fork/isolation, or non-interactive `-p` usage. When the
+   live schema has `run_in_background` and the dispatch left out
+   `run_in_background: false`, the lead adds it. Never add a parameter
+   absent from the live schema or substitute subagent-definition frontmatter
+   for an Agent argument; the teammate does not rewrite the lead's call.
 D. **Confirm named-teammate creation and addressability.** The lead uses
    platform spawn, roster, and messaging evidence, including the teammate's
    exact report. A missing `config.json` alone is not failure in a config-less
@@ -441,8 +449,7 @@ E. **Apply display-mode inheritance.** The lead checks the actual teammate
    display mode. In-process teammates follow the lead session. For split-pane,
    the lead checks `--tools`/deny rules and environment forwarding through
    `--settings`, then corrects launch configuration before replacement; the
-   teammate does not change it. This is the documented diagnostic path, not
-   split-pane runtime certification.
+   teammate does not change it.
 F. **Replace the failed teammate once, after a correction.** Do this only
    when C, D or E corrected the call or its launch. The lead stops the
    failed teammate with `TaskStop`, by name, or by the agent ID its spawn
@@ -510,10 +517,11 @@ reinstall the released version, and verify `gitCommitSha` matches the release.
 
 Add a `RUNBOOK_RUN_DATES.md` row only for an actual authorized probe; a static
 documentation edit or test run is not a probe. Record each run per its row
-schema. Capture for each arm: launcher and display mode, CLI version, build
-SHA, live Agent schema, diagnostic branch/outcome (§3), journal path,
-`harness` value, `entrypoint` raw value, stamp-input attribution (§2.6),
-env-key presence booleans (§2.7), `config.json` absence/presence, marker path,
-the startup `session_start` event's `lead_address` and `team` with the §2.10
-outcome (`remote-visible`, `remote-absent` or `mixed`), and any advisory text
-observed. These rows are the evidence #1309 / #1019 close on.
+schema. Capture once per run: launcher and display mode, CLI version, build
+SHA, live Agent schema, journal path, `harness` value, `entrypoint` raw value,
+stamp-input attribution (§2.6), env-key presence booleans if §2.7 was run,
+`config.json` absence/presence, marker path, and the startup `session_start`
+event's `lead_address` and `team` with the §2.10 outcome (`remote-visible`,
+`remote-absent` or `mixed`). Capture for each arm: its result, its `Agent`
+arguments from the transcript, the diagnostic branch and outcome (§3), and any
+advisory text observed. These rows are the evidence #1309 / #1019 close on.

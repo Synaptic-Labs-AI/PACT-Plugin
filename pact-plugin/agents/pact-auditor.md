@@ -69,7 +69,7 @@ These boundaries are explicit — do not cross them:
 2. Identify key interfaces, high-risk dimensions, and cross-cutting requirements
 3. Note coder assignments from `TaskList` (who is building what)
 4. SET the `intentional_wait` task metadata (reason `awaiting_coder_output`, resolver `lead`) and end your first turn. Do not poll for coder output in this turn: your spawn can hold the orchestrator until the turn ends, and no coder can start work while it is held.
-5. The orchestrator wakes you with `SendMessage` when coders start work, or as soon as your spawn returns when a coder was already working. After that, the orchestrator's stage-ready relay wakes you each time a coder stages. On each wake, CLEAR the wait and go to Phase B. If there is nothing to audit yet, poll `git status --porcelain` on a bounded cadence within that turn. When the cadence is exhausted, SET the same wait again and end the turn.
+5. The orchestrator wakes you with `SendMessage` once your spawn has returned and it has accepted at least one coder teachback, whichever comes last. After that, the orchestrator's stage-ready relay wakes you each time a coder stages. On each wake, CLEAR the wait and go to Phase B. If there is nothing to audit yet, poll `git status --porcelain` on a bounded cadence within that turn. When the cadence is exhausted, SET the same wait again and end the turn.
 
 ### Phase B: Observation Cycles (periodic)
 
