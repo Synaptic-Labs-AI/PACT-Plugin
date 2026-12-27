@@ -4689,7 +4689,8 @@ def test_begin_removes_what_is_left_of_its_round_and_makes_it_afresh(tmp_path, c
     (["prune", "--keep", "99"], "prune"), (["prune", "--keep", "0"], None),
     (["begin", "--label", "r04", "--keep", "99"], "begin"), (["begin", "--label", "r03", "--keep", "99"], "begin"),
     (["begin", "--label", "r03", "--keep", "99", "--lane", "sec-x"], None),
-], ids=["prune", "prune-keep-0", "begin", "begin-that-round", "lane-begin-that-round"])
+    (["begin", "--label", "r02", "--keep", "99", "--lane", "sec-x"], "begin"),
+], ids=["prune", "prune-keep-0", "begin", "begin-that-round", "lane-begin-that-round", "lane-begin-another-round"])
 def test_a_round_removed_because_something_set_its_sticky_bit_is_named(tmp_path, capsys, argv, named):
     """The newest round, whole, with mode 1777, goes whatever --keep says, and one line says why,
     unless --keep 0 removes every round or the --lane begin's own warning says it."""
@@ -4705,7 +4706,7 @@ def test_a_round_removed_because_something_set_its_sticky_bit_is_named(tmp_path,
         "set), so --keep did not count it"
     )
     assert [text for text in err.splitlines() if " removed " in text and "sticky" in text] == [line] * bool(named), err
-    assert err.count("round r03 was marked as being deleted, so begin removed") == ("--lane" in argv), err
+    assert err.count("round r03 was marked as being deleted, so begin removed") == ("--lane" in argv and "r03" in argv), err
 
 
 def test_begin_refuses_a_partly_deleted_round_it_cannot_remove(tmp_path, capsys, monkeypatch):
