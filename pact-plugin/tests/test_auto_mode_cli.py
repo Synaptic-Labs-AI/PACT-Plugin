@@ -963,6 +963,96 @@ class TestSelectionFlows:
         assert payload["item"]["item_key"] == "pr:12"
         assert payload["item"]["motion"] == "stack"
 
+    def test_parked_issue_suppresses_stale_pr_and_answer_returns_pr_number(
+        self, tmp_path
+    ):
+        policy = _policy_text(motions='["bugs", "backlog"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        head = "a" * 40
+        issue = {"number": 1, "title": "Bug", "labels": [{"name": "bug"}]}
+        pr = {
+            "number": 12,
+            "title": "Feature",
+            "author": {"login": "michael-wojcik"},
+            "labels": [],
+            "headRefOid": head,
+            "baseRefOid": main_sha,
+            "headRefName": "feat",
+            "baseRefName": "main",
+        }
+        api = {
+            "repos/owner/repo/pulls/12/files?per_page=100&page=1": [
+                {"filename": "src/a.py"}
+            ]
+        }
+        h = Harness(
+            tmp_path,
+            repo,
+            _state(main_sha, issue_list=[issue], pr_list=[pr], api_extra=api),
+        )
+        at = "2026-12-26T00:00:00Z"
+        rows = [
+            {
+                "v": 1,
+                "event": "job",
+                "at": at,
+                "job_id": "j1",
+                "run_id": "r1",
+                "item_key": "issue:1",
+                "motion": "bugs",
+                "title": "Bug",
+                "opens_pr": True,
+                "stage": "reviewed",
+                "branch": None,
+                "worktree": None,
+                "plan_path": None,
+                "pr": 12,
+                "head_sha": head,
+                "base_sha": "b" * 40,
+                "review_doc": None,
+            },
+            {"v": 1, "event": "job-end", "at": at, "job_id": "j1", "outcome": "parked"},
+            {
+                "v": 1,
+                "event": "gate",
+                "at": at,
+                "pr": 12,
+                "head_sha": head,
+                "base_sha": main_sha,
+                "policy_sha": "p" * 40,
+                "decision": "deny",
+                "reasons": ["gate_denied"],
+            },
+            {
+                "v": 1,
+                "event": "park",
+                "at": at,
+                "item_key": "issue:1",
+                "needs": "owner",
+                "tried": "t",
+                "recommendation": "r",
+            },
+        ]
+        h.state_dir.mkdir(parents=True, exist_ok=True)
+        (h.state_dir / "ledger.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+        )
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["action"] == "none"
+        assert payload["reason"] == "parked_skip"
+        assert any(
+            entry["item_key"] == "pr:12" and entry["reason"] == "parked_skip"
+            for entry in payload["skipped"]
+        )
+        proc, _ = h.run("answer", "--item", "issue:1", "--text", "retry")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["action"] == "start"
+        assert payload["item"]["item_key"] == "issue:1"
+        assert payload["item"]["pr_number"] == 12
+
 
 # ---------------------------------------------------------------------------
 # Check, review and gate
@@ -1252,6 +1342,8 @@ class TestCheckReviewGate:
             token,
             "--item",
             "issue:1",
+            "--pr",
+            12,
             "--stage",
             "reviewed",
             "--head",
@@ -1851,6 +1943,124 @@ class TestReviewedBaseEnforcementTightening:
         proc, payload = h.run("check", "--token", token, "--pr", 12)
         assert proc.returncode == 1, (proc.stdout, proc.stderr)
         assert payload["reasons"] == ["missing_recorded_base"]
+
+    def test_base_moved_stale_regate_recovers_with_new_reviewed_job(
+        self, tmp_path
+    ):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        state = _pr_state(base_sha, head_sha)
+        state["pr_list"] = [_open_pr_entry(12, head_sha, base_sha)]
+        state["api"]["repos/owner/repo/pulls/12/files?per_page=100&page=1"] = [
+            {"filename": "src/a.txt"}
+        ]
+        h = Harness(tmp_path, repo, state)
+        token, _ = _begin(h)
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
+        proc, old = h.run(
+            "job", "--token", token, "--item", "issue:1", "--motion", "bugs",
+            "--title", "T", "--opens-pr", "--pr", 12, "--stage", "reviewed",
+            "--head", head_sha, "--base", base_sha,
+            "--review-doc", str(review_doc),
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run(
+            "review", "--token", token, "--pr", 12, "--head", head_sha,
+            "--base", base_sha, "--verdict", "merge-ready",
+            "--review-doc", str(review_doc),
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run("gate", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["decision"] == "allow"
+        proc, _ = h.run(
+            "job-end", "--token", token, "--job", old["job_id"],
+            "--outcome", "merge-ready",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        _git(repo, "checkout", "main")
+        _write(repo, "docs/base-advance.txt", "advance\n")
+        new_base = _commit(repo, "advance main")
+        _git(repo, "checkout", "feat")
+        moved = _pr_state(base_sha, head_sha)
+        moved["pr_list"] = [_open_pr_entry(12, head_sha, base_sha)]
+        moved["api"]["repos/owner/repo/git/ref/heads/main"] = {
+            "object": {"sha": new_base}
+        }
+        moved["api"][
+            f"repos/owner/repo/commits/{new_base}/check-runs?per_page=100&page=1"
+        ] = {"total_count": 0, "check_runs": []}
+        moved["api"]["repos/owner/repo/pulls/12/files?per_page=100&page=1"] = [
+            {"filename": "src/a.txt"}
+        ]
+        h.set_state(moved)
+        proc, selected = h.run("select")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert selected["action"] == "start"
+        assert selected["item"]["item_key"] == "pr:12"
+        proc, new_job = h.run(
+            "job", "--token", token, "--item", "pr:12", "--motion", "backlog",
+            "--title", "PR 12", "--pr", 12, "--stage", "reviewed",
+            "--head", head_sha, "--base", new_base,
+            "--review-doc", str(review_doc),
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run(
+            "review", "--token", token, "--pr", 12, "--head", head_sha,
+            "--base", new_base, "--verdict", "merge-ready",
+            "--review-doc", str(review_doc),
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run("gate", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["decision"] == "allow"
+
+    def test_job_reviewed_validates_head_pr_and_review_doc(self, tmp_path):
+        repo, base_sha, head_sha = _feat_repo(tmp_path)
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        review_doc = tmp_path / "review.md"
+        review_doc.write_text("Reviewed.\n", encoding="utf-8")
+        argv = [
+            "job", "--token", token, "--item", "issue:1", "--motion", "bugs",
+            "--title", "T", "--opens-pr", "--pr", 12, "--stage", "reviewed",
+            "--head", head_sha, "--base", base_sha,
+            "--review-doc", str(review_doc),
+        ]
+        omit = object()
+
+        def mutate(flag, value):
+            out = list(argv)
+            idx = out.index(flag)
+            if value is omit:
+                del out[idx : idx + 2]
+            else:
+                out[idx + 1] = str(value)
+            return out
+
+        for bad in (
+            mutate("--head", omit),
+            mutate("--head", "g" * 40),
+            mutate("--head", "h" * 40),
+            mutate("--head", ""),
+            mutate("--pr", omit),
+            mutate("--pr", 0),
+            mutate("--review-doc", ""),
+            mutate("--review-doc", "   "),
+        ):
+            proc, payload = h.run(*bad)
+            assert proc.returncode == 2, (bad, proc.stdout, proc.stderr)
+            assert payload["error"] == "usage"
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:2", "--motion", "bugs",
+            "--title", "T", "--head", "not-a-sha",
+        )
+        assert proc.returncode == 2 and payload["error"] == "usage"
+        assert not any(row.get("event") == "job" for row in h.ledger_rows())
 
 
 # ---------------------------------------------------------------------------
@@ -2877,7 +3087,7 @@ class TestJobStageUpdateAndParkedRefusal:
             "--pr",
             12,
             "--head",
-            "h" * 40,
+            "a" * 40,
             "--base",
             "b" * 40,
             "--review-doc",

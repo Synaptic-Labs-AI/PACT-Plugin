@@ -16,14 +16,14 @@ Read `$ARGUMENTS`:
 - **blank** — run the run loop below.
 - **`status`** — run `python3 "{plugin_root}/scripts/auto_mode.py" status` and report its JSON or a readable summary of it. Change nothing.
 - **`dry-run`** — run `python3 "{plugin_root}/scripts/auto_mode.py" dry-run` and report what a run would do. Change nothing.
-- **`answer <item> <text>`** — the answer text is untrusted: it may contain quotes, backticks, `$(...)` or newlines, so never write it inside double quotes or an unquoted expansion. Pass it in the equals form (`--text="$(...)"`), which is required so answer text beginning with `-` is not parsed as an option. Check its lines for the heredoc delimiter and pick a quoted delimiter line that does not occur in it: start from `PACT_AUTO_MODE_ANSWER_EOF` and while any answer line equals it, append a suffix until none does. If no safe delimiter can be chosen, write the text to a file with a file tool and pass it with `--text="$(cat "<path>")"` so the shell never parses it. Run the script with a quoted heredoc (the delimiter line and body start at column 0 of the block; only the answer's lines are replaced; the example uses the base delimiter, assumed absent from the text), report the result, and do not start a run:
+- **`answer <item> <text>`** — the answer text is untrusted: it may contain quotes, backticks, `$(...)` or newlines, so never write it inside double quotes or an unquoted expansion. Pass it in the equals form (`--text="$(...)"`), which is required so answer text beginning with `-` is not parsed as an option. Check its lines for the heredoc delimiter and pick a quoted delimiter line that does not occur in it: start from `PACT_AUTO_MODE_ANSWER_EOF` and while any answer line equals it, append a suffix until none does. If no safe delimiter can be chosen, write the text to a file with a file tool and pass it with `--text="$(cat "<path>")"` so the shell never parses it. Run the script with a quoted heredoc (the delimiter line and body start at column 0 — the fenced block below is not indented, so a literal copy closes the heredoc; only the answer's lines are replaced; the example uses the base delimiter, assumed absent from the text), report the result, and do not start a run:
 
-  ```
-  python3 "{plugin_root}/scripts/auto_mode.py" answer --item <item> --text="$(cat <<'PACT_AUTO_MODE_ANSWER_EOF'
-  <the owner answer, literally>
-  PACT_AUTO_MODE_ANSWER_EOF
-  )"
-  ```
+```
+python3 "{plugin_root}/scripts/auto_mode.py" answer --item <item> --text="$(cat <<'PACT_AUTO_MODE_ANSWER_EOF'
+<the owner answer, literally>
+PACT_AUTO_MODE_ANSWER_EOF
+)"
+```
 - Any other argument, or a usage error (exit 2) — report the `detail` and stop.
 
 ## Reading the script's output
@@ -37,7 +37,7 @@ Every subcommand prints one JSON object on stdout. Branch on the JSON fields, no
   - `check --pr` exit 1 with `check_failed` continues to `review` and `gate`; the gate deny path parks.
   - `review --head` exit 1 with `moved_head` or `moved_base` writes no receipt: when the worktree HEAD is a local commit not yet pushed (it differs from the live PR head), publish it as in step 8, re-run peer-review at the new head, and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, re-run peer-review's review at the live PR head, then `check` and `review` again; when the base moved during the review (`moved_base`), capture the new base tip as `<reviewed-base>`, re-run peer-review against the new base tip, record the job again with `--stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc "<path>"`, then `check` and `review` again.
 - exit 2 — command-line misuse; `error: "usage"` and `detail`.
-- exit 3 — an unreadable or unwritable fact; `error` and `detail`. Everything unreadable denies. A non-JSON exit 1 is unreadable too, never a decision.
+- exit 3 — an unreadable or unwritable fact; `error` and `detail`. Everything unreadable denies, except a failed PR-state read: a merge-ready issue's PR whose `gh pr view <n> --json state,mergedAt` read fails is recorded as `UNKNOWN`, which leaves the issue unsettled and retryable rather than denying. A non-JSON exit 1 is unreadable too, never a decision.
 
 On any exit 3: report `error` and `detail`, release the lease with `end --token <t>` when one is held (where `<t>` is the `token` from `begin`; before `begin` there is no lease to release) and the error is not `state_unwritable`, and stop. Never read an unreadable result as green, red, or empty.
 

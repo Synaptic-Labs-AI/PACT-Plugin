@@ -7,7 +7,10 @@ Summary: The only writer of auto-mode state and the only source of gate
 allow/deny decisions. The orchestrator command (/PACT:auto-mode) follows
 PACT's workflow commands and calls this script for every deterministic
 decision. All facts (policy, repository, GitHub, local checks) are read fresh
-or fail closed.
+or fail closed, except a failed PR-state read: a merge-ready issue's PR whose
+`gh pr view <n> --json state,mergedAt` read fails is recorded as `UNKNOWN`,
+leaving the issue unsettled and retryable rather than denying. A non-JSON
+exit 1 is unreadable too, never a decision.
 
 Usage:
   python3 "{plugin_root}/scripts/auto_mode.py" <subcommand> [flags]
@@ -51,7 +54,7 @@ orchestrator treats as unreadable).
 Policy safety: policy is read only from the live default-branch tip via the
 GitHub contents API (or the env-gated tests/offline --policy-ref seam); a
 change under review can never loosen the rule that judges it. Receipts pin
-head, live base-branch tip, and policy_sha. The gate always evaluates the R11
+head, live base-branch tip, and policy_sha. The gate always evaluates the
 boundary classifier.
 """
 
@@ -241,6 +244,7 @@ CI_SCRIPT_JUDGE_GLOBS = (
     "pact-plugin/scripts/**",
     "pact-plugin/hooks/**",
     "pact-plugin/.mcp.json",
+    ".mcp.json",
     "pact-plugin/tests/**",
     "pact-plugin/conftest.py",
     "pact-plugin/pyrightconfig.json",
@@ -294,15 +298,15 @@ SLUG_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+\Z")
 HOST_RE = re.compile(r"^[a-z0-9][a-z0-9.-]*\Z")
 
 _DATA_DELETION_PATTERNS = (
-    re.compile(r"DROP\s+(?:TABLE|COLUMN|DATABASE)\b"),
-    re.compile(r"TRUNCATE\s+TABLE\b"),
-    re.compile(r"DELETE\s+FROM\b"),
-    re.compile(r"delete_all"),
-    re.compile(r"destroy_all"),
-    re.compile(r"shutil\.rmtree"),
-    re.compile(r"os\.remove"),
-    re.compile(r"\.unlink\("),
-    re.compile(r"git\s+rm\b"),
+    re.compile(r"DROP\s+(?:TABLE|COLUMN|DATABASE)\b", re.IGNORECASE),
+    re.compile(r"TRUNCATE\s+TABLE\b", re.IGNORECASE),
+    re.compile(r"DELETE\s+FROM\b", re.IGNORECASE),
+    re.compile(r"delete_all", re.IGNORECASE),
+    re.compile(r"destroy_all", re.IGNORECASE),
+    re.compile(r"shutil\.rmtree", re.IGNORECASE),
+    re.compile(r"os\.remove", re.IGNORECASE),
+    re.compile(r"\.unlink\(", re.IGNORECASE),
+    re.compile(r"git\s+rm\b", re.IGNORECASE),
 )
 
 _SECRET_PATTERNS = (
@@ -330,6 +334,8 @@ _SPEC_PROTOCOL_PREFIXES = (
     "file:",
     "link:",
     "portal:",
+    "catalog:",
+    "patch:",
     "git+",
     "git:",
     "github:",
@@ -1283,40 +1289,64 @@ def _valid_job_base(job: dict) -> str | None:
     return None
 
 
+def _most_recent_pr_job(ledger: list[dict], pr: int) -> dict | None:
+    latest = latest_jobs(ledger)
+    recent = None
+    for row in ledger:
+        if row.get("event") != "job":
+            continue
+        job = latest.get(row.get("job_id"))
+        if job is not None and job.get("pr") == pr:
+            recent = job
+    return recent
+
+
 def _resolve_pr_base(ledger: list[dict], pr: int):
-    """Resolve one PR's recorded base from each job's latest row.
+    """Resolve one PR's recorded base from its open jobs first, then history.
 
     Returns (base, reason):
       (None, None)                    no job row exists for this PR
-      (base, None)                    one unambiguous valid 40-hex base; a
-                                      reviewed-stage job's valid base wins
-      (None, "missing_recorded_base") PR jobs exist but none has a valid base,
-                                      or valid bases disagree
+      (base, None)                    one unambiguous valid 40-hex base; among
+                                      open jobs a reviewed-stage job's valid
+                                      base wins
+      (None, "missing_recorded_base") PR jobs exist but no authoritative job
+                                      has a valid base, or valid bases disagree
     """
-    jobs = [job for job in latest_jobs(ledger).values() if job.get("pr") == pr]
-    if not jobs:
-        return None, None
-    reviewed_bases = {
-        base
-        for job in jobs
-        if job.get("stage") == "reviewed"
-        for base in (_valid_job_base(job),)
-        if base is not None
-    }
-    if reviewed_bases:
-        if len(reviewed_bases) > 1:
+    open_pr_jobs = [job for job in open_jobs(ledger) if job.get("pr") == pr]
+    if open_pr_jobs:
+        reviewed_bases = {
+            base
+            for job in open_pr_jobs
+            if job.get("stage") == "reviewed"
+            for base in (_valid_job_base(job),)
+            if base is not None
+        }
+        if reviewed_bases:
+            if len(reviewed_bases) > 1:
+                return None, "missing_recorded_base"
+            return next(iter(reviewed_bases)), None
+        open_bases = {
+            base
+            for job in open_pr_jobs
+            for base in (_valid_job_base(job),)
+            if base is not None
+        }
+        if len(open_bases) > 1:
             return None, "missing_recorded_base"
-        return next(iter(reviewed_bases)), None
-    bases = {
-        base
-        for job in jobs
-        for base in (_valid_job_base(job),)
-        if base is not None
-    }
-    if len(bases) > 1:
+        if open_bases:
+            return next(iter(open_bases)), None
         return None, "missing_recorded_base"
-    if bases:
-        return next(iter(bases)), None
+    latest_pr_jobs = [
+        job for job in latest_jobs(ledger).values() if job.get("pr") == pr
+    ]
+    if not latest_pr_jobs:
+        return None, None
+    recent = _most_recent_pr_job(ledger, pr)
+    if recent is None:
+        return None, "missing_recorded_base"
+    base = _valid_job_base(recent)
+    if base is not None:
+        return base, None
     return None, "missing_recorded_base"
 
 
@@ -2092,6 +2122,10 @@ def select_next(
     in_flight = open_jobs(ledger)
     if in_flight:
         job_view = _job_view(in_flight[0])
+        if not job_view.get("plan_path"):
+            prior_plan = latest_plan_path(job_view.get("item_key") or "", ledger)
+            if prior_plan is not None:
+                job_view["plan_path"] = prior_plan
         answer = latest_answer_row(in_flight[0].get("item_key") or "", ledger)
         if answer is not None:
             job_view["owner_answer"] = {"text": answer.get("text"), "at": answer.get("at")}
@@ -2131,6 +2165,42 @@ def select_next(
     )
     merge_ready_prs = {entry["pr"] for entry in gate_state["fresh"]}
     stale_prs = {entry["pr"] for entry in gate_state["stale"]}
+
+    def pr_origin_issue_keys(number: int) -> set[str]:
+        keys: set[str] = set()
+        for job in latest_jobs(ledger).values():
+            if job.get("pr") != number:
+                continue
+            key = job.get("item_key")
+            if isinstance(key, str) and key.startswith("issue:"):
+                keys.add(key)
+        return keys
+
+    def pr_origin_parked_unanswered(number: int) -> bool:
+        return any(
+            parked_unanswered(key, ledger) for key in pr_origin_issue_keys(number)
+        )
+
+    def issue_owned_open_pr(item_key: str) -> int | None:
+        latest = latest_jobs(ledger)
+        found = None
+        for row in ledger:
+            if row.get("event") != "job":
+                continue
+            job = latest.get(row.get("job_id"))
+            if job is None or job.get("item_key") != item_key:
+                continue
+            pr = job.get("pr")
+            if (
+                isinstance(pr, int)
+                and not isinstance(pr, bool)
+                and pr > 0
+                and pr in owned
+                and pr in pr_by_number
+            ):
+                found = pr
+        return found
+
     retryable_prs = set(stale_prs) | {
         number for number in owned if parked_answered(f"pr:{number}", ledger)
     }
@@ -2147,6 +2217,7 @@ def select_next(
     cap_blocked = cap["open_auto_owned"] + cap["unfinished_jobs"] >= cap["limit"]
     stale_regate_available = any(
         not parked_unanswered(f"pr:{number}", ledger)
+        and not pr_origin_parked_unanswered(number)
         and not is_non_default_base(number)
         for number in retryable_prs
     )
@@ -2188,6 +2259,8 @@ def select_next(
                 number = int(item_key.split(":", 1)[1])
             except ValueError:
                 return None
+            if pr_origin_parked_unanswered(number):
+                return "parked_skip"
             if is_non_default_base(number):
                 return "non_default_base"
             if number in stale_prs:
@@ -2254,14 +2327,15 @@ def select_next(
 
     def issue_item(issue: dict, motion: str) -> dict:
         number = int(issue["number"])
+        key = f"issue:{number}"
         return {
-            "item_key": f"issue:{number}",
+            "item_key": key,
             "motion": motion,
             "source": "issue",
             "title": issue.get("title", ""),
             "url": None,
             "issue_number": number,
-            "pr_number": None,
+            "pr_number": issue_owned_open_pr(key),
             "tip_sha": None,
             "target_id": None,
             "head_sha": None,
@@ -2493,7 +2567,7 @@ def apply_check_paths(checks, changed_paths) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
-# Diff facts and the R11 boundary classifier (pure)
+# Diff facts and the boundary classifier (pure)
 # ---------------------------------------------------------------------------
 
 
@@ -3125,6 +3199,7 @@ _TOOL_DEP_KEYS = (
     "dev-dependencies",
     "optional-dependencies",
     "dependency-groups",
+    "extra-dependencies",
 )
 _PNPM_TOP_KEYS = frozenset(
     {
@@ -3133,6 +3208,7 @@ _PNPM_TOP_KEYS = frozenset(
         "dependencies",
         "devdependencies",
         "optionaldependencies",
+        "specifiers",
         "importers",
         "packages",
         "snapshots",
@@ -3147,6 +3223,12 @@ _PNPM_IMPORTER_DEP_SECTIONS = (
     "dependencies",
     "devdependencies",
     "optionaldependencies",
+)
+_PNPM_IMPORTER_OTHER_SECTIONS = (
+    "dependenciesmeta",
+    "peerdependenciesmeta",
+    "devdependenciesmeta",
+    "optionaldependenciesmeta",
 )
 _PNPM_PACKAGE_FIELDS = frozenset(
     {
@@ -3812,6 +3894,7 @@ def _pnpm_package_header(key: str):
         version_text = rest[sep_index + 1 :]
         if sep == "/":
             slash_shape = True
+            version_text = _pnpm_strip_peer_suffix(version_text)
             if "/" in version_text:
                 candidate = name.strip().lower()
                 if not candidate or any(ch.isspace() for ch in candidate):
@@ -3824,13 +3907,13 @@ def _pnpm_package_header(key: str):
         at_index = text.find("@")
         if slash_at != -1 and (at_index == -1 or slash_at < at_index):
             slash_shape = True
-            parts = text.split("/")
-            if len(parts) != 2:
-                candidate = parts[0].strip().lower()
+            name = text[:slash_at]
+            version_text = _pnpm_strip_peer_suffix(text[slash_at + 1 :])
+            if "/" in version_text:
+                candidate = name.strip().lower()
                 if not candidate or any(ch.isspace() for ch in candidate):
                     candidate = None
                 return candidate, None, True, True
-            name, version_text = parts
         elif at_index != -1:
             has_at = True
             name = text[:at_index]
@@ -3861,6 +3944,7 @@ def _parse_pnpm_content(text: str):
     importer_indent = None
     deps_section_indent = None
     dep_entry_indent = None
+    importer_other_indent = None
     current_dep = None
 
     def finish_package():
@@ -3895,6 +3979,7 @@ def _parse_pnpm_content(text: str):
             importer_indent = None
             deps_section_indent = None
             dep_entry_indent = None
+            importer_other_indent = None
             if stripped.endswith(":"):
                 key = _strip_pnpm_quotes(stripped[:-1])
                 key_norm = key.lower()
@@ -3930,28 +4015,46 @@ def _parse_pnpm_content(text: str):
         if section == "importers":
             if stripped.endswith(":"):
                 key = _strip_pnpm_quotes(stripped[:-1])
+                key_lower = key.lower()
+                if key_lower in _PNPM_IMPORTER_DEP_SECTIONS:
+                    if importer_indent is None or indent != importer_indent + 2:
+                        finish_dep()
+                        bad = True
+                        deps_section_indent = None
+                        dep_entry_indent = None
+                        continue
+                    finish_dep()
+                    deps_section_indent = indent
+                    dep_entry_indent = None
+                    importer_other_indent = None
+                    continue
                 if importer_indent is None or indent <= importer_indent:
                     finish_dep()
                     importer_indent = indent
                     deps_section_indent = None
                     dep_entry_indent = None
+                    importer_other_indent = None
                     continue
                 if current_dep is not None and indent > current_dep[1]:
-                    continue
-                key_lower = key.lower()
-                if key_lower in _PNPM_IMPORTER_DEP_SECTIONS and (
-                    deps_section_indent is None or indent <= deps_section_indent
-                ):
-                    finish_dep()
-                    deps_section_indent = indent
-                    dep_entry_indent = None
                     continue
                 if deps_section_indent is not None and indent <= deps_section_indent:
                     finish_dep()
                     deps_section_indent = None
                     dep_entry_indent = None
+                    if (
+                        indent == importer_indent + 2
+                        and key_lower in _PNPM_IMPORTER_OTHER_SECTIONS
+                    ):
+                        importer_other_indent = indent
+                    else:
+                        bad = True
                     continue
                 if deps_section_indent is not None and indent > deps_section_indent:
+                    if indent != deps_section_indent + 2:
+                        bad = True
+                        finish_dep()
+                        current_dep = None
+                        continue
                     if current_dep is not None:
                         finish_dep()
                     if dep_entry_indent is None:
@@ -3962,13 +4065,29 @@ def _parse_pnpm_content(text: str):
                     else:
                         current_dep = [key.lower(), indent, False]
                     continue
+                if importer_other_indent is not None and indent > importer_other_indent:
+                    continue
+                if (
+                    importer_indent is not None
+                    and indent == importer_indent + 2
+                    and key_lower in _PNPM_IMPORTER_OTHER_SECTIONS
+                ):
+                    importer_other_indent = indent
+                else:
+                    bad = True
                 continue
             match = _KEY_VALUE_RE.match(stripped)
             if not match:
                 continue
             key = match.group(1).strip().lower()
             value = match.group(3).strip()
+            if key in _PNPM_IMPORTER_DEP_SECTIONS:
+                bad = True
+                continue
             if current_dep is not None and indent > current_dep[1]:
+                if indent != current_dep[1] + 2:
+                    bad = True
+                    continue
                 if key == "version":
                     if current_dep[2]:
                         bad = True
@@ -3981,6 +4100,9 @@ def _parse_pnpm_content(text: str):
                         current_dep[2] = True
                 continue
             if deps_section_indent is not None and indent > deps_section_indent:
+                if indent != deps_section_indent + 2:
+                    bad = True
+                    continue
                 if current_dep is not None:
                     finish_dep()
                 if dep_entry_indent is None:
@@ -3992,6 +4114,10 @@ def _parse_pnpm_content(text: str):
                 else:
                     pairs.setdefault(key, []).append(version)
                 continue
+            if importer_other_indent is not None and indent > importer_other_indent:
+                continue
+            if importer_indent is not None and indent > importer_indent:
+                bad = True
             continue
 
         if section in ("packages", "snapshots") or section is None:
@@ -4180,7 +4306,12 @@ def _parse_toml_content(text: str):
                             if isinstance(value, dict):
                                 add_mapping(
                                     value,
-                                    allow_group_lists=(key == "dependency-groups"),
+                                    allow_group_lists=key
+                                    in (
+                                        "dev-dependencies",
+                                        "optional-dependencies",
+                                        "dependency-groups",
+                                    ),
                                 )
                             elif isinstance(value, list):
                                 add_list(value)
@@ -4322,7 +4453,7 @@ def _analyse_manifests(paths, added, deleted, manifest_contents=None):
 
 
 def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
-    """Classify the R11 boundary classes over parsed diff facts.
+    """Classify the boundary classes over parsed diff facts.
 
     fewer_tests reads the unified diff's added/deleted lines
     (`git diff --no-renames -U0`), counting effective lines and excluding
@@ -5142,10 +5273,29 @@ def cmd_job(ctx: Context, args):
         if not candidate or not _is_sha(candidate):
             raise UsageError("--base must be a full 40-hex commit SHA")
         provided_base = candidate.lower()
-    if args.stage == "reviewed" and provided_base is None:
-        raise UsageError(
-            "--stage reviewed requires --base with a full 40-hex commit SHA"
-        )
+    provided_head = None
+    if args.head is not None:
+        candidate = args.head.strip() if isinstance(args.head, str) else ""
+        if not candidate or not _is_sha(candidate):
+            raise UsageError("--head must be a full 40-hex commit SHA")
+        provided_head = candidate.lower()
+    if args.review_doc is not None and (
+        not isinstance(args.review_doc, str) or not args.review_doc.strip()
+    ):
+        raise UsageError("--review-doc must be non-empty")
+    if args.stage == "reviewed":
+        if provided_base is None:
+            raise UsageError(
+                "--stage reviewed requires --base with a full 40-hex commit SHA"
+            )
+        if args.pr is None:
+            raise UsageError(
+                "--stage reviewed requires --pr with a positive integer"
+            )
+        if provided_head is None:
+            raise UsageError(
+                "--stage reviewed requires --head with a full 40-hex commit SHA"
+            )
     policy = ctx.policy()
     root = ctx.state_root()
     now = utcnow()
@@ -5173,7 +5323,7 @@ def cmd_job(ctx: Context, args):
                 "worktree": args.worktree,
                 "plan_path": args.plan_path,
                 "pr": args.pr,
-                "head_sha": args.head,
+                "head_sha": provided_head,
                 "base_sha": provided_base,
                 "review_doc": args.review_doc,
             }
@@ -5214,7 +5364,7 @@ def cmd_job(ctx: Context, args):
             if args.pr is not None:
                 record["pr"] = args.pr
             if args.head is not None:
-                record["head_sha"] = args.head
+                record["head_sha"] = provided_head
             if args.base is not None:
                 record["base_sha"] = provided_base
             if args.review_doc is not None:
@@ -5429,11 +5579,11 @@ def cmd_check(ctx: Context, args):
     diff_facts = _collect_diff_facts(ctx.repo, merge_bases, head_sha)
     boundary = classify_boundary(diff_facts, policy["effective"])
     if boundary:
-        # Refuse before executing any policy check: a diff crossing the R11
+        # Refuse before executing any policy check: a diff crossing the
         # boundary could modify code or config the check loads.
         raise DenyError(
             [f"boundary:{name}" for name in boundary],
-            {"detail": "policy checks refused: the diff crosses the R11 boundary"},
+            {"detail": "policy checks refused: the diff crosses the boundary"},
         )
     changed = diff_facts["paths"]
     applicable = apply_check_paths(policy["effective"]["checks"], changed)

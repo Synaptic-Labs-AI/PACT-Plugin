@@ -679,11 +679,11 @@ class TestRound2CommandPins:
 
 
 ANSWER_HEREDOC_BLOCK = (
-    '  python3 "{plugin_root}/scripts/auto_mode.py" answer --item <item> '
+    'python3 "{plugin_root}/scripts/auto_mode.py" answer --item <item> '
     '--text="$(cat <<\'PACT_AUTO_MODE_ANSWER_EOF\'\n'
-    "  <the owner answer, literally>\n"
-    "  PACT_AUTO_MODE_ANSWER_EOF\n"
-    '  )"'
+    "<the owner answer, literally>\n"
+    "PACT_AUTO_MODE_ANSWER_EOF\n"
+    ')"'
 )
 ANSWER_MODE_LITERALS = (
     "the answer text is untrusted",
@@ -751,7 +751,7 @@ class TestRound3CommandPins:
         text = COMMAND.read_text(encoding="utf-8")
         mutated = text.replace(
             ANSWER_HEREDOC_BLOCK,
-            '  python3 "{plugin_root}/scripts/auto_mode.py" answer --item <item> '
+            'python3 "{plugin_root}/scripts/auto_mode.py" answer --item <item> '
             '--text "<text>"',
             1,
         )

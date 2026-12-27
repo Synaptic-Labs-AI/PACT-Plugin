@@ -1,7 +1,7 @@
 """Pure-decision tests for scripts/auto_mode.py.
 
 Verification-level: main health, motion classification and selection, cap,
-parking/answers, lease liveness, glob/diff parsing and the R11 boundary
+parking/answers, lease liveness, glob/diff parsing and the boundary
 classifier, gate decision matrix, digest rendering, and the paths resolver.
 No subprocess or network is used here; CLI wiring lives in
 test_auto_mode_cli.py.
@@ -1111,6 +1111,183 @@ class TestSelectNext:
         assert result["item"]["item_key"] == "pr:12"
         assert result["item"]["motion"] == "stack"
 
+    def _parked_issue_ledger(self, answer=False):
+        rows = [
+            _job(job_id="j1", item_key="issue:1", pr=12),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row(
+                "gate",
+                pr=12,
+                decision="deny",
+                head_sha="h" * 40,
+                base_sha="b" * 40,
+                policy_sha="p" * 40,
+            ),
+            _row(
+                "park",
+                item_key="issue:1",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+                at="2026-12-26T12:05:00Z",
+            ),
+        ]
+        if answer:
+            rows.append(
+                _row(
+                    "answer",
+                    item_key="issue:1",
+                    text="retry",
+                    at="2026-12-26T12:10:00Z",
+                )
+            )
+        return rows
+
+    def test_parked_issue_suppresses_stale_pr_and_answer_returns_pr_number(self):
+        policy = _policy(motions=["bugs", "backlog"])
+        issues = [{"number": 1, "title": "Bug", "labels": ["bug"]}]
+        prs = [
+            {
+                "number": 12,
+                "title": "Feature",
+                "author": "michael-wojcik",
+                "headRefOid": "h" * 40,
+                "baseRefName": "main",
+            }
+        ]
+        parked = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "b" * 40,
+            issues,
+            prs,
+            [],
+            {12: ["src/a.py"]},
+            self._parked_issue_ledger(),
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert parked["action"] == "none"
+        assert parked["reason"] == "parked_skip"
+        assert any(
+            entry["item_key"] == "pr:12" and entry["reason"] == "parked_skip"
+            for entry in parked["skipped"]
+        )
+        answered = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "b" * 40,
+            issues,
+            prs,
+            [],
+            {12: ["src/a.py"]},
+            self._parked_issue_ledger(answer=True),
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert answered["action"] == "start"
+        assert answered["item"]["item_key"] == "issue:1"
+        assert answered["item"]["pr_number"] == 12
+        assert answered["item"]["owner_answer"]["text"] == "retry"
+
+    def test_multiple_issue_items_for_one_pr_suppress_when_any_unanswered(self):
+        policy = _policy(motions=["backlog"])
+        prs = [
+            {
+                "number": 12,
+                "title": "Feature",
+                "author": "michael-wojcik",
+                "headRefOid": "h" * 40,
+                "baseRefName": "main",
+            }
+        ]
+        base_ledger = [
+            _job(job_id="j1", item_key="issue:1", pr=12),
+            _job(job_id="j2", item_key="issue:2", pr=12),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row("job-end", job_id="j2", outcome="abandoned"),
+            _row(
+                "gate",
+                pr=12,
+                decision="deny",
+                head_sha="h" * 40,
+                base_sha="b" * 40,
+                policy_sha="p" * 40,
+            ),
+        ]
+        unanswered = base_ledger + [
+            _row(
+                "park",
+                item_key="issue:1",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            )
+        ]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "b" * 40,
+            [],
+            prs,
+            [],
+            {12: ["src/a.py"]},
+            unanswered,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "none"
+        assert result["reason"] == "parked_skip"
+        answered = unanswered + [
+            _row(
+                "answer",
+                item_key="issue:1",
+                text="retry",
+                at="2026-12-26T12:10:00Z",
+            )
+        ]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "b" * 40,
+            [],
+            prs,
+            [],
+            {12: ["src/a.py"]},
+            answered,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "start"
+        assert result["item"]["item_key"] == "pr:12"
+
+    def test_resume_uses_prior_plan_path_when_new_job_has_none(self):
+        policy = _policy(motions=["bugs"])
+        ledger = [
+            _job(job_id="j1", item_key="issue:4", plan_path="docs/plans/issue-4.md"),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row(
+                "park",
+                item_key="issue:4",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+            ),
+            _row(
+                "answer",
+                item_key="issue:4",
+                text="continue",
+                at="2026-12-26T12:10:00Z",
+            ),
+            _job(job_id="j2", item_key="issue:4", stage="planned"),
+        ]
+        result = auto_mode.select_next(
+            policy, _main_health(), "tip1", [], [], [], {}, ledger
+        )
+        assert result["action"] == "resume"
+        assert result["job"]["job_id"] == "j2"
+        assert result["job"]["plan_path"] == "docs/plans/issue-4.md"
+
 
 class TestBuildObservationRetryablePrFiles:
     def test_parked_answered_owned_dependency_pr_fetches_files(self, monkeypatch):
@@ -1720,12 +1897,35 @@ class TestClassifyBoundary:
             numstat={"src/x.py": {"added": 2, "deleted": 0, "binary": False}},
             added_lines={
                 "src/x.py": [
-                    "we delete from the cache",
-                    "the truncate table docs cover this",
+                    "we delete rows from the cache",
+                    "the truncated table docs cover this",
                 ]
             },
         )
         assert "data_deletion_or_migration" not in self._classify(prose)
+
+    def test_lowercase_data_deletion_sql_is_boundary(self):
+        for line in (
+            "delete from users where id = 1",
+            "drop table users",
+            "truncate table audit_log",
+        ):
+            facts = _facts(
+                files=[_file("src/x.py")],
+                paths=["src/x.py"],
+                numstat={"src/x.py": {"added": 1, "deleted": 0, "binary": False}},
+                added_lines={"src/x.py": [line]},
+            )
+            assert "data_deletion_or_migration" in self._classify(facts), line
+
+    def test_root_mcp_json_is_ci_script_judge(self):
+        facts = _facts(
+            files=[_file(".mcp.json")],
+            paths=[".mcp.json"],
+            numstat={".mcp.json": {"added": 1, "deleted": 0, "binary": False}},
+            added_lines={".mcp.json": ["{}"]},
+        )
+        assert "ci_scripts_instructions" in self._classify(facts)
 
     def test_nested_secret_paths_and_unquoted_assignments(self):
         for path, line in (
@@ -2396,6 +2596,39 @@ class TestGateDecision:
         ]
         assert self._decide(stale)["reasons"] == ["missing_recorded_base"]
 
+    def test_closed_job_base_does_not_conflict_with_open_reviewed_job(self):
+        ledger = self._passing_ledger() + [
+            _job(
+                job_id="j1",
+                item_key="issue:1",
+                pr=7,
+                stage="reviewed",
+                base_sha="c" * 40,
+            ),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+            _job(
+                job_id="j2",
+                item_key="pr:7",
+                pr=7,
+                stage="reviewed",
+                base_sha="b" * 40,
+            ),
+        ]
+        assert self._decide(ledger)["reasons"] == []
+
+    def test_closed_job_base_enforced_when_no_open_job(self):
+        ledger = self._passing_ledger() + [
+            _job(
+                job_id="j1",
+                item_key="issue:1",
+                pr=7,
+                stage="reviewed",
+                base_sha="c" * 40,
+            ),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+        ]
+        assert self._decide(ledger)["reasons"] == ["moved_base"]
+
     def test_moved_both_and_policy_changed(self):
         ledger = self._passing_ledger()
         ledger[0]["head_sha"] = "x" * 40
@@ -2450,6 +2683,154 @@ class TestGateDecision:
         reasons = self._decide(ledger, facts=facts)["reasons"]
         assert reasons[0] == "moved_head"
         assert reasons[-1] == "boundary:releases"
+
+
+class TestPrBaseResolver:
+    def test_open_jobs_take_precedence_over_closed_history(self):
+        old_base, new_base = "c" * 40, "b" * 40
+        closed = [
+            _job(
+                job_id="j1",
+                item_key="issue:1",
+                pr=7,
+                stage="reviewed",
+                base_sha=old_base,
+            ),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+        ]
+        open_reviewed = _job(
+            job_id="j2",
+            item_key="pr:7",
+            pr=7,
+            stage="reviewed",
+            base_sha=new_base,
+        )
+        assert auto_mode._resolve_pr_base(closed + [open_reviewed], 7) == (
+            new_base,
+            None,
+        )
+        open_planned = _job(
+            job_id="j2",
+            item_key="pr:7",
+            pr=7,
+            stage="planned",
+            base_sha=new_base,
+        )
+        assert auto_mode._resolve_pr_base(closed + [open_planned], 7) == (
+            new_base,
+            None,
+        )
+        open_unbased = _job(
+            job_id="j2",
+            item_key="pr:7",
+            pr=7,
+            stage="reviewed",
+            base_sha=None,
+        )
+        assert auto_mode._resolve_pr_base(closed + [open_unbased], 7) == (
+            None,
+            "missing_recorded_base",
+        )
+
+    def test_no_open_job_uses_most_recent_closed_job(self):
+        old_base, new_base = "c" * 40, "b" * 40
+        one_closed = [
+            _job(
+                job_id="j1",
+                item_key="issue:1",
+                pr=7,
+                stage="reviewed",
+                base_sha=old_base,
+            ),
+            _row("job-end", job_id="j1", outcome="merge-ready"),
+        ]
+        assert auto_mode._resolve_pr_base(one_closed, 7) == (old_base, None)
+        two_closed = one_closed + [
+            _job(
+                job_id="j2",
+                item_key="pr:7",
+                pr=7,
+                stage="reviewed",
+                base_sha=new_base,
+            ),
+            _row("job-end", job_id="j2", outcome="merge-ready"),
+        ]
+        assert auto_mode._resolve_pr_base(two_closed, 7) == (new_base, None)
+        latest_unbased = one_closed + [
+            _job(
+                job_id="j2",
+                item_key="pr:7",
+                pr=7,
+                stage="planned",
+                base_sha=None,
+            ),
+            _row("job-end", job_id="j2", outcome="merge-ready"),
+        ]
+        assert auto_mode._resolve_pr_base(latest_unbased, 7) == (
+            None,
+            "missing_recorded_base",
+        )
+        assert auto_mode._resolve_pr_base([], 7) == (None, None)
+
+    def test_open_reviewed_preference_and_conflicts(self):
+        base_b, base_c = "b" * 40, "c" * 40
+        assert auto_mode._resolve_pr_base(
+            [
+                _job(
+                    job_id="j1",
+                    item_key="issue:1",
+                    pr=7,
+                    stage="reviewed",
+                    base_sha=base_b,
+                ),
+                _job(
+                    job_id="j2",
+                    item_key="issue:2",
+                    pr=7,
+                    stage="planned",
+                    base_sha=base_c,
+                ),
+            ],
+            7,
+        ) == (base_b, None)
+        assert auto_mode._resolve_pr_base(
+            [
+                _job(
+                    job_id="j1",
+                    item_key="issue:1",
+                    pr=7,
+                    stage="planned",
+                    base_sha=base_b,
+                ),
+                _job(
+                    job_id="j2",
+                    item_key="issue:2",
+                    pr=7,
+                    stage="planned",
+                    base_sha=base_c,
+                ),
+            ],
+            7,
+        ) == (None, "missing_recorded_base")
+        assert auto_mode._resolve_pr_base(
+            [
+                _job(
+                    job_id="j1",
+                    item_key="issue:1",
+                    pr=7,
+                    stage="reviewed",
+                    base_sha=base_b,
+                ),
+                _job(
+                    job_id="j2",
+                    item_key="issue:2",
+                    pr=7,
+                    stage="reviewed",
+                    base_sha=base_c,
+                ),
+            ],
+            7,
+        ) == (None, "missing_recorded_base")
 
 
 # ---------------------------------------------------------------------------
@@ -4710,6 +5091,153 @@ class TestStructuralManifestAnalysis:
             self._content_facts("pyproject.toml", dynamic, dynamic)
         )
         assert "unclassified" in classes
+
+    def test_round11_hatch_extra_dependencies_and_pdm_groups(self):
+        hatch_old = (
+            '[tool.hatch.envs.default]\nextra-dependencies = ["foo>=1.0"]\n'
+        )
+        hatch_new = (
+            '[tool.hatch.envs.default]\nextra-dependencies = ["foo>=2.0"]\n'
+        )
+        classes = self._classify(
+            self._content_facts("app/pyproject.toml", hatch_old, hatch_new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        override_old = (
+            "[[tool.hatch.envs.default.overrides]]\n"
+            'extra-dependencies = ["foo>=1.0"]\n'
+        )
+        override_new = (
+            "[[tool.hatch.envs.default.overrides]]\n"
+            'extra-dependencies = ["foo>=2.0"]\n'
+        )
+        classes = self._classify(
+            self._content_facts("pyproject.toml", override_old, override_new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        pdm_old = '[tool.pdm.dev-dependencies]\ntest = ["bar>=1"]\n'
+        pdm_new = '[tool.pdm.dev-dependencies]\ntest = ["bar>=2"]\n'
+        classes = self._classify(
+            self._content_facts("pyproject.toml", pdm_old, pdm_new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        clean = self._classify(
+            self._content_facts("pyproject.toml", pdm_old, pdm_old)
+        )
+        assert "major_updates" not in clean and "unclassified" not in clean
+        dynamic = (
+            "[tool.setuptools.dynamic]\n"
+            'dependencies = {file = ["requirements.txt"]}\n'
+        )
+        classes = self._classify(
+            self._content_facts("pyproject.toml", dynamic, dynamic)
+        )
+        assert "unclassified" in classes
+
+    def test_round11_pnpm_specifiers_and_scoped_peer_slash_suffixes(self):
+        base = (
+            "lockfileVersion: 5.4\n"
+            "specifiers:\n"
+            "  foo: ^1.0.0\n"
+            "packages:\n"
+            "  /foo/1.0.0:\n    resolution: {integrity: old}\n"
+            "  /other/1.0.0:\n    resolution: {integrity: other}\n"
+        )
+        bump = base.replace("^1.0.0", "^2.0.0").replace(
+            "/foo/1.0.0", "/foo/2.0.0"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(bump)
+        assert bad is False
+        assert pairs == {"foo": ["2.0.0"], "other": ["1.0.0"]}
+        classes = self._classify(self._content_facts("pnpm-lock.yaml", base, bump))
+        assert "major_updates" in classes and "unclassified" not in classes
+        unchanged = self._classify(
+            self._content_facts("pnpm-lock.yaml", base, base)
+        )
+        assert unchanged == []
+        for old_key, new_key in (
+            ("/foo/1.2.3_@scope/bar@2.0.0", "/foo/2.0.0_@scope/bar@2.0.0"),
+            ("/foo/1.2.3(@scope/bar@2.0.0)", "/foo/2.0.0(@scope/bar@2.0.0)"),
+        ):
+            old = (
+                "lockfileVersion: 5.4\npackages:\n"
+                f"  {old_key}:\n    resolution: {{integrity: old}}\n"
+                "  /other/1.0.0:\n    resolution: {integrity: other}\n"
+            )
+            new = (
+                "lockfileVersion: 5.4\npackages:\n"
+                f"  {new_key}:\n    resolution: {{integrity: new}}\n"
+                "  /other/1.0.0:\n    resolution: {integrity: other}\n"
+            )
+            pairs, bad = auto_mode._parse_pnpm_content(new)
+            assert bad is False, new_key
+            assert pairs == {"foo": ["2.0.0"], "other": ["1.0.0"]}, new_key
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", old, new)
+            )
+            assert "major_updates" in classes, new_key
+            assert "unclassified" not in classes, new_key
+
+    def test_round11_pnpm_importer_flow_map_and_misindent_fail_closed(self):
+        block = (
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n"
+            "      foo:\n        specifier: ^1.0.0\n        version: 1.0.0\n"
+        )
+        flow = (
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+            "    dependencies: {foo: 2.0.0}\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(flow)
+        assert bad is True and pairs == {}
+        classes = self._classify(self._content_facts("pnpm-lock.yaml", block, flow))
+        assert "unclassified" in classes
+        wrong_section = (
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+            "      dependencies:\n        foo:\n          version: 1.0.0\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(wrong_section)
+        assert bad is True and pairs == {}
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", block, wrong_section)
+        )
+        assert "unclassified" in classes
+        wrong_entry = (
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+            "    dependencies:\n    foo:\n      version: 1.0.0\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(wrong_entry)
+        assert bad is True and pairs == {}
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", block, wrong_entry)
+        )
+        assert "unclassified" in classes
+        pairs, bad = auto_mode._parse_pnpm_content(block)
+        assert bad is False and pairs == {"foo": ["1.0.0"]}
+
+    def test_round11_catalog_and_patch_specs(self):
+        old = (
+            '{\n "dependencies": {\n'
+            '  "foo": "catalog:",\n'
+            '  "bar": "catalog:default",\n'
+            '  "baz": "patch:baz@1.0.0#abc",\n'
+            '  "qux": "^1.0.0"\n'
+            " }\n}\n"
+        )
+        new = old.replace('"qux": "^1.0.0"', '"qux": "^1.1.0"')
+        pairs, bad = auto_mode._parse_npm_content(new)
+        assert bad is False
+        assert pairs["foo"] == [None]
+        assert pairs["bar"] == [None]
+        assert pairs["baz"] == [None]
+        classes = self._classify(self._content_facts("package.json", old, new))
+        assert "unclassified" not in classes
+        assert "major_updates" not in classes
+        major = old.replace('"qux": "^1.0.0"', '"qux": "^2.0.0"')
+        classes = self._classify(self._content_facts("package.json", old, major))
+        assert "major_updates" in classes and "unclassified" not in classes
 
     def test_multiset_comparison_ignores_unchanged_versions(self):
         old = (
