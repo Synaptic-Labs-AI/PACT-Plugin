@@ -649,6 +649,66 @@ class TestSelectionFlows:
         assert proc.returncode == 2
         assert payload["error"] == "usage" and "unknown item" in payload["detail"]
 
+    def test_policy_edit_job_wedge_recovers_via_park_and_job_end(
+        self, tmp_path
+    ):
+        repo, main_sha = _setup_repo(
+            tmp_path, _policy_text(motions='["bugs", "backlog"]')
+        )
+        bug = {"number": 1, "title": "Bug one", "labels": [{"name": "bug"}]}
+        backlog = {"number": 2, "title": "Backlog item", "labels": []}
+        h = Harness(
+            tmp_path, repo, _state(main_sha, issue_list=[bug, backlog])
+        )
+        token, _ = _begin(h)
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, proc.stderr
+        assert payload["action"] == "start"
+        assert payload["item"]["item_key"] == "issue:1"
+        assert payload["item"]["motion"] == "bugs"
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:1", "--motion", "bugs",
+            "--title", "Bug one", "--opens-pr", "--stage", "planned",
+            "--branch", "auto-mode/bugs-1", "--worktree", "/tmp/wt",
+        )
+        assert proc.returncode == 0, proc.stderr
+        job_id = payload["job_id"]
+
+        _write(
+            repo,
+            ".pact/auto-mode.toml",
+            _policy_text(motions='["backlog"]'),
+        )
+        new_main_sha = _commit(repo, "disable bugs motion")
+        h.set_state(_state(new_main_sha, issue_list=[bug, backlog]))
+
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, proc.stderr
+        assert payload["action"] == "resume"
+        assert payload["job"]["job_id"] == job_id
+        proc, payload = h.run(
+            "job", "--token", token, "--item", "issue:1", "--stage", "implemented"
+        )
+        assert proc.returncode == 1
+        assert payload["reasons"] == ["motion_disabled"]
+
+        proc, payload = h.run(
+            "park", "--token", token, "--item", "issue:1", "--needs", "owner",
+            "--tried", "plan", "--recommendation", "stop",
+            "--reason", "motion_disabled",
+        )
+        assert proc.returncode == 0, proc.stderr
+        proc, payload = h.run(
+            "job-end", "--token", token, "--job", job_id, "--outcome", "parked"
+        )
+        assert proc.returncode == 0, proc.stderr
+
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, proc.stderr
+        assert payload["action"] == "start"
+        assert payload["item"]["item_key"] == "issue:2"
+        assert payload["item"]["motion"] == "backlog"
+
     def test_ae3_disabled_motion_and_job_refusals(self, tmp_path):
         repo, main_sha = _setup_repo(tmp_path, _policy_text(motions='["bugs"]'))
         h = Harness(tmp_path, repo, _state(main_sha))

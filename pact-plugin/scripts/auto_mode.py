@@ -3888,9 +3888,81 @@ def _npm_lock_package_name(path: str) -> str:
     return segments[-1].lower()
 
 
+class _DependencyPairs(dict):
+    """Dependency pair map with lockfile source provenance in `sources`.
+
+    dict equality ignores `sources`, so existing callers comparing a parsed
+    pair map to a plain dict are unaffected; provenance is compared separately.
+    """
+
+    def __init__(self, values=None):
+        super().__init__(values or {})
+        self.sources: dict[str, list[str]] = {}
+
+    def record_source(self, name: str, source: str | None) -> None:
+        if not source:
+            return
+        bucket = self.sources.setdefault(name, [])
+        if source not in bucket:
+            bucket.append(source)
+
+    def copy_sources(self, other) -> None:
+        for name, values in getattr(other, "sources", {}).items():
+            for source in values:
+                self.record_source(name, source)
+
+
+def _canonical_lock_source_text(text: str) -> str:
+    """Canonical text for a source string; URL scheme and host case-folded."""
+    value = text.strip()
+    scheme_sep = value.find("://")
+    if scheme_sep <= 0:
+        return value
+    scheme = value[:scheme_sep].lower()
+    rest = value[scheme_sep + 3 :]
+    authority_end = len(rest)
+    for separator in ("/", "?", "#"):
+        index = rest.find(separator)
+        if index != -1:
+            authority_end = min(authority_end, index)
+    authority = rest[:authority_end]
+    tail = rest[authority_end:]
+    userinfo = ""
+    hostport = authority
+    if "@" in authority:
+        userinfo, hostport = authority.rsplit("@", 1)
+        userinfo += "@"
+    return f"{scheme}://{userinfo}{hostport.lower()}{tail}"
+
+
+def _canonical_lock_source(source) -> str | None:
+    """Canonical provenance identity for a lockfile source field."""
+    if isinstance(source, dict):
+        normalized = {}
+        for key, value in source.items():
+            if isinstance(value, str):
+                normalized[str(key)] = _canonical_lock_source_text(value)
+            elif isinstance(value, list):
+                normalized[str(key)] = [
+                    _canonical_lock_source_text(item)
+                    if isinstance(item, str)
+                    else item
+                    for item in value
+                ]
+            else:
+                normalized[str(key)] = value
+        return json.dumps(normalized, sort_keys=True, separators=(",", ":"))
+    if isinstance(source, str):
+        value = _canonical_lock_source_text(source)
+        return value or None
+    return None
+
+
 def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = False):
     """Compare name -> versions maps structurally; return (major, unparseable)."""
     major = False
+    old_sources = getattr(old_pairs, "sources", None) or {}
+    new_sources = getattr(new_pairs, "sources", None) or {}
     for dep_name, new_raw in new_pairs.items():
         old_raw = old_pairs.get(dep_name)
         if old_raw is None:
@@ -3906,6 +3978,15 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
             major = True
         elif _versions_have_major_increase(old_versions, new_versions):
             major = True
+        if set(old_versions) == set(new_versions):
+            # Only matching versions are a source-switch comparison: a
+            # resolved URL or wheel path can embed the version, so an
+            # ordinary version bump must not read as a source change. A
+            # source present on only one side also counts as a switch.
+            old_provenance = set(old_sources.get(dep_name, ()))
+            new_provenance = set(new_sources.get(dep_name, ()))
+            if old_provenance != new_provenance:
+                major = True
     old_versioned = {
         name for name, values in old_pairs.items() if any(v is not None for v in values)
     }
@@ -4293,7 +4374,7 @@ def _parse_npm_lock_content(text: str, *, prior=None):
         return {}, True
     if not isinstance(doc, dict):
         return {}, True
-    pairs: dict[str, list[str | None]] = {}
+    pairs: dict[str, list[str | None]] = _DependencyPairs()
     bad = False
     lock_version = doc.get("lockfileVersion")
     has_packages = "packages" in doc
@@ -4312,8 +4393,9 @@ def _parse_npm_lock_content(text: str, *, prior=None):
             bad = True
         if lock_version >= 3 and doc.get("dependencies"):
             bad = True
-    packages_pairs: dict[str, list[str | None]] = {}
-    dependencies_pairs: dict[str, list[str | None]] = {}
+    packages_pairs = _DependencyPairs()
+    dependencies_pairs = _DependencyPairs()
+    dependencies_protocol_sources: dict[str, list[str]] = {}
     current_link_entries: dict[str, str] = {}
     prior_link_entries: dict[str, str] = {}
     if has_packages:
@@ -4431,6 +4513,13 @@ def _parse_npm_lock_content(text: str, *, prior=None):
                 bad = True
                 continue
             packages_pairs.setdefault(name, []).append(parsed)
+            resolved = entry.get("resolved")
+            if resolved is not None and not isinstance(resolved, str):
+                bad = True
+            elif isinstance(resolved, str):
+                packages_pairs.record_source(
+                    name, _canonical_lock_source(resolved)
+                )
     elif prior is not None and len(prior) >= 3:
         prior_link_entries = prior[2]
     for prior_path, prior_target in prior_link_entries.items():
@@ -4474,15 +4563,40 @@ def _parse_npm_lock_content(text: str, *, prior=None):
                             dependencies_pairs.setdefault(
                                 pair_name, []
                             ).append(parsed)
+                            resolved = entry.get("resolved")
+                            if resolved is not None and not isinstance(
+                                resolved, str
+                            ):
+                                bad = True
+                            elif isinstance(resolved, str):
+                                dependencies_pairs.record_source(
+                                    pair_name,
+                                    _canonical_lock_source(resolved),
+                                )
+                            if parsed is None and version.strip().lower().startswith(
+                                _SPEC_PROTOCOL_PREFIXES
+                            ):
+                                protocol_source = _canonical_lock_source(version)
+                                if protocol_source:
+                                    bucket = dependencies_protocol_sources.setdefault(
+                                        pair_name, []
+                                    )
+                                    if protocol_source not in bucket:
+                                        bucket.append(protocol_source)
+                                    dependencies_pairs.record_source(
+                                        pair_name, protocol_source
+                                    )
                 if "dependencies" in entry:
                     walk(entry.get("dependencies"))
 
         walk(root)
     if has_packages and has_dependencies:
-        merged = {
-            name: list(values) for name, values in packages_pairs.items()
-        }
+        merged = _DependencyPairs(
+            {name: list(values) for name, values in packages_pairs.items()}
+        )
+        merged.copy_sources(packages_pairs)
         for name, values in dependencies_pairs.items():
+            legacy_protocol = dependencies_protocol_sources.get(name, [])
             if name in packages_pairs:
                 legacy_versions = [
                     value for value in values if value is not None
@@ -4492,11 +4606,25 @@ def _parse_npm_lock_content(text: str, *, prior=None):
                 ):
                     bad = True
                 existing = merged.setdefault(name, [])
+                package_sources = set(packages_pairs.sources.get(name, ()))
+                # The v2 legacy protocol entry duplicates the packages
+                # entry's provenance; drop its None sentinel only when the
+                # canonical sources are equal, so a v2-v3 regeneration stays
+                # clean while a genuine protocol switch still flags.
+                suppress_protocol_none = bool(legacy_protocol) and set(
+                    legacy_protocol
+                ) <= package_sources
                 for version in values:
+                    if version is None and suppress_protocol_none:
+                        continue
                     if version not in existing:
                         existing.append(version)
             else:
                 merged[name] = list(values)
+            for source in dependencies_pairs.sources.get(name, ()):
+                merged.record_source(name, source)
+            for source in legacy_protocol:
+                merged.record_source(name, source)
         pairs = merged
     elif has_packages:
         pairs = packages_pairs
@@ -4651,7 +4779,7 @@ def _parse_cargo_lock_content(text: str):
         return {}, True
     if not isinstance(packages, list):
         return {}, True
-    pairs: dict[str, list[str | None]] = {}
+    pairs = _DependencyPairs()
     bad = False
     for entry in packages:
         if not isinstance(entry, dict):
@@ -4666,7 +4794,13 @@ def _parse_cargo_lock_content(text: str):
         if not ok or parsed is None:
             bad = True
             continue
-        pairs.setdefault(_cargo_dep_name(name), []).append(parsed)
+        dep_key = _cargo_dep_name(name)
+        pairs.setdefault(dep_key, []).append(parsed)
+        source = entry.get("source")
+        if source is not None and not isinstance(source, str):
+            bad = True
+        elif isinstance(source, str):
+            pairs.record_source(dep_key, _canonical_lock_source(source))
     return pairs, bad
 
 
@@ -5543,7 +5677,16 @@ def _parse_pnpm_content(text: str):
                             continue
                     bad = True
                     continue
-                if indent == current[2] + 2:
+                direct_package_field = indent == current[2] + 2
+                if (
+                    direct_package_field
+                    and key in _PNPM_PACKAGE_DEP_FIELDS
+                    and value.startswith(("{", "["))
+                    and not re.fullmatch(r"\{\s*\}", value)
+                ):
+                    bad = True
+                    continue
+                if direct_package_field:
                     package_block_indent = None
                     package_block_list = False
                     package_block_key = None
@@ -5866,7 +6009,7 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
     packages = doc.get("package", [])
     if not isinstance(packages, list):
         return {}, True
-    pairs: dict[str, list[str | None]] = {}
+    pairs = _DependencyPairs()
     bad = False
     if uv:
         uv_version = doc.get("version")
@@ -5909,12 +6052,15 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
             continue
         key = _python_dist_name(name)
         source = entry.get("source")
+        source_identity = None
         is_local = False
         if source is not None:
             source_local, source_valid = _classify_lock_source(source)
             is_local = source_local
             if not source_valid:
                 bad = True
+            else:
+                source_identity = _canonical_lock_source(source)
         if "develop" in entry:
             develop = entry.get("develop")
             if develop is True:
@@ -5923,6 +6069,7 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
                 bad = True
         if is_local:
             pairs.setdefault(key, []).append(None)
+            pairs.record_source(key, source_identity)
             continue
         version = entry.get("version")
         if not isinstance(version, str):
@@ -5933,6 +6080,7 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
             bad = True
             continue
         pairs.setdefault(key, []).append(parsed)
+        pairs.record_source(key, source_identity)
     return pairs, bad
 
 
@@ -6528,9 +6676,10 @@ def _run_checks_in_fresh_worktree(
     ignored files in the job worktree can never execute; the trusted main
     checkout's .venv is symlinked in when present. Cleanup runs in `finally`.
     Each check receives the pinned base/head SHAs in its environment. When
-    lease_root and lease_token are given, the lease is refreshed after every
-    check, including the last, so checks cannot outrun the lease TTL and the
-    subsequent receipt recording sees a valid lease.
+    lease_root and lease_token are given, the lease is refreshed before the
+    first check and after every check, including the last, so each check
+    starts with a full TTL and the subsequent receipt recording sees a valid
+    lease.
     """
     temp_root = None
     worktree_added = False
@@ -6560,6 +6709,8 @@ def _run_checks_in_fresh_worktree(
         check_env["PACT_AUTO_MODE_BASE_SHA"] = base_sha
         check_env["PACT_AUTO_MODE_HEAD_SHA"] = head_sha
         results = []
+        if checks and lease_root is not None and lease_token is not None:
+            _record_rows_with_lease(lease_root, lease_token, [])
         for check in checks:
             results.append(_run_policy_check(worktree, check, env=check_env))
             if lease_root is not None and lease_token is not None:

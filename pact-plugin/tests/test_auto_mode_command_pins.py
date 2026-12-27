@@ -58,13 +58,15 @@ ALLOWED_COMMAND_PUSHES = (
 ROW1_OWNER_ANSWER_FIRST_LITERAL = "Apply the latest `owner_answer` first"
 ROW14_SLUG_LITERAL = (
     "the slug appends an 8-hex SHA-256 of `item_key` to its readable form (step 4), "
-    "so distinct item keys never collide"
+    "so distinct item keys differ except on a low-probability 8-hex prefix collision, "
+    "which lands here as an existing branch"
 )
 ROW14_CHECKOUT_LITERAL = (
     "when the question fires for this item's own prior auto-mode branch "
     "(a closed-unmerged retry whose worktree is gone), answer **Check out existing "
     "branch** and continue; **park** only for an unexpected collision (an existing "
-    "branch that is not this item's own prior auto-mode branch)."
+    "branch that is not this item's own prior auto-mode branch), including a slug "
+    "collision."
 )
 ROW1_STATE_OPTION_LITERALS = (
     "`PENDING APPROVAL` offers `Overwrite existing plan` / `Rename new plan` / `Cancel`",
@@ -226,7 +228,7 @@ ROW_SPECS = {
     14: {
         "checkpoint": ("worktree-setup branch-already-exists question",),
         "answer": (
-            "Avoided by deterministic unique branch names (`auto-mode/<motion>-<slug>`)",
+            "Avoided in practice by deterministic branch names (`auto-mode/<motion>-<slug>`)",
             ROW14_SLUG_LITERAL,
             "unexpected collision",
             "**park**",
@@ -969,7 +971,7 @@ HEAD_REF_PUSH_LITERALS = (
 ITEM_SLUG_LITERALS = (
     "Define `<item-slug>` deterministically from `item_key` with a safe charset",
     "lowercase, replace every run of characters outside `[a-z0-9]` with `-`, trim leading and trailing `-` (falling back to `item` when that leaves no characters)",
-    "then append `-` and the first 8 lowercase hex characters of the SHA-256 of the raw `item_key` bytes (`printf '%s' \"$item_key\" | shasum -a 256 | cut -c1-8`, or `sha256sum` where `shasum` is unavailable) so distinct item keys never share a slug (`issue:123` → `issue-123-<8hex>`, `pr:9` → `pr-9-<8hex>`, and `climb:perf_1` versus `climb:perf-1` get different 8-hex suffixes)",
+    "then append `-` and the first 8 lowercase hex characters of the SHA-256 of the raw `item_key` bytes (`printf '%s' \"$item_key\" | shasum -a 256 | cut -c1-8`, or `sha256sum` where `shasum` is unavailable) so distinct item keys get different slugs except on a low-probability 8-hex (32-bit) prefix collision (`issue:123` → `issue-123-<8hex>`, `pr:9` → `pr-9-<8hex>`, and `climb:perf_1` versus `climb:perf-1` get different 8-hex suffixes)",
     "— never from the title.",
     '--branch auto-mode/<motion>-<item-slug> --worktree "<abs path>"',
     "`--opens-pr --stage planned --branch auto-mode/<motion>-<item-slug>`",
@@ -1822,8 +1824,10 @@ class TestRound9CommandPins:
     def test_command_drops_instruction_tests_wording_and_removed_sentences(self):
         text = COMMAND.read_text(encoding="utf-8")
         assert _round9_command_removed_instruction_tests_violations(text) == []
-        lines = text.splitlines()
-        assert lines[43] == (
+        policy_line = _line_containing(
+            text, "Policy checks run with `PACT_AUTO_MODE_BASE_SHA`"
+        )
+        assert policy_line == (
             "Policy checks run with `PACT_AUTO_MODE_BASE_SHA` and "
             "`PACT_AUTO_MODE_HEAD_SHA` set to the base and head commits under test."
         )
@@ -2090,3 +2094,57 @@ class TestRound21CommandPins:
         mutated = text.replace(literal, "", 1)
         assert mutated != text
         assert literal in _round21_prose_violations(mutated)
+
+
+ROUND22_EXIT1_LITERAL = "Any policy-reading subcommand can exit 1 with `reasons` containing `lease_lost` or `policy_malformed` (for example `select`, which then carries no `action`, `check --pr`, `review`, or `gate`): a `lease_lost` exit 1 stops the run (a stopping limit: report the detail and stop), and a `policy_malformed` exit 1 reports the detail and stops."
+ROUND22_JOB_WEDGE_LITERALS = (
+    "`job` exit 1 whose `reasons` include `motion_disabled` or `cap_reached` while updating an already-open job (a resumed job, or a recorded job getting a stage update) means a policy edit disabled the job's motion or lowered `open_pr_cap`: `select` would resume that job on every run.",
+    "Run `park --token <t> --item <item_key> --needs owner --reason=\"<reasons>\"` with `--tried` and `--recommendation` in the shell-safe equals form, then `job-end --token <t> --job <job_id> --outcome parked --why \"<reasons>\"`, and loop back to step 3 to re-select instead of stopping — neither command reads policy.",
+    "A new job refused with those reasons is reported and ends the run at step 9.",
+)
+ROUND22_STEP2_LITERALS = (
+    "`check --main` exit 1 whose `reasons` include `check_failed` is local-check data (the checks ran and failed): record it and continue; the next `select` reads the recorded result.",
+    "A `check --main` exit 1 with `lease_lost` or `policy_malformed` stops the run: report the detail and stop.",
+)
+ROUND22_STEP5_LITERAL = "A refusal (`reasons`) — report it and go to step 9, except `motion_disabled` or `cap_reached` on an already-open job: park the item and `job-end` the job with the reason, then loop back to step 3 to re-select as the exit-1 rules say."
+ROUND22_SLUG_LITERAL = "a collision surfaces as an existing branch that is not this item's own prior auto-mode branch, and answer table row 14 parks the item"
+ROUND22_PROSE_LITERALS = (
+    ROUND22_EXIT1_LITERAL,
+    *ROUND22_JOB_WEDGE_LITERALS,
+    *ROUND22_STEP2_LITERALS,
+    ROUND22_STEP5_LITERAL,
+    ROUND22_SLUG_LITERAL,
+)
+
+
+def _round22_prose_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    for literal in (ROUND22_EXIT1_LITERAL, *ROUND22_JOB_WEDGE_LITERALS):
+        if literal not in text:
+            problems.append(literal)
+    step2 = _numbered_step(text, 2)
+    for literal in ROUND22_STEP2_LITERALS:
+        if literal not in step2:
+            problems.append(literal)
+    step4 = _numbered_step(text, 4)
+    if ROUND22_SLUG_LITERAL not in step4:
+        problems.append(ROUND22_SLUG_LITERAL)
+    step5 = _numbered_step(text, 5)
+    if ROUND22_STEP5_LITERAL not in step5:
+        problems.append(ROUND22_STEP5_LITERAL)
+    return problems
+
+
+class TestRound22CommandPins:
+    def test_job_wedge_exit1_step2_and_slug_prose_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        for literal in ROUND22_PROSE_LITERALS:
+            assert text.count(literal) == 1, literal
+        assert _round22_prose_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ROUND22_PROSE_LITERALS)
+    def test_deleting_round22_prose_literal_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _round22_prose_violations(mutated)
