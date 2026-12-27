@@ -313,6 +313,26 @@ class TestPolicyReads:
         assert proc.returncode == 1
         assert payload["reasons"] == ["policy_malformed"]
 
+    def test_malformed_policy_glob_is_policy_malformed_exit_1(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        _git(repo, "checkout", "-b", "badglob")
+        base = _policy_text()
+        bad = base.replace('judges = [".pact/auto-mode.toml"]', 'judges = ["docs/[]"]')
+        assert bad != base
+        _write(repo, ".pact/auto-mode.toml", bad)
+        _commit(repo, "bad glob policy")
+        for args in (
+            ("policy",),
+            ("status",),
+            ("check", "--token", "t", "--pr", 12),
+            ("gate", "--token", "t", "--pr", 12),
+        ):
+            proc, payload = h.run(*args, policy_ref="badglob")
+            assert proc.returncode == 1, (args, proc.stdout, proc.stderr)
+            assert payload["reasons"] == ["policy_malformed"], args
+            assert "docs/[]" in payload["detail"], args
+
     def test_policy_ref_requires_test_seam_env_sentinel(self, tmp_path):
         repo, main_sha = _setup_repo(tmp_path)
         h = Harness(tmp_path, repo, _state(main_sha))
@@ -3421,6 +3441,36 @@ class TestLedgerRowValidation:
         ledger_text = (h.state_dir / "ledger.jsonl").read_text(encoding="utf-8")
         assert "\u2028" in ledger_text, ledger_text
         assert "\u0085" in ledger_text, ledger_text
+
+
+class TestEncodingContract:
+    def test_select_emits_ascii_json_for_lone_surrogate_title(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path, _policy_text(motions='["bugs"]'))
+        title = "bad\ud800title"
+        issue = {"number": 1, "title": title, "labels": [{"name": "bug"}]}
+        h = Harness(tmp_path, repo, _state(main_sha, issue_list=[issue]))
+        _begin(h)
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload is not None
+        assert payload["action"] == "start"
+        assert payload["item"]["title"] == title
+        assert proc.stdout.isascii()
+
+    def test_answer_invalid_utf8_text_reports_state_unwritable(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path, _policy_text(motions='["bugs"]'))
+        h = Harness(tmp_path, repo, _state(main_sha))
+        h.state_dir.mkdir(parents=True, exist_ok=True)
+        (h.state_dir / "ledger.jsonl").write_text(
+            '{"v":1,"event":"park","at":"2026-12-26T12:00:00Z","item_key":"issue:1"}\n',
+            encoding="utf-8",
+        )
+        proc, payload = h.run("answer", "--item", "issue:1", "--text", "bad\udcff")
+        assert proc.returncode == 3, (proc.stdout, proc.stderr)
+        assert payload is not None and payload["error"] == "state_unwritable"
+        assert "encod" in payload["detail"]
+        rows = h.ledger_rows()
+        assert len(rows) == 1 and rows[0]["event"] == "park"
 
 
 class TestReviewHeadPin:

@@ -1816,6 +1816,19 @@ class TestLedgerLineRoundTrip:
         with pytest.raises(auto_mode.FactError):
             auto_mode.read_ledger(tmp_path)
 
+    def test_unencodable_ledger_row_raises_state_unwritable_without_partial_line(
+        self, tmp_path
+    ):
+        good = _row("answer", item_key="issue:1", text="ok")
+        auto_mode._append_ledger_unlocked(tmp_path, good)
+        with pytest.raises(auto_mode.FactError) as excinfo:
+            auto_mode._append_ledger_unlocked(
+                tmp_path, _row("answer", item_key="issue:1", text="bad\udcff")
+            )
+        assert excinfo.value.code == "state_unwritable"
+        assert "encod" in excinfo.value.detail
+        assert auto_mode.read_ledger(tmp_path) == [good]
+
 
 class TestLeaseAndPathsHelpers:
     def test_lease_is_live(self):
@@ -3421,6 +3434,40 @@ class TestBoundaryHardeningMatrix:
             )
             assert "ci_scripts_instructions" not in self._classify(facts), path
 
+    def test_round14_nested_conftest_pytest_and_bounded_package_inits(self):
+        for path in (
+            "tests/unit/conftest.py",
+            "sub/conftest.py",
+            "sub/pytest.py",
+            "tests/unit/__init__.py",
+            "pact-plugin/hooks/shared/__init__.py",
+        ):
+            facts = _facts(
+                files=[_file(path, status="A", old_mode="000000", new_mode="100644")],
+                paths=[path],
+                numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+                added_lines={path: ["x"]},
+            )
+            assert "ci_scripts_instructions" in self._classify(facts), path
+        # Documented limit: an arbitrary nested source package init is not
+        # classified; a repo-wide **/__init__.py would flag every package init
+        # as boundary. Root */__init__.py and pact-plugin/**/__init__.py cover
+        # the trees checks execute in; tests/**/__init__.py covers pytest
+        # test packages.
+        for path in (
+            "src/pkg/__init__.py",
+            "src/helper.py",
+            "pkg/mod.py",
+            "tests/helper.py",
+        ):
+            facts = _facts(
+                files=[_file(path, status="A", old_mode="000000", new_mode="100644")],
+                paths=[path],
+                numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+                added_lines={path: ["x"]},
+            )
+            assert "ci_scripts_instructions" not in self._classify(facts), path
+
     def test_added_or_deleted_key_drift_fails_closed_as_unclassified(self):
         drifted = _facts(
             files=[_file("tests/my test.py")],
@@ -3763,6 +3810,53 @@ class TestGlobEdges:
         assert not auto_mode.glob_match("src/*.py", "src/deep/a.py")
         assert auto_mode.glob_match("src/**/a.py", "src/deep/a.py")
         assert auto_mode.glob_match("src/**/a.py", "src/a.py")
+
+
+class TestPolicyGlobValidation:
+    def _doc(self):
+        return {
+            "schema_version": 1,
+            "motions": [
+                "main-red",
+                "bugs",
+                "security",
+                "backlog",
+                "stack",
+                "climb",
+                "create",
+            ],
+            "open_pr_cap": 10,
+            "trusted_authors": ["michael-wojcik"],
+            "checks": [{"name": "c", "run": "true", "paths": ["src/**"]}],
+            "judges": [".pact/auto-mode.toml"],
+            "boundary_extra_paths": [],
+            "rules": [],
+        }
+
+    def test_malformed_policy_globs_rejected_at_load(self):
+        for pattern in ("docs/[]", "[z-a]", "[\\]", "[\\K]"):
+            mutations = (
+                lambda d, p=pattern: d.update(judges=[p]),
+                lambda d, p=pattern: d.update(boundary_extra_paths=[p]),
+                lambda d, p=pattern: d["checks"][0].update(paths=[p]),
+            )
+            for mutate in mutations:
+                doc = self._doc()
+                mutate(doc)
+                effective, detail = auto_mode.validate_policy(doc)
+                assert effective is None, pattern
+                assert detail is not None, pattern
+                assert pattern in detail and "invalid" in detail, (pattern, detail)
+
+    def test_valid_globs_still_validate_and_match(self):
+        doc = self._doc()
+        doc["judges"] = ["docs/**", ".pact/auto-mode.toml"]
+        doc["boundary_extra_paths"] = ["src/[ab].py", "tests/**/conftest.py"]
+        effective, detail = auto_mode.validate_policy(doc)
+        assert detail is None
+        assert effective["judges"] == ["docs/**", ".pact/auto-mode.toml"]
+        assert auto_mode.glob_match("src/[ab].py", "src/a.py")
+        assert not auto_mode.glob_match("src/[ab].py", "src/c.py")
 
 
 class TestClassifyMotionEdgesExtra:
@@ -6139,6 +6233,522 @@ class TestStructuralManifestAnalysis:
             self._content_facts("package.json", old, new, old_error="unreadable")
         )
         assert "unclassified" in classes
+
+    def test_round14_pep508_extras_and_direct_url_identity(self):
+        url_forms = (
+            "requests[socks] @ https://example.com/requests.whl",
+            "requests [socks] @ https://example.com/requests.whl",
+            "requests[a,b] @ https://example.com/requests.whl",
+            "requests [socks]@https://example.com/requests.whl",
+            "requests[a,b]@https://example.com/requests.whl",
+            "requests [socks] @ https://example.com/requests.whl ; python_version >= '3.8'",
+        )
+        for line in url_forms:
+            pairs, ok = auto_mode._parse_manifest_line(line, "requirements")
+            assert ok is True and pairs == [("requests", None)], line
+            pairs, ok = auto_mode._parse_requirement_item(line)
+            assert ok is True and pairs == [("requests", None)], line
+        for line in (
+            "requests[socks]==2.31.0",
+            "requests [socks] >=2.31, <3",
+            "requests[a,b]>=3.0",
+        ):
+            pairs, ok = auto_mode._parse_manifest_line(line, "requirements")
+            assert ok is True and [name for name, _ in pairs] == ["requests"], line
+            pairs, ok = auto_mode._parse_requirement_item(line)
+            assert ok is True and [name for name, _ in pairs] == ["requests"], line
+        for line in (
+            "foo@2.0.0",
+            "foo/bar==1.0",
+            "requests[] @ https://example.com/requests.whl",
+        ):
+            assert auto_mode._parse_manifest_line(line, "requirements") == ([], False), line
+            assert auto_mode._parse_requirement_item(line) == ([], False), line
+        old_doc = '[project]\nname = "x"\ndependencies = ["requests==2.31.0"]\n'
+        for new_line in url_forms[:5] + ("requests[a,b]>=3.0",):
+            new_doc = '[project]\nname = "x"\ndependencies = ["%s"]\n' % new_line
+            classes = self._classify(
+                self._content_facts("app/pyproject.toml", old_doc, new_doc)
+            )
+            assert "major_updates" in classes, new_line
+            assert "unclassified" not in classes, new_line
+        for malformed in ("requests@2.0.0", "requests/extra==2.0.0"):
+            new_doc = '[project]\nname = "x"\ndependencies = ["%s"]\n' % malformed
+            classes = self._classify(
+                self._content_facts("app/pyproject.toml", old_doc, new_doc)
+            )
+            assert "unclassified" in classes, malformed
+        req = "pact-plugin/telegram/requirements.txt"
+        for new_line in url_forms[:5]:
+            facts = _facts(
+                files=[_file(req)],
+                paths=[req],
+                numstat={req: {"added": 1, "deleted": 1, "binary": False}},
+                added_lines={req: [new_line]},
+                deleted_lines={req: ["requests==2.31.0"]},
+            )
+            classes = self._classify(facts)
+            assert "major_updates" in classes, new_line
+            assert "unclassified" not in classes, new_line
+        same_doc = '[project]\nname = "x"\ndependencies = ["%s"]\n' % url_forms[0]
+        assert self._classify(
+            self._content_facts("app/pyproject.toml", same_doc, same_doc)
+        ) == []
+
+    def test_round14_pep508_direct_url_scheme_and_relative_forms(self):
+        allowed = (
+            "foo @ https://example.com/foo.whl",
+            "foo@https://example.com/foo.whl",
+            "foo @ http://example.com/foo.whl",
+            "foo @ https://user:pass@example.com/foo.whl",
+            "foo @ git+https://example.com/foo.git",
+            "foo @ git+ssh://git@example.com/foo.git",
+            "foo @ ssh://git@example.com/foo",
+            "foo @ file:///tmp/foo.whl",
+            "foo @ file:./foo.whl",
+            "foo @ git+file:///tmp/foo.git",
+            "foo @ ./local",
+            "foo @ ../local",
+            "foo @ wheels/foo.whl",
+        )
+        for line in allowed:
+            pairs, ok = auto_mode._parse_manifest_line(line, "requirements")
+            assert ok is True and pairs == [("foo", None)], line
+            pairs, ok = auto_mode._parse_requirement_item(line)
+            assert ok is True and pairs == [("foo", None)], line
+        rejected = (
+            "foo@npm:1.0.0",
+            "foo@npm:2.0.0",
+            "foo@bar:2.0.0",
+            "foo @ npm:1.0.0",
+            "foo@git+1.0.0",
+            "foo @ https:",
+            "foo @ local",
+            "foo@2.0.0",
+        )
+        for line in rejected:
+            assert auto_mode._parse_manifest_line(line, "requirements") == ([], False), line
+            assert auto_mode._parse_requirement_item(line) == ([], False), line
+        old_doc = '[project]\nname = "x"\ndependencies = ["foo==1.0.0"]\n'
+        npm_doc = '[project]\nname = "x"\ndependencies = ["foo@npm:1.0.0"]\n'
+        classes = self._classify(
+            self._content_facts("app/pyproject.toml", old_doc, npm_doc)
+        )
+        assert "unclassified" in classes
+        url_old = (
+            '[project]\nname = "x"\n'
+            'dependencies = ["foo @ https://example.com/foo.whl"]\n'
+        )
+        local_new = '[project]\nname = "x"\ndependencies = ["foo @ ./local"]\n'
+        classes = self._classify(
+            self._content_facts("app/pyproject.toml", url_old, local_new)
+        )
+        assert "unclassified" not in classes
+        assert "major_updates" not in classes
+
+    def test_round14_semver_hyphen_ranges_unbounded_and_bounded(self):
+        marker = auto_mode._UNBOUNDED_MARKER
+        old = '{"dependencies":{"foo":"^1.0.0"}}'
+        bypasses = (
+            "1.0.0 - *",
+            "1.0.0 - x",
+            "1.0.0 - X",
+            "1.0.0 - x.x",
+            "1.0.0 - *.*",
+            "1.0.0 - x.x.x",
+            "1 - *",
+            "1.0 - *",
+            "1.x - *",
+            "v1.0.0 - *",
+            "1.0.0 - * || ^1.0.0",
+            "^1.0.0 || 1.0.0 - *",
+            "^1.0.0 || 1.0.0 - x",
+            "^1.0.0 || 1.x - *",
+            "1.* - *",
+            "1.0.x - *",
+            "1.0.0-0 - *",
+            "1.0.0 - ",
+            "1.0.0 - x.2",
+            "1.0.0 - *.*.*",
+        )
+        for spec in bypasses:
+            ok, version = auto_mode._version_from_spec(spec)
+            assert ok is True and version.endswith(marker), spec
+            new = '{"dependencies":{"foo":"%s"}}' % spec
+            classes = self._classify(self._content_facts("package.json", old, new))
+            assert "major_updates" in classes, spec
+            assert "unclassified" not in classes, spec
+        for spec, expect_major in (
+            ("1.0.0 - 1.5.0", False),
+            ("1.0.0 - 1.5", False),
+            ("1.0.0 - 1", False),
+            ("1.0.0 - 1.x", False),
+            ("1.0.0 - 1.5.x", False),
+            ("1.0.0 - 2.0.0", True),
+            ("1.0.0 - 2", True),
+            ("1.0.0 - 2.x", True),
+        ):
+            new = '{"dependencies":{"foo":"%s"}}' % spec
+            classes = self._classify(self._content_facts("package.json", old, new))
+            assert ("major_updates" in classes) == expect_major, spec
+            assert "unclassified" not in classes, spec
+        bounded = '{"dependencies":{"foo":"1.0.0 - 1.5.0"}}'
+        assert self._classify(
+            self._content_facts("package.json", bounded, bounded)
+        ) == []
+        lowers = ("1", "1.0", "1.0.0", "v1.0.0", "1.x")
+        uppers = (
+            "*",
+            "x",
+            "X",
+            "x.x",
+            "*.*",
+            "x.x.x",
+            "",
+            "1",
+            "1.5",
+            "1.x",
+            "1.5.0",
+            "2",
+            "2.x",
+            "2.0.0",
+        )
+        for lower in lowers:
+            for upper in uppers:
+                spec = f"{lower} - {upper}"
+                upper_major = upper.lstrip("vV").split(".", 1)[0]
+                wildcard_upper = upper_major in ("", "*", "x", "X")
+                expected = wildcard_upper or (
+                    upper_major.isdigit() and int(upper_major) > 1
+                )
+                ok, version = auto_mode._version_from_spec(spec)
+                assert ok is True, spec
+                assert version.endswith(marker) == wildcard_upper, spec
+                new = '{"dependencies":{"foo":"%s"}}' % spec
+                classes = self._classify(self._content_facts("package.json", old, new))
+                assert ("major_updates" in classes) == expected, (spec, classes)
+                assert "unclassified" not in classes, spec
+
+    def test_round14_pep508_parens_consistency(self):
+        accepted = (
+            "requests (>=2.0)",
+            "requests(>=2.0)",
+            "requests ( >=2.0 )",
+            "requests (>=2.0, <3)",
+            "requests >=2.0, <3",
+            "requests==2.31.0",
+        )
+        for line in accepted:
+            pairs, ok = auto_mode._parse_manifest_line(line, "requirements")
+            assert ok is True and [name for name, _ in pairs] == ["requests"], line
+            pairs, ok = auto_mode._parse_requirement_item(line)
+            assert ok is True and [name for name, _ in pairs] == ["requests"], line
+        rejected = (
+            "requests >=2.0)",
+            "requests ((>=2.0))",
+            "requests (>=2.0",
+            "requests ()",
+            "requests ( )",
+            "requests (>=2.0), <3",
+            "requests (>=2.0)(<3)",
+            "requests (>=2.0))",
+        )
+        for line in rejected:
+            assert auto_mode._parse_manifest_line(line, "requirements") == ([], False), line
+            assert auto_mode._parse_requirement_item(line) == ([], False), line
+        old_doc = '[project]\nname = "x"\ndependencies = ["requests (>=2.0)"]\n'
+        for bad_line in ("requests >=2.0)", "requests ((>=2.0))"):
+            bad_doc = '[project]\nname = "x"\ndependencies = ["%s"]\n' % bad_line
+            classes = self._classify(
+                self._content_facts("app/pyproject.toml", old_doc, bad_doc)
+            )
+            assert "unclassified" in classes, bad_line
+        good_new = '[project]\nname = "x"\ndependencies = ["requests (>=3.0)"]\n'
+        classes = self._classify(
+            self._content_facts("app/pyproject.toml", old_doc, good_new)
+        )
+        assert "major_updates" in classes and "unclassified" not in classes
+
+    def test_round14_npm_peer_qualified_descriptor(self):
+        assert auto_mode._version_from_spec("npm:11.1.0(react@18.2.0)") == (
+            True,
+            "11.1.0",
+        )
+        assert auto_mode._version_from_spec(
+            "npm:@scope/pkg@11.1.0(react@18.2.0)"
+        ) == (True, "11.1.0")
+        assert auto_mode._version_from_spec("npm:react@18.2.0") == (True, "18.2.0")
+        old = '{"dependencies":{"foo":"npm:11.1.0(react@18.2.0)"}}'
+        for spec, expect_major in (
+            ("npm:12.0.0(react@18.2.0)", True),
+            ("npm:11.1.0(react@19.0.0)", False),
+            ("npm:12.0.0(react@19.0.0)", True),
+        ):
+            new = '{"dependencies":{"foo":"%s"}}' % spec
+            classes = self._classify(self._content_facts("package.json", old, new))
+            assert ("major_updates" in classes) == expect_major, spec
+            assert "unclassified" not in classes, spec
+
+    def test_round14_pnpm_documented_top_level_keys_clean(self):
+        base = (
+            "lockfileVersion: '9.0'\n"
+            "packageExtensionsChecksum: sha256-abc123\n"
+            "untrackedPnpmfileReadPackageHook: true\n"
+            "ignoredOptionalDependencies: [fsevents]\n"
+            "importers:\n  .:\n    dependencies:\n"
+            "      foo:\n        specifier: ^1.0.0\n        version: 1.0.0\n"
+            "packages:\n  foo@1.0.0:\n    resolution: {integrity: sha512-x}\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(base)
+        assert bad is False
+        assert pairs == {"foo": ["1.0.0", "1.0.0"]}
+        assert self._classify(self._content_facts("pnpm-lock.yaml", base, base)) == []
+        minor = base.replace("1.0.0", "1.0.1")
+        classes = self._classify(self._content_facts("pnpm-lock.yaml", base, minor))
+        assert "major_updates" not in classes and "unclassified" not in classes
+        major = base.replace("1.0.0", "2.0.0")
+        classes = self._classify(self._content_facts("pnpm-lock.yaml", base, major))
+        assert "major_updates" in classes and "unclassified" not in classes
+        block_list = base.replace(
+            "ignoredOptionalDependencies: [fsevents]\n",
+            "ignoredOptionalDependencies:\n  - fsevents\n  - '@scope/opt'\n",
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(block_list)
+        assert bad is False
+        assert pairs["foo"] == ["1.0.0", "1.0.0"]
+        assert self._classify(
+            self._content_facts("pnpm-lock.yaml", block_list, block_list)
+        ) == []
+        for key in (
+            "packageextensionschecksum",
+            "untrackedpnpmfilereadpackagehook",
+            "ignoredoptionaldependencies",
+        ):
+            assert key in auto_mode._PNPM_TOP_KEYS
+        for bad_text in (
+            base.replace(
+                "ignoredOptionalDependencies: [fsevents]",
+                "ignoredOptionalDependencies: {a: 1}",
+            ),
+            base.replace(
+                "untrackedPnpmfileReadPackageHook: true",
+                "untrackedPnpmfileReadPackageHook: [true]",
+            ),
+            base.replace(
+                "packageExtensionsChecksum: sha256-abc123",
+                "packageExtensionsChecksum: {a: 1}",
+            ),
+            "lockfileVersion: '9.0'\nmysteryTopKey: x\npackages:\n  foo@1.0.0: {}\n",
+        ):
+            _, bad_flag = auto_mode._parse_pnpm_content(bad_text)
+            assert bad_flag is True, bad_text
+
+    def test_round14_pnpm_v5_flat_top_dependencies_and_version_consistency(self):
+        v5 = (
+            "lockfileVersion: 5.4\n"
+            "specifiers:\n  foo: ^1.0.0\n"
+            "dependencies:\n  foo: 1.0.0\n  bar: 1.0.0\n"
+            "devDependencies:\n  devpkg: 1.0.0\n"
+            "optionalDependencies:\n  optpkg: 1.0.0\n"
+            "packages:\n"
+            "  /foo/1.0.0:\n    resolution: {integrity: old}\n"
+            "  /bar/1.0.0:\n    resolution: {integrity: old}\n"
+            "  /devpkg/1.0.0:\n    resolution: {integrity: old}\n"
+            "  /optpkg/1.0.0:\n    resolution: {integrity: old}\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(v5)
+        assert bad is False
+        assert pairs == {
+            "foo": ["1.0.0"],
+            "bar": ["1.0.0"],
+            "devpkg": ["1.0.0"],
+            "optpkg": ["1.0.0"],
+        }
+        for old_top, new_top in (
+            ("  foo: 1.0.0\n", "  foo: 2.0.0\n"),
+            ("  bar: 1.0.0\n", "  bar: 2.0.0\n"),
+            ("  devpkg: 1.0.0\n", "  devpkg: 2.0.0\n"),
+            ("  optpkg: 1.0.0\n", "  optpkg: 2.0.0\n"),
+        ):
+            new = v5.replace(old_top, new_top, 1)
+            pairs, bad = auto_mode._parse_pnpm_content(new)
+            assert bad is False, old_top
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", v5, new)
+            )
+            assert "major_updates" in classes, old_top
+            assert "unclassified" not in classes, old_top
+        top_only = (
+            "lockfileVersion: 5.4\n"
+            "dependencies:\n  foo: 1.0.0\n  bar: 2.0.0\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(top_only)
+        assert bad is False and pairs == {"foo": ["1.0.0"], "bar": ["2.0.0"]}
+        top_only_bump = top_only.replace("foo: 1.0.0", "foo: 2.0.0")
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", top_only, top_only_bump)
+        )
+        assert "major_updates" in classes and "unclassified" not in classes
+        for malformed in (
+            "lockfileVersion: 5.4\ndependencies:\n  foo:\n    version: 1.0.0\n",
+            "lockfileVersion: 5.4\ndependencies:\n  - foo\n",
+            "lockfileVersion: 5.4\ndependencies:\n  foo: not-a-version\n",
+            "lockfileVersion: 5.4\ndependencies:\n  foo: {version: 1.0.0}\n",
+            "lockfileVersion: 5.4\nspecifiers:\n  foo: ^1.0.0\n"
+            "dependencies:\npackages:\n",
+        ):
+            _, bad = auto_mode._parse_pnpm_content(malformed)
+            assert bad is True, malformed
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", v5, malformed)
+            )
+            assert "unclassified" in classes, malformed
+        for stub in ("lockfileVersion: 5.4\n", "lockfileVersion: '9.0'\n"):
+            _, bad = auto_mode._parse_pnpm_content(stub)
+            assert bad is True, stub
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", v5, stub)
+            )
+            assert "unclassified" in classes, stub
+        as_v9 = v5.replace("lockfileVersion: 5.4", "lockfileVersion: '9.0'")
+        _, bad = auto_mode._parse_pnpm_content(as_v9)
+        assert bad is True
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", v5, as_v9)
+        )
+        assert "unclassified" in classes
+        v9 = (
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n"
+            "      foo:\n        specifier: ^1.0.0\n        version: 1.0.0\n"
+            "packages:\n  foo@1.0.0:\n    resolution: {integrity: x}\n"
+            "snapshots:\n  foo@1.0.0: {}\n"
+        )
+        as_v54 = v9.replace("lockfileVersion: '9.0'", "lockfileVersion: 5.4")
+        _, bad = auto_mode._parse_pnpm_content(as_v54)
+        assert bad is True
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", v9, as_v54)
+        )
+        assert "unclassified" in classes
+
+    def test_round14_pnpm_metadata_flow_maps_nested_headers_and_dependencies_meta(self):
+        v5 = (
+            "lockfileVersion: 5.4\n"
+            "specifiers:\n  foo: ^1.0.0\n"
+            "packages:\n  /foo/1.0.0:\n    resolution: {integrity: old}\n"
+        )
+        flow_rewrites = (
+            "lockfileVersion: 5.4\nspecifiers: {foo: ^2.0.0}\n"
+            "packages:\n  /foo/1.0.0:\n    resolution: {integrity: old}\n",
+            "lockfileVersion: 5.4\nspecifiers:\n  foo: ^1.0.0\n"
+            "overrides: {foo: 2.0.0}\n"
+            "packages:\n  /foo/1.0.0:\n    resolution: {integrity: old}\n",
+            "lockfileVersion: 5.4\nspecifiers:\n  foo: ^1.0.0\n"
+            "catalogs: {default: {foo: 1.0.0}}\n"
+            "packages:\n  /foo/1.0.0:\n    resolution: {integrity: old}\n",
+        )
+        for content in flow_rewrites:
+            _, bad = auto_mode._parse_pnpm_content(content)
+            assert bad is True, content
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", v5, content)
+            )
+            assert "unclassified" in classes, content
+        nested_headers = (
+            "lockfileVersion: 5.4\nspecifiers:\n  foo:\n    version: 2.0.0\n"
+            "packages:\n  /foo/1.0.0:\n    resolution: {integrity: old}\n",
+            "lockfileVersion: 5.4\noverrides:\n  foo:\n    bar: 2.0.0\n"
+            "packages:\n  /foo/1.0.0:\n    resolution: {integrity: old}\n",
+            "lockfileVersion: 5.4\nsettings:\n  foo:\n    bar: true\n"
+            "packages:\n  /foo/1.0.0:\n    resolution: {integrity: old}\n",
+            "lockfileVersion: 5.4\npatchedDependencies:\n  foo:\n    path: x.patch\n"
+            "packages:\n  /foo/1.0.0:\n    resolution: {integrity: old}\n",
+        )
+        for content in nested_headers:
+            _, bad = auto_mode._parse_pnpm_content(content)
+            assert bad is True, content
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", v5, content)
+            )
+            assert "unclassified" in classes, content
+        valid_meta = (
+            "lockfileVersion: '9.0'\n"
+            "overrides:\n  foo: 2.0.0\n  'bar@^1.0.0': 2.0.0\n"
+            "catalogs:\n  default:\n    react: ^18.2.0\n  next:\n    vue: ^3.0.0\n"
+            "importers:\n  .:\n    dependencies:\n"
+            "      foo:\n        specifier: ^1.0.0\n        version: 1.0.0\n"
+            "    dependenciesMeta:\n      foo:\n        injected: true\n"
+            "packages:\n  foo@1.0.0:\n    resolution: {integrity: sha512-x}\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(valid_meta)
+        assert bad is False
+        assert pairs["foo"] == ["1.0.0", "1.0.0"]
+        assert self._classify(
+            self._content_facts("pnpm-lock.yaml", valid_meta, valid_meta)
+        ) == []
+        renamed = valid_meta.replace(
+            "    dependenciesMeta:\n      foo:\n        injected: true",
+            "    dependenciesMeta:\n      bar:\n        injected: true",
+        )
+        _, bad = auto_mode._parse_pnpm_content(renamed)
+        assert bad is True
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", valid_meta, renamed)
+        )
+        assert "unclassified" in classes
+        deep_catalog = (
+            "lockfileVersion: '9.0'\n"
+            "catalogs:\n  default:\n    react:\n      inner: 1.0.0\n"
+        )
+        _, bad = auto_mode._parse_pnpm_content(deep_catalog)
+        assert bad is True
+
+    def test_round14_pnpm_protocol_versionless_package_descriptor_stays_clean(self):
+        lock = (
+            "lockfileVersion: '9.0'\n"
+            "importers:\n  .:\n    dependencies:\n"
+            "      pkg:\n        specifier: file:../pkg\n        version: file:../pkg\n"
+            "packages:\n  pkg@file:../pkg:\n"
+            "    resolution: {directory: ../pkg, type: directory}\n"
+            "snapshots:\n  pkg@file:../pkg: {}\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(lock)
+        assert bad is False
+        assert pairs == {"pkg": [None, None, None]}
+        assert self._classify(
+            self._content_facts("pnpm-lock.yaml", lock, lock)
+        ) == []
+
+    def test_round14_pnpm_package_body_nested_map_headers(self):
+        old = (
+            "lockfileVersion: '6.0'\npackages:\n  /foo@1.0.0:\n"
+            "    resolution: {integrity: old}\n"
+        )
+        for bad_text in (
+            "lockfileVersion: '6.0'\npackages:\n  /foo@1.0.0:\n"
+            "    engines:\n      node:\n        version: 20\n",
+            "lockfileVersion: '6.0'\npackages:\n  /foo@1.0.0:\n"
+            "    peerDependenciesMeta:\n      react:\n        optional:\n"
+            "          nested: true\n",
+            "lockfileVersion: '6.0'\npackages:\n  /foo@1.0.0:\n"
+            "    dependencies:\n      bar:\n        version: 1.0.0\n",
+        ):
+            _, bad = auto_mode._parse_pnpm_content(bad_text)
+            assert bad is True, bad_text
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", old, bad_text)
+            )
+            assert "unclassified" in classes, bad_text
+        valid = (
+            "lockfileVersion: '6.0'\npackages:\n  /foo@1.0.0:\n"
+            "    resolution: {integrity: old}\n"
+            "    engines:\n      node: '>=18'\n"
+            "    peerDependenciesMeta:\n      react:\n        optional: true\n"
+            "    dependencies:\n      bar: 1.0.0\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(valid)
+        assert bad is False
+        assert pairs == {"foo": ["1.0.0"]}
 
 
 class TestRound6PathAndRegexHardening:

@@ -55,6 +55,17 @@ ALLOWED_COMMAND_PUSHES = (
     "git push -u origin auto-mode/<motion>-<item-slug>",
     'git push origin "HEAD:$head_ref"',
 )
+ROW1_OWNER_ANSWER_FIRST_LITERAL = "Apply the latest `owner_answer` first"
+ROW14_SLUG_LITERAL = (
+    "the slug appends an 8-hex SHA-256 of `item_key` to its readable form (step 4), "
+    "so distinct item keys never collide"
+)
+ROW14_CHECKOUT_LITERAL = (
+    "when the question fires for this item's own prior auto-mode branch "
+    "(a closed-unmerged retry whose worktree is gone), answer **Check out existing "
+    "branch** and continue; **park** only for an unexpected collision (an existing "
+    "branch that is not this item's own prior auto-mode branch)."
+)
 
 # Per-row contract: (checkpoint literals, answer literals, forbidden answer
 # literals). Literals are exact substrings as they appear in the row's cell;
@@ -77,6 +88,7 @@ ROW_SPECS = {
             "record the existing plan file's path with the same `job` call (`--stage planned --plan-path \"<path>\"`) before parking",
             "the next run's `select` payload carries that `plan_path`",
             "when the latest `owner_answer` unambiguously matches one of the question's options, apply that answer instead of parking",
+            ROW1_OWNER_ANSWER_FIRST_LITERAL,
         ),
     },
     2: {
@@ -180,8 +192,10 @@ ROW_SPECS = {
         "checkpoint": ("worktree-setup branch-already-exists question",),
         "answer": (
             "Avoided by deterministic unique branch names (`auto-mode/<motion>-<slug>`)",
+            ROW14_SLUG_LITERAL,
             "unexpected collision",
             "**park**",
+            ROW14_CHECKOUT_LITERAL,
         ),
     },
     15: {
@@ -382,10 +396,11 @@ class TestCommandProseContracts:
     @pytest.mark.parametrize("target", [COMMAND, SCRIPT], ids=["command", "script"])
     def test_no_merge_or_remote_write_command_in_command_or_script(self, target):
         text = target.read_text(encoding="utf-8")
-        tokens = (
-            FORBIDDEN_NO_MERGE_TOKENS if target == SCRIPT else FORBIDDEN_COMMAND_TOKENS
+        present = (
+            _forbidden_present(text)
+            if target == SCRIPT
+            else _command_forbidden_present(text)
         )
-        present = [token for token in tokens if token in text]
         assert present == [], (target.name, present)
 
     @pytest.mark.parametrize("token", FORBIDDEN_NO_MERGE_TOKENS)
@@ -411,12 +426,17 @@ class TestCommandProseContracts:
         assert sorted(_command_push_invocations(mutated)) != sorted(
             ALLOWED_COMMAND_PUSHES
         )
+        bare = text + "\nRun git push origin main.\n"
+        assert "non-backticked git push mention" in " ".join(
+            _command_push_violations(bare)
+        )
+        assert _command_push_invocations(bare) == _command_push_invocations(text)
 
     def test_command_gh_pr_merge_reds_the_forbidden_pin(self):
-        mutated = COMMAND.read_text(encoding="utf-8") + "\ngh pr merge 1\n"
-        assert "gh pr merge" in [
-            token for token in FORBIDDEN_COMMAND_TOKENS if token in mutated
-        ]
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _command_forbidden_present(text) == []
+        mutated = text + "\ngh pr merge 1\n"
+        assert _command_forbidden_present(mutated) == ["gh pr merge"]
 
     def test_never_merge_push_allowance_and_default_branch_ban_red_on_inversion(self):
         text = COMMAND.read_text(encoding="utf-8")
@@ -440,9 +460,41 @@ def _forbidden_present(text: str) -> list[str]:
     return [token for token in FORBIDDEN_NO_MERGE_TOKENS if token in text]
 
 
+def _command_forbidden_present(text: str) -> list[str]:
+    return [token for token in FORBIDDEN_COMMAND_TOKENS if token in text]
+
+
 def _command_push_invocations(text: str) -> list[str]:
     """Every backticked `git push` invocation literal in the command prose."""
     return re.findall(r"`([^`]*git push[^`]*)`", text)
+
+
+def _non_backticked_push_mentions(text: str) -> list[str]:
+    """Every `git push` mention outside inline code spans and fenced blocks."""
+    mentions: list[str] = []
+    in_fence = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            if re.search(r"\bgit\s+push\b", line):
+                mentions.append(line.strip())
+            continue
+        spans: list[tuple[int, int]] = []
+        open_at = None
+        for index, char in enumerate(line):
+            if char != "`":
+                continue
+            if open_at is None:
+                open_at = index
+            else:
+                spans.append((open_at, index))
+                open_at = None
+        for match in re.finditer(r"\bgit\s+push\b", line):
+            if not any(start <= match.start() < end for start, end in spans):
+                mentions.append(line[match.start() :].strip())
+    return mentions
 
 
 def _command_push_violations(text: str) -> list[str]:
@@ -452,6 +504,8 @@ def _command_push_violations(text: str) -> list[str]:
             problems.append(f"unexpected push invocation: {push!r}")
         if re.search(r"\b(?:main|master)\b|--force|(?<!\w)-f\b", push):
             problems.append(f"push targets the default branch or forces: {push!r}")
+    for mention in _non_backticked_push_mentions(text):
+        problems.append(f"non-backticked git push mention: {mention!r}")
     return problems
 
 
@@ -586,6 +640,15 @@ class TestAnswerTableMutationArms:
         assert any("forbidden" in p for p in problems)
         never_choose = _mutate_row(text, 13, "Never choose", "Always choose")
         assert any("Never choose" in p for p in _row_violations(never_choose, 13))
+
+    def test_row_14_checkout_existing_branch_and_slug_red_on_delete(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _row_violations(text, 14) == []
+        for literal in (ROW14_CHECKOUT_LITERAL, ROW14_SLUG_LITERAL):
+            mutated = _mutate_row(text, 14, literal, "")
+            assert mutated != text
+            problems = _row_violations(mutated, 14)
+            assert any("missing literal" in problem for problem in problems), literal
 
 
 class TestRunLoopOrderAndUnattendedPins:
@@ -798,6 +861,7 @@ class TestRound3CommandPins:
         for literal in (
             "record the existing plan file's path with the same `job` call (`--stage planned --plan-path \"<path>\"`) before parking",
             "when the latest `owner_answer` unambiguously matches one of the question's options, apply that answer instead of parking",
+            ROW1_OWNER_ANSWER_FIRST_LITERAL,
         ):
             assert literal in _answer_rows(text)[1]["answer"]
             mutated = _mutate_row(text, 1, literal, "")
@@ -815,13 +879,17 @@ class TestRound3CommandPins:
 
     def test_deleting_step6_plan_recording_clause_reds_the_pin(self):
         text = COMMAND.read_text(encoding="utf-8")
+        assert _step6_duplicate_violations(text) == []
         literal = (
             "record the existing plan file's path with the same `job` call plus "
             '`--stage planned --plan-path "<path>"` before parking'
         )
         assert literal in _numbered_step(text, 6)
         mutated = text.replace(literal, "", 1)
-        assert literal not in _numbered_step(mutated, 6)
+        problems = _step6_duplicate_violations(mutated)
+        assert any("--plan-path count is not 2" in problem for problem in problems), (
+            problems
+        )
 
 
 REVIEWED_BASE_LITERALS = (
@@ -843,11 +911,19 @@ HEAD_REF_PUSH_LITERALS = (
 )
 ITEM_SLUG_LITERALS = (
     "Define `<item-slug>` deterministically from `item_key` with a safe charset",
-    "lowercase, replace every run of characters outside `[a-z0-9]` with `-`, trim leading and trailing `-`",
-    "(so `issue:123` → `issue-123` and `pr:9` → `pr-9`)",
+    "lowercase, replace every run of characters outside `[a-z0-9]` with `-`, trim leading and trailing `-` (falling back to `item` when that leaves no characters)",
+    "then append `-` and the first 8 lowercase hex characters of the SHA-256 of the raw `item_key` bytes (`printf '%s' \"$item_key\" | shasum -a 256 | cut -c1-8`, or `sha256sum` where `shasum` is unavailable) so distinct item keys never share a slug (`issue:123` → `issue-123-<8hex>`, `pr:9` → `pr-9-<8hex>`, and `climb:perf_1` versus `climb:perf-1` get different 8-hex suffixes)",
     "— never from the title.",
     '--branch auto-mode/<motion>-<item-slug> --worktree "<abs path>"',
     "`--opens-pr --stage planned --branch auto-mode/<motion>-<item-slug>`",
+)
+STEP4_BRANCH_EXISTS_LITERAL = (
+    "A deterministic branch name per item means a retry reuses the prior attempt's "
+    "branch: when branch `auto-mode/<motion>-<item-slug>` already exists for this item "
+    "(a closed-unmerged retry whose prior worktree is gone), answer worktree-setup's "
+    "branch-already-exists question with **Check out existing branch** and continue "
+    "in the resulting worktree; park the item only for an unexpected collision — an "
+    "existing branch that is not this item's own prior auto-mode branch (answer table row 14)."
 )
 ORCHESTRATOR_AUTHORED_LITERALS = (
     "Text passed as an option value — `select --proposal=`, `park --tried=` and `park --recommendation=` — is orchestrator-authored",
@@ -932,6 +1008,11 @@ def _item_slug_violations(text: str) -> list[str]:
     for literal in ITEM_SLUG_LITERALS[:4]:
         if literal not in step4:
             problems.append(f"step 4 missing item-slug literal: {literal!r}")
+    if STEP4_BRANCH_EXISTS_LITERAL not in step4:
+        problems.append(
+            "step 4 missing Check out existing branch literal: "
+            f"{STEP4_BRANCH_EXISTS_LITERAL!r}"
+        )
     step5 = _numbered_step(text, 5)
     for literal in ITEM_SLUG_LITERALS[4:]:
         if literal not in step5:
@@ -1026,6 +1107,18 @@ class TestRound4CommandPins:
         )
         assert "step 4 missing item-slug literal" in " ".join(
             _item_slug_violations(mutated)
+        )
+        deleted_slug = text.replace(ITEM_SLUG_LITERALS[2], "", 1)
+        assert deleted_slug != text
+        assert any(
+            "step 4 missing item-slug literal" in problem
+            for problem in _item_slug_violations(deleted_slug)
+        )
+        deleted_branch = text.replace(STEP4_BRANCH_EXISTS_LITERAL, "", 1)
+        assert deleted_branch != text
+        assert any(
+            "step 4 missing Check out existing branch literal" in problem
+            for problem in _item_slug_violations(deleted_branch)
         )
         mutated = text.replace(
             '--branch auto-mode/<motion>-<item-slug> --worktree "<abs path>"',
