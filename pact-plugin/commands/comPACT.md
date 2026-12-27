@@ -466,6 +466,7 @@ JSON
     description="Harvest HANDOFFs for team {team_name}. Follow the Standard Harvest workflow in your pact-handoff-harvest skill. Report summary when done.")
   TaskUpdate(taskId, owner="secretary")
   ```
+- [ ] **Concurrent-audit coverage check**: when you dispatched an auditor, do the check of this name in [orchestrate.md](orchestrate.md) after the last commit and before the next step, where that text says before TEST.
 - [ ] **Journal event**: Write `phase_transition` to mark comPACT completion:
   ```bash
   set -e

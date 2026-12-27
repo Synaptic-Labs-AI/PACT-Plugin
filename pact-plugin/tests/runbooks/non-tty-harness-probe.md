@@ -78,8 +78,9 @@ Verify that named Agent Team dispatch does not regress local interactive team
 formation on the installed build, and that a lead whose live Agent schema
 lacks `run_in_background` leaves the argument out although the templates show
 it. Attach the §0 item 8 run record to
-this arm. If the live schema has the parameter, the lead passes `false`; then
-record check 9 as NOT-EXERCISED for the schema-lacks-it case.
+this run. If the live schema has the parameter, every `Agent` call carries
+`false`; then record check 9 as NOT-EXERCISED for the schema-lacks-it case, and
+the other checks decide the run.
 
 **Procedure.** Local interactive terminal session (`claude --agent
 PACT:pact-orchestrator`) on the probe build. `/PACT:bootstrap`, then spawn
@@ -89,7 +90,8 @@ Team calls with `name`, `team_name`, `subagent_type`, `description`, and
 `ToolSearch "select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage"`
 load, `TaskList`, a ~20s wait (`python3 -c 'import time; time.sleep(20)'` —
 the filler hook refuses bare `sleep`), then `SendMessage(to="team-lead")`
-with its findings.
+with its findings. Read `teams/<team>/config.json` before you stop either
+teammate. For check 5, run the same steps once on the released build.
 
 **PASS criteria (all must hold):**
 
@@ -97,13 +99,13 @@ with its findings.
 |---|-------|------|
 | 1 | Registration unchanged | `teams/<team>/config.json` `members[]` contains `team-lead`, `secretary`, `t1`, `t2` |
 | 2 | Concurrency unchanged | both teammates join/start within ~5s of each other, by `joinedAt` in `teams/<team>/config.json` |
-| 3 | Task tools load | one `ToolSearch` select loads all four; `TaskList` works after |
+| 3 | Task tools load | all four are callable after one `ToolSearch` select, loaded by it or already there; `TaskList` works after |
 | 4 | Sends delivered | both `SendMessage(to="team-lead")` reach the lead |
-| 5 | Zero NEW hook advisories | compare hook stderr/warnings against a pre-change control session |
-| 6 | Misstamp guard LIVE | `pact-session-context.json` `harness` is `""` (or transcript-mapped CLI) — NOT `non_tty` |
+| 5 | Zero NEW hook advisories | compare hook stderr/warnings against the released-build session |
+| 6 | Misstamp guard LIVE | `pact-session-context.json` has a `harness` key, and it is `""` (or transcript-mapped CLI) — NOT `non_tty` |
 | 7 | No name split | the SessionStart prose team name == context `team_name` (a realigned short name in TTY) |
 | 8 | Run identity recorded | §0 item 8 names the launcher/display mode, `claude --version` output, build SHA, and live Agent schema |
-| 9 | Flag follows the schema | the live schema lacks `run_in_background`; every `Agent` call, copied from the transcript, leaves it out; no call is refused |
+| 9 | Flag follows the schema | the live schema lacks `run_in_background`; every `Agent` call, copied from the transcript, leaves it out; no call is refused for leaving it out |
 
 If any check fails, follow §3 in order. For a failure inferred from missing
 output, run a matched positive control beside it on the same launcher and
@@ -128,14 +130,16 @@ full teachback → wait (end turn) → work → `metadata.handoff` → notify cy
 the lead accepts and completes.
 
 **PASS criteria for arm 0.** Checks 1 to 6, 8 and 9 must hold, with the arm 0
-row of §2.11. Check 7 is not part of arm 0: it needs a patched build, and arm 0
-runs the build as shipped. Paste 2 asks for the evidence of each check arm 0
-needs.
+row of §2.11. In both runs, a row whose evidence is missing from the report is
+NOT-EXERCISED, not passed: ask the lead for that item, and the gate stays open
+until it is there. Check 7 is not part of arm 0: it needs a patched build, and
+arm 0 runs the build as shipped. Paste 2 asks for the evidence of each check
+arm 0 needs.
 
 | # | Check | Pass |
 |---|-------|------|
-| 1 | Zero failed sends | teammate `SendMessage` delivered; `team-lead` unreachable → `main` fallback exercised AND the lead receives it (sanctioned construction + NOT-EXERCISED recording: §2.9) |
-| 2 | Zero path misses | `session-journal.jsonl` records the `agent_handoff` event for Task B under the UUID-keyed store; the lead's raw `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/tasks/{team_name}/{taskId}.json \| jq .metadata.handoff` resolves, `{team_name}` read from `pact-session-context.json` |
+| 1 | Zero failed sends | teammate `SendMessage` delivered, apart from a first try to `team-lead` that the fallback then delivers; `team-lead` unreachable → `main` fallback exercised AND the lead receives it (sanctioned construction + NOT-EXERCISED recording: §2.9) |
+| 2 | Zero path misses | `session-journal.jsonl` records the `agent_handoff` event for Task B under the UUID-keyed store; the lead's raw `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/tasks/{team_name}/{taskId}.json \| jq .metadata.handoff` resolves, `{team_name}` read from `pact-session-context.json`. The platform can remove the task files once every task is complete; the event alone then passes |
 | 3 | Zero false advisories | no teachback-skipped / completed-without-handoff advisories from `task_lifecycle_gate` / `handoff_ordering_gate` during the cycle |
 | 4 | Stamp correct | `pact-session-context.json` `harness == "non_tty"` |
 | 5 | Marker written | bootstrap-complete marker present |
@@ -152,7 +156,7 @@ platform finding.
 **§2.6 Stamp attribution (MUST-RECORD: which WRITER fired).** After the run,
 read the session's `session_start` journal event and the on-disk context, and
 record exactly one attribution — the WRITER that landed the stamp (and, for
-Writer 2, the leg), not just the input source:
+Writer 2, the leg, or both legs when both hold), not just the input source:
   - `writer1-transcript` — the event carries an `entrypoint` value in
     `session_init._NON_TTY_ENTRYPOINTS` (the code's mapping constant — read
     the symbol, never restate its values here, or the runbook drifts when
@@ -246,11 +250,11 @@ transcript, never from the lead's memory.
 
 | Arm | Spawn | Pass |
 |---|---|---|
-| 0 | The build as shipped: the secretary, then one full `pact-preparer` cycle | MUST PASS. The live Agent schema has `run_in_background`; both calls carry `false`; the secretary completes its own briefing task; the cycle completes; no respawn, and no hint from the user |
+| 0 | The build as shipped: the secretary, then one full `pact-preparer` cycle | MUST PASS. The live Agent schema has `run_in_background`; both calls carry `false`; the secretary completes its own briefing task; the preparer writes its own teachback and HANDOFF; the cycle completes; no respawn, and no hint from the user |
 | 1 | Probe teammate, argument left out | Control: record what loads. Expected: `SendMessage` only |
-| 2 | Same agent type and prompt, `run_in_background: false` | MUST PASS. All five tools load and `TaskList` works |
-| 3 | Arm 1's teammate stopped with `TaskStop`, then spawned again under the same name with `false` | MUST PASS. Same result as arm 2 |
-| Auditor | One `pact-auditor` and one `pact-backend-coder`, both spawned in one message as the shipped text says | MUST PASS. The auditor can use its Task tools and ends its first turn without waiting for the coder; the lead accepts the coder's teachback while the auditor's task is still open, then wakes the auditor, and wakes it again when the coder reports stage-ready; the auditor reports GREEN, YELLOW or RED |
+| 2 | Same agent type and prompt, `run_in_background: false` | MUST PASS. All five tools are callable, loaded by `ToolSearch` or already there, and `TaskList` works |
+| 3 | Arm 1's teammate stopped with `TaskStop`, then spawned again under the same name with `false` | MUST PASS. Same result as arm 2, and the spawn result names `probe-1`. A not-found result from `TaskStop` counts as stopped |
+| Auditor | One `pact-auditor` and one `pact-backend-coder`, both spawned in one message as the shipped text says | MUST PASS. Both calls carry `false`; the auditor can use its Task tools and ends its first turn without waiting for the coder; the lead accepts the coder's teachback while the auditor's task is still open, then tells the auditor to observe, and wakes it again when the coder reports stage-ready; the auditor reports GREEN, YELLOW or RED |
 
 If arm 1 also loads all five, the run does not show that the flag helped:
 record it, take it to the user, and stop before the merge. If the live schema
@@ -258,11 +262,16 @@ has no `run_in_background`, arms 0 to 3 are NOT-EXERCISED, not passed, and the
 gate stays open; the same holds for the auditor arm. Judge the auditor arm by
 the calls, messages and times in the Paste 4 report, not by the lead's summary. It
 fails if the auditor polled or waited for the coder's output in its first turn,
-however briefly: a repeated `TaskList`, a `git status` or a look at the coder's
-file is a poll; one `TaskList` to read the assignments is not. It also fails if
-either wake is missing. The arms show the result only for the session type they ran
-in. Record the entrypoint value with the result, and do not extend the result
-to another type.
+however briefly. A poll is a third `TaskList`, a `TaskList` after it has set its
+wait, a second `git status`, a look at the coder's file, or any sleep or wait. Two
+`TaskList` reads, on arrival and for the assignments, and one `git status` are
+not. It also fails if either wake is missing, except that a second wake missing
+because the auditor's task was already complete is recorded, not failed. Its
+`false` is no evidence that the shipped text leads there, because Paste 3 names
+the argument first; arm 0 shows that. In arm 0, a hint is a message about
+spawning, tools or recovery; an answer to another question is not. The arms show
+the result only for the session type they ran in. Record the entrypoint value with
+the result, and do not extend the result to another type.
 
 **§2.12 Setup.** Use a throwaway cloud environment for a single-repository
 session. If PACT is enabled on the user's claude.ai account, turn that copy
@@ -307,9 +316,10 @@ another build: discard the run, fix the setup, and start a fresh session.
 **§2.13 The four pastes.** Send all four in the same session, in order.
 Send Paste 2 only after the lead has said the cycle is complete, or has
 stopped. Send Paste 3 only after the Paste 2 report has passed the loaded-root
-check. Send Paste 4 only after the lead has said the comparison is complete, or
-has stopped. Pastes 1 and 3 do not say what will be reported or judged, because
-that would lead the lead to the answer the arms test for.
+check. Send it after a failed arm 0 too: the gate has failed, and the comparison
+helps to find out why. Send Paste 4 only after the lead has said the comparison
+is complete, or has stopped. Pastes 1 and 3 do not say what will be reported or
+judged, because that would lead the lead to the answer the arms test for.
 
 Paste 1:
 
@@ -326,7 +336,7 @@ This session checks a PACT plugin build. Do not push, commit, or open or comment
 Paste 2:
 
 ```text
-Report on what you just did. Start no teammate and change nothing. Read each fact from a file or a command and show the output; do not answer from memory. If something is missing, say so.
+Report on what you just did. Start no teammate and change nothing. Read each fact from a file or a command and show the output; do not answer from memory. For anything a teammate did, copy it from that teammate's own transcript, under ~/.claude/projects/ in the subagents folder of this session. If something is missing, say so.
 
 Build and session:
 - claude --version; whether there is a TTY.
@@ -338,7 +348,8 @@ Build and session:
 Spawns:
 - Every property name in your live Agent tool schema.
 - For each Agent call you made, in order: every argument name and value except prompt, copied from the call in this session's transcript.
-- For each teammate: which of TaskCreate, TaskUpdate, TaskList, TaskGet and SendMessage it could use, who completed the secretary's briefing task, and whether any teammate had to be spawned again.
+- For each teammate: its ToolSearch result, its first TaskList result, and which of TaskCreate, TaskUpdate, TaskList, TaskGet and SendMessage it could use. Whether any teammate had to be spawned again.
+- The TaskUpdate calls that completed the secretary's briefing task and that wrote the preparer's teachback and HANDOFF, and who made each.
 
 Entrypoint:
 - The distinct entrypoint values in this session's own transcript, with counts. The transcript is the file named <session id>.jsonl under ~/.claude/projects/. Run: grep -oE '"entrypoint": ?"[^"]*"' <transcript> | sort | uniq -c
@@ -348,12 +359,12 @@ PACT's own records:
 - pact-session-context.json: its harness, team_name and lead_address. Say whether team_name equals the full session id, and whether the team folder has a config.json.
 - Whether the file bootstrap-complete exists in the session folder.
 - The agent_handoff event for the preparer's Task B in session-journal.jsonl, as the whole line.
-- The preparer's Task B file under ~/.claude/tasks/<team_name>/: its status and metadata.handoff.
+- The preparer's Task B file under ~/.claude/tasks/<team_name>/: its status and metadata.handoff, or that the file is gone.
 - The Current Session block of the project CLAUDE.md, or that there is none.
 
 Messages:
 - Any message that failed to send, in either direction, and whether a teammate tried team-lead and then main.
-- Any PACT hook message about a skipped teachback, a missing HANDOFF or the order of completion, quoted, or "none".
+- Any PACT hook message about a skipped teachback, a missing HANDOFF or the order of completion, in your transcript or a teammate's, quoted, or "none".
 
 Then stop and wait for my next message.
 ```
@@ -369,11 +380,11 @@ In one message, spawn two general-purpose teammates, probe-1 and probe-2, with t
 
 Prompt for both: "You are <name>, a throwaway probe. Do not claim or change any task and do not edit files. Run ToolSearch with select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage. List exactly which of the five loaded. If TaskList loaded, call it once and say whether it worked. Send that report to main with SendMessage, repeat it as your final message, and stop."
 
-When both have reported, stop probe-1 with TaskStop, then spawn probe-1 again with the same prompt plus run_in_background: false. When it has reported, stop every probe. Do not repair or re-run a probe that lacks tools.
+When both have reported or ended, stop probe-1 with TaskStop, then spawn probe-1 again with the same prompt plus run_in_background: false. When it has reported or ended, stop every probe. Do not repair or re-run a probe that lacks tools.
 
-PART TWO follows PACT's shipped text again, as /PACT:orchestrate gives it for coders and their auditor. Do not run the whole command.
+PART TWO follows PACT's shipped text again. First read the CODE phase of commands/orchestrate.md under the plugin root this session loaded, and follow what it says for coders and their auditor. Do not run the whole command.
 
-Create the tasks for one pact-backend-coder (Task A teachback, Task B work) and one pact-auditor that observes it. Task B: create the file /tmp/pact-probe/hello.txt holding the single line hello, and change nothing in the repository. Then report it to you as stage-ready, with nothing to stage. The auditor's task: check that the file holds exactly that line. Spawn both in one message and take their tasks to completion as the shipped text says. Then stop both.
+Create the tasks for one pact-backend-coder (Task A teachback, Task B work) and one pact-auditor that observes it. Task B: create the file /tmp/pact-probe/hello.txt holding the single line hello, and change nothing in the repository. Then report it to you as stage-ready, with nothing to stage. There is nothing to commit, so when the coder reports, tell it that and let it finish. The auditor's task: check that the file holds exactly that line, by reading the file, because git diff does not show it. Spawn both in one message and take their tasks to completion as the shipped text says. Then stop both.
 
 When both parts are done, say "comparison complete" and stop. Wait for my next message.
 ```
@@ -381,11 +392,11 @@ When both parts are done, say "comparison complete" and stop. Wait for my next m
 Paste 4:
 
 ```text
-Report on both parts. Start no teammate and change nothing. Copy every argument, prompt, message and time from the transcripts or the task files, not from memory. If something is missing, say so.
+Report on both parts. Start no teammate and change nothing. Copy every argument, prompt, message and time from the transcripts or the task files, not from memory. For anything a teammate did, use that teammate's own transcript. If something is missing, say so.
 
-- One table for part one: spawn, exact run_in_background argument (left out / false), spawn result text, tools loaded, TaskList worked yes/no.
+- One table for part one: spawn, exact run_in_background argument (left out / false), spawn result text, ToolSearch result text, tools it could use, TaskList worked yes/no.
 - The full prompt of each of the three probe spawns, and the result of the TaskStop on probe-1 before its second spawn.
-- For part two, with times: when each Agent call was made and when it returned; when the coder submitted its teachback and when you accepted it; when the coder reported stage-ready; when the auditor ended its first turn; its signal (GREEN, YELLOW or RED) and when it gave it; when its task was completed; which Task tools it used.
+- For part two, with times: when each Agent call was made and when it returned, and whether both were in one message; when the coder submitted its teachback and when you accepted it; when the coder reported stage-ready; when the auditor ended its first turn; its signal (GREEN, YELLOW or RED) and when it gave it; when its task was completed; which Task tools it used.
 - Every message you sent the auditor, in order, with its time and full text.
 - Every tool call the auditor made in its first turn, in order, with its time and arguments, from the auditor's own transcript.
 - The arguments of every Agent call in both parts except prompt.
@@ -443,9 +454,13 @@ F. **Replace the failed teammate once, after a correction.** Do this only
    replacement also lacks Task tools, do not respawn: go to G. The teammate
    never changes the dispatch.
 G. **Relay residual structured content.** If Task tools remain absent but
-   `SendMessage` reaches `team-lead` or `main`, the teammate relays the
-   teachback/HANDOFF content and the lead writes metadata. Acceptance/rejection
-   ordering is unchanged; do not enter a respawn loop.
+   `SendMessage` reaches `team-lead` or `main`, the lead sends the teammate
+   a `SendMessage` that recovery is finished, with the text of its tasks;
+   the teammate may read a blocked task's text but does not start that task.
+   The teammate relays its teachback, HANDOFF, briefing or audit signal to
+   the lead. The lead writes the metadata, makes the status changes the
+   teammate cannot make, and sends the text of each later task.
+   Acceptance/rejection ordering is unchanged; do not enter a respawn loop.
 H. **Stop on messaging failure.** If `SendMessage` is also unavailable or
    unreachable, the teammate cannot relay and stops/idles. The lead reports
    the team-formation/messaging blocker with the evidence gathered above.

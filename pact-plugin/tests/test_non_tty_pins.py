@@ -179,7 +179,13 @@ _RECOVERY_ROLE_CONTROLS = (
         "do not respawn: go to G.",
         "The teammate never changes the dispatch.",
     ), ("the teammate changes the dispatch", "the teammate must change the dispatch")),
-    (("the teammate relays the teachback/HANDOFF content and the lead writes metadata.",), ()),
+    ((
+        "the lead sends the teammate a `SendMessage` that recovery is finished, with the text of "
+        "its tasks; the teammate may read a blocked task's text but does not start that task.",
+        "The teammate relays its teachback, HANDOFF, briefing or audit signal to the lead.",
+        "The lead writes the metadata, makes the status changes the teammate cannot make, "
+        "and sends the text of each later task.",
+    ), ()),
     ((
         "the teammate cannot relay and stops/idles.",
         "The lead reports the team-formation/messaging blocker",
@@ -187,6 +193,8 @@ _RECOVERY_ROLE_CONTROLS = (
 )
 
 _ROOT_ROLE_MARKERS = (
+    "after the first spawn in a session, the secretary included, the teammate's first message "
+    "MUST demonstrate access to `TaskList`, `TaskUpdate`, and `SendMessage`.",
     "the teammate may load deferred tools",
     "it reports exact evidence and stops implementation work while the lead takes over",
     "The lead must not treat its own successful tool load as the teammate's",
@@ -218,6 +226,7 @@ _STALE_STEERING = (
      "For Agent Team dispatch, the ordered legacy branch only when every guard matches"),
     (r"spawn-mode cause", "rather than inferring a spawn-mode cause"),
     (r"schema presence alone", "schema presence alone selects neither"),
+    (r"execution-mode argument", "Do not add an execution-mode argument"),
     (r"expressibility, not necessity", "Schema presence is expressibility, not necessity"),
 )
 
@@ -757,6 +766,98 @@ class TestCurrentProbeArms:
     ("protocols/pact-completion-authority.md",
      "If the secretary still lacks Task tools and branch G of Dispatch recovery applies, the "
      "team-lead completes the briefing task once the briefing arrives."),
+    ("README.md",
+     "If spawned specialists report Task tools missing, follow [current Agent Team dispatch "
+     "recovery](#current-agent-team-dispatch-recovery) below, which includes the spawn flag check."),
+    ("commands/comPACT.md",
+     "**Concurrent-audit coverage check**: when you dispatched an auditor, do the check of "
+     "this name in [orchestrate.md](orchestrate.md) after the last commit and before the next "
+     "step, where that text says before TEST."),
+    ("protocols/pact-audit.md",
+     "Before dispatching TEST, or before you close a comPACT, confirm one of: audit_summary is "
+     "present, or an audit has been dispatched against the committed artifact."),
+    # What decides the live run, and with it the merge.
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "the change is runtime-confirmed only when the LOCAL RUN (interactive TTY) AND the CLOUD "
+     "RUN both pass."),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "If the live schema has the parameter, every Agent call carries false; then record check "
+     "9 as NOT-EXERCISED for the schema-lacks-it case, and the other checks decide the run."),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "| 1 | Registration unchanged | teams/<team>/config.json members[] contains team-lead, "
+     "secretary, t1, t2 | | 2 | Concurrency unchanged | both teammates join/start within ~5s "
+     "of each other, by joinedAt in teams/<team>/config.json | | 3 | Task tools load | all "
+     "four are callable after one ToolSearch select, loaded by it or already there; TaskList "
+     'works after | | 4 | Sends delivered | both SendMessage(to="team-lead") reach the lead | '
+     "| 5 | Zero NEW hook advisories | compare hook stderr/warnings against the released-build "
+     "session | | 6 | Misstamp guard LIVE | pact-session-context.json has a harness key, and "
+     'it is "" (or transcript-mapped CLI) — NOT non_tty | | 7 | No name split | the '
+     "SessionStart prose team name == context team_name (a realigned short name in TTY) | | 8 "
+     "| Run identity recorded | §0 item 8 names the launcher/display mode, claude --version "
+     "output, build SHA, and live Agent schema | | 9 | Flag follows the schema | the live "
+     "schema lacks run_in_background; every Agent call, copied from the transcript, leaves it "
+     "out; no call is refused for leaving it out |"),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "Checks 1 to 6, 8 and 9 must hold, with the arm 0 row of §2.11. In both runs, a row whose "
+     "evidence is missing from the report is NOT-EXERCISED, not passed: ask the lead for that "
+     "item, and the gate stays open until it is there. Check 7 is not part of arm 0: it needs "
+     "a patched build, and arm 0 runs the build as shipped. Paste 2 asks for the evidence of "
+     "each check arm 0 needs. | # | Check | Pass | |---|-------|------| | 1 | Zero failed "
+     "sends | teammate SendMessage delivered, apart from a first try to team-lead that the "
+     "fallback then delivers; team-lead unreachable → main fallback exercised AND the lead "
+     "receives it (sanctioned construction + NOT-EXERCISED recording: §2.9) | | 2 | Zero path "
+     "misses | session-journal.jsonl records the agent_handoff event for Task B under the "
+     "UUID-keyed store; the lead's raw cat "
+     '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/tasks/{team_name}/{taskId}.json \\| jq '
+     ".metadata.handoff resolves, {team_name} read from pact-session-context.json. The "
+     "platform can remove the task files once every task is complete; the event alone then "
+     "passes | | 3 | Zero false advisories | no teachback-skipped / completed-without-handoff "
+     "advisories from task_lifecycle_gate / handoff_ordering_gate during the cycle | | 4 | "
+     'Stamp correct | pact-session-context.json harness == "non_tty" | | 5 | Marker written | '
+     "bootstrap-complete marker present | | 6 | **MUST-RECORD: which stamp input fired** | see "
+     "below | | 7 | Env-forwarding diagnostic (separate session, optional) | one-shot capture "
+     "executed and read (see §2.7) | | 8 | CLAUDE.md write-back skip-conditions | the "
+     "observed shape is recorded (see §2.8) | | 9 | Run identity recorded | §0 item 8 names "
+     "the cloud launcher/display mode, claude --version output, build SHA, and live Agent "
+     "schema |"),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "The plugin root the session LOADED, as the Paste 2 report names it, must equal the "
+     "installPath of the PACT@pact-plugin entry in ~/.claude/plugins/installed_plugins.json. "
+     "Its version must be the version under test, and that entry's gitCommitSha must equal the "
+     "commit in the script. If any of the three differs, the session ran another build: "
+     "discard the run, fix the setup, and start a fresh session."),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "| 0 | The build as shipped: the secretary, then one full pact-preparer cycle | MUST "
+     "PASS. The live Agent schema has run_in_background; both calls carry false; the secretary "
+     "completes its own briefing task; the preparer writes its own teachback and HANDOFF; the "
+     "cycle completes; no respawn, and no hint from the user | | 1 | Probe teammate, argument "
+     "left out | Control: record what loads. Expected: SendMessage only | | 2 | Same agent "
+     "type and prompt, run_in_background: false | MUST PASS. All five tools are callable, "
+     "loaded by ToolSearch or already there, and TaskList works | | 3 | Arm 1's teammate "
+     "stopped with TaskStop, then spawned again under the same name with false | MUST PASS. "
+     "Same result as arm 2, and the spawn result names probe-1. A not-found result from "
+     "TaskStop counts as stopped | | Auditor | One pact-auditor and one pact-backend-coder, "
+     "both spawned in one message as the shipped text says | MUST PASS. Both calls carry "
+     "false; the auditor can use its Task tools and ends its first turn without waiting for "
+     "the coder; the lead accepts the coder's teachback while the auditor's task is still "
+     "open, then tells the auditor to observe, and wakes it again when the coder reports "
+     "stage-ready; the auditor reports GREEN, YELLOW or RED | If arm 1 also loads all five, "
+     "the run does not show that the flag helped: record it, take it to the user, and stop "
+     "before the merge. If the live schema has no run_in_background, arms 0 to 3 are "
+     "NOT-EXERCISED, not passed, and the gate stays open; the same holds for the auditor arm. "
+     "Judge the auditor arm by the calls, messages and times in the Paste 4 report, not by the "
+     "lead's summary. It fails if the auditor polled or waited for the coder's output in its "
+     "first turn, however briefly. A poll is a third TaskList, a TaskList after it has set its "
+     "wait, a second git status, a look at the coder's file, or any sleep or wait. Two "
+     "TaskList reads, on arrival and for the assignments, and one git status are not. It also "
+     "fails if either wake is missing, except that a second wake missing because the auditor's "
+     "task was already complete is recorded, not failed."),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "In arm 0, a hint is a message about spawning, tools or recovery; an answer to another "
+     "question is not."),
+    ("tests/runbooks/non-tty-harness-probe.md",
+     "Pastes 1 and 3 do not say what will be reported or judged, because that would lead the "
+     "lead to the answer the arms test for."),
 ])
 def test_instructions_someone_depends_on_are_kept_whole(rel, sentences):
     assert sentences in _plain(_read(_PLUGIN_ROOT / rel))
