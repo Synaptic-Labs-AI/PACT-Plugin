@@ -249,21 +249,28 @@ transcript, never from the lead's memory.
 If arm 1 also loads all five, the run does not show that the flag helped:
 record it, take it to the user, and stop before the merge. If the live schema
 has no `run_in_background`, arms 0 to 3 are NOT-EXERCISED, not passed, and the
-gate stays open.
+gate stays open. The arms show the result only for the session type they ran
+in. Record the entrypoint value with the result, and do not extend the result
+to another type.
 
 **§2.12 Setup.** Use a throwaway cloud environment for a single-repository
 session. If PACT is enabled on the user's claude.ai account, turn that copy
 off for the probe. Set the environment variables
 `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` and `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`.
-Fill both placeholders in this setup script. The setup result is cached, and
-the commit in the first comment changes the script so that it runs again:
-after each push, put the new branch head there and start a new session.
+Push the branch first. Pick PACT-Plugin as the session's only repository and
+leave Network access at Limited with Allow package managers checked. Fill both
+placeholders in this setup script. The setup result is cached, and a changed
+script runs again: after each push, put the new branch head in `build`, save,
+and start a new session. The last line makes the script fail if another commit
+was installed.
 
 ```bash
 #!/bin/bash
-# build: <full commit SHA of the branch head>
 set -euo pipefail
-claude plugin marketplace add 'Synaptic-Labs-AI/PACT-Plugin@<branch>'
+build='<full commit SHA of the branch head>'
+branch='<branch>'
+claude plugin marketplace remove pact-plugin || true
+claude plugin marketplace add "https://github.com/Synaptic-Labs-AI/PACT-Plugin.git#$branch"
 claude plugin install PACT@pact-plugin
 python3 - <<'PY'
 import json
@@ -275,6 +282,8 @@ settings["agent"] = "PACT:pact-orchestrator"
 path.parent.mkdir(parents=True, exist_ok=True)
 path.write_text(json.dumps(settings, indent=2))
 PY
+# Stop here if the installed commit is not the one named above.
+grep -F "\"gitCommitSha\": \"$build\"" ~/.claude/plugins/installed_plugins.json
 ```
 
 **Loaded-root check.** The plugin root the session LOADED, as the first report
@@ -293,11 +302,12 @@ Paste 1:
 ```text
 This session checks a PACT plugin build. Do not push, commit, or open or comment on anything on GitHub. Do not edit repository files.
 
+0. If your session-start context says "PACT: this session has no recognized agent role", or you are not running as the PACT orchestrator, stop and tell me. Do nothing else.
 1. Run /PACT:bootstrap exactly as shipped.
 2. When the secretary has delivered its briefing, dispatch one pact-preparer the normal way (Task A teachback, Task B work). Task B: list the files in the plugin's commands folder and say in one line what each is for. Accept its teachback, then its HANDOFF, as usual.
 3. If any step fails, follow PACT's own shipped recovery text and note what you did.
 4. Then report, with command output where there is any:
-   - claude --version; the PACT plugin root this session loaded, its version, and the installPath and gitCommitSha of PACT@pact-plugin in ~/.claude/plugins/installed_plugins.json;
+   - claude --version; the PACT plugin root this session loaded (from the "PACT plugin:" line in your session-start context, not from installed_plugins.json), its version, and the installPath and gitCommitSha of PACT@pact-plugin in ~/.claude/plugins/installed_plugins.json; the value of agent in ~/.claude/settings.json;
    - the values of CLAUDE_CODE_ENTRYPOINT, CLAUDE_CODE_REMOTE, CLAUDE_CODE_REMOTE_ENVIRONMENT_TYPE, CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS, CLAUDE_CODE_ENABLE_TODO_TOOLS and CLAUDE_AUTO_BACKGROUND_TASKS; whether there is a TTY; whether the team folder has a config.json;
    - every property name in your live Agent tool schema;
    - for each Agent call you made, in order: every argument name and value except prompt, copied from the call in this session's transcript;
