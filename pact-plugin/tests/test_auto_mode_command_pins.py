@@ -92,7 +92,7 @@ ROUND17_ROW5_LITERALS = (
 ROUND17_STEP4_LITERAL = "or an `issue:<n>` item carrying an owned open PR"
 ROUND17_STEP8_LITERALS = (
     "**First publish (new-PR items with no PR yet).** Before starting peer-review, push the job branch to origin from the job worktree with the job-branch push command shown under Publish first below, so peer-review's Step 2 creates the PR from the pushed branch.",
-    "Step 8's order is: first publish, then peer-review and its verdict, then Publish first for any later commits, then record `stage: reviewed` with the reviewed head and base, then `check`, `review` and `gate`.",
+    "Step 8's order is: first publish, then peer-review, then Publish first for any later commits before the review that produces the verdict, then record `stage: reviewed` with the reviewed head and base, then `check`, `review` and `gate`.",
 )
 ROUND17_PROSE_LITERALS = (
     ROUND17_STEP4_LITERAL,
@@ -1930,7 +1930,7 @@ class TestRound17CommandPins:
 ROUND18_EQUAL_HEAD_LITERAL = (
     "When the worktree HEAD equals the live PR head (`gh pr view <n> --json headRefOid`), there is nothing to push: skip the fork and write-access check and continue read-only to record `stage: reviewed`, then run `check`, `review` and `gate`."
 )
-ROUND18_DIFFERS_HEAD_LITERAL = r'''When the worktree HEAD differs from the live PR head (local commits made during review): read the PR head branch into a shell variable (`head_ref=$(gh pr view <n> --json headRefName --jq .headRefName)`) and validate it (`git check-ref-format --branch "$head_ref"`; when it fails, park the item with `--needs access` and end the job); read the PR's head repository (`head_repo=$(gh pr view <n> --json headRepositoryOwner,headRepository --jq '"\(.headRepositoryOwner.login)/\(.headRepository.name)"')`) and compare it with the current repository's slug (`repo_slug=$(gh repo view --json nameWithOwner --jq .nameWithOwner)`): when `$head_repo` equals `$repo_slug`, the PR is from this repository — push the new commit to that branch with a quoted refspec, for example `git push origin "HEAD:$head_ref"`; if the push fails, or the PR comes from a fork or you lack write access, park the item with `--needs access` (see the park branch below) and end the job.'''
+ROUND18_DIFFERS_HEAD_LITERAL = r'''When the worktree HEAD differs from the live PR head, establish the ancestry direction before pushing: read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and run `git merge-base --is-ancestor "$live_head" HEAD`. When that check fails (non-zero: the worktree lacks the live PR head, or the histories diverged), do not push; re-run peer-review at the live PR head, then `check` and `review` again with the new reviewed head. Only when `git merge-base --is-ancestor "$live_head" HEAD` succeeds — the worktree HEAD is ahead of the live PR head, from local commits made during review — does the publish apply: read the PR head branch into a shell variable (`head_ref=$(gh pr view <n> --json headRefName --jq .headRefName)`) and validate it (`git check-ref-format --branch "$head_ref"`; when it fails, park the item with `--needs access` and end the job); reject before pushing a `head_ref` that equals the default branch name (`default_branch=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)`), is literally `HEAD`, or begins with `refs/` (a full ref such as `refs/heads/main` would make the refspec address the default branch), parking the item with `--needs access` and ending the job in each case; read the PR's head repository (`head_repo=$(gh pr view <n> --json headRepositoryOwner,headRepository --jq '"\(.headRepositoryOwner.login)/\(.headRepository.name)"')`) and compare it with the current repository's slug (`repo_slug=$(gh repo view --json nameWithOwner --jq .nameWithOwner)`): when `$head_repo` equals `$repo_slug`, the PR is from this repository — push the new commit to that branch with a quoted refspec, for example `git push origin "HEAD:$head_ref"`; if the push fails, or the PR comes from a fork or you lack write access, park the item with `--needs access` (see the park branch below) and end the job.'''
 ROUND18_FORK_GATE_LITERALS = (
     ROUND18_EQUAL_HEAD_LITERAL,
     ROUND18_DIFFERS_HEAD_LITERAL,
@@ -1956,3 +1956,42 @@ class TestRound18CommandPins:
         assert mutated != text
         assert literal in _round18_fork_gate_violations(mutated)
 
+
+ROUND19_ANCESTRY_LITERALS = (
+    "When the worktree HEAD differs from the live PR head, establish the ancestry direction before pushing: read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and run `git merge-base --is-ancestor \"$live_head\" HEAD`.",
+    "When that check fails (non-zero: the worktree lacks the live PR head, or the histories diverged), do not push; re-run peer-review at the live PR head, then `check` and `review` again with the new reviewed head.",
+    "Only when `git merge-base --is-ancestor \"$live_head\" HEAD` succeeds — the worktree HEAD is ahead of the live PR head, from local commits made during review — does the publish apply:",
+    "live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)",
+)
+ROUND19_REFSPEC_LITERALS = (
+    "default_branch=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)",
+    "equals the default branch name",
+    "is literally `HEAD`",
+    "begins with `refs/`",
+)
+ROUND19_ORDER_LITERAL = "before the review that produces the verdict"
+ROUND19_PUBLISH_LITERALS = (
+    ROUND19_ORDER_LITERAL,
+    *ROUND19_ANCESTRY_LITERALS,
+    *ROUND19_REFSPEC_LITERALS,
+)
+
+
+def _round19_publish_violations(text: str) -> list[str]:
+    step8 = _numbered_step(text, 8)
+    return [literal for literal in ROUND19_PUBLISH_LITERALS if literal not in step8]
+
+
+class TestRound19CommandPins:
+    def test_ancestry_refspec_and_order_prose_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        for literal in ROUND19_PUBLISH_LITERALS:
+            assert text.count(literal) == 1, literal
+        assert _round19_publish_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ROUND19_PUBLISH_LITERALS)
+    def test_deleting_round19_publish_literal_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert literal in _round19_publish_violations(mutated)

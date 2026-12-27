@@ -355,7 +355,9 @@ _BILLING_RE = re.compile(
     re.IGNORECASE,
 )
 
-_VERSION_TOKEN_RE = re.compile(r"(?<![\w.])v?(\d+(?:\.\d+)*[A-Za-z0-9.+-]*)")
+_VERSION_TOKEN_RE = re.compile(
+    r"(?<![\w.])v?((?:\d+!)?\d+(?:\.\d+)*[A-Za-z0-9.+-]*)"
+)
 _NO_VERSION_SPECS = frozenset({"*", "", "x", "latest", "next"})
 _UNBOUNDED_MARKER = "\x00unbounded"
 _SPEC_PROTOCOL_PREFIXES = (
@@ -3056,11 +3058,13 @@ def parse_diff_lines(diff_text: str):
     return added, deleted
 
 
-def _major_component(version: str):
-    match = re.match(r"(\d+)", version)
+def _version_epoch_major(version: str):
+    """(epoch, release major) for ordering, or None when unparseable."""
+    match = re.match(r"(?:(\d+)!)?(\d+)", version)
     if match is None:
         return None
-    return int(match.group(1))
+    epoch = int(match.group(1)) if match.group(1) is not None else 0
+    return (epoch, int(match.group(2)))
 
 
 def _adjust_exclusive_upper_bounds(text: str, *, pep440: bool = False) -> str:
@@ -3071,25 +3075,32 @@ def _adjust_exclusive_upper_bounds(text: str, *, pep440: bool = False) -> str:
     release of that major and normalizes; semver prereleases otherwise admit
     prereleases of the major and stay untouched. PEP 440 suffixes (``.postN``,
     ``.devN``, pre-releases, local versions and legacy ``-N`` posts) admit
-    next-major versions and are never collapsed. ``+build`` is
-    precedence-neutral for semver.
+    next-major versions and are never collapsed. A PEP 440 epoch prefix
+    (``N!``) is preserved so an epoch bump is never collapsed into a
+    release-major drop. ``+build`` is precedence-neutral for semver.
     """
     def replace(match):
         token = match.group("token")
-        parts = re.fullmatch(r"v?(\d+)((?:\.\d+)*)(.*)", token)
+        parts = re.fullmatch(r"v?(?:(\d+)!)?(\d+)((?:\.\d+)*)(.*)", token)
         if parts is None:
             return match.group(0)
-        major = int(parts.group(1))
+        epoch = int(parts.group(1)) if parts.group(1) is not None else 0
+        major = int(parts.group(2))
         release_rest = [
-            int(part) for part in re.findall(r"\d+", parts.group(2) or "")
+            int(part) for part in re.findall(r"\d+", parts.group(3) or "")
         ]
-        suffix = parts.group(3)
+        suffix = parts.group(4)
         if any(part != 0 for part in release_rest):
             return match.group(0)
         if pep440:
             if suffix:
                 return match.group(0)
-            return f"<{max(major - 1, 0)}.0.0"
+            collapsed = f"{max(major - 1, 0)}.0.0"
+            if epoch:
+                return f"<{epoch}!{collapsed}"
+            return f"<{collapsed}"
+        if epoch:
+            return match.group(0)
         if suffix and suffix != "-0":
             if re.fullmatch(r"\+(?:[0-9A-Za-z.-]+)", suffix) is None and (
                 re.fullmatch(r"-0\+(?:[0-9A-Za-z.-]+)", suffix) is None
@@ -3100,19 +3111,23 @@ def _adjust_exclusive_upper_bounds(text: str, *, pep440: bool = False) -> str:
         return f"<{max(major - 1, 0)}.0.0{build}"
 
     return re.sub(
-        r"<\s*(?!=)\s*(?P<token>v?\d+(?:\.\d+)*(?:[A-Za-z0-9_.+-]*))"
-        r"(?![A-Za-z0-9_.+-])",
+        r"<\s*(?!=)\s*(?P<token>v?(?:\d+!)?\d+(?:\.\d+)*(?:[A-Za-z0-9_.+-]*))"
+        r"(?![A-Za-z0-9_.+!-])",
         replace,
         text,
     )
 
 
 def _version_key(version: str):
-    match = re.match(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?", version)
+    """Sort key with PEP 440 epoch compared before the release number."""
+    match = re.match(r"v?(?:(\d+)!)?(\d+)(?:\.(\d+))?(?:\.(\d+))?", version)
     if match is None:
-        return (-1, -1, -1, version)
-    major, minor, patch = (int(part) if part is not None else 0 for part in match.groups())
-    return (major, minor, patch, version)
+        return (-1, -1, -1, -1, version)
+    epoch = int(match.group(1)) if match.group(1) is not None else 0
+    major, minor, patch = (
+        int(part) if part is not None else 0 for part in match.groups()[1:]
+    )
+    return (epoch, major, minor, patch, version)
 
 
 _HYPHEN_RANGE_RE = re.compile(
@@ -3226,10 +3241,44 @@ def _version_from_spec(spec: str, *, pep440: bool = False):
     if lowered.startswith("patch:"):
         return _version_from_patch_spec(text)
     if lowered.startswith("npm:"):
-        rest = _strip_peer_parentheticals(text[4:])
-        if "@" in rest:
-            rest = rest.rsplit("@", 1)[1]
-        return _version_from_spec(rest, pep440=pep440)
+        rest = _strip_peer_parentheticals(text[4:]).strip()
+        if not rest:
+            return False, None
+        if rest.startswith("@"):
+            slash = rest.find("/")
+            if slash <= 1:
+                return False, None
+            at = rest.find("@", slash + 1)
+            name = rest if at == -1 else rest[:at]
+            scope, _, package = name[1:].partition("/")
+            if (
+                not scope
+                or not package
+                or "/" in package
+                or any(ch.isspace() for ch in name)
+            ):
+                return False, None
+            if at == -1:
+                return True, None
+            version_spec = rest[at + 1 :].strip()
+            if not version_spec:
+                return False, None
+            return _version_from_spec(version_spec, pep440=pep440)
+        at = rest.find("@")
+        name = rest if at == -1 else rest[:at]
+        if not name or "/" in name or any(ch.isspace() for ch in name):
+            return False, None
+        if at != -1:
+            version_spec = rest[at + 1 :].strip()
+            if not version_spec:
+                return False, None
+            return _version_from_spec(version_spec, pep440=pep440)
+        ok, version = _version_from_spec(rest, pep440=pep440)
+        if ok and version is not None:
+            return True, version
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._~-]*", rest):
+            return True, None
+        return False, None
     if lowered.startswith(_SPEC_PROTOCOL_PREFIXES):
         return True, None
     if _is_not_equal_only_spec(text):
@@ -3667,6 +3716,7 @@ _PNPM_FLOW_MAP_FORBIDDEN_KEYS = frozenset(
         "specifiers",
         "overrides",
         "catalogs",
+        "patcheddependencies",
     }
 )
 _PNPM_SIMPLE_MAP_SECTIONS = frozenset(
@@ -3736,6 +3786,14 @@ _PNPM_PACKAGE_FIELDS = frozenset(
         "transitivepeerdependencies",
     }
 )
+_PNPM_PACKAGE_DEP_FIELDS = frozenset(
+    {
+        "dependencies",
+        "devdependencies",
+        "optionaldependencies",
+        "peerdependencies",
+    }
+)
 _PNPM_PACKAGE_LIST_FIELDS = frozenset(
     {
         "os",
@@ -3762,13 +3820,9 @@ def _version_major_increases(old_version: str, new_version: str) -> bool:
     new_base, new_unbounded = _split_unbounded(new_version)
     if new_unbounded and not old_unbounded:
         return True
-    old_major = _major_component(old_base)
-    new_major = _major_component(new_base)
-    return (
-        old_major is not None
-        and new_major is not None
-        and new_major > old_major
-    )
+    old_key = _version_epoch_major(old_base)
+    new_key = _version_epoch_major(new_base)
+    return old_key is not None and new_key is not None and new_key > old_key
 
 
 def _versions_have_major_increase(old_versions, new_versions) -> bool:
@@ -3898,6 +3952,9 @@ def _parse_requirement_item(item: str):
     text = _strip_requirement_comment(text)
     if not text:
         return [], True
+    include_target = _parse_requirement_include_line(text)
+    if include_target is not None:
+        return [], False
     text = text.split(";", 1)[0].strip()
     if not text:
         return [], True
@@ -4072,6 +4129,38 @@ def _npm_lock_path_key(value: str) -> str:
     return text.strip("/")
 
 
+def _npm_lock_path_is_canonical(value: str) -> bool:
+    """True when a package-lock path key is a canonical posix path.
+
+    Rejects ``.``/``..``/empty segments, backslashes, leading or trailing
+    slashes, non-lowercase ``node_modules`` markers and uppercase package
+    names under ``node_modules``.
+    """
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if not text or "\\" in text or text.startswith("/") or text.endswith("/"):
+        return False
+    segments = text.split("/")
+    if any(segment in ("", ".", "..") for segment in segments):
+        return False
+    for segment in segments:
+        if segment.lower() == "node_modules" and segment != "node_modules":
+            return False
+    node_modules_index = max(
+        (index for index, segment in enumerate(segments) if segment == "node_modules"),
+        default=-1,
+    )
+    if node_modules_index == len(segments) - 1:
+        return False
+    if node_modules_index != -1:
+        remainder = segments[node_modules_index + 1 :]
+        name_segments = remainder[:2] if remainder[0].startswith("@") else remainder[:1]
+        if any(segment != segment.lower() for segment in name_segments):
+            return False
+    return True
+
+
 def _npm_alias_target(spec) -> str | None:
     if not isinstance(spec, str):
         return None
@@ -4190,22 +4279,22 @@ def _parse_npm_lock_content(text: str, *, prior=None):
     pairs: dict[str, list[str | None]] = {}
     bad = False
     lock_version = doc.get("lockfileVersion")
-    if lock_version is not None:
-        if (
-            not isinstance(lock_version, int)
-            or isinstance(lock_version, bool)
-            or lock_version not in (1, 2, 3)
-        ):
-            bad = True
-        else:
-            if lock_version == 1 and "packages" in doc:
-                bad = True
-            if lock_version == 2 and "packages" not in doc:
-                bad = True
-            if lock_version >= 3 and "dependencies" in doc:
-                bad = True
     has_packages = "packages" in doc
     has_dependencies = "dependencies" in doc
+    if (
+        not isinstance(lock_version, int)
+        or isinstance(lock_version, bool)
+        or lock_version not in (1, 2, 3)
+    ):
+        bad = True
+        lock_version = None
+    else:
+        if lock_version == 1 and has_packages:
+            bad = True
+        if lock_version == 2 and not has_packages:
+            bad = True
+        if lock_version >= 3 and doc.get("dependencies"):
+            bad = True
     packages_pairs: dict[str, list[str | None]] = {}
     dependencies_pairs: dict[str, list[str | None]] = {}
     current_link_entries: dict[str, str] = {}
@@ -4219,6 +4308,9 @@ def _parse_npm_lock_content(text: str, *, prior=None):
             target for target in current_link_entries.values() if target
         }
         current_versioned_paths = _npm_versioned_paths(table)
+        current_versioned_names = {
+            _npm_lock_package_name(path) for path in current_versioned_paths
+        }
         current_alias_maps = _npm_dep_alias_maps(table)
         if prior is None:
             prior_alias_maps = current_alias_maps
@@ -4235,14 +4327,21 @@ def _parse_npm_lock_content(text: str, *, prior=None):
                 prior_link_entries,
                 prior_versioned_paths,
             ) = prior
+        prior_versioned_names = {
+            _npm_lock_package_name(path) for path in prior_versioned_paths
+        }
         for path, entry in table.items():
             if not isinstance(path, str) or not isinstance(entry, dict):
                 bad = True
                 continue
             if path == "":
                 continue
+            if not _npm_lock_path_is_canonical(path):
+                bad = True
+                continue
             path_key = _npm_lock_path_key(path)
             path_segments = path_key.split("/") if path_key else []
+            path_name = _npm_lock_package_name(path)
             if entry.get("link") is True:
                 resolved = entry.get("resolved")
                 target_key = (
@@ -4258,12 +4357,19 @@ def _parse_npm_lock_content(text: str, *, prior=None):
                 elif path_key in prior_versioned_paths:
                     # A newly added link entry replacing a versioned package.
                     bad = True
+                elif (
+                    path_name
+                    and path_name in prior_versioned_names
+                    and path_name not in current_versioned_names
+                ):
+                    # A nested or renamed link path replacing the versioned
+                    # package of that name.
+                    bad = True
             if path_key in current_link_targets and "node_modules" not in path_segments:
                 if path_key in prior_link_targets:
                     continue
                 # A newly added link target is not trusted as a workspace skip.
                 bad = True
-            path_name = _npm_lock_package_name(path)
             if not path_name:
                 bad = True
                 continue
@@ -4335,8 +4441,13 @@ def _parse_npm_lock_content(text: str, *, prior=None):
                         bad = True
                     else:
                         ok, parsed = _version_from_spec(version)
-                        if not ok or parsed is None:
+                        if not ok:
                             bad = True
+                        elif parsed is None:
+                            if not version.strip().lower().startswith(
+                                _SPEC_PROTOCOL_PREFIXES
+                            ):
+                                bad = True
                         else:
                             dependencies_pairs.setdefault(
                                 name.lower(), []
@@ -4826,6 +4937,7 @@ def _parse_pnpm_content(text: str):
     lockfile_major = None
     saw_flat_top_section = False
     saw_snapshots = False
+    top_level_seen = False
 
     def finish_package():
         nonlocal current, bad, package_block_indent, package_block_list
@@ -4881,6 +4993,7 @@ def _parse_pnpm_content(text: str):
         indent = len(raw_line) - len(raw_line.lstrip(" \t"))
         is_top = indent == 0
         if is_top:
+            top_level_seen = True
             finish_package()
             finish_dep()
             finish_importer()
@@ -4905,13 +5018,6 @@ def _parse_pnpm_content(text: str):
                         saw_flat_top_section = True
                     if key_norm == "snapshots":
                         saw_snapshots = True
-                    continue
-                name, version, is_header, malformed = _pnpm_package_header(key)
-                if is_header:
-                    package_indent = 0
-                    current = [name, version, 0, version is not None or not malformed]
-                    if malformed:
-                        bad = True
                     continue
                 bad = True
                 continue
@@ -5245,8 +5351,11 @@ def _parse_pnpm_content(text: str):
                     continue
                 child_key = match.group(1).strip().lower()
                 child_value = match.group(3).strip()
-                if child_key not in ("hash", "path") or child_value.startswith(
-                    ("{", "[")
+                plain_value = child_value.strip("'\"").strip()
+                if (
+                    child_key not in ("hash", "path")
+                    or child_value.startswith(("{", "["))
+                    or not plain_value
                 ):
                     bad = True
                     continue
@@ -5276,7 +5385,11 @@ def _parse_pnpm_content(text: str):
                 bad = True
                 continue
             scalar_value = match.group(3).strip()
-            if not match.group(1).strip() or scalar_value.startswith(("{", "[")):
+            if (
+                not match.group(1).strip()
+                or scalar_value.startswith(("{", "["))
+                or not scalar_value.strip("'\"").strip()
+            ):
                 bad = True
             continue
 
@@ -5315,6 +5428,10 @@ def _parse_pnpm_content(text: str):
             continue
 
         if section in _PNPM_SCALAR_SECTIONS:
+            bad = True
+            continue
+
+        if section is None and top_level_seen:
             bad = True
             continue
 
@@ -5418,6 +5535,13 @@ def _parse_pnpm_content(text: str):
                     if indent - package_block_indent not in allowed_depths:
                         bad = True
                         continue
+                if (
+                    package_block_key in _PNPM_PACKAGE_DEP_FIELDS
+                    and indent - package_block_indent == 2
+                    and (not key or value.startswith(("{", "[")))
+                ):
+                    bad = True
+                    continue
                 if key == "version":
                     header_indent = current[2]
                     if indent == header_indent + 2:
