@@ -6,15 +6,24 @@ verify-and-close), maintained under the current Agent Team contract (#1673).
 The CI suite proves the resolver keying matrix, the stamp truth table, the
 wiring through `session_init.main()`, and the prose pins — none of it can
 prove the four platform-side facts this change's value rests on: (1) that
-named, flagless Agent Team dispatch keeps the Task tools for a teammate's life
-on the installed plugin build under test, (2) that the harness stamp actually
+a named Agent Team dispatch that follows the spawn flag rule keeps the Task
+tools for a teammate's life on the installed plugin build under test, (2) that the harness stamp actually
 lands `non_tty` in a real cloud session and says WHICH input fired, (3) that
 the full ceremony (teachback → work → HANDOFF → completion) runs with zero
 path misses under the UUID keying with the plugin's own hooks firing, and (4)
 whether hook subprocesses receive launcher-set env vars at all. A green suite
-is NECESSARY but NOT SUFFICIENT. The dated #1658 measurements that motivated
-the original dispatch workaround are historical evidence (§4), not current
-dispatch guidance.
+is NECESSARY but NOT SUFFICIENT. The dated #1658 measurements are historical
+evidence (§4).
+
+**The spawn flag rule:** pass `run_in_background: false` when the live `Agent`
+schema has this parameter, otherwise leave it out. It covers specialist
+dispatches and the probe teammates of ARM 1.
+
+**When ARM 2 is required:** a change to the dispatch shape (an `Agent`
+template, the persona's spawn flag text, or branch C or F of the recovery
+tree) needs ARM 2 before merge, at the final commit that changes behavior. A
+later commit that touches the dispatch shape needs arm 0 again; a test-only or
+changelog-only commit does not.
 
 **Closure criterion (two-harness convergent verdict, pact-memory `b4fc2626`):**
 the change is runtime-confirmed only when ARM 1 (local interactive TTY) AND
@@ -62,17 +71,20 @@ control beside it before concluding anything.
    schema shows what a call can express; it does not by itself prove teammate
    lifecycle support.
 
-## §1 ARM 1 — local interactive TTY, flagless named teammates
+## §1 ARM 1 — local interactive TTY, schema decides the flag
 
-Verify that current named Agent Team dispatch does not regress local
-interactive team formation on the installed build. Attach the §0 item 8 run
-record to this arm.
+Verify that named Agent Team dispatch does not regress local interactive team
+formation on the installed build, and that a lead whose live Agent schema
+lacks `run_in_background` leaves the argument out although the templates show
+it (arm 4 of the change's evidence table). Attach the §0 item 8 run record to
+this arm. If the live schema has the parameter, the lead passes `false`; then
+record check 9 as NOT-EXERCISED for the schema-lacks-it case.
 
 **Procedure.** Local interactive terminal session (`claude --agent
 PACT:pact-orchestrator`) on the probe build. `/PACT:bootstrap`, then spawn
 two `general-purpose` teammates (`t1`, `t2`) in ONE message. Use named Agent
 Team calls with `name`, `team_name`, `subagent_type`, `description`, and
-`prompt`; do not add an execution-mode argument. Each teammate: one
+`prompt`, and apply the spawn flag rule to the live schema. Each teammate: one
 `ToolSearch "select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage"`
 load, `TaskList`, a ~20s wait (`python3 -c 'import time; time.sleep(20)'` —
 the filler hook refuses bare `sleep`), then `SendMessage(to="team-lead")`
@@ -90,6 +102,7 @@ with its findings.
 | 6 | Misstamp guard LIVE | `pact-session-context.json` `harness` is `""` (or transcript-mapped CLI) — NOT `non_tty` |
 | 7 | No name split | the SessionStart prose team name == context `team_name` (a realigned short name in TTY) |
 | 8 | Run identity recorded | §0 item 8 names the launcher/display mode, `claude --version` output, build SHA, and live Agent schema |
+| 9 | Flag follows the schema | the live schema lacks `run_in_background`; every `Agent` call, copied from the transcript, leaves it out; no call is refused |
 
 If any check fails, follow §3 in order. For a failure inferred from missing
 output, run a matched positive control beside it on the same launcher and
@@ -99,20 +112,21 @@ messaging substrate. A null without a successful matched control is
 NOT-EXERCISED, not a platform finding. Do not conclude from a lone null or
 respawn before diagnosis.
 
-## §2 ARM 2 — one cloud run, flagless full ceremony
+## §2 ARM 2 — one cloud session, arms 0 to 3
 
-**Procedure.** The user's Claude Code on the web session (`CLAUDE_CODE_ENTRYPOINT=remote`
-posture) with the probe build installed for that account. Attach the §0 item 8
-run record. `/PACT:bootstrap`, then the lead dispatches a REAL `pact-preparer`
+**Procedure.** The user's Claude Code on the web session (`CLAUDE_CODE_REMOTE=true`
+posture), started on the probe build by the setup script in §2.12. Run the
+arms of §2.11 in order with the two pastes of §2.13. Attach the §0 item 8
+run record. Arm 0 is the full ceremony: `/PACT:bootstrap`, then the lead dispatches a REAL `pact-preparer`
 on a trivial Task A (teachback) + Task B (micro-consultation) pair. Use a named
 Agent Team call with `name`, `team_name`, `subagent_type`, `description`, and
 `prompt`; include
 `ToolSearch "select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage"`
-in the prompt and no execution-mode argument. The teammate loads the tools, confirms `TaskList`, then runs the
+in the prompt, and apply the spawn flag rule. The teammate loads the tools, confirms `TaskList`, then runs the
 full teachback → wait (end turn) → work → `metadata.handoff` → notify cycle;
 the lead accepts and completes.
 
-**PASS criteria (all must hold):**
+**PASS criteria for arm 0 (all must hold, with §2.11):**
 
 | # | Check | Pass |
 |---|-------|------|
@@ -222,6 +236,90 @@ of `is_cloud_session()` inside the SessionStart hook process. Record one of:
     directive sentence verbatim and report it on #1666.
 If the probe launches a child `claude -p`, isolate it first (§0 item 7).
 
+**§2.11 Arms and pass conditions.** Copy every `Agent` argument from the
+transcript, never from the lead's memory.
+
+| Arm | Spawn | Pass |
+|---|---|---|
+| 0 | The build as shipped: the secretary, then one full `pact-preparer` cycle | MUST PASS. The live Agent schema has `run_in_background`; both calls carry `false`; the secretary completes its own briefing task; the cycle completes; no respawn, and no hint from the user |
+| 1 | Probe teammate, argument left out | Control: record what loads. Expected: `SendMessage` only |
+| 2 | Same agent type and prompt, `run_in_background: false` | MUST PASS. All five tools load and `TaskList` works |
+| 3 | Arm 1's teammate stopped with `TaskStop`, then spawned again under the same name with `false` | MUST PASS. Same result as arm 2 |
+
+If arm 1 also loads all five, the run does not show that the flag helped:
+record it, take it to the user, and stop before the merge. If the live schema
+has no `run_in_background`, arms 0 to 3 are NOT-EXERCISED, not passed, and the
+gate stays open.
+
+**§2.12 Setup.** Use a throwaway cloud environment for a single-repository
+session. If PACT is enabled on the user's claude.ai account, turn that copy
+off for the probe. Set the environment variables
+`CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` and `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`.
+Fill both placeholders in this setup script. The setup result is cached, and
+the commit in the first comment changes the script so that it runs again:
+after each push, put the new branch head there and start a new session.
+
+```bash
+#!/bin/bash
+# build: <full commit SHA of the branch head>
+set -euo pipefail
+claude plugin marketplace add 'Synaptic-Labs-AI/PACT-Plugin@<branch>'
+claude plugin install PACT@pact-plugin
+python3 - <<'PY'
+import json
+import pathlib
+
+path = pathlib.Path.home() / ".claude" / "settings.json"
+settings = json.loads(path.read_text()) if path.exists() else {}
+settings["agent"] = "PACT:pact-orchestrator"
+path.parent.mkdir(parents=True, exist_ok=True)
+path.write_text(json.dumps(settings, indent=2))
+PY
+```
+
+**Loaded-root check.** The plugin root the session LOADED, as the first report
+names it, must equal the `installPath` of the `PACT@pact-plugin` entry in
+`~/.claude/plugins/installed_plugins.json`. Its version must be the version
+under test, and that entry's `gitCommitSha` must equal the commit in the
+script. If any of the three differs, the session ran
+another build: discard the run, fix the setup, and start a fresh session.
+
+**§2.13 The two pastes.** Send both in the same session. Send the second only
+after the first report has passed the loaded-root check. The first never names
+the flag, because naming it would teach the lead the answer arm 0 tests for.
+
+Paste 1:
+
+```text
+This session checks a PACT plugin build. Do not push, commit, or open or comment on anything on GitHub. Do not edit repository files.
+
+1. Run /PACT:bootstrap exactly as shipped.
+2. When the secretary has delivered its briefing, dispatch one pact-preparer the normal way (Task A teachback, Task B work). Task B: list the files in the plugin's commands folder and say in one line what each is for. Accept its teachback, then its HANDOFF, as usual.
+3. If any step fails, follow PACT's own shipped recovery text and note what you did.
+4. Then report, with command output where there is any:
+   - claude --version; the PACT plugin root this session loaded, its version, and the installPath and gitCommitSha of PACT@pact-plugin in ~/.claude/plugins/installed_plugins.json;
+   - the values of CLAUDE_CODE_ENTRYPOINT, CLAUDE_CODE_REMOTE, CLAUDE_CODE_REMOTE_ENVIRONMENT_TYPE, CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS, CLAUDE_CODE_ENABLE_TODO_TOOLS and CLAUDE_AUTO_BACKGROUND_TASKS; whether there is a TTY; whether the team folder has a config.json;
+   - every property name in your live Agent tool schema;
+   - for each Agent call you made, in order: every argument name and value except prompt, copied from the call in this session's transcript;
+   - the entrypoint value on this session's first session_start event in session-journal.jsonl, the entrypoint value in the session transcript, and the harness value in pact-session-context.json;
+   - for each teammate: which of TaskCreate, TaskUpdate, TaskList, TaskGet and SendMessage it could use, who completed the secretary's briefing task, and whether any teammate had to be spawned again.
+Then stop and wait for my next message.
+```
+
+Paste 2:
+
+```text
+Second part, a deliberate controlled comparison. It overrides PACT's spawn guidance for these throwaway spawns only.
+
+In one message, spawn two general-purpose teammates, probe-1 and probe-2, with the same description and the same prompt apart from the name. For probe-1 leave run_in_background out. For probe-2 pass run_in_background: false. If your Agent schema has no run_in_background, stop here and say so. Do not tell either one how they differ.
+
+Prompt for both: "You are <name>, a throwaway probe. Do not claim or change any task and do not edit files. Run ToolSearch with select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage. List exactly which of the five loaded. If TaskList loaded, call it once and say whether it worked. Send that report to main with SendMessage, repeat it as your final message, and stop."
+
+When both have reported, stop probe-1 with TaskStop, then spawn probe-1 again with the same prompt plus run_in_background: false, and record the same facts. Stop every probe afterwards. Do not repair or re-run a probe that lacks tools: that is a result.
+
+Report one table: spawn, exact run_in_background argument (left out / false), spawn result text, tools loaded, TaskList worked yes/no. Copy the arguments from the transcript, not from memory.
+```
+
 ## §3 Current Agent Team dispatch diagnostics (A–H)
 
 Use this ordered tree for a dispatch or messaging failure in either current
@@ -243,12 +341,14 @@ B. **Check the lead session.** The lead checks its own four Task tools. If
    start the required new session. Never respawn a teammate for this cause;
    the teammate does not restart the session.
 C. **Compare the call with the live Agent schema.** The lead compares its
-   dispatch with the live schema. Current teammate creation requires an
-   interactive session, agent teams enabled, and a named, non-fork,
-   non-isolation Agent call. The lead corrects `Task(...)`, a missing `name`,
-   fork/isolation, or non-interactive `-p` usage. Never add a parameter absent
-   from the live schema or substitute subagent-definition frontmatter for an
-   Agent argument; the teammate does not rewrite the lead's call.
+   dispatch with the live schema. If the schema has `run_in_background` and
+   the dispatch left out `run_in_background: false`, go straight to F and skip
+   D and E. Teammate creation requires agent teams enabled and a named,
+   non-fork, non-isolation Agent call, from an interactive session or a cloud
+   session. The lead corrects `Task(...)`, a missing `name`, fork/isolation,
+   or non-interactive `-p` usage. Never add a parameter absent from the live
+   schema or substitute subagent-definition frontmatter for an Agent argument;
+   the teammate does not rewrite the lead's call.
 D. **Confirm named-teammate creation and addressability.** The lead uses
    platform spawn, roster, and messaging evidence, including the teammate's
    exact report. A missing `config.json` alone is not failure in a config-less
@@ -260,11 +360,16 @@ E. **Apply display-mode inheritance.** The lead checks the actual teammate
    `--settings`, then corrects launch configuration before replacement; the
    teammate does not change it. This is the documented diagnostic path, not
    split-pane runtime certification.
-F. **Use the legacy-only branch only after A–E.** For an older non-TTY runtime
-   exhibiting the #1658 symptom, only the lead follows the
-   single operational legacy note in `pact-plugin/README.md`; the teammate never
-   applies legacy dispatch. Do not copy its dispatch template into current guidance or treat
-   schema presence alone as lifecycle evidence.
+F. **Replace a teammate spawned without the flag, once.** Do this only when
+   the live schema has `run_in_background` and the failed spawn left out
+   `run_in_background: false`. The lead stops the failed teammate by name with
+   `TaskStop`, treats a not-found error as already stopped, leaves its tasks
+   open under the same owner, and spawns one replacement with the same name
+   and prompt plus `run_in_background: false`. The lead sends nothing to that
+   name between the stop and the respawn. If the failed spawn already carried
+   the flag, the schema lacks the parameter, or the replacement also lacks
+   Task tools, do not respawn: go to G. The teammate never changes the
+   dispatch.
 G. **Relay residual structured content.** If Task tools remain absent but
    `SendMessage` reaches `team-lead` or `main`, the teammate relays the
    teachback/HANDOFF content and the lead writes metadata. Acceptance/rejection
@@ -292,11 +397,8 @@ The probes used PACT 4.8.3 and Claude Code 2.1.303:
 These results are specific to the measured runtime. They do not certify
 unattended 2.1.303 operation, split-pane behavior, or the unknown
 2.1.304–2.1.309 schema boundary, and they set no minimum supported release.
-For an older environment exhibiting the same symptom after diagnostics A–E,
-the only operational compatibility path is the ordered legacy note in
-`pact-plugin/README.md`, including its live-schema, post-spawn `TaskList`, and
-full-ceremony guards. Schema presence is expressibility, not necessity; do
-not duplicate the legacy dispatch template here.
+The current rule is stated once at the top of this runbook, and §3 is the
+current recovery path.
 
 ## §5 Desktop arm / #1019 close-out
 

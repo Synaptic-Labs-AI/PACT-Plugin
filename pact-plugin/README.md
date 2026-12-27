@@ -1,6 +1,6 @@
 # PACT — Orchestration Harness for Claude Code
 
-> **Version**: 4.9.11
+> **Version**: 4.9.12
 
 Turn a single Claude Code session into a managed team of specialist AI agents that prepare, design, build, and test your code systematically.
 
@@ -53,7 +53,7 @@ Then add `~/.claude/teams` and `~/.claude/pact-sessions` to your `additionalDire
 
 The two `env` values are prerequisites and they gate different things: Agent Teams, and the task tools PACT must have to bootstrap. If specialists will not spawn, see [If specialist agents will not spawn](https://github.com/Synaptic-Labs-AI/PACT-Plugin#if-specialist-agents-will-not-spawn).
 
-If spawned specialists report Task tools missing, follow [current Agent Team dispatch recovery](#current-agent-team-dispatch-recovery) below rather than inferring a spawn-mode cause. The ordered checks cover deferred tools, lead-session settings, the live Agent schema, named-teammate creation, display mode, and messaging.
+If spawned specialists report Task tools missing, follow [current Agent Team dispatch recovery](#current-agent-team-dispatch-recovery) below, which includes the spawn flag check. The ordered checks cover deferred tools, lead-session settings, the live Agent schema, named-teammate creation, display mode, and messaging.
 
 Then restart Claude Code. Requires [Agent Teams enabled](https://github.com/Synaptic-Labs-AI/PACT-Plugin#enabling-agent-teams) and the `--agent` flag wired up — see [Loading PACT at session start](https://github.com/Synaptic-Labs-AI/PACT-Plugin#upgrading-from-v3x-to-v40) for the three convenience patterns (per-project `.claude/settings.json`, the `pact` shell wrapper, or manual `claude --agent PACT:pact-orchestrator`).
 
@@ -63,22 +63,16 @@ Use this ordered tree for a dispatch or messaging failure. Roles are explicit: t
 
 A. **Load deferred tools.** The actor missing Task tools runs `ToolSearch "select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage"` when it has not already run. If a teammate's tools load, it continues without a respawn. If they remain absent, the teammate reports the exact missing tools and load result to its lead when messaging permits, then stops implementation work and idles while the lead continues below. The lead's own successful ToolSearch proves only the lead's tool surface, never the teammate's.
 B. **Check the lead session.** The lead checks its own four Task tools. If they are missing, the lead fixes the session opt-in/settings and must start the required new session. Never respawn a teammate for this cause; the teammate does not restart the session.
-C. **Compare the call with the live Agent schema.** The lead compares its dispatch with the live schema. Current teammate creation requires an interactive session, agent teams enabled, and a named, non-fork, non-isolation Agent call. The lead corrects `Task(...)`, a missing `name`, fork/isolation, or non-interactive `-p` usage. Never add a parameter absent from the live schema or substitute subagent-definition frontmatter for an Agent argument; the teammate does not rewrite the lead's call.
+C. **Compare the call with the live Agent schema.** The lead compares its dispatch with the live schema. If the schema has `run_in_background` and the dispatch left out `run_in_background: false`, go straight to F and skip D and E. Teammate creation requires agent teams enabled and a named, non-fork, non-isolation Agent call, from an interactive session or a cloud session. The lead corrects `Task(...)`, a missing `name`, fork/isolation, or non-interactive `-p` usage. Never add a parameter absent from the live schema or substitute subagent-definition frontmatter for an Agent argument; the teammate does not rewrite the lead's call.
 D. **Confirm named-teammate creation and addressability.** The lead uses platform spawn, roster, and messaging evidence, including the teammate's exact report. A missing `config.json` alone is not failure in a config-less cloud session. A named `-p` agent is an ordinary subagent, not evidence of team formation; the lead corrects team enablement/registration instead.
 E. **Apply display-mode inheritance.** The lead checks the actual teammate display mode. In-process teammates follow the lead session. For split-pane, the lead checks `--tools`/deny rules and environment forwarding through `--settings`, then corrects launch configuration before replacement; the teammate does not change it.
-F. **Use the legacy-only branch only after A–E.** For an older non-TTY runtime exhibiting the #1658 symptom, only the lead follows the single operational legacy note in `pact-plugin/README.md`; the teammate never applies legacy dispatch. Do not copy its dispatch template into current guidance or treat schema presence alone as lifecycle evidence.
+F. **Replace a teammate spawned without the flag, once.** Do this only when the live schema has `run_in_background` and the failed spawn left out `run_in_background: false`. The lead stops the failed teammate by name with `TaskStop`, treats a not-found error as already stopped, leaves its tasks open under the same owner, and spawns one replacement with the same name and prompt plus `run_in_background: false`. The lead sends nothing to that name between the stop and the respawn. If the failed spawn already carried the flag, the schema lacks the parameter, or the replacement also lacks Task tools, do not respawn: go to G. The teammate never changes the dispatch.
 G. **Relay residual structured content.** If Task tools remain absent but `SendMessage` reaches `team-lead` or `main`, the teammate relays the teachback/HANDOFF content and the lead writes metadata. Acceptance/rejection ordering is unchanged; no hook suppression logic or relay marker is involved, and no respawn loop follows.
 H. **Stop on messaging failure.** If `SendMessage` is also unavailable or unreachable, the teammate cannot relay and stops/idles. The lead reports the team-formation/messaging blocker with the evidence gathered above.
 
-### Legacy non-TTY compatibility note
+### Spawn flag for specialist dispatches
 
-**This is not current dispatch guidance.** It is only for an older non-TTY runtime exhibiting the #1658 Task-tool-loss symptom. Do not copy it into current Agent blocks; it never permits an Agent `background` replacement.
-
-1. Confirm that the runtime is an older non-TTY environment exhibiting the #1658 Task-tool-loss symptom.
-2. Complete current recovery branches A–E.
-3. Confirm that the live Agent schema exposes `run_in_background`. Schema presence is expressibility, not necessity; alone it neither satisfies this branch nor proves lifecycle support or justifies respawn.
-4. Only then, the measured #1658 `run_in_background: false` workaround MAY be used.
-5. Verify the result with a post-spawn `TaskList` check, and require a full teachback → work → HANDOFF → completion ceremony before any support claim.
+Every specialist dispatch follows one rule: pass `run_in_background: false` when the live `Agent` schema has this parameter, otherwise leave it out. In a cloud session, a specialist spawned without it can come up without its Task tools. PACT's commands carry the rule, so you do not need to set anything.
 
 ## What You Get
 

@@ -1,20 +1,19 @@
 """
 Location: pact-plugin/tests/test_non_tty_pins.py
-Summary: ENUMERATE-AND-ASSERT pins for the current Agent Team dispatch
-contract (#1673) and preserved non-TTY evidence (#1658/#1309). Every current
-Agent(...) dispatch site is named, team-scoped, ToolSearch-enabled, and free
-of legacy Agent execution-mode parameters. Ordered A–H recovery guidance is
-pinned by branch-specific markers inside stable structural regions. Exactly
-one operational legacy note lives in the plugin README; the root README and
-current probe arms carry none. Dated runbook evidence and the persona's Bash
-watcher flag remain intact. Sites are enumerated DYNAMICALLY from the tree,
-and the counted baselines make additions deliberate rather than silently
-passing an empty enumeration.
+Summary: ENUMERATE-AND-ASSERT pins for the Agent Team dispatch contract and the
+preserved non-TTY evidence (#1658/#1309/#1774). Every Agent(...) dispatch site
+is named, team-scoped and ToolSearch-enabled, and carries the spawn flag rule:
+`run_in_background: false` when the live Agent schema has that parameter,
+otherwise left out. Sites are found by call shape in every tracked file an
+agent loads, so a new file with an unruled site fails; the counted baseline
+fails when the finder goes blind. The peer-review cold reviewer is the one
+exemption. Ordered A–H recovery guidance is pinned by branch-specific markers
+inside stable structural regions, and no shipped text may steer the lead back
+to a spawn without the flag or tie the flag to an old runtime.
 Used by: the full-suite merge gate (`cd pact-plugin && python3 -m pytest -q`,
 no path argument).
 
-Census provenance (measured at HEAD 169c6907, 2026-10-29, re-derived
-mechanically against the approved plan and PREPARE census):
+Census provenance (measured at HEAD 5c8f7941, 2026-12-27):
   Agent dispatch sites: 13 total — agents/pact-orchestrator.md 1,
     commands/bootstrap.md 1, commands/comPACT.md 2, commands/orchestrate.md 6,
     commands/peer-review.md 1, commands/plan-mode.md 1, commands/rePACT.md 1.
@@ -32,8 +31,12 @@ from __future__ import annotations
 
 import re
 import subprocess
+from collections import Counter
 from pathlib import Path
 
+import pytest
+
+from fixtures.tracked_files import SURFACE_GLOBS
 from fixtures.tracked_files import tracked_files as _tracked_files
 
 _TESTS_DIR = Path(__file__).resolve().parent
@@ -66,15 +69,33 @@ _ROOT_README = _REPO_ROOT / "README.md"
 _AGENT_TEAMS_SKILL = _PLUGIN_ROOT / "skills" / "pact-agent-teams" / "SKILL.md"
 _COMPLETION_AUTHORITY = _PLUGIN_ROOT / "protocols" / "pact-completion-authority.md"
 _RUNBOOK = _TESTS_DIR / "runbooks" / "non-tty-harness-probe.md"
+_STATE_RECOVERY = _PLUGIN_ROOT / "protocols" / "pact-state-recovery.md"
+# Everything shipped that an agent loads or opens, plus both READMEs.
+_SHIPPED_FILES = sorted(
+    {path for pattern in SURFACE_GLOBS for path in _tracked_surface(pattern)}
+    | {_PLUGIN_README, _ROOT_README})
 
 # The ToolSearch literal carries backslash-escaped quotes inside Agent(...)
 # prompt parameters; documentation regions use the unescaped form.
 TOOLSEARCH_LOAD = 'ToolSearch \\"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\\"'
 TOOLSEARCH_LITERAL = 'ToolSearch "select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage"'
-LEGACY_WORKAROUND = "run_in_background: false"
-_AGENT_PARAMETER = re.compile(r"(?<![\w-])(?:run_in_background|background)\s*[:=]")
+SPAWN_FLAG = "run_in_background: false"
+# The condition, with backticks stripped. The pins compare the whole form at
+# each site: the bare condition would also match "never pass when ...".
+_CONDITION = "when the live Agent schema has this parameter, otherwise leave it out"
+_FENCED_RULE = f"pass {_CONDITION}"
+_INLINE_RULE = f"Pass {SPAWN_FLAG} {_CONDITION}."
+_FLAG_VALUE = re.compile(r"(?<![\w-])run_in_background\s*[:=]\s*(\w+)")
 _AGENT_BACKGROUND_PARAMETER = re.compile(r"(?<![\w-])background\s*[:=]")
-_LEGACY_NOTE_HEADING = "### Legacy non-TTY compatibility note"
+_SPAWN_FLAG_HEADING = "### Spawn flag for specialist dispatches"
+
+_QUOTED = r'"(?:\\.|[^"\\])*"'
+_AGENT_OPEN = re.compile(r"(?<![\w.])Agent\(")
+# One call: quoted strings are skipped whole, so a bracket in a prompt does not
+# end it; one level of unquoted brackets is allowed.
+_AGENT_CALL = re.compile(
+    _AGENT_OPEN.pattern + rf'((?:[^()"]|{_QUOTED}|\([^()]*\))*)\)')
+_COLD_REVIEWER = ("commands/peer-review.md", 'description="Cold diff-only review"')
 
 # Measured per-file baseline of Agent dispatch sites (13 total).
 EXPECTED_AGENT_SITES = {
@@ -92,10 +113,10 @@ EXPECTED_AGENT_SITES = {
 _RECOVERY_BRANCHES = (
     ("A. **Load deferred tools.**", TOOLSEARCH_LITERAL),
     ("B. **Check the lead session.**", "start the required new session"),
-    ("C. **Compare the call with the live Agent schema.**", "non-interactive `-p`"),
+    ("C. **Compare the call with the live Agent schema.**", "go straight to F and skip D and E"),
     ("D. **Confirm named-teammate creation and addressability.**", "ordinary subagent"),
     ("E. **Apply display-mode inheritance.**", "`--settings`"),
-    ("F. **Use the legacy-only branch only after A–E.**", "single operational legacy note"),
+    ("F. **Replace a teammate spawned without the flag, once.**", "do not respawn: go to G"),
     ("G. **Relay residual structured content.**", "`SendMessage` reaches `team-lead` or `main`"),
     ("H. **Stop on messaging failure.**", "team-formation/messaging"),
 )
@@ -116,6 +137,9 @@ _RECOVERY_ROLE_CONTROLS = (
     ), ("the teammate must restart the session", "the teammate restarts the session")),
     ((
         "The lead compares its dispatch with the live schema",
+        "If the schema has `run_in_background` and the dispatch left out "
+        "`run_in_background: false`, go straight to F and skip D and E.",
+        "non-interactive `-p`",
         "The lead corrects `Task(...)`",
         "the teammate does not rewrite the lead's call.",
     ), ("the teammate rewrites the lead's call", "the teammate must rewrite the lead's call")),
@@ -129,9 +153,16 @@ _RECOVERY_ROLE_CONTROLS = (
         "then corrects launch configuration before replacement; the teammate does not change it.",
     ), ("the teammate changes launch configuration", "the teammate must change launch configuration")),
     ((
-        "only the lead follows the single operational legacy note",
-        "the teammate never applies legacy dispatch.",
-    ), ("the teammate applies legacy dispatch", "the teammate must apply legacy dispatch")),
+        "Do this only when the live schema has `run_in_background` and the "
+        "failed spawn left out `run_in_background: false`.",
+        "The lead stops the failed teammate by name with `TaskStop`",
+        "leaves its tasks open under the same owner",
+        "spawns one replacement with the same name and prompt plus `run_in_background: false`.",
+        "The lead sends nothing to that name between the stop and the respawn.",
+        "If the failed spawn already carried the flag, the schema lacks the parameter, "
+        "or the replacement also lacks Task tools, do not respawn: go to G.",
+        "The teammate never changes the dispatch.",
+    ), ("the teammate changes the dispatch", "the teammate must change the dispatch")),
     (("the teammate relays the teachback/HANDOFF content and the lead writes metadata.",), ()),
     ((
         "the teammate cannot relay and stops/idles.",
@@ -147,7 +178,8 @@ _ROOT_ROLE_MARKERS = (
     "compare the dispatch with the live Agent schema",
     "confirm registration and addressability",
     "then apply display-mode inheritance",
-    "Only the lead may use the guarded legacy branch",
+    "Only the lead may replace a teammate, once, when the live schema has the "
+    "spawn flag and the dispatch left it out",
     "the teammate relays the structured content for the lead to write",
     "the teammate stops and the lead reports the team-formation/messaging blocker",
 )
@@ -155,6 +187,19 @@ _ROOT_ROLE_MARKERS = (
 _STALE_SCHEMA_CLAIMS = (
     "Prose says a parameter is not available, parameter list shows it: PASS IT.",
     "Dispatch template and parameter list disagree: that is a FINDING. Report it. Do not select one.",
+)
+
+# Wording that sent the lead back to a spawn without the flag, or tied the flag
+# to an old runtime. Each pattern has a removed phrase that it must still catch.
+_STALE_STEERING = (
+    (r"flagless", "follow the current named flagless contract"),
+    (r"older[ \w-]{0,12}(?:non-TTY|runtime|environment|harness)",
+     "For an older non-TTY runtime exhibiting the symptom"),
+    (r"legacy[- ](?:only|branch|note|dispatch|non-TTY)",
+     "the ordered legacy branch only when every guard matches"),
+    (r"spawn-mode cause", "rather than inferring a spawn-mode cause"),
+    (r"schema presence alone", "schema presence alone selects neither"),
+    (r"expressibility, not necessity", "Schema presence is expressibility, not necessity"),
 )
 
 _STALE_FIRST_SPAWN_CLAIMS = (
@@ -208,7 +253,7 @@ def _current_recovery_regions() -> dict[str, str]:
         "plugin README": _section(
             _read(_PLUGIN_README),
             "### Current Agent Team dispatch recovery",
-            _LEGACY_NOTE_HEADING,
+            _SPAWN_FLAG_HEADING,
         ),
         "root README": _section(
             _read(_ROOT_README),
@@ -250,6 +295,10 @@ def _collapsed(text: str) -> str:
     return " ".join(text.split())
 
 
+def _plain(text: str) -> str:
+    return _collapsed(text.replace("`", ""))
+
+
 def _root_first_spawn_summary(text: str) -> str:
     return _section(
         text,
@@ -268,29 +317,57 @@ def _runbook_arms() -> dict[str, str]:
     }
 
 
-def _agent_dispatch_sites(text: str) -> list[tuple[int, str]]:
-    """Enumerate Agent(...) DISPATCH FORM sites: a line that is exactly
-    `Agent(` opening a paren-balanced block, or an inline `Agent(name="..."`
-    call. Prose mentions (`Agent()`, `Agent(subagent_type=...)`, the elided
-    `Agent(name=...,` shape in the MANDATORY blockquote, the HARD-RULE block)
-    match neither shape and are excluded by construction — the inline matcher
-    requires a QUOTED argument value, which only a real call site carries."""
-    sites: list[tuple[int, str]] = []
-    lines = text.split("\n")
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        if line.strip() == "Agent(":
-            depth = line.count("(") - line.count(")")
-            start = i
-            while depth > 0 and i + 1 < len(lines):
-                i += 1
-                depth += lines[i].count("(") - lines[i].count(")")
-            sites.append((start + 1, "\n".join(lines[start : i + 1])))
-        elif 'Agent(name="' in line:
-            sites.append((i + 1, line))
-        i += 1
-    return sites
+def _agent_dispatch_sites(text: str) -> list[tuple[int, str, str]]:
+    """Every Agent(...) call that sets real argument values, as (1-based line,
+    arguments, rest of the call's last line). `Agent()`, `Agent(...)` and
+    shapes with elided `=...` values are mentions, not sites."""
+    calls = list(_AGENT_CALL.finditer(text))
+    assert len(calls) == len(_AGENT_OPEN.findall(text)), "an Agent( call does not close"
+    return [
+        (text.count("\n", 0, call.start()) + 1, call[1], text[call.end():].split("\n", 1)[0])
+        for call in calls
+        if "=" in _unquoted(call[1]) and "=..." not in _unquoted(call[1])
+    ]
+
+
+def _unquoted(args: str) -> str:
+    """The arguments with every quoted value blanked: prompt text is no argument."""
+    return re.sub(_QUOTED, '""', args)
+
+
+def _specialist_sites():
+    """(rel, line, arguments, rest) for each shipped site but the cold reviewer."""
+    return [
+        (rel, *site)
+        for rel, *site in _all_sites()
+        if not _is_cold_reviewer(rel, site[1])
+    ]
+
+
+def _all_sites():
+    return [
+        (path.relative_to(_REPO_ROOT).as_posix().removeprefix("pact-plugin/"), *site)
+        for path in _SHIPPED_FILES
+        for site in _agent_dispatch_sites(_read(path))
+    ]
+
+
+def _is_cold_reviewer(rel: str, args: str) -> bool:
+    return rel == _COLD_REVIEWER[0] and _COLD_REVIEWER[1] in args
+
+
+def _rule_fault(args: str, rest: str) -> str | None:
+    """What a specialist site lacks of the spawn flag rule, or None."""
+    code = _unquoted(args)
+    values = _FLAG_VALUE.findall(code)
+    if values != ["false"]:
+        return f"run_in_background values are {values}, not one false"
+    if "\n" in args:
+        line = next(line for line in code.split("\n") if "run_in_background" in line)
+        ruled = line.partition("#")[2].strip() == _FENCED_RULE
+    else:
+        ruled = _plain(rest).startswith(_INLINE_RULE)
+    return None if ruled else "the flag's condition is missing or reworded"
 
 
 def _sites_with_citation(lines: list[str], pattern: re.Pattern) -> list[tuple[int, bool]]:
@@ -305,48 +382,61 @@ def _sites_with_citation(lines: list[str], pattern: re.Pattern) -> list[tuple[in
 
 
 class TestCurrentAgentDispatchContract:
-    """Current Agent Team calls are named, flagless, and ToolSearch-enabled."""
-
-    def _collect(self):
-        per_file = {}
-        for path in _AGENT_SURFACE_FILES:
-            sites = _agent_dispatch_sites(_read(path))
-            if sites:
-                per_file[_rel(path)] = sites
-        return per_file
+    """Agent Team calls are named, ToolSearch-enabled and carry the flag rule."""
 
     def test_census_baseline_is_13_sites(self):
-        per_file = self._collect()
-        assert {k: len(v) for k, v in per_file.items()} == EXPECTED_AGENT_SITES
+        assert Counter(rel for rel, *_ in _specialist_sites()) == EXPECTED_AGENT_SITES
 
     def test_inline_and_multiline_sites_are_both_scanned(self):
-        blocks = [
-            block for sites in self._collect().values() for _, block in sites
-        ]
-        assert any("\n" not in block for block in blocks)
-        assert any("\n" in block for block in blocks)
+        assert {"\n" in args for _, _, args, _ in _specialist_sites()} == {True, False}
 
-    def test_every_site_omits_legacy_agent_parameters(self):
-        for rel, sites in self._collect().items():
-            for lineno, block in sites:
-                assert not _AGENT_PARAMETER.search(block), (
-                    f"{rel}:{lineno} carries an Agent execution-mode parameter"
-                )
+    def test_every_site_carries_the_spawn_flag_and_its_condition(self):
+        sites = _specialist_sites()
+        assert sites
+        faults = [
+            f"{rel}:{lineno}: {fault}" for rel, lineno, args, rest in sites
+            if (fault := _rule_fault(args, rest))
+        ]
+        assert not faults, "\n".join(faults)
+
+    @pytest.mark.parametrize("text", [
+        'Agent(\n  name="x",\n  prompt="run_in_background: false"\n)',
+        'Agent(\n  run_in_background: true,  # ' + _FENCED_RULE + '\n  prompt="y"\n)',
+        'Agent(\n  run_in_background: false,\n  prompt="y"\n)',
+        'Agent(\n  run_in_background: false,  # never ' + _FENCED_RULE + '\n  prompt="y"\n)',
+        '`Agent(subagent_type="x", run_in_background: false, prompt="a (b")` now.',
+        '`Agent(subagent_type="x", run_in_background: false, prompt=<p>)` Do not p' + _INLINE_RULE[1:],
+    ], ids=["only-in-prompt", "true", "no-condition", "negated", "inline-no-condition",
+            "inline-negated"])
+    def test_an_unruled_site_is_found_and_faulted(self, text):
+        [(_, args, rest)] = _agent_dispatch_sites(text)
+        assert _rule_fault(args, rest)
 
     def test_every_site_is_named_and_team_scoped(self):
-        for rel, sites in self._collect().items():
-            for lineno, block in sites:
-                assert re.search(r"(?<![\w-])name=", block), (
-                    f"{rel}:{lineno} lacks an explicit name parameter"
-                )
-                assert "team_name=" in block, f"{rel}:{lineno} lacks team_name"
+        for rel, lineno, args, _ in _specialist_sites():
+            assert re.search(r"(?<![\w-])name=", _unquoted(args)), (
+                f"{rel}:{lineno} lacks an explicit name parameter"
+            )
+            assert "team_name=" in args, f"{rel}:{lineno} lacks team_name"
+            assert not _AGENT_BACKGROUND_PARAMETER.search(_unquoted(args)), (
+                f"{rel}:{lineno} passes a frontmatter key as an Agent argument"
+            )
 
     def test_every_site_teaches_the_toolsearch_load(self):
-        for rel, sites in self._collect().items():
-            for lineno, block in sites:
-                assert TOOLSEARCH_LOAD in block, f"{rel}:{lineno} lacks the load line"
+        for rel, lineno, args, _ in _specialist_sites():
+            assert TOOLSEARCH_LOAD in args, f"{rel}:{lineno} lacks the load line"
 
-    def test_mandatory_agent_template_is_named_team_scoped_and_flagless(self):
+    def test_the_cold_reviewer_is_the_one_exempt_site(self):
+        cold = [args for rel, _, args, _ in _all_sites() if _is_cold_reviewer(rel, args)]
+        assert len(cold) == 1
+        assert not re.search(
+            r"(?<![\w-])(?:name|team_name|run_in_background)\s*[:=]", _unquoted(cold[0]))
+        assert (
+            "Leave run_in_background out of this call even when the live Agent schema has it."
+            in _plain(_read(_PLUGIN_ROOT / _COLD_REVIEWER[0]))
+        )
+
+    def test_mandatory_agent_template_states_the_rule(self):
         region = _section(
             _read(_PERSONA), "## 11. Agent Teams Dispatch", "**Teachback-Gated Dispatch**"
         )
@@ -356,42 +446,48 @@ class TestCurrentAgentDispatchContract:
             'team_name="{team_name}"',
             "subagent_type=...",
             "description=...",
-            "prompt=...",
+            f"{SPAWN_FLAG}, prompt=...",
         ):
             assert marker in region, f"MANDATORY Agent template lacks {marker!r}"
-        assert not _AGENT_PARAMETER.search(region), (
-            "MANDATORY Agent template carries an execution-mode parameter"
-        )
+        assert not _AGENT_BACKGROUND_PARAMETER.search(region)
+        for marker in (
+            f"**Spawn flag**: {_INLINE_RULE}",
+            "The schema check is the whole test: do not decide by harness, runtime version or memory.",
+        ):
+            assert marker in _plain(region), f"spawn flag paragraph lacks {marker!r}"
 
-    def test_schema_disagreement_uses_contract_not_mechanical_key_selection(self):
+    def test_schema_disagreement_names_the_spawn_flag_as_the_settled_case(self):
         region = _section(
             _read(_PERSONA), "#### Which signal governs a tool call", "#### First-spawn verification"
         )
         for marker in (
             "parameter is expressible, not required",
             "never pass it merely because it appears in the schema",
+            "when the parameter list has `run_in_background`, a specialist dispatch passes `false`.",
             "FINDING to diagnose, not a prohibition on choosing",
-            "follow the current named flagless contract",
-            "ordered legacy branch only when every guard matches",
-            "schema presence alone selects neither",
+            "when the parameter list lacks `run_in_background`, leave it out and report nothing.",
         ):
             assert marker in region, f"schema-selection contract lacks {marker!r}"
         for stale in _STALE_SCHEMA_CLAIMS:
             assert stale not in region, f"schema-selection contract retains {stale!r}"
+
+    @pytest.mark.parametrize("path", [_STATE_RECOVERY, _SSOT], ids=lambda path: path.name)
+    def test_team_split_recovery_spawns_the_secretary_with_the_ruled_call(self, path):
+        assert (
+            "spawn the secretary with bootstrap Step 2's Agent call, as every spawn "
+            "of the secretary in this item does" in _plain(_read(path))
+        )
 
 
 class TestNoTouchSurfacesSurvive:
     """Pre-decided dispositions (spec §6) pinned affirmatively."""
 
     def test_persona_bash_watcher_flag_survives_exactly_twice(self):
-        persona = _read(_PERSONA)
         # Two canonical homes: the watcher-launch instruction in §5
         # "Instrument the wait", and the teammate-deliverable arming sentence
-        # appended to that same paragraph.
-        assert persona.count("run_in_background: true") == 2
-        # And it is NOT inside any dispatch site (different semantic).
-        for _, block in _agent_dispatch_sites(persona):
-            assert "run_in_background: true" not in block
+        # appended to that same paragraph. The dispatch pins hold every Agent
+        # site to false.
+        assert _read(_PERSONA).count("run_in_background: true") == 2
 
 
 class TestCurrentRecoveryContract:
@@ -401,7 +497,7 @@ class TestCurrentRecoveryContract:
         for name, region in _current_recovery_regions().items():
             branches = _recovery_branch_slices(region)
             for heading, control in _RECOVERY_BRANCHES:
-                assert control in branches[heading], (
+                assert control in _collapsed(branches[heading]), (
                     f"{name} {heading} lacks its own control {control!r}"
                 )
 
@@ -427,10 +523,10 @@ class TestCurrentRecoveryContract:
             "load deferred tools",
             "check the lead session",
             "live Agent schema",
-            "named, interactive teammate",
+            "named teammate requirements",
             "registration and addressability",
             "display-mode inheritance",
-            "guarded legacy branch",
+            "Only the lead may replace a teammate, once",
             "`SendMessage` reaches the lead",
             "messaging also fails",
         )
@@ -453,54 +549,43 @@ class TestCurrentRecoveryContract:
             for marker in forbidden:
                 assert marker not in summary, f"first-spawn summary has role confusion {marker!r}"
 
-    def test_current_regions_exclude_legacy_keys_and_flag_respawn(self):
+    def test_recovery_regions_offer_no_other_flag_value(self):
         for name, region in _current_recovery_regions().items():
-            assert "run_in_background" not in region, f"{name} retains a legacy key"
+            assert set(_FLAG_VALUE.findall(region)) == {"false"}, name
             assert not _AGENT_BACKGROUND_PARAMETER.search(region), (
                 f"{name} permits an Agent background replacement"
             )
-            assert "with the flag" not in region.lower(), (
-                f"{name} retains flag-first respawn guidance"
-            )
 
 
-class TestLegacyBoundaries:
-    """The only operational exception is ordered, scoped, and non-current."""
+class TestNoStaleSpawnSteering:
+    """No shipped text prefers a spawn without the flag or dates the rule."""
 
-    def test_plugin_legacy_note_has_the_ordered_guard(self):
-        note = _section(_read(_PLUGIN_README), _LEGACY_NOTE_HEADING, "## What You Get")
-        ordered = (
-            "1. Confirm that the runtime is an older non-TTY environment",
-            "2. Complete current recovery branches A–E.",
-            "3. Confirm that the live Agent schema exposes `run_in_background`.",
-            f"4. Only then, the measured #1658 `{LEGACY_WORKAROUND}` workaround MAY be used.",
-            "5. Verify the result with a post-spawn `TaskList` check",
-        )
-        positions = []
-        for marker in ordered:
-            assert marker in note, f"legacy guard lacks {marker!r}"
-            positions.append(note.index(marker))
-        assert positions == sorted(positions)
-        assert "full teachback → work → HANDOFF → completion ceremony" in note
-        assert "expressibility, not necessity" in note
-        assert "not current dispatch guidance" in note
-        assert "neither satisfies this branch nor proves lifecycle support or justifies respawn" in note
-        assert note.count(LEGACY_WORKAROUND) == 1
-        assert not _AGENT_BACKGROUND_PARAMETER.search(note)
+    @staticmethod
+    def _scanned():
+        texts = {path: _read(path) for path in _SHIPPED_FILES}
+        runbook = _read(_RUNBOOK)
+        history = _section(runbook, "## §4 Historical evidence", "## §5 Desktop arm")
+        texts[_RUNBOOK] = runbook.replace(history, "")
+        return texts
 
-    def test_plugin_readme_outside_legacy_note_has_no_agent_key(self):
-        text = _read(_PLUGIN_README)
-        _section(text, _LEGACY_NOTE_HEADING, "## What You Get")
-        current = text.split(_LEGACY_NOTE_HEADING, 1)[0] + text.split("## What You Get", 1)[1]
-        assert "run_in_background" not in current
-        assert not _AGENT_BACKGROUND_PARAMETER.search(current)
+    def test_no_shipped_text_carries_stale_steering(self):
+        texts = self._scanned()
+        assert {_PERSONA, _SSOT, _AGENT_TEAMS_SKILL, _PLUGIN_README, _ROOT_README} <= set(texts)
+        stale = [
+            f"{path.relative_to(_REPO_ROOT)}: {hit[0]!r}"
+            for path, text in texts.items()
+            for pattern, _ in _STALE_STEERING
+            for hit in re.finditer(pattern, _plain(text), re.IGNORECASE)
+        ]
+        assert not stale, "\n".join(stale)
 
-    def test_root_readme_has_no_legacy_region_or_agent_key(self):
-        root = _read(_ROOT_README)
-        assert _LEGACY_NOTE_HEADING not in root
-        assert "expressibility, not necessity" not in root
-        assert "run_in_background" not in root
-        assert not _AGENT_BACKGROUND_PARAMETER.search(root)
+    @pytest.mark.parametrize("pattern, removed", _STALE_STEERING)
+    def test_each_stale_pattern_catches_the_phrase_it_replaced(self, pattern, removed):
+        assert re.search(pattern, removed, re.IGNORECASE)
+
+    def test_plugin_readme_states_the_rule(self):
+        section = _section(_read(_PLUGIN_README), _SPAWN_FLAG_HEADING, "## What You Get")
+        assert f"follows one rule: pass {SPAWN_FLAG} {_CONDITION}." in _plain(section)
 
     def test_runbook_history_is_dated_and_not_current_guidance(self):
         history = _section(
@@ -509,7 +594,7 @@ class TestLegacyBoundaries:
         for marker in (
             "#1658",
             "2.1.303",
-            LEGACY_WORKAROUND,
+            SPAWN_FLAG,
             "not current dispatch guidance",
         ):
             assert marker in history, f"historical region lacks {marker!r}"
@@ -517,11 +602,16 @@ class TestLegacyBoundaries:
 
 
 class TestCurrentProbeArms:
-    """Current ARM slices are flagless and retain their positive controls."""
+    """Current ARM slices follow the flag rule and retain their positive controls."""
 
-    def test_current_arms_omit_legacy_parameters_and_keep_controls(self):
+    def test_runbook_states_the_rule_and_when_the_cloud_arm_is_required(self):
+        intro = _plain(_read(_RUNBOOK).split("## §0", 1)[0])
+        assert f"pass {SPAWN_FLAG} {_CONDITION}." in intro
+        assert "needs ARM 2 before merge, at the final commit that changes behavior." in intro
+
+    def test_current_arms_follow_the_flag_rule_and_keep_controls(self):
         for name, arm in _runbook_arms().items():
-            assert "run_in_background" not in arm, f"{name} retains a legacy key"
+            assert "apply the spawn flag rule" in _plain(arm), f"{name} ignores the flag rule"
             assert not _AGENT_BACKGROUND_PARAMETER.search(arm), (
                 f"{name} permits an Agent background replacement"
             )
@@ -540,6 +630,20 @@ class TestCurrentProbeArms:
         arm = _runbook_arms()["ARM 2"]
         for marker in ("full teachback", "`metadata.handoff`", "lead accepts and completes"):
             assert marker in arm, f"ARM 2 lacks ceremony marker {marker!r}"
+
+    def test_cloud_arm_reads_a_missing_control_as_no_evidence(self):
+        arm = _plain(_runbook_arms()["ARM 2"])
+        for marker in (
+            "If arm 1 also loads all five, the run does not show that the flag helped",
+            "arms 0 to 3 are NOT-EXERCISED, not passed",
+        ):
+            assert marker in arm, f"ARM 2 lacks reading {marker!r}"
+
+    def test_the_first_cloud_paste_does_not_name_the_flag(self):
+        # Naming it would teach the lead the answer the as-shipped arm tests for.
+        paste = _section(_runbook_arms()["ARM 2"], "Paste 1:", "Paste 2:")
+        assert "/PACT:bootstrap" in paste
+        assert not re.search(r"run_in_background|\bflag\b|foreground", paste, re.IGNORECASE)
 
 
 class TestDocPathSitesCiteTheRealignedName:

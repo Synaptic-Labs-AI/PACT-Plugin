@@ -478,6 +478,9 @@ COVERED = {
         "is pull-only at the platform level": "CA-28",
         # The lead corrects a call written as `Task(...)`; it does not make one.
         "The lead corrects `Task(...)`": None,
+        # One line, two calls: the stop of the failed teammate, then its respawn.
+        "**Replace a teammate spawned without the flag, once.**": "CA-56a",
+        "spawns one replacement with the same name and prompt": "CA-17/respawn",
         "**Stop on messaging failure.**": None,
         "### Acceptance — two-call atomic pair": "CA-27",
         "### Rejection — two-call atomic pair": "CA-36",
@@ -510,6 +513,7 @@ COVERED = {
         "**Checkpoint**: Reaching for `Agent(subagent_type=...)`": "CA-150/spawn",
         "Include multiple `Agent` tool calls": "CA-150/spawn",
         "Specialists are spawned as teammates via": "CA-150/spawn",
+        "**Spawn flag**: Pass `run_in_background: false`": "CA-150/spawn",
         "**NEVER** use plain `Agent(subagent_type=...)`": "CA-150/spawn",
         "the peer-review cold reviewer is not a specialist dispatch": "CA-150/spawn",
         "Every specialist dispatch is a Task A (TEACHBACK) + Task B (primary work": "CA-150/spawn",
@@ -518,8 +522,11 @@ COVERED = {
         '`TaskUpdate(A_id, owner="{name}", addBlocks=[B_id])`': "CA-150/wire",
         '`TaskUpdate(B_id, owner="{name}", addBlockedBy=[A_id])`': "CA-150/wire",
         '`Agent(name="{name}", team_name="{team_name}", subagent_type="pact-{type}"': "CA-150/spawn",
-        "After your first specialist spawn in a session": None,
+        "After your first spawn in a session": None,
         "**Compare the call with the live Agent schema.**": None,
+        # One line, two calls: the stop of the failed teammate, then its respawn.
+        "**Replace a teammate spawned without the flag, once.**": "CA-56a",
+        "spawns one replacement with the same name and prompt": "CA-17/respawn",
         "**Relay residual structured content.**": "CA-22",
         "**Stop on messaging failure.**": None,
         '`TaskStop("{teammate_name}")` is the termination primitive': "CA-56a",
@@ -987,6 +994,7 @@ RETIRED_COMMANDS = {
 NOT_SHELL = {
     "CA": frozenset({
         "ToolSearch \"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage\"",
+        "run_in_background: false",  # an Agent argument, not a command
         "{config_dir}/pact-sessions/<project>/<session id>",  # the path {session_dir} has, not a command
         "TaskUpdate(taskId, status=\"completed\")",
         "SendMessage(to=\"<teammate>\", \"[team-lead→<teammate>] Task #<id> accept…",
@@ -1057,7 +1065,8 @@ NOT_SHELL = {
         "LOCK UNAVAILABLE",
         "\"source\": \"wrap-up\"",
         "\"pr_state\": \"MERGED\"",
-        "Agent(name=..., team_name=\"{team_name}\", subagent_type=..., description=..., prompt=...)",
+        "Agent(name=..., team_name=\"{team_name}\", subagent_type=..., description=..., run_in_background: false, prompt=...)",
+        "run_in_background: false",  # an Agent argument, not a command
         "TaskCreate(subject=\"{name}: TEACHBACK for {topic}\", description=\"<teac…",
         "TaskCreate(subject=\"{name}: {primary work subject}\", description=\"<ful…",
         "TaskUpdate(A_id, owner=\"{name}\", addBlocks=[B_id])",

@@ -18,6 +18,26 @@ column 0. Inside a section use `###` or deeper; an `## [Unreleased]` heading
 goes only above the newest version. Every PR checks the whole file with
 `.github/scripts/check-release-notes.sh`.
 
+## v4.9.12: cloud teammates get their Task tools again
+
+### Summary
+
+In a Claude Code cloud session, teammates started by PACT, the session secretary included, could come up without `TaskCreate`, `TaskUpdate`, `TaskList` and `TaskGet`. They could not read their task, submit a teachback or store a HANDOFF. PACT now tells the lead to pass `run_in_background: false` on every specialist spawn when its `Agent` tool has that parameter, and to leave it out when it does not. You do not need to change any setting. Refs issue #1774.
+
+### What landed
+
+- Spawn templates: all 13 specialist spawn templates, in the orchestrator persona and six commands (`bootstrap`, `comPACT`, `orchestrate`, `peer-review`, `plan-mode`, `rePACT`), show the argument together with the condition for using it. The condition is the lead's own `Agent` tool schema, not the Claude Code version and not whether the session is local or cloud.
+- Orchestrator persona: states the rule once in full, tells the lead to put every ready spawn in one message, and checks the first spawn of a session, which is the secretary, for missing Task tools.
+- Recovery steps for a teammate with missing Task tools: when the spawn left the argument out although the tool has it, the lead stops that teammate and starts one replacement under the same name. If the replacement also lacks the tools, the lead does not try again and relays the teammate's work instead. All copies of these steps changed together.
+- Team-split recovery: starting the secretary again now points to the same spawn template as bootstrap.
+- Cold reviewer in peer review: its spawn instructions now say to leave the argument out. It is told not to use Task tools, and the lead needs the spawn to return at once.
+- Plugin README: the note that limited the argument to older runtimes is replaced by the current rule.
+- Tests and runbook: `tests/test_non_tty_pins.py` now requires the argument and its condition in every specialist spawn template, and fails on text that brings back the old advice. The live-probe runbook gains cloud arms that compare a spawn with and without the argument, and requires them before a merge that changes how teammates are spawned.
+
+### Why
+
+PACT v4.8.5 added this argument to fix the same fault. A later release removed it because the `Agent` tool in an interactive terminal session no longer had the parameter. Cloud sessions still have it, and there the fault came back. Checking the tool's own schema covers both cases.
+
 ## v4.9.11: sweep dead sessions' review scratch, let prune remove the whole root
 
 ### Summary
