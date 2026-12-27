@@ -433,6 +433,27 @@ class TestLeaseLifecycle:
         assert proc.returncode == 1
         assert payload["reasons"] == ["lease_held"]
 
+    def test_begin_append_failure_does_not_strand_lease(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        h.state_dir.mkdir(parents=True, exist_ok=True)
+        (h.state_dir / "ledger.jsonl").mkdir()
+        proc, payload = h.run("begin")
+        assert proc.returncode == 3
+        assert payload["error"] == "state_unwritable"
+        state_path = h.state_dir / "state.json"
+        if state_path.exists():
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            assert not state.get("lease")
+        proc, payload = h.run("begin")
+        assert proc.returncode == 3
+        assert payload["error"] == "state_unwritable"
+        assert payload.get("reasons") != ["lease_held"]
+        (h.state_dir / "ledger.jsonl").rmdir()
+        token, begin = _begin(h)
+        assert token
+        assert begin["reclaimed"] is False
+
     def test_unknown_token_writes_fail_lease_lost(self, tmp_path):
         repo, main_sha = _setup_repo(tmp_path)
         h = Harness(tmp_path, repo, _state(main_sha))
@@ -834,6 +855,53 @@ class TestSelectionFlows:
         assert payload["parked_for_other"][0]["tried"] == "tried"
         assert "issue:2" in payload["text"]
         assert "Parked for another need" in payload["text"]
+        assert "tried: tried" in payload["text"]
+
+    def test_parked_answered_pr_pre_gate_reselects(self, tmp_path):
+        policy = _policy_text(motions='["backlog"]')
+        repo, base_sha, head_sha = _feat_repo(
+            tmp_path,
+            files={"src/a.txt": "hello\n", "src/secret.key": "data\n"},
+            policy_text=policy,
+        )
+        state = _pr_state(base_sha, head_sha)
+        state["pr_list"] = [_open_pr_entry(12, head_sha, base_sha)]
+        state["api"]["repos/owner/repo/pulls/12/files?per_page=100&page=1"] = [
+            {"filename": "src/a.txt"},
+            {"filename": "src/secret.key"},
+        ]
+        h = Harness(tmp_path, repo, state)
+        token, _ = _begin(h)
+        proc, created = h.run(
+            "job", "--token", token, "--item", "pr:12", "--motion", "backlog",
+            "--title", "PR 12", "--pr", 12, "--stage", "implemented",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        job_id = created["job_id"]
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert "boundary:secrets" in payload["reasons"]
+        assert not any(row["event"] == "gate" for row in h.ledger_rows())
+        proc, payload = h.run(
+            "park", "--token", token, "--item", "pr:12", "--needs", "boundary",
+            "--tried", "checked", "--recommendation", "retry",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run(
+            "job-end", "--token", token, "--job", job_id, "--outcome", "parked"
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, proc.stderr
+        assert payload["action"] == "none"
+        proc, payload = h.run("answer", "--item", "pr:12", "--text", "retry now")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, proc.stderr
+        assert payload["action"] == "start"
+        assert payload["item"]["item_key"] == "pr:12"
+        assert payload["item"]["motion"] == "backlog"
+        assert payload["item"]["owner_answer"]["text"] == "retry now"
 
 
 # ---------------------------------------------------------------------------

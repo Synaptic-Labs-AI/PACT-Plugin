@@ -10,11 +10,11 @@ import copy
 import os
 import shlex
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
+from helpers import CHILD_PYTHON
 import auto_mode
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -428,7 +428,7 @@ class TestInstructionTestsCheck:
             "#!/bin/sh\n"
             'if [ "$1" = "-P" ] && [ "$2" = "-" ]; then\n'
             "  shift 2\n"
-            f"  exec {shlex.quote(sys.executable)} -P - \"$@\"\n"
+            f"  exec {shlex.quote(CHILD_PYTHON)} -P - \"$@\"\n"
             "fi\n"
             "printf '%s\\n' \"$@\"\n",
             encoding="utf-8",

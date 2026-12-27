@@ -200,6 +200,8 @@ RELEASE_PATHS = frozenset(
     }
 )
 
+# Non-root requirements files match by basename for stack classification, but
+# only these exact paths are parsed as major-update manifests.
 MAJOR_UPDATE_EXACT_PATHS = frozenset(
     {"bench/constraints.txt", "pact-plugin/telegram/requirements.txt"}
 )
@@ -210,6 +212,7 @@ MAJOR_UPDATE_BASENAMES = frozenset(
         "constraints-ci.txt",
         "package.json",
         "package-lock.json",
+        "npm-shrinkwrap.json",
         "pnpm-lock.yaml",
         "yarn.lock",
         "Cargo.toml",
@@ -221,6 +224,7 @@ MAJOR_UPDATE_BASENAMES = frozenset(
 
 TEST_PATH_GLOBS = (
     "**/test_*.py",
+    "**/*_test.py",
     "**/tests/**",
     "bench/tests/**",
     "pact-plugin/skills/*/test_*.py",
@@ -282,9 +286,9 @@ CI_SCRIPT_JUDGE_GLOBS = (
 
 STACK_DEPENDENCY_BOT_LOGINS = ("dependabot[bot]", "renovate[bot]")
 
-SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
-SLUG_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-HOST_RE = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
+SHA_RE = re.compile(r"^[0-9a-fA-F]{40}\Z")
+SLUG_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+\Z")
+HOST_RE = re.compile(r"^[a-z0-9][a-z0-9.-]*\Z")
 
 _DATA_DELETION_PATTERNS = (
     re.compile(r"DROP\s+(?:TABLE|COLUMN|DATABASE)\b"),
@@ -302,7 +306,10 @@ _SECRET_PATTERNS = (
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     re.compile(
         r"(?i)(?:api[_-]?key|secret|password|access[_-]?token)\w*[\"']?\s*[:=]\s*"
-        r"(?:[\"'][^\"']{8,}[\"']|[A-Za-z0-9_+/=-]{12,})"
+        r"(?:[\"'][^\"']{8,}[\"']|"
+        r"(?!(?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Za-z_][A-Za-z0-9_]*\s*[\(\[{])"
+        r"(?=[A-Za-z0-9_+/=.!@#$%^&*~?|:\-]*[0-9+/=!@#$%^&*~?|:\-])"
+        r"[A-Za-z0-9_+/=.!@#$%^&*~?|:\-]{12,})"
     ),
     re.compile(r"\b(?:ghp_|gho_|github_pat_)\w+"),
 )
@@ -706,6 +713,7 @@ def _is_stack_dependency_path(path: str) -> bool:
         in {
             "package.json",
             "package-lock.json",
+            "npm-shrinkwrap.json",
             "pnpm-lock.yaml",
             "yarn.lock",
             "Cargo.toml",
@@ -1347,6 +1355,22 @@ def parked_unanswered(item_key: str, ledger: list[dict]) -> bool:
         if event in ("park", "answer"):
             state = event
     return state == "park"
+
+
+def parked_answered(item_key: str, ledger: list[dict]) -> bool:
+    """True when the item's latest park/answer state is answered."""
+    saw_park = False
+    answered = False
+    for row in ledger:
+        if row.get("item_key") != item_key:
+            continue
+        event = row.get("event")
+        if event == "park":
+            saw_park = True
+            answered = False
+        elif event == "answer":
+            answered = True
+    return saw_park and answered
 
 
 def latest_park_row(item_key: str, ledger: list[dict]):
@@ -2022,6 +2046,9 @@ def select_next(
     )
     merge_ready_prs = {entry["pr"] for entry in gate_state["fresh"]}
     stale_prs = {entry["pr"] for entry in gate_state["stale"]}
+    retryable_prs = set(stale_prs) | {
+        number for number in owned if parked_answered(f"pr:{number}", ledger)
+    }
 
     def is_non_default_base(number: int) -> bool:
         if not default_branch:
@@ -2036,7 +2063,7 @@ def select_next(
     stale_regate_available = any(
         not parked_unanswered(f"pr:{number}", ledger)
         and not is_non_default_base(number)
-        for number in stale_prs
+        for number in retryable_prs
     )
     if cap_blocked and not stale_regate_available:
         return {
@@ -2113,21 +2140,7 @@ def select_next(
             number = int(item_key.split(":", 1)[1])
         except ValueError:
             return False
-        return number in stale_prs
-
-    def parked_answered(item_key: str) -> bool:
-        saw_park = False
-        answered = False
-        for row in ledger:
-            if row.get("item_key") != item_key:
-                continue
-            event = row.get("event")
-            if event == "park":
-                saw_park = True
-                answered = False
-            elif event == "answer":
-                answered = True
-        return saw_park and answered
+        return number in retryable_prs
 
     def started(item: dict) -> dict:
         item = dict(item)
@@ -2281,7 +2294,7 @@ def select_next(
                         "number": number,
                         "labels": entry.get("labels") or [],
                         "author": entry.get("author") or "",
-                        "owned": number in owned and number not in stale_prs,
+                        "owned": number in owned and number not in retryable_prs,
                         "files": files,
                     }
                     if motion not in classify_motion(candidate, policy):
@@ -2306,7 +2319,7 @@ def select_next(
                     record_skip(key, motion, reason)
                 if reason:
                     continue
-                if key in all_job_keys and not parked_answered(key):
+                if key in all_job_keys and not parked_answered(key, ledger):
                     continue
                 return started(
                     {
@@ -2335,7 +2348,7 @@ def select_next(
                 record_skip(key, motion, reason)
             if reason:
                 continue
-            if key in all_job_keys and not parked_answered(key):
+            if key in all_job_keys and not parked_answered(key, ledger):
                 continue
             return started(
                 {
@@ -2707,13 +2720,41 @@ def _major_component(version: str):
     return int(match.group(1))
 
 
+def _adjust_exclusive_upper_bounds(text: str) -> str:
+    """Make an exclusive upper bound's highest admitted major explicit."""
+    def replace(match):
+        major = int(match.group(1))
+        numbers = [int(part) for part in re.findall(r"\d+", match.group(2) or "")]
+        minor = numbers[0] if numbers else 0
+        patch = numbers[1] if len(numbers) > 1 else 0
+        if minor == 0 and patch == 0:
+            return f"<{max(major - 1, 0)}.0.0"
+        return match.group(0)
+
+    return re.sub(r"<\s*(?!=)\s*v?(\d+)((?:\.\d+)*)", replace, text)
+
+
+def _version_key(version: str):
+    match = re.match(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?", version)
+    if match is None:
+        return (-1, -1, -1, version)
+    major, minor, patch = (int(part) if part is not None else 0 for part in match.groups())
+    return (major, minor, patch, version)
+
+
 def _version_from_spec(spec: str):
-    """(ok, version) for a dependency version spec; version may be None."""
+    """(ok, version) for a dependency version spec; version may be None.
+
+    Range specs yield the highest admitted/major-visible version token so a
+    widened range (``||``, comma/space bounds) cannot hide a higher major.
+    """
     if not isinstance(spec, str):
         return False, None
     text = spec.strip()
     if len(text) >= 2 and text[0] in ("'", '"') and text[-1] == text[0]:
         text = text[1:-1].strip()
+    if ";" in text:
+        text = text.split(";", 1)[0].strip()
     if text.lower() in _NO_VERSION_SPECS:
         return True, None
     lowered = text.lower()
@@ -2724,10 +2765,10 @@ def _version_from_spec(spec: str):
         return _version_from_spec(rest)
     if lowered.startswith(_SPEC_PROTOCOL_PREFIXES):
         return True, None
-    match = _VERSION_TOKEN_RE.search(text)
-    if match is None:
+    tokens = _VERSION_TOKEN_RE.findall(_adjust_exclusive_upper_bounds(text))
+    if not tokens:
         return False, None
-    return True, match.group(1)
+    return True, max(tokens, key=_version_key)
 
 
 def _split_top_level(text: str) -> list[str]:
@@ -2851,14 +2892,109 @@ def _manifest_kind(path: str) -> str:
     return "toml"
 
 
-def _cargo_section_dependency(line: str) -> str | None:
-    match = _CARGO_DEP_SECTION_RE.match(line.strip())
-    if match is None:
+def _unquote_toml_segment(segment: str) -> str:
+    if len(segment) >= 2 and segment[0] in ("'", '"') and segment[-1] == segment[0]:
+        return segment[1:-1]
+    return segment
+
+
+def _toml_header_segments(line: str):
+    stripped = line.strip()
+    if re.match(r"^\[\[[^\[\]]+\]\]$", stripped):
+        return []
+    if not (stripped.startswith("[") and stripped.endswith("]")) or stripped.startswith("[["):
         return None
-    return (match.group(1) or match.group(2) or match.group(3)).lower()
+    inner = stripped[1:-1].strip()
+    if not inner:
+        return None
+    segments = []
+    buf: list[str] = []
+    quote = None
+    escaped = False
+    for char in inner:
+        if escaped:
+            buf.append(char)
+            escaped = False
+            continue
+        if char == "\\" and quote == '"':
+            buf.append(char)
+            escaped = True
+            continue
+        if quote:
+            buf.append(char)
+            if char == quote:
+                quote = None
+            continue
+        if char in ("'", '"'):
+            quote = char
+            buf.append(char)
+            continue
+        if char == ".":
+            segment = "".join(buf).strip()
+            if not segment:
+                return None
+            segments.append(_unquote_toml_segment(segment))
+            buf = []
+            continue
+        buf.append(char)
+    if quote is not None:
+        return None
+    segment = "".join(buf).strip()
+    if not segment:
+        return None
+    segments.append(_unquote_toml_segment(segment))
+    return segments
 
 
-def _parse_manifest_line(line: str, kind: str, cargo_section: str | None = None):
+def _cargo_section_info(line: str):
+    segments = _toml_header_segments(line)
+    if segments is None:
+        return None
+    if not segments:
+        return ("other", None)
+    lowered = [segment.lower() for segment in segments]
+    dep_index = None
+    for index, segment in enumerate(lowered):
+        if segment in _CARGO_DEP_TABLES:
+            dep_index = index
+            break
+    if dep_index is None:
+        return ("other", None)
+    if dep_index == len(lowered) - 1:
+        return ("map", None)
+    if dep_index == len(lowered) - 2:
+        return ("table", lowered[-1])
+    return ("bad", None)
+
+
+def _cargo_section_dependency(line: str) -> str | None:
+    info = _cargo_section_info(line)
+    if info is not None and info[0] == "table":
+        return info[1]
+    return None
+
+
+def _looks_like_dependency_range(value: str) -> bool:
+    text = value.strip()
+    if len(text) >= 2 and text[0] in ("'", '"') and text[-1] == text[0]:
+        text = text[1:-1].strip()
+    if not text:
+        return False
+    if text[0] in "^~><=*":
+        return True
+    if "||" in text or "," in text:
+        return True
+    if text.lower().startswith(_SPEC_PROTOCOL_PREFIXES):
+        return True
+    return text.lower() in _NO_VERSION_SPECS
+
+
+def _parse_manifest_line(
+    line: str,
+    kind: str,
+    cargo_section: str | None = None,
+    cargo_dep_map: bool = False,
+):
     """(pairs, ok) for one manifest diff line.
 
     ok=False is the fail-closed case: the line is neither an unambiguous
@@ -2981,7 +3117,12 @@ def _parse_manifest_line(line: str, kind: str, cargo_section: str | None = None)
                 return [], False
             return [("version", version)], True
         if key in _METADATA_KEYS:
-            return [], True
+            if kind == "cargo" and cargo_dep_map:
+                pass
+            elif kind == "npm" and _looks_like_dependency_range(value):
+                pass
+            else:
+                return [], True
         if value.startswith("{"):
             ok, version = _parse_inline_table(value)
             if not ok:
@@ -3041,26 +3182,239 @@ def _is_effective_line(line: str) -> bool:
     return True
 
 
+def _lock_diff_pairs_for_lines(lines, kind: str):
+    pairs: dict[str, list[str | None]] = {}
+    unparseable = False
+    if kind == "cargo_lock":
+        current = None
+        for line in lines:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or stripped.startswith("//"):
+                continue
+            if _BRACKET_ONLY_RE.match(stripped):
+                continue
+            if stripped.startswith("["):
+                if stripped == "[[package]]" or _TOML_SECTION_RE.match(stripped):
+                    current = None
+                    continue
+                unparseable = True
+                continue
+            match = _KEY_VALUE_RE.match(stripped)
+            if match:
+                key = match.group(1).lower()
+                value = match.group(3).strip()
+                if key == "name":
+                    name = value.strip().strip("\"'")
+                    if not name:
+                        unparseable = True
+                        current = None
+                    else:
+                        current = name.lower()
+                    continue
+                if key == "version":
+                    ok, version = _version_from_spec(value)
+                    if not ok or version is None or current is None:
+                        unparseable = True
+                    else:
+                        pairs.setdefault(current, []).append(version)
+                    continue
+                if key in _LOCK_METADATA_KEYS or value.startswith(("[", "{")):
+                    continue
+                unparseable = True
+                continue
+            _parsed, ok = _parse_manifest_line(line, kind)
+            if not ok:
+                unparseable = True
+        return pairs, unparseable
+    if kind == "npm_lock":
+        current = None
+        structural = {
+            "packages",
+            "dependencies",
+            "devdependencies",
+            "optionaldependencies",
+            "peerdependencies",
+            "workspaces",
+            "dependenciesmeta",
+            "peerdependenciesmeta",
+        }
+        for line in lines:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or stripped.startswith("//"):
+                continue
+            if stripped.startswith(("}", "]")):
+                current = None
+                continue
+            if _CONTAINER_OPEN_RE.match(stripped):
+                match = re.match(
+                    r"""^["']?([^"':=]*?)["']?\s*[:=]\s*[\{\[]\s*,?$""", stripped
+                )
+                key = match.group(1).strip() if match else ""
+                current = "" if key.lower() in structural or key == "" else key
+                continue
+            match = _KEY_VALUE_RE.match(stripped)
+            if match:
+                key = match.group(1).strip()
+                value = match.group(3).strip()
+                if value.startswith(("{", "[")):
+                    current = (
+                        "" if key.lower() in structural or key == "" else key
+                    )
+                    continue
+                if key.lower() == "version":
+                    ok, version = _version_from_spec(value)
+                    if current == "":
+                        continue
+                    if not ok or version is None or current is None:
+                        unparseable = True
+                    else:
+                        pairs.setdefault(current, []).append(version)
+                    continue
+                if current not in (None, ""):
+                    continue
+                unparseable = True
+                continue
+            _parsed, ok = _parse_manifest_line(line, kind)
+            if not ok:
+                unparseable = True
+        return pairs, unparseable
+    if kind == "yarn":
+        state = {"name": None, "version": None, "saw_version": False}
+
+        def finish_yarn():
+            nonlocal unparseable
+            if state["name"] is not None:
+                if not state["saw_version"] or state["version"] is None:
+                    unparseable = True
+                else:
+                    pairs.setdefault(state["name"], []).append(state["version"])
+            state["name"] = None
+            state["version"] = None
+            state["saw_version"] = False
+
+        for line in lines:
+            stripped = line.strip()
+            if not stripped or stripped.lstrip().startswith("#"):
+                continue
+            if not line[:1].isspace() and stripped.endswith(":"):
+                finish_yarn()
+                header = stripped[:-1].strip()
+                if header == "__metadata" or header.startswith("__metadata"):
+                    continue
+                name = _lock_header_name(header)
+                if name is None:
+                    unparseable = True
+                state["name"] = name
+                continue
+            match = _YARN_VERSION_RE.match(stripped)
+            if match is None:
+                match = re.match(r"^version\s*:\s*(.+)$", stripped)
+            if match:
+                if state["name"] is None or state["saw_version"]:
+                    unparseable = True
+                    continue
+                value = match.group(1).strip().strip(",")
+                ok, version = _version_from_spec(value)
+                if not ok or version is None:
+                    unparseable = True
+                else:
+                    state["version"] = version
+                    state["saw_version"] = True
+                continue
+            _parsed, ok = _parse_manifest_line(line, kind)
+            if not ok:
+                unparseable = True
+        finish_yarn()
+        return pairs, unparseable
+    if kind == "pnpm":
+        state = {"name": None, "version": None}
+
+        def finish_pnpm():
+            nonlocal unparseable
+            if state["name"] is not None:
+                if state["version"] is None:
+                    unparseable = True
+                else:
+                    pairs.setdefault(state["name"], []).append(state["version"])
+            state["name"] = None
+            state["version"] = None
+
+        for line in lines:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if stripped.endswith(":"):
+                key = stripped[:-1].strip()
+                key_norm = key.strip("\"'").lower()
+                if not line[:1].isspace() and key_norm in _PNPM_TOP_KEYS:
+                    finish_pnpm()
+                    continue
+                name, version, is_header = _pnpm_package_header(key)
+                if is_header:
+                    finish_pnpm()
+                    state["name"] = name
+                    state["version"] = version
+                    continue
+                if not line[:1].isspace():
+                    finish_pnpm()
+                continue
+            match = _KEY_VALUE_RE.match(stripped)
+            if match and match.group(1).lower() == "version" and state["name"] is not None:
+                ok, version = _version_from_spec(match.group(3).strip())
+                if not ok or version is None:
+                    unparseable = True
+                else:
+                    state["version"] = version
+                continue
+            _parsed, ok = _parse_manifest_line(line, kind)
+            if not ok:
+                unparseable = True
+        finish_pnpm()
+        return pairs, unparseable
+    return pairs, unparseable
+
+
 def _manifest_pairs_for_lines(lines, kind: str):
+    if kind in _LOCK_KINDS:
+        return _lock_diff_pairs_for_lines(lines, kind)
     pairs: dict[str, list[str | None]] = {}
     unparseable = False
     cargo_section = None
+    cargo_dep_map = False
     for line in lines:
         if kind == "cargo":
             stripped = line.strip()
             if _TOML_SECTION_RE.match(stripped):
-                dep = _cargo_section_dependency(stripped)
-                cargo_section = dep if dep is not None else ""
-                if dep is not None:
+                info = _cargo_section_info(stripped)
+                if info is None or info[0] == "bad":
+                    unparseable = True
+                    cargo_section = None
+                    cargo_dep_map = False
+                    continue
+                section_kind, dep = info
+                if section_kind == "table":
+                    cargo_section = dep
+                    cargo_dep_map = False
                     pairs.setdefault(dep, []).append(None)
+                elif section_kind == "map":
+                    cargo_section = None
+                    cargo_dep_map = True
+                else:
+                    cargo_section = ""
+                    cargo_dep_map = False
                 continue
-            if cargo_section is None and re.match(
-                r"^version(?:\.\w+)?\s*[:=]", stripped
+            if (
+                cargo_section is None
+                and not cargo_dep_map
+                and re.match(r"^version(?:\.\w+)?\s*[:=]", stripped)
             ):
                 unparseable = True
                 continue
         parsed, ok = _parse_manifest_line(
-            line, kind, cargo_section=cargo_section or None
+            line,
+            kind,
+            cargo_section=cargo_section or None,
+            cargo_dep_map=cargo_dep_map,
         )
         if not ok:
             unparseable = True
@@ -3070,73 +3424,716 @@ def _manifest_pairs_for_lines(lines, kind: str):
     return pairs, unparseable
 
 
-def _analyse_manifests(paths, added, deleted):
+_MAX_MANIFEST_BLOB_BYTES = 2 * 1024 * 1024
+_NPM_DEP_SECTIONS = (
+    "dependencies",
+    "devDependencies",
+    "peerDependencies",
+    "optionalDependencies",
+)
+_NPM_DEP_LIST_SECTIONS = ("bundledDependencies", "bundleDependencies")
+_CARGO_DEP_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
+_LOCK_KINDS = ("yarn", "pnpm", "npm_lock", "cargo_lock")
+_PNPM_TOP_KEYS = frozenset(
+    {
+        "lockfileversion",
+        "settings",
+        "dependencies",
+        "devdependencies",
+        "optionaldependencies",
+        "importers",
+        "packages",
+        "snapshots",
+        "time",
+        "catalogs",
+        "overrides",
+        "patcheddependencies",
+        "pnpmfilechecksum",
+    }
+)
+
+
+def _compare_dependency_maps(old_pairs, new_pairs):
+    """Compare name -> versions maps structurally; return (major, unparseable)."""
+    major = False
+    for dep_name, new_raw in new_pairs.items():
+        old_raw = old_pairs.get(dep_name)
+        if old_raw is None:
+            continue
+        old_versions = [value for value in old_raw if value is not None]
+        new_versions = [value for value in new_raw if value is not None]
+        if old_versions and not new_versions:
+            major = True
+            continue
+        if not old_versions or not new_versions:
+            continue
+        old_majors = [
+            value
+            for value in (_major_component(version) for version in old_versions)
+            if value is not None
+        ]
+        new_majors = [
+            value
+            for value in (_major_component(version) for version in new_versions)
+            if value is not None
+        ]
+        if old_majors and new_majors and max(new_majors) > min(old_majors):
+            major = True
+    old_versioned = {
+        name for name, values in old_pairs.items() if any(v is not None for v in values)
+    }
+    new_versioned = {
+        name for name, values in new_pairs.items() if any(v is not None for v in values)
+    }
+    unparseable = bool(
+        old_versioned and new_versioned and old_versioned.isdisjoint(new_versioned)
+    )
+    return major, unparseable
+
+
+def _parse_requirement_item(item: str):
+    if not isinstance(item, str):
+        return [], False
+    text = item.strip()
+    if not text:
+        return [], True
+    text = text.split(";", 1)[0].strip()
+    if not text:
+        return [], True
+    match = _REQ_URL_RE.match(text)
+    if match:
+        return [(match.group(1).lower(), None)], True
+    match = _REQ_SPEC_RE.match(text)
+    if match is None:
+        return [], False
+    name = match.group(1).lower()
+    if match.group(2):
+        ok, version = _version_from_spec(match.group(3))
+        if not ok:
+            return [], False
+        return [(name, version)], True
+    return [(name, None)], True
+
+
+def _parse_npm_content(text: str):
+    try:
+        doc = json.loads(text)
+    except (json.JSONDecodeError, RecursionError):
+        return {}, True
+    if not isinstance(doc, dict):
+        return {}, True
+    pairs: dict[str, list[str | None]] = {}
+    bad = False
+    for section in _NPM_DEP_SECTIONS:
+        if section not in doc:
+            continue
+        table = doc.get(section)
+        if not isinstance(table, dict):
+            bad = True
+            continue
+        for name, spec in table.items():
+            if not isinstance(name, str) or not isinstance(spec, str):
+                bad = True
+                continue
+            ok, version = _version_from_spec(spec)
+            if not ok:
+                bad = True
+                continue
+            pairs.setdefault(name.lower(), []).append(version)
+    for section in _NPM_DEP_LIST_SECTIONS:
+        if section not in doc:
+            continue
+        table = doc.get(section)
+        if isinstance(table, list):
+            if any(not isinstance(item, str) for item in table):
+                bad = True
+        elif table not in (None, False, True):
+            bad = True
+    return pairs, bad
+
+
+def _parse_npm_lock_content(text: str):
+    try:
+        doc = json.loads(text)
+    except (json.JSONDecodeError, RecursionError):
+        return {}, True
+    if not isinstance(doc, dict):
+        return {}, True
+    pairs: dict[str, list[str | None]] = {}
+    bad = False
+    if "packages" in doc:
+        table = doc.get("packages")
+        if not isinstance(table, dict):
+            return {}, True
+        for path, entry in table.items():
+            if not isinstance(path, str) or not isinstance(entry, dict):
+                bad = True
+                continue
+            if path == "":
+                continue
+            if "version" not in entry:
+                continue
+            version = entry.get("version")
+            if not isinstance(version, str):
+                bad = True
+                continue
+            ok, parsed = _version_from_spec(version)
+            if not ok or parsed is None:
+                bad = True
+                continue
+            pairs.setdefault(path, []).append(parsed)
+        return pairs, bad
+    if "dependencies" in doc:
+        root = doc.get("dependencies")
+        if not isinstance(root, dict):
+            return {}, True
+
+        def walk(node, prefix):
+            nonlocal bad
+            if not isinstance(node, dict):
+                bad = True
+                return
+            for name, entry in node.items():
+                if not isinstance(name, str) or not isinstance(entry, dict):
+                    bad = True
+                    continue
+                path = f"{prefix}node_modules/{name}" if prefix else f"node_modules/{name}"
+                if "version" in entry:
+                    version = entry.get("version")
+                    if not isinstance(version, str):
+                        bad = True
+                        continue
+                    ok, parsed = _version_from_spec(version)
+                    if not ok or parsed is None:
+                        bad = True
+                        continue
+                    pairs.setdefault(path, []).append(parsed)
+                if "dependencies" in entry:
+                    walk(entry.get("dependencies"), path + "/")
+
+        walk(root, "")
+        return pairs, bad
+    if "lockfileVersion" in doc:
+        return {}, False
+    return {}, True
+
+
+def _parse_cargo_content(text: str):
+    try:
+        doc = tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, ValueError, RecursionError):
+        return {}, True
+    if not isinstance(doc, dict):
+        return {}, True
+    pairs: dict[str, list[str | None]] = {}
+    bad = False
+
+    def add_table(table):
+        nonlocal bad
+        if table is None:
+            return
+        if not isinstance(table, dict):
+            bad = True
+            return
+        for name, spec in table.items():
+            key = str(name).lower()
+            if isinstance(spec, str):
+                ok, version = _version_from_spec(spec)
+                if not ok:
+                    bad = True
+                    continue
+                pairs.setdefault(key, []).append(version)
+            elif isinstance(spec, dict):
+                if any(field not in _INLINE_DEP_KEYS for field in spec):
+                    bad = True
+                if "version" in spec:
+                    version_spec = spec.get("version")
+                    if not isinstance(version_spec, str):
+                        bad = True
+                        continue
+                    ok, version = _version_from_spec(version_spec)
+                    if not ok:
+                        bad = True
+                        continue
+                    pairs.setdefault(key, []).append(version)
+                else:
+                    pairs.setdefault(key, []).append(None)
+            else:
+                bad = True
+
+    for table_name in _CARGO_DEP_TABLES:
+        if table_name in doc:
+            add_table(doc.get(table_name))
+    workspace = doc.get("workspace")
+    if workspace is not None:
+        if not isinstance(workspace, dict):
+            bad = True
+        else:
+            for table_name in _CARGO_DEP_TABLES:
+                if table_name in workspace:
+                    add_table(workspace.get(table_name))
+    target = doc.get("target")
+    if target is not None:
+        if not isinstance(target, dict):
+            bad = True
+        else:
+            for section in target.values():
+                if not isinstance(section, dict):
+                    bad = True
+                    continue
+                for table_name in _CARGO_DEP_TABLES:
+                    if table_name in section:
+                        add_table(section.get(table_name))
+    return pairs, bad
+
+
+def _parse_cargo_lock_content(text: str):
+    try:
+        doc = tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, ValueError, RecursionError):
+        return {}, True
+    if not isinstance(doc, dict):
+        return {}, True
+    packages = doc.get("package")
+    if packages is None:
+        if "version" in doc:
+            return {}, False
+        return {}, True
+    if not isinstance(packages, list):
+        return {}, True
+    pairs: dict[str, list[str | None]] = {}
+    bad = False
+    for entry in packages:
+        if not isinstance(entry, dict):
+            bad = True
+            continue
+        name = entry.get("name")
+        version = entry.get("version")
+        if not isinstance(name, str) or not name.strip() or not isinstance(version, str):
+            bad = True
+            continue
+        ok, parsed = _version_from_spec(version)
+        if not ok or parsed is None:
+            bad = True
+            continue
+        pairs.setdefault(name.strip().lower(), []).append(parsed)
+    return pairs, bad
+
+
+def _lock_header_name(selector: str) -> str | None:
+    text = selector.strip()
+    if len(text) >= 2 and text[0] in ("'", '"') and text[-1] == text[0]:
+        text = text[1:-1].strip()
+    if not text:
+        return None
+    if text.startswith("@"):
+        index = text.find("@", 1)
+        name = text if index == -1 else text[:index]
+    else:
+        index = text.find("@")
+        name = text if index == -1 else text[:index]
+    name = name.strip().lower()
+    if not name or any(char.isspace() for char in name):
+        return None
+    return name
+
+
+def _parse_yarn_content(text: str):
+    pairs: dict[str, list[str | None]] = {}
+    bad = False
+    state = {"name": None, "version": None, "saw_version": False}
+
+    def finish():
+        nonlocal bad
+        if state["name"] is not None:
+            if not state["saw_version"] or state["version"] is None:
+                bad = True
+            else:
+                pairs.setdefault(state["name"], []).append(state["version"])
+        state["name"] = None
+        state["version"] = None
+        state["saw_version"] = False
+
+    for raw_line in text.splitlines():
+        if not raw_line.strip() or raw_line.lstrip().startswith("#"):
+            continue
+        if not raw_line[0].isspace():
+            stripped = raw_line.strip()
+            if not stripped.endswith(":"):
+                bad = True
+                finish()
+                continue
+            header = stripped[:-1].strip()
+            finish()
+            if header == "__metadata" or header.startswith("__metadata"):
+                continue
+            name = _lock_header_name(header)
+            if name is None:
+                bad = True
+            state["name"] = name
+            continue
+        if state["name"] is None:
+            continue
+        stripped = raw_line.strip()
+        match = _YARN_VERSION_RE.match(stripped)
+        if match is None:
+            match = re.match(r"^version\s*:\s*(.+)$", stripped)
+        if match:
+            if state["saw_version"]:
+                bad = True
+                continue
+            value = match.group(1).strip().strip(",")
+            ok, version = _version_from_spec(value)
+            if not ok or version is None:
+                bad = True
+            else:
+                state["version"] = version
+                state["saw_version"] = True
+    finish()
+    return pairs, bad
+
+
+def _pnpm_package_header(key: str):
+    text = key.strip()
+    if len(text) >= 2 and text[0] in ("'", '"') and text[-1] == text[0]:
+        text = text[1:-1].strip()
+    text = text.lstrip("/")
+    if not text:
+        return None, None, False
+    if "@" in text[1:]:
+        if text.startswith("@"):
+            index = text.find("@", 1)
+        else:
+            index = text.find("@")
+        if index <= 0:
+            return None, None, False
+        name = text[:index]
+        version_text = text[index + 1 :]
+    elif "/" in text:
+        parts = text.split("/")
+        if len(parts) >= 3 and parts[0].startswith("@"):
+            name = "/".join(parts[:2])
+            version_text = "/".join(parts[2:])
+        elif len(parts) >= 2:
+            name = parts[0]
+            version_text = "/".join(parts[1:])
+        else:
+            return None, None, False
+    else:
+        return None, None, False
+    if "(" in version_text:
+        version_text = version_text.split("(", 1)[0].strip()
+    name = name.strip().lower()
+    if not name or any(char.isspace() for char in name):
+        return None, None, False
+    ok, version = _version_from_spec(version_text)
+    if not ok:
+        return (name, None, True) if "@" in text[1:] else (None, None, False)
+    return name, version, True
+
+
+def _parse_pnpm_content(text: str):
+    pairs: dict[str, list[str | None]] = {}
+    bad = False
+    saw_structure = False
+    current: list = [None, None]
+
+    def finish():
+        nonlocal current, bad
+        if current[0] is not None:
+            if current[1] is None:
+                bad = True
+            else:
+                pairs.setdefault(current[0], []).append(current[1])
+        current = [None, None]
+
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.endswith(":"):
+            key = stripped[:-1].strip()
+            key_norm = key.strip("\"'").lower()
+            if not raw_line[0].isspace() and key_norm in _PNPM_TOP_KEYS:
+                finish()
+                saw_structure = True
+                continue
+            name, version, is_header = _pnpm_package_header(key)
+            if is_header:
+                finish()
+                current = [name, version]
+                saw_structure = True
+                continue
+            if not raw_line[0].isspace():
+                finish()
+            continue
+        match = _KEY_VALUE_RE.match(stripped)
+        if match:
+            key = match.group(1).lower()
+            value = match.group(3).strip()
+            if current[0] is not None and key == "version":
+                ok, version = _version_from_spec(value)
+                if not ok or version is None:
+                    bad = True
+                else:
+                    current[1] = version
+                continue
+            if not raw_line[0].isspace():
+                finish()
+                if key in _PNPM_TOP_KEYS:
+                    saw_structure = True
+            continue
+        if not raw_line[0].isspace():
+            bad = True
+    finish()
+    if not saw_structure and not pairs:
+        bad = True
+    return pairs, bad
+
+
+def _parse_toml_content(text: str):
+    try:
+        doc = tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, ValueError, RecursionError):
+        return {}, True
+    if not isinstance(doc, dict):
+        return {}, True
+    pairs: dict[str, list[str | None]] = {}
+    bad = False
+
+    def add_spec(name, value):
+        nonlocal bad
+        if not isinstance(name, str) or not name.strip():
+            bad = True
+            return
+        if isinstance(value, str):
+            ok, version = _version_from_spec(value)
+            if not ok:
+                bad = True
+                return
+            pairs.setdefault(name.lower(), []).append(version)
+        elif isinstance(value, dict):
+            if any(field not in _INLINE_DEP_KEYS for field in value):
+                bad = True
+            if "version" in value:
+                version_spec = value.get("version")
+                if not isinstance(version_spec, str):
+                    bad = True
+                    return
+                ok, version = _version_from_spec(version_spec)
+                if not ok:
+                    bad = True
+                    return
+                pairs.setdefault(name.lower(), []).append(version)
+            else:
+                pairs.setdefault(name.lower(), []).append(None)
+        else:
+            bad = True
+
+    def add_list(items):
+        nonlocal bad
+        if not isinstance(items, list):
+            bad = True
+            return
+        for item in items:
+            if isinstance(item, str):
+                parsed, ok = _parse_requirement_item(item)
+                if not ok:
+                    bad = True
+                    continue
+                for name, version in parsed:
+                    pairs.setdefault(name, []).append(version)
+            elif isinstance(item, dict):
+                if set(item.keys()) <= {"include-group"} and isinstance(
+                    item.get("include-group"), str
+                ):
+                    continue
+                bad = True
+            else:
+                bad = True
+
+    def add_mapping(table):
+        nonlocal bad
+        if not isinstance(table, dict):
+            bad = True
+            return
+        for name, value in table.items():
+            if isinstance(value, list):
+                add_list(value)
+            else:
+                add_spec(name, value)
+
+    def add_pep_section(section):
+        nonlocal bad
+        if "dependencies" in section:
+            value = section.get("dependencies")
+            if isinstance(value, list):
+                add_list(value)
+            elif isinstance(value, dict):
+                add_mapping(value)
+            else:
+                bad = True
+        if "optional-dependencies" in section:
+            optional = section.get("optional-dependencies")
+            if not isinstance(optional, dict):
+                bad = True
+            else:
+                for items in optional.values():
+                    add_list(items)
+
+    project = doc.get("project")
+    if project is not None:
+        if not isinstance(project, dict):
+            bad = True
+        else:
+            add_pep_section(project)
+    dep_groups = doc.get("dependency-groups")
+    if dep_groups is not None:
+        if not isinstance(dep_groups, dict):
+            bad = True
+        else:
+            for items in dep_groups.values():
+                add_list(items)
+    tool = doc.get("tool")
+    if tool is not None:
+        if not isinstance(tool, dict):
+            bad = True
+        else:
+            poetry = tool.get("poetry")
+            if isinstance(poetry, dict):
+                for section_name in ("dependencies", "dev-dependencies"):
+                    if section_name in poetry:
+                        add_mapping(poetry.get(section_name))
+                groups = poetry.get("group")
+                if isinstance(groups, dict):
+                    for group in groups.values():
+                        if isinstance(group, dict) and "dependencies" in group:
+                            add_mapping(group.get("dependencies"))
+                        elif not isinstance(group, dict):
+                            bad = True
+            for tool_name, tool_cfg in tool.items():
+                if tool_name == "poetry" or not isinstance(tool_cfg, dict):
+                    continue
+                for section_name in (
+                    "dependencies",
+                    "dev-dependencies",
+                    "optional-dependencies",
+                    "dependency-groups",
+                ):
+                    if section_name in tool_cfg:
+                        value = tool_cfg.get(section_name)
+                        if isinstance(value, dict):
+                            add_mapping(value)
+                        elif isinstance(value, list):
+                            add_list(value)
+                        else:
+                            bad = True
+    for section_name in ("dependencies", "dev-dependencies", "optional-dependencies"):
+        if section_name in doc:
+            value = doc.get(section_name)
+            if isinstance(value, dict):
+                add_mapping(value)
+            elif isinstance(value, list):
+                add_list(value)
+            else:
+                bad = True
+    for key, value in doc.items():
+        key_lower = str(key).lower()
+        if key_lower in (
+            "project",
+            "tool",
+            "build-system",
+            "dependency-groups",
+            "workspace",
+            "package",
+            "dependencies",
+            "dev-dependencies",
+            "optional-dependencies",
+        ):
+            continue
+        if key_lower in _METADATA_KEYS:
+            continue
+        if isinstance(value, str):
+            add_spec(key, value)
+    return pairs, bad
+
+
+def _parse_manifest_content(text: str, kind: str):
+    if kind == "npm":
+        return _parse_npm_content(text)
+    if kind == "npm_lock":
+        return _parse_npm_lock_content(text)
+    if kind == "cargo":
+        return _parse_cargo_content(text)
+    if kind == "cargo_lock":
+        return _parse_cargo_lock_content(text)
+    if kind == "yarn":
+        return _parse_yarn_content(text)
+    if kind == "pnpm":
+        return _parse_pnpm_content(text)
+    if kind == "toml":
+        return _parse_toml_content(text)
+    return _manifest_pairs_for_lines(text.splitlines(), kind)
+
+
+def _analyse_manifest_content_pair(kind, old_text, new_text, old_error, new_error):
+    if old_error or new_error:
+        return False, True
+    old_pairs: dict[str, list[str | None]] = {}
+    new_pairs: dict[str, list[str | None]] = {}
+    bad = False
+    if old_text is not None:
+        if not isinstance(old_text, str):
+            bad = True
+        else:
+            old_pairs, parsed_bad = _parse_manifest_content(old_text, kind)
+            bad = bad or parsed_bad
+    if new_text is not None:
+        if not isinstance(new_text, str):
+            bad = True
+        else:
+            new_pairs, parsed_bad = _parse_manifest_content(new_text, kind)
+            bad = bad or parsed_bad
+    major, disjoint = _compare_dependency_maps(old_pairs, new_pairs)
+    return major, bad or disjoint
+
+
+def _analyse_manifests(paths, added, deleted, manifest_contents=None):
     major = False
     unparseable = False
-    lock_kinds = ("yarn", "pnpm", "npm_lock", "cargo_lock")
     for path in paths:
         if not _is_major_update_manifest(path):
+            continue
+        kind = _manifest_kind(path)
+        if manifest_contents is not None:
+            if path not in manifest_contents:
+                unparseable = True
+                continue
+            content = manifest_contents.get(path)
+            if not isinstance(content, dict):
+                unparseable = True
+                continue
+            path_major, path_unparseable = _analyse_manifest_content_pair(
+                kind,
+                content.get("old"),
+                content.get("new"),
+                content.get("old_error"),
+                content.get("new_error"),
+            )
+            major = major or path_major
+            unparseable = unparseable or path_unparseable
             continue
         added_lines = added.get(path) or []
         deleted_lines = deleted.get(path) or []
         if not added_lines and not deleted_lines:
             continue
-        kind = _manifest_kind(path)
         old_pairs, old_bad = _manifest_pairs_for_lines(deleted_lines, kind)
         new_pairs, new_bad = _manifest_pairs_for_lines(added_lines, kind)
         if old_bad or new_bad:
             unparseable = True
-        if kind in lock_kinds:
-            old_versions = [
-                value for value in old_pairs.pop("version", []) if value is not None
-            ]
-            new_versions = [
-                value for value in new_pairs.pop("version", []) if value is not None
-            ]
-            if old_versions or new_versions:
-                if len(old_versions) != len(new_versions):
-                    unparseable = True
-                else:
-                    for old_version, new_version in zip(old_versions, new_versions):
-                        old_major = _major_component(old_version)
-                        new_major = _major_component(new_version)
-                        if (
-                            old_major is not None
-                            and new_major is not None
-                            and new_major > old_major
-                        ):
-                            major = True
-        for dep_name, new_raw in new_pairs.items():
-            old_raw = old_pairs.get(dep_name)
-            if old_raw is None:
-                continue
-            old_versions = [value for value in old_raw if value is not None]
-            new_versions = [value for value in new_raw if value is not None]
-            if old_versions and not new_versions:
-                major = True
-                continue
-            if not old_versions or not new_versions:
-                continue
-            old_majors = [
-                value
-                for value in (_major_component(version) for version in old_versions)
-                if value is not None
-            ]
-            new_majors = [
-                value
-                for value in (_major_component(version) for version in new_versions)
-                if value is not None
-            ]
-            if old_majors and new_majors and max(new_majors) > min(old_majors):
-                major = True
-        old_versioned = {
-            name for name, values in old_pairs.items() if any(v is not None for v in values)
-        }
-        new_versioned = {
-            name for name, values in new_pairs.items() if any(v is not None for v in values)
-        }
-        if old_versioned and new_versioned and old_versioned.isdisjoint(new_versioned):
-            unparseable = True
+        path_major, path_unparseable = _compare_dependency_maps(old_pairs, new_pairs)
+        major = major or path_major
+        unparseable = unparseable or path_unparseable
     return major, unparseable
 
 
@@ -3146,12 +4143,15 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
     fewer_tests reads the unified diff's added/deleted lines
     (`git diff --no-renames -U0`), counting effective lines and excluding
     blank, comment-only and import-only lines; a deleted test file is
-    fewer_tests directly. major_updates parses dependency lines from manifest
-    diffs; a manifest line that is neither a narrowly allowlisted structural
-    token nor a successfully parsed dependency declaration fails closed as
-    unclassified. Any raw-diff path absent from numstat, numstat path absent
-    from the raw diff, or raw-diff path containing control characters also
-    fails closed as unclassified.
+    fewer_tests directly. major_updates compares full old/new manifest blobs
+    structurally when `manifest_contents` is supplied (JSON/TOML parse,
+    lockfile package-identity pairing); unreadable, over-size or unparseable
+    blobs fail closed as unclassified. Without contents it falls back to
+    parsing changed manifest lines, where a line that is neither a narrowly
+    allowlisted structural token nor a successfully parsed dependency
+    declaration fails closed as unclassified. Any raw-diff path absent from
+    numstat, numstat path absent from the raw diff, or raw-diff path
+    containing control characters also fails closed as unclassified.
     """
     files = diff_facts.get("files") or []
     paths = [entry["path"] for entry in files] or list(diff_facts.get("paths") or [])
@@ -3189,7 +4189,9 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
     if any(path in RELEASE_PATHS for path in paths):
         matched["releases"] = True
 
-    major, manifest_unparseable = _analyse_manifests(paths, added, deleted)
+    major, manifest_unparseable = _analyse_manifests(
+        paths, added, deleted, diff_facts.get("manifest_contents")
+    )
     if major:
         matched["major_updates"] = True
 
@@ -3355,6 +4357,8 @@ def render_digest(data: dict) -> str:
                 pieces.append(f"reason: {entry.get('reason')}")
             if entry.get("recommendation"):
                 pieces.append(f"recommendation: {entry.get('recommendation')}")
+            if entry.get("tried"):
+                pieces.append(f"tried: {entry.get('tried')}")
             lines.append("; ".join(pieces))
     else:
         lines.append("- None.")
@@ -3553,6 +4557,24 @@ def _run_checks_in_fresh_worktree(
             shutil.rmtree(temp_root, ignore_errors=True)
 
 
+def _fetch_manifest_blob(repo: Path, sha: str, path: str):
+    try:
+        proc = _git(repo, ["show", f"{sha}:{path}"], code="ref_unreadable", timeout=60)
+    except FactError as exc:
+        return None, str(exc)
+    if proc.returncode != 0:
+        return None, "manifest blob unreadable"
+    data = proc.stdout or b""
+    if isinstance(data, str):
+        data = data.encode("utf-8", "replace")
+    if len(data) > _MAX_MANIFEST_BLOB_BYTES:
+        return None, "manifest blob exceeds size cap"
+    try:
+        return data.decode("utf-8"), None
+    except UnicodeDecodeError as exc:
+        return None, f"manifest blob is not UTF-8: {exc}"
+
+
 def _collect_diff_facts(repo: Path, merge_bases, head_sha: str) -> dict:
     bases = [merge_bases] if isinstance(merge_bases, str) else list(merge_bases or [])
     if len(bases) != 1:
@@ -3562,6 +4584,7 @@ def _collect_diff_facts(repo: Path, merge_bases, head_sha: str) -> dict:
             "numstat": {},
             "added_lines": {},
             "deleted_lines": {},
+            "manifest_contents": {},
             "diff_error": f"criss-cross merge: {len(bases)} merge bases ({', '.join(bases)})",
         }
     merge_base = bases[0]
@@ -3592,6 +4615,7 @@ def _collect_diff_facts(repo: Path, merge_bases, head_sha: str) -> dict:
             "numstat": {},
             "added_lines": {},
             "deleted_lines": {},
+            "manifest_contents": {},
             "diff_error": str(exc),
         }
     if raw.returncode != 0 or numstat_proc.returncode != 0 or unified.returncode != 0:
@@ -3614,12 +4638,35 @@ def _collect_diff_facts(repo: Path, merge_bases, head_sha: str) -> dict:
     except DiffParseError as exc:
         files = []
         diff_error = diff_error or f"raw diff parse error: {exc}"
+    manifest_contents = {}
+    if diff_error is None:
+        for entry in files:
+            path = entry.get("path")
+            if not isinstance(path, str) or not _is_major_update_manifest(path):
+                continue
+            status = entry.get("status") or ""
+            old_path = entry.get("old_path") or path
+            old_content = None
+            new_content = None
+            old_error = None
+            new_error = None
+            if status != "A":
+                old_content, old_error = _fetch_manifest_blob(repo, merge_base, old_path)
+            if status != "D":
+                new_content, new_error = _fetch_manifest_blob(repo, head_sha, path)
+            manifest_contents[path] = {
+                "old": old_content,
+                "new": new_content,
+                "old_error": old_error,
+                "new_error": new_error,
+            }
     return {
         "files": files,
         "paths": [entry["path"] for entry in files],
         "numstat": numstat,
         "added_lines": added_lines,
         "deleted_lines": deleted_lines,
+        "manifest_contents": manifest_contents,
         "diff_error": diff_error,
     }
 
@@ -3722,15 +4769,8 @@ def cmd_begin(ctx: Context, args):
         run_id = secrets.token_hex(6)
         started = iso_z(now)
         expires = iso_z(now + LEASE_TTL)
-        state["lease"] = {
-            "token": token,
-            "run_id": run_id,
-            "holder": holder,
-            "started_at": started,
-            "updated_at": started,
-            "expires_at": expires,
-        }
-        _write_state_unlocked(root, state)
+        # Append the run row before persisting the lease so a failed append
+        # cannot leave a live lease whose token was never returned.
         _append_ledger_unlocked(
             root,
             {
@@ -3742,6 +4782,15 @@ def cmd_begin(ctx: Context, args):
                 "at": started,
             },
         )
+        state["lease"] = {
+            "token": token,
+            "run_id": run_id,
+            "holder": holder,
+            "started_at": started,
+            "updated_at": started,
+            "expires_at": expires,
+        }
+        _write_state_unlocked(root, state)
     return {
         "run_id": run_id,
         "token": token,
