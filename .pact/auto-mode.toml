@@ -12,15 +12,9 @@ judges = [
   ".claude-plugin/**",
   "dev/**",
   "testing/**",
-  "pact-plugin/skills/pact-coding-standards/**",
-  "pact-plugin/skills/pact-security-patterns/**",
+  "pact-plugin/skills/**",
+  "pact-plugin/commands/**",
   "pact-plugin/protocols/**",
-  "pact-plugin/commands/peer-review.md",
-  "pact-plugin/commands/plan-mode.md",
-  "pact-plugin/commands/auto-mode.md",
-  "pact-plugin/commands/orchestrate.md",
-  "pact-plugin/commands/comPACT.md",
-  "pact-plugin/skills/worktree-setup/SKILL.md",
   "pact-plugin/agents/**",
 ]
 boundary_extra_paths = []

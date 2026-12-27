@@ -239,6 +239,7 @@ CI_SCRIPT_JUDGE_GLOBS = (
     "scripts/**",
     "pact-plugin/scripts/**",
     "pact-plugin/hooks/**",
+    "pact-plugin/.mcp.json",
     "pact-plugin/tests/**",
     "pact-plugin/conftest.py",
     "pact-plugin/pyrightconfig.json",
@@ -361,46 +362,6 @@ _METADATA_KEYS = frozenset(
         "requires-python",
     }
 )
-_LOCK_METADATA_KEYS = frozenset(
-    {
-        "resolved",
-        "integrity",
-        "resolution",
-        "checksum",
-        "source",
-        "engines",
-        "os",
-        "cpu",
-        "libc",
-        "requires",
-        "dev",
-        "devOptional",
-        "optional",
-        "peer",
-        "link",
-        "extraneous",
-        "inBundle",
-        "hasInstallScript",
-        "hasShrinkwrap",
-        "workspaces",
-        "funding",
-        "deprecated",
-        "scripts",
-        "publishConfig",
-        "bundleDependencies",
-        "bundledDependencies",
-        "dependencies",
-        "optionalDependencies",
-        "peerDependencies",
-        "peerDependenciesMeta",
-        "dependenciesMeta",
-        "bin",
-        "languageName",
-        "linkType",
-        "requiresBuild",
-        "id",
-    }
-)
 _INLINE_DEP_KEYS = frozenset(
     {
         "version",
@@ -421,13 +382,6 @@ _INLINE_DEP_KEYS = frozenset(
         "lib",
     }
 )
-_BRACKET_ONLY_RE = re.compile(r"^[\[\]{}(),]+$")
-_TOML_SECTION_RE = re.compile(r"^\[\[?[^\[\]]+\]?\]$")
-_CONTAINER_OPEN_RE = re.compile(
-    r"""^["']?[A-Za-z0-9_.@/\-]*["']?\s*[:=]\s*[\[\{]\s*,?$"""
-)
-_BARE_QUOTED_ITEM_RE = re.compile(r"""^["'][^"']*["']\s*,?$""")
-_LOCK_HEADER_RE = re.compile(r"""^["']?[^\s:=][^:=]*:\s*$""")
 _KEY_VALUE_RE = re.compile(
     r"""^["']?([A-Za-z0-9_.@/\-]+)["']?\s*([:=])\s*(.+?)\s*$"""
 )
@@ -437,13 +391,12 @@ _REQ_SPEC_RE = re.compile(
 _REQ_URL_RE = re.compile(r"""^["']?([A-Za-z0-9_.\-\[\]]+)\s+@\s+\S+""")
 _YARN_VERSION_RE = re.compile(r"""^version\s+["']?([^\s"']+)["']?\s*$""")
 _GO_REQUIRE_RE = re.compile(r"^(?:require|exclude)\s+(\S+)\s+(v\d\S*?)(?:\s+//.*)?$")
-_REPLACE_RE = re.compile(r"^replace\s+(.+?)\s*=>\s*(.+?)(?:\s+//.*)?$")
-_SINGLE_LINE_ARRAY_RE = re.compile(
-    r"""^["']?[A-Za-z0-9_.@/\-]*["']?\s*[:=]\s*\[(.*)\]\s*,?\s*$"""
+_GO_BLOCK_OPEN_RE = re.compile(
+    r"^(require|replace|exclude|retract)\s*\(\s*(?://.*)?$"
 )
-_INLINE_TABLE_RE = re.compile(
-    r"""^["']?([A-Za-z0-9_.@/\-]+)["']?\s*[:=]\s*(\{.*\})\s*,?\s*$"""
-)
+_GO_BLOCK_CLOSE_RE = re.compile(r"^\)\s*(?://.*)?$")
+_GO_RETRACT_VERSION_RE = re.compile(r"^v\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.+-]+)?$")
+_LINE_MANIFEST_KINDS = ("go_mod", "go_sum", "requirements")
 _IMPORT_LINE_RE = re.compile(r"^(?:import\s|from\s+\S+\s+import\s)")
 
 
@@ -1199,8 +1152,15 @@ def read_ledger(root: Path) -> list[dict]:
         return []
     except (OSError, UnicodeDecodeError) as exc:
         raise FactError("ledger_corrupt", f"ledger.jsonl unreadable: {exc}")
+    # Split only on the newline the writer emits: str.splitlines() also splits
+    # on U+2028/U+2029/U+0085, which ensure_ascii=False writes raw in strings.
+    if not text:
+        return []
+    lines = text.split("\n")
+    if text.endswith("\n"):
+        lines.pop()
     rows = []
-    for lineno, line in enumerate(text.splitlines(), start=1):
+    for lineno, line in enumerate(lines, start=1):
         if not line.strip():
             raise FactError("ledger_corrupt", f"ledger.jsonl line {lineno}: empty row")
         try:
@@ -2793,104 +2753,6 @@ def _version_from_spec(spec: str):
     return True, version
 
 
-def _split_top_level(text: str) -> list[str]:
-    parts: list[str] = []
-    buf: list[str] = []
-    quote = None
-    escaped = False
-    depth = 0
-    for char in text:
-        if escaped:
-            buf.append(char)
-            escaped = False
-            continue
-        if char == "\\":
-            buf.append(char)
-            escaped = True
-            continue
-        if quote:
-            buf.append(char)
-            if char == quote:
-                quote = None
-            continue
-        if char in ("'", '"'):
-            quote = char
-            buf.append(char)
-            continue
-        if char in "[{(":
-            depth += 1
-            buf.append(char)
-            continue
-        if char in "]})":
-            depth = max(0, depth - 1)
-            buf.append(char)
-            continue
-        if char == "," and depth == 0:
-            parts.append("".join(buf).strip())
-            buf = []
-            continue
-        buf.append(char)
-    tail = "".join(buf).strip()
-    if tail:
-        parts.append(tail)
-    return parts
-
-
-def _pairs_from_inline_list(text: str):
-    pairs: list[tuple[str, str | None]] = []
-    for item in _split_top_level(text):
-        item = item.strip()
-        if not item:
-            continue
-        if len(item) >= 2 and item[0] in ("'", '"') and item[-1] == item[0]:
-            item = item[1:-1].strip()
-        item = item.split(";", 1)[0].strip()
-        if not item or item.lower() in _NO_VERSION_SPECS:
-            continue
-        match = _REQ_SPEC_RE.match(item)
-        if match and match.group(2):
-            ok, version = _version_from_spec(match.group(3))
-            if not ok:
-                return [], False
-            pairs.append((match.group(1).lower(), version))
-            continue
-        ok, version = _version_from_spec(item)
-        if not ok:
-            return [], False
-        if match:
-            pairs.append((match.group(1).lower(), version))
-            continue
-        pairs.append((item.lower(), version))
-    return pairs, True
-
-
-def _parse_inline_table(text: str):
-    """(ok, version) for an inline dependency table/object."""
-    body = text.strip()
-    if not (body.startswith("{") and body.endswith("}")):
-        return False, None
-    inner = body[1:-1].strip()
-    if not inner:
-        return True, None
-    version = None
-    for entry in _split_top_level(inner):
-        entry = entry.strip()
-        if not entry:
-            continue
-        match = _KEY_VALUE_RE.match(entry)
-        if match is None:
-            return False, None
-        key = match.group(1).lower()
-        value = match.group(3).strip()
-        if key not in _INLINE_DEP_KEYS:
-            return False, None
-        if key == "version":
-            ok, version = _version_from_spec(value)
-            if not ok:
-                return False, None
-    return True, version
-
-
 def _manifest_kind(path: str) -> str:
     base = path.rsplit("/", 1)[-1]
     if base == "go.mod":
@@ -2914,151 +2776,44 @@ def _manifest_kind(path: str) -> str:
     return "toml"
 
 
-def _unquote_toml_segment(segment: str) -> str:
-    if len(segment) >= 2 and segment[0] in ("'", '"') and segment[-1] == segment[0]:
-        return segment[1:-1]
-    return segment
-
-
-def _toml_header_segments(line: str):
-    stripped = line.strip()
-    if re.match(r"^\[\[[^\[\]]+\]\]$", stripped):
-        return []
-    if not (stripped.startswith("[") and stripped.endswith("]")) or stripped.startswith("[["):
-        return None
-    inner = stripped[1:-1].strip()
-    if not inner:
-        return None
-    segments = []
-    buf: list[str] = []
-    quote = None
-    escaped = False
-    for char in inner:
-        if escaped:
-            buf.append(char)
-            escaped = False
+def _parse_go_replace_pairs(body: str):
+    text = re.sub(r"\s+//.*$", "", body.strip()).strip()
+    match = re.match(r"^(.+?)\s*=>\s*(.+)$", text)
+    if match is None:
+        return [], False
+    pairs = []
+    for side in (match.group(1), match.group(2)):
+        tokens = side.split()
+        if len(tokens) == 1:
             continue
-        if char == "\\" and quote == '"':
-            buf.append(char)
-            escaped = True
+        if len(tokens) == 2 and tokens[1].startswith("v"):
+            pairs.append((_go_module_identity(tokens[0]), tokens[1].lstrip("vV")))
             continue
-        if quote:
-            buf.append(char)
-            if char == quote:
-                quote = None
-            continue
-        if char in ("'", '"'):
-            quote = char
-            buf.append(char)
-            continue
-        if char == ".":
-            segment = "".join(buf).strip()
-            if not segment:
-                return None
-            segments.append(_unquote_toml_segment(segment))
-            buf = []
-            continue
-        buf.append(char)
-    if quote is not None:
-        return None
-    segment = "".join(buf).strip()
-    if not segment:
-        return None
-    segments.append(_unquote_toml_segment(segment))
-    return segments
+        return [], False
+    return pairs, True
 
 
-def _cargo_section_info(line: str):
-    segments = _toml_header_segments(line)
-    if segments is None:
-        return None
-    if not segments:
-        return ("other", None)
-    lowered = [segment.lower() for segment in segments]
-    dep_index = None
-    for index, segment in enumerate(lowered):
-        if segment in _CARGO_DEP_TABLES:
-            dep_index = index
-            break
-    if dep_index is None:
-        if lowered[0] == "patch":
-            if len(lowered) >= 3:
-                return ("table", lowered[-1])
-            if len(lowered) == 2:
-                return ("map", None)
-        return ("other", None)
-    if dep_index == len(lowered) - 1:
-        return ("map", None)
-    if dep_index == len(lowered) - 2:
-        return ("table", lowered[-1])
-    return ("bad", None)
-
-
-def _cargo_section_dependency(line: str) -> str | None:
-    info = _cargo_section_info(line)
-    if info is not None and info[0] == "table":
-        return info[1]
-    return None
-
-
-def _looks_like_dependency_range(value: str) -> bool:
-    text = value.strip()
-    if len(text) >= 2 and text[0] in ("'", '"') and text[-1] == text[0]:
-        text = text[1:-1].strip()
+def _go_retract_entry_ok(text: str) -> bool:
+    text = re.sub(r"\s+//.*$", "", text.strip()).strip()
     if not text:
         return False
-    if text[0] in "^~><=*":
-        return True
-    if "||" in text or "," in text:
-        return True
-    if text.lower().startswith(_SPEC_PROTOCOL_PREFIXES):
-        return True
-    return text.lower() in _NO_VERSION_SPECS
-
-
-def _npm_line_dependency_context(line: str, current: bool):
-    stripped = line.strip()
-    if not stripped:
-        return None
-    if stripped.startswith(("}", "]")):
-        return False
-    match = _KEY_VALUE_RE.match(stripped)
-    if match and match.group(3).strip() in ("{", "["):
-        key = match.group(1).strip().lower()
-        if key in _NPM_DEP_CONTEXT_KEYS:
-            return True
-        if key == "pnpm" or key in _NPM_METADATA_CONTAINER_KEYS:
+    if text.startswith("[") and text.endswith("]"):
+        entries = [entry.strip() for entry in text[1:-1].split(",")]
+        if not entries or any(not entry for entry in entries):
             return False
-        return current
-    return None
+    else:
+        entries = [text]
+    return all(_GO_RETRACT_VERSION_RE.match(entry) for entry in entries)
 
 
-def _parse_manifest_line(
-    line: str,
-    kind: str,
-    cargo_section: str | None = None,
-    cargo_dep_map: bool = False,
-    npm_dep_context: bool = False,
-):
-    """(pairs, ok) for one manifest diff line.
+def _parse_manifest_line(line: str, kind: str):
+    """(pairs, ok) for one go.mod/go.sum/requirements line.
 
     ok=False is the fail-closed case: the line is neither an unambiguous
     structural token nor a dependency declaration this parser understood.
     """
     stripped = line.strip()
     if not stripped or stripped.startswith("#") or stripped.startswith("//"):
-        return [], True
-    if _BRACKET_ONLY_RE.match(stripped):
-        return [], True
-    if stripped.startswith("["):
-        if _TOML_SECTION_RE.match(stripped):
-            return [], True
-        return [], False
-    if _CONTAINER_OPEN_RE.match(stripped):
-        return [], True
-    if _LOCK_HEADER_RE.match(stripped):
-        return [], True
-    if stripped.startswith("-") and re.match(r"^-{1,2}[A-Za-z]", stripped):
         return [], True
     if kind == "go_sum":
         tokens = stripped.split()
@@ -3080,7 +2835,17 @@ def _parse_manifest_line(
     if kind == "go_mod":
         if re.match(r"^(?:module|go|toolchain)\s+\S+", stripped):
             return [], True
-        if re.match(r"^(?:require|replace|exclude|retract)\s*\($", stripped):
+        if _GO_BLOCK_OPEN_RE.match(stripped) or _GO_BLOCK_CLOSE_RE.match(stripped):
+            return [], True
+        if stripped.startswith("replace "):
+            return _parse_go_replace_pairs(stripped[len("replace") :])
+        if stripped.startswith("retract "):
+            return [], _go_retract_entry_ok(stripped[len("retract") :])
+        if "=>" in stripped:
+            return _parse_go_replace_pairs(stripped)
+        if stripped.startswith("[") and stripped.endswith("]"):
+            return [], _go_retract_entry_ok(stripped)
+        if _GO_RETRACT_VERSION_RE.match(stripped):
             return [], True
         match = _GO_REQUIRE_RE.match(stripped)
         if match:
@@ -3092,135 +2857,30 @@ def _parse_manifest_line(
             return [
                 (_go_module_identity(match.group(1)), match.group(2).lstrip("vV"))
             ], True
-        match = _REPLACE_RE.match(stripped)
-        if match:
-            pairs = []
-            for side in (match.group(1), match.group(2)):
-                toks = side.split()
-                if len(toks) == 1:
-                    continue
-                if len(toks) == 2 and toks[1].startswith("v"):
-                    pairs.append(
-                        (_go_module_identity(toks[0]), toks[1].lstrip("vV"))
-                    )
-                    continue
-                return [], False
-            return pairs, True
         return [], False
-    if kind == "cargo" and cargo_section:
-        match = _KEY_VALUE_RE.match(stripped)
-        if match:
-            key = match.group(1).lower()
-            value = match.group(3).strip()
-            if key == "version":
-                ok, version = _version_from_spec(value)
-                if not ok:
-                    return [], False
-                return [(cargo_section, version)], True
-            if key.startswith("version."):
-                return [(cargo_section, None)], True
-            if key in _INLINE_DEP_KEYS:
-                return [], True
-    match = _SINGLE_LINE_ARRAY_RE.match(stripped)
-    if match:
-        return _pairs_from_inline_list(match.group(1))
-    match = _INLINE_TABLE_RE.match(stripped)
-    if match:
-        if (
-            kind in ("yarn", "pnpm", "npm_lock", "cargo_lock")
-            and match.group(1).lower() in _LOCK_METADATA_KEYS
-        ):
-            return [], True
-        ok, version = _parse_inline_table(match.group(2))
-        if not ok:
-            return [], False
-        return [(match.group(1).lower(), version)], True
-    if _BARE_QUOTED_ITEM_RE.match(stripped):
-        inner = stripped[:-1].strip() if stripped.endswith(",") else stripped
-        inner = inner[1:-1]
-        inner = inner.split(";", 1)[0].strip()
-        if inner:
-            match = _REQ_SPEC_RE.match(inner)
-            if match and match.group(2):
-                ok, version = _version_from_spec(match.group(3))
-                if not ok:
-                    return [], False
-                return [(match.group(1).lower(), version)], True
-        return [], True
-    match = _YARN_VERSION_RE.match(stripped)
-    if match and kind in ("yarn", "pnpm", "npm_lock", "cargo_lock"):
-        ok, version = _version_from_spec(match.group(1))
-        if not ok:
-            return [], False
-        return [("version", version)], True
-    match = _KEY_VALUE_RE.match(stripped)
-    if match:
-        key = match.group(1).lower()
-        value = match.group(3).strip()
-        if (
-            kind in ("yarn", "pnpm", "npm_lock", "cargo_lock")
-            and key in _LOCK_METADATA_KEYS
-        ):
-            return [], True
-        if kind in ("yarn", "pnpm", "npm_lock", "cargo_lock") and key == "version":
-            ok, version = _version_from_spec(value)
-            if not ok:
-                return [], False
-            return [("version", version)], True
-        if key in _METADATA_KEYS:
-            if kind == "cargo" and cargo_dep_map:
-                pass
-            elif kind == "npm" and (
-                npm_dep_context or _looks_like_dependency_range(value)
-            ):
-                pass
-            else:
-                return [], True
-        if value.startswith("{"):
-            ok, version = _parse_inline_table(value)
-            if not ok:
-                return [], False
-            return [(key, version)], True
-        if value.startswith("["):
-            return [], False
-        ok, version = _version_from_spec(value)
-        if ok:
-            return [(key, version)], True
+    if kind != "requirements":
         return [], False
-    match = re.match(r"""^([A-Za-z0-9_.@/\-]+)\s+["']([^"']+)["']\s*$""", stripped)
-    if match and kind in ("yarn", "pnpm", "cargo_lock", "npm_lock"):
-        ok, version = _version_from_spec(match.group(2))
-        if not ok:
-            return [], False
-        return [(match.group(1).lower(), version)], True
-    match = re.match(r"""^([A-Za-z_][A-Za-z0-9_]*)\s+(.+)$""", stripped)
-    if (
-        match
-        and kind in ("yarn", "pnpm", "npm_lock", "cargo_lock")
-        and match.group(1).lower() in _LOCK_METADATA_KEYS
-    ):
-        return [], True
+    if stripped.startswith("-"):
+        if re.match(r"^-{1,2}[A-Za-z]", stripped):
+            return [], True
+        return [], False
     text = stripped.rstrip("\\").strip()
     if ";" in text:
         text = text.split(";", 1)[0].strip()
     match = _REQ_URL_RE.match(text)
     if match:
         return [(match.group(1).lower(), None)], True
-    if kind == "requirements" and text.startswith(
-        ("git+", "http://", "https://", "file:", "-e ", "-r ", "-c ")
-    ):
+    if text.startswith(("git+", "http://", "https://", "file:")):
         return [], True
     match = _REQ_SPEC_RE.match(text)
     if match:
         name = match.group(1)
         if match.group(2):
-            ok, version = _version_from_spec(match.group(3))
+            ok, version = _version_from_spec(match.group(2) + match.group(3))
             if not ok:
                 return [], False
             return [(name.lower(), version)], True
-        if kind == "requirements":
-            return [(name.lower(), None)], True
-        return [], False
+        return [(name.lower(), None)], True
     return [], False
 
 
@@ -3235,263 +2895,45 @@ def _is_effective_line(line: str) -> bool:
     return True
 
 
-def _lock_diff_pairs_for_lines(lines, kind: str):
-    pairs: dict[str, list[str | None]] = {}
-    unparseable = False
-    if kind == "cargo_lock":
-        current = None
-        for line in lines:
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#") or stripped.startswith("//"):
-                continue
-            if _BRACKET_ONLY_RE.match(stripped):
-                continue
-            if stripped.startswith("["):
-                if stripped == "[[package]]" or _TOML_SECTION_RE.match(stripped):
-                    current = None
-                    continue
-                unparseable = True
-                continue
-            match = _KEY_VALUE_RE.match(stripped)
-            if match:
-                key = match.group(1).lower()
-                value = match.group(3).strip()
-                if key == "name":
-                    name = value.strip().strip("\"'")
-                    if not name:
-                        unparseable = True
-                        current = None
-                    else:
-                        current = name.lower()
-                    continue
-                if key == "version":
-                    ok, version = _version_from_spec(value)
-                    if not ok or version is None or current is None:
-                        unparseable = True
-                    else:
-                        pairs.setdefault(current, []).append(version)
-                    continue
-                if key in _LOCK_METADATA_KEYS or value.startswith(("[", "{")):
-                    continue
-                unparseable = True
-                continue
-            _parsed, ok = _parse_manifest_line(line, kind)
-            if not ok:
-                unparseable = True
-        return pairs, unparseable
-    if kind == "npm_lock":
-        current = None
-        structural = {
-            "packages",
-            "dependencies",
-            "devdependencies",
-            "optionaldependencies",
-            "peerdependencies",
-            "workspaces",
-            "dependenciesmeta",
-            "peerdependenciesmeta",
-        }
-        for line in lines:
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#") or stripped.startswith("//"):
-                continue
-            if stripped.startswith(("}", "]")):
-                current = None
-                continue
-            if _CONTAINER_OPEN_RE.match(stripped):
-                match = re.match(
-                    r"""^["']?([^"':=]*?)["']?\s*[:=]\s*[\{\[]\s*,?$""", stripped
-                )
-                key = match.group(1).strip() if match else ""
-                current = (
-                    ""
-                    if key.lower() in structural or key == ""
-                    else _npm_lock_package_name(key)
-                )
-                continue
-            match = _KEY_VALUE_RE.match(stripped)
-            if match:
-                key = match.group(1).strip()
-                value = match.group(3).strip()
-                if value.startswith(("{", "[")):
-                    current = (
-                        ""
-                        if key.lower() in structural or key == ""
-                        else _npm_lock_package_name(key)
-                    )
-                    continue
-                if key.lower() == "version":
-                    ok, version = _version_from_spec(value)
-                    if current == "":
-                        continue
-                    if not ok or version is None or current is None:
-                        unparseable = True
-                    else:
-                        pairs.setdefault(current, []).append(version)
-                    continue
-                if current not in (None, ""):
-                    continue
-                unparseable = True
-                continue
-            _parsed, ok = _parse_manifest_line(line, kind)
-            if not ok:
-                unparseable = True
-        return pairs, unparseable
-    if kind == "yarn":
-        state = {"name": None, "version": None, "saw_version": False}
-
-        def finish_yarn():
-            nonlocal unparseable
-            if state["name"] is not None:
-                if not state["saw_version"] or state["version"] is None:
-                    unparseable = True
-                else:
-                    pairs.setdefault(state["name"], []).append(state["version"])
-            state["name"] = None
-            state["version"] = None
-            state["saw_version"] = False
-
-        for line in lines:
-            stripped = line.strip()
-            if not stripped or stripped.lstrip().startswith("#"):
-                continue
-            if not line[:1].isspace() and stripped.endswith(":"):
-                finish_yarn()
-                header = stripped[:-1].strip()
-                if header == "__metadata" or header.startswith("__metadata"):
-                    continue
-                name = _lock_header_name(header)
-                if name is None:
-                    unparseable = True
-                state["name"] = name
-                continue
-            match = _YARN_VERSION_RE.match(stripped)
-            if match is None:
-                match = re.match(r"^version\s*:\s*(.+)$", stripped)
-            if match:
-                if state["name"] is None or state["saw_version"]:
-                    unparseable = True
-                    continue
-                value = match.group(1).strip().strip(",")
-                ok, version = _version_from_spec(value)
-                if not ok or version is None:
-                    unparseable = True
-                else:
-                    state["version"] = version
-                    state["saw_version"] = True
-                continue
-            _parsed, ok = _parse_manifest_line(line, kind)
-            if not ok:
-                unparseable = True
-        finish_yarn()
-        return pairs, unparseable
-    if kind == "pnpm":
-        state = {"name": None, "version": None}
-
-        def finish_pnpm():
-            nonlocal unparseable
-            if state["name"] is not None:
-                if state["version"] is None:
-                    unparseable = True
-                else:
-                    pairs.setdefault(state["name"], []).append(state["version"])
-            state["name"] = None
-            state["version"] = None
-
-        for line in lines:
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            if stripped.endswith(":"):
-                key = stripped[:-1].strip()
-                key_norm = key.strip("\"'").lower()
-                if not line[:1].isspace() and key_norm in _PNPM_TOP_KEYS:
-                    finish_pnpm()
-                    continue
-                name, version, is_header = _pnpm_package_header(key)
-                if is_header:
-                    finish_pnpm()
-                    state["name"] = name
-                    state["version"] = version
-                    continue
-                if not line[:1].isspace():
-                    finish_pnpm()
-                continue
-            match = _KEY_VALUE_RE.match(stripped)
-            if match and match.group(1).lower() == "version" and state["name"] is not None:
-                ok, version = _version_from_spec(match.group(3).strip())
-                if not ok or version is None:
-                    unparseable = True
-                else:
-                    state["version"] = version
-                continue
-            _parsed, ok = _parse_manifest_line(line, kind)
-            if not ok:
-                unparseable = True
-        finish_pnpm()
-        return pairs, unparseable
-    return pairs, unparseable
-
-
 def _manifest_pairs_for_lines(lines, kind: str):
-    if kind in _LOCK_KINDS:
-        return _lock_diff_pairs_for_lines(lines, kind)
+    if kind not in _LINE_MANIFEST_KINDS:
+        return {}, True
     pairs: dict[str, list[str | None]] = {}
     unparseable = False
-    cargo_section = None
-    cargo_dep_map = False
-    npm_dep_context = False
+    go_block = None
     for line in lines:
-        if kind == "npm":
-            context = _npm_line_dependency_context(line, npm_dep_context)
-            if context is not None:
-                npm_dep_context = context
-                stripped = line.strip()
-                if stripped.startswith(("}", "]")):
-                    continue
-                match = _KEY_VALUE_RE.match(stripped)
-                if match and match.group(3).strip() in ("{", "["):
-                    continue
-        if kind == "cargo":
+        if kind == "go_mod":
             stripped = line.strip()
-            if _TOML_SECTION_RE.match(stripped):
-                info = _cargo_section_info(stripped)
-                if info is None or info[0] == "bad":
-                    unparseable = True
-                    cargo_section = None
-                    cargo_dep_map = False
+            if go_block is not None:
+                if _GO_BLOCK_CLOSE_RE.match(stripped):
+                    go_block = None
                     continue
-                section_kind, dep = info
-                if section_kind == "table":
-                    cargo_section = dep
-                    cargo_dep_map = False
-                    pairs.setdefault(dep, []).append(None)
-                elif section_kind == "map":
-                    cargo_section = None
-                    cargo_dep_map = True
-                else:
-                    cargo_section = ""
-                    cargo_dep_map = False
+                if not stripped or stripped.startswith("//"):
+                    continue
+                if go_block == "replace":
+                    parsed, ok = _parse_go_replace_pairs(stripped)
+                    if not ok:
+                        unparseable = True
+                        continue
+                    for name, version in parsed:
+                        pairs.setdefault(name, []).append(version)
+                    continue
+                if go_block == "retract":
+                    if not _go_retract_entry_ok(stripped):
+                        unparseable = True
+                    continue
+            match = _GO_BLOCK_OPEN_RE.match(stripped)
+            if match:
+                go_block = match.group(1)
                 continue
-            if (
-                cargo_section is None
-                and not cargo_dep_map
-                and re.match(r"^version(?:\.\w+)?\s*[:=]", stripped)
-            ):
-                unparseable = True
-                continue
-        parsed, ok = _parse_manifest_line(
-            line,
-            kind,
-            cargo_section=cargo_section or None,
-            cargo_dep_map=cargo_dep_map,
-            npm_dep_context=npm_dep_context,
-        )
+        parsed, ok = _parse_manifest_line(line, kind)
         if not ok:
             unparseable = True
             continue
         for name, version in parsed:
             pairs.setdefault(name, []).append(version)
+    if kind == "go_mod" and go_block is not None:
+        unparseable = True
     return pairs, unparseable
 
 
@@ -3502,22 +2944,8 @@ _NPM_DEP_SECTIONS = (
     "peerDependencies",
     "optionalDependencies",
 )
-_NPM_DEP_CONTEXT_KEYS = frozenset(_NPM_DEP_SECTIONS + ("overrides", "resolutions"))
-_NPM_METADATA_CONTAINER_KEYS = frozenset(
-    {
-        "scripts",
-        "engines",
-        "bin",
-        "directories",
-        "publishconfig",
-        "peerdependenciesmeta",
-        "dependenciesmeta",
-        "workspaces",
-    }
-)
 _NPM_DEP_LIST_SECTIONS = ("bundledDependencies", "bundleDependencies")
 _CARGO_DEP_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
-_LOCK_KINDS = ("yarn", "pnpm", "npm_lock", "cargo_lock")
 _PNPM_TOP_KEYS = frozenset(
     {
         "lockfileversion",
@@ -3548,8 +2976,6 @@ def _version_major_increases(old_version: str, new_version: str) -> bool:
     new_base, new_unbounded = _split_unbounded(new_version)
     if new_unbounded and not old_unbounded:
         return True
-    if old_unbounded and not new_unbounded:
-        return False
     old_major = _major_component(old_base)
     new_major = _major_component(new_base)
     return (
@@ -3657,7 +3083,7 @@ def _parse_requirement_item(item: str):
         return [], False
     name = match.group(1).lower()
     if match.group(2):
-        ok, version = _version_from_spec(match.group(3))
+        ok, version = _version_from_spec(match.group(2) + match.group(3))
         if not ok:
             return [], False
         return [(name, version)], True
@@ -4182,8 +3608,10 @@ def _parse_pnpm_content(text: str):
                         ok, version = _version_from_spec(value)
                         if not ok or version is None:
                             bad = True
-                        else:
+                        elif current[1] is None:
                             current[1] = version
+                        elif current[1] != version:
+                            bad = True
                     else:
                         bad = True
                 elif not raw_line[0].isspace():
@@ -4391,7 +3819,9 @@ def _parse_manifest_content(text: str, kind: str):
         return _parse_pnpm_content(text)
     if kind == "toml":
         return _parse_toml_content(text)
-    return _manifest_pairs_for_lines(text.splitlines(), kind)
+    if kind in _LINE_MANIFEST_KINDS:
+        return _manifest_pairs_for_lines(text.splitlines(), kind)
+    return {}, True
 
 
 def _analyse_manifest_content_pair(kind, old_text, new_text, old_error, new_error):
@@ -4445,6 +3875,9 @@ def _analyse_manifests(paths, added, deleted, manifest_contents=None):
             major = major or path_major
             unparseable = unparseable or path_unparseable
             continue
+        if kind not in _LINE_MANIFEST_KINDS:
+            unparseable = True
+            continue
         added_lines = added.get(path) or []
         deleted_lines = deleted.get(path) or []
         if not added_lines and not deleted_lines:
@@ -4472,19 +3905,23 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
     fewer_tests directly. major_updates compares full old/new manifest blobs
     structurally when `manifest_contents` is supplied (JSON/TOML parse,
     lockfile package-identity pairing); unreadable, over-size or unparseable
-    blobs fail closed as unclassified. Without contents it falls back to
-    parsing changed manifest lines, where a line that is neither a narrowly
-    allowlisted structural token nor a successfully parsed dependency
-    declaration fails closed as unclassified. Any raw-diff path absent from
-    numstat, numstat path absent from the raw diff, or raw-diff path
-    containing control characters also fails closed as unclassified.
+    blobs fail closed as unclassified. Without contents, only go.mod/go.sum/
+    requirements use the line parser; every structured manifest kind fails
+    closed as unclassified. Any raw-diff path absent from numstat, numstat
+    path absent from the raw diff, or raw-diff path containing control
+    characters also fails closed as unclassified.
     """
     files = diff_facts.get("files") or []
     paths = [entry["path"] for entry in files] or list(diff_facts.get("paths") or [])
     numstat = diff_facts.get("numstat") or {}
     added = diff_facts.get("added_lines") or {}
     deleted = diff_facts.get("deleted_lines") or {}
-    all_added_lines = [line for lines in added.values() for line in lines]
+    non_test_added_lines = [
+        line
+        for path, lines in added.items()
+        if not _is_test_path(path)
+        for line in lines
+    ]
 
     matched = {name: False for name in BOUNDARY_CLASS_ORDER}
     if set(paths) != set(numstat):
@@ -4498,12 +3935,16 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
         matched["permissions"] = True
 
     if any(_matches_any(DATA_DELETION_PATH_GLOBS, path) for path in paths) or any(
-        pattern.search(line) for pattern in _DATA_DELETION_PATTERNS for line in all_added_lines
+        pattern.search(line)
+        for pattern in _DATA_DELETION_PATTERNS
+        for line in non_test_added_lines
     ):
         matched["data_deletion_or_migration"] = True
 
     if any(_matches_any(SECRET_PATH_GLOBS, path) for path in paths) or any(
-        pattern.search(line) for pattern in _SECRET_PATTERNS for line in all_added_lines
+        pattern.search(line)
+        for pattern in _SECRET_PATTERNS
+        for line in non_test_added_lines
     ):
         matched["secrets"] = True
 

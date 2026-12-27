@@ -101,7 +101,7 @@ A later run's `select` returns an in-flight job first; its `job` view carries th
 - `planned` — continue at step 7 with the recorded plan.
 - `implemented` — continue at step 8.
 - `reviewed` — continue at step 8 from the publish step, then `check`; the recorded `head_sha` is the reviewed head (the live PR head recorded at the last review) and `<reviewed-base>` is the base tip captured as in step 8. If the worktree HEAD is ahead of the live PR head (a local unpublished commit), publish it as in step 8, re-run peer-review at the new head, then `check` and `review`, then record the new reviewed head with `job --stage reviewed --pr <n> --head <reviewed-head> --review-doc "<path>"`. When `review` must be re-run after a moved head or base: push a local unpublished worktree HEAD first, re-run peer-review at the new head, and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, re-run peer-review at the live PR head (publishing any commits it makes); when the base moved, capture the new base tip as `<reviewed-base>`, re-run peer-review against the new base tip, then re-run `check` and `review` passing `--base <reviewed-base>`; reuse the review-doc path from the job's `review_doc` field unless peer-review writes a new document, and record the review again with `job --stage reviewed --pr <n> --head <reviewed-head> --review-doc "<path>"`.
-- No recorded pointer — restart at plan-mode (step 6) in its worktree when one exists; otherwise re-run the job from selection.
+- No recognised `stage` — restart at plan-mode (step 6) in its worktree when one exists; otherwise re-run the job from selection.
 
 ## Answer table for workflow checkpoints
 

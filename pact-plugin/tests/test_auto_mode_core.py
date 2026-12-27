@@ -96,6 +96,24 @@ def _file(path, status="M", old_mode="100644", new_mode="100644", renamed=False)
     }
 
 
+def _content_facts(path, old, new, *, old_error=None, new_error=None, status="M"):
+    old_mode = "000000" if status == "A" else "100644"
+    new_mode = "000000" if status == "D" else "100644"
+    return _facts(
+        files=[_file(path, status=status, old_mode=old_mode, new_mode=new_mode)],
+        paths=[path],
+        numstat={path: {"added": 1, "deleted": 1, "binary": False}},
+        manifest_contents={
+            path: {
+                "old": old,
+                "new": new,
+                "old_error": old_error,
+                "new_error": new_error,
+            }
+        },
+    )
+
+
 # ---------------------------------------------------------------------------
 # Main health
 # ---------------------------------------------------------------------------
@@ -1354,6 +1372,35 @@ class TestCapAndLedgerReaders:
 # ---------------------------------------------------------------------------
 
 
+class TestLedgerLineRoundTrip:
+    def test_unicode_line_separators_round_trip(self, tmp_path):
+        rows = [
+            _row("job", job_id="j1", title="fix bug\u2028second line"),
+            _row("answer", item="issue:1", text="first\u0085second\u2029third"),
+        ]
+        for row in rows:
+            auto_mode._append_ledger_unlocked(tmp_path, row)
+        raw = (tmp_path / "ledger.jsonl").read_text(encoding="utf-8")
+        assert "\u2028" in raw
+        assert "\u0085" in raw
+        assert "\u2029" in raw
+        assert auto_mode.read_ledger(tmp_path) == rows
+
+    def test_empty_ledger_and_trailing_newline(self, tmp_path):
+        assert auto_mode.read_ledger(tmp_path) == []
+        (tmp_path / "ledger.jsonl").write_text("", encoding="utf-8")
+        assert auto_mode.read_ledger(tmp_path) == []
+        row = _row("run")
+        auto_mode._append_ledger_unlocked(tmp_path, row)
+        assert auto_mode.read_ledger(tmp_path) == [row]
+        (tmp_path / "ledger.jsonl").write_text(
+            '{"v":1,"event":"run","at":"2026-12-26T12:00:00Z"}\n\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(auto_mode.FactError):
+            auto_mode.read_ledger(tmp_path)
+
+
 class TestLeaseAndPathsHelpers:
     def test_lease_is_live(self):
         assert auto_mode.lease_is_live(None) is False
@@ -1518,6 +1565,14 @@ class TestDiffParsing:
             numstat={path: {"added": 1, "deleted": 1, "binary": False}},
             added_lines=added,
             deleted_lines=deleted,
+            manifest_contents={
+                path: {
+                    "old": 'widget = "1.9.0"\n',
+                    "new": 'widget = "2.0.0"\n',
+                    "old_error": None,
+                    "new_error": None,
+                }
+            },
         )
         classes = auto_mode.classify_boundary(facts, _policy())
         assert "major_updates" in classes
@@ -1688,6 +1743,38 @@ class TestClassifyBoundary:
             )
             assert "secrets" in self._classify(facts), (path, line)
 
+    def test_line_predicates_skip_test_paths_but_keep_path_globs(self):
+        for line in ("f.unlink()", 'fake_api_key="abcdefgh1234"'):
+            facts = _facts(
+                files=[_file("bench/tests/test_new_feature.py")],
+                paths=["bench/tests/test_new_feature.py"],
+                numstat={
+                    "bench/tests/test_new_feature.py": {
+                        "added": 1,
+                        "deleted": 0,
+                        "binary": False,
+                    }
+                },
+                added_lines={"bench/tests/test_new_feature.py": [line]},
+            )
+            classes = self._classify(facts)
+            assert "data_deletion_or_migration" not in classes, line
+            assert "secrets" not in classes, line
+        non_test = _facts(
+            files=[_file("src/x.py")],
+            paths=["src/x.py"],
+            numstat={"src/x.py": {"added": 1, "deleted": 0, "binary": False}},
+            added_lines={"src/x.py": ['fake_api_key="abcdefgh1234"']},
+        )
+        assert "secrets" in self._classify(non_test)
+        secret_path = _facts(
+            files=[_file("tests/.env", status="A", old_mode="000000", new_mode="100644")],
+            paths=["tests/.env"],
+            numstat={"tests/.env": {"added": 1, "deleted": 0, "binary": False}},
+            added_lines={"tests/.env": ["X=1"]},
+        )
+        assert "secrets" in self._classify(secret_path)
+
     def test_secret_regex_ignores_env_lookups_and_short_values(self):
         facts = _facts(
             files=[_file("src/config.py")],
@@ -1733,86 +1820,66 @@ class TestClassifyBoundary:
             assert "secrets" in self._classify(punctuation_leading), line
 
     def test_major_update_detected_and_minor_not(self):
-        major_facts = _facts(
-            files=[_file("pyproject.toml")],
-            paths=["pyproject.toml"],
-            numstat={"pyproject.toml": {"added": 1, "deleted": 1, "binary": False}},
-            added_lines={"pyproject.toml": ['widget = "2.0.0"']},
-            deleted_lines={"pyproject.toml": ['widget = "1.9.0"']},
+        major_facts = _content_facts(
+            "pyproject.toml", 'widget = "1.9.0"\n', 'widget = "2.0.0"\n'
         )
         assert "major_updates" in self._classify(major_facts)
-        minor_facts = _facts(
-            files=[_file("pyproject.toml")],
-            paths=["pyproject.toml"],
-            numstat={"pyproject.toml": {"added": 1, "deleted": 1, "binary": False}},
-            added_lines={"pyproject.toml": ['widget = "1.10.0"']},
-            deleted_lines={"pyproject.toml": ['widget = "1.9.0"']},
+        minor_facts = _content_facts(
+            "pyproject.toml", 'widget = "1.9.0"\n', 'widget = "1.10.0"\n'
         )
         assert "major_updates" not in self._classify(minor_facts)
 
     def test_unparseable_manifest_is_unclassified(self):
-        facts = _facts(
-            files=[_file("package.json")],
-            paths=["package.json"],
-            numstat={"package.json": {"added": 1, "deleted": 1, "binary": False}},
-            added_lines={"package.json": ['"requests": "not-a-version"']},
-            deleted_lines={"package.json": ['"requests": "1.0.0"']},
+        bad_spec = _content_facts(
+            "package.json",
+            '{"dependencies":{"requests":"1.0.0"}}',
+            '{"dependencies":{"requests":"not-a-version"}}',
         )
-        assert "unclassified" in self._classify(facts)
-        unparseable_dep = _facts(
-            files=[_file("pyproject.toml")],
-            paths=["pyproject.toml"],
-            numstat={"pyproject.toml": {"added": 1, "deleted": 1, "binary": False}},
-            added_lines={"pyproject.toml": ['"requests>=notaversion"']},
-            deleted_lines={"pyproject.toml": ['"requests>=1.0.0"']},
+        assert "unclassified" in self._classify(bad_spec)
+        bad_pep508 = _content_facts(
+            "pyproject.toml",
+            '[project]\ndependencies = ["requests>=1.0.0"]\n',
+            '[project]\ndependencies = ["requests>=notaversion"]\n',
         )
-        assert "unclassified" in self._classify(unparseable_dep)
-        garbage = _facts(
-            files=[_file("package.json")],
-            paths=["package.json"],
-            numstat={"package.json": {"added": 1, "deleted": 1, "binary": False}},
-            added_lines={"package.json": ["not a dependency line"]},
-            deleted_lines={"package.json": ['"requests": "1.0.0"']},
+        assert "unclassified" in self._classify(bad_pep508)
+        garbage = _content_facts(
+            "package.json",
+            '{"dependencies":{"requests":"1.0.0"}}',
+            "not a dependency line",
         )
         assert "unclassified" in self._classify(garbage)
 
     def test_version_spec_variants_parse_and_detect_major(self):
         for old, new in (
-            ('"requests": ">= 1.9.0"', '"requests": ">= 2.0.0"'),
-            ('"requests": "=1.9.0"', '"requests": "=2.0.0"'),
-            ('"requests": "v1.9.0"', '"requests": "v2.0.0"'),
-            ('"requests": "npm:other@^1.9.0"', '"requests": "npm:other@^2.0.0"'),
+            (">= 1.9.0", ">= 2.0.0"),
+            ("=1.9.0", "=2.0.0"),
+            ("v1.9.0", "v2.0.0"),
+            ("npm:other@^1.9.0", "npm:other@^2.0.0"),
         ):
-            facts = _facts(
-                files=[_file("package.json")],
-                paths=["package.json"],
-                numstat={"package.json": {"added": 1, "deleted": 1, "binary": False}},
-                added_lines={"package.json": [new]},
-                deleted_lines={"package.json": [old]},
+            facts = _content_facts(
+                "package.json",
+                '{"dependencies":{"requests":"%s"}}' % old,
+                '{"dependencies":{"requests":"%s"}}' % new,
             )
             classes = self._classify(facts)
             assert "major_updates" in classes, (old, new)
             assert "unclassified" not in classes, (old, new)
 
     def test_scoped_package_json_key_is_parsed(self):
-        facts = _facts(
-            files=[_file("package.json")],
-            paths=["package.json"],
-            numstat={"package.json": {"added": 1, "deleted": 1, "binary": False}},
-            added_lines={"package.json": ['"@scope/widget": "^2.0.0",']},
-            deleted_lines={"package.json": ['"@scope/widget": "^1.9.0",']},
+        facts = _content_facts(
+            "package.json",
+            '{"dependencies":{"@scope/widget":"^1.9.0"}}',
+            '{"dependencies":{"@scope/widget":"^2.0.0"}}',
         )
         classes = self._classify(facts)
         assert "major_updates" in classes
         assert "unclassified" not in classes
 
-    def test_single_line_toml_array_parses(self):
-        facts = _facts(
-            files=[_file("pyproject.toml")],
-            paths=["pyproject.toml"],
-            numstat={"pyproject.toml": {"added": 1, "deleted": 1, "binary": False}},
-            added_lines={"pyproject.toml": ['dependencies = ["widget>=2.0.0", "other>=1.0"]']},
-            deleted_lines={"pyproject.toml": ['dependencies = ["widget>=1.0.0", "other>=1.0"]']},
+    def test_toml_dependencies_array_parses(self):
+        facts = _content_facts(
+            "pyproject.toml",
+            'dependencies = ["widget>=1.0.0", "other>=1.0"]\n',
+            'dependencies = ["widget>=2.0.0", "other>=1.0"]\n',
         )
         classes = self._classify(facts)
         assert "major_updates" in classes
@@ -1867,83 +1934,60 @@ class TestClassifyBoundary:
         assert "major_updates" in classes
         assert "unclassified" not in classes
 
-    def test_yarn_lock_version_lines_parse(self):
-        facts = _facts(
-            files=[_file("yarn.lock")],
-            paths=["yarn.lock"],
-            numstat={"yarn.lock": {"added": 5, "deleted": 5, "binary": False}},
-            added_lines={
-                "yarn.lock": [
-                    "foo@^2.0.0:",
-                    '  version "2.0.0"',
-                    '  resolved "https://registry.example/foo-2.0.0.tgz"',
-                    "  integrity sha512-abc",
-                    "  dependencies:",
-                ]
-            },
-            deleted_lines={
-                "yarn.lock": [
-                    "foo@^1.9.0:",
-                    '  version "1.9.0"',
-                    '  resolved "https://registry.example/foo-1.9.0.tgz"',
-                    "  integrity sha512-old",
-                    "  dependencies:",
-                ]
-            },
+    def test_yarn_lock_content_parses(self):
+        old = (
+            "foo@^1.9.0:\n"
+            '  version "1.9.0"\n'
+            '  resolved "https://registry.example/foo-1.9.0.tgz"\n'
+            "  integrity sha512-old\n"
+            "  dependencies:\n"
         )
-        classes = self._classify(facts)
+        new = (
+            "foo@^2.0.0:\n"
+            '  version "2.0.0"\n'
+            '  resolved "https://registry.example/foo-2.0.0.tgz"\n'
+            "  integrity sha512-abc\n"
+            "  dependencies:\n"
+        )
+        classes = self._classify(_content_facts("yarn.lock", old, new))
         assert "major_updates" in classes
         assert "unclassified" not in classes
 
-    def test_pnpm_lock_parses_version_and_resolution(self):
-        facts = _facts(
-            files=[_file("pnpm-lock.yaml")],
-            paths=["pnpm-lock.yaml"],
-            numstat={"pnpm-lock.yaml": {"added": 4, "deleted": 4, "binary": False}},
-            added_lines={
-                "pnpm-lock.yaml": [
-                    "  foo@2.0.0:",
-                    "    version: 2.0.0",
-                    "    resolution: {integrity: sha512-abc}",
-                    "    engines: {node: '>=18'}",
-                ]
-            },
-            deleted_lines={
-                "pnpm-lock.yaml": [
-                    "  foo@1.9.0:",
-                    "    version: 1.9.0",
-                    "    resolution: {integrity: sha512-old}",
-                    "    engines: {node: '>=18'}",
-                ]
-            },
+    def test_pnpm_lock_content_parses_version_and_resolution(self):
+        old = (
+            "  foo@1.9.0:\n"
+            "    version: 1.9.0\n"
+            "    resolution: {integrity: sha512-old}\n"
+            "    engines: {node: '>=18'}\n"
         )
-        classes = self._classify(facts)
+        new = (
+            "  foo@2.0.0:\n"
+            "    version: 2.0.0\n"
+            "    resolution: {integrity: sha512-abc}\n"
+            "    engines: {node: '>=18'}\n"
+        )
+        classes = self._classify(_content_facts("pnpm-lock.yaml", old, new))
         assert "major_updates" in classes
         assert "unclassified" not in classes
 
     def test_structured_manifest_tokens_are_not_unparseable(self):
-        facts = _facts(
-            files=[_file("pyproject.toml")],
-            paths=["pyproject.toml"],
-            numstat={"pyproject.toml": {"added": 5, "deleted": 3, "binary": False}},
-            added_lines={
-                "pyproject.toml": [
-                    "[project]",
-                    "dependencies = [",
-                    '    "widget>=2.0.0",',
-                    "]",
-                    "requires-python = \">=3.12\"",
-                ]
-            },
-            deleted_lines={
-                "pyproject.toml": [
-                    '    "widget>=1.0.0",',
-                    "dependencies = []",
-                    "name = \"demo\"",
-                ]
-            },
+        old = (
+            "[project]\n"
+            'name = "demo"\n'
+            "dependencies = [\n"
+            '    "widget>=1.0.0",\n'
+            "]\n"
+            'requires-python = ">=3.12"\n'
         )
-        classes = self._classify(facts)
+        new = (
+            "[project]\n"
+            'name = "demo"\n'
+            "dependencies = [\n"
+            '    "widget>=2.0.0",\n'
+            "]\n"
+            'requires-python = ">=3.12"\n'
+        )
+        classes = self._classify(_content_facts("pyproject.toml", old, new))
         assert "major_updates" in classes
         assert "unclassified" not in classes
 
@@ -1990,6 +2034,7 @@ class TestClassifyBoundary:
             "pact-plugin/sitecustomize.py",
             "pact-plugin/usercustomize.py",
             "pact-plugin/x.pth",
+            "pact-plugin/.mcp.json",
         ):
             facts = _facts(
                 files=[_file(path, status="A", old_mode="000000", new_mode="100644")],
@@ -2716,14 +2761,12 @@ class TestBoundaryHardeningMatrix:
             deleted_lines={"constraints-ci.txt": ["widget==1.9.0"]},
         )
         assert "major_updates" in self._classify(bumped)
-        downgraded = _facts(
-            files=[_file("pyproject.toml")],
-            paths=["pyproject.toml"],
-            numstat={"pyproject.toml": {"added": 1, "deleted": 1, "binary": False}},
-            added_lines={"pyproject.toml": ['widget = "1.9.0"']},
-            deleted_lines={"pyproject.toml": ['widget = "2.0.0"']},
+        downgraded = _content_facts(
+            "pyproject.toml", 'widget = "2.0.0"\n', 'widget = "1.9.0"\n'
         )
-        assert "major_updates" not in self._classify(downgraded)
+        classes = self._classify(downgraded)
+        assert "major_updates" not in classes
+        assert "unclassified" not in classes
 
     def test_combined_paths_report_classes_in_fixed_order(self):
         files = [
@@ -3208,8 +3251,8 @@ class TestRemoteUrlParsing:
 
 
 class TestManifestParserBranches:
-    """Manifest-parser branches added in round 2: positive allowlist entries
-    and the fail-closed unclassified paths."""
+    """Manifest parser branches: structured content parsing for all manifest
+    formats, plus the retained line path for go.mod, go.sum and requirements."""
 
     def _classify(self, facts):
         return auto_mode.classify_boundary(facts, _policy())
@@ -3230,212 +3273,201 @@ class TestManifestParserBranches:
         )
 
     def test_unclosed_toml_section_fails_closed(self):
-        facts = self._manifest_facts(
-            "pyproject.toml", ["[project"], ['name = "demo"']
-        )
+        facts = _content_facts("pyproject.toml", 'name = "demo"\n', "[project")
         assert "unclassified" in self._classify(facts)
 
     def test_pinned_dep_made_versionless_fails_closed_as_major(self):
+        old = '{"dependencies":{"requests":"1.9.0"}}'
         for spec in ("*", "latest", "workspace:*", "git:https://example.com/x.git"):
-            facts = self._manifest_facts(
-                "package.json",
-                [f'"requests": "{spec}"'],
-                ['"requests": "1.9.0"'],
-            )
-            classes = self._classify(facts)
+            new = '{"dependencies":{"requests":"%s"}}' % spec
+            classes = self._classify(_content_facts("package.json", old, new))
             assert "major_updates" in classes, spec
             assert "unclassified" not in classes, spec
 
     def test_cargo_table_section_dependency_detects_major(self):
-        facts = self._manifest_facts(
-            "Cargo.toml",
-            ["[dependencies.serde]", 'version = "2.0"'],
-            ['serde = "1.0"'],
+        classes = self._classify(
+            _content_facts(
+                "Cargo.toml",
+                '[dependencies]\nserde = "1.0"\n',
+                '[dependencies.serde]\nversion = "2.0"\n',
+            )
         )
-        classes = self._classify(facts)
         assert "major_updates" in classes
         assert "unclassified" not in classes
 
     def test_cargo_table_section_header_only_is_versionless_major(self):
-        facts = self._manifest_facts(
-            "Cargo.toml",
-            ["[dependencies.serde]"],
-            ['serde = "1.0"'],
+        classes = self._classify(
+            _content_facts(
+                "Cargo.toml",
+                '[dependencies]\nserde = "1.0"\n',
+                "[dependencies.serde]\n",
+            )
         )
-        classes = self._classify(facts)
         assert "major_updates" in classes
         assert "unclassified" not in classes
 
-    def test_cargo_version_line_without_section_context_fails_closed(self):
-        facts = self._manifest_facts(
-            "Cargo.toml", ['version = "2.0"'], ['version = "1.0"']
+    def test_cargo_package_version_metadata_is_ignored(self):
+        classes = self._classify(
+            _content_facts(
+                "Cargo.toml",
+                '[package]\nname = "x"\nversion = "1.0"\n',
+                '[package]\nname = "x"\nversion = "2.0"\n',
+            )
         )
-        assert "unclassified" in self._classify(facts)
+        assert "major_updates" not in classes
+        assert "unclassified" not in classes
 
     def test_unpairable_manifest_names_fail_closed(self):
-        facts = self._manifest_facts(
-            "package.json", ['"bar": "^2.0.0"'], ['"foo": "^1.0.0"']
+        classes = self._classify(
+            _content_facts(
+                "package.json",
+                '{"dependencies":{"foo":"^1.0.0"}}',
+                '{"dependencies":{"bar":"^2.0.0"}}',
+            )
         )
-        classes = self._classify(facts)
         assert "unclassified" in classes
 
     def test_lockfile_version_minor_bumps_do_not_aggregate(self):
-        yarn = self._manifest_facts(
-            "yarn.lock",
-            [
-                "foo@^1.0.0:",
-                '  version "1.1.0"',
-                "bar@^2.0.0:",
-                '  version "2.1.0"',
-            ],
-            [
-                "foo@^1.0.0:",
-                '  version "1.0.0"',
-                "bar@^2.0.0:",
-                '  version "2.0.0"',
-            ],
+        yarn_old = (
+            'foo@^1.0.0:\n  version "1.0.0"\n\n'
+            'bar@^2.0.0:\n  version "2.0.0"\n'
         )
-        yarn_classes = self._classify(yarn)
+        yarn_new = (
+            'foo@^1.0.0:\n  version "1.1.0"\n\n'
+            'bar@^2.0.0:\n  version "2.1.0"\n'
+        )
+        yarn_classes = self._classify(_content_facts("yarn.lock", yarn_old, yarn_new))
         assert "major_updates" not in yarn_classes
         assert "unclassified" not in yarn_classes
-        cargo = self._manifest_facts(
-            "Cargo.lock",
-            [
-                "[[package]]",
-                'name = "foo"',
-                'version = "1.1.0"',
-                "[[package]]",
-                'name = "bar"',
-                'version = "2.1.0"',
-            ],
-            [
-                "[[package]]",
-                'name = "foo"',
-                'version = "1.0.0"',
-                "[[package]]",
-                'name = "bar"',
-                'version = "2.0.0"',
-            ],
+        cargo_old = (
+            'version = 3\n[[package]]\nname = "foo"\nversion = "1.0.0"\n'
+            '[[package]]\nname = "bar"\nversion = "2.0.0"\n'
         )
-        cargo_classes = self._classify(cargo)
+        cargo_new = (
+            'version = 3\n[[package]]\nname = "foo"\nversion = "1.1.0"\n'
+            '[[package]]\nname = "bar"\nversion = "2.1.0"\n'
+        )
+        cargo_classes = self._classify(
+            _content_facts("Cargo.lock", cargo_old, cargo_new)
+        )
         assert "major_updates" not in cargo_classes
         assert "unclassified" not in cargo_classes
 
     def test_lockfile_single_package_major_bump_still_flags(self):
-        facts = self._manifest_facts(
-            "yarn.lock",
-            ["foo@^2.0.0:", '  version "2.0.0"'],
-            ["foo@^1.0.0:", '  version "1.0.0"'],
+        classes = self._classify(
+            _content_facts(
+                "yarn.lock",
+                'foo@^1.0.0:\n  version "1.0.0"\n',
+                'foo@^2.0.0:\n  version "2.0.0"\n',
+            )
         )
-        classes = self._classify(facts)
         assert "major_updates" in classes
         assert "unclassified" not in classes
 
     def test_lockfile_version_count_mismatch_fails_closed(self):
-        facts = self._manifest_facts(
-            "yarn.lock",
-            ['version "2.1.0"'],
-            ['version "1.0.0"', 'version "2.0.0"'],
+        classes = self._classify(
+            _content_facts(
+                "yarn.lock",
+                'foo@^1.0.0:\n  version "1.0.0"\n',
+                'foo@^1.0.0:\n  version "1.0.0"\n  version "2.0.0"\n',
+            )
         )
-        classes = self._classify(facts)
         assert "unclassified" in classes
 
-    def test_lockfile_line_pairing_uses_identity_and_fails_closed_unpaired(self):
-        cargo = self._manifest_facts(
-            "Cargo.lock",
-            [
-                "[[package]]",
-                'name = "mmm"',
-                'version = "2.0.0"',
-                "[[package]]",
-                'name = "zzz"',
-                'version = "0.5.0"',
-            ],
-            [
-                "[[package]]",
-                'name = "aaa"',
-                'version = "5.0.0"',
-                "[[package]]",
-                'name = "mmm"',
-                'version = "1.0.0"',
-            ],
+    def test_lockfile_identity_pairing_and_unpaired(self):
+        cargo_old = (
+            'version = 3\n[[package]]\nname = "aaa"\nversion = "5.0.0"\n'
+            '[[package]]\nname = "mmm"\nversion = "1.0.0"\n'
         )
-        classes = self._classify(cargo)
+        cargo_new = (
+            'version = 3\n[[package]]\nname = "mmm"\nversion = "2.0.0"\n'
+            '[[package]]\nname = "zzz"\nversion = "0.5.0"\n'
+        )
+        classes = self._classify(_content_facts("Cargo.lock", cargo_old, cargo_new))
         assert "major_updates" in classes
         assert "unclassified" not in classes
-        unpaired = self._manifest_facts(
-            "Cargo.lock", ['version = "2.0.0"'], ['version = "1.0.0"']
+        unpaired = self._classify(
+            _content_facts(
+                "Cargo.lock",
+                'version = 3\n[[package]]\nname = "aaa"\nversion = "1.0.0"\n',
+                'version = 3\n[[package]]\nname = "bbb"\nversion = "2.0.0"\n',
+            )
         )
-        assert "unclassified" in self._classify(unpaired)
-        reordered = self._manifest_facts(
-            "Cargo.lock",
-            [
-                "[[package]]",
-                'name = "mmm"',
-                'version = "5.0.0"',
-                "[[package]]",
-                'name = "aaa"',
-                'version = "1.0.0"',
-            ],
-            [
-                "[[package]]",
-                'name = "aaa"',
-                'version = "1.0.0"',
-                "[[package]]",
-                'name = "mmm"',
-                'version = "5.0.0"',
-            ],
+        assert "unclassified" in unpaired
+        reordered_old = (
+            'version = 3\n[[package]]\nname = "mmm"\nversion = "5.0.0"\n'
+            '[[package]]\nname = "aaa"\nversion = "1.0.0"\n'
         )
-        assert "major_updates" not in self._classify(reordered)
+        reordered_new = (
+            'version = 3\n[[package]]\nname = "aaa"\nversion = "1.0.0"\n'
+            '[[package]]\nname = "mmm"\nversion = "5.0.0"\n'
+        )
+        assert "major_updates" not in self._classify(
+            _content_facts("Cargo.lock", reordered_old, reordered_new)
+        )
 
     def test_metadata_numeric_values_do_not_trigger_major(self):
         for old, new in (
-            ('"description": "Supports v1 API"', '"description": "Supports v2 API"'),
-            ('"name": "pkg-1"', '"name": "pkg-2"'),
-            ('"version": "1.0.0"', '"version": "2.0.0"'),
+            (
+                '{"description": "Supports v1 API"}',
+                '{"description": "Supports v2 API"}',
+            ),
+            ('{"name": "pkg-1"}', '{"name": "pkg-2"}'),
+            ('{"version": "1.0.0"}', '{"version": "2.0.0"}'),
         ):
-            facts = self._manifest_facts("package.json", [new], [old])
-            classes = self._classify(facts)
+            classes = self._classify(_content_facts("package.json", old, new))
             assert "major_updates" not in classes, (old, new)
             assert "unclassified" not in classes, (old, new)
 
     def test_package_json_semver_major_bump_still_flags(self):
-        facts = self._manifest_facts(
-            "package.json", ['"foo": "^2.0.0"'], ['"foo": "^1.0.0"']
+        classes = self._classify(
+            _content_facts(
+                "package.json",
+                '{"dependencies":{"foo":"^1.0.0"}}',
+                '{"dependencies":{"foo":"^2.0.0"}}',
+            )
         )
-        assert "major_updates" in self._classify(facts)
+        assert "major_updates" in classes
 
     def test_inline_table_dependency_detects_major(self):
-        line_new = (
-            'requests = {version = "2.0.0", features = ["socks", "json"], '
-            'package = "foo,bar"}'
+        old = (
+            '[dependencies]\nrequests = {version = "1.9.0", '
+            'features = ["socks", "json"], package = "foo,bar"}\n'
         )
-        line_old = (
-            'requests = {version = "1.9.0", features = ["socks", "json"], '
-            'package = "foo,bar"}'
+        new = (
+            '[dependencies]\nrequests = {version = "2.0.0", '
+            'features = ["socks", "json"], package = "foo,bar"}\n'
         )
-        facts = self._manifest_facts("Cargo.toml", [line_new], [line_old])
-        classes = self._classify(facts)
+        classes = self._classify(_content_facts("Cargo.toml", old, new))
         assert "major_updates" in classes
         assert "unclassified" not in classes
 
     def test_malformed_inline_tables_fail_closed_or_skip(self):
-        empty = self._manifest_facts(
-            "Cargo.toml", ["requests = {}"], ['requests = {version = "1.9.0"}']
+        empty = self._classify(
+            _content_facts(
+                "Cargo.toml",
+                '[dependencies]\nrequests = {version = "1.9.0"}\n',
+                "[dependencies]\nrequests = {}\n",
+            )
         )
-        classes = self._classify(empty)
-        assert "major_updates" in classes
-        assert "unclassified" not in classes
-        malformed = self._manifest_facts(
-            "Cargo.toml", ["requests = {not-a-table}"], ['requests = {version = "1.9.0"}']
+        assert "major_updates" in empty
+        assert "unclassified" not in empty
+        malformed = self._classify(
+            _content_facts(
+                "Cargo.toml",
+                '[dependencies]\nrequests = {version = "1.9.0"}\n',
+                "[dependencies]\nrequests = {not-a-table}\n",
+            )
         )
-        assert "unclassified" in self._classify(malformed)
-        unknown_key = self._manifest_facts(
-            "Cargo.toml",
-            ['requests = {version = "2.0.0", bogus = "x"}'],
-            ['requests = {version = "1.9.0"}'],
+        assert "unclassified" in malformed
+        unknown_key = self._classify(
+            _content_facts(
+                "Cargo.toml",
+                '[dependencies]\nrequests = {version = "1.9.0"}\n',
+                '[dependencies]\nrequests = {version = "2.0.0", bogus = "x"}\n',
+            )
         )
-        assert "unclassified" in self._classify(unknown_key)
+        assert "unclassified" in unknown_key
 
     def test_go_require_same_line_detects_major(self):
         facts = self._manifest_facts(
@@ -3446,6 +3478,66 @@ class TestManifestParserBranches:
         classes = self._classify(facts)
         assert "major_updates" in classes
         assert "unclassified" not in classes
+
+    def test_go_mod_block_replace_and_retract_parse(self):
+        old = (
+            "module example.com/m\n"
+            "\n"
+            "go 1.22\n"
+            "\n"
+            "replace (\n"
+            "\texample.com/a => ../a\n"
+            "\texample.com/b v1.0.0 => example.com/fork/b v1.2.0\n"
+            ")\n"
+            "\n"
+            "retract (\n"
+            "\tv1.0.0\n"
+            ")\n"
+        )
+        new = (
+            "module example.com/m\n"
+            "\n"
+            "go 1.22\n"
+            "\n"
+            "replace (\n"
+            "\texample.com/a => ../a\n"
+            "\texample.com/b v1.0.0 => example.com/fork/b v2.0.0\n"
+            ")\n"
+            "\n"
+            "retract (\n"
+            "\tv1.0.0\n"
+            "\tv1.1.0\n"
+            ")\n"
+        )
+        classes = self._classify(_content_facts("go.mod", old, new))
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        retract_only = self._classify(
+            _content_facts(
+                "go.mod",
+                "module m\n\ngo 1.22\n\nretract (\n\tv1.0.0\n)\n",
+                "module m\n\ngo 1.22\n\nretract (\n\tv1.0.0\n\tv1.1.0\n)\n",
+            )
+        )
+        assert "major_updates" not in retract_only
+        assert "unclassified" not in retract_only
+        local_replace = self._classify(
+            _content_facts(
+                "go.mod",
+                "module m\n\nreplace (\n\texample.com/a => ../a\n)\n",
+                "module m\n\nreplace (\n\texample.com/a => ../b\n)\n",
+            )
+        )
+        assert "major_updates" not in local_replace
+        assert "unclassified" not in local_replace
+        malformed = self._classify(
+            _content_facts(
+                "go.mod",
+                "module m\n",
+                "module m\n\nreplace (\n\tnot a replace line\n)\n",
+            )
+        )
+        assert "unclassified" in malformed
 
     def test_malformed_go_sum_and_go_mod_lines_fail_closed(self):
         bad_sum = self._manifest_facts(
@@ -3465,80 +3557,89 @@ class TestManifestParserBranches:
         )
         assert "unclassified" in self._classify(garbage)
 
+    def test_requirements_operator_semantics(self):
+        path = "pact-plugin/telegram/requirements.txt"
+        for old, new in (
+            ("requests==2.31.0", "requests>=2.31.0"),
+            ("requests>=2.31,<3", "requests>=2.31"),
+        ):
+            classes = self._classify(self._manifest_facts(path, [new], [old]))
+            assert "major_updates" in classes, (old, new)
+            assert "unclassified" not in classes, (old, new)
+        narrowed = self._classify(
+            self._manifest_facts(path, ["widget<2"], ["widget==1.5.0"])
+        )
+        assert "major_updates" not in narrowed
+        assert "unclassified" not in narrowed
+        pyproject_major = self._classify(
+            _content_facts(
+                "pyproject.toml",
+                '[project]\ndependencies = ["requests==2.31.0"]\n',
+                '[project]\ndependencies = ["requests>=2.31.0"]\n',
+            )
+        )
+        assert "major_updates" in pyproject_major
+        assert "unclassified" not in pyproject_major
+        pyproject_narrowed = self._classify(
+            _content_facts(
+                "pyproject.toml",
+                '[project]\ndependencies = ["widget==1.5.0"]\n',
+                '[project]\ndependencies = ["widget<2"]\n',
+            )
+        )
+        assert "major_updates" not in pyproject_narrowed
+        assert "unclassified" not in pyproject_narrowed
+
     def test_single_line_array_with_environment_marker_detects_major(self):
         cases = (
             (
-                'dependencies = ["numpy>=2.0; python_version>=\'3.10\'"]',
-                'dependencies = ["numpy>=1.26; python_version>=\'3.10\'"]',
+                'dependencies = ["numpy>=2.0; python_version>=\'3.10\'"]\n',
+                'dependencies = ["numpy>=1.26; python_version>=\'3.10\'"]\n',
             ),
             (
-                'dependencies = ["numpy>=2.0; python_version>=\\"3.10\\""]',
-                'dependencies = ["numpy>=1.26; python_version>=\\"3.10\\""]',
+                'dependencies = ["numpy>=2.0; python_version>=\\"3.10\\""]\n',
+                'dependencies = ["numpy>=1.26; python_version>=\\"3.10\\""]\n',
             ),
         )
         for new_line, old_line in cases:
-            facts = self._manifest_facts("pyproject.toml", [new_line], [old_line])
-            classes = self._classify(facts)
+            classes = self._classify(
+                _content_facts("pyproject.toml", old_line, new_line)
+            )
             assert "major_updates" in classes, (old_line, new_line)
             assert "unclassified" not in classes, (old_line, new_line)
 
     def test_bare_quoted_multiline_item_with_environment_marker_detects_major(self):
-        facts = self._manifest_facts(
-            "pyproject.toml",
-            ['    "numpy>=2.0; python_version>=3.10",'],
-            ['    "numpy>=1.26; python_version>=3.10",'],
+        old = (
+            "[project]\n"
+            "dependencies = [\n"
+            '    "numpy>=1.26; python_version>=3.10",\n'
+            "]\n"
         )
-        classes = self._classify(facts)
+        new = (
+            "[project]\n"
+            "dependencies = [\n"
+            '    "numpy>=2.0; python_version>=3.10",\n'
+            "]\n"
+        )
+        classes = self._classify(_content_facts("pyproject.toml", old, new))
         assert "major_updates" in classes
         assert "unclassified" not in classes
-
-    def test_split_top_level_handles_quotes_escapes_and_nesting(self):
-        assert auto_mode._split_top_level('a = "x, y", b = "c\\"d"') == [
-            'a = "x, y"',
-            'b = "c\\"d"',
-        ]
-        assert auto_mode._split_top_level("{a: 1, b: [2, 3]}, c") == [
-            "{a: 1, b: [2, 3]}",
-            "c",
-        ]
 
     def test_version_from_spec_edges(self):
         assert auto_mode._version_from_spec(None) == (False, None)
         assert auto_mode._version_from_spec("*") == (True, None)
         assert auto_mode._version_from_spec("workspace:*") == (True, None)
 
-    def test_unparseable_non_go_line_fails_closed(self):
-        facts = self._manifest_facts(
-            "pyproject.toml", ["not a manifest line"], ['name = "demo"']
+    def test_unparseable_structured_manifest_content_fails_closed(self):
+        classes = self._classify(
+            _content_facts("pyproject.toml", 'name = "demo"\n', "not a manifest line")
         )
-        assert "unclassified" in self._classify(facts)
-
-    def test_cargo_legacy_line_path_section_variants(self):
-        cases = (
-            (
-                ["[dev-dependencies.serde]", 'version = "2.0"'],
-                ["[dependencies]", 'serde = "1.0"'],
-            ),
-            (
-                ['[dependencies."serde"]', 'version = "2.0"'],
-                ["[dependencies]", 'serde = "1.0"'],
-            ),
-            (
-                ["[target.'cfg(unix)'.dependencies.serde]", 'version = "2.0"'],
-                ["[dependencies]", 'serde = "1.0"'],
-            ),
-        )
-        for added, deleted in cases:
-            facts = self._manifest_facts("Cargo.toml", added, deleted)
-            classes = self._classify(facts)
-            assert "major_updates" in classes, added
-            assert "unclassified" not in classes, added
+        assert "unclassified" in classes
 
     def test_yarn_version_line_form_outside_lockfiles_fails_closed(self):
-        facts = self._manifest_facts(
-            "package.json", ['version "2.0.0"'], ['version "1.0.0"']
+        classes = self._classify(
+            _content_facts("package.json", '{"name": "x"}', 'version "2.0.0"')
         )
-        classes = self._classify(facts)
         assert "unclassified" in classes
         assert "major_updates" not in classes
 
@@ -3582,21 +3683,6 @@ class TestStructuralManifestAnalysis:
                     "new_error": new_error,
                 }
             },
-        )
-
-    def _manifest_facts(self, path, added_lines, deleted_lines):
-        return _facts(
-            files=[_file(path)],
-            paths=[path],
-            numstat={
-                path: {
-                    "added": len(added_lines),
-                    "deleted": len(deleted_lines),
-                    "binary": False,
-                }
-            },
-            added_lines={path: added_lines},
-            deleted_lines={path: deleted_lines},
         )
 
     def test_cargo_whitespace_dependency_table_headers(self):
@@ -3912,6 +3998,31 @@ class TestStructuralManifestAnalysis:
         )
         assert "unclassified" in classes
 
+    def test_npm_override_dot_parent_attribution_and_dollar_references(self):
+        # "." attaches to its parent override name, not a literal "." key.
+        parent_old = '{"overrides":{"foo":{".":"1.0.0"}}}'
+        parent_new = '{"overrides":{"foo":"2.0.0"}}'
+        classes = self._classify(
+            self._content_facts("package.json", parent_old, parent_new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        # "$ref" values are versionless references, accepted without a mismatch.
+        ref_old = '{"overrides":{"foo":"$bar","bar":"1.0.0"}}'
+        ref_new = '{"overrides":{"foo":"$baz","bar":"1.0.0"}}'
+        classes = self._classify(
+            self._content_facts("package.json", ref_old, ref_new)
+        )
+        assert "major_updates" not in classes
+        assert "unclassified" not in classes
+        res_old = '{"resolutions":{"**/foo":"$bar"}}'
+        res_new = '{"resolutions":{"**/foo":"$baz"}}'
+        classes = self._classify(
+            self._content_facts("package.json", res_old, res_new)
+        )
+        assert "major_updates" not in classes
+        assert "unclassified" not in classes
+
     def test_cargo_patch_and_replace_dependencies(self):
         cases = (
             (
@@ -3978,6 +4089,64 @@ class TestStructuralManifestAnalysis:
         )
         assert "major_updates" in classes
         assert "unclassified" not in classes
+
+    def test_pnpm_header_version_is_canonical_over_direct_version_line(self):
+        one_sided_old = (
+            "lockfileVersion: '6.0'\npackages:\n"
+            "  /foo@1.0.0:\n    version: 1.0.0\n"
+        )
+        one_sided_new = (
+            "lockfileVersion: '6.0'\npackages:\n"
+            "  /foo@2.0.0:\n    version: 1.0.0\n"
+        )
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", one_sided_old, one_sided_new)
+        )
+        assert "unclassified" in classes
+        old_side_mismatch = self._classify(
+            self._content_facts(
+                "pnpm-lock.yaml",
+                "lockfileVersion: '6.0'\npackages:\n"
+                "  /foo@1.0.0:\n    version: 2.0.0\n",
+                "lockfileVersion: '6.0'\npackages:\n"
+                "  /foo@2.0.0:\n    version: 2.0.0\n",
+            )
+        )
+        assert "unclassified" in old_side_mismatch
+        both_sided_old = (
+            "lockfileVersion: '6.0'\npackages:\n"
+            "  /foo@1.0.0:\n    version: 2.0.0\n"
+        )
+        both_sided_new = (
+            "lockfileVersion: '6.0'\npackages:\n"
+            "  /foo@2.0.0:\n    version: 1.0.0\n"
+        )
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", both_sided_old, both_sided_new)
+        )
+        assert "unclassified" in classes
+        matching = self._classify(
+            self._content_facts(
+                "pnpm-lock.yaml",
+                "lockfileVersion: '6.0'\npackages:\n"
+                "  /foo@1.0.0:\n    version: 1.0.0\n",
+                "lockfileVersion: '6.0'\npackages:\n"
+                "  /foo@2.0.0:\n    version: 2.0.0\n",
+            )
+        )
+        assert "unclassified" not in matching
+        assert "major_updates" in matching
+        headerless = self._classify(
+            self._content_facts(
+                "pnpm-lock.yaml",
+                "lockfileVersion: '6.0'\npackages:\n"
+                "  foo@link:../foo:\n    version: 1.0.0\n",
+                "lockfileVersion: '6.0'\npackages:\n"
+                "  foo@link:../foo:\n    version: 2.0.0\n",
+            )
+        )
+        assert "unclassified" not in headerless
+        assert "major_updates" in headerless
 
     def test_multiset_comparison_ignores_unchanged_versions(self):
         old = (
@@ -4140,27 +4309,85 @@ class TestStructuralManifestAnalysis:
             )
         )
         assert "major_updates" in classes
-        line_facts = self._manifest_facts(
-            "package.json", ['"foo": ">=1.0.0"'], ['"foo": "^1.0.0"']
+        line_equivalent = self._classify(
+            self._content_facts(
+                "package.json",
+                '{"dependencies":{"foo":"^1.0.0"}}',
+                '{"dependencies":{"foo":">=1.0.0"}}',
+            )
         )
-        classes = self._classify(line_facts)
-        assert "major_updates" in classes
+        assert "major_updates" in line_equivalent
 
-    def test_legacy_line_fallback_exact_metadata_dependency_with_context(self):
-        facts = self._manifest_facts(
-            "package.json",
-            ['"dependencies": {', '"version": "2.0.0"'],
-            ['"dependencies": {', '"version": "1.0.0"'],
+    def test_unbounded_old_to_bounded_base_major_comparison(self):
+        package_old = '{"dependencies":{"foo":">=1.0.0"}}'
+        for spec in ("^5.0.0", "5.0.0", ">=5.0.0 <6.0.0", ">=5.0.0"):
+            new = '{"dependencies":{"foo":"%s"}}' % spec
+            classes = self._classify(
+                self._content_facts("package.json", package_old, new)
+            )
+            assert "major_updates" in classes, spec
+            assert "unclassified" not in classes, spec
+        for spec in ("^1.5.0", ">=1.0.0 <2.0.0"):
+            new = '{"dependencies":{"foo":"%s"}}' % spec
+            classes = self._classify(
+                self._content_facts("package.json", package_old, new)
+            )
+            assert "major_updates" not in classes, spec
+            assert "unclassified" not in classes, spec
+        cargo_old = '[dependencies]\nfoo = ">=1.0.0"\n'
+        for spec in ("^5.0.0", "5.0.0", ">=5.0.0 <6.0.0", ">=5.0.0"):
+            classes = self._classify(
+                self._content_facts(
+                    "Cargo.toml", cargo_old, '[dependencies]\nfoo = "%s"\n' % spec
+                )
+            )
+            assert "major_updates" in classes, spec
+            assert "unclassified" not in classes, spec
+        for spec in ("^1.5.0", ">=1.0.0 <2.0.0"):
+            classes = self._classify(
+                self._content_facts(
+                    "Cargo.toml", cargo_old, '[dependencies]\nfoo = "%s"\n' % spec
+                )
+            )
+            assert "major_updates" not in classes, spec
+            assert "unclassified" not in classes, spec
+
+    def test_structured_manifest_without_contents_fails_closed(self):
+        structured = (
+            ("package.json", ['"foo": "^2.0.0"'], ['"foo": "^1.0.0"']),
+            ("package-lock.json", ['{"lockfileVersion":3}'], ['{"lockfileVersion":3}']),
+            ("Cargo.toml", ['serde = "2.0"'], ['serde = "1.0"']),
+            ("Cargo.lock", ['version = 3'], ['version = 3']),
+            (
+                "yarn.lock",
+                ['foo@^2.0.0:', '  version "2.0.0"'],
+                ['foo@^1.0.0:', '  version "1.0.0"'],
+            ),
+            ("pnpm-lock.yaml", ["lockfileVersion: '6.0'"], ["lockfileVersion: '6.0'"]),
+            ("pyproject.toml", ['name = "demo"'], ['name = "demo"']),
         )
-        classes = self._classify(facts)
-        assert "major_updates" in classes
-        assert "unclassified" not in classes
-        without_context = self._manifest_facts(
-            "package.json", ['"version": "2.0.0"'], ['"version": "1.0.0"']
+        for basename, added, deleted in structured:
+            path = "app/" + basename
+            facts = _facts(
+                files=[_file(path)],
+                paths=[path],
+                numstat={
+                    path: {
+                        "added": len(added),
+                        "deleted": len(deleted),
+                        "binary": False,
+                    }
+                },
+                added_lines={path: added},
+                deleted_lines={path: deleted},
+            )
+            assert self._classify(facts) == ["unclassified"], basename
+        metadata_only = _facts(
+            files=[_file("app/package.json")],
+            paths=["app/package.json"],
+            numstat={"app/package.json": {"added": 0, "deleted": 0, "binary": False}},
         )
-        classes = self._classify(without_context)
-        assert "major_updates" not in classes
-        assert "unclassified" not in classes
+        assert self._classify(metadata_only) == ["unclassified"]
 
     def test_manifest_blob_errors_and_handle_fail_closed(self):
         old = '{"dependencies":{"foo":"^1.0.0"}}'

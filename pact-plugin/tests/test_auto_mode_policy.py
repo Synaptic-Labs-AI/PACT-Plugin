@@ -42,6 +42,26 @@ def _effective(doc):
     return effective
 
 
+def _path_facts(path):
+    return {
+        "files": [
+            {
+                "path": path,
+                "old_path": path,
+                "old_mode": "100644",
+                "new_mode": "100644",
+                "status": "M",
+                "renamed": False,
+            }
+        ],
+        "paths": [path],
+        "numstat": {path: {"added": 1, "deleted": 1, "binary": False}},
+        "added_lines": {path: ["changed"]},
+        "deleted_lines": {path: ["old"]},
+        "diff_error": None,
+    }
+
+
 class TestValidPolicy:
     def test_minimal_valid_policy_applies_defaults(self):
         doc = _base_doc()
@@ -242,15 +262,9 @@ class TestShippedPolicy:
             ".claude-plugin/**",
             "dev/**",
             "testing/**",
-            "pact-plugin/skills/pact-coding-standards/**",
-            "pact-plugin/skills/pact-security-patterns/**",
+            "pact-plugin/skills/**",
+            "pact-plugin/commands/**",
             "pact-plugin/protocols/**",
-            "pact-plugin/commands/peer-review.md",
-            "pact-plugin/commands/plan-mode.md",
-            "pact-plugin/commands/auto-mode.md",
-            "pact-plugin/commands/orchestrate.md",
-            "pact-plugin/commands/comPACT.md",
-            "pact-plugin/skills/worktree-setup/SKILL.md",
             "pact-plugin/agents/**",
         ]
         assert effective["rules"] == [
@@ -284,6 +298,26 @@ class TestShippedPolicy:
         assert "origin/main" not in instruction_run
         assert effective["security_source"] == "issues"
         assert effective["main_red_local_checks"] is True
+        for path in (
+            "pact-plugin/skills/pact-agent-teams/SKILL.md",
+            "pact-plugin/skills/pact-teachback/SKILL.md",
+            "pact-plugin/skills/pact-testing-strategies/SKILL.md",
+            "pact-plugin/skills/pact-memory/SKILL.md",
+            "pact-plugin/commands/pause.md",
+            "pact-plugin/commands/bootstrap.md",
+            "pact-plugin/commands/next.md",
+            "pact-plugin/commands/refresh.md",
+            "pact-plugin/commands/pin-memory.md",
+            "pact-plugin/commands/prune-memory.md",
+            "pact-plugin/commands/telegram-setup.md",
+            "pact-plugin/commands/imPACT.md",
+        ):
+            classes = auto_mode.classify_boundary(_path_facts(path), effective)
+            assert "judges" in classes, (path, classes)
+        classes = auto_mode.classify_boundary(
+            _path_facts("pact-plugin/.mcp.json"), effective
+        )
+        assert "ci_scripts_instructions" in classes
 
     def test_policy_round_trips_from_doc(self):
         doc = _base_doc()

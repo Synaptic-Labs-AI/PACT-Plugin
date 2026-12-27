@@ -2766,6 +2766,41 @@ class TestLedgerRowValidation:
             assert proc.returncode == 3, text
             assert payload["error"] == "ledger_corrupt", text
 
+    def test_unicode_line_separators_in_job_title_and_answer_round_trip(self, tmp_path):
+        repo, main_sha = _setup_repo(tmp_path, _policy_text(motions='["bugs"]'))
+        title = "fix bug\u2028second line"
+        issue = {"number": 1, "title": title, "labels": [{"name": "bug"}]}
+        h = Harness(tmp_path, repo, _state(main_sha, issue_list=[issue]))
+        token, _ = _begin(h)
+        proc, payload = h.run("select")
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["item"]["title"] == title
+        proc, payload = h.run(
+            "job",
+            "--token",
+            token,
+            "--item",
+            "issue:1",
+            "--motion",
+            "bugs",
+            "--title",
+            title,
+            "--opens-pr",
+            "--stage",
+            "planned",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        proc, payload = h.run(
+            "answer", "--item", "issue:1", "--text", "line one\u0085line two"
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        for subcommand in ("status", "select"):
+            proc, payload = h.run(subcommand)
+            assert proc.returncode == 0, (subcommand, proc.stdout, proc.stderr)
+        ledger_text = (h.state_dir / "ledger.jsonl").read_text(encoding="utf-8")
+        assert "\u2028" in ledger_text, ledger_text
+        assert "\u0085" in ledger_text, ledger_text
+
 
 class TestReviewHeadPin:
     def _review_args(self, token, review_doc, *extra):
