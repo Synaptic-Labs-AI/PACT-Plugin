@@ -974,6 +974,8 @@ def validate_policy(doc) -> tuple[dict | None, str | None]:
             glob_err = _validate_glob_list(paths, f"checks[{index}].paths")
             if glob_err:
                 return None, glob_err
+            if not paths:
+                return None, f"checks[{index}].paths must not be empty"
         timeout_seconds = raw.get("timeout_seconds", 1800)
         if not _is_int(timeout_seconds) or timeout_seconds <= 0:
             return None, f"checks[{index}].timeout_seconds must be a positive integer"
@@ -3969,6 +3971,9 @@ class _DependencyPairs(dict):
         super().__init__(values or {})
         self.provenance: dict[str, dict[object, list[str]]] = {}
         self.edges: dict[str, dict[str, str]] = {}
+        self.declared_targets: dict[str, set[str]] = {}
+        self.override_refs: dict[str, set[str]] = {}
+        self.source_tables: dict[str, str] = {}
 
     def record_source(self, name: str, version, source: str | None) -> None:
         if not source:
@@ -4305,16 +4310,28 @@ def _edge_snapshot_identity(snapshot_key) -> str | None:
     return name + _pnpm_snapshot_peer_suffix(snapshot_key)
 
 
-def _edge_groups_by_identity(edges):
-    groups: dict[str, dict[str, set[str]]] = {}
+def _edge_snapshot_version(snapshot_key):
+    _name, version, _is_header, _malformed = _pnpm_package_header(snapshot_key)
+    if isinstance(version, str):
+        return _version_key(version)
+    return (-1, -1, -1, -1, "")
+
+
+def _edge_identity_snapshots(edges):
+    grouped: dict[str, list[tuple]] = {}
     for snapshot_key, edge_map in edges.items():
         identity = _edge_snapshot_identity(snapshot_key)
         if identity is None:
             continue
-        group = groups.setdefault(identity, {})
-        for dependency, version in edge_map.items():
-            group.setdefault(dependency, set()).add(version)
-    return groups
+        grouped.setdefault(identity, []).append(
+            (
+                (_edge_snapshot_version(snapshot_key), snapshot_key),
+                dict(edge_map),
+            )
+        )
+    for entries in grouped.values():
+        entries.sort(key=lambda entry: entry[0])
+    return grouped
 
 
 def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = False):
@@ -4387,6 +4404,36 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
                     versionless_sources, versioned_sources
                 ):
                     major = True
+    old_override_refs = getattr(old_pairs, "override_refs", None) or {}
+    new_override_refs = getattr(new_pairs, "override_refs", None) or {}
+    for target in set(old_override_refs) | set(new_override_refs):
+        old_effective = sorted(
+            old_override_refs.get(target)
+            or [
+                value
+                for value in old_pairs.get(target, [])
+                if value is not None
+            ],
+            key=_version_key,
+        )
+        new_effective = sorted(
+            new_override_refs.get(target)
+            or [
+                value
+                for value in new_pairs.get(target, [])
+                if value is not None
+            ],
+            key=_version_key,
+        )
+        if old_effective and new_effective and (
+            _versions_have_major_increase(old_effective, new_effective)
+            or _versions_have_major_increase(new_effective, old_effective)
+        ):
+            major = True
+    old_source_tables = getattr(old_pairs, "source_tables", None) or {}
+    new_source_tables = getattr(new_pairs, "source_tables", None) or {}
+    if old_source_tables != new_source_tables:
+        major = True
     old_versioned = {
         name for name, values in old_pairs.items() if any(v is not None for v in values)
     }
@@ -4396,6 +4443,15 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
     unparseable = bool(
         old_versioned and new_versioned and old_versioned.isdisjoint(new_versioned)
     )
+    old_declared_targets = getattr(old_pairs, "declared_targets", None) or {}
+    new_declared_targets = getattr(new_pairs, "declared_targets", None) or {}
+    for declared_key in set(old_declared_targets) & set(new_declared_targets):
+        if (
+            old_declared_targets[declared_key]
+            != new_declared_targets[declared_key]
+        ):
+            unparseable = True
+            break
     new_versionless_only = {
         name for name, values in new_pairs.items() if all(v is None for v in values)
     }
@@ -4427,12 +4483,33 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
             unparseable = True
             break
     if not unparseable:
-        old_edge_identities = _edge_groups_by_identity(old_edges)
-        new_edge_identities = _edge_groups_by_identity(new_edges)
-        for identity in set(old_edge_identities) & set(new_edge_identities):
-            if old_edge_identities[identity] != new_edge_identities[identity]:
+        old_identity_snapshots = _edge_identity_snapshots(old_edges)
+        new_identity_snapshots = _edge_identity_snapshots(new_edges)
+        for identity in set(old_identity_snapshots) & set(
+            new_identity_snapshots
+        ):
+            old_entries = old_identity_snapshots[identity]
+            new_entries = new_identity_snapshots[identity]
+            old_union: dict[str, set[str]] = {}
+            for _sort_key, edge_map in old_entries:
+                for dependency, version in edge_map.items():
+                    old_union.setdefault(dependency, set()).add(version)
+            new_union: dict[str, set[str]] = {}
+            for _sort_key, edge_map in new_entries:
+                for dependency, version in edge_map.items():
+                    new_union.setdefault(dependency, set()).add(version)
+            if old_union != new_union:
                 unparseable = True
                 break
+            if len(old_entries) == len(new_entries):
+                for (_old_sort, old_map), (_new_sort, new_map) in zip(
+                    old_entries, new_entries
+                ):
+                    if old_map != new_map:
+                        unparseable = True
+                        break
+                if unparseable:
+                    break
     if strict_identity:
         old_only = old_versioned - new_versioned
         new_only = new_versioned - old_versioned
@@ -4537,7 +4614,7 @@ def _parse_npm_content(text: str):
     pairs = _DependencyPairs()
     bad = False
 
-    def add_dep(name, spec):
+    def add_dep(name, spec, *, declared=False):
         nonlocal bad
         if not isinstance(name, str) or not name.strip() or not isinstance(spec, str):
             bad = True
@@ -4549,6 +4626,11 @@ def _parse_npm_content(text: str):
         alias_target = _npm_alias_target(spec)
         real_name = alias_target or name.strip().lower()
         pairs.setdefault(real_name, []).append(version)
+        if declared:
+            declared_key = name.strip().lower()
+            pairs.declared_targets.setdefault(declared_key, set()).add(
+                real_name
+            )
         source = _manifest_url_source(spec)
         if source:
             pairs.record_source(real_name, version, source)
@@ -4557,12 +4639,60 @@ def _parse_npm_content(text: str):
             # version, so a same-name versionless->versioned pin stays clean.
             pairs.record_source(real_name, version, f"npm:{alias_target}")
 
-    def add_dollar_ref(name):
-        # A one-sided self-reference on an already-versioned dependency is a
-        # no-op for the version map, not a protocol switch.
+    def resolve_dollar_ref_versions(ref_name):
+        versions = [
+            value
+            for value in (pairs.get(ref_name) or [])
+            if value is not None
+        ]
+        if versions:
+            return sorted(set(versions), key=_version_key)
+        tables = [doc.get(section) for section in _NPM_DEP_SECTIONS]
+        overrides = doc.get("overrides")
+        if isinstance(overrides, dict):
+            tables.append(overrides)
+        pnpm = doc.get("pnpm")
+        if isinstance(pnpm, dict) and isinstance(pnpm.get("overrides"), dict):
+            tables.append(pnpm["overrides"])
+        resolutions = doc.get("resolutions")
+        if isinstance(resolutions, dict):
+            tables.append(resolutions)
+        found = set()
+        for table in tables:
+            if not isinstance(table, dict):
+                continue
+            for raw_key, raw_value in table.items():
+                if not isinstance(raw_key, str) or not isinstance(raw_value, str):
+                    continue
+                if _npm_dollar_reference(raw_value):
+                    continue
+                if _npm_override_identity(raw_key) != ref_name:
+                    continue
+                ok, version = _version_from_spec(raw_value)
+                if ok and version is not None:
+                    found.add(version)
+        return sorted(found, key=_version_key)
+
+    def add_dollar_ref(name, value):
+        ref_name = value.strip()[1:].lower()
         existing = pairs.get(name)
-        if existing and any(value is not None for value in existing):
+        has_versioned = bool(existing) and any(
+            version is not None for version in existing
+        )
+        if ref_name == name:
+            # A one-sided self-reference on an already-versioned dependency
+            # is a no-op for the version map, not a protocol switch.
+            if has_versioned:
+                return
+            pairs.setdefault(name, []).append(None)
             return
+        if has_versioned:
+            resolved = resolve_dollar_ref_versions(ref_name)
+            if resolved:
+                pairs.override_refs.setdefault(name, set()).update(resolved)
+                return
+        # Unresolvable reference on a versioned dependency, or a legacy
+        # override-only reference, stays fail-closed as a versionless entry.
         pairs.setdefault(name, []).append(None)
 
     def add_overrides(table, parent=None):
@@ -4578,7 +4708,7 @@ def _parse_npm_content(text: str):
             if key == ".":
                 if parent is not None and isinstance(value, str):
                     if _npm_dollar_reference(value):
-                        add_dollar_ref(parent)
+                        add_dollar_ref(parent, value)
                     else:
                         add_dep(parent, value)
                 else:
@@ -4590,7 +4720,7 @@ def _parse_npm_content(text: str):
                 continue
             if isinstance(value, str):
                 if _npm_dollar_reference(value):
-                    add_dollar_ref(name)
+                    add_dollar_ref(name, value)
                 else:
                     add_dep(name, value)
             elif isinstance(value, dict):
@@ -4609,7 +4739,7 @@ def _parse_npm_content(text: str):
             if not isinstance(name, str) or not isinstance(spec, str):
                 bad = True
                 continue
-            add_dep(name, spec)
+            add_dep(name, spec, declared=True)
     if "overrides" in doc:
         add_overrides(doc.get("overrides"))
     if "resolutions" in doc:
@@ -4626,7 +4756,7 @@ def _parse_npm_content(text: str):
                     bad = True
                     continue
                 if _npm_dollar_reference(value):
-                    add_dollar_ref(name)
+                    add_dollar_ref(name, value)
                 else:
                     add_dep(name, value)
     pnpm = doc.get("pnpm")
@@ -5485,7 +5615,7 @@ def _pnpm_strip_peer_suffix(version_text: str) -> str:
 
 def _pnpm_dep_value_source(value: str) -> str | None:
     text = _strip_pnpm_quotes(value)
-    if text.lower().startswith(("link:", "portal:")):
+    if _pnpm_protocol_version_text(text):
         return _canonical_lock_source(text)
     return None
 
@@ -5580,6 +5710,9 @@ def _pnpm_map_entry_ok(stripped: str, *, allow_flow: bool = False) -> bool:
     return True
 
 
+_PNPM_GIT_HOSTS = frozenset({"github.com", "gitlab.com", "bitbucket.org"})
+
+
 def _pnpm_protocol_version_text(text: str) -> bool:
     lowered = text.lower()
     return (
@@ -5616,7 +5749,9 @@ def _pnpm_package_header_info(key: str):
         if sep == "/":
             slash_shape = True
             version_text = _pnpm_strip_peer_suffix(version_text)
-            if "/" in version_text:
+            if "/" in version_text and not _pnpm_protocol_version_text(
+                version_text
+            ):
                 candidate = name.strip().lower()
                 if not candidate or any(ch.isspace() for ch in candidate):
                     candidate = None
@@ -5630,7 +5765,24 @@ def _pnpm_package_header_info(key: str):
             slash_shape = True
             name = text[:slash_at]
             version_text = _pnpm_strip_peer_suffix(text[slash_at + 1 :])
-            if "/" in version_text:
+            if "/" in version_text and not _pnpm_protocol_version_text(
+                version_text
+            ):
+                if (
+                    name.lower() in _PNPM_GIT_HOSTS
+                    and version_text.count("/") >= 2
+                    and not any(ch.isspace() for ch in version_text)
+                ):
+                    host_repo, _, revision = version_text.rpartition("/")
+                    if host_repo and revision:
+                        full_descriptor = f"{name.lower()}/{version_text}"
+                        return (
+                            f"{name.lower()}/{host_repo}".lower(),
+                            None,
+                            True,
+                            False,
+                            _canonical_lock_source(full_descriptor),
+                        )
                 candidate = name.strip().lower()
                 if not candidate or any(ch.isspace() for ch in candidate):
                     candidate = None
@@ -5655,11 +5807,7 @@ def _pnpm_package_header_info(key: str):
     if not ok:
         return name, None, True, True, None
     descriptor_source = None
-    if (
-        has_at
-        and not slash_shape
-        and _pnpm_protocol_version_text(version_text)
-    ):
+    if _pnpm_protocol_version_text(version_text):
         descriptor_source = _canonical_lock_source(version_text)
     return name, version, True, False, descriptor_source
 
@@ -6493,6 +6641,39 @@ def _uv_pyproject_source(entry):
     return _uv_pyproject_source_entry(entry)
 
 
+def _pyproject_index_table_identity(value):
+    """Canonical identity for [[tool.poetry.source]] / [[tool.uv.index]]."""
+    if isinstance(value, dict):
+        entries = [value]
+    elif isinstance(value, list):
+        entries = value
+    else:
+        return None, True
+    normalized = []
+    for item in entries:
+        if not isinstance(item, dict):
+            return None, True
+        name = item.get("name")
+        url = item.get("url")
+        if (
+            not isinstance(name, str)
+            or not name.strip()
+            or not isinstance(url, str)
+            or not url.strip()
+        ):
+            return None, True
+        normalized.append(
+            {"name": name.strip(), "url": _canonical_lock_source(url)}
+        )
+    if not normalized:
+        return None, False
+    normalized.sort(key=lambda entry: (entry["name"], entry["url"] or ""))
+    return (
+        json.dumps(normalized, sort_keys=True, separators=(",", ":")),
+        False,
+    )
+
+
 def _parse_toml_content(text: str):
     try:
         doc = tomllib.loads(text)
@@ -6503,6 +6684,7 @@ def _parse_toml_content(text: str):
     pairs = _DependencyPairs()
     bad = False
     uv_sources: dict[str, list[str]] = {}
+    source_tables: dict[str, str] = {}
 
     def add_spec(name, value):
         nonlocal bad
@@ -6663,6 +6845,33 @@ def _parse_toml_content(text: str):
                                         _python_dist_name(raw_name), []
                                     ).append(source)
                             continue
+                        if path == ("uv",) and key in (
+                            "override-dependencies",
+                            "constraint-dependencies",
+                        ):
+                            if isinstance(value, list):
+                                add_list(value)
+                            else:
+                                bad = True
+                            continue
+                        if path == ("poetry",) and key == "source":
+                            identity, table_bad = (
+                                _pyproject_index_table_identity(value)
+                            )
+                            if table_bad:
+                                bad = True
+                            if identity:
+                                source_tables["poetry.source"] = identity
+                            continue
+                        if path == ("uv",) and key == "index":
+                            identity, table_bad = (
+                                _pyproject_index_table_identity(value)
+                            )
+                            if table_bad:
+                                bad = True
+                            if identity:
+                                source_tables["uv.index"] = identity
+                            continue
                         if key in _TOOL_DEP_KEYS:
                             if isinstance(value, dict):
                                 if path and path[0] == "poetry":
@@ -6737,6 +6946,7 @@ def _parse_toml_content(text: str):
             pairs.setdefault(dep_name, []).append(None)
             for source in sources:
                 pairs.record_source(dep_name, None, source)
+    pairs.source_tables = source_tables
     return pairs, bad
 
 
@@ -7555,6 +7765,8 @@ def _run_checks_in_fresh_worktree(
     starts with a full TTL and the subsequent receipt recording sees a valid
     lease.
     """
+    if checks and lease_root is not None and lease_token is not None:
+        _record_rows_with_lease(lease_root, lease_token, [])
     temp_root = None
     worktree_added = False
     try:
@@ -8216,6 +8428,7 @@ def _require_positive_pr(value) -> None:
 
 
 def _cmd_check_main(ctx: Context, policy: dict, root: Path, token: str):
+    _record_rows_with_lease(root, token, [])
     info = ctx.repo_info()
     owner, name, branch = info["owner"], info["repo"], info["default_branch"]
     tip = _gh_base_tip(ctx.repo, owner, name, branch, code="gh_unreadable")
@@ -8263,6 +8476,7 @@ def cmd_check(ctx: Context, args):
     policy = ctx.policy()
     root = ctx.state_root()
     _require_lease_readonly(root, args.token, utcnow())
+    _record_rows_with_lease(root, args.token, [])
     if args.main:
         return _cmd_check_main(ctx, policy, root, args.token)
 

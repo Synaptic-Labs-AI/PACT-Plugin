@@ -2358,6 +2358,130 @@ class TestLeaseAndPathsHelpers:
         auto_mode._record_rows_with_lease(root, "tok", [receipt])
         assert auto_mode.read_ledger(root) == [receipt]
 
+    def test_round28_lease_refreshed_before_worktree_add(
+        self, tmp_path, monkeypatch
+    ):
+        root = tmp_path / "state"
+        t0 = datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+        with auto_mode._locked(root):
+            auto_mode._write_state_unlocked(
+                root,
+                {
+                    "schema_version": 1,
+                    "lease": {
+                        "token": "tok",
+                        "run_id": "r1",
+                        "holder": "h",
+                        "started_at": auto_mode.iso_z(t0),
+                        "updated_at": auto_mode.iso_z(t0),
+                        "expires_at": auto_mode.iso_z(
+                            t0 + timedelta(seconds=10)
+                        ),
+                    },
+                },
+            )
+        clock = [t0]
+
+        def fake_utcnow():
+            return clock[0]
+
+        class Ok:
+            returncode = 0
+            stdout = b""
+            stderr = b""
+
+        def fake_git(cwd, args, **kwargs):
+            if args[:2] == ["worktree", "add"]:
+                clock[0] = t0 + timedelta(seconds=20)
+            return Ok()
+
+        def fake_run(cwd, check, env=None):
+            return {
+                "name": check["name"],
+                "result": "pass",
+                "exit_code": 0,
+                "output_digest": "digest",
+            }
+
+        monkeypatch.setattr(auto_mode, "utcnow", fake_utcnow)
+        monkeypatch.setattr(auto_mode, "_git", fake_git)
+        monkeypatch.setattr(auto_mode, "_run_policy_check", fake_run)
+        monkeypatch.setattr(
+            auto_mode, "_main_checkout_root", lambda repo: None
+        )
+
+        class Ctx:
+            repo = tmp_path
+
+        results = auto_mode._run_checks_in_fresh_worktree(
+            Ctx(),
+            "a" * 40,
+            [{"name": "only", "run": "true", "timeout_seconds": 10}],
+            "b" * 40,
+            lease_root=root,
+            lease_token="tok",
+        )
+        assert [entry["name"] for entry in results] == ["only"]
+
+    def test_round28_main_check_refreshes_before_fetch(
+        self, tmp_path, monkeypatch
+    ):
+        root = tmp_path / "state"
+        t0 = datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+        with auto_mode._locked(root):
+            auto_mode._write_state_unlocked(
+                root,
+                {
+                    "schema_version": 1,
+                    "lease": {
+                        "token": "tok",
+                        "run_id": "r1",
+                        "holder": "h",
+                        "started_at": auto_mode.iso_z(t0),
+                        "updated_at": auto_mode.iso_z(t0),
+                        "expires_at": auto_mode.iso_z(
+                            t0 + timedelta(seconds=10)
+                        ),
+                    },
+                },
+            )
+        clock = [t0]
+
+        def fake_utcnow():
+            return clock[0]
+
+        def fake_tip(repo, owner, name, branch, code=None):
+            clock[0] = t0 + timedelta(seconds=20)
+            return "a" * 40
+
+        class Ctx:
+            repo = tmp_path
+
+            def repo_info(self):
+                return {
+                    "owner": "o",
+                    "repo": "r",
+                    "default_branch": "main",
+                }
+
+        monkeypatch.setattr(auto_mode, "utcnow", fake_utcnow)
+        monkeypatch.setattr(auto_mode, "_gh_base_tip", fake_tip)
+        monkeypatch.setattr(
+            auto_mode, "_ensure_commit_local", lambda *args, **kwargs: None
+        )
+        policy = {"effective": {"checks": []}, "policy_sha": "p" * 40}
+        payload, exit_code = auto_mode._cmd_check_main(
+            Ctx(), policy, root, "tok"
+        )
+        assert exit_code == 0
+        assert payload["reasons"] == []
+        rows = [
+            row
+            for row in auto_mode.read_ledger(root)
+            if row.get("event") == "main-check"
+        ]
+        assert len(rows) == 1
+
 
 class TestAutoModeDirResolver:
     def test_home_pinned_resolver(self):
@@ -4569,6 +4693,23 @@ class TestPolicyGlobValidation:
         effective, detail = auto_mode.validate_policy(doc)
         assert detail is None
         assert auto_mode.glob_match("src/**/*.{py,pyi}", "src/a/b.py")
+
+    def test_empty_check_paths_list_is_rejected(self):
+        doc = self._doc()
+        doc["checks"][0]["paths"] = []
+        effective, detail = auto_mode.validate_policy(doc)
+        assert effective is None
+        assert detail is not None and "paths" in detail
+        doc["checks"][0].pop("paths")
+        effective, detail = auto_mode.validate_policy(doc)
+        assert detail is None
+        assert effective["checks"][0]["paths"] is None
+        assert [
+            check["name"]
+            for check in auto_mode.apply_check_paths(
+                effective["checks"], ["README.md"]
+            )
+        ] == ["c"]
 
 
 class TestClassifyMotionEdgesExtra:
@@ -12653,6 +12794,374 @@ snapshots:
         )
         assert "unclassified" not in classes
         assert "major_updates" not in classes
+
+    def test_round28_pnpm_protocol_dep_value_provenance(self):
+        def importer(value):
+            return (
+                "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+                "    dependencies:\n      foo:\n"
+                "        specifier: x\n"
+                f"        version: {value}\n"
+                "packages:\n  bar@1.0.0: {}\n"
+            )
+
+        def importer_scalar(value):
+            return (
+                "lockfileVersion: '9.0'\nimporters:\n  .:\n"
+                "    dependencies:\n"
+                f"      foo: {value}\n"
+                "packages:\n  bar@1.0.0: {}\n"
+            )
+
+        def flat_scalar(value):
+            return (
+                "lockfileVersion: '5.4'\ndependencies:\n"
+                f"  foo: {value}\n"
+            )
+
+        def flat_block(value):
+            return (
+                "lockfileVersion: '5.4'\ndependencies:\n  foo:\n"
+                f"    version: {value}\n"
+            )
+
+        for make in (importer, importer_scalar, flat_scalar, flat_block):
+            for old_value, new_value in (
+                ("https://good/foo.tgz", "https://evil/foo.tgz"),
+                (
+                    "git+https://good/f.git#abc",
+                    "git+https://evil/f.git#abc",
+                ),
+                (
+                    "git+https://good/f.git#abc",
+                    "git+https://good/f.git#def",
+                ),
+                ("file:../a", "file:../b"),
+                ("workspace:*", "file:../evil"),
+                ("github:good/foo", "github:evil/foo"),
+            ):
+                old = make(old_value)
+                new = make(new_value)
+                for left, right in ((old, new), (new, old)):
+                    classes = self._classify(
+                        self._content_facts("pnpm-lock.yaml", left, right)
+                    )
+                    assert "major_updates" in classes, (
+                        make.__name__,
+                        old_value,
+                        new_value,
+                    )
+                    assert "unclassified" not in classes, (
+                        make.__name__,
+                        old_value,
+                        new_value,
+                    )
+            doc = make("https://good/foo.tgz")
+            assert (
+                self._classify(
+                    self._content_facts("pnpm-lock.yaml", doc, doc)
+                )
+                == []
+            )
+
+    def test_round28_npm_override_other_reference_resolution(self):
+        base = '{"dependencies":{"foo":"^1.0.0","bar":"^2.0.0"}}'
+        add_bar = (
+            '{"dependencies":{"foo":"^1.0.0","bar":"^2.0.0"},'
+            '"overrides":{"foo":"$bar"}}'
+        )
+        for left, right in ((base, add_bar), (add_bar, base)):
+            classes = self._classify(
+                self._content_facts("package.json", left, right)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+        bar_old = (
+            '{"dependencies":{"foo":"^1.0.0","bar":"^2.0.0",'
+            '"baz":"^3.0.0"},"overrides":{"foo":"$bar"}}'
+        )
+        baz_new = bar_old.replace('"$bar"', '"$baz"')
+        for left, right in ((bar_old, baz_new), (baz_new, bar_old)):
+            classes = self._classify(
+                self._content_facts("package.json", left, right)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+        self_base = '{"dependencies":{"foo":"^1.0.0"}}'
+        self_ref = (
+            '{"dependencies":{"foo":"^1.0.0"},"overrides":{"foo":"$foo"}}'
+        )
+        dot_ref = (
+            '{"dependencies":{"foo":"^1.0.0"},'
+            '"overrides":{"foo":{".":"$foo"}}}'
+        )
+        for doc in (self_ref, dot_ref):
+            for left, right in ((self_base, doc), (doc, self_base)):
+                assert (
+                    self._classify(
+                        self._content_facts("package.json", left, right)
+                    )
+                    == []
+                )
+        ref_old = '{"overrides":{"foo":"$bar","bar":"1.0.0"}}'
+        ref_new = '{"overrides":{"foo":"$baz","bar":"1.0.0"}}'
+        assert (
+            self._classify(
+                self._content_facts("package.json", ref_old, ref_new)
+            )
+            == []
+        )
+        missing = (
+            '{"dependencies":{"foo":"^1.0.0"},'
+            '"overrides":{"foo":"$missing"}}'
+        )
+        classes = self._classify(
+            self._content_facts("package.json", self_base, missing)
+        )
+        assert "major_updates" in classes
+
+    def test_round28_versioned_alias_repoint_with_shared_dependency(self):
+        old = '{"dependencies":{"flask":"1.0.0","foo":"npm:bar@1.0.0"}}'
+        new = '{"dependencies":{"flask":"1.0.0","foo":"npm:baz@1.0.0"}}'
+        for left, right in ((old, new), (new, old)):
+            assert "unclassified" in self._classify(
+                self._content_facts("package.json", left, right)
+            )
+        single_old = '{"dependencies":{"foo":"npm:bar@1.0.0"}}'
+        single_new = '{"dependencies":{"foo":"npm:baz@1.0.0"}}'
+        assert "unclassified" in self._classify(
+            self._content_facts("package.json", single_old, single_new)
+        )
+        bump = old.replace('"flask":"1.0.0"', '"flask":"1.0.1"')
+        assert (
+            self._classify(self._content_facts("package.json", old, bump))
+            == []
+        )
+        alias_bump = old.replace("npm:bar@1.0.0", "npm:bar@1.0.1")
+        assert (
+            self._classify(
+                self._content_facts("package.json", old, alias_bump)
+            )
+            == []
+        )
+        r18_old = '{"dependencies":{"serde":"^1.0.0","tokio":"^1.0.0"}}'
+        r18_new = (
+            '{"dependencies":{"serde_new":"npm:serde@^1.0.0",'
+            '"tokio":"^1.0.0"}}'
+        )
+        assert (
+            self._classify(
+                self._content_facts("package.json", r18_old, r18_new)
+            )
+            == []
+        )
+
+    def test_round28_pnpm_same_identity_multi_version_edge_swap(self):
+        def lock(keys, edges):
+            k1, k2 = keys
+            return (
+                "lockfileVersion: '9.0'\npackages:\n"
+                "  bar@1.0.0: {}\n  bar@2.0.0: {}\n"
+                f"  {k1}: {{}}\n  {k2}: {{}}\n"
+                "snapshots:\n  bar@1.0.0: {}\n  bar@2.0.0: {}\n"
+                f"  {k1}:\n    dependencies:\n      bar: {edges[0]}\n"
+                f"  {k2}:\n    dependencies:\n      bar: {edges[1]}\n"
+            )
+
+        for old_keys, new_keys in (
+            (
+                ("foo@1.0.0(a@1)", "foo@1.1.0(a@1)"),
+                ("foo@1.0.1(a@1)", "foo@1.1.1(a@1)"),
+            ),
+            (
+                ("foo@1.0.0", "foo@2.0.0"),
+                ("foo@1.0.1", "foo@2.0.1"),
+            ),
+        ):
+            old = lock(old_keys, ("1.0.0", "2.0.0"))
+            swapped = lock(new_keys, ("2.0.0", "1.0.0"))
+            same = lock(new_keys, ("1.0.0", "2.0.0"))
+            for left, right in ((old, swapped), (swapped, old)):
+                assert "unclassified" in self._classify(
+                    self._content_facts("pnpm-lock.yaml", left, right)
+                )
+            for left, right in ((old, same), (same, old)):
+                assert (
+                    self._classify(
+                        self._content_facts("pnpm-lock.yaml", left, right)
+                    )
+                    == []
+                )
+
+    def test_round28_pnpm_slash_form_protocol_keys(self):
+        for key, expected in (
+            ("/foo/link:../foo", ("foo", None, True, False)),
+            ("/foo/file:../bar.tgz", ("foo", None, True, False)),
+        ):
+            assert auto_mode._pnpm_package_header(key) == expected, key
+            at_form = key.lstrip("/").replace("/", "@", 1)
+            assert (
+                auto_mode._pnpm_package_header(at_form) == expected
+            ), at_form
+        assert auto_mode._pnpm_package_header(
+            "/github.com/user/repo/abc123"
+        ) == ("github.com/user/repo", None, True, False)
+        for key in (
+            "/foo/1.0.0/extra",
+            "/foo/abc",
+            "/foo/abc/1.0.0",
+            "/foo bar/1.0.0",
+        ):
+            assert auto_mode._pnpm_package_header(key)[3] is True, key
+        for key in ("/foo/link:../foo", "/foo/file:../bar.tgz"):
+            lock = (
+                "lockfileVersion: '5.4'\npackages:\n"
+                f"  {key}: {{}}\n"
+            )
+            pairs, bad = auto_mode._parse_pnpm_content(lock)
+            assert bad is False, key
+            assert pairs == {"foo": [None]}, key
+            assert (
+                self._classify(
+                    self._content_facts("pnpm-lock.yaml", lock, lock)
+                )
+                == []
+            )
+        host_lock = (
+            "lockfileVersion: '5.4'\npackages:\n"
+            "  /github.com/user/repo/abc123:\n"
+            "    resolution: {integrity: old}\n"
+            "  /other/1.0.0:\n    version: 1.0.0\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(host_lock)
+        assert bad is False
+        assert pairs["github.com/user/repo"] == [None]
+        assert (
+            self._classify(
+                self._content_facts("pnpm-lock.yaml", host_lock, host_lock)
+            )
+            == []
+        )
+        host_new = host_lock.replace("abc123", "def456")
+        for left, right in ((host_lock, host_new), (host_new, host_lock)):
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", left, right)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+        old = (
+            "lockfileVersion: '5.4'\npackages:\n"
+            "  /foo/link:../a: {}\n"
+            "  /other/1.0.0:\n    version: 1.0.0\n"
+        )
+        new = old.replace("link:../a", "link:../b")
+        for left, right in ((old, new), (new, old)):
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", left, right)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+
+    def test_round28_nested_pyproject_uv_poetry_sources_and_index(self):
+        uv_old = (
+            '[project]\nname="x"\ndependencies=["django"]\n'
+            '[tool.uv]\noverride-dependencies=["django>=1.0"]\n'
+        )
+        uv_new = uv_old.replace(">=1.0", ">=2.0")
+        classes = self._classify(
+            self._content_facts("app/pyproject.toml", uv_old, uv_new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        assert (
+            self._classify(
+                self._content_facts("app/pyproject.toml", uv_old, uv_old)
+            )
+            == []
+        )
+        con_old = (
+            '[project]\nname="x"\ndependencies=["flask"]\n'
+            '[tool.uv]\nconstraint-dependencies=["flask<2"]\n'
+        )
+        con_new = con_old.replace("<2", "<3")
+        classes = self._classify(
+            self._content_facts("app/pyproject.toml", con_old, con_new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        po_old = (
+            '[project]\nname="x"\ndependencies=["django>=1.0"]\n'
+            '[[tool.poetry.source]]\nname="pypi"\n'
+            'url="https://good.example/simple"\npriority="primary"\n'
+        )
+        po_new = po_old.replace("good.example", "evil.example")
+        po_priority = po_old.replace(
+            'priority="primary"', 'priority="supplemental"'
+        )
+        for left, right in ((po_old, po_new), (po_new, po_old)):
+            classes = self._classify(
+                self._content_facts("app/pyproject.toml", left, right)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+        assert (
+            self._classify(
+                self._content_facts("app/pyproject.toml", po_old, po_old)
+            )
+            == []
+        )
+        assert (
+            self._classify(
+                self._content_facts("app/pyproject.toml", po_old, po_priority)
+            )
+            == []
+        )
+        uvi_old = (
+            '[project]\nname="x"\ndependencies=["django>=1.0"]\n'
+            '[[tool.uv.index]]\nname="pypi"\n'
+            'url="https://good.example/simple"\n'
+        )
+        uvi_new = uvi_old.replace("good.example", "evil.example")
+        for left, right in ((uvi_old, uvi_new), (uvi_new, uvi_old)):
+            classes = self._classify(
+                self._content_facts("app/pyproject.toml", left, right)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+        assert (
+            self._classify(
+                self._content_facts("app/pyproject.toml", uvi_old, uvi_old)
+            )
+            == []
+        )
+        only_source = (
+            '[[tool.poetry.source]]\nname="pypi"\n'
+            'url="https://good.example/simple"\n'
+        )
+        only_evil = only_source.replace("good.example", "evil.example")
+        classes = self._classify(
+            self._content_facts("app/pyproject.toml", only_source, only_evil)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_round28_alias_source_recording_and_normalization_pinned(self):
+        versioned = '{"dependencies":{"bar":"npm:bar@1.0.0"}}'
+        pairs, bad = auto_mode._parse_npm_content(versioned)
+        assert bad is False
+        assert pairs.provenance["bar"]["1.0.0"] == ["npm:bar"]
+        versionless = '{"dependencies":{"foo":"npm:bar"}}'
+        pairs, bad = auto_mode._parse_npm_content(versionless)
+        assert bad is False
+        assert pairs.provenance["bar"][None] == ["npm:bar"]
+        plain = '{"dependencies":{"bar":"1.0.0"}}'
+        for left, right in ((versioned, plain), (plain, versioned)):
+            assert (
+                self._classify(
+                    self._content_facts("package.json", left, right)
+                )
+                == []
+            )
 
 
 class TestCollectDiffFactsFailClosed:
