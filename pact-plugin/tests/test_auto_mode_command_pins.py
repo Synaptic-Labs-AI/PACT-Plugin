@@ -1352,3 +1352,67 @@ class TestRound5CommandPins:
         assert '--review-doc "<path>"' in problems
         assert any("unquoted path placeholder present" in p for p in problems)
 
+
+RESUME_FALLBACK_BULLET = (
+    "- No recognised `stage` — restart at plan-mode (step 6) in its worktree when one exists; "
+    "otherwise re-run the job from selection."
+)
+OLD_RESUME_FALLBACK_POINTER = "No recorded pointer"
+
+
+def _resume_section(text: str) -> str:
+    start = text.index("## Resume")
+    end = text.index("## Answer table", start)
+    return text[start:end]
+
+
+def _resume_fallback_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    resume = _resume_section(text)
+    bullets = [line for line in resume.splitlines() if line.startswith("- ")]
+    if not bullets or bullets[-1] != RESUME_FALLBACK_BULLET:
+        problems.append(RESUME_FALLBACK_BULLET)
+    if OLD_RESUME_FALLBACK_POINTER in text:
+        problems.append("old 'No recorded pointer' wording present")
+    return problems
+
+
+class TestRound8CommandPins:
+    def test_resume_fallback_bullet_is_pinned_as_last_resume_bullet(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _resume_fallback_violations(text) == []
+
+    def test_deleting_resume_fallback_bullet_reds_the_pin(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(RESUME_FALLBACK_BULLET, "", 1)
+        assert mutated != text
+        assert RESUME_FALLBACK_BULLET in _resume_fallback_violations(mutated)
+
+    def test_reverting_resume_fallback_to_no_recorded_pointer_reds_the_pin(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace("No recognised `stage`", OLD_RESUME_FALLBACK_POINTER, 1)
+        assert mutated != text
+        problems = _resume_fallback_violations(mutated)
+        assert RESUME_FALLBACK_BULLET in problems
+        assert "old 'No recorded pointer' wording present" in problems
+
+    def test_appending_no_recorded_pointer_wording_reds_the_pin(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text + "\n- No recorded pointer — restart at plan-mode (step 6).\n"
+        assert "old 'No recorded pointer' wording present" in _resume_fallback_violations(
+            mutated
+        )
+
+    def test_moving_resume_fallback_above_reviewed_reds_the_last_bullet_pin(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        lines = text.splitlines()
+        idx = lines.index(RESUME_FALLBACK_BULLET)
+        bullet = lines.pop(idx)
+        reviewed = next(
+            i for i, line in enumerate(lines) if line.startswith("- `reviewed` —")
+        )
+        lines.insert(reviewed, bullet)
+        mutated = "\n".join(lines) + "\n"
+        assert mutated != text
+        assert RESUME_FALLBACK_BULLET in _resume_fallback_violations(mutated)
+
