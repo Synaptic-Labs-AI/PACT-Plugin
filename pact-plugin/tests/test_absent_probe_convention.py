@@ -677,20 +677,31 @@ class TestArmAShellShapeLint:
 
     @pytest.mark.parametrize("word", ["sudo -x ", "grep -q ", "cat "], ids=["sudo-x", "grep-q", "cat"])
     def test_scan_cpu_time_grows_well_below_quadratically(self, word):
-        # The shorter input is 30,000 characters and the longer has eight times its words;
-        # the limit is one and a half times that ratio (a quadratic scan gives about 64x).
-        # Each size is timed as the best of its alternating runs of process CPU time, with
-        # the garbage collector off. A noisy runner can inflate one run, so after three
-        # pairs the check takes up to four more until the best times pass; a quadratic
-        # scan fails all seven.
-        short_unit = word * (30_000 // len(word))
-        long_unit = short_unit * 8
-        short = long = float("inf")
-        for attempt in range(7):
-            short, long = min(short, scan_cpu_time(short_unit)), min(long, scan_cpu_time(long_unit))
-            if attempt >= 2 and long / short < 12:
-                break
-        assert long / short < 12, f"{long / short:.1f}x the CPU time for 8x the words ({short:.4f} s, {long:.4f} s)"
+        # The CPU time of a text against that of eight texts an eighth of its length, the
+        # same number of words: a linear scan gives about 1 and a quadratic one about 8.
+        # A runner can slow down for part of a second. One short run fits between two such
+        # phases and one long run does not, so the two sides are never compared run by run:
+        # both take the same time, four short runs go before each long one and four after,
+        # and the sums of five rounds are compared. A core that slows down a lot can still
+        # tip one try over the limit, so only three tries in a row fail. The first size only
+        # stops a scan that is quadratic in every word before the second size keeps it busy
+        # for hours; the limit of the second is below the 2.3 of a scan that rereads for a
+        # tenth of its words.
+        for size, limit in ((3_000, 4), (30_000, 1.5)):
+            short_unit = word * (size // len(word))
+            long_unit = short_unit * 8
+            ratios = []
+            while len(ratios) < 3 and min(ratios, default=limit) >= limit:
+                short = long = 0.0
+                for _ in range(5):
+                    short += sum(scan_cpu_time(short_unit) for _ in range(4))
+                    long += scan_cpu_time(long_unit)
+                    short += sum(scan_cpu_time(short_unit) for _ in range(4))
+                ratios.append(long / short)
+            assert min(ratios) < limit, (
+                f"{', '.join(f'{ratio:.2f}' for ratio in ratios)}x the CPU time for the same words in one "
+                f"text of {len(long_unit):,} characters as in eighths of it, limit {limit}"
+            )
 
     @pytest.mark.parametrize("enabled", [True, False])
     def test_scan_cpu_time_leaves_the_gc_state_as_it_found_it(self, enabled):
