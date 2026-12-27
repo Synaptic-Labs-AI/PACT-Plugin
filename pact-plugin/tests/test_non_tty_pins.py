@@ -4,11 +4,15 @@ Summary: ENUMERATE-AND-ASSERT pins for the Agent Team dispatch contract and the
 preserved non-TTY evidence (#1658/#1309/#1774). Every Agent(...) dispatch site
 is named, team-scoped and ToolSearch-enabled, and carries the spawn flag rule:
 `run_in_background: false` when the live Agent schema has that parameter,
-otherwise left out. A site is any call with a keyword argument, elided or not, in
-any tracked file an agent loads, so a new unruled site fails wherever it is; the
-counted baseline fails when the finder goes blind. The only exempt calls are the
-peer-review cold reviewer and the mentions pinned by file and exact text. The
-recovery tree A–H is held once and compared whole with its seven copies, and no
+otherwise left out. A site is any call of a tool named Agent with an argument, in
+any tracked file an agent loads. "Agent" touching its bracket, with any prefix or
+marks, is always a call. With a space between, it is a call only when the brackets
+hold a quote, "=", ":", "<" or a parameter name that is not also an English word;
+other brackets are prose. A subagent_type outside a call must be pinned. NOT SEEN: a
+spawn that writes neither "Agent(" nor subagent_type. The counted baseline fails when
+the finder goes blind. The only exempt calls are the peer-review cold reviewer and
+the mentions pinned by file and exact text. The recovery tree A–H is held once, and
+each of its seven sections is compared whole with it and its own introduction. No
 shipped text may steer the lead back to a spawn without the flag or tie the flag
 to an old runtime.
 Used by: the full-suite merge gate (`cd pact-plugin && python3 -m pytest -q`,
@@ -91,24 +95,33 @@ _AGENT_BACKGROUND_PARAMETER = re.compile(r"(?<![\w-])background\s*[:=]")
 _SPAWN_FLAG_HEADING = "### Spawn flag for specialist dispatches"
 
 _QUOTED = r'"(?:\\.|[^"\\])*"'
-_AGENT_OPEN = re.compile(r"(?<![\w.])Agent ?\(")
-# A keyword argument, elided or not. A call without one gives a lead nothing to copy.
-_AGENT_ARGUMENT = re.compile(r"(?<![\w-])[A-Za-z_]\w*\s*[=:]")
-# One call: quoted strings are skipped whole, so a bracket in a prompt does not
-# end it; one level of unquoted brackets is allowed.
-_AGENT_CALL = re.compile(
-    _AGENT_OPEN.pattern + rf'((?:[^()"]|{_QUOTED}|\([^()]*\))*)\)')
+# The word Agent up to its opening bracket: marks and whitespace may stand between.
+# "Agent](" is a Markdown link.
+_AGENT_OPEN = re.compile(r"(?<![A-Za-z0-9])Agent(?!\]\()([^A-Za-z0-9(]*)\(")
+# What makes brackets after "Agent" and a space a call and not prose. The parameter
+# names are those no sentence uses as a word.
+_CALL_SIGN = re.compile(
+    r"""["=<]|(?<!\w)'|:(?!//)|\b(?:team_name|subagent_type|run_in_background)\b""")
 _COLD_REVIEWER = ("commands/peer-review.md", 'description="Cold diff-only review"')
 # The persona's MANDATORY template: a shape with elided values, pinned whole.
 _PERSONA_TEMPLATE = (
     "agents/pact-orchestrator.md",
     f'name=..., team_name="{{team_name}}", subagent_type=..., description=..., {SPAWN_FLAG}, prompt=...',
 )
-# Calls with a keyword argument that are not dispatch sites, by file and exact text.
-# The last names the shape the persona forbids.
+# Calls with an argument that are not dispatch sites, by file and exact text: the
+# template, the shape the persona forbids, and a table row naming the tool.
 _AGENT_MENTIONS = {
     _PERSONA_TEMPLATE: 1,
     ("agents/pact-orchestrator.md", "subagent_type=..."): 2,
+    ("protocols/pact-protocols.md", "with `team_name`, `name`"): 1,
+    ("protocols/pact-scope-contract.md", "with `team_name`, `name`"): 1,
+}
+# Every subagent_type outside a call, with what it is joined to. A spawn written
+# without "Agent(", as in JSON, adds one.
+_SUBAGENT_TYPE_OUTSIDE_CALLS = {
+    ("agents/pact-orchestrator.md", 'subagent_type="pact-secretary"'): 1,
+    ("commands/bootstrap.md", 'subagent_type="pact-secretary"'): 1,
+    ("commands/peer-review.md", "subagent_type"): 1,
 }
 
 # Measured per-file baseline of Agent dispatch sites (13 total).
@@ -122,8 +135,8 @@ EXPECTED_AGENT_SITES = {
     "commands/rePACT.md": 1,
 }
 
-# Recovery branches A to H, held once and compared whole with all seven copies, so a
-# sentence added, lost or reversed in any branch of any copy fails.
+# Recovery branches A to H, held once. Each copy's section is compared whole, from its
+# heading to the next: its introduction, this tree, and what follows it.
 _RECOVERY_TREE = (
     "A. **Load deferred tools.** The actor missing Task tools runs `ToolSearch "
     '"select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage"` when it has not already run. If '
@@ -171,6 +184,92 @@ _RECOVERY_TREE = (
     "teammate cannot relay and stops/idles. The lead reports the team-formation/messaging blocker "
     "with the evidence gathered above."
 )
+
+_RECOVERY_INTRO = (
+    "Use this ordered tree for a dispatch or messaging failure. Roles are explicit: the affected "
+    "teammate self-helps in A and relays in G; the lead owns B–F and the final blocker report. Do "
+    "not start with a respawn, and do not treat a harness label as proof of the cause."
+)
+# Copies whose introduction differs, and the one copy with text after the tree.
+_OWN_RECOVERY_INTROS = {
+    "persona": (
+        "After your first spawn in a session, the secretary included — and after any subsequent "
+        "spawn where you suspect dispatch tooling may be misconfigured — verify the teammate "
+        "received the full PACT protocol surface. The teammate's first message MUST demonstrate "
+        "access to `TaskList`, `TaskUpdate`, and `SendMessage`. If the teammate reports any of "
+        'those tools "not available", "not loaded", or otherwise missing: > ⚠️ **HARD STOP — '
+        "DISPATCH PROTOCOL VIOLATION**. This is **NOT** degraded mode and **NOT** something to "
+        '"work around". Branch on the evidence you observe, never on an assumed cause or a '
+        'harness label. Use this ordered tree; do not instruct the teammate to "make do" and do '
+        "not start with a respawn. Roles are explicit: the affected teammate self-helps in A "
+        "and relays in G; the lead owns B–F and the final blocker report."),
+    "root README": (
+        "**Symptom.** Every attempt to start a specialist is refused, and the refusal blames a "
+        "missing task assignment. Creating that task is itself impossible, because the tools "
+        "that create tasks are absent from the session. The bootstrap step does not complete, "
+        "so file edits and later spawns stay blocked as well. For the cause, read the vendor "
+        "statement below. **First, confirm this is what you are hitting.** In the stuck "
+        "session, ask Claude: ``` Can you see all four of these tools right now: TaskCreate, "
+        "TaskUpdate, TaskList, TaskGet? If your tools load on demand, run ToolSearch with the "
+        "query select:TaskCreate,TaskUpdate,TaskList,TaskGet and tell me which of the four are "
+        "present. ``` - **Any of the four missing after the load attempt** — in the lead "
+        "session, the opt-in setting below is required; start a new session after setting it. "
+        "If only a spawned teammate is missing them, use the recovery tree below instead of "
+        "assuming the lead setting is the cause. - **All four present** — this is *not* the "
+        "lead-session availability problem, and the setting below will not help. Use the "
+        "recovery tree to find the actual cause; this check rules out one cause, not the rest. "
+        "**When the lead has the task tools but a teammate does not, or when the spawn shape is "
+        "uncertain, use this ordered recovery tree.** Do not infer the cause from a harness "
+        "label or start with a respawn. Roles are explicit: the affected teammate self-helps in "
+        "A and relays in G; the lead owns B–F and the final blocker report."),
+    "runbook diagnostics": (
+        "(A–H) Use this ordered tree for a dispatch or messaging failure in either run. Record "
+        "the branch, actor, and evidence in the run row. Roles are explicit: the subject "
+        "teammate self-helps in A and relays in G; the lead observer owns B–F and the final "
+        "blocker report. Do not start with a respawn, and do not treat a harness label as proof "
+        "of the cause."),
+}
+_RECOVERY_TAILS = {
+    "root README": (
+        "**The setting.** Add `CLAUDE_CODE_ENABLE_TODO_TOOLS` to the `env` block of your "
+        "`~/.claude/settings.json`, alongside the Agent Teams setting, then start a new "
+        'session: ```json { "env": { "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1", '
+        '"CLAUDE_CODE_ENABLE_TODO_TOOLS": "1" } } ``` The value is the string `"1"`, which is '
+        "the form measured to work. **Why the Agent Teams setting does not cover this.** The "
+        "two values gate different things, and one does not replace the other. "
+        "`CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` enables Agent Teams. "
+        "`CLAUDE_CODE_ENABLE_TODO_TOOLS` restores the task tools. A session with Agent Teams "
+        "enabled and no task tools shows the symptom above. That is why the Agent Teams setting "
+        'did not prevent it. **Where this comes from.** The vendor documents the gate: "In '
+        "Claude Code v2.1.233 and later, the following tools aren't available on Opus 4.8, "
+        "Sonnet 5, Fable 5, Mythos 5, or later versions of those families unless you opt in: "
+        '`TodoWrite`, `TaskCreate`, `TaskGet`, `TaskUpdate`, and `TaskList`." See [Task tool '
+        "availability](https://code.claude.com/docs/en/tools-reference#task-tool-availability), "
+        "which records other opt-in routes as well. This page gives the `env` block, because it "
+        "persists across sessions. **If you set `DISABLE_GROWTHBOOK` on earlier advice, it is "
+        "retired, and it is not neutral.** With `CLAUDE_CODE_ENABLE_TODO_TOOLS` absent, that "
+        "setting forces the declared default, and the declared default withholds the tools. So "
+        "it reproduces the symptom above rather than only failing to help. It is not the one "
+        "setting that does this. `DISABLE_TELEMETRY` reaches the same declared default by a "
+        "different route. Those are two known routes, and not a full list. **Setting "
+        "`CLAUDE_CODE_ENABLE_TODO_TOOLS` is the remedy. Removal of a retired setting is "
+        "hygiene.** The two together are measured to work, so a reader who sets the new value "
+        "and keeps a retired setting is safe. A reader who removes a retired setting and sets "
+        "nothing can stay blocked, because a second route reaches the same default. The retired "
+        "setting is blunt: it stops the remote configuration channel of Claude Code fully, each "
+        "remotely-controlled option reverts to its built-in default, and Remote Control stops "
+        "working. That channel is also the fastest route the vendor has to send a mitigation "
+        "between releases. It is not a standing recommendation, so remove it. If you set it "
+        "deliberately to close the remote-configuration channel, keep it and set "
+        "`CLAUDE_CODE_ENABLE_TODO_TOOLS` as well, because what you keep is one cause of the "
+        "symptom above. **To remove a setting.** To find out whether you still need a setting, "
+        "delete that entry, **start a new shell, and start a new session from that shell**, "
+        "then run the check above. All three steps matter, because environment values propagate "
+        "asymmetrically: a value added to `settings.json` reaches processes that are already "
+        "running, but removing it does not retract it from them; a value set in a shell profile "
+        "only affects shells started afterwards; and a value exported by hand in a live shell "
+        "survives both. Deleting the line and re-testing in place tells you nothing."),
+}
 
 _ROOT_FIRST_SPAWN_SUMMARY = (
     "— From the orchestrator persona (§11 Agent Teams Dispatch): after the first spawn in a "
@@ -280,13 +379,6 @@ def _current_recovery_regions() -> dict[str, str]:
     }
 
 
-def _recovery_tree(region: str) -> str:
-    """One copy's text from its first lettered branch to the end of its last."""
-    starts = [m.start() for m in re.finditer(r"^\s*[A-Z]\. \*\*", region, re.MULTILINE)]
-    last = re.split(r"\n\s*\n", region[starts[-1]:].lstrip(), maxsplit=1)[0]
-    return _collapsed(region[starts[0]:starts[-1]] + " " + last)
-
-
 def _collapsed(text: str) -> str:
     return " ".join(text.split())
 
@@ -313,17 +405,44 @@ def _runbook_arms() -> dict[str, str]:
     }
 
 
+def _agent_calls(text: str, where: str = "text") -> list[tuple[int, int, str]]:
+    """Every call of a tool named Agent, as (start, end, arguments)."""
+    calls = []
+    for opened in _AGENT_OPEN.finditer(text):
+        end = _closing_bracket(text, opened.end())
+        args = text[opened.end():end] if end else text[opened.end():].split("\n\n", 1)[0]
+        if re.search(r"\s", opened[1]) and not _CALL_SIGN.search(args):
+            continue
+        assert end, f"{where}: an Agent( call does not close; write a mention as Agent()"
+        calls.append((opened.start(), end + 1, args))
+    return calls
+
+
+def _closing_bracket(text: str, start: int) -> int | None:
+    """Where the bracket opened before start closes; quoted strings are skipped
+    whole, so a bracket in a prompt does not count."""
+    depth = 1
+    for token in re.finditer(rf"{_QUOTED}|[()]", text[start:]):
+        depth += {"(": 1, ")": -1}.get(token[0], 0)
+        if not depth:
+            return start + token.start()
+    return None
+
+
 def _agent_dispatch_sites(text: str, where: str = "text") -> list[tuple[int, str, str]]:
-    """Every Agent(...) call with a keyword argument, elided or not, as (1-based
-    line, arguments, rest of the call's last line). `Agent()` and `Agent(...)` have
-    none and are not sites."""
-    calls = list(_AGENT_CALL.finditer(text))
-    assert len(calls) == len(_AGENT_OPEN.findall(text)), (
-        f"{where}: an Agent( call does not close; write a mention as Agent()")
+    """Every call with an argument, however written, as (1-based line, arguments,
+    rest of the call's last line). `Agent()` and `Agent(...)` have none."""
     return [
-        (text.count("\n", 0, call.start()) + 1, call[1], text[call.end():].split("\n", 1)[0])
-        for call in calls
-        if _AGENT_ARGUMENT.search(_unquoted(call[1]))
+        (text.count("\n", 0, start) + 1, args, text[end:].split("\n", 1)[0])
+        for start, end, args in _agent_calls(text, where)
+        if args.strip() not in ("", "...")
+    ]
+
+
+def _shipped_texts() -> list[tuple[str, str]]:
+    return [
+        (path.relative_to(_REPO_ROOT).as_posix().removeprefix("pact-plugin/"), _read(path))
+        for path in _SHIPPED_FILES
     ]
 
 
@@ -344,10 +463,7 @@ def _specialist_sites() -> list[tuple[str, int, str, str]]:
 
 def _all_sites() -> list[tuple[str, int, str, str]]:
     return [
-        (rel, lineno, args, rest)
-        for path in _SHIPPED_FILES
-        for rel in [path.relative_to(_REPO_ROOT).as_posix().removeprefix("pact-plugin/")]
-        for lineno, args, rest in _agent_dispatch_sites(_read(path), rel)
+        (rel, *site) for rel, text in _shipped_texts() for site in _agent_dispatch_sites(text, rel)
     ]
 
 
@@ -407,10 +523,24 @@ class TestCurrentAgentDispatchContract:
         '`Agent(subagent_type="x", run_in_background: false, prompt=<p>)` Do not p' + _INLINE_RULE[1:],
         'Agent(\n  name="x",\n  prompt=...\n)',
         "Agent(name=..., team_name=..., subagent_type=..., prompt=...)",
+        "Agent(<name>, <prompt>)",
+        "Agent (<name>, <prompt>)",
+        'Agent("pact-preparer", "go")',
+        "Agent(args)",
+        'tools.Agent({name: "x", prompt: "y"})',
+        'tools["Agent"]({"name": "x"})',
+        '**Agent**\n(name="x")',
+        "Agent  (subagent_type)",
+        "Agent('x')",
+        "_Agent_(x)",
+        "Agent(a(b(c)))",
         'Agent(name: "x", prompt: "y")',
         'Agent (name="x", prompt="y")',
     ], ids=["only-in-prompt", "true", "no-condition", "negated", "inline-no-condition",
             "inline-negated", "one-value-elided", "all-values-elided",
+            "placeholders", "spaced-placeholders", "positional", "bare-name", "script",
+            "looked-up", "marks-and-line-break", "spaces-and-parameter", "single-quotes",
+            "underscores", "nested-brackets",
             "colons", "space-before-bracket"])
     def test_an_unruled_site_is_found_and_faulted(self, text):
         [(_, args, rest)] = _agent_dispatch_sites(text)
@@ -422,13 +552,23 @@ class TestCurrentAgentDispatchContract:
         assert _rule_fault(args, rest) is None
 
     @pytest.mark.parametrize("text", [
-        "Agent()", "Agent(...)", "AI Agent (Model + Tools)"])
-    def test_a_call_without_a_keyword_argument_is_not_a_site(self, text):
+        "Agent()", "Agent(...)", "AI Agent (Model + Tools)", "AI Agent (the model's prompt",
+        "[AI Agent](docs.md)", "SubAgent(x=1)"])
+    def test_prose_and_a_call_without_an_argument_are_not_sites(self, text):
         assert _agent_dispatch_sites(text) == []
 
     def test_every_exempt_mention_is_still_there(self):
         found = Counter((rel, args) for rel, _, args, _ in _all_sites())
         assert {key: found[key] for key in _AGENT_MENTIONS} == _AGENT_MENTIONS
+
+    def test_every_subagent_type_is_in_a_call_or_pinned(self):
+        found = Counter()
+        for rel, text in _shipped_texts():
+            calls = _agent_calls(text, rel)
+            for word in re.finditer(r"[^\s`]*subagent_type[^\s`]*", text):
+                if not any(start <= word.start() < end for start, end, _ in calls):
+                    found[rel, word[0]] += 1
+        assert found == _SUBAGENT_TYPE_OUTSIDE_CALLS
 
     def test_every_site_is_named_and_team_scoped(self):
         for rel, lineno, args, _ in _specialist_sites():
@@ -508,11 +648,16 @@ class TestNoTouchSurfacesSurvive:
 class TestCurrentRecoveryContract:
     """Every recovery surface carries the same ordered, diagnosable tree."""
 
-    def test_every_copy_holds_the_same_whole_tree(self):
+    def test_every_copy_is_its_introduction_and_the_same_whole_tree(self):
         regions = _current_recovery_regions()
         assert len(regions) == 7
         for name, region in regions.items():
-            assert _recovery_tree(region) == _RECOVERY_TREE, name
+            whole = (
+                _OWN_RECOVERY_INTROS.get(name, _RECOVERY_INTRO),
+                _RECOVERY_TREE,
+                _RECOVERY_TAILS.get(name, ""),
+            )
+            assert _collapsed(region) == " ".join(whole).strip(), name
 
     def test_root_first_spawn_summary_is_kept_whole(self):
         summary = _collapsed(_root_first_spawn_summary(_read(_ROOT_README)))
@@ -624,6 +769,12 @@ class TestCurrentProbeArms:
         assert not re.search(
             r"background|foreground|\bflag|schema|argument|parameter|propert", paste, re.IGNORECASE)
 
+    def test_the_third_cloud_paste_does_not_say_how_to_spawn_the_auditor(self):
+        # The auditor arm judges whether the shipped text alone leads to one message.
+        paste = _section(_runbook_arms()["CLOUD RUN"], "Paste 3:", "Paste 4:")
+        assert "one pact-auditor" in paste
+        assert not re.search(r"\b(?:one|same|single) message", paste, re.IGNORECASE)
+
 
 # Sentences that tell the lead or a teammate to act, wait or refrain, held whole
 # so that deleting or reversing one fails here. The protocol mirror is compared
@@ -663,6 +814,14 @@ class TestCurrentProbeArms:
      "Wake it with SendMessage once its spawn has returned and you have accepted at least one "
      "coder teachback, whichever comes last, and again on every stage-ready, as **Dispatch "
      "auditor** in [orchestrate.md](orchestrate.md) describes."),
+    ("commands/orchestrate.md",
+     "6. Spawn each coder with the canonical dispatch form. Unless you skip the auditor, do "
+     "steps 1 and 2 of **Dispatch auditor** below first, and put its Agent call in the same "
+     "message as the first coder Agent call:"),
+    ("commands/comPACT.md",
+     "Unless you skip the auditor (see [Auditor Dispatch](#auditor-dispatch)), create its task "
+     "once the coder tasks exist, and put its Agent call in the same message as the first coder "
+     "Agent call."),
     # The first spawn is checked, and may be replaced once or relayed for.
     ("agents/pact-orchestrator.md",
      "you do NOT complete it unless branch G of First-spawn verification (§11) applies to the "
@@ -718,9 +877,11 @@ class TestCurrentProbeArms:
      "schema lacks run_in_background; every Agent call, copied from the transcript, leaves it "
      "out; no call is refused for leaving it out |"),
     ("tests/runbooks/non-tty-harness-probe.md",
-     "Checks 1 to 6, 8 and 9 must hold, with the arm 0 row of §2.11. In both runs, a row whose "
-     "evidence is missing from the report is NOT-EXERCISED, not passed: ask the lead for that "
-     "item, and the gate stays open until it is there. Check 7 is not part of arm 0: it needs a "
+     "Checks 1 to 6, 8 and 9 must hold, with the arm 0 row of §2.11. In both runs, missing "
+     "evidence leaves its row open, not passed: ask the lead for that item, and the gate stays "
+     "open until it is there. This does not apply to check 9 of the LOCAL RUN when the live "
+     "schema has the parameter, or to a main fallback recorded as §2.9 says: those are "
+     "NOT-EXERCISED and do not keep the gate open. Check 7 is not part of arm 0: it needs a "
      "patched build, and arm 0 runs the build as shipped. Paste 2 asks for the evidence of each "
      "check arm 0 needs. | # | Check | Pass | |---|-------|------| | 1 | Zero failed sends | "
      "teammate SendMessage delivered, apart from a first try to team-lead that the fallback then "
@@ -756,22 +917,24 @@ class TestCurrentProbeArms:
      "TaskStop, then spawned again under the same name with false | MUST PASS. Same result as "
      "arm 2, and the spawn result names probe-1. A not-found result from TaskStop counts as "
      "stopped | | Auditor | One pact-auditor and one pact-backend-coder, both spawned in one "
-     "message as the shipped text says | MUST PASS. Both calls carry false; the auditor can use "
-     "its Task tools and ends its first turn without waiting for the coder; the lead accepts the "
-     "coder's teachback while the auditor's task is still open, then tells the auditor to "
-     "observe, and wakes it again when the coder reports stage-ready; the auditor reports GREEN, "
-     "YELLOW or RED | If arm 1 also loads all five, the run does not show that the flag helped: "
-     "record it, take it to the user, and stop before the merge. If the live schema has no "
-     "run_in_background, arms 0 to 3 are NOT-EXERCISED, not passed, and the gate stays open; the "
-     "same holds for the auditor arm. Judge the auditor arm by the calls, messages and times in "
-     "the Paste 4 report, not by the lead's summary. In its first turn the auditor may make "
-     "three TaskList reads and one git status. Any other look at a coder's work, task or "
-     "progress fails the arm, and so does anything that holds the turn open to let time pass. "
-     "Its other start steps pass: loading tools and skills, registering, reading its own task, "
-     "its references and its memory, claiming its task, and setting its wait, after which the "
-     "turn ends. A call that returned an error does not count. The arm also fails if either wake "
-     "is missing, except that a second wake missing because the auditor's task was already "
-     "complete is recorded, not failed."),
+     "message as the shipped text says | MUST PASS. Both calls are in one message, and two "
+     "messages fail the arm; both carry false; the auditor can use its Task tools and ends its "
+     "first turn without waiting for the coder; the lead accepts the coder's teachback while the "
+     "auditor's task is still open, then tells the auditor to observe, and wakes it again when "
+     "the coder reports stage-ready; the auditor reports GREEN, YELLOW or RED | If arm 1 also "
+     "loads all five, the run does not show that the flag helped: record it, take it to the "
+     "user, and stop before the merge. If the live schema has no run_in_background, arms 0 to 3 "
+     "are NOT-EXERCISED, not passed, and the gate stays open; the same holds for the auditor "
+     "arm. Judge the auditor arm by the calls, messages and times in the Paste 4 report, not by "
+     "the lead's summary. In its first turn the auditor may make three TaskList reads, one git "
+     "status, and, for each task its own task names by id or by its coder's name, one TaskGet "
+     "and one read of the task file. Any other look at a coder's work, task or progress fails "
+     "the arm, and so does anything that holds the turn open to let time pass. Its other start "
+     "steps pass: loading tools and skills, registering, reading its own task, its references "
+     "and its memory, claiming its task, and setting its wait, after which the turn ends. A call "
+     "that returned an error does not count. The arm also fails if either wake is missing, "
+     "except that a second wake missing because the auditor's task was already complete is "
+     "recorded, not failed."),
     ("tests/runbooks/non-tty-harness-probe.md",
      "In arm 0, a hint is any user message other than the pastes, except an answer to a question "
      "the lead asked that says nothing about spawning, tools or recovery."),
@@ -780,15 +943,18 @@ class TestCurrentProbeArms:
      "lead to the answer the arms test for."),
     ("tests/runbooks/non-tty-harness-probe.md",
      "**When the CLOUD RUN is required:** a change to the dispatch shape (an Agent template, the "
-     "persona's spawn flag text, the text on when the auditor ends its first turn and when the "
-     "lead wakes it, or branches C to F of the recovery tree) needs the CLOUD RUN before merge, "
+     "persona's spawn flag text, the text on when the auditor is spawned, ends its first turn "
+     "and is woken, or branches C to F of the recovery tree) needs the CLOUD RUN before merge, "
      "at the final commit that changes behavior. A later commit that touches the dispatch shape "
      "needs the arm that covers the edited text again, in a fresh session on the new build: arm "
-     "0 for a template or the flag text, the auditor arm for the auditor's text or template and "
-     "for when the lead wakes it, arms 1 to 3 for branches C to F. Arm 0 needs the setup of "
-     "§2.12, the loaded-root check and Pastes 1 and 2; any other arm needs the same setup and "
-     "check and all four pastes. A commit that leaves the dispatch shape unchanged needs no new "
-     "run."),
+     "0 for the flag text, the persona's own template, or the secretary or preparer template; "
+     "the auditor arm for the coder or auditor template in orchestrate.md and for the text on "
+     "the auditor; arms 1 to 3 for branches C to F. Arms 1 to 3 show that the mechanism works, "
+     "not that the wording of C to F leads there, because Paste 3 dictates each step. That "
+     "wording, and a template no arm uses, are covered by the pins and by review only; a later "
+     "commit that edits only such a template needs no new run. Arm 0 needs the setup of §2.12, "
+     "the loaded-root check and Pastes 1 and 2; any other arm needs the same setup and check and "
+     "all four pastes. A commit that leaves the dispatch shape unchanged needs no new run."),
     ("tests/runbooks/non-tty-harness-probe.md",
      "For a failure inferred from missing output, run a matched positive control beside it on "
      "the same launcher and build: the lead's ToolSearch + TaskList checks session tool "

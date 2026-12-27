@@ -35,7 +35,7 @@ The auditor operates primarily through file observation, not messaging. This min
 
 ### Observation Phases
 
-**Phase A: Warm-up** (while coders start):
+**Phase A: Warm-up**:
 1. Read all available references (architecture doc, plan, dispatch context)
 2. Identify key interfaces, high-risk dimensions, cross-cutting requirements
 3. Note coder assignments from `TaskList`

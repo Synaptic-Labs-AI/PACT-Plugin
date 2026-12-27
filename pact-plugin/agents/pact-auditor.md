@@ -63,7 +63,7 @@ These boundaries are explicit — do not cross them:
 
 ## OBSERVATION PROTOCOL
 
-### Phase A: Warm-up (while coders start)
+### Phase A: Warm-up
 
 1. Read all available references: architecture doc, approved plan, dispatch context
 2. Identify key interfaces, high-risk dimensions, and cross-cutting requirements

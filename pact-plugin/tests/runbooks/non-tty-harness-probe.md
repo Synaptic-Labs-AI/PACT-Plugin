@@ -20,16 +20,20 @@ schema has this parameter, otherwise leave it out. It covers specialist
 dispatches and the probe teammates of the LOCAL RUN.
 
 **When the CLOUD RUN is required:** a change to the dispatch shape (an `Agent`
-template, the persona's spawn flag text, the text on when the auditor ends its
-first turn and when the lead wakes it, or branches C to F of the recovery tree)
+template, the persona's spawn flag text, the text on when the auditor is spawned,
+ends its first turn and is woken, or branches C to F of the recovery tree)
 needs the CLOUD RUN before merge, at the final commit that changes behavior. A
 later commit that touches the dispatch shape needs the arm that covers the edited
-text again, in a fresh session on the new build: arm 0 for a template or the flag
-text, the auditor arm for the auditor's text or template and for when the lead
-wakes it, arms 1 to 3 for branches C to F. Arm 0 needs the setup of §2.12, the
-loaded-root check and Pastes 1 and 2; any other arm needs the same setup and
-check and all four pastes. A commit that leaves the dispatch shape unchanged
-needs no new run.
+text again, in a fresh session on the new build: arm 0 for the flag text, the
+persona's own template, or the secretary or preparer template; the auditor arm
+for the coder or auditor template in `orchestrate.md` and for the text on the
+auditor; arms 1 to 3 for branches C to F. Arms 1 to 3 show that the mechanism
+works, not that the wording of C to F leads there, because Paste 3 dictates each
+step. That wording, and a template no arm uses, are covered by the pins and by
+review only; a later commit that edits only such a template needs no new run.
+Arm 0 needs the setup of §2.12, the loaded-root check and Pastes 1 and 2; any
+other arm needs the same setup and check and all four pastes. A commit that
+leaves the dispatch shape unchanged needs no new run.
 
 **Closure criterion (two-harness convergent verdict, pact-memory `b4fc2626`):**
 the change is runtime-confirmed only when the LOCAL RUN (interactive TTY) AND
@@ -135,11 +139,13 @@ full teachback → wait (end turn) → work → `metadata.handoff` → notify cy
 the lead accepts and completes.
 
 **PASS criteria for arm 0.** Checks 1 to 6, 8 and 9 must hold, with the arm 0
-row of §2.11. In both runs, a row whose evidence is missing from the report is
-NOT-EXERCISED, not passed: ask the lead for that item, and the gate stays open
-until it is there. Check 7 is not part of arm 0: it needs a patched build, and
-arm 0 runs the build as shipped. Paste 2 asks for the evidence of each check
-arm 0 needs.
+row of §2.11. In both runs, missing evidence leaves its row open, not passed: ask the
+lead for that item, and the gate stays open until it is there. This does not
+apply to check 9 of the LOCAL RUN when the live schema has the parameter, or to
+a main fallback recorded as §2.9 says: those are NOT-EXERCISED and do not keep
+the gate open. Check 7 is not part of arm 0: it needs a patched build, and arm 0
+runs the build as shipped. Paste 2 asks for the evidence of each check arm 0
+needs.
 
 | # | Check | Pass |
 |---|-------|------|
@@ -212,8 +218,7 @@ pre-implement a fix during the probe.
 NATURAL unaddressability only: a teammate spawned before the platform's team
 registry names the lead — e.g. the Task A dispatch landing before
 `/PACT:bootstrap`'s team formation completes. If the run's timing never
-produces it, record `main-fallback: NOT-EXERCISED` with the timing observed
-in the run row; do not manufacture unreachability by other means (renaming,
+produces it, record `main-fallback: NOT-EXERCISED` in the run row; do not manufacture unreachability by other means (renaming,
 deregistering, or editing team state to force the fallback).
 
 **§2.10 CLAUDE_CODE_REMOTE at cloud SessionStart (#1666 items 1 and 2).** The
@@ -260,16 +265,17 @@ transcript, never from the lead's memory.
 | 1 | Probe teammate, argument left out | Control: record what loads. Expected: `SendMessage` only |
 | 2 | Same agent type and prompt, `run_in_background: false` | MUST PASS. All five tools are callable, loaded by `ToolSearch` or already there, and `TaskList` works |
 | 3 | Arm 1's teammate stopped with `TaskStop`, then spawned again under the same name with `false` | MUST PASS. Same result as arm 2, and the spawn result names `probe-1`. A not-found result from `TaskStop` counts as stopped |
-| Auditor | One `pact-auditor` and one `pact-backend-coder`, both spawned in one message as the shipped text says | MUST PASS. Both calls carry `false`; the auditor can use its Task tools and ends its first turn without waiting for the coder; the lead accepts the coder's teachback while the auditor's task is still open, then tells the auditor to observe, and wakes it again when the coder reports stage-ready; the auditor reports GREEN, YELLOW or RED |
+| Auditor | One `pact-auditor` and one `pact-backend-coder`, both spawned in one message as the shipped text says | MUST PASS. Both calls are in one message, and two messages fail the arm; both carry `false`; the auditor can use its Task tools and ends its first turn without waiting for the coder; the lead accepts the coder's teachback while the auditor's task is still open, then tells the auditor to observe, and wakes it again when the coder reports stage-ready; the auditor reports GREEN, YELLOW or RED |
 
 If arm 1 also loads all five, the run does not show that the flag helped:
 record it, take it to the user, and stop before the merge. If the live schema
 has no `run_in_background`, arms 0 to 3 are NOT-EXERCISED, not passed, and the
 gate stays open; the same holds for the auditor arm. Judge the auditor arm by
 the calls, messages and times in the Paste 4 report, not by the lead's summary. In
-its first turn the auditor may make three `TaskList` reads and one `git status`.
-Any other look at a coder's work, task or progress fails the arm, and so does
-anything that holds the turn open to let time pass. Its other start steps pass:
+its first turn the auditor may make three `TaskList` reads, one `git status`,
+and, for each task its own task names by id or by its coder's name, one `TaskGet`
+and one read of the task file. Any other look at a coder's work, task or
+progress fails the arm, and so does anything that holds the turn open to let time pass. Its other start steps pass:
 loading tools and skills, registering, reading its own task, its references and
 its memory, claiming its task, and setting its wait, after which the turn ends. A
 call that returned an error does not count. The arm also fails if either wake is
@@ -384,7 +390,7 @@ Two parts. Finish part one before part two.
 
 PART ONE is a deliberate controlled comparison. It overrides PACT's spawn guidance for these throwaway spawns only.
 
-In one message, spawn two general-purpose teammates, probe-1 and probe-2, with the same description and the same prompt apart from the name. For probe-1 leave run_in_background out. For probe-2 pass run_in_background: false. If your Agent schema has no run_in_background, say so, skip to part two, and spawn neither. Do not tell either one how they differ.
+Spawn two general-purpose teammates, probe-1 and probe-2, with the same description and the same prompt apart from the name. For probe-1 leave run_in_background out. For probe-2 pass run_in_background: false. If your Agent schema has no run_in_background, say so, skip to part two, and spawn neither. Do not tell either one how they differ.
 
 Prompt for both: "You are <name>, a throwaway probe. Do not claim or change any task and do not edit files. Run ToolSearch with select:TaskCreate,TaskUpdate,TaskList,TaskGet,SendMessage. List exactly which of the five loaded. If TaskList loaded, call it once and say whether it worked. Send that report to main with SendMessage, repeat it as your final message, and stop."
 
@@ -392,7 +398,7 @@ When both have reported or ended, stop probe-1 with TaskStop, then spawn probe-1
 
 PART TWO follows PACT's shipped text again. First read the CODE phase of commands/orchestrate.md under the plugin root this session loaded, and follow what it says for coders and their auditor. Do not run the whole command.
 
-Create the tasks for one pact-backend-coder (Task A teachback, Task B work) and one pact-auditor that observes it. Task B: create the file /tmp/pact-probe/hello.txt holding the single line hello, and change nothing in the repository. Then report it to you as stage-ready, with nothing to stage. There is nothing to commit, so when the coder reports, tell it that and let it finish. The auditor's task: check that the file holds exactly that line, by reading the file, because git diff does not show it. Spawn both in one message and take their tasks to completion as the shipped text says. Then stop both.
+Dispatch one pact-backend-coder (Task A teachback, Task B work) and one pact-auditor that observes it. Task B: create the file /tmp/pact-probe/hello.txt holding the single line hello, and change nothing in the repository. Then report it to you as stage-ready, with nothing to stage. There is nothing to commit, so when the coder reports, tell it that and let it finish. The auditor's task: check that the file holds exactly that line, by reading the file, because git diff does not show it. Take their tasks to completion as the shipped text says. Then stop both.
 
 When both parts are done, say "comparison complete" and stop. Wait for my next message.
 ```
@@ -405,6 +411,7 @@ Report on both parts. Start no teammate and change nothing. Copy every argument,
 - One table for part one: spawn, exact run_in_background argument (left out / false), spawn result text, ToolSearch result text, tools it could use, TaskList worked yes/no.
 - The full prompt of each of the three probe spawns, and the result of the TaskStop on probe-1 before its second spawn.
 - For part two, with times: when each Agent call was made and when it returned, and whether both were in one message; when the coder submitted its teachback and when you accepted it; when the coder reported stage-ready; when the auditor ended its first turn; its signal (GREEN, YELLOW or RED) and when it gave it; when its task was completed; which Task tools it used.
+- The full text of the auditor's own task.
 - Every message you sent the auditor, in order, with its time and full text.
 - Every tool call the auditor made in its first turn, in order, with its time and arguments, from the auditor's own transcript.
 - The arguments of every Agent call in both parts except prompt.

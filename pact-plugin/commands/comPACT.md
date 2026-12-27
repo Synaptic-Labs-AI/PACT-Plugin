@@ -248,6 +248,8 @@ The `Agent()` `prompt` does NOT change shape — the Teachback-Gated Dispatch is
 
 ## Invocation
 
+Unless you skip the auditor (see [Auditor Dispatch](#auditor-dispatch)), create its task once the coder tasks exist, and put its `Agent` call in the same message as the first coder `Agent` call.
+
 ### Multiple Specialists Concurrently (Default)
 
 When the task contains multiple independent items, invoke multiple specialists together with boundary context. For each specialist needed, follow the steps for [Teachback-Gated Dispatch](#teachback-gated-dispatch):

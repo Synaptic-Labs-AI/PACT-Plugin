@@ -807,7 +807,7 @@ JSON
 {"session_dir":"{session_dir}","exact":{"type":"agent_dispatch","task_id":"{taskId}","agent":"{coder-name}","phase":"CODE"}}
 JSON
    ```
-6. Spawn each coder with the canonical dispatch form:
+6. Spawn each coder with the canonical dispatch form. Unless you skip the auditor, do steps 1 and 2 of **Dispatch auditor** below first, and put its `Agent` call in the same message as the first coder `Agent` call:
 
 ```
 Agent(
