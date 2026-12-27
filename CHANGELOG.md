@@ -35,6 +35,7 @@ In a Claude Code cloud session, teammates started by PACT, the session secretary
 - Plugin README: the note that limited the argument to older runtimes is replaced by the current rule.
 - Session record: a session whose transcript gives the entrypoint `remote_projects` is now also recognized at session start as having no terminal, as `remote` already was. Before, PACT marked such a session only later, from its team. The value was seen in an environment variable of one cloud session; no transcript has confirmed it yet. The mark is for diagnosis; no PACT behavior depends on it.
 - Tests and runbook: `tests/test_non_tty_pins.py` now requires the argument and its condition in every specialist spawn template it finds, and fails when the removed wording it lists comes back. It cannot catch every new sentence that contradicts the rule. The live-probe runbook gains a cloud run that compares a spawn with and without the argument and checks the auditor, and requires it before a merge that changes how teammates are spawned.
+- Tests: the suite now restores the SIGTERM handler after every test, so a handler that one test leaves behind can no longer change the result of a later one.
 
 ### Why
 
