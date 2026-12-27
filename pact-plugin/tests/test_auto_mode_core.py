@@ -11790,6 +11790,418 @@ snapshots:
             assert "major_updates" in classes
             assert "unclassified" not in classes
 
+    def test_round26_pnpm_changed_snapshot_edges_fail_closed(self):
+        def lock(name, version, edge=None, peer=""):
+            key = f"{name}@{version}{peer}"
+            deps = (
+                ""
+                if edge is None
+                else "    dependencies:\n" f"      bar: {edge}\n"
+            )
+            return (
+                "lockfileVersion: '9.0'\n"
+                "packages:\n"
+                "  bar@1.0.0: {}\n"
+                "  bar@2.0.0: {}\n"
+                f"  {key}: {{}}\n"
+                "snapshots:\n"
+                "  bar@1.0.0: {}\n"
+                "  bar@2.0.0: {}\n"
+                f"  {key}:\n"
+                f"{deps}"
+            )
+
+        old = lock("foo", "1.0.0", "1.0.0")
+        changed = lock("foo", "1.0.1", "2.0.0")
+        same_edge = lock("foo", "1.0.1", "1.0.0")
+        pairs, bad = auto_mode._parse_pnpm_content(old)
+        assert bad is False
+        assert pairs.edges.get("foo@1.0.0") == {"bar": "1.0.0"}
+        for left, right in ((old, changed), (changed, old)):
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", left, right)
+            )
+            assert "unclassified" in classes, (left, right)
+        assert self._classify(
+            self._content_facts("pnpm-lock.yaml", old, same_edge)
+        ) == []
+        assert self._classify(
+            self._content_facts("pnpm-lock.yaml", old, old)
+        ) == []
+        empty_old = lock("foo", "1.0.0", None)
+        empty_new = lock("foo", "1.0.1", None)
+        assert self._classify(
+            self._content_facts("pnpm-lock.yaml", empty_old, empty_new)
+        ) == []
+        for name, peer in (
+            ("@scope/foo", ""),
+            ("foo", "(react@18.2.0)"),
+        ):
+            old_scoped = lock(name, "1.0.0", "1.0.0", peer)
+            new_scoped = lock(name, "1.0.1", "2.0.0", peer)
+            same_scoped = lock(name, "1.0.1", "1.0.0", peer)
+            label = f"{name}{peer}"
+            assert "unclassified" in self._classify(
+                self._content_facts("pnpm-lock.yaml", old_scoped, new_scoped)
+            ), label
+            assert self._classify(
+                self._content_facts("pnpm-lock.yaml", old_scoped, same_scoped)
+            ) == [], label
+        peer_a = lock("foo", "1.0.0", "1.0.0", "(react@18.2.0)")
+        peer_b = lock("foo", "1.0.0", "1.0.0", "(react@18.0.0)")
+        assert self._classify(
+            self._content_facts("pnpm-lock.yaml", peer_a, peer_b)
+        ) == []
+
+    def test_round26_pyproject_uv_sources_provenance(self):
+        def doc(source_line, dep="foo>=1.0"):
+            return (
+                '[project]\nname = "x"\n'
+                f'dependencies = ["{dep}"]\n'
+                "[tool.uv.sources]\n"
+                f"foo = {source_line}\n"
+            )
+
+        git_good = '{ git = "https://github.com/good/foo.git" }'
+        git_evil = '{ git = "https://evil.example/foo.git" }'
+        path_foo = '{ path = "../foo" }'
+        workspace = "{ workspace = true }"
+        index = '{ index = "internal" }'
+        tag_one = (
+            '{ git = "https://github.com/good/foo.git", tag = "v1" }'
+        )
+        tag_two = (
+            '{ git = "https://github.com/good/foo.git", tag = "v2" }'
+        )
+        for old_line, new_line in (
+            (git_good, git_evil),
+            (path_foo, git_good),
+            (workspace, git_good),
+            (git_good, index),
+            (tag_one, tag_two),
+            (
+                "[{ git = \"https://github.com/good/foo.git\" }]",
+                "[{ git = \"https://evil.example/foo.git\" }]",
+            ),
+        ):
+            old_doc = doc(old_line)
+            new_doc = doc(new_line)
+            for left, right in ((old_doc, new_doc), (new_doc, old_doc)):
+                classes = self._classify(
+                    self._content_facts("app/pyproject.toml", left, right)
+                )
+                assert "major_updates" in classes, (old_line, new_line)
+                assert "unclassified" not in classes, (old_line, new_line)
+            assert self._classify(
+                self._content_facts("app/pyproject.toml", old_doc, old_doc)
+            ) == []
+            assert self._classify(
+                self._content_facts("app/pyproject.toml", new_doc, new_doc)
+            ) == []
+        for source_line in (path_foo, workspace, index):
+            unchanged = doc(source_line)
+            assert self._classify(
+                self._content_facts(
+                    "app/pyproject.toml", unchanged, unchanged
+                )
+            ) == []
+        pairs, bad = auto_mode._parse_toml_content(doc(git_good))
+        assert bad is False
+        assert pairs.provenance["foo"]
+        source_only_old = (
+            "[tool.uv.sources]\n"
+            'foo = { git = "https://github.com/good/foo.git" }\n'
+        )
+        source_only_new = source_only_old.replace("github.com/good", "evil.example")
+        for left, right in (
+            (source_only_old, source_only_new),
+            (source_only_new, source_only_old),
+        ):
+            classes = self._classify(
+                self._content_facts("app/pyproject.toml", left, right)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+
+    def test_round26_versionless_to_versioned_cross_name_identity(self):
+        alias_old = '{"dependencies":{"foo":"npm:bar"}}'
+        for spec in ("npm:baz@1.0.0", "npm:baz@^1.0.0", "1.0.0"):
+            new = '{"dependencies":{"foo":"%s"}}' % spec
+            for left, right in ((alias_old, new), (new, alias_old)):
+                classes = self._classify(
+                    self._content_facts("package.json", left, right)
+                )
+                assert "unclassified" in classes, (left, right)
+        latest_old = '{"dependencies":{"foo":"latest"}}'
+        for spec in ("npm:baz@1.0.0", "npm:baz@^1.0.0"):
+            new = '{"dependencies":{"foo":"%s"}}' % spec
+            for left, right in ((latest_old, new), (new, latest_old)):
+                classes = self._classify(
+                    self._content_facts("package.json", left, right)
+                )
+                assert "unclassified" in classes, (left, right)
+        assert self._classify(
+            self._content_facts(
+                "package.json", latest_old, '{"dependencies":{"foo":"1.0.0"}}'
+            )
+        ) == []
+        added = '{"dependencies":{"foo":"latest","bar":"^1.0.0"}}'
+        assert self._classify(
+            self._content_facts("package.json", latest_old, added)
+        ) == []
+        assert self._classify(
+            self._content_facts("package.json", added, latest_old)
+        ) == []
+        removed = '{"dependencies":{"bar":"^1.0.0"}}'
+        assert self._classify(
+            self._content_facts("package.json", added, removed)
+        ) == []
+        assert self._classify(
+            self._content_facts("package.json", removed, added)
+        ) == []
+        versioned_old = '{"dependencies":{"foo":"npm:bar@1.0.0"}}'
+        versioned_new = '{"dependencies":{"foo":"npm:baz@1.0.0"}}'
+        assert "unclassified" in self._classify(
+            self._content_facts(
+                "package.json", versioned_old, versioned_new
+            )
+        )
+
+    def test_round26_pnpm_at_form_protocol_descriptor_provenance(self):
+        def lock(key):
+            return f"lockfileVersion: '9.0'\npackages:\n  {key}: {{}}\n"
+
+        for old_key, new_key in (
+            ("foo@file:../a", "foo@file:../b"),
+            ("foo@link:../a", "foo@link:../b"),
+            ("foo@file:../a", "foo@link:../a"),
+            ("foo@file:../a", "foo@1.0.0"),
+            ("foo@1.0.0", "foo@file:../a"),
+            ("@scope/foo@file:../a", "@scope/foo@file:../b"),
+        ):
+            old = lock(old_key)
+            new = lock(new_key)
+            for left, right in ((old, new), (new, old)):
+                classes = self._classify(
+                    self._content_facts("pnpm-lock.yaml", left, right)
+                )
+                assert "major_updates" in classes, (old_key, new_key)
+                assert "unclassified" not in classes, (old_key, new_key)
+            assert self._classify(
+                self._content_facts("pnpm-lock.yaml", old, old)
+            ) == []
+            assert self._classify(
+                self._content_facts("pnpm-lock.yaml", new, new)
+            ) == []
+        pairs, bad = auto_mode._parse_pnpm_content(lock("foo@file:../a"))
+        assert bad is False
+        assert pairs.provenance["foo"][None] == ["file:../a"]
+        pairs, bad = auto_mode._parse_pnpm_content(lock("foo@link:../a"))
+        assert bad is False
+        assert pairs.provenance["foo"][None] == ["link:../a"]
+
+    def test_round26_pipfile_and_lock_provenance(self):
+        old_pf = (
+            "[packages]\n"
+            'foo = { git = "https://github.com/good/foo.git", ref = "abc" }\n'
+        )
+        new_pf = old_pf.replace("github.com/good", "evil.example")
+        for left, right in ((old_pf, new_pf), (new_pf, old_pf)):
+            classes = self._classify(
+                self._content_facts("Pipfile", left, right)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+        assert self._classify(
+            self._content_facts("Pipfile", old_pf, old_pf)
+        ) == []
+        for old_spec, new_spec in (
+            ('{ path = "../a" }', '{ path = "../b" }'),
+            (
+                '{ file = "https://good.example/foo-1.0.0.tar.gz" }',
+                '{ file = "https://evil.example/foo-1.0.0.tar.gz" }',
+            ),
+            (
+                '{ url = "https://good.example/foo.whl" }',
+                '{ url = "https://evil.example/foo.whl" }',
+            ),
+            (
+                '{ git = "https://github.com/good/foo.git", ref = "abc" }',
+                '{ git = "https://github.com/good/foo.git", ref = "def" }',
+            ),
+            (
+                '{ path = "../foo", editable = true }',
+                '{ path = "../foo", editable = false }',
+            ),
+        ):
+            old_doc = f"[packages]\nfoo = {old_spec}\n"
+            new_doc = f"[packages]\nfoo = {new_spec}\n"
+            for left, right in ((old_doc, new_doc), (new_doc, old_doc)):
+                classes = self._classify(
+                    self._content_facts("Pipfile", left, right)
+                )
+                assert "major_updates" in classes, (old_spec, new_spec)
+                assert "unclassified" not in classes, (old_spec, new_spec)
+            assert self._classify(
+                self._content_facts("Pipfile", old_doc, old_doc)
+            ) == []
+        old_lock = json.dumps(
+            {
+                "default": {
+                    "foo": {
+                        "version": "==1.0.0",
+                        "resolved": "https://good.example/foo-1.0.0.tar.gz",
+                    }
+                },
+                "develop": {},
+            }
+        )
+        new_lock = old_lock.replace("good.example", "evil.example")
+        for left, right in ((old_lock, new_lock), (new_lock, old_lock)):
+            classes = self._classify(
+                self._content_facts("Pipfile.lock", left, right)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+        assert self._classify(
+            self._content_facts("Pipfile.lock", old_lock, old_lock)
+        ) == []
+        old_lock_nv = json.dumps(
+            {
+                "default": {
+                    "foo": {"resolved": "https://good.example/foo.tar.gz"}
+                },
+                "develop": {},
+            }
+        )
+        new_lock_nv = old_lock_nv.replace("good.example", "evil.example")
+        for left, right in (
+            (old_lock_nv, new_lock_nv),
+            (new_lock_nv, old_lock_nv),
+        ):
+            classes = self._classify(
+                self._content_facts("Pipfile.lock", left, right)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+
+    def test_round26_nested_tests_preflight_globs(self):
+        for path in (
+            "services/api/tests/conftest.py",
+            "services/api/tests/__init__.py",
+            "services/api/tests/unit/conftest.py",
+            "services/api/tests/unit/__init__.py",
+            "services/api/tests/pytest.py",
+            "services/api/tests/unit/pytest.py",
+        ):
+            facts = _facts(
+                files=[_file(path, status="A", old_mode="000000", new_mode="100644")],
+                paths=[path],
+                numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+                added_lines={path: ["x"]},
+            )
+            assert "ci_scripts_instructions" in self._classify(facts), path
+            assert auto_mode._is_test_path(path) is True, path
+        for path in (
+            "services/api/tests/helper.py",
+            "services/api/tests/unit/helper.py",
+            "services/api/conftest.py",
+            "bench/tasks/x/fixture/tests/conftest.py",
+            "bench/tasks/x/fixture/tests/__init__.py",
+        ):
+            facts = _facts(
+                files=[_file(path, status="A", old_mode="000000", new_mode="100644")],
+                paths=[path],
+                numstat={path: {"added": 1, "deleted": 0, "binary": False}},
+                added_lines={path: ["x"]},
+            )
+            assert "ci_scripts_instructions" not in self._classify(facts), path
+
+    def test_round26_npm_lock_scoped_node_modules_path(self):
+        for key in (
+            "node_modules/@scope/node_modules/foo",
+            "node_modules/@scope/node_modules",
+        ):
+            assert auto_mode._npm_lock_path_is_canonical(key) is False, key
+        for key in (
+            "node_modules/@scope/pkg",
+            "node_modules/foo/node_modules/bar",
+            "node_modules/@scope/pkg/node_modules/bar",
+        ):
+            assert auto_mode._npm_lock_path_is_canonical(key) is True, key
+        old = json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "node_modules/foo": {"version": "1.0.0"},
+                },
+            }
+        )
+        new = json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "node_modules/foo": {"version": "1.0.0"},
+                    "node_modules/@scope/node_modules/foo": {
+                        "version": "1.0.0"
+                    },
+                },
+            }
+        )
+        _, bad = auto_mode._parse_npm_lock_content(new)
+        assert bad is True
+        classes = self._classify(
+            self._content_facts("package-lock.json", old, new)
+        )
+        assert "unclassified" in classes
+
+    def test_round26_pnpm_at_form_patch_and_npm_slash_exemption(self):
+        for key, expected in (
+            ("foo@1.0.0/extra", ("foo", None, True, True)),
+            ("foo@1.0.0/2.0.0", ("foo", None, True, True)),
+            (
+                "foo@patch:foo@npm%3A1.0.0#./foo.patch",
+                ("foo", "1.0.0", True, False),
+            ),
+            (
+                "foo@patch:foo@npm%3A1.0.0#./patches/foo.patch",
+                ("foo", "1.0.0", True, False),
+            ),
+            (
+                "foo@patch:foo@npm%3A1.0.0#foo.patch",
+                ("foo", "1.0.0", True, False),
+            ),
+            ("foo@npm:@scope/pkg", ("foo", None, True, False)),
+            (
+                "foo@npm:@scope/pkg@1.0.0",
+                ("foo", "1.0.0", True, False),
+            ),
+            ("foo@npm:@scope/pkg/extra", ("foo", None, True, True)),
+            ("foo@npm:bar/baz", ("foo", None, True, True)),
+        ):
+            assert auto_mode._pnpm_package_header(key) == expected, key
+        for key in (
+            "foo@patch:foo@npm%3A1.0.0#./foo.patch",
+            "foo@npm:@scope/pkg",
+        ):
+            lock = f"lockfileVersion: '9.0'\npackages:\n  {key}: {{}}\n"
+            pairs, bad = auto_mode._parse_pnpm_content(lock)
+            assert bad is False, key
+            assert pairs, key
+            assert self._classify(
+                self._content_facts("pnpm-lock.yaml", lock, lock)
+            ) == []
+        old_alias = "lockfileVersion: '9.0'\npackages:\n  foo@npm:@scope/pkg: {}\n"
+        new_alias = (
+            "lockfileVersion: '9.0'\npackages:\n  foo@npm:@scope/other: {}\n"
+        )
+        for left, right in ((old_alias, new_alias), (new_alias, old_alias)):
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", left, right)
+            )
+            assert "major_updates" in classes
+            assert "unclassified" not in classes
+
 
 class TestCollectDiffFactsFailClosed:
     class _Proc:

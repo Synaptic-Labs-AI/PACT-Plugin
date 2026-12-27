@@ -270,6 +270,8 @@ CI_SCRIPT_JUDGE_GLOBS = (
     "*.py",
     "*/__init__.py",
     "tests/**/__init__.py",
+    "**/tests/__init__.py",
+    "**/tests/**/__init__.py",
     "pyproject.toml",
     "constraints-ci.in",
     "constraints-ci.txt",
@@ -284,7 +286,10 @@ CI_SCRIPT_JUDGE_GLOBS = (
     "conftest.py",
     "tests/conftest.py",
     "tests/**/conftest.py",
+    "**/tests/conftest.py",
+    "**/tests/**/conftest.py",
     "tests/**/pytest.py",
+    "**/tests/**/pytest.py",
     "bench/tasks/conftest.py",
     "bench/tasks/pytest.py",
     "bench/tests/**/conftest.py",
@@ -4210,6 +4215,31 @@ def _requirement_item_source(item) -> str | None:
     return None
 
 
+def _edge_snapshot_name(snapshot_key) -> str | None:
+    if not isinstance(snapshot_key, str) or not snapshot_key:
+        return None
+    name, _version, is_header, malformed = _pnpm_package_header(snapshot_key)
+    if is_header and name is not None and not malformed:
+        return name
+    if not is_header:
+        return _pnpm_bare_package_name(snapshot_key)
+    return None
+
+
+def _edge_groups_by_name(edges):
+    groups: dict[str, dict[str, set[str]]] = {}
+    keys_by_name: dict[str, set[str]] = {}
+    for snapshot_key, edge_map in edges.items():
+        name = _edge_snapshot_name(snapshot_key)
+        if name is None:
+            continue
+        keys_by_name.setdefault(name, set()).add(snapshot_key)
+        group = groups.setdefault(name, {})
+        for dependency, version in edge_map.items():
+            group.setdefault(dependency, set()).add(version)
+    return groups, keys_by_name
+
+
 def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = False):
     """Compare name -> versions maps structurally; return (major, unparseable)."""
     major = False
@@ -4247,13 +4277,35 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
             # When a duplicate version entry changes the version set, shared
             # versions still carry comparable provenance; a source switch on
             # a shared version cannot be masked by the added duplicate.
-            for shared_version in old_set & new_set:
+            shared_versions = set(old_set & new_set)
+            if old_has_none and new_has_none:
+                shared_versions.add(None)
+            for shared_version in shared_versions:
                 if not _source_sets_match(
                     old_dep_sources.get(shared_version, ()),
                     new_dep_sources.get(shared_version, ()),
                 ):
                     major = True
                     break
+            if not major and old_has_none != new_has_none:
+                if old_has_none:
+                    versionless_sources = old_dep_sources.get(None, ())
+                    versioned_sources = [
+                        source
+                        for values in new_dep_sources.values()
+                        for source in values
+                    ]
+                else:
+                    versionless_sources = new_dep_sources.get(None, ())
+                    versioned_sources = [
+                        source
+                        for values in old_dep_sources.values()
+                        for source in values
+                    ]
+                if not _source_sets_match(
+                    versionless_sources, versioned_sources
+                ):
+                    major = True
     old_versioned = {
         name for name, values in old_pairs.items() if any(v is not None for v in values)
     }
@@ -4278,12 +4330,21 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
         unparseable = True
     if (
         old_versionless_only - set(new_pairs)
-        and new_versionless_only - set(old_pairs)
+        and set(new_pairs) - set(old_pairs)
     ):
         unparseable = True
     for snapshot_key in set(old_edges) & set(new_edges):
         if old_edges[snapshot_key] != new_edges[snapshot_key]:
             unparseable = True
+    old_edge_groups, old_edge_keys = _edge_groups_by_name(old_edges)
+    new_edge_groups, new_edge_keys = _edge_groups_by_name(new_edges)
+    for name in set(old_edge_groups) & set(new_edge_groups):
+        if (
+            old_edge_keys[name] != new_edge_keys[name]
+            and old_edge_groups[name] != new_edge_groups[name]
+        ):
+            unparseable = True
+            break
     if strict_identity:
         old_only = old_versioned - new_versioned
         new_only = new_versioned - old_versioned
@@ -4529,6 +4590,8 @@ def _npm_lock_path_is_canonical(value: str) -> bool:
             if len(remainder) < 2:
                 return False
             name_segments = remainder[:2]
+            if name_segments[1] == "node_modules":
+                return False
         else:
             name_segments = remainder[:1]
         if any(part != part.lower() for part in name_segments):
@@ -5411,26 +5474,35 @@ def _pnpm_map_entry_ok(stripped: str, *, allow_flow: bool = False) -> bool:
     return True
 
 
-def _pnpm_package_header(key: str):
+def _pnpm_protocol_version_text(text: str) -> bool:
+    lowered = text.lower()
+    return (
+        lowered.startswith("patch:")
+        or lowered.startswith("npm:")
+        or lowered.startswith(_SPEC_PROTOCOL_PREFIXES)
+    )
+
+
+def _pnpm_package_header_info(key: str):
     raw = _strip_pnpm_quotes(key)
     if raw.startswith("//"):
-        return None, None, True, True
+        return None, None, True, True, None
     text = raw[1:] if raw.startswith("/") else raw
     if not text:
-        return None, None, False, False
+        return None, None, False, False, None
     has_at = False
     slash_shape = False
     if text.startswith("@"):
         first_slash = text.find("/")
         if first_slash <= 1:
-            return None, None, False, False
+            return None, None, False, False, None
         scope = text[:first_slash]
         rest = text[first_slash + 1 :]
         if not rest or rest.startswith("/") or rest.startswith("@"):
-            return None, None, False, False
+            return None, None, False, False, None
         candidates = [pos for pos in (rest.find("/"), rest.find("@")) if pos != -1]
         if not candidates:
-            return None, None, False, False
+            return None, None, False, False, None
         sep_index = min(candidates)
         name = scope + "/" + rest[:sep_index]
         sep = rest[sep_index]
@@ -5442,7 +5514,7 @@ def _pnpm_package_header(key: str):
                 candidate = name.strip().lower()
                 if not candidate or any(ch.isspace() for ch in candidate):
                     candidate = None
-                return candidate, None, True, True
+                return candidate, None, True, True, None
         else:
             has_at = True
     else:
@@ -5456,29 +5528,40 @@ def _pnpm_package_header(key: str):
                 candidate = name.strip().lower()
                 if not candidate or any(ch.isspace() for ch in candidate):
                     candidate = None
-                return candidate, None, True, True
+                return candidate, None, True, True, None
         elif at_index != -1:
             has_at = True
             name = text[:at_index]
             version_text = text[at_index + 1 :]
         else:
-            return None, None, False, False
+            return None, None, False, False, None
     name = name.strip().lower()
     if not name or any(char.isspace() for char in name):
         if has_at or slash_shape:
-            return None, None, True, True
-        return None, None, False, False
+            return None, None, True, True, None
+        return None, None, False, False, None
     version_text = _pnpm_strip_peer_suffix(version_text)
-    if "/" in version_text and not version_text.lower().startswith(
-        _SPEC_PROTOCOL_PREFIXES
-    ):
-        return name, None, True, True
+    if "/" in version_text and not _pnpm_protocol_version_text(version_text):
+        return name, None, True, True, None
     if not version_text:
-        return name, None, True, True
+        return name, None, True, True, None
     ok, version = _version_from_spec(version_text)
     if not ok:
-        return name, None, True, True
-    return name, version, True, False
+        return name, None, True, True, None
+    descriptor_source = None
+    if (
+        version is None
+        and has_at
+        and not slash_shape
+        and _pnpm_protocol_version_text(version_text)
+    ):
+        descriptor_source = _canonical_lock_source(version_text)
+    return name, version, True, False, descriptor_source
+
+
+def _pnpm_package_header(key: str):
+    name, version, shape, malformed, _descriptor = _pnpm_package_header_info(key)
+    return name, version, shape, malformed
 
 
 def _pnpm_resolution_source(value: str) -> str | None:
@@ -6057,7 +6140,9 @@ def _parse_pnpm_content(text: str):
                     else:
                         bad = True
                     continue
-                name, version, is_header, malformed = _pnpm_package_header(key)
+                name, version, is_header, malformed, descriptor_source = (
+                    _pnpm_package_header_info(key)
+                )
                 if not is_header:
                     bare = _pnpm_bare_package_name(key)
                     if bare is None:
@@ -6075,6 +6160,9 @@ def _parse_pnpm_content(text: str):
                 package_indent = indent
                 current = [name, version, indent, descriptor_provided]
                 current_key = key
+                current_sources = (
+                    [descriptor_source] if descriptor_source else []
+                )
                 if malformed:
                     bad = True
                 continue
@@ -6089,14 +6177,18 @@ def _parse_pnpm_content(text: str):
                 continue
             inline_empty = re.match(r"^(?P<key>.+?):\s*\{\s*\}\s*$", stripped)
             if inline_empty and (current is None or indent <= current[2]):
-                name, version, is_header, malformed = _pnpm_package_header(
-                    inline_empty.group("key")
+                inline_key = inline_empty.group("key")
+                name, version, is_header, malformed, descriptor_source = (
+                    _pnpm_package_header_info(inline_key)
                 )
                 if is_header and name is not None and not malformed:
                     finish_package()
                     package_indent = indent
                     current = [name, version, indent, True]
-                    current_key = _strip_pnpm_quotes(inline_empty.group("key"))
+                    current_key = _strip_pnpm_quotes(inline_key)
+                    current_sources = (
+                        [descriptor_source] if descriptor_source else []
+                    )
                     continue
             match = _KEY_VALUE_RE.match(stripped)
             if match:
@@ -6104,14 +6196,18 @@ def _parse_pnpm_content(text: str):
                 value = match.group(3).strip()
                 if current is None or indent <= current[2]:
                     if re.fullmatch(r"\{\s*\}", value):
-                        name, version, is_header, malformed = _pnpm_package_header(
-                            match.group(1)
+                        inline_key = match.group(1)
+                        name, version, is_header, malformed, descriptor_source = (
+                            _pnpm_package_header_info(inline_key)
                         )
                         if is_header and name is not None and not malformed:
                             finish_package()
                             package_indent = indent
                             current = [name, version, indent, True]
-                            current_key = _strip_pnpm_quotes(match.group(1))
+                            current_key = _strip_pnpm_quotes(inline_key)
+                            current_sources = (
+                                [descriptor_source] if descriptor_source else []
+                            )
                             continue
                     bad = True
                     continue
@@ -6224,6 +6320,62 @@ def _parse_pnpm_content(text: str):
     return pairs, bad
 
 
+_UV_PYPROJECT_SOURCE_KEYS = frozenset(
+    {
+        "git",
+        "url",
+        "path",
+        "workspace",
+        "index",
+        "rev",
+        "tag",
+        "branch",
+        "subdirectory",
+        "editable",
+        "marker",
+        "lfs",
+        "extra",
+    }
+)
+_UV_PYPROJECT_PRIMARY_KEYS = frozenset(
+    {"git", "url", "path", "workspace", "index"}
+)
+
+
+def _uv_pyproject_source_entry(entry):
+    if not isinstance(entry, dict) or not entry:
+        return None, True
+    if any(key not in _UV_PYPROJECT_SOURCE_KEYS for key in entry):
+        return None, True
+    fields = {}
+    for key, value in entry.items():
+        if key in ("workspace", "editable", "lfs"):
+            if not isinstance(value, bool):
+                return None, True
+            fields[key] = value
+        else:
+            if not isinstance(value, str) or not value.strip():
+                return None, True
+            fields[key] = value
+    if not (set(fields) & _UV_PYPROJECT_PRIMARY_KEYS):
+        return None, True
+    return _canonical_lock_source(fields), False
+
+
+def _uv_pyproject_source(entry):
+    if isinstance(entry, list):
+        if not entry:
+            return None, True
+        sources = []
+        for item in entry:
+            source, source_bad = _uv_pyproject_source_entry(item)
+            if source_bad or source is None:
+                return None, True
+            sources.append(source)
+        return json.dumps(sorted(sources), separators=(",", ":")), False
+    return _uv_pyproject_source_entry(entry)
+
+
 def _parse_toml_content(text: str):
     try:
         doc = tomllib.loads(text)
@@ -6233,6 +6385,7 @@ def _parse_toml_content(text: str):
         return {}, True
     pairs = _DependencyPairs()
     bad = False
+    uv_sources: dict[str, list[str]] = {}
 
     def add_spec(name, value):
         nonlocal bad
@@ -6372,6 +6525,27 @@ def _parse_toml_content(text: str):
                             and path[1] == "envs"
                         ):
                             continue
+                        if key == "sources" and path == ("uv",):
+                            if not isinstance(value, dict):
+                                bad = True
+                            else:
+                                for raw_name, entry in value.items():
+                                    if (
+                                        not isinstance(raw_name, str)
+                                        or not raw_name.strip()
+                                    ):
+                                        bad = True
+                                        continue
+                                    source, source_bad = _uv_pyproject_source(
+                                        entry
+                                    )
+                                    if source_bad or not source:
+                                        bad = True
+                                        continue
+                                    uv_sources.setdefault(
+                                        _python_dist_name(raw_name), []
+                                    ).append(source)
+                            continue
                         if key in _TOOL_DEP_KEYS:
                             if isinstance(value, dict):
                                 if path and path[0] == "poetry":
@@ -6436,6 +6610,16 @@ def _parse_toml_content(text: str):
             continue
         if isinstance(value, str):
             add_spec(key, value)
+    for dep_name, sources in uv_sources.items():
+        versions = pairs.get(dep_name)
+        if versions:
+            for version in dict.fromkeys(versions):
+                for source in sources:
+                    pairs.record_source(dep_name, version, source)
+        else:
+            pairs.setdefault(dep_name, []).append(None)
+            for source in sources:
+                pairs.record_source(dep_name, None, source)
     return pairs, bad
 
 
@@ -6567,6 +6751,31 @@ def _parse_poetry_lock_content(text: str, *, uv: bool = False):
     return pairs, bad
 
 
+_PIPFILE_SOURCE_KEYS = ("git", "ref", "path", "file", "editable", "url", "resolved")
+
+
+def _pipfile_source(spec):
+    if not isinstance(spec, dict):
+        return None, False
+    fields = {}
+    bad = False
+    for key in _PIPFILE_SOURCE_KEYS:
+        if key not in spec:
+            continue
+        value = spec[key]
+        if key == "editable":
+            if not isinstance(value, bool):
+                bad = True
+                continue
+        elif not isinstance(value, str) or not value.strip():
+            bad = True
+            continue
+        fields[key] = value
+    if not fields:
+        return None, bad
+    return _canonical_lock_source(fields), bad
+
+
 def _parse_pipfile_lock_content(text: str):
     try:
         doc = json.loads(text)
@@ -6574,7 +6783,7 @@ def _parse_pipfile_lock_content(text: str):
         return {}, True
     if not isinstance(doc, dict):
         return {}, True
-    pairs: dict[str, list[str | None]] = {}
+    pairs = _DependencyPairs()
     bad = False
     found = False
     for section in ("default", "develop"):
@@ -6590,8 +6799,12 @@ def _parse_pipfile_lock_content(text: str):
                 bad = True
                 continue
             key = _python_dist_name(name)
+            source, source_bad = _pipfile_source(spec)
+            if source_bad:
+                bad = True
             if "version" not in spec:
                 pairs.setdefault(key, []).append(None)
+                pairs.record_source(key, None, source)
                 continue
             raw = spec.get("version")
             if not isinstance(raw, str):
@@ -6602,6 +6815,7 @@ def _parse_pipfile_lock_content(text: str):
                 bad = True
                 continue
             pairs.setdefault(key, []).append(parsed)
+            pairs.record_source(key, parsed, source)
     if not found:
         return {}, True
     return pairs, bad
@@ -6614,7 +6828,7 @@ def _parse_pipfile_content(text: str):
         return {}, True
     if not isinstance(doc, dict):
         return {}, True
-    pairs: dict[str, list[str | None]] = {}
+    pairs = _DependencyPairs()
     bad = False
     found = False
     for section in ("packages", "dev-packages"):
@@ -6637,6 +6851,9 @@ def _parse_pipfile_content(text: str):
                     continue
                 pairs.setdefault(key, []).append(parsed)
             elif isinstance(spec, dict):
+                source, source_bad = _pipfile_source(spec)
+                if source_bad:
+                    bad = True
                 if "version" in spec:
                     raw = spec.get("version")
                     if not isinstance(raw, str):
@@ -6647,8 +6864,10 @@ def _parse_pipfile_content(text: str):
                         bad = True
                         continue
                     pairs.setdefault(key, []).append(parsed)
+                    pairs.record_source(key, parsed, source)
                 else:
                     pairs.setdefault(key, []).append(None)
+                    pairs.record_source(key, None, source)
             else:
                 bad = True
     if not found:
@@ -6858,7 +7077,11 @@ def classify_boundary(diff_facts: dict, policy: dict) -> list[str]:
             break
 
     if any(
-        _matches_any(CI_SCRIPT_JUDGE_GLOBS, path) or path == PINNED_POLICY_PATH
+        (
+            not _is_bench_task_fixture(path)
+            and _matches_any(CI_SCRIPT_JUDGE_GLOBS, path)
+        )
+        or path == PINNED_POLICY_PATH
         for path in paths
     ):
         matched["ci_scripts_instructions"] = True
@@ -7624,6 +7847,16 @@ def cmd_job(ctx: Context, args):
         not isinstance(args.review_doc, str) or not args.review_doc.strip()
     ):
         raise UsageError("--review-doc must be non-empty")
+    for option, value in (
+        ("--title", args.title),
+        ("--branch", args.branch),
+        ("--worktree", args.worktree),
+        ("--plan-path", args.plan_path),
+    ):
+        if value is not None and (
+            not isinstance(value, str) or not value.strip()
+        ):
+            raise UsageError(f"{option} must be non-empty")
     if args.stage == "reviewed":
         if provided_base is None:
             raise UsageError(
@@ -8592,6 +8825,16 @@ def main(argv=None) -> int:
         _emit({"error": "usage", "detail": str(exc)})
         return 2
     try:
+        state_dir_arg = getattr(args, "state_dir", None)
+        if state_dir_arg is not None and (
+            not isinstance(state_dir_arg, str) or not state_dir_arg.strip()
+        ):
+            raise UsageError("--state-dir must be non-empty")
+        policy_ref_arg = getattr(args, "policy_ref", None)
+        if policy_ref_arg is not None and (
+            not isinstance(policy_ref_arg, str) or not policy_ref_arg.strip()
+        ):
+            raise UsageError("--policy-ref must be non-empty")
         if getattr(args, "policy_ref", None) and os.environ.get(
             "PACT_AUTO_MODE_ALLOW_POLICY_REF"
         ) != "1":

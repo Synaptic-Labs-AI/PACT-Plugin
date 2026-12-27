@@ -4199,6 +4199,81 @@ class TestJobUpdateBranches:
         assert job["title"] == "Second title"
         assert job["opens_pr"] is True
 
+    def test_job_update_rejects_empty_fields_and_keeps_recorded_values(
+        self, tmp_path
+    ):
+        policy = _policy_text(motions='["bugs"]')
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        token, _ = _begin(h)
+        proc, created = h.run(
+            "job", "--token", token, "--item", "issue:3", "--motion", "bugs",
+            "--title", "First title", "--branch", "auto-mode/bugs-3",
+            "--worktree", "/tmp/am-wt", "--plan-path", "/plans/issue-3.md",
+        )
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        job_id = created["job_id"]
+        before = h.ledger_rows()
+        for option in ("--title", "--branch", "--worktree", "--plan-path"):
+            for value in ("", "   "):
+                proc, payload = h.run(
+                    "job", "--token", token, "--item", "issue:3",
+                    option, value,
+                )
+                assert proc.returncode == 2, (
+                    option,
+                    value,
+                    proc.stdout,
+                    proc.stderr,
+                )
+                assert payload["error"] == "usage"
+                assert option in payload["detail"]
+                assert h.ledger_rows() == before, (option, value)
+        latest = [
+            row for row in h.ledger_rows()
+            if row.get("event") == "job" and row.get("job_id") == job_id
+        ][-1]
+        assert latest["title"] == "First title"
+        assert latest["branch"] == "auto-mode/bugs-3"
+        assert latest["worktree"] == "/tmp/am-wt"
+        assert latest["plan_path"] == "/plans/issue-3.md"
+
+    def test_empty_state_dir_and_policy_ref_are_usage_errors(self, tmp_path):
+        policy = _policy_text()
+        repo, main_sha = _setup_repo(tmp_path, policy)
+        h = Harness(tmp_path, repo, _state(main_sha))
+        for option in ("--state-dir", "--policy-ref"):
+            for value in ("", "   "):
+                argv = [
+                    PYTHON,
+                    str(SCRIPT),
+                    "policy",
+                    "--repo",
+                    str(repo),
+                    "--state-dir",
+                    str(h.state_dir),
+                    "--policy-ref",
+                    "main",
+                ]
+                argv[argv.index(option) + 1] = value
+                proc = subprocess.run(
+                    argv,
+                    capture_output=True,
+                    text=True,
+                    env=h.env,
+                    timeout=90,
+                    cwd=str(repo),
+                )
+                assert proc.returncode == 2, (
+                    option,
+                    value,
+                    proc.stdout,
+                    proc.stderr,
+                )
+                payload = json.loads(proc.stdout)
+                assert payload["error"] == "usage"
+                assert option in payload["detail"]
+
 
 class TestFetcherPaginationAndMalformed:
     @staticmethod
