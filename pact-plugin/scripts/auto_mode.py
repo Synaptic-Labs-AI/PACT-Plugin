@@ -374,6 +374,7 @@ _SPEC_PROTOCOL_PREFIXES = (
     "link:",
     "portal:",
     "catalog:",
+    "jsr:",
     "git+",
     "git:",
     "github:",
@@ -3973,6 +3974,7 @@ class _DependencyPairs(dict):
         self.edges: dict[str, dict[str, str]] = {}
         self.declared_targets: dict[str, set[str]] = {}
         self.override_refs: dict[str, set[str]] = {}
+        self.override_links: dict[str, set[tuple]] = {}
         self.source_tables: dict[str, str] = {}
 
     def record_source(self, name: str, version, source: str | None) -> None:
@@ -4134,6 +4136,7 @@ _MANIFEST_URL_SOURCE_PREFIXES = (
     "file:",
     "link:",
     "portal:",
+    "jsr:",
 )
 
 
@@ -4317,10 +4320,10 @@ def _edge_snapshot_version(snapshot_key):
     return (-1, -1, -1, -1, "")
 
 
-def _edge_identity_snapshots(edges):
+def _edge_group_snapshots(edges, group_key):
     grouped: dict[str, list[tuple]] = {}
     for snapshot_key, edge_map in edges.items():
-        identity = _edge_snapshot_identity(snapshot_key)
+        identity = group_key(snapshot_key)
         if identity is None:
             continue
         grouped.setdefault(identity, []).append(
@@ -4332,6 +4335,62 @@ def _edge_identity_snapshots(edges):
     for entries in grouped.values():
         entries.sort(key=lambda entry: entry[0])
     return grouped
+
+
+def _edge_identity_snapshots(edges):
+    return _edge_group_snapshots(edges, _edge_snapshot_identity)
+
+
+def _edge_name_snapshots(edges):
+    return _edge_group_snapshots(edges, _edge_snapshot_name)
+
+
+def _dependency_effective_descriptor(
+    name, pairs_map, sources_map, override_links
+):
+    links = override_links.get(name)
+    if links:
+        return tuple(sorted(links))
+    versions = sorted(
+        {value for value in (pairs_map.get(name) or []) if value is not None},
+        key=_version_key,
+    )
+    if versions:
+        return (("versions", tuple(versions)),)
+    normalized = _alias_self_free_sources(
+        name, (sources_map or {}).get(name, {})
+    )
+    source_values = sorted(set(normalized.get(None, ())))
+    if source_values:
+        return (("sources", tuple(source_values)),)
+    return (("none",),)
+
+
+def _effective_override_descriptors_have_major(old_descriptor, new_descriptor):
+    if old_descriptor == new_descriptor:
+        return False
+    if (
+        len(old_descriptor) == 1
+        and len(new_descriptor) == 1
+        and old_descriptor[0][0] == "versions"
+        and new_descriptor[0][0] == "versions"
+    ):
+        old_versions = list(old_descriptor[0][1])
+        new_versions = list(new_descriptor[0][1])
+        return (
+            _versions_have_major_increase(old_versions, new_versions)
+            or _versions_have_major_increase(new_versions, old_versions)
+        )
+    if (
+        len(old_descriptor) == 1
+        and len(new_descriptor) == 1
+        and old_descriptor[0][0] == "sources"
+        and new_descriptor[0][0] == "sources"
+    ):
+        return not _source_sets_match(
+            old_descriptor[0][1], new_descriptor[0][1]
+        )
+    return True
 
 
 def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = False):
@@ -4430,6 +4489,19 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
             or _versions_have_major_increase(new_effective, old_effective)
         ):
             major = True
+    old_override_links = getattr(old_pairs, "override_links", None) or {}
+    new_override_links = getattr(new_pairs, "override_links", None) or {}
+    for target in set(old_override_links) | set(new_override_links):
+        old_effective_descriptor = _dependency_effective_descriptor(
+            target, old_pairs, old_sources, old_override_links
+        )
+        new_effective_descriptor = _dependency_effective_descriptor(
+            target, new_pairs, new_sources, new_override_links
+        )
+        if _effective_override_descriptors_have_major(
+            old_effective_descriptor, new_effective_descriptor
+        ):
+            major = True
     old_source_tables = getattr(old_pairs, "source_tables", None) or {}
     new_source_tables = getattr(new_pairs, "source_tables", None) or {}
     if old_source_tables != new_source_tables:
@@ -4510,6 +4582,31 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
                         break
                 if unparseable:
                     break
+        old_name_snapshots = _edge_name_snapshots(old_edges)
+        new_name_snapshots = _edge_name_snapshots(new_edges)
+        for name in set(old_name_snapshots) & set(new_name_snapshots):
+            old_entries = old_name_snapshots[name]
+            new_entries = new_name_snapshots[name]
+            old_identities = {
+                _edge_snapshot_identity(sort_key[1])
+                for sort_key, _edge_map in old_entries
+            }
+            new_identities = {
+                _edge_snapshot_identity(sort_key[1])
+                for sort_key, _edge_map in new_entries
+            }
+            if old_identities == new_identities:
+                continue
+            if len(old_entries) != len(new_entries):
+                continue
+            for (_old_sort, old_map), (_new_sort, new_map) in zip(
+                old_entries, new_entries
+            ):
+                if old_map != new_map:
+                    unparseable = True
+                    break
+            if unparseable:
+                break
     if strict_identity:
         old_only = old_versioned - new_versioned
         new_only = new_versioned - old_versioned
@@ -4614,7 +4711,7 @@ def _parse_npm_content(text: str):
     pairs = _DependencyPairs()
     bad = False
 
-    def add_dep(name, spec, *, declared=False):
+    def add_dep(name, spec, *, declared=False, override_for=None):
         nonlocal bad
         if not isinstance(name, str) or not name.strip() or not isinstance(spec, str):
             bad = True
@@ -4631,6 +4728,8 @@ def _parse_npm_content(text: str):
             pairs.declared_targets.setdefault(declared_key, set()).add(
                 real_name
             )
+        elif override_for is not None and override_for in pairs.declared_targets:
+            pairs.declared_targets[override_for].add(real_name)
         source = _manifest_url_source(spec)
         if source:
             pairs.record_source(real_name, version, source)
@@ -4639,10 +4738,47 @@ def _parse_npm_content(text: str):
             # version, so a same-name versionless->versioned pin stays clean.
             pairs.record_source(real_name, version, f"npm:{alias_target}")
 
+    def resolve_pairs_key(name):
+        targets = pairs.declared_targets.get(name)
+        if targets:
+            if name in targets and pairs.get(name) is not None:
+                return name
+            for candidate in sorted(targets):
+                if pairs.get(candidate) is not None:
+                    return candidate
+            return sorted(targets)[0]
+        return name
+
+    def record_versionless_override_link(target_key, ref_name):
+        ref_key = resolve_pairs_key(ref_name)
+        ref_versions = sorted(
+            {
+                value
+                for value in (pairs.get(ref_key) or [])
+                if value is not None
+            },
+            key=_version_key,
+        )
+        ref_sources = sorted(
+            set(
+                _alias_self_free_sources(
+                    ref_key, pairs.provenance.get(ref_key, {})
+                ).get(None, ())
+            )
+        )
+        if ref_versions:
+            descriptor = ("versions", tuple(ref_versions))
+        elif ref_sources:
+            descriptor = ("sources", tuple(ref_sources))
+        else:
+            descriptor = ("unresolved", ref_name)
+        pairs.override_links.setdefault(target_key, set()).add(descriptor)
+
     def resolve_dollar_ref_versions(ref_name):
+        ref_key = resolve_pairs_key(ref_name)
         versions = [
             value
-            for value in (pairs.get(ref_name) or [])
+            for value in (pairs.get(ref_key) or [])
             if value is not None
         ]
         if versions:
@@ -4675,7 +4811,8 @@ def _parse_npm_content(text: str):
 
     def add_dollar_ref(name, value):
         ref_name = value.strip()[1:].lower()
-        existing = pairs.get(name)
+        target_key = resolve_pairs_key(name)
+        existing = pairs.get(target_key)
         has_versioned = bool(existing) and any(
             version is not None for version in existing
         )
@@ -4684,16 +4821,25 @@ def _parse_npm_content(text: str):
             # is a no-op for the version map, not a protocol switch.
             if has_versioned:
                 return
-            pairs.setdefault(name, []).append(None)
+            pairs.setdefault(target_key, []).append(None)
             return
         if has_versioned:
             resolved = resolve_dollar_ref_versions(ref_name)
             if resolved:
-                pairs.override_refs.setdefault(name, set()).update(resolved)
+                pairs.override_refs.setdefault(target_key, set()).update(
+                    resolved
+                )
                 return
-        # Unresolvable reference on a versioned dependency, or a legacy
-        # override-only reference, stays fail-closed as a versionless entry.
-        pairs.setdefault(name, []).append(None)
+            # Unresolvable reference on a versioned dependency stays
+            # fail-closed as a versionless entry on the referenced pair.
+            pairs.setdefault(target_key, []).append(None)
+            return
+        if name in pairs.declared_targets:
+            record_versionless_override_link(target_key, ref_name)
+            return
+        # A legacy override-only reference (no direct dependency) stays
+        # versionless.
+        pairs.setdefault(target_key, []).append(None)
 
     def add_overrides(table, parent=None):
         nonlocal bad
@@ -4710,7 +4856,7 @@ def _parse_npm_content(text: str):
                     if _npm_dollar_reference(value):
                         add_dollar_ref(parent, value)
                     else:
-                        add_dep(parent, value)
+                        add_dep(parent, value, override_for=parent)
                 else:
                     bad = True
                 continue
@@ -4722,7 +4868,7 @@ def _parse_npm_content(text: str):
                 if _npm_dollar_reference(value):
                     add_dollar_ref(name, value)
                 else:
-                    add_dep(name, value)
+                    add_dep(name, value, override_for=name)
             elif isinstance(value, dict):
                 add_overrides(value, parent=name)
             else:
@@ -4758,7 +4904,7 @@ def _parse_npm_content(text: str):
                 if _npm_dollar_reference(value):
                     add_dollar_ref(name, value)
                 else:
-                    add_dep(name, value)
+                    add_dep(name, value, override_for=name)
     pnpm = doc.get("pnpm")
     if pnpm is not None:
         if not isinstance(pnpm, dict):
@@ -5606,11 +5752,22 @@ def _strip_pnpm_quotes(text: str) -> str:
 
 def _pnpm_strip_peer_suffix(version_text: str) -> str:
     text = _strip_pnpm_quotes(version_text)
-    if "(" in text:
-        text = text.split("(", 1)[0].strip()
-    if "_" in text:
-        text = text.split("_", 1)[0].strip()
-    return text
+    if _pnpm_protocol_version_text(text):
+        return text
+    marker_positions = [
+        position for position in (text.find("("), text.find("_")) if position > 0
+    ]
+    if not marker_positions:
+        return text
+    index = min(marker_positions)
+    marker = text[index]
+    head = text[:index].strip()
+    ok, version = _version_from_spec(head)
+    if not ok or version is None:
+        return text
+    if marker == "_" and "@" not in text[index:]:
+        return text
+    return head
 
 
 def _pnpm_dep_value_source(value: str) -> str | None:
@@ -5764,18 +5921,19 @@ def _pnpm_package_header_info(key: str):
         if slash_at != -1 and (at_index == -1 or slash_at < at_index):
             slash_shape = True
             name = text[:slash_at]
-            version_text = _pnpm_strip_peer_suffix(text[slash_at + 1 :])
+            raw_version_text = text[slash_at + 1 :]
+            version_text = _pnpm_strip_peer_suffix(raw_version_text)
             if "/" in version_text and not _pnpm_protocol_version_text(
                 version_text
             ):
                 if (
                     name.lower() in _PNPM_GIT_HOSTS
-                    and version_text.count("/") >= 2
-                    and not any(ch.isspace() for ch in version_text)
+                    and raw_version_text.count("/") >= 2
+                    and not any(ch.isspace() for ch in raw_version_text)
                 ):
-                    host_repo, _, revision = version_text.rpartition("/")
+                    host_repo, _, revision = raw_version_text.rpartition("/")
                     if host_repo and revision:
-                        full_descriptor = f"{name.lower()}/{version_text}"
+                        full_descriptor = f"{name.lower()}/{raw_version_text}"
                         return (
                             f"{name.lower()}/{host_repo}".lower(),
                             None,

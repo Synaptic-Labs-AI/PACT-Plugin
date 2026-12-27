@@ -818,9 +818,9 @@ STEP8_PUBLISH_LITERALS = (
     "A local-only commit is not a reviewed head until it is published.",
 )
 STEP8_RECOVERY_LITERALS = (
-    "when the worktree HEAD is a local commit not yet pushed (it differs from the live PR head), publish it as in step 8, re-run peer-review at the new head, and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, re-run peer-review's review at the live PR head, then `check` and `review` again",
-    "When the worktree HEAD is a local commit the PR head lacks, publish it as above, re-run peer-review at the new head, and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, re-run peer-review at the live PR head, then `check` and `review` again with the new reviewed head",
-    "publishing first as above: when the worktree HEAD is a local commit not yet on the PR head, push it and re-run peer-review at the new head; when the live PR head is a commit the worktree lacks, re-run peer-review at the live PR head and publish any commits it makes",
+    "when the worktree HEAD is a local commit not yet pushed (it differs from the live PR head), publish it as in step 8, re-run peer-review at the new head, and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR's head ref) and check out the detached worktree at the live head (`git -C \"<worktree>\" checkout --detach <live_head>`), then re-run peer-review's review at the live PR head and `check` and `review` again",
+    "When the worktree HEAD is a local commit the PR head lacks, publish it as above, re-run peer-review at the new head, and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR's head ref) and check out the detached worktree at the live head (`git -C \"<worktree>\" checkout --detach <live_head>`), then re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head",
+    "publishing first as above: when the worktree HEAD is a local commit not yet on the PR head, push it and re-run peer-review at the new head; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR's head ref) and check out the detached worktree at the live head (`git -C \"<worktree>\" checkout --detach <live_head>`), then re-run peer-review at the live PR head and publish any commits it makes",
     "If the worktree HEAD is ahead of the live PR head (a local unpublished commit), publish it as in step 8, re-run peer-review at the new head, then `check` and `review`",
 )
 
@@ -1276,9 +1276,7 @@ VERDICT_ORDER_CLAUSE = (
 )
 PUBLISH_FIRST_ANCHOR = "**Publish first.**"
 EXIT3_SENTENCE = (
-    "On any exit 3: report `error` and `detail`, release the lease with `end --token <t>` "
-    "when one is held (where `<t>` is the `token` from `begin`; before `begin` there is no "
-    "lease to release) and the error is not `state_unwritable`, and stop."
+    "On any stop after `begin` while a lease is held, release the lease with `end --token <t>` before stopping (where `<t>` is the `token` from `begin`; before `begin` there is no lease to release), unless the error is `state_unwritable`; `end` does not read policy, so it works even when the policy is malformed or unreadable. On any exit 3: report `error` and `detail` and stop."
 )
 LEASE_RENEWAL_SENTENCE = (
     "the review and gate calls refresh the lease as they write ledger rows, so the lease "
@@ -1469,8 +1467,8 @@ class TestRound5CommandPins:
     def test_exit3_lease_lost_and_heartbeat_attribution_reds(self):
         text = COMMAND.read_text(encoding="utf-8")
         lease_lost = text.replace(
-            "and the error is not `state_unwritable`, and stop.",
-            "and the error is not `lease_lost` or `state_unwritable`, and stop.",
+            "unless the error is `state_unwritable`",
+            "unless the error is not `lease_lost` or `state_unwritable`",
             1,
         )
         assert lease_lost != text
@@ -1945,7 +1943,7 @@ class TestRound17CommandPins:
 ROUND18_EQUAL_HEAD_LITERAL = (
     "When the worktree HEAD equals the live PR head (`gh pr view <n> --json headRefOid`), there is nothing to push: skip the fork and write-access check and continue read-only to record `stage: reviewed`, then run `check`, `review` and `gate`."
 )
-ROUND18_DIFFERS_HEAD_LITERAL = r'''When the worktree HEAD differs from the live PR head, establish the ancestry direction before pushing: read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and run `git merge-base --is-ancestor "$live_head" HEAD`. When that check fails (non-zero: the worktree lacks the live PR head, or the histories diverged), do not push; re-run peer-review at the live PR head, then `check` and `review` again with the new reviewed head. Only when `git merge-base --is-ancestor "$live_head" HEAD` succeeds — the worktree HEAD is ahead of the live PR head, from local commits made during review — does the publish apply: for a new-PR item, push the job branch from the job worktree (the job-branch push command above) and create the PR if peer-review has not (peer-review Step 2); for a PR-sourced item, read the PR head branch into a shell variable (`head_ref=$(gh pr view <n> --json headRefName --jq .headRefName)`) and validate it (`git check-ref-format --branch "$head_ref"`; when it fails, park the item with `--needs access` and end the job); reject before pushing a `head_ref` that equals the default branch name (`default_branch=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)`), is literally `HEAD`, or begins with `refs/` (a full ref such as `refs/heads/main` would make the refspec address the default branch), parking the item with `--needs access` and ending the job in each case; read the PR's head repository (`head_repo=$(gh pr view <n> --json headRepositoryOwner,headRepository --jq '"\(.headRepositoryOwner.login)/\(.headRepository.name)"')`) and compare it with the current repository's slug (`repo_slug=$(gh repo view --json nameWithOwner --jq .nameWithOwner)`): when `$head_repo` equals `$repo_slug`, the PR is from this repository — push the new commit to that branch with a quoted refspec, for example `git push origin "HEAD:$head_ref"`; if the push fails, or the PR comes from a fork or you lack write access, park the item with `--needs access` (see the park branch below) and end the job.'''
+ROUND18_DIFFERS_HEAD_LITERAL = r'''When the worktree HEAD differs from the live PR head, establish the ancestry direction before pushing: read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and run `git merge-base --is-ancestor "$live_head" HEAD`. When that check fails (non-zero: the worktree lacks the live PR head, or the histories diverged), do not push; fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR's head ref) and check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head. Only when `git merge-base --is-ancestor "$live_head" HEAD` succeeds — the worktree HEAD is ahead of the live PR head, from local commits made during review — does the publish apply: for a new-PR item, push the job branch from the job worktree (the job-branch push command above) and create the PR if peer-review has not (peer-review Step 2); for a PR-sourced item, read the PR head branch into a shell variable (`head_ref=$(gh pr view <n> --json headRefName --jq .headRefName)`) and validate it (`git check-ref-format --branch "$head_ref"`; when it fails, park the item with `--needs access` and end the job); reject before pushing a `head_ref` that equals the default branch name (`default_branch=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)`), is literally `HEAD`, or begins with `refs/` (a full ref such as `refs/heads/main` would make the refspec address the default branch), parking the item with `--needs access` and ending the job in each case; read the PR's head repository (`head_repo=$(gh pr view <n> --json headRepositoryOwner,headRepository --jq '"\(.headRepositoryOwner.login)/\(.headRepository.name)"')`) and compare it with the current repository's slug (`repo_slug=$(gh repo view --json nameWithOwner --jq .nameWithOwner)`): when `$head_repo` equals `$repo_slug`, the PR is from this repository — push the new commit to that branch with a quoted refspec, for example `git push origin "HEAD:$head_ref"`; if the push fails, or the PR comes from a fork or you lack write access, park the item with `--needs access` (see the park branch below) and end the job. Then read the live PR head (`gh pr view <n> --json headRefOid`) and confirm it equals the worktree HEAD; when it still differs (someone else pushed), fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR's head ref) and check out the detached worktree at the live head (`git -C "<worktree>" checkout --detach <live_head>`), then re-run peer-review at the live PR head.'''
 ROUND18_FORK_GATE_LITERALS = (
     ROUND18_EQUAL_HEAD_LITERAL,
     ROUND18_DIFFERS_HEAD_LITERAL,
@@ -1974,7 +1972,7 @@ class TestRound18CommandPins:
 
 ROUND19_ANCESTRY_LITERALS = (
     "When the worktree HEAD differs from the live PR head, establish the ancestry direction before pushing: read the live PR head (`live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)`) and run `git merge-base --is-ancestor \"$live_head\" HEAD`.",
-    "When that check fails (non-zero: the worktree lacks the live PR head, or the histories diverged), do not push; re-run peer-review at the live PR head, then `check` and `review` again with the new reviewed head.",
+    "When that check fails (non-zero: the worktree lacks the live PR head, or the histories diverged), do not push; fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR's head ref) and check out the detached worktree at the live head (`git -C \"<worktree>\" checkout --detach <live_head>`), then re-run peer-review at the live PR head and `check` and `review` again with the new reviewed head.",
     "Only when `git merge-base --is-ancestor \"$live_head\" HEAD` succeeds — the worktree HEAD is ahead of the live PR head, from local commits made during review — does the publish apply:",
     "live_head=$(gh pr view <n> --json headRefOid --jq .headRefOid)",
 )
@@ -2058,7 +2056,7 @@ class TestRound20CommandPins:
 
 ROUND21_CHECK_MAIN_LITERALS = (
     "`check --main` exit 1 whose `reasons` include `check_failed` means the local main checks ran and are red: record it and continue the run.",
-    "`check --main` exit 1 whose `reasons` include `lease_lost` or `policy_malformed` stops the run: report the detail and stop.",
+    "`check --main` exit 1 whose `reasons` include `lease_lost` or `policy_malformed` stops the run: report the detail, release the lease with `end --token <t>` when one is held, and stop.",
 )
 ROUND21_POLICY_UNREADABLE_LITERAL = "The `policy_unreadable` detail is the raw `gh` error: `.pact/auto-mode.toml` may be absent from the default branch or the token may lack access."
 ROUND21_PROSE_LITERALS = (
@@ -2096,7 +2094,7 @@ class TestRound21CommandPins:
         assert literal in _round21_prose_violations(mutated)
 
 
-ROUND22_EXIT1_POLICY_MALFORMED_LITERAL = "Any policy-reading subcommand can exit 1 with `reasons` containing `policy_malformed` (for example `select`, which then carries no `action`): report the detail and stop."
+ROUND22_EXIT1_POLICY_MALFORMED_LITERAL = "Any policy-reading subcommand can exit 1 with `reasons` containing `policy_malformed` (for example `select`, which then carries no `action`): report the detail, release the lease with `end --token <t>` when one is held, and stop."
 ROUND22_EXIT1_LEASE_LOST_LITERAL = "Any token-holding subcommand can exit 1 with `reasons` containing `lease_lost` (`check --pr`, `check --head/--base`, `review`, `gate`, and the lease-token commands `job`, `park`, `job-end`, `heartbeat`, `end`; `check --main` has its own bullet below): a `lease_lost` exit 1 stops the run (a stopping limit: report the detail and stop)."
 ROUND22_EXIT1_LITERALS = (
     ROUND22_EXIT1_POLICY_MALFORMED_LITERAL,
@@ -2110,7 +2108,7 @@ ROUND22_JOB_WEDGE_LITERALS = (
 )
 ROUND22_STEP2_LITERALS = (
     "`check --main` exit 1 whose `reasons` include `check_failed` is local-check data (the checks ran and failed): record it and continue; the next `select` reads the recorded result.",
-    "A `check --main` exit 1 with `lease_lost` or `policy_malformed` stops the run: report the detail and stop.",
+    "A `check --main` exit 1 with `lease_lost` or `policy_malformed` stops the run: report the detail, release the lease with `end --token <t>` when one is held, and stop.",
 )
 ROUND22_STEP5_LITERAL = "A refusal (`reasons`) — report it and go to step 9, except `motion_disabled` or `cap_reached` on an already-open job: park the item and `job-end` the job with the reason, then loop back to step 3 to re-select as the exit-1 rules say."
 ROUND22_SLUG_LITERAL = "a collision surfaces as an existing branch that is not this item's own prior auto-mode branch, and answer table row 14 parks the item"
@@ -2171,3 +2169,86 @@ class TestRound22CommandPins:
         )
         assert mutated != text
         assert ROUND22_OLD_EXIT1_LITERAL in _round22_prose_violations(mutated)
+
+
+ROUND29_LEASE_RELEASE_LITERALS = (
+    "- Any other argument, or a usage error (exit 2) — report the `detail`, release the lease with `end --token <t>` when one is held, and stop.",
+    "- exit 2 — command-line misuse; `error: \"usage\"` and `detail`: report them, release the lease with `end --token <t>` when one is held, and stop.",
+)
+ROUND29_RESUME_FETCH_CHECKOUT_LITERAL = (
+    "- `reviewed` — continue at step 8 from the publish step, then `check`; the recorded `head_sha` is the reviewed head (the live PR head recorded at the last review) and `<reviewed-base>` is the job's recorded `base_sha` (not a fresh read of the live base tip). If the worktree HEAD is ahead of the live PR head (a local unpublished commit), publish it as in step 8, re-run peer-review at the new head, then `check` and `review`, then record the new reviewed head and base with `job --stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc \"<path>\"`. When `review` must be re-run after a moved head or base: push a local unpublished worktree HEAD first, re-run peer-review at the new head, and re-run `check` and `review`; when the live PR head is a commit the worktree lacks, fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR's head ref) and check out the detached worktree at the live head (`git -C \"<worktree>\" checkout --detach <live_head>`), then re-run peer-review at the live PR head (publishing any commits it makes); when the base moved — including when the job's recorded `base_sha` differs from the live base tip — treat it as `moved_base`: capture the new base tip as `<reviewed-base>`, re-run peer-review against the new base tip, record the job again with `--stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc \"<path>\"`, then re-run `check` and `review` passing `--base <reviewed-base>`; reuse the review-doc path from the job's `review_doc` field unless peer-review writes a new document, and record the review again with `job --stage reviewed --pr <n> --head <reviewed-head> --base <reviewed-base> --review-doc \"<path>\"`."
+)
+ROUND29_LEASE_RELEASE_CLAUSE = "release the lease with `end --token <t>` when one is held"
+ROUND29_FETCH_CHECKOUT_CLAUSE = "fetch the live PR head as in step 4 (`git fetch origin refs/pull/<n>/head` or the PR's head ref) and check out the detached worktree at the live head (`git -C \"<worktree>\" checkout --detach <live_head>`)"
+ROUND29_LEASE_RELEASE_LINE_MARKERS = (
+    "- Any other argument, or a usage error (exit 2)",
+    "Any policy-reading subcommand can exit 1",
+    "`check --main` exit 1 whose `reasons` include `lease_lost`",
+    "- exit 2 — command-line misuse",
+    "A `check --main` exit 1 with `lease_lost`",
+)
+ROUND29_FETCH_CHECKOUT_LINE_MARKERS = (
+    "`review --head` exit 1 with `moved_head` or `moved_base` writes no receipt",
+    "**Publish first.**",
+    "review --token <t> --pr <n> --head <reviewed-head> --base <reviewed-base> --verdict",
+    "`deny` whose `reasons` include `moved_head` or `moved_base`",
+    "- `reviewed` — continue at step 8 from the publish step",
+)
+
+
+def _round29_lease_release_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    for literal in ROUND29_LEASE_RELEASE_LITERALS:
+        if text.count(literal) != 1:
+            problems.append(f"lease-release bullet missing or repeated: {literal!r}")
+    for marker in ROUND29_LEASE_RELEASE_LINE_MARKERS:
+        line = _line_containing(text, marker)
+        if ROUND29_LEASE_RELEASE_CLAUSE not in line:
+            problems.append(f"lease-release clause missing on line: {marker!r}")
+    stop_line = _line_containing(text, "On any stop after `begin`")
+    if "release the lease with `end --token <t>` before stopping" not in stop_line:
+        problems.append("stop-after-begin lease-release rule missing")
+    return problems
+
+
+def _round29_fetch_checkout_violations(text: str) -> list[str]:
+    problems: list[str] = []
+    if text.count(ROUND29_RESUME_FETCH_CHECKOUT_LITERAL) != 1:
+        problems.append("resume reviewed fetch/checkout line missing or repeated")
+    for marker in ROUND29_FETCH_CHECKOUT_LINE_MARKERS:
+        line = _line_containing(text, marker)
+        if ROUND29_FETCH_CHECKOUT_CLAUSE not in line:
+            problems.append(f"fetch/checkout clause missing on line: {marker!r}")
+    return problems
+
+
+class TestRound29CommandPins:
+    def test_lease_release_and_fetch_checkout_prose_is_pinned(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        assert _round29_lease_release_violations(text) == []
+        assert _round29_fetch_checkout_violations(text) == []
+
+    @pytest.mark.parametrize("literal", ROUND29_LEASE_RELEASE_LITERALS)
+    def test_deleting_round29_lease_release_literal_reds(self, literal):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(literal, "", 1)
+        assert mutated != text
+        assert _round29_lease_release_violations(mutated)
+
+    def test_deleting_round29_resume_fetch_literal_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(ROUND29_RESUME_FETCH_CHECKOUT_LITERAL, "", 1)
+        assert mutated != text
+        assert _round29_fetch_checkout_violations(mutated)
+
+    def test_deleting_fetch_checkout_clause_from_any_recovery_line_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(ROUND29_FETCH_CHECKOUT_CLAUSE, "", 1)
+        assert mutated != text
+        assert _round29_fetch_checkout_violations(mutated)
+
+    def test_deleting_lease_release_clause_from_any_stop_line_reds(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        mutated = text.replace(ROUND29_LEASE_RELEASE_CLAUSE, "", 1)
+        assert mutated != text
+        assert _round29_lease_release_violations(mutated)

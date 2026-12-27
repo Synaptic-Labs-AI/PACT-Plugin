@@ -3205,6 +3205,34 @@ class TestCheckPreflightMatrix:
         assert proc.returncode == 0, (proc.stdout, proc.stderr)
         assert payload["decision"] == "allow"
 
+    def test_round29_check_entry_refreshes_lease_before_first_write(self, tmp_path):
+        policy = _policy_text(
+            checks='[[checks]]\nname = "src"\nrun = "true"\npaths = ["src/**"]\n'
+        )
+        repo, base_sha, head_sha = _feat_repo(
+            tmp_path,
+            files={"docs/notes.txt": "note\n"},
+            policy_text=policy,
+        )
+        h = Harness(tmp_path, repo, _pr_state(base_sha, head_sha))
+        token, _ = _begin(h)
+        state_path = h.state_dir / "state.json"
+        saved = json.loads(state_path.read_text(encoding="utf-8"))
+        old_updated_at = "2026-01-01T00:00:00Z"
+        old_expires_at = "2099-01-01T00:00:00Z"
+        saved["lease"]["updated_at"] = old_updated_at
+        saved["lease"]["expires_at"] = old_expires_at
+        state_path.write_text(json.dumps(saved), encoding="utf-8")
+        proc, payload = h.run("check", "--token", token, "--pr", 12)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        assert payload["checks"] == []
+        refreshed = json.loads(
+            state_path.read_text(encoding="utf-8")
+        )["lease"]
+        assert refreshed["token"] == token
+        assert refreshed["updated_at"] != old_updated_at
+        assert refreshed["expires_at"] != old_expires_at
+
     def test_check_main_cleans_up_worktree_after_failure(self, tmp_path):
         policy = _policy_text(
             checks='[[checks]]\nname = "always-fail"\nrun = "exit 7"\n',
