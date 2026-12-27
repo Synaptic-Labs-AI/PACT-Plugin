@@ -1052,6 +1052,7 @@ class TestSelectionFlows:
         assert payload["action"] == "start"
         assert payload["item"]["item_key"] == "issue:1"
         assert payload["item"]["pr_number"] == 12
+        assert payload["item"]["head_sha"] == head
 
 
 # ---------------------------------------------------------------------------

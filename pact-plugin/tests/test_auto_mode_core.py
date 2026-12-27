@@ -1188,6 +1188,7 @@ class TestSelectNext:
         assert answered["action"] == "start"
         assert answered["item"]["item_key"] == "issue:1"
         assert answered["item"]["pr_number"] == 12
+        assert answered["item"]["head_sha"] == "h" * 40
         assert answered["item"]["owner_answer"]["text"] == "retry"
 
     def test_multiple_issue_items_for_one_pr_suppress_when_any_unanswered(self):
@@ -1287,6 +1288,117 @@ class TestSelectNext:
         assert result["action"] == "resume"
         assert result["job"]["job_id"] == "j2"
         assert result["job"]["plan_path"] == "docs/plans/issue-4.md"
+
+    def test_issue_item_head_sha_from_owned_pr_is_lowercased(self):
+        policy = _policy(motions=["bugs"])
+        issues = [{"number": 1, "title": "Bug", "labels": ["bug"]}]
+        head = "AB" * 20
+        prs = [
+            {
+                "number": 12,
+                "title": "Feature",
+                "author": "michael-wojcik",
+                "headRefOid": head,
+                "baseRefName": "main",
+            }
+        ]
+        ledger = [
+            _job(job_id="j1", item_key="issue:1", pr=12),
+            _row("job-end", job_id="j1", outcome="parked"),
+        ]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "b" * 40,
+            issues,
+            prs,
+            [],
+            {12: ["src/a.py"]},
+            ledger,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "start"
+        assert result["item"]["item_key"] == "issue:1"
+        assert result["item"]["pr_number"] == 12
+        assert result["item"]["head_sha"] == head.lower()
+
+    def test_issue_item_with_owned_pr_non_default_base_is_skipped(self):
+        policy = _policy(motions=["bugs"])
+        issues = [{"number": 1, "title": "Bug", "labels": ["bug"]}]
+        prs = [
+            {
+                "number": 12,
+                "title": "Feature",
+                "author": "michael-wojcik",
+                "headRefOid": "h" * 40,
+                "baseRefName": "release/x",
+            }
+        ]
+        ledger = [
+            _job(job_id="j1", item_key="issue:1", pr=12),
+            _row("job-end", job_id="j1", outcome="parked"),
+        ]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "b" * 40,
+            issues,
+            prs,
+            [],
+            {12: ["src/a.py"]},
+            ledger,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "none"
+        assert any(
+            entry["item_key"] == "issue:1"
+            and entry["reason"] == "non_default_base"
+            for entry in result["skipped"]
+        )
+
+    def test_issue_item_with_owned_pr_respects_pr_level_park(self):
+        policy = _policy(motions=["bugs"])
+        issues = [{"number": 1, "title": "Bug", "labels": ["bug"]}]
+        prs = [
+            {
+                "number": 12,
+                "title": "Feature",
+                "author": "michael-wojcik",
+                "headRefOid": "h" * 40,
+                "baseRefName": "main",
+            }
+        ]
+        ledger = [
+            _job(job_id="j1", item_key="issue:1", pr=12),
+            _row("job-end", job_id="j1", outcome="parked"),
+            _row(
+                "park",
+                item_key="pr:12",
+                needs="owner",
+                tried="t",
+                recommendation="r",
+                at="2026-12-26T12:05:00Z",
+            ),
+        ]
+        result = auto_mode.select_next(
+            policy,
+            _main_health(),
+            "b" * 40,
+            issues,
+            prs,
+            [],
+            {12: ["src/a.py"]},
+            ledger,
+            policy_sha="p" * 40,
+            default_branch="main",
+        )
+        assert result["action"] == "none"
+        assert any(
+            entry["item_key"] == "issue:1" and entry["reason"] == "parked_skip"
+            for entry in result["skipped"]
+        )
 
 
 class TestBuildObservationRetryablePrFiles:
@@ -5137,6 +5249,66 @@ class TestStructuralManifestAnalysis:
         )
         assert "unclassified" in classes
 
+    def test_round12_pdm_editable_entries_are_versionless(self):
+        table = (
+            "[tool.pdm.dev-dependencies]\n"
+            "dev = [\n"
+            '    "-e file:///${PROJECT_ROOT}/foo",\n'
+            '    "-e bar",\n'
+            '    "--editable baz",\n'
+            '    "--editable=qux",\n'
+            '    "pinned==1.0.0",\n'
+            "]\n"
+        )
+        pairs, bad = auto_mode._parse_toml_content(table)
+        assert bad is False
+        assert pairs["foo"] == [None]
+        assert pairs["bar"] == [None]
+        assert pairs["baz"] == [None]
+        assert pairs["qux"] == [None]
+        assert pairs["pinned"] == ["1.0.0"]
+        classes = self._classify(
+            self._content_facts("app/pyproject.toml", table, table)
+        )
+        assert classes == []
+        bumped = table.replace("pinned==1.0.0", "pinned==2.0.0")
+        classes = self._classify(
+            self._content_facts("app/pyproject.toml", table, bumped)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
+    def test_round12_hatch_env_dependency_groups_selector_skipped(self):
+        selector = (
+            '[tool.hatch.envs.default]\ndependency-groups = ["test", "lint"]\n'
+        )
+        pairs, bad = auto_mode._parse_toml_content(selector)
+        assert pairs == {}
+        assert bad is False
+        classes = self._classify(
+            self._content_facts("app/pyproject.toml", selector, selector)
+        )
+        assert classes == []
+        top_old = '[dependency-groups]\ntest = ["foo==1.0.0"]\n'
+        top_new = '[dependency-groups]\ntest = ["foo==2.0.0"]\n'
+        pairs, bad = auto_mode._parse_toml_content(top_old)
+        assert bad is False and pairs == {"foo": ["1.0.0"]}
+        classes = self._classify(
+            self._content_facts("app/pyproject.toml", top_old, top_new)
+        )
+        assert "major_updates" in classes and "unclassified" not in classes
+        nested_old = '[tool.other]\ndependency-groups = ["bar==1.0.0"]\n'
+        nested_new = '[tool.other]\ndependency-groups = ["bar==2.0.0"]\n'
+        pairs, bad = auto_mode._parse_toml_content(nested_old)
+        assert bad is False and pairs == {"bar": ["1.0.0"]}
+        classes = self._classify(
+            self._content_facts("app/pyproject.toml", nested_old, nested_new)
+        )
+        assert "major_updates" in classes and "unclassified" not in classes
+        env_deps = '[tool.hatch.envs.default]\ndependencies = ["baz==1.0.0"]\n'
+        pairs, bad = auto_mode._parse_toml_content(env_deps)
+        assert bad is False and pairs == {"baz": ["1.0.0"]}
+
     def test_round11_pnpm_specifiers_and_scoped_peer_slash_suffixes(self):
         base = (
             "lockfileVersion: 5.4\n"
@@ -5217,6 +5389,96 @@ class TestStructuralManifestAnalysis:
         pairs, bad = auto_mode._parse_pnpm_content(block)
         assert bad is False and pairs == {"foo": ["1.0.0"]}
 
+    def test_round12_pnpm_unrecognised_shapes_fail_closed(self):
+        old_packages = (
+            "lockfileVersion: '6.0'\npackages:\n"
+            "  /foo/1.0.0:\n    resolution: {integrity: old}\n"
+        )
+        inline_empty = "lockfileVersion: '6.0'\npackages:\n  /foo/2.0.0: {}\n"
+        pairs, bad_flag = auto_mode._parse_pnpm_content(inline_empty)
+        assert bad_flag is False
+        assert pairs == {"foo": ["2.0.0"]}
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", old_packages, inline_empty)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        for content in (
+            "lockfileVersion: '6.0'\npackages:\n"
+            "  foo@2.0.0: {resolution: {integrity: new}}\n",
+            "lockfileVersion: '6.0'\npackages:\n  /foo/2.0.0\n",
+            "lockfileVersion: '6.0'\npackages:\n  - /foo/2.0.0\n",
+            "lockfileVersion: '6.0'\npackages:\n  orphan\n",
+        ):
+            _, bad_flag = auto_mode._parse_pnpm_content(content)
+            assert bad_flag is True, content
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", old_packages, content)
+            )
+            assert "unclassified" in classes, content
+        old_snapshots = (
+            "lockfileVersion: '9.0'\nsnapshots:\n"
+            "  foo@1.0.0:\n    resolution: {integrity: old}\n"
+        )
+        inline_snapshot = "lockfileVersion: '9.0'\nsnapshots:\n  foo@2.0.0: {}\n"
+        pairs, bad_flag = auto_mode._parse_pnpm_content(inline_snapshot)
+        assert bad_flag is False
+        assert pairs == {"foo": ["2.0.0"]}
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", old_snapshots, inline_snapshot)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        old_v9 = (
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n"
+            "      foo:\n        specifier: ^1.0.0\n        version: 1.0.0\n"
+            "packages:\n  foo@1.0.0:\n    resolution: {integrity: old}\n"
+        )
+        pairs, bad_flag = auto_mode._parse_pnpm_content(old_v9)
+        assert bad_flag is False
+        assert pairs["foo"] == ["1.0.0", "1.0.0"]
+        for content in (
+            "lockfileVersion: '9.0'\nimporters:\n"
+            "  .: {dependencies: {foo: 2.0.0}}\n",
+            "lockfileVersion: '9.0'\nimporters: "
+            "{'.': {dependencies: {foo: 2.0.0}}}\n",
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n"
+            "      foo:\n        specifier: ^1.0.0\n        version: 1.0.0\n"
+            "  orphan\n",
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n"
+            "      foo:\n        specifier: ^1.0.0\n        version: 1.0.0\n"
+            "      bar\n",
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n"
+            "      foo: {specifier: ^1.0.0, version: 2.0.0}\n",
+        ):
+            _, bad_flag = auto_mode._parse_pnpm_content(content)
+            assert bad_flag is True, content
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", old_v9, content)
+            )
+            assert "unclassified" in classes, content
+
+    def test_round12_scoped_peer_suffix_strip_on_scoped_slash_header(self):
+        key = "/@scope/name/1.2.3_@peer/other@2.0.0"
+        assert auto_mode._pnpm_package_header(key) == (
+            "@scope/name",
+            "1.2.3",
+            True,
+            False,
+        )
+        old = (
+            "lockfileVersion: 5.4\npackages:\n"
+            f"  {key}:\n    resolution: {{integrity: old}}\n"
+            "  /other/1.0.0:\n    resolution: {integrity: other}\n"
+        )
+        new = old.replace("1.2.3_@peer/other@2.0.0", "2.0.0_@peer/other@2.0.0")
+        pairs, bad = auto_mode._parse_pnpm_content(new)
+        assert bad is False
+        assert pairs["@scope/name"] == ["2.0.0"]
+        classes = self._classify(self._content_facts("pnpm-lock.yaml", old, new))
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+
     def test_round11_catalog_and_patch_specs(self):
         old = (
             '{\n "dependencies": {\n'
@@ -5231,13 +5493,55 @@ class TestStructuralManifestAnalysis:
         assert bad is False
         assert pairs["foo"] == [None]
         assert pairs["bar"] == [None]
-        assert pairs["baz"] == [None]
+        assert pairs["baz"] == ["1.0.0"]
         classes = self._classify(self._content_facts("package.json", old, new))
         assert "unclassified" not in classes
         assert "major_updates" not in classes
         major = old.replace('"qux": "^1.0.0"', '"qux": "^2.0.0"')
         classes = self._classify(self._content_facts("package.json", old, major))
         assert "major_updates" in classes and "unclassified" not in classes
+
+    def test_round12_patch_specs_parse_descriptor_versions(self):
+        old = (
+            '{"dependencies":{"left-pad":'
+            '"patch:left-pad@1.0.0#./my-patch.patch"}}'
+        )
+        new = (
+            '{"dependencies":{"left-pad":'
+            '"patch:left-pad@2.0.0#./my-patch.patch"}}'
+        )
+        classes = self._classify(self._content_facts("package.json", old, new))
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        same = (
+            '{"dependencies":{"left-pad":'
+            '"patch:left-pad@1.0.0#./other.patch"}}'
+        )
+        classes = self._classify(self._content_facts("package.json", old, same))
+        assert "major_updates" not in classes
+        assert "unclassified" not in classes
+        encoded_old = (
+            '{"dependencies":{"foo":"patch:foo@npm%3A11.1.0#./foo.patch'
+            '::version=11.1.0&hash=old"}}'
+        )
+        encoded_new = (
+            '{"dependencies":{"foo":"patch:foo@npm%3A12.0.0#./foo.patch'
+            '::version=12.0.0&hash=new"}}'
+        )
+        classes = self._classify(
+            self._content_facts("package.json", encoded_old, encoded_new)
+        )
+        assert "major_updates" in classes
+        assert "unclassified" not in classes
+        assert auto_mode._version_from_spec("catalog:") == (True, None)
+        assert auto_mode._version_from_spec("catalog:default") == (True, None)
+        assert auto_mode._version_from_spec(
+            "patch:foo@npm%3A%5E11.1.0#./foo.patch"
+        ) == (True, "11.1.0")
+        assert auto_mode._version_from_spec("patch:foo#./foo.patch") == (
+            True,
+            None,
+        )
 
     def test_multiset_comparison_ignores_unchanged_versions(self):
         old = (

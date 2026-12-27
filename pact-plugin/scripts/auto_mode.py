@@ -78,7 +78,7 @@ import tempfile
 import tomllib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 # `shared.paths` is loaded by explicit append so stdlib names keep priority on
 # sys.path (see check_pin_caps.py's import note).
@@ -335,7 +335,6 @@ _SPEC_PROTOCOL_PREFIXES = (
     "link:",
     "portal:",
     "catalog:",
-    "patch:",
     "git+",
     "git:",
     "github:",
@@ -2201,6 +2200,12 @@ def select_next(
                 found = pr
         return found
 
+    def pr_head_sha(entry) -> str | None:
+        head_sha = entry.get("headRefOid") if isinstance(entry, dict) else None
+        if isinstance(head_sha, str) and head_sha:
+            return head_sha.lower()
+        return None
+
     retryable_prs = set(stale_prs) | {
         number for number in owned if parked_answered(f"pr:{number}", ledger)
     }
@@ -2286,6 +2291,12 @@ def select_next(
                 number = int(item_key.split(":", 1)[1])
             except ValueError:
                 return None
+            owned_pr = issue_owned_open_pr(item_key)
+            if owned_pr is not None:
+                if parked_unanswered(f"pr:{owned_pr}", ledger):
+                    return "parked_skip"
+                if is_non_default_base(owned_pr):
+                    return "non_default_base"
             if number not in open_issue_numbers:
                 return "settled"
         if item_key.startswith("security:alert:"):
@@ -2328,6 +2339,8 @@ def select_next(
     def issue_item(issue: dict, motion: str) -> dict:
         number = int(issue["number"])
         key = f"issue:{number}"
+        owned_pr = issue_owned_open_pr(key)
+        pr_entry = pr_by_number.get(owned_pr) if owned_pr is not None else None
         return {
             "item_key": key,
             "motion": motion,
@@ -2335,16 +2348,14 @@ def select_next(
             "title": issue.get("title", ""),
             "url": None,
             "issue_number": number,
-            "pr_number": issue_owned_open_pr(key),
+            "pr_number": owned_pr,
             "tip_sha": None,
             "target_id": None,
-            "head_sha": None,
+            "head_sha": pr_head_sha(pr_entry),
         }
 
     def pr_item(pr: dict, motion: str) -> dict:
         number = int(pr["number"])
-        head_sha = pr.get("headRefOid")
-        head_sha = head_sha.lower() if isinstance(head_sha, str) and head_sha else None
         return {
             "item_key": f"pr:{number}",
             "motion": motion,
@@ -2355,7 +2366,7 @@ def select_next(
             "pr_number": number,
             "tip_sha": None,
             "target_id": None,
-            "head_sha": head_sha,
+            "head_sha": pr_head_sha(pr),
         }
 
     sorted_issues = sorted(issues, key=lambda entry: int(entry.get("number", 0)))
@@ -2443,7 +2454,7 @@ def select_next(
                 if not cap_allows_item(item["item_key"]):
                     continue
                 reason = skip_reason(item["item_key"])
-                if reason == "parked_skip":
+                if reason in ("parked_skip", "non_default_base"):
                     record_skip(item["item_key"], motion, reason)
                 if reason:
                     continue
@@ -2931,6 +2942,24 @@ def _is_not_equal_only_spec(text: str) -> bool:
     return re.search(r"[=<>~^]", text.replace("!=", " ")) is None
 
 
+def _version_from_patch_spec(text: str):
+    rest = text.split(":", 1)[1]
+    rest = rest.split("::", 1)[0]
+    decoded = unquote(rest).split("#", 1)[0]
+    decoded = decoded.split("::", 1)[0]
+    if decoded.startswith("@"):
+        slash = decoded.find("/")
+        at = decoded.find("@", slash + 1 if slash != -1 else 1)
+    else:
+        at = decoded.find("@")
+    if at == -1:
+        return True, None
+    version_spec = decoded[at + 1 :].strip()
+    if not version_spec:
+        return True, None
+    return _version_from_spec(version_spec)
+
+
 def _version_from_spec(spec: str):
     """(ok, version) for a dependency version spec; version may be None.
 
@@ -2949,6 +2978,8 @@ def _version_from_spec(spec: str):
     if text.lower() in _NO_VERSION_SPECS:
         return True, None
     lowered = text.lower()
+    if lowered.startswith("patch:"):
+        return _version_from_patch_spec(text)
     if lowered.startswith("npm:"):
         rest = text[4:]
         if "@" in rest:
@@ -3365,6 +3396,33 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
     return major, unparseable
 
 
+_EDITABLE_REQ_RE = re.compile(r"^(?:-e|--editable)(?:\s+|=)(.*)$")
+
+
+def _parse_editable_requirement(text: str):
+    """Versionless pair for a PDM --editable/-e group-list entry, or None."""
+    match = _EDITABLE_REQ_RE.match(text)
+    if match is None:
+        return None
+    target = match.group(1).strip()
+    if len(target) >= 2 and target[0] in ("'", '"') and target[-1] == target[0]:
+        target = target[1:-1].strip()
+    if "egg=" in target:
+        name = target.split("egg=", 1)[1].split("&", 1)[0]
+    else:
+        cleaned = target.split("#", 1)[0].split("?", 1)[0].rstrip("/")
+        if cleaned.startswith("@") and ":" not in cleaned:
+            name = cleaned
+        else:
+            name = cleaned.rsplit("/", 1)[-1]
+        name = name.split("[", 1)[0]
+        name = re.split(r"[\s<>=!~;]", name, maxsplit=1)[0]
+    name = name.strip().lower()
+    if not name or name in (".", ".."):
+        return [], True
+    return [(name, None)], True
+
+
 def _parse_requirement_item(item: str):
     if not isinstance(item, str):
         return [], False
@@ -3377,6 +3435,9 @@ def _parse_requirement_item(item: str):
     text = text.split(";", 1)[0].strip()
     if not text:
         return [], True
+    editable = _parse_editable_requirement(text)
+    if editable is not None:
+        return editable
     match = _REQ_URL_RE.match(text)
     if match:
         return [(match.group(1).lower(), None)], True
@@ -4008,6 +4069,8 @@ def _parse_pnpm_content(text: str):
                 if key in _PNPM_TOP_KEYS:
                     saw_structure = True
                     section = None
+                    if key in ("importers", "packages", "snapshots"):
+                        bad = True
                 continue
             bad = True
             continue
@@ -4036,6 +4099,7 @@ def _parse_pnpm_content(text: str):
                     importer_other_indent = None
                     continue
                 if current_dep is not None and indent > current_dep[1]:
+                    bad = True
                     continue
                 if deps_section_indent is not None and indent <= deps_section_indent:
                     finish_dep()
@@ -4078,9 +4142,13 @@ def _parse_pnpm_content(text: str):
                 continue
             match = _KEY_VALUE_RE.match(stripped)
             if not match:
+                bad = True
                 continue
             key = match.group(1).strip().lower()
             value = match.group(3).strip()
+            if importer_indent is None or indent <= importer_indent:
+                bad = True
+                continue
             if key in _PNPM_IMPORTER_DEP_SECTIONS:
                 bad = True
                 continue
@@ -4098,6 +4166,8 @@ def _parse_pnpm_content(text: str):
                     else:
                         pairs.setdefault(current_dep[0], []).append(version)
                         current_dep[2] = True
+                elif key != "specifier":
+                    bad = True
                 continue
             if deps_section_indent is not None and indent > deps_section_indent:
                 if indent != deps_section_indent + 2:
@@ -4107,6 +4177,9 @@ def _parse_pnpm_content(text: str):
                     finish_dep()
                 if dep_entry_indent is None:
                     dep_entry_indent = indent
+                if value.startswith(("{", "[")):
+                    bad = True
+                    continue
                 clean_value = _pnpm_strip_peer_suffix(value)
                 ok, version = _version_from_spec(clean_value)
                 if not ok:
@@ -4116,8 +4189,7 @@ def _parse_pnpm_content(text: str):
                 continue
             if importer_other_indent is not None and indent > importer_other_indent:
                 continue
-            if importer_indent is not None and indent > importer_indent:
-                bad = True
+            bad = True
             continue
 
         if section in ("packages", "snapshots") or section is None:
@@ -4147,22 +4219,42 @@ def _parse_pnpm_content(text: str):
             if match:
                 key = match.group(1).lower()
                 value = match.group(3).strip()
-                if key == "version":
-                    if current is not None:
-                        header_indent = current[2]
-                        if indent == header_indent + 2:
-                            clean_value = _pnpm_strip_peer_suffix(value)
-                            ok, version = _version_from_spec(clean_value)
-                            if not ok or version is None:
-                                bad = True
-                            elif current[1] is None:
-                                current[1] = version
-                            elif current[1] != version:
-                                bad = True
-                        else:
-                            bad = True
+                if current is None or indent <= current[2]:
+                    if re.fullmatch(r"\{\s*\}", value):
+                        name, version, is_header, malformed = _pnpm_package_header(
+                            match.group(1)
+                        )
+                        if (
+                            is_header
+                            and name is not None
+                            and version is not None
+                            and not malformed
+                        ):
+                            finish_package()
+                            package_indent = indent
+                            current = [name, version, indent]
+                            saw_structure = True
+                            continue
+                    bad = True
                     continue
+                if key == "version":
+                    header_indent = current[2]
+                    if indent == header_indent + 2:
+                        clean_value = _pnpm_strip_peer_suffix(value)
+                        ok, version = _version_from_spec(clean_value)
+                        if not ok or version is None:
+                            bad = True
+                        elif current[1] is None:
+                            current[1] = version
+                        elif current[1] != version:
+                            bad = True
+                    else:
+                        bad = True
+                    continue
+                if indent == current[2] + 2 and key not in _PNPM_PACKAGE_FIELDS:
+                    bad = True
                 continue
+            bad = True
             continue
         continue
 
@@ -4298,10 +4390,17 @@ def _parse_toml_content(text: str):
                 ):
                     bad = True
 
-            def walk_tool(node):
+            def walk_tool(node, path=()):
                 nonlocal bad
                 if isinstance(node, dict):
                     for key, value in node.items():
+                        if (
+                            key == "dependency-groups"
+                            and len(path) >= 2
+                            and path[0] == "hatch"
+                            and path[1] == "envs"
+                        ):
+                            continue
                         if key in _TOOL_DEP_KEYS:
                             if isinstance(value, dict):
                                 add_mapping(
@@ -4319,15 +4418,15 @@ def _parse_toml_content(text: str):
                                 bad = True
                             continue
                         if isinstance(value, dict):
-                            walk_tool(value)
+                            walk_tool(value, path + (key,))
                         elif isinstance(value, list):
                             for item in value:
                                 if isinstance(item, dict):
-                                    walk_tool(item)
+                                    walk_tool(item, path + (key,))
                 elif isinstance(node, list):
                     for item in node:
                         if isinstance(item, dict):
-                            walk_tool(item)
+                            walk_tool(item, path)
 
             walk_tool(tool)
     for section_name in ("dependencies", "dev-dependencies", "optional-dependencies"):
