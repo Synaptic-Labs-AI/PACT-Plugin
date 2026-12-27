@@ -66,6 +66,25 @@ ROW14_CHECKOUT_LITERAL = (
     "branch** and continue; **park** only for an unexpected collision (an existing "
     "branch that is not this item's own prior auto-mode branch)."
 )
+ROW1_STATE_OPTION_LITERALS = (
+    "`PENDING APPROVAL` offers `Overwrite existing plan` / `Rename new plan` / `Cancel`",
+    "`APPROVED` offers `Overwrite (plan not yet started)` / `Cancel`",
+    "`IN_PROGRESS` offers `Overwrite anyway` / `Cancel` (a `SUPERSEDED` plan asks no question)",
+)
+STEP6_STATE_SPECIFIC_SENTENCE = (
+    "At the existing-plan question, apply the latest `owner_answer` first when it "
+    "unambiguously matches one of the question's state-specific options "
+    "(`PENDING APPROVAL`: `Overwrite existing plan` / `Rename new plan` / `Cancel`; "
+    "`APPROVED`: `Overwrite (plan not yet started)` / `Cancel`; "
+    "`IN_PROGRESS`: `Overwrite anyway` / `Cancel`); otherwise, apply the reuse rule:"
+)
+STEP6_PLAN_LITERALS = (
+    "record the existing plan file's path with the same `job` call plus "
+    '`--stage planned --plan-path "<path>"` before parking',
+    STEP6_STATE_SPECIFIC_SENTENCE,
+    "an unanswered parked item is skipped by `select` until the owner answers, and the answered run applies that answer first (or reuses the recorded plan when the answer matches no option)",
+    "park at row 1 only when no plan path can be recorded",
+)
 
 # Per-row contract: (checkpoint literals, answer literals, forbidden answer
 # literals). Literals are exact substrings as they appear in the row's cell;
@@ -89,6 +108,7 @@ ROW_SPECS = {
             "the next run's `select` payload carries that `plan_path`",
             "when the latest `owner_answer` unambiguously matches one of the question's options, apply that answer instead of parking",
             ROW1_OWNER_ANSWER_FIRST_LITERAL,
+            *ROW1_STATE_OPTION_LITERALS,
         ),
     },
     2: {
@@ -862,20 +882,29 @@ class TestRound3CommandPins:
             "record the existing plan file's path with the same `job` call (`--stage planned --plan-path \"<path>\"`) before parking",
             "when the latest `owner_answer` unambiguously matches one of the question's options, apply that answer instead of parking",
             ROW1_OWNER_ANSWER_FIRST_LITERAL,
+            *ROW1_STATE_OPTION_LITERALS,
         ):
             assert literal in _answer_rows(text)[1]["answer"]
             mutated = _mutate_row(text, 1, literal, "")
             assert _row_violations(mutated, 1), literal
 
     def test_step6_pins_recording_existing_plan_before_parking(self):
-        block = _numbered_step(COMMAND.read_text(encoding="utf-8"), 6)
-        for literal in (
-            "record the existing plan file's path with the same `job` call plus `--stage planned --plan-path \"<path>\"` before parking",
-            "At the existing-plan question, apply the latest `owner_answer` first when it unambiguously matches one of the question's options (`Overwrite existing plan` / `Rename new plan` / `Cancel`); otherwise, apply the reuse rule:",
-            "an unanswered parked item is skipped by `select` until the owner answers, and the answered run applies that answer first (or reuses the recorded plan when the answer matches no option)",
-            "park at row 1 only when no plan path can be recorded",
-        ):
-            assert literal in block, literal
+        problems = _step6_plan_literal_violations(
+            COMMAND.read_text(encoding="utf-8")
+        )
+        assert problems == []
+
+    def test_round15_state_option_labels_are_unique_and_deletion_arms_red(self):
+        text = COMMAND.read_text(encoding="utf-8")
+        for literal in (*ROW1_STATE_OPTION_LITERALS, STEP6_STATE_SPECIFIC_SENTENCE):
+            assert text.count(literal) == 1, literal
+        for literal in ROW1_STATE_OPTION_LITERALS:
+            mutated = _mutate_row(text, 1, literal, "")
+            assert mutated != text
+            assert _row_violations(mutated, 1), literal
+        mutated = text.replace(STEP6_STATE_SPECIFIC_SENTENCE, "", 1)
+        assert mutated != text
+        assert STEP6_STATE_SPECIFIC_SENTENCE in _step6_plan_literal_violations(mutated)
 
     def test_deleting_step6_plan_recording_clause_reds_the_pin(self):
         text = COMMAND.read_text(encoding="utf-8")
@@ -1038,6 +1067,11 @@ def _step6_duplicate_violations(text: str) -> list[str]:
     if "Record the plan path with the same" in block:
         problems.append("duplicate step-6 sentence present")
     return problems
+
+
+def _step6_plan_literal_violations(text: str) -> list[str]:
+    block = _numbered_step(text, 6)
+    return [literal for literal in STEP6_PLAN_LITERALS if literal not in block]
 
 
 class TestRound4CommandPins:

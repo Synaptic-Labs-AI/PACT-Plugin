@@ -381,6 +381,29 @@ class TestPolicyReads:
 # ---------------------------------------------------------------------------
 
 
+class TestHelpJsonContract:
+    def test_help_flags_emit_single_json_object(self):
+        for args in (
+            ("--help",),
+            ("policy", "--help"),
+            ("check", "--help"),
+            ("select", "--help"),
+        ):
+            proc = subprocess.run(
+                [PYTHON, str(SCRIPT), *args],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            assert proc.returncode == 0, (args, proc.stdout, proc.stderr)
+            payload = json.loads(proc.stdout)
+            assert isinstance(payload, dict) and payload.get("ok") is True, args
+            assert isinstance(payload.get("help"), str) and payload["help"].strip(), args
+            assert proc.stdout.strip().startswith("{"), args
+            assert proc.stdout.count("\n") == 1, args
+            assert proc.stderr == "", (args, proc.stderr)
+
+
 class TestLeaseLifecycle:
     def test_begin_heartbeat_end_and_token_hygiene(self, tmp_path):
         repo, main_sha = _setup_repo(tmp_path)

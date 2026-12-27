@@ -224,6 +224,10 @@ MAJOR_UPDATE_BASENAMES = frozenset(
         "Cargo.lock",
         "go.mod",
         "go.sum",
+        "poetry.lock",
+        "uv.lock",
+        "Pipfile.lock",
+        "Pipfile",
     }
 )
 
@@ -271,8 +275,8 @@ CI_SCRIPT_JUDGE_GLOBS = (
     # tox.ini / setup.cfg walking up from cwd and stops at the first found.
     "conftest.py",
     "tests/conftest.py",
-    "**/conftest.py",
-    "**/pytest.py",
+    "tests/**/conftest.py",
+    "tests/**/pytest.py",
     "pytest.ini",
     "pytest.toml",
     ".pytest.toml",
@@ -646,14 +650,38 @@ def _git(repo: Path, args, *, code: str = "ref_unreadable", timeout: int = 60, t
 # ---------------------------------------------------------------------------
 
 
+_MAX_GLOB_BRACE_DEPTH = 16
+_MAX_GLOB_BRACE_EXPANSIONS = 256
+_MAX_GLOB_BRACE_STEPS = 2048
+
+
+class _GlobExpansionError(ValueError):
+    """A policy glob brace pattern exceeds the bounded expansion budget."""
+
+
 def _brace_expand(pattern: str) -> list[str]:
-    match = re.search(r"\{([^{}]*)\}", pattern)
-    if match is None:
-        return [pattern]
-    out = []
-    for alternative in match.group(1).split(","):
-        out.extend(_brace_expand(pattern[: match.start()] + alternative + pattern[match.end() :]))
-    return out
+    results: list[str] = []
+    steps = 0
+
+    def expand(part: str, depth: int) -> None:
+        nonlocal steps
+        steps += 1
+        if depth > _MAX_GLOB_BRACE_DEPTH or steps > _MAX_GLOB_BRACE_STEPS:
+            raise _GlobExpansionError("brace expansion limit exceeded")
+        match = re.search(r"\{([^{}]*)\}", part)
+        if match is None:
+            results.append(part)
+            if len(results) > _MAX_GLOB_BRACE_EXPANSIONS:
+                raise _GlobExpansionError("brace expansion limit exceeded")
+            return
+        for alternative in match.group(1).split(","):
+            expand(
+                part[: match.start()] + alternative + part[match.end() :],
+                depth + 1,
+            )
+
+    expand(pattern, 0)
+    return results
 
 
 def _glob_regex_source(pattern: str) -> str:
@@ -701,7 +729,11 @@ def _glob_match_one(pattern: str, path: str) -> bool:
 
 def _validate_glob_pattern(pattern: str) -> str | None:
     """Return an error string when any brace expansion fails to compile."""
-    for expanded in _brace_expand(pattern):
+    try:
+        expanded_patterns = _brace_expand(pattern)
+    except _GlobExpansionError as exc:
+        return str(exc)
+    for expanded in expanded_patterns:
         try:
             re.compile(_glob_regex_source(expanded), re.DOTALL)
         except re.error as exc:
@@ -739,7 +771,9 @@ def _is_stack_dependency_path(path: str) -> bool:
     return (
         name == "pyproject.toml"
         or fnmatch.fnmatchcase(name, "*requirements*.txt")
+        or fnmatch.fnmatchcase(name, "*requirements*.in")
         or fnmatch.fnmatchcase(name, "constraints*.txt")
+        or fnmatch.fnmatchcase(name, "constraints*.in")
         or name
         in {
             "package.json",
@@ -751,6 +785,10 @@ def _is_stack_dependency_path(path: str) -> bool:
             "Cargo.lock",
             "go.mod",
             "go.sum",
+            "poetry.lock",
+            "uv.lock",
+            "Pipfile.lock",
+            "Pipfile",
             "constraints-ci.in",
         }
     )
@@ -765,7 +803,15 @@ def _is_major_update_manifest(path: str) -> bool:
         return False
     if path in MAJOR_UPDATE_EXACT_PATHS:
         return True
-    return path.rsplit("/", 1)[-1] in MAJOR_UPDATE_BASENAMES
+    name = path.rsplit("/", 1)[-1]
+    if (
+        fnmatch.fnmatchcase(name, "*requirements*.txt")
+        or fnmatch.fnmatchcase(name, "*requirements*.in")
+        or fnmatch.fnmatchcase(name, "constraints*.txt")
+        or fnmatch.fnmatchcase(name, "constraints*.in")
+    ):
+        return True
+    return name in MAJOR_UPDATE_BASENAMES
 
 
 # ---------------------------------------------------------------------------
@@ -3015,11 +3061,12 @@ def _has_unbounded_hyphen_upper(text: str) -> bool:
     for branch in text.split("||"):
         for match in _HYPHEN_RANGE_RE.finditer(branch):
             upper = match.group(2).strip()
+            if upper:
+                upper = upper.split("+", 1)[0].strip()
+                upper = upper.split("-", 1)[0].strip()
+                upper = upper.lstrip("<>=^~ \t").lstrip("vV")
             if not upper:
                 return True
-            upper = upper.lstrip("vV")
-            if upper.startswith(("<", ">", "=", "^", "~")):
-                continue
             major = upper.split(".", 1)[0]
             if major in ("", "*", "x", "X"):
                 return True
@@ -3150,6 +3197,12 @@ def _manifest_kind(path: str) -> str:
         return "yarn"
     if base == "pnpm-lock.yaml":
         return "pnpm"
+    if base in ("poetry.lock", "uv.lock"):
+        return "poetry_lock"
+    if base == "Pipfile.lock":
+        return "pipfile_lock"
+    if base == "Pipfile":
+        return "pipfile"
     if base.endswith(".txt") or base.endswith(".in"):
         return "requirements"
     return "toml"
@@ -3435,7 +3488,7 @@ _PNPM_FLOW_MAP_FORBIDDEN_KEYS = frozenset(
     }
 )
 _PNPM_SIMPLE_MAP_SECTIONS = frozenset(
-    {"settings", "specifiers", "overrides", "patcheddependencies", "time"}
+    {"settings", "specifiers", "overrides", "time"}
 )
 _PNPM_SCALAR_SECTIONS = frozenset(
     {
@@ -3486,6 +3539,7 @@ _PNPM_PACKAGE_FIELDS = frozenset(
         "libc",
         "bundleddependencies",
         "deprecated",
+        "prepare",
         "dev",
         "optional",
         "hasbin",
@@ -3608,6 +3662,16 @@ def _compare_dependency_maps(old_pairs, new_pairs, *, strict_identity: bool = Fa
     unparseable = bool(
         old_versioned and new_versioned and old_versioned.isdisjoint(new_versioned)
     )
+    new_versionless_only = {
+        name for name, values in new_pairs.items() if all(v is None for v in values)
+    }
+    removed_versioned = old_versioned - set(new_pairs)
+    if (
+        old_versioned
+        and removed_versioned
+        and (new_versionless_only - set(old_pairs))
+    ):
+        unparseable = True
     if strict_identity:
         old_only = old_versioned - new_versioned
         new_only = new_versioned - old_versioned
@@ -3821,7 +3885,20 @@ def _parse_npm_lock_content(text: str):
                 continue
             if path == "":
                 continue
-            name = _npm_lock_package_name(path)
+            path_text = path.strip("/")
+            entry_name = entry.get("name")
+            if (
+                path_text.startswith("packages/")
+                and isinstance(entry_name, str)
+                and entry_name.strip()
+                and "resolved" not in entry
+                and "integrity" not in entry
+            ):
+                continue
+            if isinstance(entry_name, str) and entry_name.strip():
+                name = entry_name.strip().lower()
+            else:
+                name = _npm_lock_package_name(path)
             if not name:
                 bad = True
                 continue
@@ -4149,6 +4226,52 @@ def _pnpm_bare_package_name(key: str) -> str | None:
     return lowered
 
 
+def _pnpm_ignored_dep_entry_ok(text: str) -> bool:
+    text = _strip_pnpm_quotes(text.strip())
+    if not text or any(ch.isspace() for ch in text):
+        return False
+    candidate = text[1:] if text.startswith("!") else text
+    if not candidate:
+        return False
+    if re.fullmatch(r"[A-Za-z0-9._~+@/?*\[\]{},\-]+", candidate) is None:
+        return False
+    return _validate_glob_pattern(candidate) is None
+
+
+def _pnpm_split_inline_list(inner: str) -> list[str]:
+    items: list[str] = []
+    buf: list[str] = []
+    brace = 0
+    bracket = 0
+    quote = None
+    for char in inner:
+        if quote is not None:
+            buf.append(char)
+            if char == quote:
+                quote = None
+            continue
+        if char in ("'", '"'):
+            quote = char
+            buf.append(char)
+            continue
+        if char == "{":
+            brace += 1
+        elif char == "}":
+            brace = max(0, brace - 1)
+        elif char == "[":
+            bracket += 1
+        elif char == "]":
+            bracket = max(0, bracket - 1)
+        if char == "," and brace == 0 and bracket == 0:
+            items.append("".join(buf))
+            buf = []
+            continue
+        buf.append(char)
+    if buf or items:
+        items.append("".join(buf))
+    return items
+
+
 def _pnpm_inline_name_list_ok(value: str) -> bool:
     text = value.strip()
     if len(text) < 2 or not (text.startswith("[") and text.endswith("]")):
@@ -4156,9 +4279,8 @@ def _pnpm_inline_name_list_ok(value: str) -> bool:
     inner = text[1:-1].strip()
     if not inner:
         return True
-    for item in inner.split(","):
-        name = _strip_pnpm_quotes(item.strip())
-        if not name or _PNPM_BARE_NAME_RE.match(name) is None:
+    for item in _pnpm_split_inline_list(inner):
+        if not _pnpm_ignored_dep_entry_ok(item):
             return False
     return True
 
@@ -4166,8 +4288,7 @@ def _pnpm_inline_name_list_ok(value: str) -> bool:
 def _pnpm_list_item_ok(stripped: str) -> bool:
     if not stripped.startswith("-"):
         return False
-    text = _strip_pnpm_quotes(stripped[1:].strip())
-    return bool(text) and _PNPM_BARE_NAME_RE.match(text) is not None
+    return _pnpm_ignored_dep_entry_ok(stripped[1:].strip())
 
 
 def _pnpm_map_entry_ok(stripped: str, *, allow_flow: bool = False) -> bool:
@@ -4267,6 +4388,9 @@ def _parse_pnpm_content(text: str):
     top_dep_indent = None
     top_meta_indent = None
     catalog_indent = None
+    top_dep_entry = None
+    patched_entry = None
+    patched_indent = None
     top_level_deps = []
     importer_dep_names = set()
     importer_meta_entries = []
@@ -4309,6 +4433,18 @@ def _parse_pnpm_content(text: str):
         importer_dep_names = set()
         importer_meta_entries = []
 
+    def finish_top_dep():
+        nonlocal top_dep_entry, bad
+        if top_dep_entry is not None and not top_dep_entry[2]:
+            bad = True
+        top_dep_entry = None
+
+    def finish_patched():
+        nonlocal patched_entry, bad
+        if patched_entry is not None and not patched_entry[1]:
+            bad = True
+        patched_entry = None
+
     for raw_line in text.splitlines():
         stripped = raw_line.strip()
         if not stripped or stripped.startswith("#"):
@@ -4319,6 +4455,8 @@ def _parse_pnpm_content(text: str):
             finish_package()
             finish_dep()
             finish_importer()
+            finish_top_dep()
+            finish_patched()
             package_indent = None
             importer_indent = None
             deps_section_indent = None
@@ -4328,6 +4466,7 @@ def _parse_pnpm_content(text: str):
             top_dep_indent = None
             top_meta_indent = None
             catalog_indent = None
+            patched_indent = None
             if stripped.endswith(":"):
                 key = _strip_pnpm_quotes(stripped[:-1])
                 key_norm = key.lower()
@@ -4345,11 +4484,7 @@ def _parse_pnpm_content(text: str):
                     if malformed:
                         bad = True
                     continue
-                bare = _pnpm_bare_package_name(key)
-                if bare is not None:
-                    package_indent = 0
-                    current = [bare, None, 0, False]
-                    continue
+                bad = True
                 continue
             match = _KEY_VALUE_RE.match(stripped)
             if match:
@@ -4530,6 +4665,7 @@ def _parse_pnpm_content(text: str):
                     bad = True
                 else:
                     pairs.setdefault(key, []).append(version)
+                    importer_dep_names.add(key)
                 continue
             if importer_other_indent is not None and indent > importer_other_indent:
                 if importer_other_name == "specifiers":
@@ -4558,9 +4694,62 @@ def _parse_pnpm_content(text: str):
             continue
 
         if section in _PNPM_TOP_DEP_SECTIONS:
-            if stripped.endswith(":") or stripped.startswith("-"):
+            if stripped.endswith(":"):
+                if top_dep_entry is not None and indent > top_dep_entry[0]:
+                    bad = True
+                    continue
+                finish_top_dep()
+                if stripped.startswith("-"):
+                    bad = True
+                    continue
+                key = _strip_pnpm_quotes(stripped[:-1]).strip().lower()
+                if top_dep_indent is None:
+                    top_dep_indent = indent
+                elif indent != top_dep_indent:
+                    bad = True
+                    continue
+                if re.fullmatch(r"[A-Za-z0-9_.@/\-]+", key) is None:
+                    bad = True
+                    continue
+                top_dep_entry = [indent, key, False, False]
+                continue
+            if top_dep_entry is not None and indent > top_dep_entry[0]:
+                if indent != top_dep_entry[0] + 2:
+                    bad = True
+                    continue
+                match = _KEY_VALUE_RE.match(stripped)
+                if match is None:
+                    bad = True
+                    continue
+                child_key = match.group(1).strip().lower()
+                child_value = match.group(3).strip()
+                if child_key not in ("specifier", "version") or child_value.startswith(
+                    ("{", "[")
+                ):
+                    bad = True
+                    continue
+                if child_key == "specifier":
+                    if top_dep_entry[3]:
+                        bad = True
+                        continue
+                    top_dep_entry[3] = True
+                    continue
+                if top_dep_entry[2]:
+                    bad = True
+                    continue
+                clean_value = _pnpm_strip_peer_suffix(child_value)
+                ok, version = _version_from_spec(clean_value)
+                if not ok:
+                    bad = True
+                    continue
+                top_level_deps.append((top_dep_entry[1], version))
+                top_dep_entry[2] = True
+                continue
+            if stripped.startswith("-"):
                 bad = True
                 continue
+            if top_dep_entry is not None:
+                finish_top_dep()
             match = _KEY_VALUE_RE.match(stripped)
             if match is None:
                 bad = True
@@ -4581,6 +4770,71 @@ def _parse_pnpm_content(text: str):
                 bad = True
                 continue
             top_level_deps.append((key, version))
+            continue
+
+        if section == "patcheddependencies":
+            if stripped.endswith(":"):
+                if patched_entry is not None and indent > patched_entry[0]:
+                    bad = True
+                    continue
+                finish_patched()
+                if stripped.startswith("-"):
+                    bad = True
+                    continue
+                key = _strip_pnpm_quotes(stripped[:-1])
+                if patched_indent is None:
+                    patched_indent = indent
+                elif indent != patched_indent:
+                    bad = True
+                    continue
+                if not key or any(ch.isspace() for ch in key):
+                    bad = True
+                    continue
+                patched_entry = [indent, False, False]
+                continue
+            if patched_entry is not None and indent > patched_entry[0]:
+                if indent != patched_entry[0] + 2:
+                    bad = True
+                    continue
+                match = _KEY_VALUE_RE.match(stripped)
+                if match is None:
+                    bad = True
+                    continue
+                child_key = match.group(1).strip().lower()
+                child_value = match.group(3).strip()
+                if child_key not in ("hash", "path") or child_value.startswith(
+                    ("{", "[")
+                ):
+                    bad = True
+                    continue
+                if child_key == "path":
+                    if patched_entry[1]:
+                        bad = True
+                        continue
+                    patched_entry[1] = True
+                else:
+                    if patched_entry[2]:
+                        bad = True
+                        continue
+                    patched_entry[2] = True
+                continue
+            if stripped.startswith("-"):
+                bad = True
+                continue
+            if patched_entry is not None:
+                finish_patched()
+            match = _KEY_VALUE_RE.match(stripped)
+            if match is None:
+                bad = True
+                continue
+            if patched_indent is None:
+                patched_indent = indent
+            elif indent != patched_indent:
+                bad = True
+                continue
+            scalar_value = match.group(3).strip()
+            if not match.group(1).strip() or scalar_value.startswith(("{", "[")):
+                bad = True
             continue
 
         if section == "ignoredoptionaldependencies":
@@ -4746,6 +5000,8 @@ def _parse_pnpm_content(text: str):
     finish_package()
     finish_dep()
     finish_importer()
+    finish_top_dep()
+    finish_patched()
     for name, version in top_level_deps:
         existing = pairs.setdefault(name, [])
         if version not in existing:
@@ -4954,6 +5210,130 @@ def _parse_toml_content(text: str):
     return pairs, bad
 
 
+def _parse_poetry_lock_content(text: str):
+    try:
+        doc = tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, ValueError, RecursionError):
+        return {}, True
+    if not isinstance(doc, dict):
+        return {}, True
+    packages = doc.get("package", [])
+    if not isinstance(packages, list):
+        return {}, True
+    pairs: dict[str, list[str | None]] = {}
+    bad = False
+    for entry in packages:
+        if not isinstance(entry, dict):
+            bad = True
+            continue
+        source = entry.get("source")
+        if isinstance(source, dict) and ("editable" in source or "virtual" in source):
+            continue
+        name = entry.get("name")
+        version = entry.get("version")
+        if not isinstance(name, str) or not name.strip():
+            bad = True
+            continue
+        if not isinstance(version, str):
+            bad = True
+            continue
+        ok, parsed = _version_from_spec(version)
+        if not ok or parsed is None:
+            bad = True
+            continue
+        pairs.setdefault(name.strip().lower(), []).append(parsed)
+    return pairs, bad
+
+
+def _parse_pipfile_lock_content(text: str):
+    try:
+        doc = json.loads(text)
+    except (json.JSONDecodeError, RecursionError):
+        return {}, True
+    if not isinstance(doc, dict):
+        return {}, True
+    pairs: dict[str, list[str | None]] = {}
+    bad = False
+    found = False
+    for section in ("default", "develop"):
+        table = doc.get(section)
+        if table is None:
+            continue
+        if not isinstance(table, dict):
+            bad = True
+            continue
+        found = True
+        for name, spec in table.items():
+            if not isinstance(name, str) or not name.strip() or not isinstance(spec, dict):
+                bad = True
+                continue
+            key = name.strip().lower()
+            if "version" not in spec:
+                pairs.setdefault(key, []).append(None)
+                continue
+            raw = spec.get("version")
+            if not isinstance(raw, str):
+                bad = True
+                continue
+            ok, parsed = _version_from_spec(raw)
+            if not ok:
+                bad = True
+                continue
+            pairs.setdefault(key, []).append(parsed)
+    if not found:
+        return {}, True
+    return pairs, bad
+
+
+def _parse_pipfile_content(text: str):
+    try:
+        doc = tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, ValueError, RecursionError):
+        return {}, True
+    if not isinstance(doc, dict):
+        return {}, True
+    pairs: dict[str, list[str | None]] = {}
+    bad = False
+    found = False
+    for section in ("packages", "dev-packages"):
+        table = doc.get(section)
+        if table is None:
+            continue
+        if not isinstance(table, dict):
+            bad = True
+            continue
+        found = True
+        for name, spec in table.items():
+            if not isinstance(name, str) or not name.strip():
+                bad = True
+                continue
+            key = name.strip().lower()
+            if isinstance(spec, str):
+                ok, parsed = _version_from_spec(spec)
+                if not ok:
+                    bad = True
+                    continue
+                pairs.setdefault(key, []).append(parsed)
+            elif isinstance(spec, dict):
+                if "version" in spec:
+                    raw = spec.get("version")
+                    if not isinstance(raw, str):
+                        bad = True
+                        continue
+                    ok, parsed = _version_from_spec(raw)
+                    if not ok:
+                        bad = True
+                        continue
+                    pairs.setdefault(key, []).append(parsed)
+                else:
+                    pairs.setdefault(key, []).append(None)
+            else:
+                bad = True
+    if not found:
+        return {}, True
+    return pairs, bad
+
+
 def _parse_manifest_content(text: str, kind: str):
     if kind == "npm":
         return _parse_npm_content(text)
@@ -4967,6 +5347,12 @@ def _parse_manifest_content(text: str, kind: str):
         return _parse_yarn_content(text)
     if kind == "pnpm":
         return _parse_pnpm_content(text)
+    if kind == "poetry_lock":
+        return _parse_poetry_lock_content(text)
+    if kind == "pipfile_lock":
+        return _parse_pipfile_lock_content(text)
+    if kind == "pipfile":
+        return _parse_pipfile_content(text)
     if kind == "toml":
         return _parse_toml_content(text)
     if kind in _LINE_MANIFEST_KINDS:
@@ -6695,6 +7081,9 @@ def cmd_digest(ctx: Context, args):
 class _JsonArgumentParser(argparse.ArgumentParser):
     def error(self, message):
         raise UsageError(message)
+
+    def print_help(self, file=None):
+        _emit({"ok": True, "help": self.format_help()})
 
 
 def _add_globals(parser: argparse.ArgumentParser, defaults: bool) -> None:

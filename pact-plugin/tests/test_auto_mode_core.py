@@ -9,6 +9,7 @@ test_auto_mode_cli.py.
 
 import fcntl
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -3437,8 +3438,7 @@ class TestBoundaryHardeningMatrix:
     def test_round14_nested_conftest_pytest_and_bounded_package_inits(self):
         for path in (
             "tests/unit/conftest.py",
-            "sub/conftest.py",
-            "sub/pytest.py",
+            "tests/unit/pytest.py",
             "tests/unit/__init__.py",
             "pact-plugin/hooks/shared/__init__.py",
         ):
@@ -3449,12 +3449,20 @@ class TestBoundaryHardeningMatrix:
                 added_lines={path: ["x"]},
             )
             assert "ci_scripts_instructions" in self._classify(facts), path
+        # R15-J: conftest/pytest globs are scoped to root and tests/** so
+        # source, docs and bench fixture copies are not over-classified.
         # Documented limit: an arbitrary nested source package init is not
-        # classified; a repo-wide **/__init__.py would flag every package init
-        # as boundary. Root */__init__.py and pact-plugin/**/__init__.py cover
-        # the trees checks execute in; tests/**/__init__.py covers pytest
-        # test packages.
+        # classified either; a repo-wide **/__init__.py would flag every
+        # package init as boundary. Root */__init__.py and
+        # pact-plugin/**/__init__.py cover the trees checks execute in;
+        # tests/**/__init__.py covers pytest test packages.
         for path in (
+            "sub/conftest.py",
+            "sub/pytest.py",
+            "src/foo/pytest.py",
+            "docs/conftest.py",
+            "bench/tasks/x/fixture/conftest.py",
+            "bench/tasks/x/fixture/pytest.py",
             "src/pkg/__init__.py",
             "src/helper.py",
             "pkg/mod.py",
@@ -3857,6 +3865,29 @@ class TestPolicyGlobValidation:
         assert effective["judges"] == ["docs/**", ".pact/auto-mode.toml"]
         assert auto_mode.glob_match("src/[ab].py", "src/a.py")
         assert not auto_mode.glob_match("src/[ab].py", "src/c.py")
+
+    def test_deep_nested_brace_glob_is_policy_malformed_quickly(self):
+        pattern = "{a," * 200 + "b" + "}" * 200
+        mutations = (
+            lambda d, p=pattern: d.update(judges=[p]),
+            lambda d, p=pattern: d.update(boundary_extra_paths=[p]),
+            lambda d, p=pattern: d["checks"][0].update(paths=[p]),
+        )
+        started = time.monotonic()
+        for mutate in mutations:
+            doc = self._doc()
+            mutate(doc)
+            effective, detail = auto_mode.validate_policy(doc)
+            assert effective is None
+            assert detail is not None
+            assert "brace expansion limit exceeded" in detail
+            assert pattern in detail
+        assert time.monotonic() - started < 2.0
+        doc = self._doc()
+        doc["judges"] = ["src/**/*.{py,pyi}"]
+        effective, detail = auto_mode.validate_policy(doc)
+        assert detail is None
+        assert auto_mode.glob_match("src/**/*.{py,pyi}", "src/a/b.py")
 
 
 class TestClassifyMotionEdgesExtra:
@@ -5781,7 +5812,9 @@ class TestStructuralManifestAnalysis:
     def test_round13_pnpm_v6_metadata_inline_and_block_lists_stay_clean(self):
         base = (
             "lockfileVersion: '6.0'\n"
-            "dependencies:\n  foo: 1.0.0\n  baz: 1.0.0\n"
+            "dependencies:\n"
+            "  foo:\n    specifier: ^1.0.0\n    version: 1.0.0\n"
+            "  baz:\n    specifier: ^1.0.0\n    version: 1.0.0\n"
             "packages:\n"
             "  /foo@1.0.0:\n"
             "    resolution: {integrity: sha512-foo}\n"
@@ -6590,7 +6623,9 @@ class TestStructuralManifestAnalysis:
         )
         assert "major_updates" in classes and "unclassified" not in classes
         for malformed in (
-            "lockfileVersion: 5.4\ndependencies:\n  foo:\n    version: 1.0.0\n",
+            "lockfileVersion: 5.4\ndependencies:\n  foo:\n    specifier: ^1.0.0\n",
+            "lockfileVersion: 5.4\ndependencies:\n  foo:\n    version: 1.0.0\n"
+            "    mystery: x\n",
             "lockfileVersion: 5.4\ndependencies:\n  - foo\n",
             "lockfileVersion: 5.4\ndependencies:\n  foo: not-a-version\n",
             "lockfileVersion: 5.4\ndependencies:\n  foo: {version: 1.0.0}\n",
@@ -6662,6 +6697,7 @@ class TestStructuralManifestAnalysis:
             "lockfileVersion: 5.4\nsettings:\n  foo:\n    bar: true\n"
             "packages:\n  /foo/1.0.0:\n    resolution: {integrity: old}\n",
             "lockfileVersion: 5.4\npatchedDependencies:\n  foo:\n    path: x.patch\n"
+            "    mystery: y\n"
             "packages:\n  /foo/1.0.0:\n    resolution: {integrity: old}\n",
         )
         for content in nested_headers:
@@ -6750,8 +6786,431 @@ class TestStructuralManifestAnalysis:
         assert bad is False
         assert pairs == {"foo": ["1.0.0"]}
 
+    def test_round15_pnpm8_real_lockfile_and_patched_lockfile_clean(self):
+        pnpm8 = """lockfileVersion: '6.0'
 
-class TestRound6PathAndRegexHardening:
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+dependencies:
+  is-number:
+    specifier: ^7.0.0
+    version: 7.0.0
+
+packages:
+
+  /is-number@7.0.0:
+    resolution: {integrity: sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng==}
+    engines: {node: '>=0.12.0'}
+    dev: false
+"""
+        pairs, bad = auto_mode._parse_pnpm_content(pnpm8)
+        assert bad is False
+        assert pairs == {"is-number": ["7.0.0"]}
+        assert self._classify(
+            self._content_facts("pnpm-lock.yaml", pnpm8, pnpm8)
+        ) == []
+        minor = pnpm8.replace("7.0.0", "7.0.1")
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", pnpm8, minor)
+        )
+        assert "major_updates" not in classes and "unclassified" not in classes
+        major = pnpm8.replace("7.0.0", "8.0.0")
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", pnpm8, major)
+        )
+        assert "major_updates" in classes and "unclassified" not in classes
+
+        pnpm10 = """lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+patchedDependencies:
+  is-number@7.0.0:
+    hash: 13281876d719ec16c3c4694bb04ce34c1e5ef5ee83ddef9f8871168b8b11f8d5
+    path: patches/is-number@7.0.0.patch
+
+importers:
+
+  .:
+    dependencies:
+      is-number:
+        specifier: ^7.0.0
+        version: 7.0.0(patch_hash=13281876d719ec16c3c4694bb04ce34c1e5ef5ee83ddef9f8871168b8b11f8d5)
+
+packages:
+
+  is-number@7.0.0:
+    resolution: {integrity: sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng==}
+    engines: {node: '>=0.12.0'}
+
+snapshots:
+
+  is-number@7.0.0(patch_hash=13281876d719ec16c3c4694bb04ce34c1e5ef5ee83ddef9f8871168b8b11f8d5): {}
+"""
+        pairs, bad = auto_mode._parse_pnpm_content(pnpm10)
+        assert bad is False
+        assert pairs == {"is-number": ["7.0.0", "7.0.0", "7.0.0"]}
+        assert self._classify(
+            self._content_facts("pnpm-lock.yaml", pnpm10, pnpm10)
+        ) == []
+
+        dev_map = (
+            "lockfileVersion: '6.0'\n"
+            "devDependencies:\n  jest:\n"
+            "    specifier: ^29.0.0\n    version: 29.7.0\n"
+            "packages:\n  /jest@29.7.0:\n    resolution: {integrity: x}\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(dev_map)
+        assert bad is False and pairs == {"jest": ["29.7.0"]}
+        major_dev = dev_map.replace("29.7.0", "30.0.0")
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", dev_map, major_dev)
+        )
+        assert "major_updates" in classes and "unclassified" not in classes
+
+    def test_round15_pnpm_patch_dependencies_scalar_and_nested_validation(self):
+        scalar = (
+            "lockfileVersion: '9.0'\n"
+            "patchedDependencies:\n  foo@1.0.0: patches/foo@1.0.0.patch\n"
+            "packages:\n  foo@1.0.0:\n    resolution: {integrity: x}\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(scalar)
+        assert bad is False
+        assert pairs == {"foo": ["1.0.0"]}
+        nested = (
+            "lockfileVersion: '9.0'\n"
+            "patchedDependencies:\n  foo@1.0.0:\n"
+            "    hash: abc123\n    path: patches/foo@1.0.0.patch\n"
+            "packages:\n  foo@1.0.0:\n    resolution: {integrity: x}\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(nested)
+        assert bad is False
+        assert pairs == {"foo": ["1.0.0"]}
+        assert self._classify(
+            self._content_facts("pnpm-lock.yaml", nested, nested)
+        ) == []
+        malformed_cases = (
+            "lockfileVersion: '9.0'\npatchedDependencies:\n  foo@1.0.0:\n"
+            "    hash: abc123\n"
+            "packages:\n  foo@1.0.0:\n    resolution: {integrity: x}\n",
+            "lockfileVersion: '9.0'\npatchedDependencies:\n  foo@1.0.0:\n"
+            "    path: patches/foo.patch\n    url: https://example.com/foo.patch\n"
+            "packages:\n  foo@1.0.0:\n    resolution: {integrity: x}\n",
+            "lockfileVersion: '9.0'\npatchedDependencies:\n  foo@1.0.0:\n"
+            "    path: patches/foo.patch\n    path: patches/other.patch\n"
+            "packages:\n  foo@1.0.0:\n    resolution: {integrity: x}\n",
+            "lockfileVersion: '9.0'\npatchedDependencies:\n  foo@1.0.0:\n"
+            "    path: {a: b}\n"
+            "packages:\n  foo@1.0.0:\n    resolution: {integrity: x}\n",
+            "lockfileVersion: '9.0'\npatchedDependencies:\n  foo@1.0.0:\n"
+            "      path: patches/foo.patch\n"
+            "packages:\n  foo@1.0.0:\n    resolution: {integrity: x}\n",
+        )
+        for content in malformed_cases:
+            _, bad_flag = auto_mode._parse_pnpm_content(content)
+            assert bad_flag is True, content
+            classes = self._classify(
+                self._content_facts("pnpm-lock.yaml", nested, content)
+            )
+            assert "unclassified" in classes, content
+
+    def test_round15_pnpm_prepare_field_and_unknown_top_level_block(self):
+        base = (
+            "lockfileVersion: '9.0'\npackages:\n  foo@1.0.0:\n"
+            "    resolution: {integrity: x}\n"
+            "    engines: {node: '>=18'}\n"
+        )
+        prepared = base.replace(
+            "    engines: {node: '>=18'}\n",
+            "    engines: {node: '>=18'}\n    prepare: true\n",
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(prepared)
+        assert bad is False
+        assert pairs == {"foo": ["1.0.0"]}
+        assert self._classify(
+            self._content_facts("pnpm-lock.yaml", base, prepared)
+        ) == []
+        unknown = (
+            "lockfileVersion: '9.0'\nmysteryTopKey:\n  version: 2.0.0\n"
+            "packages:\n  foo@1.0.0:\n    resolution: {integrity: x}\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(unknown)
+        assert bad is True
+        assert "mysterytopkey" not in pairs
+        classes = self._classify(
+            self._content_facts("pnpm-lock.yaml", base, unknown)
+        )
+        assert "unclassified" in classes
+
+    def test_round15_pnpm_ignored_optional_globs_and_scalar_importer_meta(self):
+        base = (
+            "lockfileVersion: '9.0'\n"
+            "ignoredOptionalDependencies:\n  - fsevents\n"
+            "  - '@esbuild/*'\n  - '!@parcel/watcher'\n"
+            "importers:\n  .:\n    dependencies:\n"
+            "      foo:\n        specifier: ^1.0.0\n        version: 1.0.0\n"
+            "packages:\n  foo@1.0.0:\n    resolution: {integrity: x}\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(base)
+        assert bad is False
+        assert pairs["foo"] == ["1.0.0", "1.0.0"]
+        assert self._classify(
+            self._content_facts("pnpm-lock.yaml", base, base)
+        ) == []
+        inline = base.replace(
+            "ignoredOptionalDependencies:\n  - fsevents\n"
+            "  - '@esbuild/*'\n  - '!@parcel/watcher'\n",
+            "ignoredOptionalDependencies: [fsevents, '@esbuild/*', "
+            "'!@parcel/watcher', '{a,b}']\n",
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(inline)
+        assert bad is False
+        assert self._classify(
+            self._content_facts("pnpm-lock.yaml", inline, inline)
+        ) == []
+        for bad_val in (
+            "ignoredOptionalDependencies: ['']\n",
+            "ignoredOptionalDependencies: ['@esbuild/*', 'bad value']\n",
+            "ignoredOptionalDependencies:\n  - ''\n",
+            "ignoredOptionalDependencies:\n  - '!'\n",
+        ):
+            content = base.replace(
+                "ignoredOptionalDependencies:\n  - fsevents\n"
+                "  - '@esbuild/*'\n  - '!@parcel/watcher'\n",
+                bad_val,
+            )
+            _, bad_flag = auto_mode._parse_pnpm_content(content)
+            assert bad_flag is True, bad_val
+
+        scalar_meta = (
+            "lockfileVersion: 5.4\n"
+            "importers:\n  .:\n    dependencies:\n      foo: 1.0.0\n"
+            "    dependenciesMeta:\n      foo:\n        injected: true\n"
+            "packages:\n  /foo/1.0.0:\n    resolution: {integrity: old}\n"
+        )
+        pairs, bad = auto_mode._parse_pnpm_content(scalar_meta)
+        assert bad is False
+        assert pairs["foo"] == ["1.0.0", "1.0.0"]
+        assert self._classify(
+            self._content_facts("pnpm-lock.yaml", scalar_meta, scalar_meta)
+        ) == []
+        renamed = scalar_meta.replace(
+            "      foo:\n        injected: true",
+            "      bar:\n        injected: true",
+        )
+        assert auto_mode._parse_pnpm_content(renamed)[1] is True
+
+    def test_round15_hyphen_upper_comparator_and_build_normalization(self):
+        marker = auto_mode._UNBOUNDED_MARKER
+        old = '{"dependencies":{"foo":"^1.0.0"}}'
+        bypasses = (
+            "1.0.0 - =*",
+            "1.0.0 - =x",
+            "1.0.0 - =X",
+            "1.0.0 - ==x",
+            "1.0.0 - =*+build",
+            "1.0.0 - *+build",
+            "1.0.0 - x+build",
+            "1.0.0 - X+build",
+            "1.0.0 - *+x",
+            "1.0.0 - =x.x",
+            "1.0.0 - ==*.*",
+            "1.0.0 - x.x.x+build.1",
+            "^1.0.0 || 1.0.0 - =*",
+            "^1.0.0 || 1.0.0 - *+build",
+            "^1.0.0 || 1.0.0 - x+build",
+            "^1.0.0 || 1.0.0 - =x",
+        )
+        for spec in bypasses:
+            ok, version = auto_mode._version_from_spec(spec)
+            assert ok is True and version.endswith(marker), spec
+            new = '{"dependencies":{"foo":"%s"}}' % spec
+            classes = self._classify(self._content_facts("package.json", old, new))
+            assert "major_updates" in classes, spec
+            assert "unclassified" not in classes, spec
+        for spec in (
+            "1.0.0 - 1.5.0",
+            "1.0.0 - 1.5.0+build",
+            "1.0.0 - 1.5.0-beta",
+            "1.0.0 - v1.5.0",
+            "1.0.0 - 1.x",
+        ):
+            ok, version = auto_mode._version_from_spec(spec)
+            assert ok is True and not version.endswith(marker), spec
+            new = '{"dependencies":{"foo":"%s"}}' % spec
+            classes = self._classify(self._content_facts("package.json", old, new))
+            assert "major_updates" not in classes, spec
+            assert "unclassified" not in classes, spec
+        prefixes = ("", "=", "==", "v", "=v", "^", "~", ">=", "<=", ">", "<")
+        suffixes = ("", "+build", "-beta", "+build.1", "-beta+b")
+        for prefix in prefixes:
+            for upper in ("*", "x", "X", "x.x", "*.*", "x.x.x"):
+                for suffix in suffixes:
+                    spec = f"1.0.0 - {prefix}{upper}{suffix}"
+                    ok, version = auto_mode._version_from_spec(spec)
+                    assert ok is True and version.endswith(marker), spec
+
+    def test_round15_dependency_files_outside_allowlist_never_silent(self):
+        cases = (
+            ("requirements.txt", "django==4.2\n", "django==5.0\n"),
+            ("app/requirements-dev.txt", "django==4.2\n", "django==5.0\n"),
+            ("constraints.txt", "django==4.2\n", "django==5.0\n"),
+            (
+                "poetry.lock",
+                '[[package]]\nname = "django"\nversion = "4.2"\n',
+                '[[package]]\nname = "django"\nversion = "5.0"\n',
+            ),
+            (
+                "uv.lock",
+                'version = 1\n[[package]]\nname = "django"\nversion = "4.2"\n'
+                'source = { registry = "https://pypi.org/simple" }\n',
+                'version = 1\n[[package]]\nname = "django"\nversion = "5.0"\n'
+                'source = { registry = "https://pypi.org/simple" }\n',
+            ),
+            (
+                "Pipfile.lock",
+                '{"default": {"django": {"version": "==4.2"}}, "develop": {}}\n',
+                '{"default": {"django": {"version": "==5.0"}}, "develop": {}}\n',
+            ),
+            (
+                "Pipfile",
+                '[packages]\ndjango = "==4.2"\n',
+                '[packages]\ndjango = "==5.0"\n',
+            ),
+        )
+        for path, old_text, new_text in cases:
+            classes = self._classify(
+                self._content_facts(path, old_text, new_text)
+            )
+            assert "major_updates" in classes, (path, classes)
+            assert "unclassified" not in classes, path
+            assert self._classify(self._content_facts(path, old_text, old_text)) == [], path
+        assert (
+            self._classify(
+                self._content_facts("requirements.txt", "django==4.2\n", "django==4.2.1\n")
+            )
+            == []
+        )
+        malformed_cases = (
+            ("poetry.lock", '[[package]]\nname="django"\nversion="4.2"\n', '[[package]]\nname="django"\n'),
+            ("uv.lock", '[[package]]\nname="django"\nversion="4.2"\n', '[[package]]\nname="django"\nversion="not-a-version"\n'),
+            ("Pipfile.lock", '{"default":{"django":{"version":"==4.2"}},"develop":{}}', '{not json'),
+            ("Pipfile.lock", '{"default":{"django":{"version":"==4.2"}},"develop":{}}', '{"default":{"django":{"version":5}}}'),
+            ("Pipfile", '[packages]\ndjango = "==4.2"\n', '[packages]\ndjango = 5\n'),
+        )
+        for path, old_text, malformed in malformed_cases:
+            classes = self._classify(
+                self._content_facts(path, old_text, malformed)
+            )
+            assert "unclassified" in classes, (path, classes)
+
+    def test_round15_rename_to_versionless_fails_closed(self):
+        old_py = '[project]\nname = "x"\ndependencies = ["requests==2.31.0"]\n'
+        new_py = (
+            '[project]\nname = "x"\n'
+            'dependencies = ["evil @ https://example.com/evil.whl"]\n'
+        )
+        classes = self._classify(
+            self._content_facts("app/pyproject.toml", old_py, new_py)
+        )
+        assert "unclassified" in classes
+        old_npm = '{"dependencies":{"requests":"2.31.0"}}'
+        new_npm = '{"dependencies":{"evil":"https://example.com/evil.tgz"}}'
+        classes = self._classify(
+            self._content_facts("package.json", old_npm, new_npm)
+        )
+        assert "unclassified" in classes
+        same_name = (
+            '{"dependencies":{"requests":"https://example.com/requests.tgz"}}'
+        )
+        classes = self._classify(
+            self._content_facts("package.json", old_npm, same_name)
+        )
+        assert "major_updates" in classes and "unclassified" not in classes
+        add_only = (
+            '{"dependencies":{"requests":"2.31.0",'
+            '"evil":"https://example.com/evil.tgz"}}'
+        )
+        assert self._classify(
+            self._content_facts("package.json", old_npm, add_only)
+        ) == []
+
+    def test_round15_npm_workspace_v3_fixture_and_versions(self):
+        npmws = """{
+  "name": "root",
+  "version": "0.0.0",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "root",
+      "version": "0.0.0",
+      "workspaces": [
+        "packages/*"
+      ]
+    },
+    "node_modules/@scope/a": {
+      "resolved": "packages/a",
+      "link": true
+    },
+    "packages/a": {
+      "name": "@scope/a",
+      "version": "2.0.0"
+    }
+  }
+}
+"""
+        pairs, bad = auto_mode._parse_npm_lock_content(npmws)
+        assert bad is False
+        assert pairs == {}
+        assert self._classify(
+            self._content_facts("package-lock.json", npmws, npmws)
+        ) == []
+        ws_bump = npmws.replace('"version": "2.0.0"', '"version": "3.0.0"')
+        assert self._classify(
+            self._content_facts("package-lock.json", npmws, ws_bump)
+        ) == []
+        with_dep_old = npmws.replace(
+            '    "packages/a": {',
+            '    "node_modules/lodash": {\n      "version": "4.17.21"\n    },\n'
+            '    "packages/a": {',
+        )
+        pairs, bad = auto_mode._parse_npm_lock_content(with_dep_old)
+        assert bad is False
+        assert pairs == {"lodash": ["4.17.21"]}
+        with_dep_new = with_dep_old.replace(
+            '"version": "4.17.21"', '"version": "5.0.0"'
+        )
+        classes = self._classify(
+            self._content_facts("package-lock.json", with_dep_old, with_dep_new)
+        )
+        assert "major_updates" in classes and "unclassified" not in classes
+        swapped_old = (
+            '{"lockfileVersion": 3, "packages": {'
+            '"node_modules/a": {"resolved": "https://registry/a.tgz", '
+            '"integrity": "sha512-a", "version": "4.0.0"}, '
+            '"packages/a": {"name": "@scope/a", "version": "5.0.0"}}}'
+        )
+        swapped_new = (
+            swapped_old.replace('"version": "4.0.0"', '"version": "TEMP"')
+            .replace('"version": "5.0.0"', '"version": "4.0.0"')
+            .replace('"version": "TEMP"', '"version": "5.0.0"')
+        )
+        classes = self._classify(
+            self._content_facts("package-lock.json", swapped_old, swapped_new)
+        )
+        assert "major_updates" in classes and "unclassified" not in classes
+        named_old = (
+            '{"lockfileVersion": 3, "packages": {"node_modules/alias": '
+            '{"name": "real-pkg", "version": "1.0.0", '
+            '"resolved": "x", "integrity": "y"}}}'
+        )
+        pairs, bad = auto_mode._parse_npm_lock_content(named_old)
+        assert bad is False and pairs == {"real-pkg": ["1.0.0"]}
     def test_trailing_newline_rejected_by_sha_slug_and_host_regexes(self):
         assert auto_mode._is_sha("0" * 40) is True
         assert auto_mode._is_sha("0" * 40 + "\n") is False
@@ -6768,11 +7227,27 @@ class TestRound6PathAndRegexHardening:
     def test_npm_shrinkwrap_and_requirements_allowlist_intent(self):
         assert auto_mode._is_major_update_manifest("npm-shrinkwrap.json") is True
         assert auto_mode._is_stack_dependency_path("npm-shrinkwrap.json") is True
-        assert auto_mode._is_major_update_manifest("other/requirements.txt") is False
+        assert auto_mode._is_major_update_manifest("other/requirements.txt") is True
         assert auto_mode._is_stack_dependency_path("other/requirements.txt") is True
+        for name in (
+            "requirements-dev.txt",
+            "constraints.txt",
+            "poetry.lock",
+            "uv.lock",
+            "Pipfile.lock",
+            "Pipfile",
+        ):
+            assert auto_mode._is_major_update_manifest(name) is True, name
+            assert auto_mode._is_stack_dependency_path(name) is True, name
         assert (
             auto_mode._is_major_update_manifest("pact-plugin/telegram/requirements.txt")
             is True
+        )
+        assert (
+            auto_mode._is_major_update_manifest(
+                "bench/tasks/x/fixture/requirements.txt"
+            )
+            is False
         )
         assert auto_mode._is_major_update_manifest("constraints-ci.in") is True
         assert auto_mode._is_stack_dependency_path("constraints-ci.in") is True
